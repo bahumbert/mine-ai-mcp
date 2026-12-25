@@ -14,6 +14,7 @@ import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-pl
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
+import { newWallReader, readVillageWall } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
 import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
@@ -32,7 +33,7 @@ import { UnfinishedHouseSaver } from "../unfinished-house-saver.ts";
 import { dropPen, keepSeenPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
 import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
 import { farmPlaces, isNearFarm, keptNotes, type FarmReading } from "./farm-places.ts";
-import { homeChestRoom, homeDetail } from "./home-view.ts";
+import { chestsKey, homeChestRoom, homeDetail } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
@@ -61,12 +62,6 @@ interface FarmNearTime { readonly started: number; reading: FarmReading | null; 
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
 interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean; light: LightRead }
 
-/** The home's inside chests as the no-free-cell fact compares them: how many, and whether one has room (see `homeChestRoom`). */
-const chestsKey = (home: HomeRecord, chests: readonly KnownContainer[]): string => {
-  const { chests: count, room } = homeChestRoom(home, chests);
-  return `${count}|${room}`;
-};
-
 export class AgentMemory {
   readonly stay = new StayWatch();
   readonly places: KnownPlace[] = [];
@@ -74,6 +69,7 @@ export class AgentMemory {
   home: HomeRecord | null = null;
   /** The home's bed and chests as the last goal call saw them (see {@link refreshHome}). */
   private homeRead: HomeRead | null = null;
+  private readonly wall = newWallReader();
   /** A `store_items` found no free cell at this home for the carried chest (see {@link keepNoFreeCell}); never persisted: a restart forgets it. */
   private noFreeCell: { readonly home: string; readonly chests: string; readonly at: number } | null = null;
   /** The light each block name gives, asked of the runtime once (game data). */
@@ -173,6 +169,7 @@ export class AgentMemory {
     read.bot = { position: snapshot.position, dimension: snapshot.dimension };
     await this.readHomeChests(runtime, read, snapshot, now);
     await this.readHomeLight(runtime, read, snapshot, now);
+    await readVillageWall(this.wall, { source: runtime, self: this.options.persona.username, home: this.home, snapshot, areas: this.areas, claims: this.claims, lightBlock: this.options.persona.settings.light.block, periodMs: HOME_AREA_READ_MS, log: this.options.log }, now, (note) => this.memorize({ kind: "village_wall", ...note }));
   }
 
   private async readHomeChests(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {

@@ -38,6 +38,12 @@ export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[
   return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length, held: heldKinds(inside) };
 }
 
+/** The home's inside chests as the no-free-cell fact compares them: how many, and whether one has room (see `homeChestRoom`). */
+export function chestsKey(home: HomeRecord, chests: readonly KnownContainer[]): string {
+  const { chests: count, room } = homeChestRoom(home, chests);
+  return `${count}|${room}`;
+}
+
 /** Most kinds a chest clause names; the others are only counted. */
 const MOST_KINDS_NAMED = 4;
 

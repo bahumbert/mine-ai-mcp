@@ -5,6 +5,7 @@ import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type PenCensus } from "../memory.ts";
+import { plotBox } from "../../../src/world/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
 import type { BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -932,6 +933,26 @@ test("the home's chests are read at most once per 30 s, the first read at once",
   memory.setHome({ ...homeA, name: "the hut you built", door: DOOR_B, house: { ...homeA.house, door: DOOR_B } });
   await memory.refreshHome(runtime, snapshot, monotonicNow());
   assert.equal(runtime.containerQueries.length, 3, "a new home read at once, not after the old home's 30 s");
+});
+
+test("a member's village wall is read on the home's refresh: a failed read goes to the memory's log, a good one saves a village_wall note", async () => {
+  const runtime = new FakeRuntime();
+  const owner = testPersona().username;
+  runtime.areas = [{ regionId: 1, label: `${owner} home`, owner, ...plotBox("home", DOOR_A), plot: { kind: "home", centre: DOOR_A }, landId: 1, dimension: "overworld", village: true }];
+  const read = runtime.blocksIn.bind(runtime);
+  runtime.blocksIn = async () => { throw new Error("view_blocks failed"); };
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await memory.recallAreas();
+  memory.setHome(homeA);
+  const now = monotonicNow();
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, now);
+  assert.ok(lines.includes("could not read your village wall: Error: view_blocks failed"));
+  runtime.blocksIn = read;
+  // The wall's next pass is due 300 s later (HOME_AREA_READ_MS).
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, now + 300_000);
+  assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: village_wall ")), "the wall's note is saved");
 });
 
 test("the home's entry names its bed and chests once read, keeps the last read when a read fails, and logs one line per failure streak", async () => {

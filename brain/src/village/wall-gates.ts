@@ -102,7 +102,7 @@ function edgeMiddle(box: PlotBox, side: EdgeSide): Column {
  * cell) and an outside one. A plot corner, the concave corner of an L and a column whose every other neighbour is
  * wall have no such pair.
  */
-function isExit(column: Column, shape: Shape, lineKeys: ReadonlySet<string>, blocked: ReadonlySet<string>): boolean {
+export function isExit(column: Column, shape: Shape, lineKeys: ReadonlySet<string>, blocked: ReadonlySet<string>): boolean {
   const neighbours = FOUR.map((delta) => columnKey(step(column, delta)));
   const interior = neighbours.some((key) => shape.landKeys.has(key) && !lineKeys.has(key) && !blocked.has(key));
   return lineKeys.has(columnKey(column)) && interior && neighbours.some((key) => shape.outside.has(key));

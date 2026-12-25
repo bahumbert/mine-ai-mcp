@@ -112,7 +112,8 @@ export function plotEdges(boxes: readonly PlotBox[]): Column[] {
   return [...seen.values()].sort(byZThenX);
 }
 
-function range(from: number, to: number): number[] {
+/** The integers from `from` to `to`, both included (none when `to` is below `from`). */
+export function range(from: number, to: number): number[] {
   const out: number[] = [];
   for (let value = from; value <= to; value++) out.push(value);
   return out;
