@@ -117,6 +117,8 @@ export interface SkillContext {
   readonly chestBoard?: ChestBoard;
   /** A line a skill whispered itself (`ask_chest`, `ask_help`, not through the agent's speech): it enters the chat history as its own, said to `to`. */
   readonly recordOwnWhisper?: (text: string, to: string) => void;
+  /** Tells `to` this bot's village card, as every line it says to another bot does (`ask_chest` whispers without the agent's speech). */
+  readonly tellCard?: (to: string) => void;
   /** The village members and board `ask_help` asks through (`village/help.ts`); absent: nobody is asked. */
   readonly help?: HelpHost;
   /** True when the step runs for the bot's own goal, not an order, errand, hand-off or situation; `ask_help` runs only then. */

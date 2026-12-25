@@ -4,6 +4,7 @@ import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { sameWords } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import { isGiveTo } from "../relations/handoff.ts";
+import { withoutTrade } from "../relations/chat-trade.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
 import { orderVerdict } from "../relations/order-refusal.ts";
 import { reachOf, type TradeAsks } from "../relations/trading.ts";
@@ -71,7 +72,9 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // Its speaker went on while the model thought: this reply answers a state that is gone. The newest lines are read
   // next, with this one in the history (spec 2026-10-09-chat-handling, A).
   const superseded = supersededBy(host, message, heard);
-  const talkId = conversation === undefined ? undefined : host.talks?.current?.id;
+  // A whisper of someone outside the running talk is no line of it, and neither is its reply.
+  const aside = message.channel === "whisper" && host.talks?.isMember(message.username) !== true;
+  const talkId = conversation === undefined || aside ? undefined : host.talks?.current?.id;
   host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
   if (superseded) {
     await dropSuperseded(host, decision, message.username, snapshot, seen);
@@ -91,19 +94,20 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   if (routed === "ignore") return;
   // A proposal to live together goes by whisper to the partner; one that may not be made is not said (collaboration S1).
   const village = host.village?.speaking(decision, message.username, villageSeenOfferId, snapshot) ?? { say: decision.say, whisper: false };
-  const spoken = { ...decision, say: village.say };
+  const going = village.say === decision.say ? decision : heldBack(host, decision, message.username, seenOfferId);
+  const spoken = { ...going, say: village.say };
   // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.
   const whisperTo = message.channel === "whisper" || village.whisper ? message.username : null;
   const said = host.speak(spoken.say, heard?.readAt ?? heardAt, [message.username], whisperTo, decision.shout === true); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
   openRequestsOnceSaid(host, said, spoken, whisperTo, snapshot);
   // A stop with a request stops the work before `decided`: the give the line's own trade pushes is no work to stop (spec 2026-11-07-gift-asked-for D4).
   if (carriesRequest && host.stack.length > 0) host.stopAndRest(message.username);
-  const lineDecision = host.relations?.withoutRestatement(decision, message.username, seen.heardAt) ?? decision;
+  const lineDecision = host.relations?.withoutRestatement(going, message.username, seen.heardAt) ?? going;
   const tradeId = lineDecision.trade === undefined ? null : await host.relations?.decided(lineDecision, message.username, snapshot, { ...seen, asked: routed === "act" || routed === "later" }) ?? null;
   // A trade proposed to the bot (or agreed with it) ends the pause of its own trading objectives.
   if (tradeId !== null) host.asks.resume();
   // A reply to the chest ask, need or vote of a bot outside the running talk is no line of that talk: the talk stays as it was (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5, -s4-votes D3).
-  if (conversation !== undefined && ((chestAsk === undefined && need === undefined && seenVoteId === undefined) || host.talks?.isMember(message.username) === true)) spokeInConversation(host, spoken, message.username);
+  if (conversation !== undefined && !aside && ((chestAsk === undefined && need === undefined && seenVoteId === undefined) || host.talks?.isMember(message.username) === true)) spokeInConversation(host, spoken, message.username);
   // Its speaker went on during the trade decision (a stop word, say): the line answers a state that is gone, its order is not taken (the stop route below still stops).
   if ((routed === "act" || routed === "later") && supersededBy(host, message, heard)) return void log("  superseded during the trade decision: no order taken");
   // A stop ends the speaker's work and the character's own goals only, the other players' queued orders stay, with or
@@ -115,7 +119,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
     return;
   }
   if (routed !== "act" && routed !== "later") return;
-  takeRequest(host, message, { decision, lineDecision, routed, tradeId }, whisperTo, checked ?? snapshot);
+  takeRequest(host, message, { decision: going, lineDecision, routed, tradeId }, whisperTo, checked ?? snapshot);
 }
 
 /**
@@ -167,7 +171,7 @@ function takeAfterOwnGoal(host: HandleHost, objective: Objective, whisperTo: str
   else host.queue(objective, whisperTo, duringTrade);
 }
 
-/** The line answers a state that is gone and is dropped, but a stop is not: it was meant, and the newer line (read next) does not take it back; so is a bot's accept or decline of the offer it read, while that offer stands (a player's, a propose and a cancel are dropped: owner 2026-10-31). */
+/** The line answers a state that is gone and is dropped, but a stop is not: it was meant, and the newer line (read next) does not take it back; nor is the trade an unsaid line still applies ({@link keepsUnsaidTrade}). */
 async function dropSuperseded(host: HandleHost, decision: ChatDecision, speaker: string, snapshot: BotSnapshot, seen: { readonly heardAt: number; readonly seenOfferId?: string }): Promise<void> {
   if (decision.route === "stop") {
     host.options.log("  superseded: its speaker said something since; the line is dropped but the stop is kept");
@@ -175,10 +179,28 @@ async function dropSuperseded(host: HandleHost, decision: ChatDecision, speaker:
   } else {
     host.options.log("  superseded: its speaker said something since, the reply is dropped");
   }
+  if (!keepsUnsaidTrade(host, decision, speaker, seen.seenOfferId)) return;
+  host.options.log(`  superseded: the line is dropped, its trade ${decision.trade?.action} is kept`);
+  if ((await host.relations?.decided(decision, speaker, snapshot, seen) ?? null) !== null) host.asks.resume();
+}
+
+/** Whether a line that is not said still applies its trade: a bot's accept or decline of the offer it read, while that offer stands (a player's, a propose and a cancel are dropped: owner 2026-10-31). */
+function keepsUnsaidTrade(host: HandleHost, decision: ChatDecision, speaker: string, seenOfferId: string | undefined): boolean {
   const action = decision.trade?.action;
-  if ((action !== "accept" && action !== "decline") || !isOtherAgent(host, speaker) || host.relations?.offerStillStands(speaker, seen.seenOfferId) !== true) return;
-  host.options.log(`  superseded: the line is dropped, its trade ${action} is kept`);
-  if (await host.relations.decided(decision, speaker, snapshot, seen) !== null) host.asks.resume();
+  return (action === "accept" || action === "decline") && isOtherAgent(host, speaker) && host.relations?.offerStillStands(speaker, seenOfferId) === true;
+}
+
+/**
+ * The reply of a line that is held back (a proposal to live together that may not be made, or a host's answer while the
+ * vote on its speaker is open): nothing is said, so it says no goodbye, and it loses its trade unless an unsaid line may
+ * still apply it. Its order is taken as any line's, and is held to the dropped trade as after a refused one.
+ */
+function heldBack(host: HandleHost, decision: ChatDecision, speaker: string, seenOfferId: string | undefined): ChatDecision {
+  const { close: _close, ...rest } = decision;
+  const action = rest.trade?.action;
+  if (action === undefined || keepsUnsaidTrade(host, rest, speaker, seenOfferId)) return rest;
+  host.options.log(`  the line is not said: its trade ${action} is not taken`);
+  return { ...withoutTrade(rest), ...((action === "propose" || action === "accept") && { tradeDropped: true as const }) };
 }
 
 /** The ask in the reply becomes an open request when its line is sent, not when decided (typing runs seconds behind earlier speech: a line heard before that is no answer to it); a say that failed opens none. */

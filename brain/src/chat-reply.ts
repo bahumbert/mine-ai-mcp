@@ -81,12 +81,14 @@ export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecis
 }
 
 /**
- * Whether the reply answers a question the call showed: a village vote, a member's need, or a chest ask or grant. Such a
- * line is hers to answer though it may name another bot. What an answer does (what may be lent) is decided elsewhere.
+ * Whether the reply answers a question the call showed: a village vote, a member's need, a chest ask or grant, or an offer
+ * to live together (its accept or refuse). Such a line is hers to answer though it may name another bot. What an answer does
+ * (what may be lent) is decided elsewhere.
  */
 export function answersShownQuestion(input: ChatInput, reply: ChatReply): boolean {
-  const { lend, help, vote } = answerFields(input, reply);
-  return lend !== undefined || help !== undefined || vote !== undefined;
+  const { village, lend, help, vote } = answerFields(input, reply);
+  const offerAnswered = input.village?.offered === true && (village?.action === "accept" || village?.action === "refuse");
+  return offerAnswered || lend !== undefined || help !== undefined || vote !== undefined;
 }
 
 /** The decision of a reply that passed every check; `type` is the one held for the line, else the reply's; `mayShout`: a server that limits talk, outside a conversation. */

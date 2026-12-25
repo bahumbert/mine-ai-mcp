@@ -69,8 +69,8 @@ interface StepRunnerHost {
   readonly relations: AgentRelations | null;
   /** The village it asks for help (`village/help.ts`); absent: none. */
   readonly help?: HelpHost;
-  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released, and it sees each status a step reads (its position is told to an errand's taker). */
-  readonly village?: { tellIfPlotsChanged(): void; saw?(snapshot: BotSnapshot): void } | null;
+  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released, a bot a skill whispered is told this bot's card, and it sees each status a step reads (its position is told to an errand's taker). */
+  readonly village?: { tellIfPlotsChanged(): void; told(names: readonly string[]): void; saw?(snapshot: BotSnapshot): void } | null;
   /** Its village agreement, whose pending move a build and a claim read (`village/move.ts`); null or absent: none. */
   readonly villageMove?: VillageMoveState | null;
   /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
@@ -364,7 +364,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...chestContext(this.host), ...helpContext(this.host, work), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
+      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       homeLightStale: () => memory.markHomeLightStale(),

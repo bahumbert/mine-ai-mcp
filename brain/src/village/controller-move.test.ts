@@ -272,6 +272,76 @@ test("a member's new farm appears once on the other side, told twice no change, 
   assert.deepEqual(host.runtime.areas.filter((area) => area.plot?.kind === "farm"), []);
 });
 
+const FAR = { kind: "farm" as const, centre: { x: 0, y: 64, z: 30 }, owner: "Dirk" };
+const OTHER = { kind: "farm" as const, centre: { x: 0, y: 64, z: -17 }, owner: "Dirk" };
+
+/** The host of Dirk, told `plots`, at `statuses` statuses. */
+async function toldAt(plots: Parameters<typeof farmCard>[0], statuses: number) {
+  const { world, host } = hostOfDirk();
+  world.board.tell("Dirk", "self", farmCard(plots));
+  const status = async () => { await host.controller.atStatus(host.snapshot()); };
+  for (let at = 0; at < statuses; at++) await status();
+  const farms = () => host.villageRows().filter((area) => area.plot?.kind === "farm").map((area) => area.plot!.centre);
+  const lines = () => host.logs.filter((line) => line.includes("Dirk's farm at"));
+  return { world, host, status, farms, lines, tell: (next: Parameters<typeof farmCard>[0]) => world.board.tell("Dirk", "self", farmCard(next)) };
+}
+
+test("a farm the store refused is asked at each status, logged once, written when taken and then asked no more", async () => {
+  const { host, status, farms, lines } = await toldAt([FARM], 0);
+  for (let at = 0; at < 2; at++) {
+    host.runtime.refuseNextPlot("PLOT_NOT_TOUCHING");
+    await status();
+  }
+  assert.deepEqual(farms(), []);
+  await status();
+  await status();
+  assert.deepEqual(farms(), [FARM.centre]);
+  assert.equal(host.runtime.plotRequests.length, 3, "two refused, one taken, none after");
+  assert.equal(lines().length, 1, host.logs.join("\n"));
+});
+
+test("a farm that touches no plot yet costs no call and one line, and is written once it touches", async () => {
+  const { host, status, farms, lines } = await toldAt([FAR], 3);
+  assert.equal(host.runtime.plotRequests.length, 0);
+  assert.equal(lines().length, 1, host.logs.join("\n"));
+  const near = plotRow(906, "farm", FARM.centre, "Dirk", { village: true });
+  host.memory.areas.push(near);
+  host.runtime.areas.push(near);
+  await status();
+  // The near farm is not on the card, so it goes once the far one is written.
+  assert.deepEqual(farms(), [FAR.centre]);
+});
+
+test("a row already held is not asked again when the card gains a farm", async () => {
+  const { host, status, tell } = await toldAt([FARM], 1);
+  const asked = host.runtime.plotRequests.length;
+  tell([FARM, OTHER]);
+  await status();
+  assert.equal(host.runtime.plotRequests.length, asked + 1);
+});
+
+test("a farm released by a card that was refused is written again when the earlier card is told again", async () => {
+  const { host, status, farms, tell } = await toldAt([FARM], 1);
+  tell([OTHER]);
+  host.runtime.refuseNextPlot("PLOT_NOT_TOUCHING");
+  await status();
+  assert.deepEqual(farms(), []);
+  tell([FARM]);
+  await status();
+  assert.deepEqual(farms(), [FARM.centre]);
+});
+
+test("a release the store failed is asked again at the next status", async () => {
+  const { host, status, farms, tell } = await toldAt([FARM], 1);
+  tell([]);
+  const release = host.runtime.unprotectRegion.bind(host.runtime);
+  host.runtime.unprotectRegion = async () => { host.runtime.unprotectRegion = release; return { status: "failed", error: "store busy" }; };
+  await status();
+  assert.deepEqual(farms(), [FARM.centre], "the row stays");
+  await status();
+  assert.deepEqual(farms(), []);
+});
+
 test("a card in another dimension is written at the first status back there", async () => {
   const { world, host } = hostOfDirk();
   world.board.tell("Dirk", "self", farmCard([FARM]));

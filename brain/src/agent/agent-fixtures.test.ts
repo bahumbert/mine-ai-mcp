@@ -95,10 +95,10 @@ export const TRADE_STEP_HOOKS = {
  * controller is the work's while it runs. `events` collects the brain's journal; `journal` is also called with each event when given.
  * `host` adds to what it reads of its agent (the village, say).
  */
-export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void, host: { readonly village?: { tellIfPlotsChanged(): void; saw?(snapshot: BotSnapshot): void }; readonly help?: HelpHost; readonly relations?: AgentRelations; readonly runSignal?: () => AbortSignal } = {}) {
+export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void, host: { readonly village?: { tellIfPlotsChanged(): void; told(names: readonly string[]): void; saw?(snapshot: BotSnapshot): void }; readonly help?: HelpHost; readonly relations?: AgentRelations; readonly runSignal?: () => AbortSignal } = {}, extra: Partial<AgentOptions> = {}) {
   const events: BrainEvent[] = [];
   const options: AgentOptions = { runtime, persona: testPersona(persona), mind,
-    otherAgents: others(), log: () => {}, journal: (event) => { events.push(event); journal?.(event); } };
+    otherAgents: others(), log: () => {}, journal: (event) => { events.push(event); journal?.(event); }, ...extra };
   const body = new Body(runtime, options.log, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
   const failedSteps = new FailedSteps();

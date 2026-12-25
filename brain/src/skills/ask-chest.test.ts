@@ -194,6 +194,29 @@ function lineRecorder(): { readonly lines: [string, string][]; recordOwnWhisper(
   return { lines, recordOwnWhisper: (text, to) => { lines.push([text, to]); } };
 }
 
+/** The owners told this bot's card, as the step context's hook takes them. */
+function cardRecorder(): { readonly told: string[]; tellCard(to: string): void } {
+  const told: string[] = [];
+  return { told, tellCard: (to) => { told.push(to); } };
+}
+
+test("a sent ask tells the owner this bot's card, once", async () => {
+  const recorder = cardRecorder();
+  await runStep(askStep, contextFor(world(), { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardWith("Theo", "Ayla"), tellCard: recorder.tellCard }));
+  assert.deepEqual(recorder.told, ["Ayla"]);
+});
+
+for (const [why, players, say] of [["refused before its whisper", [], undefined], ["whose whisper failed", ["Ayla"], async () => ({ status: "failed", error: "chat is closed" })]] as const) {
+  test(`an ask ${why} tells no card`, async () => {
+    const runtime = world(players);
+    if (say !== undefined) Object.assign(runtime, { say });
+    const recorder = cardRecorder();
+    const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardWith("Theo", "Ayla"), tellCard: recorder.tellCard }));
+    assert.equal(result.status, "failed");
+    assert.deepEqual(recorder.told, []);
+  });
+}
+
 test("a sent ask is recorded once as the asker's own line to the owner", async () => {
   const recorder = lineRecorder();
   const context = contextFor(world(), { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardWith("Theo", "Ayla"), recordOwnWhisper: recorder.recordOwnWhisper });

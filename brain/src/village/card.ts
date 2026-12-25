@@ -1,7 +1,7 @@
 // The land card (collaboration S1, warehouse S3): a village member's card, its home, the farms or pens it has on the host's
 // land, and its warehouse. The card's rows are written as village rows; the bot's own name is never written from a card.
 import type { Facing } from "../building/blueprint.ts";
-import { sameOwner } from "../../../src/world/plots.ts";
+import { PLOT_CONTACT, plotBox, sameOwner, sharedSide } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -62,19 +62,43 @@ interface Pending {
 /**
  * Writes a card's home (under its owner, before its plots), the listed houses, and the plots as village rows, each under its
  * owner; the warehouse is one more plot of the same passes, so it is tried again while another row of the card lands beside
- * it. A card in another dimension is kept for later and writes nothing; no row of the bot's own name is written. Returns
- * "unfinished" when a warehouse is still not written after the last pass (or its release was refused), so the card is tried again.
+ * it. A row already held is not asked again. A card in another dimension is kept for later and writes nothing; no row of the
+ * bot's own name is written. Returns "refused" when a row is still not taken after the last pass (or a warehouse release was
+ * refused), so the card is tried again.
  */
-export async function writeCard(writer: LandWriter, card: LandCard): Promise<"kept" | "written" | "unfinished"> {
+export async function writeCard(writer: LandWriter, card: LandCard): Promise<"kept" | "written" | "refused"> {
   if (!sameDimensionName(card.dimension, writer.dimension)) return "kept";
   const own = sameOwner(card.owner, writer.self);
-  if (!own && card.door !== null && !card.temporary) await writeHome(writer, card.owner, card.door);
-  for (const house of card.houses) if (!sameOwner(house.owner, writer.self)) await writeHome(writer, house.owner, house.door);
+  const home = own || card.door === null || card.temporary ? [] : [{ owner: card.owner, door: card.door }];
+  let housed = true;
+  for (const house of [...home, ...card.houses]) if (!sameOwner(house.owner, writer.self)) housed = await writeHome(writer, house.owner, house.door) && housed;
   const told = card.warehouse === undefined || isSecondWarehouse(writer, card.owner, card.warehouse) ? null : await readyWarehouse(writer, card.warehouse);
-  const pending: Pending[] = card.plots.filter((plot) => !sameOwner(plot.owner, writer.self));
+  const pending: Pending[] = card.plots.filter((plot) => !sameOwner(plot.owner, writer.self) && !holdsPlot(writer, plot));
   if (told !== null && told !== "refused") pending.push(told);
   const left = await writePlots(writer, pending);
-  return told === "refused" || left.some((plot) => plot.kind === "warehouse") ? "unfinished" : "written";
+  return housed && told !== "refused" && left.length === 0 ? "written" : "refused";
+}
+
+/** Whether a row is a village row of `owner` in the bot's dimension, one the bot's store holds. */
+function isVillageRowOf(writer: LandWriter, area: ProtectedArea, owner: string): boolean {
+  return area.village === true && area.seen !== true && sameOwner(area.owner, owner) && sameDimension(area, writer.dimension);
+}
+
+/** Whether the village row of a card's farm or pen is held already. */
+function holdsPlot(writer: LandWriter, plot: CardPlot): boolean {
+  return writer.areas.some((area) => isVillageRowOf(writer, area, plot.owner) && area.plot?.kind === plot.kind && sameCentre(area.plot.centre, plot.centre));
+}
+
+/**
+ * Whether the plot rule could take a farm or pen now (`src/world/plots.ts`, `decidePlot`): it is stored already, or shares a
+ * side with a plot of its owner, of the bot or of the village. A warehouse is always asked.
+ */
+function mayBeTaken(writer: LandWriter, plot: Pending): boolean {
+  if (plot.kind === "warehouse") return true;
+  const box = plotBox(plot.kind, plot.centre);
+  return writer.areas.some((area) => area.plot !== undefined && sameDimension(area, writer.dimension)
+    && (sameOwner(area.owner, plot.owner) || area.village === true || sameOwner(area.owner, writer.self))
+    && (sharedSide(area, box) >= PLOT_CONTACT || (sameOwner(area.owner, plot.owner) && area.plot.kind === plot.kind && sameCentre(area.plot.centre, plot.centre))));
 }
 
 /**
@@ -124,10 +148,13 @@ async function releaseAll(writer: LandWriter, rows: readonly ProtectedArea[]): P
   return true;
 }
 
-/** A member's home plot at its door, flagged village; a refusal is logged. */
-async function writeHome(writer: LandWriter, owner: string, door: Position): Promise<void> {
+/** A member's home plot at its door, flagged village, unless the row is held; false when it is refused (logged). */
+async function writeHome(writer: LandWriter, owner: string, door: Position): Promise<boolean> {
+  if (writer.areas.some((area) => isVillageRowOf(writer, area, owner) && isDoorRow(area, door))) return true;
   const write = await protectPlot(writer, "home", door, `${owner}'s home`, "a house on the village land", owner, true);
-  if ("refused" in write) writer.log(`${owner}'s house at ${placeText(door)} is refused: ${write.refused}`);
+  if (!("refused" in write)) return true;
+  writer.log(`${owner}'s house at ${placeText(door)} is refused: ${write.refused}`);
+  return false;
 }
 
 /**
@@ -141,6 +168,11 @@ async function writePlots(writer: LandWriter, plots: readonly Pending[]): Promis
     added = false;
     const next: Pending[] = [];
     for (const plot of pending) {
+      if (!mayBeTaken(writer, plot)) {
+        refused.set(plot, "it touches no plot of the land yet");
+        next.push(plot);
+        continue;
+      }
       const write = await protectPlot(writer, plot.kind, plot.centre, `${plot.owner}'s ${plot.kind}`, `a ${plot.kind} on the village land`, plot.owner, true);
       if ("refused" in write) {
         refused.set(plot, write.refused);

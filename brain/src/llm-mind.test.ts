@@ -2396,19 +2396,32 @@ test("a chat with a vote shows its line in the user message only and the reply's
 
 // A shown question's line may name another bot (a join's names the host), so it is read as spoken to that bot: the
 // answer is taken all the same, and a reply sent back for it could come again without the answer.
+const shownOffer: ChatInput["village"] = { facts: "Living together with Steve.", offered: true, proposer: "Steve", mover: "them", seenOfferId: "Steve-Ayla-1" };
+const offerWhisper = (): ChatInput => ({ ...needWhisper(), need: undefined, village: shownOffer });
 for (const [shown, input, answer] of [
   ["vote", voteWhisper(), { vote: "yes" }],
   ["need", needWhisper(), { help: "yes" }],
   ["chest ask", { ...needWhisper(), need: undefined, chest: askedChest }, { lend: "yes" }],
+  ["village offer (accept)", offerWhisper(), { village: { action: "accept" } }],
+  ["village offer (refuse)", offerWhisper(), { village: { action: "refuse" } }],
 ] as const) {
   test(`an answer to a ${shown} on a line read as speaking to another is taken on the first reply, never sent back`, async () => {
     const { chat, mind } = scriptedMind();
     chat.reply({ spoken_to: ["Player3"], say: "Sure.", route: "talk", request: "", ...answer }, { spoken_to: ["Player3"], say: "", route: "ignore", request: "" });
     const decision = await mind.chat(input, signal);
     assert.equal(chat.requests.length, 1);
-    assert.deepEqual({ route: decision.route, to: decision.to, vote: decision.vote, help: decision.help, lend: decision.lend }, { route: "ignore", to: ["Player3"], vote: undefined, help: undefined, lend: undefined, ...answer });
+    assert.deepEqual({ route: decision.route, to: decision.to, vote: decision.vote, help: decision.help, lend: decision.lend, village: decision.village }, { route: "ignore", to: ["Player3"], vote: undefined, help: undefined, lend: undefined, village: undefined, ...answer });
   });
 }
+
+test("a propose, or an accept with no offer shown, on a line read as speaking to another is sent back as any line", async () => {
+  for (const [village, action] of [[shownOffer, "propose"], [{ facts: "Living together with Steve.", offered: false }, "accept"]] as const) {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ spoken_to: ["Player3"], say: "Sure.", route: "talk", request: "", village: { action } }, { spoken_to: ["Player3"], say: "", route: "ignore", request: "" });
+    await mind.chat({ ...offerWhisper(), village }, signal);
+    assert.equal(chat.requests.length, 2, action);
+  }
+});
 
 test("a vote answer on a reply held as for someone else comes back on the held reading", async () => {
   const { chat, mind } = scriptedMind();

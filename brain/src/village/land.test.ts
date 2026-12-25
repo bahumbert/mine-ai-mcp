@@ -278,7 +278,36 @@ test("writeCard: plots are tried again until a pass adds none, so a farm touchin
   await writeCard(writer, card);
   const farms = writer.areas.filter((area) => area.plot?.kind === "farm" && area.owner === "Dirk");
   assert.equal(farms.length, 2);
-  assert.equal(runtime.plotRequests.length, 3, "the first pass refuses the far farm, the second writes it");
+  assert.equal(runtime.plotRequests.length, 2, "the far farm is asked once it touches, in the second pass");
+});
+
+// A farm at x -13 shares 4 blocks of side with the host's home, one block further 3: the store's least contact and one short of it.
+for (const [shared, x, asked] of [[4, -13, 1], [3, -14, 0]] as const) {
+  test(`writeCard: a farm sharing ${shared} blocks of side with the land is ${asked === 1 ? "asked and written" : "not asked"}`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.seedLand({ home: HOST_DOOR });
+    const card = cardOf("Dirk", { plots: [{ kind: "farm", centre: { x, y: 64, z: 17 }, owner: "Dirk" }] });
+    assert.equal(await writeCard(writerOf(runtime), card), asked === 1 ? "written" : "refused");
+    assert.equal(runtime.plotRequests.length, asked);
+  });
+}
+
+test("writeCard: a member's house held as its claim box is not asked again", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  runtime.areas.push({ regionId: 900, label: "house of Dirk", owner: "Dirk", min: { x: 18, y: 63, z: -3 }, max: { x: 24, y: 70, z: 3 }, dimension: "overworld", village: true });
+  assert.equal(await writeCard(writerOf(runtime), cardOf("Dirk", { door: { x: 21, y: 64, z: 0 } })), "written");
+  assert.equal(runtime.plotRequests.length, 0);
+});
+
+test("writeCard: a farm stored without the village flag is asked though it touches nothing, and becomes a village row", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const centre = { x: 0, y: 64, z: 80 };
+  runtime.areas.push(plotRow(901, "farm", centre, "Dirk"));
+  const writer = writerOf(runtime);
+  assert.equal(await writeCard(writer, cardOf("Dirk", { plots: [{ kind: "farm", centre, owner: "Dirk" }] })), "written");
+  assert.equal(writer.areas.find((area) => area.regionId === 901)?.village, true);
 });
 
 test("writeCard: a row the rule refuses is logged, and the others are written", async () => {

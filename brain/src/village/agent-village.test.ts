@@ -6,8 +6,9 @@ import test from "node:test";
 import type { AgentOptions } from "../agent.ts";
 import { journaledAgent, others, say, spokenTo, stepRunnerFor } from "../agent/agent-fixtures.test.ts";
 import { ConversationBudget } from "../conversation/controller.ts";
-import { memoryNote } from "../memory.ts";
+import { memoryNote, recall } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { TradeBoard } from "../relations/board.ts";
 import { newRelation } from "../relations/record.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
@@ -141,26 +142,112 @@ for (const action of ["accept", "refuse"] as const) {
   });
 }
 
-test("a proposal whisper naming nobody is heard in a talk with a third bot, and joins no conversation", async (t) => {
-  const { ayla, dirk } = await pair(t, 70, { knows: ["Ayla", "Vex"] });
+/** The chat journal event of the line `text` this bot heard. */
+const heardEvent = (bot: Resident, text: string) => bot.events.flatMap((event) => (event.kind === "chat" && event.text === text ? [event] : []))[0];
+/** Dirk, in a talk with Vex since it asked Dirk a question and was answered. */
+async function talkingWithVex(dirk: Resident) {
   dirk.chat.reply({ spoken_to: ["Dirk"], say: "Hello Vex.", route: "talk", request: "" });
   dirk.runtime.inbox.push(say("Vex", "Dirk, how is your house?"));
   await until(() => dirk.runtime.said.length === 1);
+}
+
+test("a proposal whisper naming nobody is heard in a talk with a third bot, joins no conversation, and its reply is no line of the talk", async (t) => {
+  const { ayla, dirk } = await pair(t, 70, { knows: ["Ayla", "Vex"] });
+  await talkingWithVex(dirk);
   const offer = await proposes(ayla, "Dirk");
-  dirk.chat.reply(reply("refuse", "talk"));
+  const lines = dirk.agent.conversation?.lines;
+  assert.ok(lines !== undefined);
+  dirk.chat.reply({ ...reply("refuse", "talk"), close: true });
   dirk.runtime.inbox.push(offer);
   await ends("refuse", ayla, dirk);
+  await until(() => heardEvent(dirk, offer.message) !== undefined && dirk.runtime.said.length === 2);
   dirk.runtime.inbox.push({ username: "Ayla", channel: "chat", message: "as you like", addressed: false });
   await until(() => dirk.runtime.inbox.length === 0);
   assert.equal(dirk.chat.requests.length, 2, "a member of the talk would be heard: Ayla is not one");
+  assert.deepEqual([dirk.agent.conversation?.members.includes("Vex"), dirk.agent.conversation?.lines], [true, lines], "the talk is as it was");
+  assert.equal(heardEvent(dirk, offer.message)?.conversation, undefined);
 });
 
-test("the one asked to move whose best friend is another is not asked, and the proposer is told", async (t) => {
+for (const close of [false, true]) {
+  test(`a reply to a whisper of a member of the talk is a line of it${close ? ", and a goodbye ends it" : ""}`, async (t) => {
+    const { dirk } = await pair(t, 70, { knows: ["Ayla", "Vex"] });
+    await talkingWithVex(dirk);
+    const { id, lines } = dirk.agent.conversation!;
+    dirk.chat.reply({ spoken_to: ["Dirk"], say: "Sure.", route: "talk", request: "", close });
+    dirk.runtime.inbox.push(whisper("Vex", "Dirk, a secret?"));
+    await until(() => dirk.runtime.said.length === 2 && heardEvent(dirk, "Dirk, a secret?") !== undefined);
+    assert.equal(heardEvent(dirk, "Dirk, a secret?")?.conversation, id);
+    if (close) await until(() => dirk.events.some((event) => event.kind === "conversation" && event.event === "ended" && event.reason === "goodbye"));
+    else assert.equal(dirk.agent.conversation?.lines, lines + 2, "what Vex said and the answer");
+  });
+}
+
+/** Ayla and Dirk, a bot closer to Dirk being Vex (so Dirk is not asked to move for Ayla), on one trade board; Ayla carries bread. */
+async function bestFriendElsewhere(t: Context, options: Partial<AgentOptions> = {}) {
   const board = newBoard();
   board.join("Vex", { bestFriend: () => null });
   const names = ["Ayla", "Dirk", "Vex"];
-  const ayla = await resident(t, board, "Ayla", names, { door: AYLA_DOOR, feels: { Dirk: 70 } });
-  const dirk = await resident(t, board, "Dirk", names, { door: DIRK_DOOR, feels: { Ayla: 65, Vex: 80 } });
+  const ayla = await resident(t, board, "Ayla", names, { door: AYLA_DOOR, feels: { Dirk: 70 }, options });
+  const dirk = await resident(t, board, "Dirk", names, { door: DIRK_DOOR, feels: { Ayla: 65, Vex: 80 }, options });
+  return { ayla, dirk };
+}
+
+/** Ayla's reply proposing that Dirk move beside her, with what else the reply carries. */
+const invites = (extra: object) => ({ spoken_to: ["Ayla"], say: "Come and live beside me?", route: "talk", request: "", village: { action: "propose", mover: "them" }, ...extra });
+/** Ayla's model answers `answered` with a reply; resolves once the line is handled (a second line was answered after it). */
+async function answersDirk(ayla: Resident, message: ReturnType<typeof say>, first: object) {
+  ayla.chat.reply(first, { spoken_to: ["Ayla"], say: "Never mind.", route: "talk", request: "" });
+  ayla.runtime.inbox.push(message);
+  await until(() => ayla.runtime.notes.some((note) => note.context.includes("\"refusedBy\":{\"partner\":\"Dirk\"")));
+  ayla.runtime.inbox.push(say("Dirk", "Ayla, anything else?"));
+  await until(() => ayla.runtime.said.length === 1);
+  assert.deepEqual(ayla.runtime.said, ["Never mind."], "the proposal was not sent");
+}
+const relationWith = (bot: Resident, partner: string) => recall(bot.runtime.notes.map((note) => note.context).reverse(), { places: 8, lately: 5, farms: 4, times: 3 }).relations.find((relation) => relation.partner === partner);
+const objectives = (bot: Resident) => bot.events.filter((event) => event.kind === "objective");
+
+test("a proposal the board refuses takes its line's trade and the order given for it", async (t) => {
+  const tradeBoard = new TradeBoard();
+  const { ayla } = await bestFriendElsewhere(t, { tradeBoard });
+  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: [{ name: "bread", count: 5 }] };
+  await answersDirk(ayla, say("Dirk", "Ayla, how are you?"), invites({ route: "act", request: "give Dirk 1 bread", starts_now: true, trade: { action: "propose", give: [{ item: "bread", count: 1 }], get: [], first: "me" } }));
+  assert.equal(tradeBoard.offerFrom("Ayla", "Dirk"), undefined);
+  assert.deepEqual(relationWith(ayla, "Dirk")?.trades, []);
+  assert.deepEqual(objectives(ayla), []);
+  assert.ok(ayla.logs.some((line) => line.includes("the line is not said: its trade propose is not taken")), ayla.logs.join("\n"));
+  assert.ok(ayla.logs.some((line) => line.includes("not taken: the line's trade with Dirk came to nothing (\"give Dirk 1 bread\")")), ayla.logs.join("\n"));
+});
+
+test("a proposal the board refuses says no goodbye: its talk goes on", async (t) => {
+  const { ayla } = await bestFriendElsewhere(t);
+  await answersDirk(ayla, say("Dirk", "Ayla, how are you?"), invites({ close: true }));
+  assert.equal(ayla.events.some((event) => event.kind === "conversation" && event.event === "ended" && event.reason === "goodbye"), false);
+  assert.equal(ayla.agent.conversation?.members.includes("Dirk"), true);
+});
+
+test("a proposal the board refuses leaves the order of a reply with no trade", async (t) => {
+  const { ayla } = await bestFriendElsewhere(t);
+  ayla.action.reply({ done: "followed" });
+  await answersDirk(ayla, say("Dirk", "Ayla, follow me"), invites({ route: "act", request: "follow Dirk", starts_now: true }));
+  assert.notDeepEqual(objectives(ayla), []);
+  assert.equal(ayla.logs.some((line) => line.includes("is not taken")), false);
+});
+
+test("a proposal the board refuses keeps the accept of a standing offer", async (t) => {
+  const tradeBoard = new TradeBoard();
+  const { ayla, dirk } = await bestFriendElsewhere(t, { tradeBoard });
+  dirk.runtime.snapshot = { ...dirk.runtime.snapshot, inventory: [{ name: "apple", count: 1 }] };
+  dirk.chat.reply({ spoken_to: ["Dirk"], say: "Ayla, an apple for you?", route: "talk", request: "", trade: { action: "propose", give: [{ item: "apple", count: 1 }], get: [], first: "me" } });
+  dirk.runtime.inbox.push(say("Ayla", "Dirk, hi"));
+  await until(() => tradeBoard.offerFrom("Dirk", "Ayla") !== undefined && dirk.runtime.said.length === 1);
+  await answersDirk(ayla, say("Dirk", dirk.runtime.said[0]!), invites({ trade: { action: "accept", give: [], get: [{ item: "apple", count: 1 }], first: "them" } }));
+  await until(() => tradeBoard.offerFrom("Dirk", "Ayla") === undefined && (relationWith(ayla, "Dirk")?.trades.length ?? 0) === 1);
+  // Agreed; Dirk's hand-off may have ended it again, so the agreement is read from its time, not its state.
+  assert.notEqual(relationWith(ayla, "Dirk")?.trades[0]?.agreedAt ?? null, null);
+});
+
+test("the one asked to move whose best friend is another is not asked, and the proposer is told", async (t) => {
+  const { ayla, dirk } = await bestFriendElsewhere(t);
   ayla.chat.reply({ spoken_to: ["Ayla"], say: "Come and live beside me?", route: "talk", request: "", village: { action: "propose", mover: "them" } }, { spoken_to: ["Ayla"], say: "Never mind.", route: "talk", request: "" });
   ayla.runtime.inbox.push(say("Dirk", "Ayla, how are you?"));
   await until(() => ayla.runtime.notes.some((note) => note.context.includes("\"refusedBy\":{\"partner\":\"Dirk\"")));
@@ -264,7 +351,7 @@ test("a member is told this bot's land once after the first status", async (t) =
 for (const [step, told] of [["farm", 1], ["build", 0]] as const) {
   test(`after a ${step} step the members are told ${told === 1 ? "again" : "nothing"}`, async () => {
     let calls = 0;
-    const { runner } = stepRunnerFor(new FakeRuntime(), {}, undefined, undefined, { village: { tellIfPlotsChanged: () => { calls += 1; } } });
+    const { runner } = stepRunnerFor(new FakeRuntime(), {}, undefined, undefined, { village: { tellIfPlotsChanged: () => { calls += 1; }, told: () => {} } });
     const decision = step === "farm" ? { kind: "step", thought: "", step: { skill: "farm", action: "create" } } as const : { kind: "step", thought: "", step: { skill: "build", structure: "house", size: "small" } } as const;
     const snapshot = await new FakeRuntime().status();
     await runner.recordStep(newWork({ text: "work the land", requester: null, purpose: "farming" }), decision, { label: step, result: { status: "done", detail: "done" }, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null }, snapshot);

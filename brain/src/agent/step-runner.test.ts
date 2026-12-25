@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.ts";
-import { describeStep, type Step } from "../actions.ts";
+import { describeStep, stepSchema, type Step } from "../actions.ts";
+import { ChestBoard } from "../relations/chest-board.ts";
 import type { AgentOptions } from "../agent.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
@@ -1446,7 +1447,7 @@ test("the statuses the step reads, at its start and during it, reach the village
   runtime.walkOnNavigate = true;
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }], inventory: [{ name: LOG, count: 4 }] };
   const seen: number[] = [];
-  const village = { tellIfPlotsChanged: () => {}, saw: (snapshot: BotSnapshot) => { seen.push(snapshot.position.y); } };
+  const village = { tellIfPlotsChanged: () => {}, told: () => {}, saw: (snapshot: BotSnapshot) => { seen.push(snapshot.position.y); } };
   const submit = runtime.submit.bind(runtime);
   const atSubmit: number[] = [];
   runtime.submit = async (tool, input) => { atSubmit.push(seen.length); runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 70, z: 0 } }; return submit(tool, input); };
@@ -1454,4 +1455,24 @@ test("the statuses the step reads, at its start and during it, reach the village
   await runner.runChosenStep(newWork({ text: "give", requester: null, purpose: null }), decision(give(4)), await runtime.status());
   assert.ok((atSubmit[0] ?? 0) > 0, "the start read was seen before the first action");
   assert.ok(seen.includes(70), "a read after the action moved the bot was seen");
+});
+
+test("an ask_chest step tells the owner this bot's card with its whisper", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }] };
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Theo");
+  chestBoard.join("Ayla");
+  const relations = new AgentRelations({
+    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [],
+    journal: () => {}, log: () => {}, hearingRange: 32, isOnline: () => true, waitingFrom: () => false,
+  });
+  const told: string[][] = [];
+  const village = { tellIfPlotsChanged: () => {}, told: (names: readonly string[]) => { told.push([...names]); } };
+  const { runner, memory } = stepRunnerFor(runtime, { username: "Theo" }, undefined, undefined, { village, relations }, { chestBoard });
+  memory.claims.push({ owner: "Ayla", kind: "area", pending: false, dimension: runtime.snapshot.dimension, min: { x: 0, y: 60, z: 0 }, max: { x: 10, y: 70, z: 10 }, sign: { x: 0, y: 64, z: 0 }, lines: ["Ayla's shop"] });
+  const step = stepSchema.parse({ skill: "ask_chest", owner: "Ayla", op: "take", items: [{ item: "bread", count: 3 }], say: "Could I take 3 bread, Ayla?" });
+  const run = await runner.runChosenStep(newWork({ text: "borrow bread", requester: null, purpose: "farming" }), decision(step), await runtime.status());
+  assert.equal(run.result.status, "done", JSON.stringify(run.result));
+  assert.deepEqual(told, [["Ayla"]]);
 });

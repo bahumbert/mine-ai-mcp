@@ -59,5 +59,6 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
     if (!sent) takeBack();
   }
   context.recordOwnWhisper?.(step.say, owner);
+  context.tellCard?.(owner);
   return { status: "done", detail: `asked "${owner}" to take ${describeItemList(items)}: no answer yet` };
 }
