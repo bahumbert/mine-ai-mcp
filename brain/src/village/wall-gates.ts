@@ -1,8 +1,7 @@
-// The gate columns of the village land's wall line (collaboration S5, the walls): one gate per side wanted, the fallback
-// gate, and one gate per part of the land that no gate reaches.
+// The gate columns of the village land's wall line (collaboration S5, the walls): one gate per side a door is nearest, one
+// gate per box that wants a way out, the fallback gate, and one gate per part of the land that no gate reaches.
 import type { PlotBox } from "../../../src/world/plots.ts";
 import {
-  type Bounds,
   byZThenX,
   type Column,
   columnKey,
@@ -30,7 +29,7 @@ export type GateInput = {
   standing: readonly Column[];
   /** Keys ("x,z") of barrier columns: old walls that shut a part of the land off. */
   barriers: ReadonlySet<string>;
-  /** The door of the home, the fallback gate's reference. */
+  /** The door of the home: the fallback gate's reference, and the walk's start when no door is given. */
   homeDoor: Column;
 };
 
@@ -76,26 +75,6 @@ function nearestWallSide(point: Column, wall: ReadonlyMap<EdgeSide, readonly Col
   return best;
 }
 
-/** The sides of the land a box touches. */
-function touchedSides(box: PlotBox, bounds: Bounds): EdgeSide[] {
-  const sides: EdgeSide[] = [];
-  if (box.min.z === bounds.minZ) sides.push("north");
-  if (box.max.z === bounds.maxZ) sides.push("south");
-  if (box.min.x === bounds.minX) sides.push("west");
-  if (box.max.x === bounds.maxX) sides.push("east");
-  return sides;
-}
-
-/** The middle of a box's edge on `side`, as a column of that edge. */
-function edgeMiddle(box: PlotBox, side: EdgeSide): Column {
-  const midX = Math.floor((box.min.x + box.max.x) / 2);
-  const midZ = Math.floor((box.min.z + box.max.z) / 2);
-  if (side === "north") return { x: midX, z: box.min.z };
-  if (side === "south") return { x: midX, z: box.max.z };
-  if (side === "west") return { x: box.min.x, z: midZ };
-  return { x: box.max.x, z: midZ };
-}
-
 /**
  * Whether a gate at a column leads out of the village, the one rule of an exit (a new gate's place, a standing gate's
  * worth): the column is on the line, with an interior 4-neighbour (land, not line, not a barrier: the gate's inward
@@ -108,34 +87,30 @@ export function isExit(column: Column, shape: Shape, lineKeys: ReadonlySet<strin
   return lineKeys.has(columnKey(column)) && interior && neighbours.some((key) => shape.outside.has(key));
 }
 
-/** The sides of the land, as the walls of the line give them (a door's side) and as the bounding box's edges do (a want). */
-type Frame = { bounds: Bounds; wall: ReadonlyMap<EdgeSide, readonly Column[]> };
+/** The sides of the land, as the walls of the line give them: a door's side is the wall it is nearest. */
+type Frame = { wall: ReadonlyMap<EdgeSide, readonly Column[]> };
 
-/** The sides wanted: those of the doors (the wall each is nearest) and those of the boxes that want a way out. */
+/** The sides wanted: those of the doors (the wall each is nearest). */
 function wantedSides(input: GateInput, frame: Frame): Set<EdgeSide> {
   const wanted = new Set<EdgeSide>();
   for (const door of input.doors) {
     const side = nearestWallSide(door, frame.wall);
     if (side !== undefined) wanted.add(side);
   }
-  for (const box of input.wanting) for (const side of touchedSides(box, frame.bounds)) wanted.add(side);
   return wanted;
 }
 
-/** The wanting boxes in a fixed order, so the reference of a side does not depend on the input order. */
+/** The wanting boxes in a fixed order, so the gates do not depend on the input order. */
 function sortedWanting(boxes: readonly PlotBox[]): PlotBox[] {
   return [...boxes].sort((a, b) => a.min.z - b.min.z || a.min.x - b.min.x || a.max.z - b.max.z || a.max.x - b.max.x);
 }
 
-/** The point a side's gate is placed near: the first door on that side, else the edge of the first box wanting it. */
+/** The point a side's gate is placed near: the first door on that side (a side is wanted only through a door). */
 function referenceOf(side: EdgeSide, input: GateInput, frame: Frame): Column | undefined {
-  const door = input.doors.filter((d) => nearestWallSide(d, frame.wall) === side).sort(byZThenX)[0];
-  if (door !== undefined) return door;
-  const box = sortedWanting(input.wanting).find((b) => touchedSides(b, frame.bounds).includes(side));
-  return box === undefined ? undefined : edgeMiddle(box, side);
+  return input.doors.filter((d) => nearestWallSide(d, frame.wall) === side).sort(byZThenX)[0];
 }
 
-/** The gate of one side: the open level column of that side nearest its reference (the door, or the edge's middle). */
+/** The gate of one side: the open level column of that side nearest its door. */
 function sideGate(side: EdgeSide, input: GateInput, frame: Frame, opens: readonly Column[], sideOf: (c: Column) => EdgeSide | undefined): Column | undefined {
   const reference = referenceOf(side, input, frame);
   if (reference === undefined) return undefined;
@@ -179,9 +154,52 @@ function pocketGates(shape: Shape, lineKeys: ReadonlySet<string>, blocked: Reado
 }
 
 /**
- * The new gates of the land: one per side wanted and not served yet, one at the level column nearest the home door
- * when nothing is wanted and no standing gate leads out, and one per part of the land (cut by the barriers) that no
- * gate reaches. A standing gate counts only where it leads out (isExit). Returns the new gates, sorted by column.
+ * The walk from the doors: the 4-neighbour steps to each land column that is neither wall line nor barrier, breadth
+ * first (a door's own column is 0). A column no walk reaches is absent from the map.
+ */
+function walkFrom(doors: readonly Column[], shape: Shape, lineKeys: ReadonlySet<string>, blocked: ReadonlySet<string>): Map<string, number> {
+  const walk = new Map<string, number>();
+  const walkable = (column: Column) => shape.landKeys.has(columnKey(column)) && !lineKeys.has(columnKey(column)) && !blocked.has(columnKey(column));
+  let frontier = uniqueColumns(doors);
+  for (const door of frontier) walk.set(columnKey(door), 0);
+  for (let distance = 1; frontier.length > 0; distance++) {
+    const reached = frontier.flatMap((cell) => FOUR.map((delta) => step(cell, delta)));
+    frontier = uniqueColumns(reached.filter((column) => walkable(column) && !walk.has(columnKey(column))));
+    for (const column of frontier) walk.set(columnKey(column), distance);
+  }
+  return walk;
+}
+
+/** The columns of a list, each once, in the order they first come. */
+function uniqueColumns(columns: readonly Column[]): Column[] {
+  return [...new Map(columns.map((column) => [columnKey(column), column])).values()];
+}
+
+/** A column's walk: the smallest walk among its 4 neighbours, none of them reached counting as the longest (Infinity). */
+function walkOf(column: Column, walk: ReadonlyMap<string, number>): number {
+  return Math.min(...FOUR.map((delta) => walk.get(columnKey(step(column, delta))) ?? Infinity));
+}
+
+/**
+ * The gate of a box that wants a way out: none when a gate already lies in the box (`has`: the standing exits and the
+ * gates chosen so far), else the open level column of the box with the shortest walk from a door (ties: byZThenX).
+ */
+function boxGate(box: PlotBox, has: readonly Column[], opens: readonly Column[], walk: ReadonlyMap<string, number>): Column | undefined {
+  const inBox = (c: Column) => c.x >= box.min.x && c.x <= box.max.x && c.z >= box.min.z && c.z <= box.max.z;
+  if (has.some(inBox)) return undefined;
+  const candidates = opens.filter(inBox);
+  return [...candidates].sort((a, b) => {
+    const walkA = walkOf(a, walk);
+    const walkB = walkOf(b, walk);
+    return walkA === walkB ? byZThenX(a, b) : walkA < walkB ? -1 : 1;
+  })[0];
+}
+
+/**
+ * The new gates of the land: one per side a door is nearest and not served yet, one per box that wants a way out and
+ * has no gate in it (the open column with the shortest walk from a door), one at the level column nearest the home door
+ * when no door side is wanted and no gate or standing gate leads out, and one per part of the land (cut by the barriers)
+ * that no gate reaches. A standing gate counts only where it leads out (isExit). Returns the new gates, sorted by column.
  */
 export function gateColumns(input: GateInput): Gate[] {
   const shape = shapeOf(input.boxes);
@@ -191,10 +209,11 @@ export function gateColumns(input: GateInput): Gate[] {
   const exits = (c: Column) => isExit(c, shape, lineKeys, blocked);
   const opens = input.line.filter((c) => input.levels.has(columnKey(c)) && exits(c)).sort(byZThenX);
   const sideOf = (c: Column) => sideOfLine(c, shape.outside);
-  const frame: Frame = { bounds: shape.bounds, wall: wallBySide(input.line, sideOf) };
+  const frame: Frame = { wall: wallBySide(input.line, sideOf) };
   const wanted = wantedSides(input, frame);
   const standingExits = input.standing.filter(exits);
   const served = new Set(standingExits.map(sideOf).filter((side): side is EdgeSide => side !== undefined));
+  const walk = walkFrom(input.doors.length > 0 ? input.doors : [input.homeDoor], shape, lineKeys, blocked);
 
   const gates: Column[] = [];
   for (const side of SIDES) {
@@ -202,13 +221,17 @@ export function gateColumns(input: GateInput): Gate[] {
     const gate = sideGate(side, input, frame, opens, sideOf);
     if (gate !== undefined) gates.push(gate);
   }
-  if (wanted.size === 0 && standingExits.length === 0) {
+  for (const box of sortedWanting(input.wanting)) {
+    const gate = boxGate(box, [...standingExits, ...gates], opens, walk);
+    if (gate !== undefined) gates.push(gate);
+  }
+  if (wanted.size === 0 && gates.length === 0 && standingExits.length === 0) {
     const near = [...opens].sort((a, b) => dist2(a, input.homeDoor) - dist2(b, input.homeDoor) || byZThenX(a, b))[0];
     if (near !== undefined) gates.push(near);
   }
   gates.push(...pocketGates(shape, lineKeys, blocked, opens, [...standingExits, ...gates]));
-  // The map keeps one gate per column; the pocket walk never adds a gate that is already in `gates`, so it never meets a duplicate.
-  return [...new Map(gates.map((c) => [columnKey(c), c])).values()].sort(byZThenX).flatMap((c) => gateAt(c, sideOf));
+  // A column can be chosen twice (a side's gate and a box's gate): each column is kept once.
+  return uniqueColumns(gates).sort(byZThenX).flatMap((c) => gateAt(c, sideOf));
 }
 
 /** The columns of `keys` reachable from `start` by 4-neighbour steps; marks them in `seen`. */

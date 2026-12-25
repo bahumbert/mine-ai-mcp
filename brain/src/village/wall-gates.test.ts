@@ -26,17 +26,6 @@ function gateCells(input: GateInput): Column[] {
   return gateColumns(input).map(({ x, z }) => ({ x, z }));
 }
 
-test("gateColumns: a door nearest the north side gives one north gate at its column; a farm edge on the east gives one east gate at the middle of the edge", () => {
-  const farm = box(11, -6, 23, 6);
-  const cases: ReadonlyArray<readonly [string, Column[], Column[]]> = [
-    ["north door", gateCells(gateInput([home(HOST)], { doors: [{ x: -3, z: -8 }] })), [{ x: -3, z: -10 }]],
-    ["east farm", gateCells(gateInput([home(HOST), farm], { wanting: [farm] })), [{ x: 23, z: 0 }]],
-  ];
-  for (const [label, gates, expected] of cases) {
-    assert.deepEqual(gates, expected, label);
-  }
-});
-
 test("gateColumns: a gate has its id, its side and its column", () => {
   const gates = gateColumns(gateInput([home(HOST)], { doors: [{ x: -3, z: -8 }] }));
   assert.deepEqual(gates, [{ id: "gate north -3,-10", side: "north", x: -3, z: -10 }]);
@@ -105,15 +94,41 @@ test("gateColumns: a door's side is the wall it is nearest, not the bounding box
   assert.deepEqual(gateCells(gateInput(boxes, { doors: [{ x: 15, z: 8 }] })), [{ x: 15, z: 10 }]);
 });
 
-test("gateColumns: the gate of a side does not depend on the order of the wanting boxes", () => {
+test("gateColumns: the gates of two farms do not depend on the order of the wanting boxes", () => {
   const f1 = box(11, -10, 23, 2);
   const f2 = box(11, 3, 23, 15);
   const boxes = [home(HOST), f1, f2];
   const forward = gateCells(gateInput(boxes, { wanting: [f1, f2] }));
   const backward = gateCells(gateInput(boxes, { wanting: [f2, f1] }));
   assert.deepEqual(backward, forward);
-  // f1 touches the north and east sides, f2 the east and south: three sides, one gate each.
-  assert.equal(forward.length, 3, `gates: ${JSON.stringify(forward)}`);
+  // Each farm takes one gate on its own edge: f1 at its north-west corner column, f2 on its west edge nearest the home's walk.
+  assert.deepEqual(forward, [{ x: 11, z: -10 }, { x: 11, z: 11 }]);
+});
+
+test("gateColumns: a farm wanting a way out is served by a standing gate that leads out or a door's gate in its box; else it takes one gate on its own edge at the shortest walk from any door, and with no open column no farm gate (the fallback applies)", () => {
+  const farm = box(11, -6, 23, 6);
+  const boxes = [home(HOST), farm];
+  const levels = new Set(wallLine(boxes).filter((c) => !(c.z === -6 && c.x > 10)).map(columnKey));
+  const noFarmColumn = new Set(wallLine(boxes).filter((c) => c.x <= 10).map(columnKey));
+  const farmWest = new Set<string>();
+  for (let z = -5; z <= 5; z++) farmWest.add(`11,${z}`);
+  const eastShut = new Set<string>();
+  for (let z = -3; z <= 3; z++) eastShut.add(`21,${z}`);
+  const westGap = new Set<string>();
+  for (let z = -5; z <= 3; z++) westGap.add(`11,${z}`);
+  const cases: ReadonlyArray<readonly [string, GateInput, Column[]]> = [
+    ["a standing gate that leads out", gateInput(boxes, { wanting: [farm], standing: [{ x: 23, z: 0 }] }), []],
+    ["no door: one gate on the farm's own edge", gateInput(boxes, { wanting: [farm] }), [{ x: 11, z: -6 }]],
+    ["a door's gate in the box serves it", gateInput(boxes, { wanting: [farm], doors: [{ x: 18, z: 0 }], barriers: eastShut }), [{ x: 23, z: 0 }]],
+    ["a door's gate on the north side", gateInput(boxes, { wanting: [farm], doors: [{ x: -3, z: -8 }] }), [{ x: -3, z: -10 }, { x: 11, z: -6 }]],
+    ["a door's gate on the south side", gateInput(boxes, { wanting: [farm], doors: [{ x: 0, z: 8 }] }), [{ x: 11, z: 6 }, { x: 0, z: 10 }]],
+    ["the walk goes round an old wall", gateInput(boxes, { wanting: [farm], doors: [{ x: -3, z: -8 }], barriers: westGap }), [{ x: -3, z: -10 }, { x: 11, z: 6 }]],
+    ["the walk starts at every door", gateInput(boxes, { wanting: [farm], doors: [{ x: -3, z: -8 }, { x: 0, z: 8 }] }), [{ x: -3, z: -10 }, { x: 11, z: 6 }, { x: 0, z: 10 }]],
+    ["no level column on the north edge", gateInput(boxes, { wanting: [farm], levels }), [{ x: 11, z: 6 }]],
+    ["no open column in the box: the fallback gate at the home door", gateInput(boxes, { wanting: [farm], levels: noFarmColumn }), [{ x: 0, z: -10 }]],
+    ["no walk reaches the farm (barriers on its west edge)", gateInput(boxes, { wanting: [farm], doors: [{ x: -8, z: 0 }], barriers: farmWest }), [{ x: 12, z: -6 }, { x: -10, z: 0 }]],
+  ];
+  for (const [label, input, expected] of cases) assert.deepEqual(gateCells(input), expected, label);
 });
 
 test("gateColumns: a barrier with a new gate in the far part: the far part's gate is on its line", () => {
