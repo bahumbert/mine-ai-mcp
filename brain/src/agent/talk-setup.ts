@@ -11,6 +11,7 @@ import type { Handoff } from "../relations/handoff.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import { rememberOwnLine } from "./chat-history.ts";
 import type { TalkState } from "./chat-routing.ts";
+import type { VillageController } from "../village/controller.ts";
 import { topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
@@ -49,7 +50,7 @@ export function createRelations(host: TalkSetupHost): AgentRelations | null {
 }
 
 /** Its conversations (spec 2026-10-18-conversations-design); null when the brain runs without them. */
-export function createTalks(host: TalkSetupHost, relations: AgentRelations | null): ConversationController | null {
+export function createTalks(host: TalkSetupHost, relations: AgentRelations | null, village: VillageController | null): ConversationController | null {
   const { options } = host;
   const { conversations, persona, localizedChat } = options;
   if (conversations === undefined) return null;
@@ -60,6 +61,7 @@ export function createTalks(host: TalkSetupHost, relations: AgentRelations | nul
     budget: conversations.budget,
     modelFree: conversations.modelFree,
     ...(conversations.waitForModel !== undefined && { waitForModel: conversations.waitForModel }),
+    ...(village !== null && { village }),
     talkRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     localized: localizedChat !== undefined,
     random: options.random ?? Math.random,

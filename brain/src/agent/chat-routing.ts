@@ -199,11 +199,16 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly st
   const agent = isOtherAgent(host, message.username);
   // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by.
   host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
-  // The answer to an offer comes by whisper, naming nobody: it is heard, and joins no conversation (collaboration S1).
-  if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && host.village?.proposedToMe(message.username) === true) return true;
+  // The answer to an offer comes by whisper, naming nobody: it is heard, and joins no conversation (collaboration S1). A
+  // proposing whisper that names me opens a talk with its speaker when I am in none (plan 2026-12-23-collab-s1-move-in
+  // Task 5g); in a talk with another bot it stays as it was.
+  const proposal = message.channel === "whisper" && host.talks?.isMember(message.username) !== true && host.village?.proposedToMe(message.username) === true;
+  const idle = host.talks?.current === null;
+  const namesMe = named.some((name) => name.toLowerCase() === host.options.persona.username.toLowerCase());
+  if (proposal && !(idle && namesMe)) return true;
   // So is the whisper of a bot that asks for items out of my chest, asks me to fetch some, or asks my vote: it joins a
   // conversation only when it names me (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5 and -s4-votes D3).
-  if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username)) && !named.some((name) => name.toLowerCase() === host.options.persona.username.toLowerCase())) return true;
+  if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username)) && !namesMe) return true;
   host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }

@@ -2,6 +2,8 @@
 import { namesWord } from "../llm-mind.ts";
 import type { ChatLine, ConversationFacts, Nearby, OpeningDecision, OpeningInput } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
+import { openingFacts } from "../village/opening.ts";
+import type { VillageController } from "../village/controller.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { ConversationBudget, fallbackGist, maxConversations } from "./budget.ts";
 import { addressed, nearby, pastTalk, playersNear } from "./nearby.ts";
@@ -202,10 +204,14 @@ export class ConversationController {
 
   private async open(kind: ConversationKind, near: readonly Nearby[], o: OpenFacts, calling: boolean, partner: string | null, signal: AbortSignal): Promise<boolean> {
     let decision: OpeningDecision;
+    // A move can be proposed to one of the near, unless the opening trades: its facts are the call's, and the partner it names is the one the board answers.
+    const village = this.deps.village;
+    const shown = village !== undefined && o.intent === undefined ? openingFacts(near.map((n) => n.username), o.snapshot, village) : undefined;
     try {
       decision = await this.deps.mind.openConversation({
         persona: this.deps.persona, kind, near, activity: o.activity, lately: o.lately, lastFailed: o.lastFailed, calling,
         ...(o.intent !== undefined && { intent: o.intent }),
+        ...(shown !== undefined && { village: { facts: shown.facts } }),
         ...(this.deps.relations !== undefined && { relations: this.deps.relations.openingLines(near.map((n) => n.username)) }),
       }, signal);
     } catch (error) {
@@ -224,6 +230,9 @@ export class ConversationController {
       this.deps.budget.give();
       return false;
     }
+    if (shown !== undefined && village !== undefined && decision.village !== undefined && to.some((name) => same(name, shown.partner))) {
+      return this.openProposal(decision, shown.partner, village, o.snapshot, kind, now, wallNow);
+    }
     const waitUntil = calling ? now + CALL_WAIT_MS : undefined;
     const c = openConversation({
       self: this.deps.self, opener: this.deps.self, kind, members: to, topic: decision.topic, planned: decision.length, whisper: false, now, wallNow,
@@ -237,6 +246,28 @@ export class ConversationController {
     // Stamped when the line is sent, not when it is decided: a line heard while it was typed is no answer. A say that failed asks nothing.
     if (asked.length > 0) void said.then(() => this.deps.relations?.asked(asked, decision.asksWhat ?? "something", o.snapshot), () => undefined);
     if (o.intent !== undefined && partner !== null) this.askedAt.set(partner.toLowerCase(), now);
+    this.journal("opened", c, { conversationKind: kind, topic: c.topic, planned: c.planned });
+    return true;
+  }
+
+  /**
+   * An opening that proposes a move to its partner: the board decides the line. Refused (not said, or not whispered), the
+   * opening is not made and its budget slot is given back; said, it is a whisper to the partner, and the record is opened.
+   */
+  private openProposal(decision: OpeningDecision, partner: string, village: Pick<VillageController, "speaking">, snapshot: BotSnapshot, kind: ConversationKind, now: number, wallNow: number): boolean {
+    const line = village.speaking({ say: decision.say, route: "talk", request: "", village: decision.village }, partner, undefined, snapshot);
+    if (!line.whisper) {
+      this.refusal = "the proposal to live together was not sent";
+      this.deps.budget.give();
+      return false;
+    }
+    const c = openConversation({
+      self: this.deps.self, opener: this.deps.self, kind, members: [partner], topic: decision.topic, planned: decision.length, whisper: true, now, wallNow,
+    });
+    this.begin(c, true);
+    this.keep(this.deps.self, line.say, wallNow);
+    lineSaid(c, now);
+    this.deps.speak(line.say, [partner], partner, false).catch(() => undefined);
     this.journal("opened", c, { conversationKind: kind, topic: c.topic, planned: c.planned });
     return true;
   }

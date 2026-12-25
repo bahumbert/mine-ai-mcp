@@ -12,6 +12,7 @@ import { describeGist, describeOpening,gistSystemPrompt, openingSystemPrompt } f
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { askFieldsInstructions, parseAsks, parseGistPartners, tradeInstructions } from "./relations/prompts.ts";
 import { AcceptHold } from "./village/answer-line.ts";
+import { parseVillage } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
 import { warehouseUsage } from "./village/build-as.ts";
@@ -317,7 +318,7 @@ export class LlmMind implements Mind {
   }
 
   async openConversation(input: OpeningInput, signal: AbortSignal): Promise<OpeningDecision> {
-    return this.ask("conversation", this.models.chat, openingSystemPrompt(input.persona, this.localizedChat, input.relations !== undefined), requestParts(describeOpening(input, this.localizedChat)), signal, (json) => {
+    return this.ask("conversation", this.models.chat, openingSystemPrompt(input.persona, this.localizedChat, input.relations !== undefined, input.village !== undefined), requestParts(describeOpening(input, this.localizedChat)), signal, (json) => {
       const reply = openingReplySchema.parse(json);
       // A line is heard as spoken to someone only when it names them (ADR-017): a nameless opening reaches nobody.
       if (reply.open && reply.say.trim() !== "") {
@@ -328,7 +329,9 @@ export class LlmMind implements Mind {
           throw new SendBack(`your line names none of those it is for (${listeners.join(", ")}): they hear it as spoken to them only when it names them, so name the ones you speak to in the line`, "opening-names-none");
         }
       }
-      return { open: reply.open, to: addressees(reply.to), topic: reply.topic.trim(), length: reply.length, say: reply.say.trim(), ...(input.relations !== undefined && parseAsks(reply.asks_of, reply.asks_what)) };
+      // A proposal is read only with the village facts shown, from an opening that opens, and only as "propose" (plan 2026-12-23-collab-s1-move-in Task 5e).
+      const village = input.village !== undefined && reply.open ? parseVillage(reply.village) : null;
+      return { open: reply.open, to: addressees(reply.to), topic: reply.topic.trim(), length: reply.length, say: reply.say.trim(), ...(input.relations !== undefined && parseAsks(reply.asks_of, reply.asks_what)), ...(village?.action === "propose" ? { village } : {}) };
     });
   }
 
@@ -410,7 +413,7 @@ export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat
   return `${personaPrompt(persona)}
 
 ${capabilities(persona)}
-For each message you hear, reply with only a JSON object ${replyExample(persona.preferences !== undefined, shoutField, asked)}.
+For each message you hear, reply with only a JSON object ${replyExample(persona.preferences !== undefined, shoutField, asked, villageOn)}.
 - "spoken_to": first, who the message speaks to (its listeners, never the player who says it), read from the whole message and
   the recent chat: the names it addresses, wherever they are ("${persona.username}, ...", "... thanks ${persona.username}",
   "@Name"), several when its sentences speak to several; ["everyone"] when it speaks to all around ("anyone", "someone",

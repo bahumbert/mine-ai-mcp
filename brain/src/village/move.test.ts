@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { viewBlocksInputSchema } from "#src/actions/view-blocks/contract.ts";
 import { plotBox, plotGap, PLOT_CONTACT, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
+import { stepSchema } from "../actions.ts";
 import { ClaimVisits, visitHouses } from "../agent/claim-visit.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { siteBox } from "../building/house-site.ts";
@@ -207,6 +208,8 @@ test("moveSite: another member's name, a sign's text, is quoted, and beside take
   const room = villageMoveLines(world.move, { ...facts(world), position: { x: 100, y: 64, z: 0 } })?.room ?? "";
   assert.ok(room.includes(` of ${JSON.stringify(hostile)}'s home`), room);
   assert.ok(!room.includes(` of ${hostile}'s`), room);
+  // The ready step to send names the partner's plot, never a sign's text while the partner has a place.
+  assert.match(room, /"beside":"Ayla's home","side":"/u);
   for (const beside of [`${JSON.stringify(hostile)}'s home`, `${hostile}'s home`]) {
     assert.ok(sharedSide(plotBox("home", doorOf(await site(scene({ rows }), { beside }))), plotBox("home", { x: 81, y: 64, z: 0 })) >= PLOT_CONTACT, beside);
   }
@@ -455,7 +458,14 @@ test("villageMoveLines: the partner and the places for your house, at most ROOM_
   const world = scene({ rows });
   const lines = villageMoveLines(world.move, facts(world));
   assert.equal(lines?.partner, PARTNER);
-  assert.match(lines?.room ?? "", /^room for your house: (?:north|north-east|east|south-east|south|south-west|west|north-west) of (?:Ayla|"Theo")'s (?:home|farm), /u);
+  // The lead is a ready step on the first place the line names (the answers walked to the land before building, bench 2026-12-24).
+  const found = /^room for your house \(one "build" step from here walks there itself: (\{[^}]+\}); "template" picks another of your houses; or take "beside" and "side" from another of these places\): (\S+) of ([^,]+), /u.exec(lines?.room ?? "");
+  assert.ok(found, lines?.room ?? "no room line");
+  const [, step = "", side, plot = ""] = found;
+  assert.match(plot, /^(?:Ayla|"Theo")'s (?:home|farm)$/u);
+  // Sent as it stands, the step is one `build` takes: no placeholder in it.
+  assert.equal(stepSchema.safeParse(JSON.parse(step)).success, true, step);
+  assert.deepEqual(JSON.parse(step), { skill: "build", own: true, beside: plot, side });
   assert.equal((lines?.room ?? "").split(", ").length, ROOM_PLACES);
   const everywhere = claim({ x: -100, y: 0, z: -100 }, { x: 200, y: 200, z: 100 });
   assert.deepEqual(villageMoveLines(world.move, facts(world, { claims: [everywhere] })), { partner: PARTNER, room: null });

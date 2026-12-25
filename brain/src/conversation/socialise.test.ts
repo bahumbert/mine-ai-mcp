@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { ConversationBudget, ConversationController } from "./controller.ts";
+import type { ControllerDeps } from "./types.ts";
 import { monotonicClock, pickPartner, realClock, socialise, type Clock } from "./socialise.ts";
 
 const OPEN = { open: true, to: ["Theo"], topic: "the mine", length: "medium", say: "Theo! Got a minute?" };
+/** The opening that proposes a move to Theo (collaboration S5): posted by whisper when the village says so, else said. */
+const PROPOSE = { ...OPEN, say: "Theo, shall we live together?", village: { action: "propose" } };
 const limits = { openingDistance: 16, talkRange: 64, maxMinutes: 6 };
 /** The slice the fake clock moves in while a test waits for a state (the runtime fake's own wait is 1 ms). */
 const SLICE_MS = 50;
@@ -19,7 +22,7 @@ async function advanceUntil(clock: FakeClock, condition: () => boolean, maxMs = 
   }
 }
 
-function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"]) {
+function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], village?: ControllerDeps["village"]) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players };
   const { chat, mind } = scriptedMind();
@@ -29,10 +32,14 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"]) 
   const wall = { offset: 0 };
   // Free for the opening call; once a talk runs the queue is "full", so its end takes the topic as the gist.
   const budget = new ConversationBudget(2);
+  // Each talk's end: its reason and its line count, as journaled.
+  const ended: { reason: string; lines: number }[] = [];
   const talks = new ConversationController({
     self: "Ayla", persona: testPersona(), mind, budget, modelFree: () => talks.current === null, talkRange: 64, localized,
-    random: () => 0, now: () => now, wallNow: () => now + wall.offset, speak: async (text, _to, _whisperTo, shout) => { spoken.push({ text, shout }); }, journal: () => undefined,
+    random: () => 0, now: () => now, wallNow: () => now + wall.offset, speak: async (text, _to, _whisperTo, shout) => { spoken.push({ text, shout }); },
+    journal: (e) => { if (e.event === "ended") ended.push({ reason: String(e.reason), lines: e.lines ?? -1 }); },
     memorize: () => undefined, log: () => undefined, history: () => [],
+    ...(village !== undefined && { village }),
   });
   const clock: Clock = { now: () => now, sleep: async (ms) => { now += ms; } };
   const controller = new AbortController();
@@ -41,10 +48,12 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"]) 
     context: { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, self: "Ayla" },
     openFacts: { activity: "idle", lately: [], lastFailed: null }, limits, since: extra.since ?? 0, ...(extra.openWaitMs !== undefined && { openWaitMs: extra.openWaitMs }), ...(extra.clock !== undefined && { clock: extra.clock }),
   });
-  return { runtime, chat, talks, spoken, clock, run, controller, budget, wall, now: () => now };
+  return { runtime, chat, talks, spoken, ended, clock, run, controller, budget, wall, now: () => now };
 }
 
 const theoAt = (x: number) => [{ username: "Theo", position: { x, y: 64, z: 0 } }];
+/** A player out of view, as the game lists one: online, with no position. */
+const THEO_FAR = [{ username: "Theo", position: null }];
 
 test("pickPartner prefers the named partner, then the nearest, then the first", () => {
   const snapshot = { ...new FakeRuntime().snapshot, players: [{ username: "Bruno", position: { x: 5, y: 64, z: 0 } }, { username: "Theo", position: { x: 40, y: 64, z: 0 } }] };
@@ -235,4 +244,100 @@ test("a talk that ended since the objective started is the one it came for: the 
   await t.talks.finished();
   assert.deepEqual(await t.run({ since: startedWall }), { status: "done", detail: "talked with Theo: Talked." });
   assert.equal(t.spoken.length, 0, "it opened nothing new");
+});
+
+// Collaboration move-in, Task 5g: a proposal is whispered, and a whisper carries any distance. So a whispered talk with a
+// partner out of earshot is not waited for at their position: the talk runs until its silence or its cap ends it.
+/** A village that offers Theo a move: its line is posted by whisper, or said aloud when `whisper` is false. */
+function villageOffering(whisper: boolean): ControllerDeps["village"] {
+  return {
+    chatInput: () => ({ facts: "Theo's facts.", offered: false, proposable: true }),
+    speaking: (decision) => ({ say: decision.say, whisper }),
+  };
+}
+
+/**
+ * The clock of a running agent: each sleep moves the clock on, then looks at the talks, which is what ends a silent or
+ * capped one. `beforeLook` runs once, at the first look (the partner's answer, say). The controller reads the same clock.
+ */
+function ticking(t: ReturnType<typeof setup>, beforeLook: () => void = () => undefined): Clock {
+  let looked = false;
+  return {
+    now: t.clock.now,
+    sleep: async (ms, signal) => {
+      if (!looked) { looked = true; beforeLook(); }
+      await t.clock.sleep(ms, signal);
+      await t.talks.tick(await t.runtime.status(), signal);
+    },
+  };
+}
+
+test("a whispered proposal to a partner out of earshot is not waited for: the talk the partner answers runs to its silence and reads done, with no walk or follow", async () => {
+  const t = setup(true, THEO_FAR, villageOffering(true));
+  t.chat.reply(PROPOSE, { gist: "Talked." });
+  const result = await t.run({ clock: ticking(t, () => t.talks.heard("Theo", "Yes, let us do that.", ["Ayla"], "whisper")) });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^talked with Theo/u);
+  assert.equal(t.spoken[0]?.shout, false, "the proposal is whispered, not shouted");
+  assert.equal(t.talks.current, null, "the routine reports only once the talk is over");
+  assert.deepEqual(t.ended.map((e) => e.reason), ["silence"], "the talk ended by its silence");
+  assert.equal(t.ended[0]?.lines, 2, "the opening and the partner's answer are the two lines");
+  assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk, no follow");
+});
+
+test("a whispered proposal nobody answers ends by the silence and reads done", async () => {
+  const t = setup(true, THEO_FAR, villageOffering(true));
+  t.chat.reply(PROPOSE, { gist: "Talked." });
+  const result = await t.run({ clock: ticking(t) });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^talked with Theo/u);
+  assert.equal(t.talks.current, null, "the routine reports only once the talk is over");
+  assert.deepEqual(t.ended.map((e) => e.reason), ["silence"], "the talk ended by its silence");
+  assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk, no follow");
+});
+
+test("a whispered talk the partner keeps alive is ended by the routine at its minutes cap", async () => {
+  const t = setup(true, THEO_FAR, villageOffering(true));
+  t.chat.reply(PROPOSE, { gist: "Talked." });
+  const started = t.now();
+  const clock: Clock = { now: t.clock.now, sleep: async (ms, signal) => {
+    await t.clock.sleep(ms, signal);
+    if (t.talks.current !== null) t.talks.heard("Theo", "still here", ["Ayla"], "whisper");
+    await t.talks.tick(await t.runtime.status(), signal);
+  } };
+  assert.equal((await t.run({ clock })).status, "done");
+  assert.deepEqual(t.ended.map((e) => e.reason), ["cap"], "the routine ends the talk at its minutes cap");
+  assert.ok(t.now() - started >= limits.maxMinutes * 60_000, "the cap is reached only after the minutes bound");
+});
+
+test("an abort while a whispered talk is waited for stops the routine and leaves the talk open", async () => {
+  const t = setup(true, THEO_FAR, villageOffering(true));
+  t.chat.reply(PROPOSE);
+  assert.deepEqual(await t.run({ clock: ticking(t, () => t.controller.abort()) }), { status: "stopped" });
+  assert.notEqual(t.talks.current, null, "the talk is left open for the next routine");
+});
+
+for (const [where, players] of [["out of earshot", THEO_FAR], ["within earshot", theoAt(3)]] as const) {
+  test(`a whisper of a partner ${where} that opens the talk while the model thinks: the routine says no line of its own and reads talked, not "nothing to say"`, async () => {
+    const t = setup(true, [...players], villageOffering(true));
+    const release = t.chat.hold();
+    t.chat.reply(PROPOSE, { gist: "Talked." });
+    const running = t.run({ clock: ticking(t) });
+    await until(() => t.chat.requests.length === 1);
+    t.talks.heard("Theo", "Ayla, shall we live together?", ["Ayla"], "whisper");
+    release();
+    const result = await running;
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.match(result.status === "done" ? result.detail : "", /^talked with Theo/u);
+    assert.deepEqual(t.spoken, []);
+  });
+}
+
+test("a shouted call, with a village that could propose but no proposal in the opening, is waited for as before: did not come", async () => {
+  const t = setup(true, THEO_FAR, villageOffering(true));
+  t.chat.reply(OPEN);
+  const result = await t.run({ clock: t.clock });
+  assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
+  assert.equal(t.spoken[0]?.shout, true, "the call is shouted");
+  assert.equal(t.talks.current, null, "the record ended out_of_range");
 });

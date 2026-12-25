@@ -96,11 +96,11 @@ export function answersAsked(input: ChatInput): AnswerField[] {
 /**
  * The reply example of the chat system prompt: every key the model is to write, in the order it writes them. The model
  * writes a key reliably only when the example lists it (bench 2026-12-25: a field named by a bullet alone was left out);
- * an asked field stands before "say", so the choice is made first and the words follow it. `work`: a persona with
- * preferences names the work first; `talkFields`: the keys a conversation or a server that limits talk adds.
+ * an asked field and `village` stand before "say", so the choice is made first and the words follow it. `work`: a persona
+ * with preferences names the work first; `talkFields`: the keys a conversation or a server that limits talk adds.
  */
-export function replyExample(work: boolean, talkFields: string, asked: readonly AnswerField[]): string {
-  const answers = asked.map((field) => ` "${field}": null,`).join("");
+export function replyExample(work: boolean, talkFields: string, asked: readonly AnswerField[], villageOn: boolean): string {
+  const answers = [...asked, ...(villageOn ? ["village"] : [])].map((field) => ` "${field}": null,`).join("");
   return `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...",${work ? ` "work": "...",` : ""}${answers} "say": "...",${talkFields} "starts_now": true, "route": "...", "place": "...", "request": "..."}`;
 }
 

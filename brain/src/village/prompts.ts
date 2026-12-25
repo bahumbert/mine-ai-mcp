@@ -27,7 +27,12 @@ export function openOfferLine(proposer: string, mover: "me" | "them"): string {
 
 /** The system prompt's bullet for the `village` field, shown only with the village field (spec D5). */
 export function villageInstructions(): string {
-  return `- "village" (after "route"; only when your line proposes living together, answers an open offer, or cancels a move): {"action": "propose" | "accept" | "refuse" | "cancel", "mover": "me" | "them"}. "mover" is who moves; left out, the one named after "By default" moves.`;
+  return `- "village" (before "say"): null, unless your line proposes living together, answers an open offer, or cancels a move: then {"action": "propose" | "accept" | "refuse" | "cancel", "mover": "me" | "them"}. "mover" is who moves; left out, the one named after "By default" moves. With "propose", "say" asks them to live together, in your own words.`;
+}
+
+/** The opening prompt's bullet for the `village` field: the opening call proposes living together, and its `say` asks it (plan 2026-12-23-collab-s1-move-in Task 5e). */
+export function openingVillageInstructions(): string {
+  return `- "village": null, or {"action": "propose", "mover": "me" | "them"} when your line asks them to live together; "mover" is who moves, left out, the one named after "By default" moves. With it, "say" is that question, in your own words.`;
 }
 
 /**
@@ -50,6 +55,12 @@ function landWords(land: VillageLand): string {
   const home = land.home === "none" ? "no home" : land.home === "temporary" ? "home (a temporary house)" : "home";
   return `${home}, ${land.farms} farms, ${land.pens} pens`;
 }
+
+/**
+ * The facts line's end while this bot could propose: without it, the talk it opened to ask stayed small talk (bench
+ * 2026-12-24). It says only that no proposal is open: a refused or lapsed one may have been made before.
+ */
+export const PROPOSABLE_LINE = `No proposal between you is open: your line can propose it, with "village" "propose".`;
 
 /**
  * The agreement's facts line (spec D5 "chat, facts"): the partner's land with the distance, mine, and who moves by default

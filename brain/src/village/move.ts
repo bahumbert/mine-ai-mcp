@@ -7,7 +7,7 @@ import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { groundedDoor, siteBox } from "../building/house-site.ts";
 import type { HousePlan } from "../building/plan.ts";
-import { namesPlot, placesLine, plotName, plotPlaces, ROOM_PLACES, unreadWork } from "../land/places.ts";
+import { lineOrder, namesPlot, placesLine, plotName, plotPlaces, ROOM_PLACES, unreadWork } from "../land/places.ts";
 import { horizontal, landOutOfReach, nearestPlot, plotOf, sameCentre, sameDimension, spotKey, type Plot, type PlotPlace, type PlotSide } from "../land/plots.ts";
 import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, overlapsOf, type Box } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -350,7 +350,17 @@ export interface MoveLines {
 
 /** The move's end of the `build` usage line, only while a move is pending with places to name (spec 2026-12-23-collab-s1-move-in D5). */
 export function moveUsage(move: MoveLines | undefined): string {
-  return move === undefined || move.room === null ? "" : ` To move beside ${move.partner} give "beside" (a plot of their land) and "side" from the room line, no x y z.`;
+  return move === undefined || move.room === null ? "" : ` To move beside ${move.partner}: "beside" and "side" of a room line place, no x y z or go_to; it walks there.`;
+}
+
+/**
+ * The move's room line lead: a `build` step ready to send on its first place. The answers walked to the partner or to a
+ * spot first, or gave x y z (bench 2026-12-24); the line is shed before the facts, so it can say more than the usage line.
+ * The step holds no placeholder (`template` is a list of ids): without one `build` takes the persona's own small house.
+ */
+function moveRoomLead(beside: string, side: PlotSide): string {
+  const step = JSON.stringify({ skill: "build", own: true, beside, side });
+  return `room for your house (one "build" step from here walks there itself: ${step}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
 }
 
 /** The work input with the move's places (D5) and the warehouse's (S3) after the room line it has; unchanged with none to name. */
@@ -361,8 +371,8 @@ export function withVillageRooms<T extends { readonly room?: string; readonly vi
 }
 
 /**
- * The places the work prompt names while a move is to be made: "room for your house: south of Ayla's home, ..." (places
- * with no row and no claim in them; the ground is judged by the build). Undefined with no move to show: none pending,
+ * The places the work prompt names while a move is to be made: "room for your house (<a ready step>): south of Ayla's
+ * home, ..." (places with no row and no claim in them; the ground is judged by the build). Undefined with no move to show: none pending,
  * the partner away, the house already standing, or begun (`unfinished`: a `build` then goes back to it).
  */
 export function villageMoveLines(state: VillageMoveState | undefined, facts: MoveFacts & { readonly position: Position; readonly houses: readonly KnownPlace[]; readonly unfinished?: UnfinishedHouse | null | undefined }): MoveLines | undefined {
@@ -375,5 +385,10 @@ export function villageMoveLines(state: VillageMoveState | undefined, facts: Mov
   const places = homePlaces(land, facts, facts.position)
     .map((place) => ({ ...place, spots: place.spots.filter((spot) => claimsOver(facts.claims.filter((claim) => sameDimensionName(claim.dimension, facts.dimension)), plotBox("home", spot)).length === 0) }))
     .filter((place) => place.spots.length > 0);
-  return { partner: move.partner, room: placesLine("room for your house", unreadWork(places), (plot) => theirPlotName(land, plot), () => "") };
+  const work = unreadWork(places);
+  // The ready step names the partner's own plot when one has a place: another member's name is a sign's text.
+  const ordered = lineOrder(work);
+  const first = ordered.find((place) => sameOwner(land.owners.get(place.beside.regionId) ?? land.partner, land.partner)) ?? ordered[0];
+  const room = first === undefined ? null : placesLine(moveRoomLead(theirPlotName(land, first.beside), first.side), work, (plot) => theirPlotName(land, plot), () => "");
+  return { partner: move.partner, room };
 }

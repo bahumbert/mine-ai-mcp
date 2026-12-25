@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationFacts, OpeningInput } from "../mind.ts";
 import { testPersona } from "../testing.ts";
+import { openingVillageInstructions } from "../village/prompts.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./prompts.ts";
 
 const facts = (overrides: Partial<ConversationFacts> = {}): ConversationFacts => ({
@@ -56,6 +57,27 @@ test("a call is said to be shouted only where localized chat makes it so", () =>
 
 test("the opening prompt tells the model to name those it speaks to", () => {
   assert.match(openingSystemPrompt(testPersona()), /name those you speak to/iu);
+});
+
+test("with the village field the opening example holds village null before say, and the bullet stands once right before the say bullet", () => {
+  const on = openingSystemPrompt(testPersona(), undefined, false, true);
+  assert.match(on, /"length": "short", "village": null, "say": "\.\.\."\}/u);
+  assert.equal(on.split(openingVillageInstructions()).length - 1, 1, "the bullet once");
+  assert.ok(on.includes(`${openingVillageInstructions()}\n- "say":`), "right before the say bullet");
+});
+
+test("without the village field the opening prompt has no village part", () => {
+  assert.doesNotMatch(openingSystemPrompt(testPersona()), /"village"/u);
+});
+
+test("the opening's village facts sit right before the reason for the talk; without them the user turn is as before", () => {
+  const input: OpeningInput = {
+    persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 10, lastTalk: null }], activity: "idle", lately: [], lastFailed: null, calling: false,
+    village: { facts: "Living together with Theo: their land: no home, 0 farms, 0 pens." },
+  };
+  assert.match(describeOpening(input), /Living together with Theo: their land: no home, 0 farms, 0 pens\.\n\nYou chose to go and talk with them\./u);
+  const plain = describeOpening({ ...input, village: undefined });
+  assert.equal(plain, "Near you:\n- Theo, 10 blocks away; never talked\n\nYou are doing: idle.\n\nYou chose to go and talk with them.");
 });
 
 test("the gist prompt asks for partners only when relations are given", () => {

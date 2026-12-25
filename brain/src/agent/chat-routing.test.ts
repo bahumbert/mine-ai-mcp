@@ -28,7 +28,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { callOffFightOnStop } from "./chat-routing.ts";
 import { newRelation } from "../relations/record.ts";
 import { voteOf } from "../village/vote-fixtures.test.ts";
-import { AYLA_DOOR, DIRK_DOOR, homeAt, plotRow, talk as villageTalk, villager, World } from "../village/village-fixtures.test.ts";
+import { AYLA_DOOR, DIRK_DOOR, friends, homeAt, plotRow, proposed, talk as villageTalk, villager, World } from "../village/village-fixtures.test.ts";
 
 /** The objective rows that put an order on top (taken), typed so their text and requester read as fields. */
 const takenOrders = (events: readonly BrainEvent[]) =>
@@ -1773,3 +1773,52 @@ test("a village of three bots where all answer yes: the newcomer notes its pendi
   assert.deepEqual(ayla.votes.map((event) => event.event), ["vote_opened", "vote_answered", "vote_answered", "vote_closed"]);
   assert.deepEqual([hana, finn, mo].map((bot) => bot.runtime.said), [[], [], []]);
 }));
+
+// Collaboration move-in, Task 5g (plan 2026-12-23-collab-s1-move-in): a whisper that proposes a move and names the bot is
+// heard by an idle bot, so its proposer joins a talk with it. Dirk is the bot; Ayla proposed a move to Dirk.
+function proposingDirk(t: { after(fn: () => Promise<void>): void }, others_: string[]) {
+  const { world, ayla, dirk } = friends();
+  proposed(world, ayla, dirk);
+  const runtime = new FakeRuntime();
+  return { ...journaledAgent(t, runtime, lovesWood("Dirk"), { villageBoard: world.board, conversations: needTalk(), otherAgents: others(...others_) }), runtime };
+}
+
+test("an idle bot hears a whisper that proposes a move and names it: the proposer joins a talk with it, and the chat call reads the line", async (t) => {
+  const { agent, chat, runtime } = proposingDirk(t, ["Ayla"]);
+  chat.reply({ spoken_to: ["Ayla"], say: "Yes, let us do that.", route: "talk", request: "" });
+  runtime.inbox.push({ username: "Ayla", channel: "whisper", message: "Dirk, let us live together", addressed: false });
+  await until(() => runtime.said.length === 1);
+  assert.equal(agent["talks"]?.isMember("Ayla"), true, "the proposer joins the talk");
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /let us live together/u);
+});
+
+test("after that, a whisper of the proposer that names nobody is heard in their talk: its line and the reply go into it", async (t) => {
+  const { agent, chat, runtime } = proposingDirk(t, ["Ayla"]);
+  chat.reply({ spoken_to: ["Ayla"], say: "Yes, let us do that.", route: "talk", request: "" }, { spoken_to: ["Ayla"], say: "Good.", route: "talk", request: "" });
+  runtime.inbox.push({ username: "Ayla", channel: "whisper", message: "Dirk, let us live together", addressed: false });
+  await until(() => runtime.said.length === 1);
+  const before = agent["talks"]?.current?.lines;
+  runtime.inbox.push({ username: "Ayla", channel: "whisper", message: "that is fine", addressed: false });
+  await until(() => runtime.said.length === 2);
+  assert.deepEqual(runtime.said, ["Yes, let us do that.", "Good."]);
+  assert.equal(agent["talks"]?.current?.lines, (before ?? 0) + 2, "the proposer's line and the reply both count in their talk");
+});
+
+test("a proposing whisper that names nobody is answered, and joins no talk", async (t) => {
+  const { agent, chat, runtime } = proposingDirk(t, ["Ayla"]);
+  chat.reply({ spoken_to: ["Ayla"], say: "Yes.", route: "talk", request: "" });
+  runtime.inbox.push({ username: "Ayla", channel: "whisper", message: "let us live together", addressed: false });
+  await until(() => runtime.said.length === 1);
+  assert.equal(agent["talks"]?.current, null, "a line that names nobody opens no talk");
+});
+
+test("a proposing whisper that names the bot does not join its talk with a third bot", async (t) => {
+  const { agent, chat, runtime } = proposingDirk(t, ["Ayla", "Theo"]);
+  chat.reply({ spoken_to: ["Theo"], say: "Hi Theo.", route: "talk", request: "" }, { spoken_to: ["Ayla"], say: "Yes.", route: "talk", request: "" });
+  runtime.inbox.push(say("Theo", "Dirk, hello there"));
+  await until(() => runtime.said.length === 1);
+  assert.equal(agent["talks"]?.isMember("Theo"), true, "the talk is with Theo");
+  runtime.inbox.push({ username: "Ayla", channel: "whisper", message: "Dirk, let us live together", addressed: false });
+  await until(() => runtime.said.length === 2);
+  assert.equal(agent["talks"]?.isMember("Ayla"), false, "the proposer does not join a talk with a third bot");
+});

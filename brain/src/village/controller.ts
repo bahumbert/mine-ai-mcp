@@ -29,7 +29,7 @@ import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
 import { moveHouse } from "./move.ts";
 import { acceptRefusal, defaultMover, type VillageFacts, type VillageOffer } from "./offer.ts";
-import { acceptHint, villageFactsText, voteClashText } from "./prompts.ts";
+import { acceptHint, PROPOSABLE_LINE, villageFactsText, voteClashText } from "./prompts.ts";
 import { VillageRows } from "./rows.ts";
 import { needsVote, type Vote } from "./vote.ts";
 
@@ -161,7 +161,7 @@ export class VillageController implements VillagePeer {
     const pending = this.state.pending;
     if (pending !== null && sameOwner(pending.partner, speaker)) return { facts: this.pendingLine(pending), offered: false };
     if (offer === null && !same(this.knows.offerPartner(), speaker)) return undefined;
-    return { facts: this.factsLine(speaker, this.partnerPosition(speaker, snapshot)), offered: false };
+    return { facts: [this.factsLine(speaker, this.partnerPosition(speaker, snapshot)), ...(offer === null ? [PROPOSABLE_LINE] : [])].join(" "), offered: false, proposable: offer === null };
   }
 
   private offeredInput(offer: VillageOffer, snapshot: BotSnapshot): NonNullable<ChatInput["village"]> {

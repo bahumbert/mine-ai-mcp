@@ -88,9 +88,13 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   }
   let snapshot = await runtime.status();
   let position = positionOf(snapshot, partner);
+  // Their line may open the talk while the model thinks, and the bot's own is then not said: that is the talk it came for.
+  const opened = async (): Promise<boolean> => (await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs)) || talks.isMember(partner);
   if (position === null || manhattan(snapshot.position, position) > limits.talkRange) {
     // Out of earshot: the opening line calls them over, then they are waited for.
-    if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) return signal.aborted ? stopped : noOpening(talks, partner);
+    if (!(await opened())) return signal.aborted ? stopped : noOpening(talks, partner);
+    // A proposal whispered to them carries any distance: they are not waited for at their position (plan 2026-12-23-collab-s1-move-in Task 5g).
+    if (talks.current?.whisper === true) return whisperedTalk(talks, partner, clock, signal, limits.maxMinutes);
     const deadline = clock.now() + CALL_WAIT_MS;
     for (;;) {
       await clock.sleep(WAIT_POLL_MS, signal);
@@ -113,7 +117,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   }
   if (talks.current !== null || signal.aborted) {
     // Opened while they came (or by their own line): nothing more to say first.
-  } else if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) {
+  } else if (!(await opened())) {
     return signal.aborted ? stopped : noOpening(talks, partner);
   }
   if (signal.aborted) return stopped;
@@ -134,7 +138,31 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   await watching;
   if (signal.aborted) return stopped;
   if (result.status === "failed" && talks.current !== null) return result;
-  // The gist may wait for a model slot for minutes: the routine reports with the topic after a few seconds.
+  return reportedTalk(talks, partner, clock, signal);
+}
+
+/**
+ * A whispered talk with a partner out of earshot: no walk and no follow. The talk ends by its silence, which the look at
+ * the talks ends (`tick`), or by the cap, which this routine ends at its own minutes bound; then it reads as talked.
+ */
+async function whisperedTalk(talks: ConversationController, partner: string, clock: Clock, signal: AbortSignal, maxMinutes: number): Promise<SkillResult> {
+  const deadline = clock.now() + Math.max(1, Math.ceil(maxMinutes)) * 60_000;
+  while (talks.current !== null) {
+    if (signal.aborted) return { status: "stopped" };
+    if (clock.now() >= deadline) {
+      talks.end("cap", signal);
+      break;
+    }
+    await clock.sleep(FOLLOW_POLL_MS, signal);
+  }
+  if (signal.aborted) return { status: "stopped" };
+  return reportedTalk(talks, partner, clock, signal);
+}
+
+/**
+ * The gist may wait for a model slot for minutes: the routine reports with the topic after a few seconds (GIST_REPORT_MS).
+ */
+async function reportedTalk(talks: ConversationController, partner: string, clock: Clock, signal: AbortSignal): Promise<SkillResult> {
   const waiting = new AbortController();
   await Promise.race([talks.finished(), clock.sleep(GIST_REPORT_MS, AbortSignal.any([signal, waiting.signal]))]);
   waiting.abort();

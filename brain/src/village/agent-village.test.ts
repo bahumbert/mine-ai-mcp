@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentOptions } from "../agent.ts";
-import { journaledAgent, others, say, spokenTo, stepRunnerFor } from "../agent/agent-fixtures.test.ts";
+import { clockUntil, journaledAgent, onClock, others, say, spokenTo, stepRunnerFor } from "../agent/agent-fixtures.test.ts";
 import { ConversationBudget } from "../conversation/controller.ts";
 import { memoryNote, recall } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -31,7 +31,12 @@ interface ResidentSpec {
   /** The other agents it knows; every other name of the village by default. */
   readonly knows?: readonly string[];
   readonly goal?: string;
+  readonly settings?: ReturnType<typeof testPersona>["settings"];
   readonly options?: Partial<AgentOptions>;
+  /** Scripts its models before its first call. */
+  readonly script?: (tiers: ReturnType<typeof journaledAgent>) => void;
+  /** How its start is waited for: `clockUntil` in a test on the mocked clock. */
+  readonly wait?: (condition: () => boolean) => Promise<void>;
 }
 
 /** One agent with a signed home, listening, on `board`; `names` are the village's bots. */
@@ -46,11 +51,12 @@ async function resident(t: Context, board: VillageBoard, name: string, names: re
   runtime.areas.push(...(spec.rows ?? []));
   for (const [partner, score] of Object.entries(spec.feels ?? {})) runtime.notes.push(memoryNote({ kind: "relation", relation: newRelation(partner, Date.now(), score) }));
   const logs: string[] = [];
-  const persona = { id: name, username: name, displayName: name, ...(spec.goal !== undefined && { goal: spec.goal }) };
+  const persona = { id: name, username: name, displayName: name, ...(spec.goal !== undefined && { goal: spec.goal }), ...(spec.settings !== undefined && { settings: spec.settings }) };
   // Without conversations an agent hears no other agent. No model is free, so none opens a talk by chance and takes a scripted reply.
   const conversations = { budget: new ConversationBudget(2), modelFree: () => false };
   const started = journaledAgent(t, runtime, persona, { villageBoard: board, conversations, otherAgents: others(...(spec.knows ?? rest)), log: (line) => logs.push(line), ...spec.options });
-  await until(() => logs.some((line) => line.startsWith("listening as")));
+  spec.script?.(started);
+  await (spec.wait ?? until)(() => logs.some((line) => line.startsWith("listening as")));
   return { ...started, name, runtime, logs };
 }
 
@@ -59,6 +65,8 @@ type Resident = Awaited<ReturnType<typeof resident>>;
 const newBoard = () => new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
 const villageEvents = (bot: Resident) => bot.events.flatMap((event) => (event.kind === "village" ? [event.event] : []));
 const prompt = (bot: Resident, call: number) => bot.chat.requests[call]?.[1]?.content ?? "";
+/** The user turn of the bot's `call`th goal call. */
+const goalInput = (bot: Resident, call: number) => bot.planner.requests[call]?.[1]?.content ?? "";
 const whisper = (username: string, message: string) => ({ username, channel: "whisper" as const, message, addressed: false });
 
 /** `proposer`'s model proposes while it answers a line of `to`; returns the whisper it sent. */
@@ -437,7 +445,7 @@ for (const [step, told] of [["farm", 1], ["build", 0]] as const) {
   });
 }
 
-for (const [note, hint] of [["offer", /live together with "Dirk", your best friend/u], ["pending", /move beside "Dirk" as you agreed/u], ["no board", null]] as const) {
+for (const [note, hint] of [["offer", /"Dirk", your best friend, does not live with you yet: go and ask them about living together/u], ["pending", /move beside "Dirk" as you agreed/u], ["no board", null]] as const) {
   test(`the goal tier is given the village hint: ${note}`, async (t) => {
     const board = newBoard();
     board.join("Dirk", { bestFriend: () => "Ayla" });
@@ -451,7 +459,7 @@ for (const [note, hint] of [["offer", /live together with "Dirk", your best frie
     planner.reply({ objective: "rest a while" });
     await until(() => planner.requests.length >= 1);
     const asked = planner.requests[0]?.[1]?.content ?? "";
-    if (hint === null) assert.doesNotMatch(asked, /live together with|move beside/u);
+    if (hint === null) assert.doesNotMatch(asked, /about living together|move beside/u);
     else assert.match(asked, hint);
   });
 }
@@ -674,3 +682,50 @@ test("a need that lapses after a part still scores it once; one with nothing giv
     assert.deepEqual(helpScores(ayla), scores);
   }
 });
+
+// Move-in plan Task 5f: a socialising objective whose opening proposes a move to its partner posts it; one the board
+// refuses is not said. Both run real agents on the mocked clock, the partner up first so it has joined the board.
+/** Ayla, with a farm and Dirk its best friend, whose first goal is to go and talk with Dirk; its opening carries `village`. */
+function asker(t: Context, board: VillageBoard, names: readonly string[], wait: ResidentSpec["wait"], village: object) {
+  const { settings } = testPersona();
+  return resident(t, board, "Ayla", names, {
+    door: AYLA_DOOR, feels: { Dirk: 70 }, rows: [plotRow(50, "farm", { x: 0, y: 64, z: 17 }, "Ayla")], goal: "Make a good life here.", wait,
+    // No chance opening: the one opening is the objective's.
+    settings: { ...settings, conversation: { ...settings.conversation, sociability: 0 } },
+    options: { conversations: { budget: new ConversationBudget(2), modelFree: () => true } },
+    script: ({ planner, chat }) => {
+      planner.reply({ objective: "go and ask Dirk about living together", for: "socialising" }, { objective: "rest a while" });
+      chat.reply({ open: true, to: ["Dirk"], topic: "living together", length: "short", say: "Dirk, shall we live side by side?", village });
+    },
+  });
+}
+
+test("a socialising objective whose opening proposes posts the offer, the friend as the mover when none is named: the friend is whispered the line and holds it, and its accept leaves the move pending on both sides", onClock(async (clock, scope) => {
+  const board = newBoard();
+  const names = ["Ayla", "Dirk"];
+  const wait = (condition: () => boolean) => clockUntil(clock, condition);
+  const dirk = await resident(scope, board, "Dirk", names, { door: DIRK_DOOR, feels: { Ayla: 60 }, wait });
+  const ayla = await asker(scope, board, names, wait, { action: "propose" });
+  await wait(() => ayla.runtime.said.length === 1);
+  assert.deepEqual(spokenTo(ayla.runtime), ["Dirk"], `the opening is whispered to its partner\n${ayla.logs.join("\n")}`);
+  assert.equal(board.offerBetween("Ayla", "Dirk")?.mover, "partner", "no mover named: the one with less moves");
+  dirk.chat.reply(reply("accept", "talk"));
+  dirk.runtime.inbox.push(whisper("Ayla", ayla.runtime.said[0]!));
+  await wait(() => notedPending(ayla) && notedPending(dirk));
+  assert.deepEqual([villageEvents(ayla), villageEvents(dirk)], [["proposed", "accepted"], ["accepted"]]);
+}));
+
+test("an opening's proposal the board refuses is not said: the socialising objective fails, and the next goal call has no hint to ask", onClock(async (clock, scope) => {
+  const board = newBoard();
+  board.join("Vex", { bestFriend: () => null });
+  const names = ["Ayla", "Dirk", "Vex"];
+  const wait = (condition: () => boolean) => clockUntil(clock, condition);
+  // Dirk's best friend is Vex, so it is not asked to move for Ayla.
+  const dirk = await resident(scope, board, "Dirk", names, { door: DIRK_DOOR, feels: { Ayla: 65, Vex: 80 }, wait });
+  const ayla = await asker(scope, board, names, wait, { action: "propose", mover: "them" });
+  await wait(() => ayla.planner.requests.length === 2);
+  assert.deepEqual(finished(ayla), [{ outcome: "failed", detail: "had nothing to say to Dirk (the proposal to live together was not sent)" }]);
+  assert.deepEqual([ayla.runtime.said, dirk.chat.requests.length, board.offerBetween("Ayla", "Dirk")], [[], 0, null]);
+  assert.match(goalInput(ayla, 0), /go and ask them about living together/u);
+  assert.doesNotMatch(goalInput(ayla, 1), /go and ask them about living together/u);
+}));

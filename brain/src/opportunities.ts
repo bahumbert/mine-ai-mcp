@@ -98,7 +98,9 @@ const TRADE_OFFER_SHOWN = 5;
 
 /** The pressing hint of a village offer (spec D5): the bot talks to its best friend about living together. */
 export function villageOfferHint(partner: string): string {
-  return `live together with "${partner}", your best friend: talk to them about it; one of you builds beside the other's land and you share farms; each keeps its own house`;
+  // A fact and what can be done about it: whether to go and ask now is the model's choice (Rule #0). It is also read by a
+  // bot with no house or no farm yet, and by one that refused this friend, so it says nothing of work or talks before.
+  return `"${partner}", your best friend, does not live with you yet: go and ask them about living together; one builds beside the other, farms shared, each keeps its house`;
 }
 
 /** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */

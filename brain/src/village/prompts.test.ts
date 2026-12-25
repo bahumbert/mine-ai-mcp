@@ -61,10 +61,13 @@ test("a village decision is read only when the chat input shows the village fiel
   assert.deepEqual(villageReplyFields({ village: { facts: FACTS, offered: true } }, { village: { action: "nope" } }), {});
 });
 
-test("the village field's instructions name the four actions and the mover", () => {
+test("the village field's instructions place it before \"say\", with null as the answer to nothing, the four actions, the mover, and \"say\" asking a proposal", () => {
   const text = villageInstructions();
+  assert.equal(text.split("\n").length, 1);
+  assert.match(text, /^- "village" \(before "say"\): null, unless your line /u);
   assert.match(text, /"action": "propose" \| "accept" \| "refuse" \| "cancel"/u);
   assert.match(text, /"mover": "me" \| "them"/u);
+  assert.match(text, /With "propose", "say" asks them to live together, in your own words\.$/u);
 });
 
 test("the hint stands on the line right under the open-offer line, and no hint line is shown when it is unset", () => {
@@ -122,7 +125,7 @@ test("a need adds its one line to the chat message, right above the new message,
 test("with no village field the chat prompts are byte-equal to today's, and the village field adds only its own text", () => {
   const on = chatSystemPrompt(testPersona(), true, undefined, false, false, true);
   assert.ok(on.includes(villageInstructions()));
-  assert.equal(chatSystemPrompt(testPersona()), on.replace(`${villageInstructions()}\n`, ""));
+  assert.equal(chatSystemPrompt(testPersona()), on.replace(`${villageInstructions()}\n`, "").replace(`"village": null, `, ""));
   assert.ok(!chatText(chatP50()).includes("Living together"));
   assert.equal(chatText(chatP50()), chatText({ ...chatP50(), village: { facts: "", offered: false } }));
 });
@@ -138,7 +141,7 @@ test("the answer fields are one line with each field's values, asked also beside
 
 test("the reply example with the work and talk fields lists the asked field between \"work\" and \"say\"", () => {
   const expected = `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "work": "...", "lend": null, "say": "...", "close": false, "starts_now": true, "route": "...", "place": "...", "request": "..."}`;
-  assert.equal(replyExample(true, ` "close": false,`, ["lend"]), expected);
+  assert.equal(replyExample(true, ` "close": false,`, ["lend"], false), expected);
 });
 
 // The village vote of spec 2026-12-23-collab-s4-votes D2-D6: the line a voter reads, the facts of the two sides and the texts that answer a claim.

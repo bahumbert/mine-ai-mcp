@@ -27,6 +27,30 @@ test("chatInput offers the village to the best friend only: not the second frien
   assert.equal(ayla.controller.chatInput("Steve", ayla.snapshot()), undefined);
 });
 
+test("the facts line says it can be proposed only while no proposal is open: not to the proposer, the one asked, or a pair that agreed", async () => {
+  const { world, ayla, dirk } = friends();
+  dirk.controller.told(["Ayla"]);
+  const open = `Members share farms; each keeps its own house. No proposal between you is open: your line can propose it, with "village" "propose".`;
+  const before = ayla.controller.chatInput("Dirk", ayla.snapshot())!.facts;
+  assert.ok(before.endsWith(open), before);
+  proposed(world, ayla, dirk);
+  for (const seen of [ayla.controller.chatInput("Dirk", ayla.snapshot()), dirk.controller.chatInput("Ayla", dirk.snapshot())]) {
+    assert.match(seen!.facts, /^Living together with /u);
+    assert.doesNotMatch(seen!.facts, /can propose it/u);
+  }
+  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", dirk.controller.chatInput("Ayla", dirk.snapshot())?.seenOfferId, dirk.snapshot());
+  assert.doesNotMatch(ayla.controller.chatInput("Dirk", ayla.snapshot())!.facts, /can propose it/u);
+});
+
+test("the facts line stays true for the bot that refused: it claims no open proposal, not that none was ever made", async () => {
+  const { world, ayla, dirk } = friends();
+  const { seen } = proposed(world, ayla, dirk);
+  await dirk.controller.answer(talk({ action: "refuse" }, "No."), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+  const facts = dirk.controller.chatInput("Ayla", dirk.snapshot())!.facts;
+  assert.ok(facts.endsWith(`No proposal between you is open: your line can propose it, with "village" "propose".`), facts);
+});
+
 test("two friends at the same shown score are a tie, broken by the nearer home, not by the drift of their records", () => {
   const world = new World(["Ayla", "Dirk", "Tom"]);
   const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70.2, Tom: 69.8 } });

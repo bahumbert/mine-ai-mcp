@@ -1714,6 +1714,31 @@ test("openConversation reads the opening reply", async () => {
   assert.deepEqual(await mind.openConversation(opening(), signal), { open: false, to: [], topic: "", length: "short", say: "" });
 });
 
+test("an opening's prompt shows the village field and facts only when given them, and its proposal is read only then, from an opening that opens, with action propose", async () => {
+  const facts = "Living together with Theo: their land: no home, 0 farms, 0 pens. Yours: no home, 0 farms, 0 pens. By default the one with less moves: you.";
+  const proposal = { open: true, to: ["Theo"], topic: "the village", length: "short", say: "Theo, shall we live together?", village: { action: "propose", mover: "me" } };
+  const withFacts = { ...opening(), village: { facts } };
+  const { chat, mind } = scriptedMind();
+  chat.reply(proposal);
+  assert.deepEqual((await mind.openConversation(withFacts, signal)).village, { action: "propose", mover: "me" });
+  assert.match(chat.requests[0]?.[0]?.content ?? "", /"length": "short", "village": null, "say"/u);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Living together with Theo: their land: no home/u);
+  const decisionOf = async (reply: object, input: ReturnType<typeof opening> & { village?: { facts: string } } = withFacts) => {
+    const scripted = scriptedMind();
+    scripted.chat.reply(reply);
+    return (await scripted.mind.openConversation(input, signal)).village;
+  };
+  assert.equal(await decisionOf({ ...proposal, village: null }), undefined, "null is no proposal");
+  assert.equal(await decisionOf({ ...proposal, village: "propose" }), undefined, "a string is no proposal");
+  assert.equal(await decisionOf({ ...proposal, village: { action: "accept" } }), undefined, "only a propose is carried");
+  assert.equal(await decisionOf({ ...proposal, open: false }), undefined, "an opening that does not open proposes nothing");
+  assert.equal(await decisionOf(proposal, opening()), undefined, "without the village facts no proposal is carried");
+  const plain = scriptedMind();
+  plain.chat.reply(proposal);
+  await plain.mind.openConversation(opening(), signal);
+  assert.doesNotMatch(plain.chat.requests[0]?.[0]?.content ?? "", /"village"/u, "the prompt has no village field without the facts");
+});
+
 test("an opening with a length that does not exist gets one repair round", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply({ open: true, to: ["Theo"], topic: "x", length: "epic", say: "hi Theo" }, { open: true, to: ["Theo"], topic: "x", length: "long", say: "hi Theo" });
@@ -2394,6 +2419,27 @@ for (const [shown, question, keys] of [
     assert.equal(openGrant, plain, "an open grant asks nothing: its \"stop\" is offered by the user line alone, as before");
   });
 }
+
+const PREFERENCES = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } as const;
+
+for (const [who, preferences, before] of [
+  ["a persona with preferences", PREFERENCES, `"work": "...",`],
+  ["one without", undefined, `"language": "...",`],
+] as const) {
+  test(`with the village field, the reply example of ${who} lists "village" right before "say", after any asked field`, () => {
+    const persona = testPersona(preferences === undefined ? {} : { preferences });
+    const system = (asked: readonly "vote"[]): string => chatSystemPrompt(persona, true, undefined, false, false, true, asked);
+    assert.ok(system([]).includes(`${before} "village": null, "say": "...",`), system([]));
+    assert.ok(system(["vote"]).includes(`${before} "vote": null, "village": null, "say": "...",`), system(["vote"]));
+  });
+}
+
+test("a reply that holds \"village\": null, as the example writes it, gives a decision with no village", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "ok", village: null });
+  const decision = await mind.chat({ ...chatInput("Ayla, hi"), village: { facts: "Living together with Theo.", offered: false } }, signal);
+  assert.equal("village" in decision, false);
+});
 
 test("a chat with a need shows its line in the user message and the reply's help comes back on the decision; with no need shown the help is dropped", async () => {
   const { chat, mind } = scriptedMind();

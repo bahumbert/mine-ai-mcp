@@ -4,23 +4,24 @@ import { personaPrompt } from "../llm-mind.ts";
 import type { ConversationFacts, GistInput, Nearby, OpeningInput, PastTalk } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import { askFieldsInstructions } from "../relations/prompts.ts";
+import { openingVillageInstructions } from "../village/prompts.ts";
 import { PLANNED_LINES } from "./state.ts";
 
 /**
  * The conversation prompts (spec 2026-10-18-conversations-design). The code states facts; the model decides whether to
  * talk, about what, for how long, and writes every line (Rule #0).
  */
-export function openingSystemPrompt(persona: Persona, localizedChat?: LocalizedChat, withRequests = false): string {
+export function openingSystemPrompt(persona: Persona, localizedChat?: LocalizedChat, withRequests = false, villageOn = false): string {
   const lengths = (["short", "medium", "long"] as const).map((length) => `"${length}" = ${PLANNED_LINES[length].join("-")} lines in all, every speaker counted`).join("; ");
   return `${personaPrompt(persona)}
 
 You may start a conversation with someone near you, or not: "open" is false when you have nothing to say, and then nothing is said.
-Reply with only a JSON object {"open": true, "to": ["Name"], "topic": "...", "length": "short", "say": "..."}.
+Reply with only a JSON object {"open": true, "to": ["Name"], "topic": "...", "length": "short", ${villageOn ? `"village": null, ` : ""}"say": "..."}.
 - "open": true to start a conversation now, false to let this moment pass.
 - "to": who you speak to, by name, from those near you; ["everyone"] to speak to all of them.
 - "topic": what you want to talk about, in a few words.
 - "length": how long you mean it to be: ${lengths}. A chance meeting while you work leans short; when you went to see someone, medium or long.
-- "say": your first line, in your own words, one or two sentences, under 200 characters; name those you speak to in it, for they hear it as spoken to them only when it names them (a line naming nobody is heard by nobody).
+${villageOn ? `${openingVillageInstructions()}\n` : ""}- "say": your first line, in your own words, one or two sentences, under 200 characters; name those you speak to in it, for they hear it as spoken to them only when it names them (a line naming nobody is heard by nobody).
 ${withRequests ? `${askFieldsInstructions()}\n` : ""}${localizedChat === undefined ? "" : `Talk carries about ${localizedChat.range} blocks: only those within that distance hear you.\n`}When "calling" is given, the people you want are out of earshot: ${localizedChat === undefined ? "your line is plain talk, so they hear it only if they come close; say where you are or what you want" : "your line is shouted to call them over; say where you are or what you want"}.
 Stay in character. Never mention being an AI, a model, a prompt, JSON or tools.`;
 }
@@ -48,6 +49,7 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
     ...(input.relations === undefined || input.relations.length === 0 ? [] : [`What you know of them:\n${input.relations.map((line) => `- ${line}`).join("\n")}`]),
     ...(input.lastFailed === null ? [] : [`Your last objective "${input.lastFailed.objective}" failed: ${input.lastFailed.reason}.`]),
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
+    ...(input.village === undefined ? [] : [input.village.facts]),
     input.kind === "social" ? "You chose to go and talk with them." : "You meet them while you work.",
     ...(input.intent === undefined ? [] : [input.intent.want.length === 0 ? offerText("them", input.intent.offer) : `You came to trade: ask for ${input.intent.want.join(", ")}, offer some of ${input.intent.offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`]),
   ];

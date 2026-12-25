@@ -99,6 +99,15 @@ export function isHungrySituation(work: Pick<Work, "situation">): boolean {
   return work.situation?.info.kind === "hungry";
 }
 
+/** What the bot says it is doing (the chat's "Currently doing"): the work on top of its stack with whose it is, then the objectives set aside. */
+export function activityText(stack: readonly Pick<Work, "objective" | "situation">[]): string {
+  const top = stack.at(-1);
+  if (top === undefined) return "idle";
+  const whose = top.situation !== null ? "an event" : top.objective.requester === null && top.objective.errand === undefined ? "your own goal" : `for ${top.objective.requester ?? top.objective.errand?.poster}`;
+  const paused = stack.slice(0, -1).map((work) => JSON.stringify(work.objective.text));
+  return `${JSON.stringify(top.objective.text)} (${whose})${paused.length === 0 ? "" : `; set aside: ${paused.join(", ")}`}`;
+}
+
 /** A decision to run a step. */
 export type StepDecision = Extract<WorkDecision, { readonly kind: "step" }>;
 

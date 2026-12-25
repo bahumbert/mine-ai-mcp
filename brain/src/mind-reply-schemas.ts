@@ -13,5 +13,6 @@ export const openingReplySchema = z.object({
   say: z.string().default(""),
   asks_of: z.unknown().optional(),
   asks_what: z.unknown().optional(),
+  village: z.unknown().optional(),
 });
 export const gistReplySchema = z.object({ gist: z.string().default(""), partners: z.unknown().optional() });

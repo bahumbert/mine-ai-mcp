@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import type { ChatInput } from "./mind.ts";
+import type { ChatInput, OpeningInput } from "./mind.ts";
+import { describeOpening, openingSystemPrompt } from "./conversation/prompts.ts";
 import type { ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { answersAsked } from "./chat-reply.ts";
@@ -65,7 +66,7 @@ test("the work call carries the animals rule only when its animals line says wha
   assert.ok(plain?.user.includes("3 sheep 14 blocks away.") && !plain.user.includes("mutton"), "no uses: today's line");
 });
 
-const MOVE_CLAUSE = ' To move beside Ayla give "beside" (a plot of their land) and "side" from the room line, no x y z.';
+const MOVE_CLAUSE = ' To move beside Ayla: "beside" and "side" of a room line place, no x y z or go_to; it walks there.';
 
 test("the build line and the room line name a pending move, and neither does without one (plan 2026-12-23-collab-s1-move-in Task 6)", async () => {
   const base = { ...workP50(), room: undefined };
@@ -519,7 +520,7 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
   const line = `"${speaker}" asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log (woodcutting: they dislike it, you like it). You hold 9 such requests. Say in "help": "yes" or "no".`;
   const system = chatSystemPrompt(input.persona, true, undefined, false, false, true, answersAsked(input));
   const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
-  assert.ok(system.includes(answerInstructions()) && system.includes(`"help": null, "lend": null, "say"`), "the worst chat carries the answer fields' line and keys");
+  assert.ok(system.includes(answerInstructions()) && system.includes(`"help": null, "lend": null, "village": null, "say"`), "the worst chat carries the answer fields' line and keys");
   assert.equal(PROMPT_BUDGET.chat, 6000);
   assert.ok(fitted.text.includes(line), "the need line is whole");
   assert.ok(fitted.text.includes(facts) && fitted.text.includes(`${openOfferLine(speaker, "them")}\n${hint}`), "the village facts, offer and hint are whole");
@@ -528,6 +529,29 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
   assert.match(fitted.text, /You lent "Ayla_the_builder" 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from your chests, not yet taken/u, "the grant line's wording");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
   console.log(`chat worst with village, both chest lines and a need: ${fitted.estimated}/${room("chat")}, shrunk ${fitted.shrunk.join(", ") || "nothing"}`);
+});
+
+test("the worst opening with village facts, two relation lines and 16-character names fits the conversation budget with nothing shed (plan 2026-12-23-collab-s1-move-in Task 5e)", () => {
+  const partners = ["Theo_the_builder", "Lena_the_builder"];
+  const facts = villageFactsText(partners[0] ?? "", { home: "real", farms: 9, pens: 9 }, { home: "real", farms: 9, pens: 9 }, 99_999, "them");
+  const estimates: number[] = [];
+  // Both calls are measured: a shouted call adds its sentence, so the larger estimate is the worst case.
+  for (const calling of [false, true]) {
+    const input: OpeningInput = {
+      persona: chatWorst().persona, kind: "social", calling, activity: "trading", lastFailed: { objective: "fetch iron_ingot", reason: "no iron in reach" },
+      near: partners.map((username) => ({ username, distance: 3, lastTalk: { with: [username], topic: "the village", gist: filler(200), minutesAgo: 12 } })),
+      lately: [filler(200, "a"), filler(200, "b"), filler(200, "c")],
+      relations: partners.map((partner) => fullRelationLine(partner)),
+      village: { facts },
+    };
+    const system = openingSystemPrompt(input.persona, { range: 64 }, true, true);
+    const fitted = fitPrompt(system, [{ key: "request", maxLevel: 0, render: () => describeOpening(input, { range: 64 }) }], SHRINK_ORDER.conversation, PROMPT_BUDGET.conversation, 3.4);
+    assert.ok(fitted.estimated <= PROMPT_BUDGET.conversation, `calling ${calling}: ${fitted.estimated} tokens against ${PROMPT_BUDGET.conversation}`);
+    assert.deepEqual(fitted.shrunk, [], `calling ${calling}: nothing is shed`);
+    assert.ok(fitted.text.includes(facts), `calling ${calling}: the village facts are whole`);
+    estimates.push(fitted.estimated);
+  }
+  console.log(`opening worst with village facts and two relation lines: calling false/true ${estimates.join("/")} of ${PROMPT_BUDGET.conversation}, worst ${Math.max(...estimates)}`);
 });
 
 test("the worst answer of a fetch that is not run, the ask_help offer and the open need, reaches the next work prompt whole (16-character names, 21-character items)", () => {
@@ -608,7 +632,8 @@ function rawChat(input: ChatInput, tradeOn: boolean, villageOn: boolean): number
   return fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, tradeOn, villageOn), chatParts(input, true), [], Number.POSITIVE_INFINITY, 3.4).estimated;
 }
 
-test("the village text adds at most 210 tokens to the longest chat prompt, with trade on or off (spec D5: about +210 at the longest)", () => {
+// Spec D5 estimated +210; the measured bullet of plan 2026-12-23-collab-s1-move-in Task 5h and its example key make it 236.
+test("the village text adds at most 240 tokens to the longest chat prompt, with trade on or off (spec D5, plan Task 5h)", () => {
   const proposer = "Ayla_the_builder";
   const facts = villageFactsText(proposer, { home: "temporary", farms: 9, pens: 9 }, { home: "temporary", farms: 9, pens: 9 }, 99_999, "them");
   const village = { facts, offered: true, proposer, mover: "them" as const, hint: acceptHint("enemy", proposer) ?? "" };
@@ -616,7 +641,7 @@ test("the village text adds at most 210 tokens to the longest chat prompt, with 
   for (const tradeOn of [false, true]) {
     const base: ChatInput = { ...chatWorst(), ...(tradeOn && { relations }) };
     const added = rawChat({ ...base, village }, tradeOn, true) - rawChat(base, tradeOn, false);
-    assert.ok(added <= 210, `trade ${tradeOn ? "on" : "off"}: the village text adds ${added} tokens`);
+    assert.ok(added <= 240, `trade ${tradeOn ? "on" : "off"}: the village text adds ${added} tokens`);
   }
 });
 
@@ -747,7 +772,9 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const partner = "Abcdefghijklmnop";
-  const room = `room for your house: ${Array.from({ length: ROOM_PLACES }, () => `north of ${partner}'s farm 10`).join(", ")}`;
+  const first = JSON.stringify({ skill: "build", own: true, beside: `${partner}'s farm 10`, side: "north-east" });
+  const lead = `room for your house (one "build" step from here walks there itself: ${first}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
+  const room = `${lead}: ${Array.from({ length: ROOM_PLACES }, () => `north-east of ${partner}'s farm 10`).join(", ")}`;
   const input = { ...worst, persona, situation: situationWorst(), villageMove: { partner, room }, wall: longestWallList() };
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageMove: input.villageMove });
   const fitAt = (tokens: number): string => fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, tokens, 3.4).text;

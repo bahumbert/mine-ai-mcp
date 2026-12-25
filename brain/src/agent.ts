@@ -50,7 +50,7 @@ import { wallExtra } from "./village/wall-facts.ts";
 import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
-import { newWork, type Work } from "./agent/work.ts";
+import { activityText, newWork, type Work } from "./agent/work.ts";
 import { DEFAULT_POLL_MS, STARTUP_RETRY_MS } from "./agent/loop-limits.ts";
 import { annotateLine, rememberLine, rememberOwnLine } from "./agent/chat-history.ts";
 import { endTalkNow } from "./agent/end-talk.ts";
@@ -156,8 +156,8 @@ export class Agent {
     this.inbox = new Inbox(options.persona.settings.chatBurstMs, burstLimitsOf(options.persona.settings.chat), monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
     const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout), memorize: (memory) => this.memory.memorize(memory) };
     this.relations = createRelations(setup);
-    this.talks = createTalks(setup, this.relations);
     this.village = createVillage(options, this.memory, this.relations);
+    this.talks = createTalks(setup, this.relations, this.village);
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
     this.conversationLook = new ConversationLook({ options, talks: this.talks, state: this.state, memory: this.memory, stack: this.stack, lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal });
     this.chatHost = {
@@ -246,13 +246,7 @@ export class Agent {
   /** Ends the conversation at once, as a takeover does, and resolves once its memory is saved (`end-talk.ts`). */
   endTalk(): Promise<void> { return endTalkNow(this.talks); }
 
-  get activity(): string {
-    const top = this.stack.at(-1);
-    if (top === undefined) return "idle";
-    const whose = top.situation !== null ? "an event" : top.objective.requester === null && top.objective.errand === undefined ? "your own goal" : `for ${top.objective.requester ?? top.objective.errand?.poster}`;
-    const paused = this.stack.slice(0, -1).map((work) => JSON.stringify(work.objective.text));
-    return `${JSON.stringify(top.objective.text)} (${whose})${paused.length === 0 ? "" : `; set aside: ${paused.join(", ")}`}`;
-  }
+  get activity(): string { return activityText(this.stack); }
 
   async run(signal: AbortSignal): Promise<void> {
     this.runSignal = signal;

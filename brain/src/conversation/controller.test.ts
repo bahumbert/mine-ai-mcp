@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ChatLine, GistPartner, OpeningDecision } from "../mind.ts";
+import type { ChatLine, GistPartner, OpeningDecision, OpeningInput } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { ConversationBudget, ConversationController, maxConversations, type ControllerDeps, type ConversationEvent, type ConversationMemory } from "./controller.ts";
 
 const signal = new AbortController().signal;
-const OPEN = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
+const OPEN: OpeningDecision = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
 
-function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; waitForModel?: ControllerDeps["waitForModel"]; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; memorize?: ControllerDeps["memorize"] } = {}) {
+function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; waitForModel?: ControllerDeps["waitForModel"]; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; memorize?: ControllerDeps["memorize"]; village?: ControllerDeps["village"]; seen?: OpeningInput[] } = {}) {
   const { chat, mind: scripted } = scriptedMind();
-  const mind = options.decision === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async () => options.decision as OpeningDecision });
+  // The openings the mind is asked for are kept in `seen`; `decision`, when given, is what it answers.
+  const mind = options.decision === undefined && options.seen === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async (input: OpeningInput, abort: AbortSignal) => { options.seen?.push(input); return options.decision ?? scripted.openConversation(input, abort); } });
   // `now` is the monotonic reading, the wall time is `now + wallOffset`: a test steps the wall clock by moving `wallOffset`.
   const clock = { now: 1_000_000, wallOffset: 0 };
   const spoken: { text: string; to: readonly string[]; whisperTo: string | null; shout: boolean }[] = [];
@@ -21,7 +22,7 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
   const budget = options.budget ?? new ConversationBudget(2);
   const draw = { value: options.random ?? 0.1 };
   const controller = new ConversationController({
-    self: "Ayla", persona: testPersona(), mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.waitForModel !== undefined && { waitForModel: options.waitForModel }), ...(options.relations !== undefined && { relations: options.relations }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
+    self: "Ayla", persona: testPersona(), mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.waitForModel !== undefined && { waitForModel: options.waitForModel }), ...(options.relations !== undefined && { relations: options.relations }), ...(options.village !== undefined && { village: options.village }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
     ...(options.localized !== undefined && { localized: options.localized }), random: () => draw.value, now: () => clock.now, wallNow: () => clock.now + clock.wallOffset,
     speak: async (text, to, whisperTo, shout) => { spoken.push({ text, to, whisperTo, shout }); await options.sent; },
     journal: (event) => journal.push(event), memorize: options.memorize ?? ((memory) => memories.push(memory)), log: (line) => logs.push(line),
@@ -308,6 +309,76 @@ test("a social opening skips the draw, calls out of earshot with a shout when lo
   plain.chat.reply(OPEN);
   await plain.controller.openSocial("Theo", null, plain.facts(plain.snapshotWith([])), signal);
   assert.equal(plain.spoken[0]?.shout, false);
+});
+
+// Move-in plan Task 5f: an opening that proposes a move to its partner posts it and whispers it, or is not said.
+const PROPOSE: OpeningDecision = { open: true, to: ["Dirk"], topic: "living together", length: "short", say: "Dirk, shall we live together?", village: { action: "propose" } };
+const DIRK_FACTS = "Dirk's facts.";
+const RELATIONS_ASKED: string[] = [];
+const relationsAsking = { blocksFor: () => [], openingLines: () => [], asked: (names: readonly string[]) => { RELATIONS_ASKED.push(...names); }, ended: () => {} };
+
+/** A village that offers Dirk a move: its line is posted (`whisper`) or the board refuses it (`plain`). */
+function villageOffering(answer: "whisper" | "plain") {
+  const speaking: string[] = [];
+  const village = {
+    chatInput: (name: string) => (name === "Dirk" ? { facts: DIRK_FACTS, offered: false, proposable: true } : undefined),
+    speaking: (decision: { say: string; village?: { action: string } }, speaker: string) => { speaking.push(`${speaker}:${decision.village?.action ?? ""}`); return { say: decision.say, whisper: answer === "whisper" }; },
+  };
+  return { village, speaking };
+}
+
+test("an opening that proposes a move to its partner posts it: one whisper to Dirk, a whisper record, no item asked", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const seen: OpeningInput[] = [];
+  RELATIONS_ASKED.length = 0;
+  const t = setup({ localized: true, village, seen, relations: relationsAsking, decision: { ...PROPOSE, asksOf: ["Dirk"], asksWhat: "a fence" } });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.deepEqual(speaking, ["Dirk:propose"], "the board is asked once, for the partner's line");
+  assert.deepEqual(seen[0]?.village, { facts: DIRK_FACTS }, "the opening is given the partner's facts");
+  assert.deepEqual(t.spoken, [{ text: PROPOSE.say, to: ["Dirk"], whisperTo: "Dirk", shout: false }], "whispered, not shouted on a localized server");
+  assert.equal(t.controller.current?.whisper, true);
+  assert.deepEqual(t.controller.current?.members, ["Ayla", "Dirk"]);
+  assert.deepEqual(RELATIONS_ASKED, [], "a proposal asks for no item");
+});
+
+test("a proposal the board will not take is not said: no line, no record, the budget slot free again", async () => {
+  const { village, speaking } = villageOffering("plain");
+  const t = setup({ village, decision: PROPOSE });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  assert.deepEqual(speaking, ["Dirk:propose"]);
+  assert.deepEqual(t.spoken, []);
+  assert.equal(t.controller.current, null);
+  assert.equal(t.budget.active, 0);
+  assert.equal(t.controller.openRefusal, "the proposal to live together was not sent");
+});
+
+test("a proposal whose line does not name its partner is dropped: the line is said as today, the board is not asked", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const t = setup({ village, decision: { ...PROPOSE, to: ["Theo"], say: "Theo! Shall we live together?" } });
+  const near = t.snapshotWith([{ username: "Dirk", position: { x: 10, y: 64, z: 0 } }, { username: "Theo", position: { x: 2, y: 64, z: 0 } }]);
+  assert.equal(await t.controller.maybeOpen(t.facts(near), signal), true);
+  assert.deepEqual(speaking, [], "the board is not asked");
+  assert.deepEqual(t.spoken, [{ text: "Theo! Shall we live together?", to: ["Theo"], whisperTo: null, shout: false }]);
+});
+
+test("an opening that does not open, or that carries a trade intent, asks the board for nothing", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const closed = setup({ village, decision: { ...PROPOSE, open: false } });
+  assert.equal(await closed.controller.openSocial("Dirk", null, closed.facts(closed.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  const seen: OpeningInput[] = [];
+  const trading = setup({ village, seen, decision: PROPOSE });
+  const intent = { kind: "trade" as const, want: ["iron_ingot"], offer: [{ item: "oak_log", count: 32 }] };
+  assert.equal(await trading.controller.openSocial("Dirk", null, { ...trading.facts(trading.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), intent }, signal), true);
+  assert.deepEqual(speaking, [], "no board call");
+  assert.equal(seen[0]?.village, undefined, "a trading opening is given no village facts");
+  assert.deepEqual(trading.spoken, [{ text: PROPOSE.say, to: ["Dirk"], whisperTo: null, shout: false }], "said as a plain line");
+});
+
+test("without a village, the opening input has no village key", async () => {
+  const seen: OpeningInput[] = [];
+  const t = setup({ seen, decision: OPEN });
+  await t.controller.openSocial("Theo", null, t.facts(t.snapshotWith([{ username: "Theo", position: { x: 2, y: 64, z: 0 } }])), signal);
+  assert.equal("village" in (seen[0] ?? {}), false);
 });
 
 test("--max-conversations: default 2, 0 accepted, a negative or fractional value is refused", () => {
