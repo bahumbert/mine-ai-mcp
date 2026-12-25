@@ -1,0 +1,58 @@
+template: ../../templates/flat-single-action.yaml
+
+name: wall-take-down
+tags: [acceptance]
+description: >-
+  Redo of a village wall when a plot is added beside it (plan 2026-12-23-collab-s5-walls Task 21). A walled 13 x 13 square
+  (x 0 to 12) has a gate on its east side at z 6. A second plot (x 13 to 17) is added with its own line: its north, south and
+  east sides are built with 40 cells, its east gate at z 6 is left out. The bot walks from the new plot out through that gate
+  and back in. The square's east side (x 12) is then dug as the old side's noted cells (the gate included, 21 cells standing
+  before). Red: the dig leaves any of those cells standing (a control with the dig skipped went red on that check), the
+  walk from the old land to the new plot is refused or ends short with no dig allowed, the new gate does not read shut
+  after the walks, or the line is not closed after.
+
+players:
+  - name: Actor
+    # Inside the walled square, to build its four sides from the middle.
+    pos: [6.5, -60, 6.5]
+    inventory:
+      - { item: cobblestone, count: 160 }
+      - { item: oak_fence_gate, count: 2 }
+      # The dig of the old side is cobblestone: bare-handed it stalled the dig (run 1: no pickaxe, the goal timed out).
+      - { item: stone_pickaxe, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/wall-stretch.ts]
+
+params:
+  redo:
+    # The square before the plot: 94 cells (47 columns of 2; its east gate column at z 6 is none of the stretches).
+    oldBoxes:
+      - { min: { x: 0, y: -60, z: 0 }, max: { x: 12, y: -57, z: 12 } }
+    oldGates: [{ x: 12, y: -60, z: 6 }]
+    oldCells: 94
+    # The square and the new plot: the new north row x 13 to 17, the south row and the east column (z 1 to 11, the gate
+    # at z 6 left out): 20 columns of 2 cells.
+    newBoxes:
+      - { min: { x: 0, y: -60, z: 0 }, max: { x: 12, y: -57, z: 12 } }
+      - { min: { x: 13, y: -60, z: 0 }, max: { x: 17, y: -57, z: 12 } }
+    newGates: [{ x: 17, y: -60, z: 6 }]
+    newCells: 40
+    # The old side's own column (x 12, z 1 to 11), 2 cells up from each: the gate cell among them; the air above the gate is
+    # skipped. The corners (z 0 and z 12) are the north and south rows' cells and stay (run 2: digging them broke the line).
+    takeDown: { from: { x: 12, y: -60, z: 1 }, to: { x: 12, y: -60, z: 11 }, height: 2 }
+    # The cells of that dig that stand: 10 wall columns of 2 cells (20) and the gate (1); the air above the gate is not one.
+    takeDownCells: 21
+    # Walk targets: the new plot's inside, outside it past its gate, and the old land's inside.
+    newInside: { x: 15, y: -60, z: 6 }
+    outside: { x: 22, y: -60, z: 6 }
+    oldInside: { x: 6, y: -60, z: 6 }
+
+goal:
+  kind: all
+  # 3 x the slowest measured run (test-times.tsv, 10 tps row 106 s): 318 s.
+  timeout: 318
+  goals:
+    - { kind: completion, who: Actor }
