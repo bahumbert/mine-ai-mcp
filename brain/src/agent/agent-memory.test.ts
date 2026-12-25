@@ -387,6 +387,16 @@ test("an own objective carries the purpose the goal tier gave; every step under 
   assert.ok(step?.kind === "step" && step.purpose === "building" && step.activity === "woodcutting", "cut for building");
 });
 
+test("a wall step the open-wall hint leads to records activity building and the purpose its objective gave (walls Task 15 step 2)", async (t) => {
+  const runtime = new FakeRuntime();
+  const { events, planner, action } = journaledAgent(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "close the gap in the village wall", for: "building" }, { objective: "rest", for: "none" });
+  action.reply({ step: { skill: "wall", stretch: "north 40,12", block: "cobblestone" } }, { done: "placed a stretch" });
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "finished"));
+  const step = events.find((event) => event.kind === "step");
+  assert.ok(step?.kind === "step" && step.activity === "building" && step.purpose === "building", "the wall step counts as building for the objective's purpose");
+});
+
 test("an objective that runs a house or farm step is for that work from then on, whatever the goal tier labelled it (run 11)", async (t) => {
   const runtime = new FakeRuntime();
   const { events, planner, action } = journaledAgent(t, runtime, { goal: "live well" });
@@ -970,6 +980,20 @@ test("a member's village wall is read on the home's refresh: a failed read goes 
   // The wall's next pass is due 300 s later (HOME_AREA_READ_MS).
   await memory.refreshHome(runtime, { ...runtime.snapshot }, now + 300_000);
   assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: village_wall ")), "the wall's note is saved");
+});
+
+test("a member's open village wall reaches the goal hints once the home's refresh has read it (walls Task 15)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.areas = memberRows();
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await memory.recallAreas();
+  memory.setHome(homeA);
+  const houseFacts = { houseShortfall: [], smallHouse: [], carriedBlocks: [], cheapHouse: undefined, temporaryHouse: null };
+  const source = { memory, runtime, facts: undefined as never, style: undefined, self: testPersona().username, log: () => undefined };
+  const wallLines = async () => opportunitiesFor(source, await runtime.status(), [], { needs: [], houseFacts }).filter((hint) => hint.text.startsWith("your village's wall is open"));
+  assert.deepEqual(await wallLines(), [], "no wall read yet");
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  assert.equal((await wallLines()).length, 1, "the open wall's line");
 });
 
 test("wall cells a step could not see are read on the home's refresh and saved as the bot's own", async () => {

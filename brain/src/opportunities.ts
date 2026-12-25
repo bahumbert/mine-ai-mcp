@@ -15,6 +15,7 @@ import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
+import { wallHint, type WallHintFacts } from "./village/wall-facts.ts";
 
 /**
  * The tasks a character looks for (spec 2026-10-03-specialisations-preferences, section 4): code perceives, the model
@@ -83,6 +84,8 @@ export interface OpportunityFacts {
    * whether building the village warehouse is offered to her (collaboration S3).
    */
   readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true }; readonly warehouse?: true };
+  /** Her village wall's facts and whether she is a member (spec D7): an open wall with something to build is a pressing building line (`village/wall-facts.ts`); absent: none. */
+  readonly wall?: WallHintFacts;
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -296,7 +299,7 @@ function gear(facts: OpportunityFacts): Opportunity[] {
  */
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
   // What a trade or a village move could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
-  const pressing = [tradeNeeds, offersAsked, villageHints].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
+  const pressing = [tradeNeeds, offersAsked, villageHints, () => wallHint(facts.wall)].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
   const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus, warehouseHint].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);

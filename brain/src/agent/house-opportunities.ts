@@ -127,7 +127,7 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
   const village = source.village?.opportunityFacts(snapshot);
   // No hint names a farm a moved home left; another member's is told as theirs.
   const farms = memory.farms.filter((farm) => !leftByMove(farm, memory.areas, memory.username, memory.home));
-  return findOpportunities({ now: Date.now(), snapshot, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), ...caring.houseFacts, ...trading }, drawn, caring.needs);
+  return findOpportunities({ now: Date.now(), snapshot, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), wall: { member: memory.wall.member, wall: memory.wall.facts },...caring.houseFacts, ...trading }, drawn, caring.needs);
 }
 
 /**

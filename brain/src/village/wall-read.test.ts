@@ -448,7 +448,7 @@ async function keptMemo(): Promise<WallMemo> {
 
 test("the note keeps at most 128 runs: 128 pass whole, 129 are cut to 128, and the note's schema takes 128 and no more", async () => {
   const runsOf = (count: number): WallFacts => ({
-    gates: [], standing: [], complete: false,
+    gates: [], standing: [], complete: false, closed: false,
     runs: Array.from({ length: count }, (_, i): WallRun => ({ id: `run ${i}`, from: { x: i, z: 0 }, to: { x: i, z: 0 }, state: "unread" })),
   });
   assert.equal(wallNoteRuns(await keptMemo(), runsOf(128))?.length, 128);
@@ -456,4 +456,54 @@ test("the note keeps at most 128 runs: 128 pass whole, 129 are cut to 128, and t
   const schemaTakes = (runs: readonly WallRun[]) => wallNoteSchema.safeParse({ kind: "village_wall", runs, at: "now" }).success;
   assert.equal(schemaTakes(runsOf(128).runs), true);
   assert.equal(schemaTakes(runsOf(129).runs), false);
+});
+
+/**
+ * Passes that build the wall in the fake world as the game answers a placed block: each pass's fill cells become cobblestone
+ * and each missing gate a fence gate, until the facts say closed (at most 12 passes); the last pass's facts come back.
+ */
+async function buildWall(runtime: FakeRuntime, context: WallContext, memo: WallMemo): Promise<WallFacts> {
+  let facts: WallFacts | undefined;
+  for (let pass = 0; pass < 12; pass += 1) {
+    facts = await readWall(context, memo, pass);
+    if (facts?.closed) break;
+    // A gate's column is never filled (spec D3): the cells above a gate stay open.
+    const gated = new Set((facts?.gates ?? []).map(columnKey));
+    for (const kept of memo.columns.values()) for (const cell of kept.state.fill) if (!gated.has(columnKey(cell))) runtime.world.set(areaKey(cell.x, cell.y, cell.z), "cobblestone");
+    for (const found of facts?.gates ?? []) if (!found.standing && found.y !== undefined) runtime.world.set(areaKey(found.x, found.y, found.z), "oak_fence_gate");
+  }
+  assert.ok(facts !== undefined, "a pass read the wall");
+  return facts;
+}
+
+test("closed: a wall complete with every stretch and gate standing and no gap", async () => {
+  const runtime = world();
+  const facts = await buildWall(runtime, contextOf(counting(runtime).source, VILLAGE), newWallMemo());
+  assert.equal(facts.closed, true);
+  assert.ok(facts.runs.filter((run) => run.state !== "old").every((run) => run.state === "standing"), "every stretch and gate stands");
+});
+
+test("closed: an old inner wall left standing does not keep the wall open", async () => {
+  const runtime = world();
+  for (let z = -7; z <= 7; z += 1) for (const y of [64, 65]) runtime.world.set(areaKey(10, y, z), "cobblestone");
+  const facts = await buildWall(runtime, contextOf(counting(runtime).source, VILLAGE), newWallMemo());
+  assert.ok(facts.runs.some((run) => run.state === "old"), "an old run is read");
+  assert.equal(facts.closed, true);
+});
+
+test("not closed: every stretch stands but the inner runs cannot be read, so the wall is not complete; and a stretch a stranger's claim cuts with a gap", async () => {
+  const runtime = world();
+  await buildWall(runtime, contextOf(counting(runtime).source, VILLAGE), newWallMemo());
+  const site = wallSite(contextOf(counting(runtime).source, VILLAGE))!;
+  const inner = new Set(innerRuns(site.land, site.line).map((run) => `${Math.min(...run.map((c) => c.x)) - 1},${Math.min(...run.map((c) => c.z)) - 1}`));
+  const unread: WallSource = { blocksIn: (min, max) => (inner.has(`${min.x},${min.z}`) ? Promise.reject(new Error("unloaded")) : runtime.blocksIn(min, max)) };
+  const unreadFacts = await readWall(contextOf(unread, VILLAGE), newWallMemo(), 0);
+  assert.ok(unreadFacts?.runs.every((run) => run.state === "standing"), "every stretch and gate stands");
+  assert.equal(unreadFacts?.complete, false);
+  assert.equal(unreadFacts?.closed, false);
+  const over = { min: { x: AT.x, y: 63, z: AT.z }, max: { x: AT.x, y: 66, z: AT.z } };
+  const claimed = world();
+  const facts = await buildWall(claimed, contextOf(counting(claimed).source, VILLAGE, { claims: [claimOf("eve", over.min, over.max)] }), newWallMemo());
+  assert.equal(facts.closed, false);
+  assert.ok(facts.runs.some((run) => run.state === "gap"), "the stranger's claim is a gap");
 });

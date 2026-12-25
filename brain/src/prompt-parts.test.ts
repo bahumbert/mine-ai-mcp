@@ -24,6 +24,8 @@ import { StayWatch } from "./agent/stay.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
+import { wallHint } from "./village/wall-facts.ts";
+import type { WallFacts, WallGate, WallRun } from "./village/wall-read.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -207,6 +209,28 @@ test("the goal worst case with a village offer to a 16-character partner fits th
   const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), parts, SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
   assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
   assert.ok(fitted.text.includes(hint), "the pressing offer hint is kept");
+});
+
+/** The goal worst case with the village wall's hint at its longest: two gates and two stretches to build, five-digit coordinates (plan 2026-12-23-collab-s5-walls Task 15 step 2). */
+function goalWorstWall(): GoalInput {
+  const base = goalWorst();
+  const gate = (id: string): WallGate => ({ id, side: "north", x: -30000, z: -30000, standing: false, y: 64, leadsOut: true });
+  const run = (id: string): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -29990 }, state: "to_build" });
+  const facts: WallFacts = {
+    gates: [gate("gate north -30000,-30000"), gate("gate north -30000,-29999")], standing: [], complete: true, closed: false,
+    runs: [run("north -30000,-29998"), run("north -30000,-29997")],
+  };
+  return { ...base, opportunities: [...wallHint({ member: true, wall: facts }), ...base.opportunities] };
+}
+
+test("the goal worst case with the wall's hint, beside a bed, a chest and a light, fits the goal budget (plan 2026-12-23-collab-s5-walls Task 15 step 2)", () => {
+  const goal = goalWorstWall();
+  const hint = goal.opportunities.find((opportunity) => opportunity.activities.includes("building"))?.text;
+  assert.ok(hint?.startsWith("your village's wall is open: 2 stretches to build, 2 gates to build (gate north -30000,-30000, gate north -30000,-29999; ..)"), `the worst hint: ${hint}`);
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  console.log(`goal with wall hint: ${fitted.estimated}/${PROMPT_BUDGET.goal - reservedTokens("goal")}, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.ok(fitted.text.includes(hint ?? "\u0000"), "the pressing wall hint is kept");
 });
 
 test("the pen line follows the home alone: a home with no situation event offers it, no home or a situation event does not (plan 2026-12-19-animal-farm-pen-a4 f4)", () => {

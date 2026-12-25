@@ -70,6 +70,8 @@ export type WallFacts = {
   readonly runs: readonly WallRun[];
   /** Whether every line column and inner run has been read, so the gates are final. */
   readonly complete: boolean;
+  /** Closed (spec D5): complete, and every stretch and gate run stands with no gap. Nothing else in the bots relies on it. */
+  readonly closed: boolean;
 };
 
 /** What one line column holds from its last full read (a read with no unloaded cell). */
@@ -363,7 +365,14 @@ function factsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][]): Wal
     const last = kept.barriers[kept.barriers.length - 1]!;
     return [{ id: runIdOf(run), from: first, to: last, state: "old" }];
   });
-  return { gates, standing: standingCells(site, memo, gates), runs: [...stretchRuns, ...gateRuns, ...oldRuns], complete };
+  const allRuns = [...stretchRuns, ...gateRuns, ...oldRuns];
+  return { gates, standing: standingCells(site, memo, gates), runs: allRuns, complete, closed: closedOf(complete, allRuns) };
+}
+
+/** Closed (spec D5): the wall is complete and every stretch and gate run (not an old one) stands; a wall with none is not closed. */
+function closedOf(complete: boolean, runs: readonly WallRun[]): boolean {
+  const walled = runs.filter((run) => run.state !== "old");
+  return complete && walled.length > 0 && walled.every((run) => run.state === "standing");
 }
 
 /** One stretch as a note run: unread, a gap (its first gap's reason), to build, or standing. */

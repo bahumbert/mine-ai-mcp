@@ -463,3 +463,10 @@ test("a heard need is a pressing trading opportunity with the partner and the co
   const heardNeeds = ["A", "B", "C", "D"].map((partner) => ({ partner, item: "bread", carried: 2, saidAt: NOW }));
   assert.equal(findOpportunities(settled({ heardNeeds })).length, 3);
 });
+
+test("an open village wall is a pressing building line that no caring weight hides", () => {
+  const open = { member: true, wall: { gates: [], standing: [], complete: true, closed: false, runs: [{ id: "north 40,12", from: { x: 40, z: 12 }, to: { x: 40, z: 12 }, state: "to_build" as const }] } };
+  const hidden: WeightedNeed[] = [{ kind: "tools", urgency: 0.2, weighted: 0.1, basic: false, shown: false, text: "need tools" }];
+  const found = findOpportunities(settled({ farms: [], wall: open }), [], hidden);
+  assert.deepEqual(found[0], { activities: ["building"], pressing: true, text: "your village's wall is open: 1 stretch to build (north 40,12)" });
+});
