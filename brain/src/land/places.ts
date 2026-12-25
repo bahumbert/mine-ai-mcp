@@ -34,10 +34,15 @@ import {
   type PlotSide,
 } from "./plots.ts";
 
-/** Where the model or a player wants a new plot; each part optional (`beside` is a plot's name, `plotName`). */
+/**
+ * Where the model or a player wants a new plot; each part optional (`beside` is a plot's name, `plotName`). `isSideAlone`: a
+ * side alone names one place of one plot, the one the room line names on that side; with several plots named there, the
+ * refusal names them.
+ */
 export interface PlotWish {
   readonly beside?: string;
   readonly side?: PlotSide;
+  readonly isSideAlone?: boolean;
 }
 
 /** The places the room line names, least work first; a place left out of the line is still accepted when named. */
@@ -222,17 +227,33 @@ export function roomLine(kind: PlotKind, land: readonly LandPlot[], work: readon
  * `note`, a spot named once (by its first place), at most ROOM_PLACES; null when none.
  */
 export function placesLine(lead: string, work: readonly PlaceWork[], plotWords: (plot: Plot) => string, note: (place: PlaceWork) => string): string | null {
+  const parts = linePlaces(work).map((place) => `${place.side} of ${plotWords(place.beside)}${note(place)}`);
+  return parts.length === 0 ? null : `${lead}: ${parts.join(", ")}`;
+}
+
+/** The places a room line names, in its order: {@link lineOrder}, a spot named once (by its first place), at most ROOM_PLACES. */
+function linePlaces(work: readonly PlaceWork[]): PlaceWork[] {
   const named = new Set<string>();
-  const parts: string[] = [];
+  const kept: PlaceWork[] = [];
   for (const place of lineOrder(work)) {
-    if (parts.length === ROOM_PLACES) break;
+    if (kept.length === ROOM_PLACES) break;
     if ("spot" in place) {
       if (named.has(spotKey(place.spot))) continue;
       named.add(spotKey(place.spot));
     }
-    parts.push(`${place.side} of ${plotWords(place.beside)}${note(place)}`);
+    kept.push(place);
   }
-  return parts.length === 0 ? null : `${lead}: ${parts.join(", ")}`;
+  return kept;
+}
+
+/**
+ * The plots a side alone means: those with a place on `side` among the places the room line names (with none of those on
+ * the side, among all the places). The model reads that line, so a plot it does not name is not offered.
+ */
+function sideAlonePlots(work: readonly PlaceWork[], side: PlotSide): ReadonlySet<number> {
+  const onSide = (places: readonly PlaceWork[]) => places.filter((place) => place.side === side);
+  const inLine = onSide(linePlaces(work));
+  return new Set((inLine.length > 0 ? inLine : onSide(work)).map((place) => place.beside.regionId));
 }
 
 /** Every place as unread work (what `findPlot` says before the ground is judged); a place whose spots an earlier place already holds is left out (a spot is named once). */
@@ -309,6 +330,15 @@ function spotsOf(
     return withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
   }
   if ("memberHome" in wanted) return withLine(`${wanted.memberHome} is theirs: a new ${kind} goes beside a farm or pen plot, or your own home, named as "beside"`);
+  if (wish.isSideAlone === true && wish.beside === undefined && wish.side !== undefined) {
+    const ids = sideAlonePlots(work, wish.side);
+    const plots = land.filter((plot) => ids.has(plot.regionId)).sort(byRegionId);
+    if (plots.length > 1) {
+      const names = plots.map((plot) => (plot.member === undefined ? `your ${plotName(plot, land)}` : plotName(plot, land)));
+      return withLine(`${names.join(" and ")} ${plots.length === 2 ? "both have" : "each have"} a place on the ${wish.side} side: name one as "beside" with "side": "${wish.side}"`);
+    }
+    if (plots.length === 1) return { spots: order(wanted.filter((place) => place.beside.regionId === plots[0]!.regionId), true) };
+  }
   if (wanted.length > 0) return { spots: order(wanted, wish.beside === undefined && wish.side !== undefined) };
   const named = wish.beside === undefined ? undefined : plotsNamed(land, wish.beside)[0];
   const at = named?.member === undefined ? `your ${withoutYour(wish.beside ?? "")}` : plotName(named, land);

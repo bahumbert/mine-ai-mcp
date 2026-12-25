@@ -12,8 +12,8 @@ import { groundedDoor, houseBox, siteBox } from "../building/house-site.ts";
 import { planTemplate, siteAt, type HousePlan, type Site } from "../building/plan.ts";
 import { housesOf, resumeStep, TEMPLATES, type Template } from "../building/templates.ts";
 import { farmLand, ownerWords, type FarmHome, type LandPlot } from "../land/farm-land.ts";
-import { findPlot, placesLine, plotName, plotPlaces, unreadWork } from "../land/places.ts";
-import { nearestPlot, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
+import { findPlot, placesLine, plotName, plotPlaces, unreadWork, type PlotWish } from "../land/places.ts";
+import { nearestPlot, PLOT_SIDES, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
 import { releasePlot } from "../land/reserve.ts";
 import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
 import type { ItemCount, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -278,15 +278,28 @@ async function chooseDoor(search: SiteSearch, spots: readonly Position[], land: 
 }
 
 /**
+ * The place a warehouse step wishes. A side word in `beside` is the side of the land, not a plot's name (17 of 40 builds of
+ * the second bench sent "beside":"north" with no "side"): it takes that side's place, of the one plot that has one there. A
+ * `side` that is another word contradicts it: a refusal.
+ */
+function warehouseWish(step: Extract<Step, { skill: "build" }>): { readonly wish: PlotWish } | { readonly refused: string } {
+  const sideWord = PLOT_SIDES.find((side) => side === step.beside);
+  if (sideWord === undefined) return { wish: { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) } };
+  if (step.side !== undefined && step.side !== sideWord) return { refused: `"beside" "${sideWord}" is a side, and "side" "${step.side}" is another: give one side, or the same word` };
+  return { wish: { side: sideWord, isSideAlone: true } };
+}
+
+/**
  * The door of a new warehouse beside the village land, at the step's `beside` and `side` (as a farm's plot is chosen); null
  * when the step names its own coordinates and no place. A refusal ends the step.
  */
 export async function warehouseSite(context: SkillContext, step: Extract<Step, { skill: "build" }>, planAt: (site: Site) => HousePlan, at: Position | null): Promise<{ readonly door: Position } | SkillResult | null> {
   const wished = step.beside !== undefined || step.side !== undefined;
   if (at !== null && !wished) return null;
+  const picked = warehouseWish(step);
+  if ("refused" in picked) return { status: "failed", detail: picked.refused };
   const search: SiteSearch = { context, planAt, facing: step.facing, ignoreClaims: step.ignore_claims };
-  const wish = { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) };
-  const found = await findPlot(context, "warehouse", wish, (spots, land) => chooseDoor(search, spots, land));
+  const found = await findPlot(context, "warehouse", picked.wish, (spots, land) => chooseDoor(search, spots, land));
   if (context.signal.aborted) return { status: "stopped" };
   return "refused" in found ? { status: "failed", detail: found.refused } : { door: found.centre };
 }

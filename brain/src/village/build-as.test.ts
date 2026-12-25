@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { insideColumns, plotBox, plotGap, sharedSide } from "../../../src/world/plots.ts";
 import { stepSchema, type Step } from "../actions.ts";
+import { sideOf } from "../land/places.ts";
+import { PLOT_SIDES, type Plot } from "../land/plots.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { planTemplate, type Site } from "../building/plan.ts";
@@ -450,6 +452,87 @@ test("a warehouse named beside \"your home\", the room line's words, touches the
   const [plot] = warehousePlotsOf(ayla);
   const home = plotBox("home", AYLA_DOOR);
   assert.ok(sharedSide(plot!, home) >= 4 && plot!.min.z > home.max.z, `south of its own home: ${JSON.stringify(plot!.min)}`);
+});
+
+/** A far-off home of a member's: Ayla's one plot near the land is its own home, so a side has one plot to take. */
+const FAR_DOOR: Position = { x: -300, y: 64, z: 0 };
+
+/**
+ * Ayla alone on its land: a village member whose home is in another dimension, which is no land here (`farmLand` and the
+ * places of a dimension count only its own plots), so Ayla's home is the one plot a side can name.
+ */
+function alone() {
+  const { world, bots } = village(["Ayla", "Theo"], { Ayla: AYLA_DOOR, Theo: FAR_DOOR });
+  const theos = { ...plotRow(50, "home", FAR_DOOR, "Theo", { village: true }), dimension: "the_nether" };
+  bots.Ayla!.memory.areas.push(theos);
+  bots.Ayla!.runtime.areas.push(theos);
+  return { world, ayla: bots.Ayla! };
+}
+
+/** A warehouse step beside a side word, with or without its `side`. */
+const sideStep = (beside: string, side?: string) => stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse", beside, ...(side !== undefined && { side }) });
+
+/** Ayla's home as a plot, the centre its door: what the side of a warehouse is judged from. */
+const homePlot = (door: Position): Plot => ({ regionId: 50, kind: "home", centre: door, landId: 50, ...plotBox("home", door) });
+
+// Second bench (25 Dec): 17 of 40 builds sent "beside":"north" with no "side" (the room line says "north of your home"), and the
+// step refused it. A side word beside is that side of the land: the room line's place there, of the one plot that has one.
+for (const row of PLOT_SIDES.flatMap((side) => [{ side, same: false }, { side, same: true }])) {
+  const { side, same } = row;
+  test(`a warehouse "beside": "${side}" ${same ? `with the same "side" ` : "with no \"side\" "}takes the room line's ${side} place of the one plot that has one`, async () => {
+    const { ayla } = alone();
+    const result = await runStep(sideStep(side, same ? side : undefined), builder(ayla).context);
+    assert.equal(result.status, "done", detail(result));
+    const [plot] = warehousePlotsOf(ayla);
+    assert.equal(sideOf(homePlot(AYLA_DOOR), plot!.plot!.centre), side, `on the ${side} of the home: ${JSON.stringify(plot!.min)}`);
+  });
+}
+
+test("the bench's answer on the bench's land, \"beside\": \"north\" alone, takes the room line's one north place, not a refusal", async () => {
+  // The room line names six places, and only Ayla's home has one of them on the north: Theo's north is not named, so not refused.
+  const { ayla } = pair();
+  const result = await runStep(sideStep("north"), builder(ayla).context);
+  assert.equal(result.status, "done", detail(result));
+  const [plot] = warehousePlotsOf(ayla);
+  assert.equal(sideOf(homePlot(AYLA_DOOR), plot!.plot!.centre), "north");
+});
+
+test("a side word beside with a \"side\" that contradicts it builds nothing and names both", async () => {
+  const { ayla } = alone();
+  const result = await runStep(sideStep("north", "south"), builder(ayla).context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /"north".*"south"|"south".*"north"/u);
+  assert.equal(buildCalls(ayla), 0);
+  assert.equal(warehousePlotsOf(ayla).length, 0);
+});
+
+test("a side word beside where the room line names two plots on that side refuses, naming both plots", async () => {
+  const { ayla } = pair();
+  // Another bot's claim covers the west of Ayla's home: four of her places are left, so the room line's six reach Theo's north.
+  ayla.runtime.areas.push({ regionId: 90, label: "chest", owner: "Mo", min: { x: AYLA_DOOR.x - 40, y: -64, z: AYLA_DOOR.z - 40 }, max: { x: AYLA_DOOR.x - 11, y: 320, z: AYLA_DOOR.z + 40 }, dimension: "overworld" });
+  const result = await runStep(sideStep("north"), builder(ayla).context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /your home and "Theo"'s home both have a place on the north side/u);
+  assert.equal(buildCalls(ayla), 0);
+  assert.equal(warehousePlotsOf(ayla).length, 0);
+});
+
+test("a side word beside with no place on that side refuses, with the room line, and builds nothing", async () => {
+  const { ayla } = alone();
+  // Another bot's claim covers the whole north of the home: no warehouse place there.
+  ayla.runtime.areas.push({ regionId: 90, label: "chest", owner: "Mo", min: { x: AYLA_DOOR.x - 40, y: -64, z: AYLA_DOOR.z - 40 }, max: { x: AYLA_DOOR.x + 40, y: 320, z: AYLA_DOOR.z - 11 }, dimension: "overworld" });
+  const result = await runStep(sideStep("north"), builder(ayla).context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /no room for a warehouse/u);
+  assert.equal(buildCalls(ayla), 0);
+});
+
+test("a side word beside with no \"as\" keeps its answer: a move's words, not a warehouse place", async () => {
+  const { ayla } = alone();
+  const step = stepSchema.parse({ skill: "build", structure: "house", size: "small", beside: "north" });
+  const result = await runStep(step, builder(ayla).context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /for moving next to someone you agreed to live with/u);
 });
 
 // First bench (25 Dec): a sentence after the list of walls read as one of the walls; the step is now shown whole. Its probe
