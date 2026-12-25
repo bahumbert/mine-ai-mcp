@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { timeoutSignal } from "./wall-timers.ts";
+import { armTimeout } from "./wall-timers.ts";
 
 export interface ChatTurn {
   readonly role: "system" | "user" | "assistant";
@@ -113,6 +113,8 @@ export class OpenAiCompatibleModel implements ChatModel {
   }
 
   private async request(turns: readonly ChatTurn[], signal: AbortSignal): Promise<ChatReply> {
+    // Disposed when the whole body is read, so an answered request leaves no timer; the deadline still covers the read.
+    using deadline = armTimeout(this.config.timeoutMs);
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (this.config.apiKey !== null) headers.authorization = `Bearer ${this.config.apiKey}`;
     const response = await fetch(`${this.baseUrl}/chat/completions`, {
@@ -125,7 +127,7 @@ export class OpenAiCompatibleModel implements ChatModel {
         ...(this.config.jsonMode ? { response_format: { type: "json_object" } } : {}),
         ...(this.config.reasoningEffort ? { reasoning_effort: this.config.reasoningEffort } : {}),
       }),
-      signal: AbortSignal.any([signal, timeoutSignal(this.config.timeoutMs)]),
+      signal: AbortSignal.any([signal, deadline.signal]),
     });
     if (!response.ok) {
       throw new ModelUnavailable(`[LLM_HTTP_${response.status}] ${this.config.model}: ${(await response.text()).slice(0, 300)}`);
@@ -145,8 +147,9 @@ export class OpenAiCompatibleModel implements ChatModel {
 
   /** The window Ollama loaded this model with (asked once, after a first answer so the model is loaded); null elsewhere. */
   private async askOllamaContext(signal: AbortSignal): Promise<number | null> {
+    using deadline = armTimeout(2_000);
     try {
-      const response = await fetch(`${this.baseUrl.replace(/\/v1$/u, "")}/api/ps`, { signal: AbortSignal.any([signal, timeoutSignal(2_000)]) });
+      const response = await fetch(`${this.baseUrl.replace(/\/v1$/u, "")}/api/ps`, { signal: AbortSignal.any([signal, deadline.signal]) });
       if (!response.ok) return null;
       const running = ollamaRunningSchema.parse(await response.json());
       return running.models.find((model) => model.name === this.config.model || model.model === this.config.model)?.context_length ?? null;

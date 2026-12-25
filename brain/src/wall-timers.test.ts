@@ -1,8 +1,29 @@
 /** The brain's waits must follow mocked time and release aborted sleeps. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sleepMs, timeoutSignal } from "./wall-timers.ts";
+import { armTimeout, sleepMs, timeoutSignal } from "./wall-timers.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.js";
+
+test("armTimeout: expires with a timeout reason, or is released without ever aborting", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  using deadline = armTimeout(100);
+  const signal = deadline.signal;
+  await clock.advance(99);
+  assert.equal(signal.aborted, false);
+  await clock.advance(1);
+  assert.equal(signal.aborted, true);
+  assert.ok(signal.reason instanceof DOMException);
+  assert.equal(signal.reason.name, "TimeoutError");
+  let released: AbortSignal;
+  {
+    using released_deadline = armTimeout(100);
+    released = released_deadline.signal;
+  }
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  await clock.advance(101);
+  assert.equal(released.aborted, false);
+});
 
 test("sleepMs wakes at its mocked deadline and removes its abort listener", async (t) => {
   const clock = createFakeClock({ mode: "mocked" });

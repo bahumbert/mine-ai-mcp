@@ -1,4 +1,5 @@
 // A scheduler on fake servers and a runner the test finishes by hand, for the scheduler and daemon tests.
+import { after } from "node:test";
 import type { ClientAhead, RunResult, Scenario } from "mine-labs";
 import { settingsOf } from "../arena/settings.ts";
 import { ClientsAhead } from "./client-ahead.ts";
@@ -43,6 +44,10 @@ export class SchedulerRig {
   readonly logs: string[] = [];
   /** While set, a trial's arrangement does not finish: the trial counts in its server's mutex queue until the gate opens. */
   arrangeGate: Promise<void> | null = null;
+  /** Opens `arrangeGate`; a no-op until `holdArrangements` sets it. */
+  #openGate: () => void = () => {};
+  /** Ends each trial that has not ended yet, cancelled, so no trial's timers outlive the test (see `close`). */
+  readonly #openTrials = new Set<() => void>();
   clock = 100_000;
 
   /** The clients booted ahead, present when the rig was given a `ScriptedClients`. */
@@ -58,11 +63,20 @@ export class SchedulerRig {
       runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
       clientsAhead: this.ahead ?? undefined, templateBuilds: options.templateBuilds, worldMbFor: options.worldMbFor,
     });
+    // Node's test `after` runs once the test that built this rig has ended, before the leak guard's afterEach.
+    after(() => this.close());
   }
 
   #runTrial(input: TrialRunInput): Promise<RunResult> {
-    return new Promise((resolve, reject) => {
+    return new Promise(resolve => {
       const clients: (ClientAhead | undefined)[] = [];
+      // Every path that resolves the trial forgets its `end` first: a trial still open at the test's end is ended by `close`.
+      const settleWith = (result: RunResult): void => {
+        this.#openTrials.delete(end);
+        resolve(result);
+      };
+      const end = (): void => settleWith({ scenario: input.scenario.name ?? "demo", outcome: "cancelled", elapsedMs: 1, goal: { state: "pending", detail: "the test ended" }, goalText: "" });
+      this.#openTrials.add(end);
       void (async () => {
         await this.arrangeGate;
         await input.onArranged();
@@ -75,13 +89,13 @@ export class SchedulerRig {
           input, clients,
           finish: (outcome = "pass") => {
             this.running.splice(this.running.findIndex(trial => trial.input === input), 1);
-            resolve({ scenario: input.scenario.name ?? "demo", outcome, elapsedMs: 1, goal: { state: "passed", detail: "ok" }, goalText: "" });
+            settleWith({ scenario: input.scenario.name ?? "demo", outcome, elapsedMs: 1, goal: { state: "passed", detail: "ok" }, goalText: "" });
           },
         });
       }, (error: unknown) => {
         // Mine Labs never throws out of a trial: a failed arrangement is an error result (node_modules/mine-labs/src/trial/run.ts, the catch of runScenarioTrial).
         const message = error instanceof Error ? error.message : String(error);
-        resolve({ scenario: input.scenario.name ?? "demo", outcome: "error", elapsedMs: 1, goal: { state: "pending", detail: message }, goalText: "", error: message });
+        settleWith({ scenario: input.scenario.name ?? "demo", outcome: "error", elapsedMs: 1, goal: { state: "pending", detail: message }, goalText: "", error: message });
       });
     });
   }
@@ -90,7 +104,21 @@ export class SchedulerRig {
   holdArrangements(): () => void {
     let open!: () => void;
     this.arrangeGate = new Promise<void>(resolve => { open = resolve; });
+    this.#openGate = open;
     return open;
+  }
+
+  /**
+   * Ends what the test left running, so its real timers end with it: cancels the queue, opens a held arrangement gate,
+   * then lets the trials end on their own for up to 20 passes, and ends each one still open, then settles once more so
+   * their finally blocks clear their timers before the test's afterEach runs.
+   */
+  async close(): Promise<void> {
+    this.scheduler.cancelAll("the test ended");
+    this.#openGate();
+    for (let pass = 0; pass < 20 && this.#openTrials.size > 0; pass++) await this.settle();
+    for (const end of [...this.#openTrials]) end();
+    await this.settle();
   }
 
   /** One admission sample, by default of an idle, roomy machine. */
