@@ -1,0 +1,72 @@
+template: ../../templates/flat-single-action.yaml
+
+name: warehouse-chest
+tags: [acceptance]
+description: >-
+  Plan 2026-12-23-collab-s3-warehouse Task 2 (L1). Theo's house: a closed planks room with a door at x 3 and a sign reading
+  Theo just inside the door, and a chest with 8 bread inside the room. The actor is a member with no row of its own. Its
+  withdraw of 3 from Theo's chest is refused as Theo's (S2a). Then the actor creates Theo's village home beside the room
+  and Theo's village warehouse against it, over the room, which covers the chest and the wall. Its withdraw of 3 now
+  succeeds, and a raw dig of the room's west wall is refused, naming Theo, with the wall standing. Red first with the
+  warehouse row's village flag off: the withdraw then stays refused.
+
+geometry:
+  # Floor, walls and roof of the room: x 2..6, z -1..3; interior x 3..5, y -60..-58, z 0..2.
+  - fill: { block: oak_planks, from: [2, -61, -1], to: [6, -61, 3] }
+  - fill: { block: oak_planks, from: [2, -60, -1], to: [6, -58, 3] }
+  - fill: { block: air, from: [3, -60, 0], to: [5, -58, 2] }
+  - fill: { block: oak_planks, from: [2, -57, -1], to: [6, -57, 3] }
+  # The closed door in the north wall, at x 3.
+  - fill: { block: "oak_door[half=lower,facing=south,open=false,hinge=left]", from: [3, -60, -1], to: [3, -60, -1] }
+  - fill: { block: "oak_door[half=upper,facing=south,open=false,hinge=left]", from: [3, -59, -1], to: [3, -59, -1] }
+  # Inside the room: 8 bread in a chest at (5, -60, 2).
+  - setblock:
+      block: 'chest{Items:[{Slot:0b,id:"minecraft:bread",count:8}]}'
+      at: [5, -60, 2]
+
+setup:
+  # The sign just inside the door (after the geometry): a standing sign on the floor, reading Theo.
+  - "setblock 3 -60 0 oak_sign[rotation=0]{front_text:{messages:['\"Theo\"','\"\"','\"\"','\"\"']}}"
+
+players:
+  - name: Actor
+    pos: [3.5, -60, -4.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    # No row of the actor's: Theo's sign refuses the withdraw, with S2a's text.
+    - action: use_container
+      input: { operation: withdraw, x: 5, y: -60, z: 2, items: [{ item_name: bread, count: 3 }] }
+      expect: failed
+      errorContains: ['"Theo"', "not yours"]
+    # Theo's village home west of the room (x -23..-3, clear of its door): a warehouse is stored only against a plot
+    # (decidePlot not_touching). The actor's zone pass may hold a seen home row of Theo at the door (x -7..13) once it reads
+    # the sign; a told plot replaces the seen rows it overlaps, so both asks here succeed with or without that row.
+    - action: protect_region
+      input: { plot: { kind: home, center: { x: -13, y: -60, z: 0 } }, owner: Theo, village: true, label: "Theo's house", reason: "Theo's house in the village." }
+    # Theo's village warehouse beside it, over the room (x -2..10, z -6..6: its door, its chest and the dug wall): the
+    # members' store (collaboration S3).
+    - action: protect_region
+      input: { plot: { kind: warehouse, center: { x: 4, y: -60, z: 0 } }, owner: Theo, village: true, label: "Theo's warehouse", reason: "Theo's warehouse in the village." }
+    # The warehouse row opens the chest to the member: the withdraw of 3 succeeds.
+    - action: use_container
+      input: { operation: withdraw, x: 5, y: -60, z: 2, items: [{ item_name: bread, count: 3 }] }
+    # The row opens a storage placement only: a dig of the room's west wall is refused, naming Theo, and the wall stands.
+    - action: raw_action
+      input: { operation: dig, x: 2, y: -60, z: 1 }
+      expect: failed
+      errorContains: ["Dig cell", "Theo"]
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: blocksAt, block: chest, positions: [[5, -60, 2]] }
+    - { kind: blocksAt, block: oak_planks, positions: [[2, -60, 1]] }
+    - { kind: hasItem, who: Actor, item: bread, count: 3 }
+    - { kind: completion, who: Actor }

@@ -11,10 +11,12 @@ import { holdBotDataRuns } from "../../test-support/bot-data.js";
 import { BREAD, GRANT_NOW, SEEN, THEO_SIGN, WITHDRAW_BREAD, atEachRate, claimsHeldBy, errorOf, notYours, takeGrant } from "../../test-support/chest-grant-scene.js";
 import { type ContainerStack, type FakeCell, stackText } from "../../test-support/fake-bot/index.js";
 import { observation } from "../../test-support/navigation.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { roomClaim } from "../../test-support/room-claim.js";
 import { captureStderr } from "../../test-support/stderr.js";
 import { CELL, scene } from "../../test-support/use-container-scene.js";
 import { setSignClaimsProvider, setSignScanner } from "../../world/claim-provider.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import type { SignClaim } from "../../world/sign-claim.js";
 import { parseUseContainerRequest } from "./contract.js";
@@ -609,6 +611,27 @@ test("another owner's chest: withdraw, deposit and organize are refused before t
     assert.equal(errorOf(result), notYours("Theo"), `${request.operation}: the refusal names Theo`);
     assert.equal(container.opened, false, `${request.operation}: the window never opens`);
     assert.equal(container.moves, 0, `${request.operation}: no click is sent`);
+  }
+});
+
+/** Theo's village warehouse around the scene's chest at CELL (x 1, y 64, z 1): its members may use the chest (collaboration S3). */
+const VILLAGE_WAREHOUSE = protectedRegion({
+  regionId: 4, dimension: "overworld", min: { x: -6, y: 60, z: -6 }, max: { x: 6, y: 74, z: 6 }, owner: "Theo", label: "Theo's warehouse",
+  village: true, plot: { kind: "warehouse", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+});
+const MEMBER_REQUESTS = [
+  { operation: "withdraw", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 2 }] },
+  { operation: "deposit", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 2 }] },
+  { operation: "organize", x: 1, y: 64, z: 1, itemOrder: ["cobblestone"] },
+] as const;
+
+test("a village warehouse of Theo's, with Theo's sign on its chest: a member withdraws, deposits and organizes", async (t) => {
+  for (const request of MEMBER_REQUESTS) {
+    const { data, bot, use } = scene(t, { contents: [{ slot: 0, name: "cobblestone", count: 4 }], carried: { cobblestone: 2 } });
+    await claimsHeldBy(data, bot, "Theo");
+    setProtectedRegionsProvider(bot, () => [VILLAGE_WAREHOUSE]);
+    const result = await use(request);
+    assert.equal(result.status, "succeeded", `${request.operation}: the village warehouse's chest is nobody's`);
   }
 });
 

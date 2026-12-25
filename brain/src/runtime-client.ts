@@ -16,7 +16,7 @@ import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeR
 import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
 import { craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
 import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
-import { ownChests, readChestFacts } from "./chest-facts.ts";
+import { ownChests, plotBoxesIn, readChestFacts } from "./chest-facts.ts";
 import { callOffFight, writeChestAccess, type ChestAccess, type SideCallsRuntime } from "./runtime-side-calls.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
@@ -156,7 +156,7 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, Side
 /**
    * The containers `owner` placed itself (`placed_containers`), plus the ones it opened inside a protected region it
    * owns, in `dimension` (`BotSnapshot.dimension`, either spelling), within `within` blocks of `near` (horizontally),
-   * nearest first. A chest it only opened elsewhere (a village's, another bot's) is not listed.
+   * nearest first. A chest it only opened elsewhere (a village's, another bot's) is not listed; unreadable areas count as no village.
    */
   knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]>;
   /** One read-only SQL statement over the bot's data (`query_bot_data`), as rows of cells in column order. */
@@ -445,7 +445,7 @@ export class McpBotRuntime implements BotRuntime {
 
   async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> {
     const sql = ownContainersSql(owner, near, within, dimension);
-    return sql === null ? [] : ownChests((await this.queryBotData(sql)).map(containerRow), await readChestFacts((text) => this.queryBotData(text), this.username, dimension));
+    return sql === null ? [] : ownChests((await this.queryBotData(sql)).map(containerRow), await readChestFacts((text) => this.queryBotData(text), this.username, dimension), plotBoxesIn(await this.protectedRegions().catch(() => []), dimension));
   }
 
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {

@@ -12,6 +12,8 @@ import { setSignClaimsProvider } from "../../world/claim-provider.js";
 import type { SignClaim } from "../../world/sign-claim.js";
 import { roomClaim } from "../../test-support/room-claim.js";
 import { guardedBreak, type Position3 } from "../../world/chest-owner.js";
+import { plotBox } from "../../world/plots.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { ownerGate } from "../use-container/container-owner.js";
 import { parseUseContainerRequest } from "../use-container/contract.js";
 import { createChestAccessAction } from "./chest-access.js";
@@ -259,6 +261,35 @@ test("report: stored under the bot's own claim, with the asker as observer", asy
     observed_by_bot_id: "Ayla", observed_at: AFTER_NOW,
   }]);
 });
+
+// Reports of the chest at CELL under Theo's sign, with Theo's village warehouse plot (overworld) over it: judged as use_container judges it.
+const WAREHOUSE_REPORTS = [
+  { name: "a member's own chest is stored, as use_container takes it", placed: true, dimension: "overworld", stored: [CELL], error: null },
+  { name: "a chest this bot did not place is refused as not held, not as Theo's", placed: false, dimension: "overworld", stored: [], error: "no claim of yours holds the chest at 1 64 1 and you did not place it: nothing reported" },
+  { name: "the overworld plot opens no chest of the nether, Theo's stays his", placed: false, dimension: "the_nether", stored: [], error: 'the chest at 1 64 1 is "Theo"\'s: only its owner can report it' },
+];
+
+for (const { name, placed, dimension, stored, error } of WAREHOUSE_REPORTS) {
+  test(`report in Theo's village warehouse: ${name}`, async (t) => {
+    const data = temporaryBotData({ closeAfter: t });
+    const bot = world();
+    await claimsOn(data, bot, [roomClaim("Theo")], dimension);
+    const centre = { x: 1, y: 64, z: 1 };
+    setProtectedRegionsProvider(bot, () => [{ regionId: 4, dimension: "overworld", owner: "Theo", label: "warehouse", village: true, ...plotBox("warehouse", centre), plot: { kind: "warehouse", centre } }]);
+    if (placed) {
+      await data.run(recordPlacedContainerOp, {
+        key: KEY, location: { dimension: "overworld", ...CELL }, blockName: "chest", botId: "StorageBot", placedAt: BEFORE_NOW,
+      });
+    }
+    const action = createChestAccessAction(bot, data, { wallNow: () => new Date(NOW) });
+
+    const result = await action.execute(action.parse(report({ dimension })), {});
+
+    assert.equal(result.status === "failed" ? result.error : null, error, JSON.stringify(result));
+    assert.deepEqual(result.stored, stored);
+    assert.equal(observedRows(data, containerKey({ dimension, ...CELL })).length, stored.length);
+  });
+}
 
 test("report: a container the bot placed itself is stored when no claim names it", async (t) => {
   const data = temporaryBotData({ closeAfter: t });

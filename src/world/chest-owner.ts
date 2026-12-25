@@ -11,6 +11,7 @@ import { hingeSideOffset } from "./door-hinge.js";
 import { facingVector, HORIZONTAL_FACINGS, type HorizontalFacing } from "./facing.js";
 import { familyIndexOf } from "./item-families.js";
 import { plotBox } from "./plots.js";
+import { plotBoxesAt } from "./protected-regions.js";
 
 export interface Position3 {
   readonly x: number;
@@ -29,12 +30,26 @@ export interface OwnedBox {
   readonly door: Position3 | null;
 }
 
-interface Box {
+/** A box of cells, inclusive on every side. */
+export interface Box {
   readonly min: Position3;
   readonly max: Position3;
 }
 
-function holds(box: Box, cell: Position3): boolean {
+/**
+ * The village plot boxes the judge reads (collaboration S3 D4; `plotBoxesFor` in protected-regions builds them): `open`
+ * holds the village farms and warehouses, whose chests are nobody's; `stores` holds every warehouse, whose door derives no
+ * home plot. Without it (`NO_PLOTS`) every judgement is the S2a one.
+ */
+export interface PlotBoxes {
+  readonly open: readonly Box[];
+  readonly stores: readonly Box[];
+}
+
+export const NO_PLOTS: PlotBoxes = { open: [], stores: [] };
+
+/** Whether `cell` lies in `box` (both corners included). */
+export function holds(box: Box, cell: Position3): boolean {
   return cell.x >= box.min.x && cell.x <= box.max.x && cell.y >= box.min.y && cell.y <= box.max.y && cell.z >= box.min.z && cell.z <= box.max.z;
 }
 
@@ -47,14 +62,18 @@ function ownerOfOldest(claims: readonly OwnedBox[]): string | null {
 /**
  * The owner of one cell: among the structures holding it the oldest decides (a later second sign does not take a room
  * over); with none, a container this bot placed is its own, so a neighbour's area never locks it out. Then the areas and
- * the home plots of the doors (`plotBox("home", door)`, the plot counts for containers only) together, oldest first.
+ * the home plots of the doors (`plotBox("home", door)`, the plot counts for containers only) together, oldest first. A cell
+ * in an open village box is nobody's first (collaboration S3 D4); a door in a store box derives no home plot (D4).
  */
-function ownerAt(claims: readonly OwnedBox[], cell: Position3, placedBySelf: boolean): string | null {
+function ownerAt(claims: readonly OwnedBox[], cell: Position3, placedBySelf: boolean, plots: PlotBoxes): string | null {
+  if (plots.open.some((box) => holds(box, cell))) return null;
   const structures = claims.filter((claim) => claim.kind === "structure" && holds(claim, cell));
   if (structures.length > 0) return ownerOfOldest(structures);
   if (placedBySelf) return null;
   const covering = claims.filter(
-    (claim) => (claim.kind === "area" && holds(claim, cell)) || (claim.door !== null && holds(plotBox("home", claim.door), cell)),
+    (claim) =>
+      (claim.kind === "area" && holds(claim, cell))
+      || (claim.door !== null && !plots.stores.some((box) => holds(box, claim.door!)) && holds(plotBox("home", claim.door), cell)),
   );
   return covering.length > 0 ? ownerOfOldest(covering) : null;
 }
@@ -70,13 +89,14 @@ export function chestOwnerOf(
   cells: readonly Position3[],
   above: readonly Position3[],
   placedBySelf: boolean,
+  plots: PlotBoxes = NO_PLOTS,
 ): string | null {
   for (const cell of cells) {
-    const owner = ownerAt(claims, cell, placedBySelf);
+    const owner = ownerAt(claims, cell, placedBySelf, plots);
     if (owner !== null) return owner;
   }
   for (const cell of above) {
-    const owner = ownerAt(claims, cell, false);
+    const owner = ownerAt(claims, cell, false, plots);
     if (owner !== null) return owner;
   }
   return null;
@@ -137,10 +157,16 @@ export type PlacedHere = (cell: Position3) => boolean;
  * counts only when another owns it, judged with its own placement (a chest this bot placed on a neighbour's area does
  * not make the chest below it a neighbour's).
  */
-export function judgeContainerOwner(claims: readonly OwnedBox[], cells: readonly Position3[], above: readonly Position3[], placedHere: PlacedHere): string | null {
+export function judgeContainerOwner(
+  claims: readonly OwnedBox[],
+  cells: readonly Position3[],
+  above: readonly Position3[],
+  placedHere: PlacedHere,
+  plots: PlotBoxes = NO_PLOTS,
+): string | null {
   const placedBySelf = cells.every(placedHere);
-  const covering = above.filter((upper) => chestOwnerOf(claims, [upper], [], placedHere(upper)) !== null);
-  return chestOwnerOf(claims, cells, covering, placedBySelf);
+  const covering = above.filter((upper) => chestOwnerOf(claims, [upper], [], placedHere(upper), plots) !== null);
+  return chestOwnerOf(claims, cells, covering, placedBySelf, plots);
 }
 
 /** The bot's own claim holds one of the cells: a room or an area of its own, or the home plot of its own door. */
@@ -155,7 +181,8 @@ const NOT_PLACED_HERE: PlacedHere = () => false;
 function containerOwner(bot: Bot, claims: readonly OwnedClaim[], block: NonNullable<ReturnType<Bot["blockAt"]>>): string | null {
   if (!isLocationOwnedContainer(familyIndexOf(bot), block.name)) return null;
   const cells = containerCells(block);
-  return judgeContainerOwner(claims, cells, containersAbove(bot, cells), NOT_PLACED_HERE);
+  // The break guard opens no village box (spec D1: `plots.open` is for routes and use only); a warehouse door derives no plot.
+  return judgeContainerOwner(claims, cells, containersAbove(bot, cells), NOT_PLACED_HERE, { open: [], stores: plotBoxesAt(bot).stores });
 }
 
 /** The states of the door half `half` standing at a cell, or null (the game's door tag, read from the block the bot sees). */

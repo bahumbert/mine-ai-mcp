@@ -7,6 +7,7 @@ import type { Bot } from "mineflayer";
 import { readSignClaims } from "./claim-provider.js";
 import { sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
+import type { Box, PlotBoxes } from "./chest-owner.js";
 import { SIGN_LINE_MAX } from "../actions/place-sign/contract.js";
 
 export interface BlockCorner {
@@ -97,9 +98,39 @@ export function isVillageHome(area: Pick<ProtectedRegion, "village" | "plot">): 
   return area.village === true && area.plot?.kind === "home";
 }
 
-/** Options of the readers that refuse a change at a cell: `claimFree` opens a village home (`isVillageHome`) to a claim. */
+/**
+ * A village's warehouse of another member (collaboration S3 D5): open to its members for a storage placement only
+ * (`RegionReadOptions.storage`); a dig or any other placement still refuses it.
+ */
+export function isVillageWarehouse(area: Pick<ProtectedRegion, "village" | "plot">): boolean {
+  return area.village === true && area.plot?.kind === "warehouse";
+}
+
+/**
+ * The plot boxes the chest judge reads (collaboration S3 D4): `open` holds the village farms and village warehouses, and
+ * `stores` every warehouse. A plain warehouse of one's own is stored, and opens nothing.
+ */
+export function plotBoxesFor(rows: readonly Pick<ProtectedRegion, "min" | "max" | "village" | "plot">[]): PlotBoxes {
+  const boxOf = (row: Pick<ProtectedRegion, "min" | "max">): Box => ({ min: row.min, max: row.max });
+  return {
+    open: rows.filter((row) => isCommunity(row) || isVillageWarehouse(row)).map(boxOf),
+    stores: rows.filter((row) => row.plot?.kind === "warehouse").map(boxOf),
+  };
+}
+
+/** The plot boxes of one dimension (the bot's own unless named), from the regions it reads now. */
+export function plotBoxesAt(bot: Bot, dimension: string = bot.game.dimension): PlotBoxes {
+  return plotBoxesFor(readProtectedRegions(bot).filter((row) => row.dimension === dimension));
+}
+
+/**
+ * Options of the readers that refuse a change at a cell. `claimFree` opens a village home (`isVillageHome`) to a claim;
+ * `storage` opens a village warehouse (`isVillageWarehouse`) to a storage-family placement (a chest, a barrel), and to no
+ * other change.
+ */
 export interface RegionReadOptions {
   claimFree?: boolean;
+  storage?: boolean;
 }
 
 /** The areas that still keep the bot named `self` from levelling or digging: all but the plots of its own land. */
@@ -333,8 +364,9 @@ export function describeProtectedRegion(region: DescribedRegion): string {
  */
 export function foreignRegionAt(bot: Bot, cell: BlockCorner, options: RegionReadOptions = {}, wallCell?: WallCell): ProtectedRegion | null {
   const claimOpens = (region: ProtectedRegion) => options.claimFree === true && wallCell === undefined && isVillageHome(region);
+  const storageOpens = (region: ProtectedRegion) => options.storage === true && wallCell === undefined && isVillageWarehouse(region);
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => exempt(region, bot.username) || isCommunity(region) || claimOpens(region) || opensToWall(region, cell.x, cell.z, wallCell));
+    (region) => exempt(region, bot.username) || isCommunity(region) || claimOpens(region) || storageOpens(region) || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */

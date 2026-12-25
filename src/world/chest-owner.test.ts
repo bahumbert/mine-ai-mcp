@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
-import { type OwnedBox, type Position3, chestOwnerOf, containerCells } from "./chest-owner.js";
+import { temporaryBotData } from "../test-support/bot-data.js";
+import { claimsHeldBy } from "../test-support/chest-grant-scene.js";
+import { type OwnedBox, type Position3, chestOwnerOf, containerCells, guardedBreak } from "./chest-owner.js";
+import { plotBox } from "./plots.js";
+import { plotBoxesFor, type ProtectedRegion, setProtectedRegionsProvider } from "./protected-regions.js";
 
 const DOOR = { x: 0, y: 64, z: 0 };
 const OLD = "2026-12-23T10:00:00.000Z";
@@ -133,4 +137,56 @@ for (const [type, facing, [dx, dz]] of HALVES) {
 test("a single chest occupies its own cell only", () => {
   const { bot } = createFakeBot({ cells: { "0,64,0": "chest" } });
   assert.deepEqual(containerCells(bot.blockAt(new Vec3(0, 64, 0))!), [{ x: 0, y: 64, z: 0 }]);
+});
+
+// Collaboration S3 (D4): the plot boxes of the village. `open` holds the village farm and warehouse rows (their chests are
+// nobody's, so any member may use them); `stores` holds every warehouse (a warehouse's door is no home plot).
+const boxAt = (cell: Position3): { min: Position3; max: Position3 } => ({ min: cell, max: cell });
+
+test("a chest in an open box is nobody's: Theo's structure over it gives null", () => {
+  assert.equal(chestOwnerOf([claim()], [CELL], [], false, { open: [ROOM], stores: [] }), null);
+});
+
+test("a double chest with one half in an open box and the other in Theo's room is Theo's", () => {
+  const open = { open: [boxAt(CELL)], stores: [] };
+  assert.equal(chestOwnerOf([claim()], [CELL, { x: 1, y: 64, z: 1 }], [], false, open), "Theo");
+  assert.equal(chestOwnerOf([claim()], [{ x: 1, y: 64, z: 1 }, CELL], [], false, open), "Theo");
+});
+
+test("the numbers: a warehouse door at x 0 (plot -6..6) derives no plot, so a neighbour's home plot at x 7..27 owns its chest at x 8", () => {
+  const warehouse = claim({ kind: "area", owner: "Ayla", min: FAR.min, max: FAR.max, door: DOOR, claimedAt: OLD });
+  const neighbour = claim({ kind: "area", owner: "Bo", min: FAR.min, max: FAR.max, door: { x: 17, y: 64, z: 0 }, claimedAt: NEW });
+  const cell = { x: 8, y: 64, z: 0 };
+  assert.equal(chestOwnerOf([warehouse, neighbour], [cell], [], false), "Ayla", "without plots Ayla's home plot (x -10..10) is the oldest");
+  assert.equal(chestOwnerOf([warehouse, neighbour], [cell], [], false, { open: [], stores: [plotBox("warehouse", DOOR)] }), "Bo");
+});
+
+test("an own warehouse row over Theo's chest opens nothing: Theo's structure still owns it", () => {
+  const ownWarehouse: ProtectedRegion = {
+    regionId: 3, dimension: "overworld", owner: "Bot", label: "Bot's warehouse", min: ROOM.min, max: ROOM.max,
+    plot: { kind: "warehouse", centre: DOOR },
+  };
+  const plots = plotBoxesFor([ownWarehouse]);
+  assert.deepEqual(plots.open, []);
+  assert.equal(chestOwnerOf([claim()], [CELL], [], false, plots), "Theo");
+});
+
+test("the break guard takes no plot box: Theo's chest in a village warehouse is still refused to a member's break", async (t) => {
+  const { bot } = createFakeBot({ cells: { "1,64,1": "chest" } });
+  await claimsHeldBy(temporaryBotData({ closeAfter: t }), bot, "Theo");
+  // The village warehouse row holds the chest: a guard that opened the warehouse box would let the break through.
+  const warehouse: ProtectedRegion = {
+    regionId: 4, dimension: "overworld", owner: "Theo", label: "warehouse", min: ROOM.min, max: ROOM.max,
+    village: true, plot: { kind: "warehouse", centre: DOOR },
+  };
+  setProtectedRegionsProvider(bot, () => [warehouse]);
+  assert.match(guardedBreak(bot, { x: 1, y: 64, z: 1 }) ?? "", /^it is "Theo"'s chest/u);
+});
+
+test("the break guard: a warehouse door derives no home plot, so a chest at x 8 beside it breaks freely (collaboration S3 D1)", async (t) => {
+  const { bot } = createFakeBot({ cells: { "8,64,0": "chest" } });
+  await claimsHeldBy(temporaryBotData({ closeAfter: t }), bot, "Ayla", { owner: "Ayla", kind: "structure", pending: false, min: FAR.min, max: FAR.max, door: DOOR });
+  const warehouse: ProtectedRegion = { regionId: 3, dimension: "overworld", owner: "Ayla", label: "warehouse", village: true, ...plotBox("warehouse", DOOR), plot: { kind: "warehouse", centre: DOOR } };
+  setProtectedRegionsProvider(bot, () => [warehouse]);
+  assert.equal(guardedBreak(bot, { x: 8, y: 64, z: 0 }), null);
 });

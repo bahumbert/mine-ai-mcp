@@ -6,6 +6,7 @@ import { QUERY_BOT_DATA_MAX_ROWS } from "#src/bot-data/query-result.js";
 import type { SqlBotData } from "../../src/bot-data/sql-bot-data.js";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
 import { type Box, claimOn, runtimeOver } from "./chest-claims-testing.ts";
+import { chestsHolding } from "./gathering/chest-stock.ts";
 import { ownChests, readChestFacts } from "./chest-facts.ts";
 
 type Row = readonly (string | number | null)[];
@@ -15,6 +16,8 @@ const DOOR = { x: 0, y: 64, z: 0 };
 const ROOM: Box = { min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 66, z: 1 } };
 /** The bot's own structure, far from Theo's house. */
 const OWN_ROOM: Box = { min: { x: 19, y: 63, z: -1 }, max: { x: 21, y: 66, z: 1 } };
+/** Theo's warehouse plot (collaboration S3), 13 blocks wide, round the room. */
+const WAREHOUSE: Box = { min: { x: -6, y: 60, z: -6 }, max: { x: 6, y: 74, z: 6 } };
 const CLAIMED = "2026-12-23T10:00:00.000Z";
 
 /** A claim row in the column order `readChestFacts` reads: owner, kind, min x y z, max x y z, door x y z (null for none), claimed at. */
@@ -82,6 +85,40 @@ test("ownChests: another's chest is no row; this bot's own and a chest it placed
   for (const { what, facts, rows, kept } of cases) assert.deepEqual(ownChests(rows, facts), kept, what);
 });
 
+test("knownContainers keeps Theo's chest in his village warehouse row for a member, and takes it out with no such row", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  claimOn(data, "Theo", ROOM, DOOR);
+  placeChest(data, 0, 1);
+  const runtime = runtimeOver(data);
+  assert.deepEqual((await runtime.knownContainers("Tester", { x: 0, y: 64, z: 0 }, 32, "overworld")).map(({ x, z }) => [x, z]), []);
+  villageWarehouseOn(data, "Theo", WAREHOUSE);
+  assert.deepEqual((await runtime.knownContainers("Tester", { x: 0, y: 64, z: 0 }, 32, "overworld")).map(({ x, z }) => [x, z]), [[0, 1]]);
+});
+
+test("knownContainers with a failed read of the protected areas still answers, as with no village plot: Theo's warehouse chest is left out", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  claimOn(data, "Theo", ROOM, DOOR);
+  villageWarehouseOn(data, "Theo", WAREHOUSE);
+  placeChest(data, 0, 1);
+  placeChest(data, 8, 8);
+  const runtime = runtimeOver(data);
+  runtime.protectedRegions = () => Promise.reject(new Error("the bot database is locked"));
+  assert.deepEqual((await runtime.knownContainers("Tester", { x: 0, y: 64, z: 0 }, 32, "overworld")).map(({ x, z }) => [x, z]), [[8, 8]]);
+});
+
+test("chestsHolding: a member's stock read keeps another's chest in the village warehouse (finding 1, collaboration S3 D3)", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  claimOn(data, "Theo", ROOM, DOOR);
+  villageWarehouseOn(data, "Theo", WAREHOUSE);
+  data.transaction((database) =>
+    database
+      .prepare("INSERT INTO observed_containers (container_key, dimension, block_x, block_y, block_z, block_name, slot_count, contents_json, observed_by_bot_id, observed_at) VALUES ('overworld|0|64|1', 'overworld', 0, 64, 1, 'chest', 27, ?, 'Tester', '2026-12-23T10:00:00.000Z')")
+      .run(JSON.stringify([{ slot: 0, item: "bread", count: 8 }])),
+  );
+  const rows = await chestsHolding(runtimeOver(data), "Tester", ["bread"], { x: 0, y: 64, z: 0 }, "overworld");
+  assert.deepEqual(rows.map(({ x, z, count }) => [x, z, count]), [[0, 1, 8]]);
+});
+
 test("knownContainers on the real store leaves out a chest of another's structure, keeps this bot's chest on a neighbour's plot", async (t: TestContext) => {
   const data = temporaryBotData({ botId: "Tester", closeAfter: t });
   claimOn(data, "Theo", ROOM, DOOR);
@@ -110,6 +147,15 @@ test("knownContainers reads the placed containers past the first 100 rows: this 
   const runtime = runtimeOver(data);
   assert.deepEqual((await runtime.knownContainers("Tester", { x: 0, y: 64, z: 0 }, 32, "overworld")).map(({ x, z }) => [x, z]), [[8, 8]]);
 });
+
+/** A village warehouse plot of `owner` on the real store (`protected_regions`, plot kind warehouse, centre at the box's middle). */
+function villageWarehouseOn(data: SqlBotData, owner: string, box: Box): void {
+  data.transaction((database) =>
+    database
+      .prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, village, plot_kind, centre_x, centre_y, centre_z) VALUES (7, 'overworld', ?, ?, ?, ?, ?, ?, ?, 'warehouse', 'plot', 'Tester', 'now', 1, 'warehouse', 0, 64, 0)")
+      .run(box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z, owner),
+  );
+}
 
 /** A chest this bot placed at (`x`, 64, `z`) (`placed_containers`). */
 function placeChest(data: SqlBotData, x: number, z: number): void {

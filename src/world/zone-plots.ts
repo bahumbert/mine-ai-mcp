@@ -108,14 +108,16 @@ const isTold = (region: ProtectedRegion): boolean => region.village === true && 
  * written, whatever other sign of that owner names its door, so the building goes on. A door a told plain box holds is a
  * member's (spec D7).
  */
-function claimedHomes(claims: readonly StoredClaim[], self: string, toldBoxes: readonly ProtectedRegion[]): ZonePlot[] {
+function claimedHomes(claims: readonly StoredClaim[], self: string, toldBoxes: readonly ProtectedRegion[], warehouses: readonly ProtectedRegion[]): ZonePlot[] {
   const homes = new Map<string, ZonePlot>();
   for (const claim of claims) {
     const { door, owner } = claim;
     if (door === null || sameOwner(owner, self)) continue;
     const key = `${cellKey(door)},${owner.toLowerCase()}`;
     if (homes.get(key)?.write === null) continue;
-    const write: PlotWrite | null = isOwnClaim(claim, self)
+    // A door in a warehouse plot derives no home plot (collaboration S3 D1): its claim links and writes no row.
+    const inWarehouse = warehouses.some((region) => regionHolds(region, door.x, door.y, door.z));
+    const write: PlotWrite | null = isOwnClaim(claim, self) || inWarehouse
       ? null
       : { kind: "home", label: "home", claim: { owner, claimBox: { min: claim.min, max: claim.max }, pending: claim.pending } };
     const member = toldBoxes.some((region) => regionHolds(region, door.x, door.y, door.z));
@@ -493,7 +495,7 @@ export function zonePass(bot: Bot, input: ZonePassInput): ZonePassResult {
   const claims = here(input.claims);
   const regions = here(input.regions);
   const toldBoxes = regions.filter((region) => region.plot === undefined && isTold(region));
-  const signed = claimedHomes(claims, input.self, toldBoxes);
+  const signed = claimedHomes(claims, input.self, toldBoxes, regions.filter((region) => region.plot?.kind === "warehouse"));
   // With no home signed by another and no seen row there is no zone to find or to keep: nothing is read (spec D2, D3).
   if (signed.length === 0 && !regions.some((region) => region.seen === true)) return { add: [], drop: [], village: [] };
   const signs = here(input.signs);

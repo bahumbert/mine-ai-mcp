@@ -398,6 +398,49 @@ test("a drop with an own chest remembered within 32 blocks deposits there; with 
   assert.deepEqual(failing.submitted.map((call) => call.tool), ["use_container", "drop_item"], "a chest that cannot be reached: buried after");
 });
 
+test("a drop keeps out of a warehouse plot: its only chest is in one, so the drop buries (collaboration S3 D5)", async () => {
+  // A chest of Theo's warehouse (its plot box holds the chest) is a store for members, not a place a drop deposits into.
+  const warehouse = new FakeRuntime();
+  warehouse.snapshot = { ...warehouse.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  warehouse.containers = [OWN_CHEST];
+  warehouse.areas = [{ regionId: 7, label: "warehouse", owner: "Theo", min: { x: -6, y: 60, z: -6 }, max: { x: 12, y: 74, z: 6 }, plot: { kind: "warehouse", centre: { x: 3, y: 64, z: 0 } }, village: false }];
+  warehouse.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(warehouse), self: "Ayla" });
+  assert.deepEqual(warehouse.submitted.map((call) => call.tool), ["drop_item"], "a warehouse chest is no deposit");
+});
+
+test("a drop with a failed read of the protected areas deposits into no chest: it buries (collaboration S3 D5)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  runtime.containers = [OWN_CHEST];
+  runtime.protectedRegions = () => Promise.reject(new Error("the bot database is locked"));
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla" });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["drop_item"], "no chest is sure to be no warehouse chest");
+});
+
+test("a drop with a read of the protected areas that is not complete deposits into no chest: a warehouse may be unread", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  runtime.containers = [OWN_CHEST];
+  // What McpBotRuntime answers when a later page fails: the rows read so far, marked not complete.
+  runtime.readProtectedRegions = () => Promise.resolve({ values: [], complete: false });
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla" });
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["drop_item"]);
+});
+
+test("a warehouse plot in another dimension leaves this dimension's chest a deposit", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, dimension: "the_nether", inventory: [{ name: "cobblestone", count: 64 }] };
+  runtime.containers = [{ ...OWN_CHEST, dimension: "the_nether" }];
+  runtime.areas = [{ regionId: 7, label: "warehouse", owner: "Theo", dimension: "overworld", min: { x: -6, y: 60, z: -6 }, max: { x: 12, y: 74, z: 6 }, plot: { kind: "warehouse", centre: { x: 3, y: 64, z: 0 } }, village: false }];
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla" });
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
+});
+
 test("a drop in the Nether with an overworld chest remembered buries, no use_container (review #8)", async () => {
   const { runtime, tools } = await dropWithChests([OWN_CHEST], "the_nether");
   assert.deepEqual(tools, ["drop_item"]);

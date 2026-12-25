@@ -2,7 +2,7 @@
 import type { ActOutcome } from "../body.ts";
 import { chestStockSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
-import { ownChests, readChestFacts } from "../chest-facts.ts";
+import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -30,11 +30,13 @@ export async function chestsHolding(runtime: BotRuntime, self: string | null, it
   if (chestStockSql(items, near, dimension, CHEST_STOCK_ROWS, 0) === null) return [];
   const query = (sql: string) => runtime.queryBotData(sql);
   const facts = self === null ? null : await readChestFacts(query, self, dimension);
+  // A member takes from a village warehouse's chests (spec D3): the plot boxes of the bot's regions judge them.
+  const plots = self === null ? undefined : plotBoxesIn(await runtime.protectedRegions().catch(() => []), dimension);
   const usable: HeldStock[] = [];
   for (let offset = 0; usable.length < CHEST_STOCK_ROWS; offset += CHEST_STOCK_ROWS) {
     const sql = chestStockSql(items, near, dimension, CHEST_STOCK_ROWS, offset);
     const rows: readonly (readonly (string | number | null)[])[] = sql === null ? [] : await query(sql).catch(() => []);
-    usable.push(...ownChests(rows.map((row) => stockRow(row, near)), facts));
+    usable.push(...ownChests(rows.map((row) => stockRow(row, near)), facts, plots));
     if (rows.length < CHEST_STOCK_ROWS) break;
   }
   return usable.slice(0, CHEST_STOCK_ROWS);

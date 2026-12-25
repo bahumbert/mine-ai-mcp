@@ -91,6 +91,13 @@ test("with no home signed by another and no seen row, nothing is added and no bl
   assert.ok(reads() > 0, "the counter sees the door of the free sign being read");
 });
 
+test("a claim whose door is in a village warehouse plot writes no row, so the warehouse stays open to a member's chest (collaboration S3 D1)", () => {
+  const door = p(0, 64, 0);
+  const warehouse = stored(7, "Tom", door, VILLAGE, "warehouse");
+  const claimed = claim("Tom", door);
+  assert.deepEqual(pass(botIn(), { regions: [warehouse], claims: [claimed], signs: [signOf(claimed)] }).add, []);
+});
+
 test("a signed door alone gives its owner's home plot, x -10 to 10", () => {
   const result = pass(botIn(), { claims: [claim("Ayla", p(0, 64, 0))] });
   assert.deepEqual(result, { ...NOTHING, add: [home("Ayla", p(0, 64, 0))] });

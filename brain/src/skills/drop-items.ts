@@ -1,4 +1,6 @@
 // Making room in the inventory and giving items up: drop_item, with its chest deposit and the room made for crafts.
+import { holds } from "#src/world/chest-owner.js";
+import { plotBoxesIn } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom } from "../agent/home-view.ts";
@@ -69,13 +71,18 @@ export function keepLastOfKind(entries: readonly { item: string; count?: number 
  * dimension she is in, within {@link CHEST_REACH} blocks, that has a slot free or was never opened (`use_container`: it
  * walks there itself). Only the kinds the chests in that read do not hold a full stack of ({@link heldKinds}, summed over all
  * of them, a full chest too) are taken: the rest comes back as `rest`, for the burial (owner 2026-12-12: a home must not fill
- * with cobblestone). `"stopped"` on an abort; null when there is no chest, nothing to store or the deposit did not succeed:
+ * with cobblestone). `"stopped"` on an abort; null when there is no chest, the protected areas cannot be read whole, nothing to store or the deposit did not succeed:
  * the items are then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house; review 2026-10-19
  * #8: a village chest, the Nether).
  */
 async function storeInChest(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<Stored | "stopped" | null> {
   if (context.self === undefined) return null;
-  const chests = await context.runtime.knownContainers(context.self, before.position, CHEST_REACH, before.dimension).catch(() => []);
+  // A warehouse plot's chests are stores for the members, never the place a drop deposits into (collaboration S3 D5).
+  // A read that failed or stopped part way may miss a warehouse, so no chest is sure to be none: nothing is deposited.
+  const areas = await context.runtime.readProtectedRegions().catch(() => null);
+  if (areas === null || !areas.complete) return null;
+  const warehouses = plotBoxesIn(areas.values, before.dimension).stores;
+  const chests = (await context.runtime.knownContainers(context.self, before.position, CHEST_REACH, before.dimension).catch(() => [])).filter((known) => !warehouses.some((box) => holds(box, known)));
   const chest = chests.find((known) => known.slotCount === null || known.usedSlots < known.slotCount);
   if (chest === undefined) return null;
   const held = chestHeldKinds(chests);

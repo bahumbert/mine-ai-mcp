@@ -18,12 +18,12 @@ const regionOf = (owner: string, regionId = 7): ProtectedRegion => protectedRegi
   regionId, dimension: "overworld", min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 66, z: 1 }, owner, label: "Tom's place",
 });
 
-function placer(regions: () => readonly ProtectedRegion[]) {
+function placer(regions: () => readonly ProtectedRegion[], carried: Record<string, number> = { cobblestone: 1 }) {
   const harness = createFakeBot({
     username: "Ayla",
     gameMode: "creative",
     position: STANDING,
-    carried: { cobblestone: 1 },
+    carried,
     clock: createFakeClock({ mode: "mocked" }),
   });
   setProtectedRegionsProvider(harness.bot, regions);
@@ -180,3 +180,28 @@ test("a wall-cell placement on an edge column inside another's signed room is re
   assert.equal(refused.kind === "failed" && refused.cause, "policy");
   assert.equal(placePackets(server), 0);
 });
+
+// Collaboration S3 (D5): a village warehouse of another member opens to a storage placement (a chest) only.
+const villageWarehouse = protectedRegion({
+  regionId: 8, dimension: "overworld", min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 66, z: 1 }, owner: "Tom", label: "Tom's warehouse",
+  village: true, plot: { kind: "warehouse", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+});
+
+test("a village warehouse of another member lets a chest be placed in it", async () => {
+  const { bot, clock, server, item } = placer(() => [villageWarehouse], { chest: 1 });
+  using _timers = clock.install();
+  const result = await clock.settle(placeBlock(bot, placementAt(bot, item, CELL)), SERVER_ANSWER_MS);
+  assert.equal(result.kind, "placed");
+  assert.equal(placePackets(server), 1);
+});
+
+// Only a storage block goes in: a hopper, dropper or dispenser could drain or fill a member's chest.
+for (const name of ["cobblestone", "hopper", "dropper", "dispenser"]) {
+  test(`a village warehouse refuses a ${name}: it is no storage block`, async () => {
+    const { bot, clock, server, item } = placer(() => [villageWarehouse], { [name]: 1 });
+    using _timers = clock.install();
+    const refused = await clock.settle(placeBlock(bot, placementAt(bot, item, CELL)), SERVER_ANSWER_MS);
+    assert.equal(refused.kind === "failed" && refused.cause, "policy");
+    assert.equal(placePackets(server), 0);
+  });
+}

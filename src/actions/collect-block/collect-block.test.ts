@@ -22,6 +22,7 @@ import { caveReader } from "../../world/cave.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { scanMineTargets } from "../../navigation/processes/mining/mine-target-scan.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { plotBox } from "../../world/plots.js";
 
 /** Rewrite how many of `name` the harness's window carries, as the server's slot updates would. */
 function carry(harness: FakeHarness, name: string, total: number): void {
@@ -720,6 +721,21 @@ test("collect_block gives another owner's chest the guard's refusal, with no ign
     assert.ok(text.includes(`it is \\"Theo\\"'s chest: leave it`), JSON.stringify(request) + " " + text);
     assert.ok(!text.includes("set ignore_claims"), JSON.stringify(request) + " " + text);
   }
+});
+
+test("collect_block keeps a member off Theo's chest in his village warehouse: the guard's refusal, the chest stands", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const harness = createFakeBot({ clock, position: new Vec3(0.5, 64, 0.5), cells: COLLECT_ROOM, carried: { iron_axe: 1 } });
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+  // The row a member holds: its chests are open to use, never to a break.
+  const centre = { x: 1, y: 64, z: 1 };
+  setProtectedRegionsProvider(harness.bot, () => [{ regionId: 4, dimension: "overworld", owner: "Theo", label: "warehouse", village: true, ...plotBox("warehouse", centre), plot: { kind: "warehouse", centre } }]);
+  const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+    parseCollectBlockRequest({ block_name: "chest", ignore_claims: true }), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
+  const text = JSON.stringify(result);
+  assert.ok(text.includes(`it is \\"Theo\\"'s chest: leave it`), text);
+  assert.equal(harness.bot.blockAt(new Vec3(1, 64, 0))?.name, "chest", text);
 });
 
 test("a claimed block that a protected row holds is answered by the row, with no ignore_claims offer", async (t) => {

@@ -5,6 +5,7 @@ import { placedContainerByOp } from "../../bot-data/operations/places.js";
 import { asVec3 } from "../../utils/index.js";
 import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
 import { type PlacedHere, type Position3 as CellPosition, containerCells, containersAbove, judgeContainerOwner } from "../../world/chest-owner.js";
+import { plotBoxesAt } from "../../world/protected-regions.js";
 import { useContainerOutcomes, type UseContainerRequest } from "./contract.js";
 import { takeShortfall, type TakeGrant } from "./take-grant.js";
 
@@ -40,7 +41,7 @@ async function otherOwnerOf(bot: Bot, data: SqlBotData, block: ContainerBlockAt)
   if (claims.length === 0) return null;
   const cells = containerCells(block);
   const above = containersAbove(bot, cells);
-  return judgeContainerOwner(claims, cells, above, await readPlacedHere(bot, data, bot.game.dimension, [...cells, ...above]));
+  return judgeContainerOwner(claims, cells, above, await readPlacedHere(bot, data, bot.game.dimension, [...cells, ...above]), plotBoxesAt(bot));
 }
 
 /**

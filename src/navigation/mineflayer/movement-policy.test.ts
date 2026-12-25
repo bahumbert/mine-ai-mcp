@@ -20,6 +20,7 @@ import { createMovementCatalogue } from "../movements/catalogue.js";
 import { siteBreakRequest } from "../../actions/build-structure/build-structure.js";
 import { parseBuildStructureRequest } from "../../actions/build-structure/contract.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
+import { plotBox } from "../../world/plots.js";
 import { rememberSealedPit } from "../../world/sealed-pits.js";
 import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
@@ -685,6 +686,18 @@ test("another owner's chest, sign, door and the block their sign hangs on are re
     kind: "prohibited",
     reason: `it is "Theo"'s chest: leave it`,
   });
+});
+
+test("a member's route keeps off Theo's chest in his village warehouse: the guard's refusal, asked and confirmed", async (t) => {
+  const { bot } = createFakeBot({ cells: GUARDED_CELLS });
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), bot, "Theo");
+  // The row a member holds: its chests are open to use, never to a break.
+  const centre = { x: 1, y: 64, z: 1 };
+  setProtectedRegionsProvider(bot, () => [{ regionId: 4, dimension: "overworld", owner: "Theo", label: "warehouse", village: true, ...plotBox("warehouse", centre), plot: { kind: "warehouse", centre } }]);
+  const policy = createMovements(bot, { isRequestedBreak: () => true });
+  const refused = { kind: "prohibited", reason: `it is "Theo"'s chest: leave it` };
+  assert.deepEqual(policy.evaluateBreak(observed(bot, "chest"), { x: 1, y: 64, z: 1 }, world).decision, refused);
+  assert.deepEqual(policy.confirmBreak(observed(bot, "chest"), { x: 1, y: 64, z: 1 }, world), refused);
 });
 
 test("a block is not refused for another's claim when the claim is the bot's own, absent, or a stone inside the room", async (t) => {

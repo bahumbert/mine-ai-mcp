@@ -11,6 +11,8 @@ import {
   describeProtectedRegion,
   foreignRegionAt,
   onVillageRing,
+  plotBoxesAt,
+  plotBoxesFor,
   protectedRegionAt,
   readWallCell,
   REGION_INDEX_THRESHOLD,
@@ -538,4 +540,37 @@ test("the houses a wall keeps out of are others' signed rooms of this dimension,
     all: (dimension: string) => claims.filter((held) => held.dimension === dimension).map((held) => ({ ...held, own: held.owner === "ayla" })),
   }) as unknown as SignClaimsReader);
   assert.deepEqual(readWallCell(bot).houses.map((held) => held.min.x), [0]);
+});
+
+// Collaboration S3 (D4, D5): a village warehouse is a storage plot of another member. Its rows open to storage placements
+// only, and `plotBoxesFor` gives the chest judge its open and store boxes.
+const warehouse = (regionId: number, owner: string, extra: Partial<ProtectedRegion> = {}): ProtectedRegion =>
+  ({ ...house, regionId, owner, heldBy: owner, label: `${owner}'s warehouse`, landId: null, plot: { kind: "warehouse", centre: { x: 3, y: 64, z: 2 } }, ...extra });
+const villageWarehouse = warehouse(5, "Tom", { village: true });
+
+test("plotBoxesFor: the village farms and warehouses are open, every warehouse is stored, a plain warehouse of one's own opens nothing", () => {
+  const farm: ProtectedRegion = { ...house, regionId: 6, owner: "Tom", label: "farm", landId: null, village: true, plot: { kind: "farm", centre: { x: 3, y: 64, z: 2 } } };
+  const plain = warehouse(7, "Ayla");
+  const boxes = plotBoxesFor([farm, villageWarehouse, plain, toms]);
+  assert.deepEqual(boxes.open, [{ min: farm.min, max: farm.max }, { min: villageWarehouse.min, max: villageWarehouse.max }]);
+  assert.deepEqual(boxes.stores, [{ min: villageWarehouse.min, max: villageWarehouse.max }, { min: plain.min, max: plain.max }]);
+});
+
+test("plotBoxesAt reads the bot's own dimension only", () => {
+  assert.equal(plotBoxesAt(botWith([villageWarehouse])).stores.length, 1);
+  assert.equal(plotBoxesAt(botWith([villageWarehouse])).open.length, 1);
+  assert.deepEqual(plotBoxesAt(botWith([villageWarehouse], { dimension: "the_nether" })), { open: [], stores: [] });
+});
+
+test("a village warehouse opens a storage placement only: a dig and a non-storage placement stay refused", () => {
+  const bot = botWith([villageWarehouse]);
+  assert.notEqual(regionChangeRefusal(bot, insideHouse, "dig"), null);
+  assert.notEqual(regionChangeRefusal(bot, insideHouse, "placement"), null);
+  assert.equal(regionChangeRefusal(bot, insideHouse, "placement", { storage: true }), null);
+  assert.notEqual(foreignRegionAt(bot, insideHouse), null, "a reader with no storage option (a pour, a raw dig) still refuses it");
+});
+
+test("a storage placement opens nothing that is not a village warehouse: another's plain warehouse and plain box still refuse it", () => {
+  assert.notEqual(regionChangeRefusal(botWith([warehouse(9, "Tom")]), insideHouse, "placement", { storage: true }), null);
+  assert.notEqual(regionChangeRefusal(botWith([toms]), insideHouse, "placement", { storage: true }), null);
 });

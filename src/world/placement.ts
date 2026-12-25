@@ -8,6 +8,7 @@ import { carriedCount, settleInventoryCount } from "./inventory-count.js";
 import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForServerAnswer } from "./world-age.js";
 import { recordCombatResourceReceipt } from "../runtime/combat-resource-receipts.js";
 import { recordLifeSavingPlacement } from "./life-saving-placements.js";
+import { hasItemFamily } from "./item-families.js";
 import { readWallCell, regionChangeRefusal } from "./protected-regions.js";
 import type { BlockHalf } from "./block-states.js";
 
@@ -120,8 +121,9 @@ export type BlockPlacementResult =
 function regionRefusal(bot: Bot, placement: BlockPlacement): BlockPlacementResult | null {
   if (placement.lifeSaving) return null;
   const wallCell = placement.villageWall ? readWallCell(bot) : undefined;
+  const storage = hasItemFamily(bot, placement.item.name, "storage");
   for (const cell of placement.expectedCells) {
-    const refusal = regionChangeRefusal(bot, cell, "placement", {}, wallCell);
+    const refusal = regionChangeRefusal(bot, cell, "placement", { storage }, wallCell);
     if (refusal !== null) return { kind: "failed", error: refusal, cause: "policy" };
   }
   return null;

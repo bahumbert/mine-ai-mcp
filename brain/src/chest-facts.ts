@@ -2,9 +2,10 @@
 // bot's placed containers, read from its data, and the rows that a claim judges to be another's chest (`chestOwnerOf`, the
 // rule the runtime refuses by, D1).
 import { QUERY_BOT_DATA_MAX_ROWS } from "#src/bot-data/query-result.js";
-import { chestOwnerOf, type OwnedBox, type Position3 } from "#src/world/chest-owner.js";
+import { chestOwnerOf, NO_PLOTS, type OwnedBox, type PlotBoxes, type Position3 } from "#src/world/chest-owner.js";
 import { sameOwner } from "#src/world/plots.js";
-import { sameDimensionSql } from "./bot-data-sql.ts";
+import { sameDimension, sameDimensionSql } from "./bot-data-sql.ts";
+import { plotBoxesFor, type ProtectedRegion } from "../../src/world/protected-regions.ts";
 
 /** The claims of a dimension and the containers this bot placed there (keyed `x,y,z`): what a judge of chests needs. */
 export interface ChestFacts {
@@ -69,7 +70,12 @@ function boxOfRow(row: readonly (string | number | null)[], self: string): Owned
  * brain cannot see a double chest's other half nor the container above, so those stay the runtime's refusal to say. Every row
  * stays when no facts were read or no claim exists.
  */
-export function ownChests<T extends { readonly x: number; readonly y: number; readonly z: number }>(rows: readonly T[], facts: ChestFacts | null): readonly T[] {
+export function ownChests<T extends { readonly x: number; readonly y: number; readonly z: number }>(rows: readonly T[], facts: ChestFacts | null, plots: PlotBoxes = NO_PLOTS): readonly T[] {
   if (facts === null || facts.boxes.length === 0) return rows;
-  return rows.filter((row) => chestOwnerOf(facts.boxes, [row], [], facts.placed.has(`${row.x},${row.y},${row.z}`)) === null);
+  return rows.filter((row) => chestOwnerOf(facts.boxes, [row], [], facts.placed.has(`${row.x},${row.y},${row.z}`), plots) === null);
+}
+
+/** The plot boxes of the bot's protected areas in `dimension` (an area without a dimension counts in it): what `ownChests` reads for the warehouses. */
+export function plotBoxesIn(areas: readonly (Pick<ProtectedRegion, "min" | "max" | "village" | "plot"> & { readonly dimension?: string })[], dimension: string): PlotBoxes {
+  return plotBoxesFor(areas.filter((area) => area.dimension === undefined || sameDimension(area.dimension, dimension)));
 }

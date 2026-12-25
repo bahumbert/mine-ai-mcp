@@ -6,6 +6,7 @@ import { revokeGrants, setGrant } from "../../bot-data/operations/chest-grants.j
 import { type SqlBotData, sqlWrite } from "../../bot-data/sql-bot-data.js";
 import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
 import { containerCells, containersAbove, judgeContainerOwner, ownClaimHolds, type Position3 } from "../../world/chest-owner.js";
+import { plotBoxesAt } from "../../world/protected-regions.js";
 import { defineAction } from "../action.js";
 import { readPlacedHere } from "../use-container/container-owner.js";
 import {
@@ -75,7 +76,8 @@ async function reportRefusal(bot: Bot, data: SqlBotData, request: Report, cells:
   const claims = readSignClaims(bot)?.all(request.dimension) ?? [];
   const above = local ? containersAbove(bot, cells) : [];
   const placedHere = await readPlacedHere(bot, data, request.dimension, [...cells, ...above]);
-  const owner = judgeContainerOwner(claims, cells, above, placedHere);
+  // The plot boxes of the report's dimension, as use_container's gate passes them: a village warehouse's chest is no other's.
+  const owner = judgeContainerOwner(claims, cells, above, placedHere, plotBoxesAt(bot, request.dimension));
   if (owner !== null) return chestAccessOutcomes.notOwnersChest(request, owner);
   if (!cells.every(placedHere) && !ownClaimHolds(claims, cells)) return chestAccessOutcomes.notHeld(request);
   return null;
