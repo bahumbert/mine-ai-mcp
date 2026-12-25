@@ -3,6 +3,7 @@ import { z } from "zod";
 import { namesToKeep } from "./chat-addressing.ts";
 import type { ChatDecision, ChatInput, Mind } from "./mind.ts";
 import type { LineFacts } from "./model-lanes.ts";
+import { alwaysObeys } from "./order-consent.ts";
 import { cut, type PromptPart } from "./prompt-budget.ts";
 import { situationParts } from "./prompt-parts.ts";
 
@@ -65,11 +66,13 @@ function tooRiskyNote(speaker: string, { danger, ready }: RiskJudgement): string
 /**
  * The reply as it stands once the risk of the order it takes on is weighed: one judged too risky is answered once more,
  * and that second answer stands, a yes included. Not weighed: a swap (judged as one), an order the speaker's roll
- * already turned down, and a failed weighing, which leaves the reply as it was. When the second answer cannot be had, the
- * error is the caller's: the first yes never runs an order found too risky.
+ * already turned down, an order of a name in the persona's `authority` (always obeyed, owner 2026-12-25), and a failed
+ * weighing, which leaves the reply as it was. When the second answer cannot be had, the error is the caller's: the first
+ * yes never runs an order found too risky.
  */
 export async function withRiskWeighed(first: ChatDecision, input: ChatInput, o: Weigher): Promise<ChatDecision> {
   if (!takesOrder(first) || first.trade !== undefined || first.errand !== undefined || input.relations?.refuses === true) return first;
+  if (alwaysObeys(input.persona, input.message.username)) return first;
   const judged = await weighed(first, input, o);
   if (judged?.verdict !== "too risky") return first;
   const block = `${input.relations?.block ?? ""}\n\n${tooRiskyNote(input.message.username, judged)}`;

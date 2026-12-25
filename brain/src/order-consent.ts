@@ -40,6 +40,11 @@ export function isTrusted(persona: Persona, name: string): boolean {
   return names.includes(EVERYBODY) || lowerCased(names).has(name.toLowerCase());
 }
 
+/** Whether the persona's `authority` holds `name` (any case): its orders are always taken, with no obey roll and no weighing of their risk (ADR-037, ADR-040). */
+export function alwaysObeys(persona: Persona, name: string): boolean {
+  return lowerCased(persona.authority).has(name.toLowerCase());
+}
+
 /** Items let go to one untrusted requester, kept on the monotonic clock: an in-memory budget, never written or shown. */
 export class LetGoTally {
   private readonly entries = new Map<string, { readonly count: number; readonly at: number }[]>();

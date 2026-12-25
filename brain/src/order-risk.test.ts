@@ -4,7 +4,7 @@ import test from "node:test";
 import { agentFor, say, talkOptions } from "./agent/agent-fixtures.test.ts";
 import { takenObjectives } from "./agent/trade-fixtures.test.ts";
 import type { BrainEvent } from "./brain-log.ts";
-import { FakeRuntime, type ScriptedModel } from "./testing.ts";
+import { FakeRuntime, testPersona, type ScriptedModel } from "./testing.ts";
 
 const WORDS = { spoken_to: ["Ayla"], asks: "", language: "English" };
 const LINE = "Ayla, bring me 5 diamonds from the cave";
@@ -15,12 +15,12 @@ const TOO_RISKY = { danger: "death by monsters", ready: "no armour", verdict: "t
 /** How many of the recorded calls weighed a risk. */
 const weighings = (chat: ScriptedModel): number => chat.requests.filter((turns) => turns[0]?.content.includes("Weigh the risk before you do")).length;
 
-function ordered(t: Parameters<typeof agentFor>[0]) {
+function ordered(t: Parameters<typeof agentFor>[0], extra: Parameters<typeof talkOptions>[0] = {}) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Steve", position: { x: 1, y: 64, z: 0 } }] };
   const events: BrainEvent[] = [];
   const logs: string[] = [];
-  const parts = agentFor(t, runtime, {}, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line), random: () => 1 }));
+  const parts = agentFor(t, runtime, {}, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line), random: () => 1, ...extra }));
   return { runtime, events, logs, ...parts };
 }
 
@@ -44,7 +44,19 @@ test("an order judged too risky is not taken when no second answer comes", async
   assert.deepEqual(takenObjectives(events), []);
 });
 
-const STOP_AND_GO = { ...YES, route: "stop", type: "request" };
+test("an order of a name in the persona's authority is taken unweighed, whatever the case; another player's is weighed", async (t) => {
+  const { agent, chat, events } = ordered(t, { persona: testPersona({ authority: ["steve"] }) });
+  chat.reply({ ...YES, request: "bring Alex 5 diamonds from the cave" }, TOO_RISKY, NO);
+  await agent.handle(say("Alex", LINE));
+  assert.equal(weighings(chat), 1);
+  assert.deepEqual(takenObjectives(events), []);
+  chat.reply(YES, TOO_RISKY, NO);
+  await agent.handle(say("Steve", LINE));
+  assert.equal(weighings(chat), 1);
+  assert.equal(takenObjectives(events).length, 1);
+});
+
+const STOP_AND_GO ={ ...YES, route: "stop", type: "request" };
 
 test("a request that comes with a stop is weighed too; its refusal keeps the stop", async (t) => {
   const { agent, chat, events, runtime, logs } = ordered(t);

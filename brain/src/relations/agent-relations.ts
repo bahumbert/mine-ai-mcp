@@ -7,6 +7,7 @@ import { monotonicClock, realClock, type Clock } from "../conversation/socialise
 import { monotonicNow } from "../monotonic-clock.ts";
 import { memoryNote, relationContextPrefix, relationNotesQuery, type Memory, type Recalled } from "../memory.ts";
 import type { ChatDecision, ChatInput, Mind, TradeDecision } from "../mind.ts";
+import { alwaysObeys } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -112,7 +113,7 @@ export class AgentRelations {
     const tooFar = this.deps.isAgent(speaker) && !inReach ? tooFarLine(speaker, away) : "";
     const mine = this.book.get(speaker);
     // A name the persona lists in `authority` is never rolled (owner 2026-12-22): `obeys` has nothing for it, so its order is taken.
-    const rolled = this.deps.persona.authority.some((name) => same(name, speaker)) ? null : this.rollFor(speaker);
+    const rolled = alwaysObeys(this.deps.persona, speaker) ? null : this.rollFor(speaker);
     const refused = rolled !== null && !rolled.mood.obeys ? rolled : null;
     const refusing = refused === null ? "" : notObeyingLine(speaker, refused.current);
     if (refused !== null) this.deps.log(`${speaker}'s requests are turned down for now: rated ${Math.round(refused.current)}, chance ${Math.round(refused.mood.chance * 100)} %, rolled no`);
