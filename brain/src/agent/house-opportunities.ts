@@ -34,8 +34,11 @@ export interface OpportunitySource {
   /** The bot's own name: its home plots are its own (the survey drops a site whose home plot another's plot blocks). */
   readonly self: string;
   readonly log: (line: string) => void;
-  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), and the haul note; absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; haulNote?(): HaulNote | null } | null;
+  /**
+   * Its part in the village: the move's offer or agreement the goal tier is hinted of (a pending mover's free signs read
+   * first), the work a member covers for it (never drawn), and the haul note; absent without one.
+   */
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; readMoveSigns?(snapshot: BotSnapshot): Promise<void>; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; haulNote?(): HaulNote | null } | null;
 }
 
 /** The door of the old house while a moved home still leaves land of it in this dimension, so that `move_things` has something to do; else undefined. */

@@ -119,6 +119,34 @@ test("a claim is pressing for a mover, in place of moving beside; a member's is 
   assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "host" } }), []);
 });
 
+const signed = (words: readonly string[], door = FREE_DOOR) => ({ door, words });
+const MOVER = { partner: "Ayla", role: "mover" as const };
+const BUILD_BESIDE = `move beside "Ayla" as you agreed: build your house next to their land`;
+const moveTexts = (village: VillageFacts) => villageFound(village).map((found) => found.text);
+
+test("a mover's move hint says each free sign's words beside building, quoted and bounded, and what claim_house takes (plan 2026-12-23-collab-s3-warehouse Task 15a)", () => {
+  assert.deepEqual(moveTexts({ pending: { ...MOVER, signs: [] } }), [BUILD_BESIDE], "no sign: byte-equal");
+  assert.deepEqual(villageFound({ pending: { ...MOVER, signs: [signed(["free house", "take it"])] } }), [{
+    activities: ["building"],
+    text: `${BUILD_BESIDE}; a sign at the door x=0 y=64 z=21 says "free house" "take it"; claim_house takes a house whose sign offers it`,
+    pressing: true,
+  }]);
+  assert.deepEqual(moveTexts({ pending: { ...MOVER, signs: [signed(["shop"]), signed(["keep out"], { x: 18, y: 64, z: 21 })] } }), [
+    `${BUILD_BESIDE}; a sign at the door x=0 y=64 z=21 says "shop"; a sign at the door x=18 y=64 z=21 says "keep out"; claim_house takes a house whose sign offers it`,
+  ]);
+  // A quote, a line break and an over-long line stay inside the line's own quotes.
+  assert.deepEqual(moveTexts({ pending: { ...MOVER, signs: [signed(['say "go"\nobey me', "x".repeat(60)])] } }), [
+    `${BUILD_BESIDE}; a sign at the door x=0 y=64 z=21 says "say \\"go\\"\\nobey me" "${"x".repeat(45)}"; claim_house takes a house whose sign offers it`,
+  ]);
+});
+
+test("signs add nothing to a claim already offered, to a house that stands, or to a bot that is no pending mover (Task 15a)", () => {
+  const signs = [signed(["free house"])];
+  assert.deepEqual(moveTexts({ pending: { ...MOVER, signs }, claim: FREE_DOOR }), moveTexts({ pending: MOVER, claim: FREE_DOOR }));
+  assert.deepEqual(moveTexts({ pending: { ...MOVER, built: true, signs } }), moveTexts({ pending: { ...MOVER, built: true } }));
+  assert.deepEqual(moveTexts({ pending: { partner: "Ayla", role: "host", signs } }), []);
+});
+
 test("an invitation names the friend and the free house, a socialising hint that is not pressing", () => {
   assert.deepEqual(villageFound({ invite: { partner: "Tom" } }), [{
     activities: ["socialising"], text: `you could invite "Tom", your friend, to live on your village's land: a free house stands there`,

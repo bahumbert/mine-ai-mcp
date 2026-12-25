@@ -11,6 +11,7 @@ import { ownHousesOf } from "../skills/set-home.ts";
 import type { LandCard } from "./card.ts";
 import type { VillageClaimVotes } from "./claim-vote.ts";
 import type { VillageDeps } from "./controller.ts";
+import { readFreeSigns, type FreeSign } from "./free-signs.ts";
 import type { DoorClaim } from "./handover.ts";
 import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, meetsPlot, onVillageLand, villageMembers, warehousePlots, workedPlots } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
@@ -140,6 +141,20 @@ export class VillageKnowledge {
     if (this.deps.board.votes.openVoteOf(this.deps.self)?.kind === "claim") return undefined;
     const { dimension, note, claimVotes } = this.view();
     return claimOffered({ ...memoryClaimFacts(this.deps.memory, this.deps.self, dimension, note.pending?.role === "mover"), namedDoors: [], votes: claimVotes.facts() })[0];
+  }
+
+  /**
+   * The free signs a pending mover's move hint quotes: those whose door `claim_house` is offered for. One status, one store
+   * read and a world read per sign near the land. Never rejects.
+   */
+  async offeredSigns(): Promise<readonly FreeSign[]> {
+    const { memory, self, runtime, log } = this.deps;
+    const { dimension, claimVotes } = this.view();
+    const kept = memoryClaimFacts(memory, self, dimension, true);
+    if (kept.realHouseOnLand) return []; // no sign's door would be offered: nothing to read
+    const signs = await readFreeSigns({ memory, self, dimension, query: (sql) => runtime.queryBotData(sql), world: runtime, log });
+    const offered = claimOffered({ ...kept, namedDoors: [], freeSigns: signs, votes: claimVotes.facts() });
+    return signs.filter((sign) => offered.some((door) => sameCentre(door, sign.door)));
   }
 
   private signedHome(): boolean {

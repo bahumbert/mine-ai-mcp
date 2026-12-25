@@ -9,6 +9,7 @@ import { penBillCounts } from "./building/pen-parts.ts";
 import type { CheapHouse } from "./building/materials.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
+import { freeSignFact, type FreeSign } from "./village/free-signs.ts";
 import { carriesFamily } from "./inventory-room.ts";
 import { ownerWords } from "./land/farm-land.ts";
 import { nearestPlot } from "./land/plots.ts";
@@ -90,7 +91,14 @@ export interface OpportunityFacts {
    */
   readonly village?: {
     readonly offered?: { readonly partner: string };
-    readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true };
+    readonly pending?: {
+      readonly partner: string;
+      readonly role: "mover" | "host";
+      /** The mover's house stands, still unsigned. */
+      readonly built?: true;
+      /** The free houses a sign offers on the village land, for a mover (`freeSignFact`). */
+      readonly signs?: readonly FreeSign[];
+    };
     readonly warehouse?: true;
     readonly buildFree?: { readonly standing: number };
     readonly invite?: { readonly partner: string };
@@ -115,9 +123,14 @@ export function villageOfferHint(partner: string): string {
   return `"${partner}", your best friend, does not live with you yet: go and ask them about living together; one builds beside the other, farms shared, each keeps its house`;
 }
 
-/** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */
-export function villageMoveHint(partner: string): string {
-  return `move beside "${partner}" as you agreed: build your house next to their land`;
+/**
+ * The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. `signs`: the
+ * free houses a sign offers there, told beside it (S3 D5).
+ */
+export function villageMoveHint(partner: string, signs: readonly FreeSign[] = []): string {
+  const build = `move beside "${partner}" as you agreed: build your house next to their land`;
+  const signed = freeSignFact(signs);
+  return signed === undefined ? build : `${build}; ${signed}`;
 }
 
 /** The pressing hint once the mover's house stands unsigned: the move is done when its claim is written (spec D4, D5). */
@@ -137,9 +150,9 @@ export function villageClaimMoveHint(partner: string, door: Position): string {
 function villageHints(facts: OpportunityFacts): Opportunity[] {
   const village = facts.village;
   if (village?.pending?.role === "mover") {
-    const { partner, built } = village.pending;
+    const { partner, built, signs } = village.pending;
     if (built === true) return [{ activities: ["building"], text: villageSignHint(partner) }];
-    return [{ activities: ["building"], text: village.claim === undefined ? villageMoveHint(partner) : villageClaimMoveHint(partner, village.claim) }];
+    return [{ activities: ["building"], text: village.claim === undefined ? villageMoveHint(partner, signs) : villageClaimMoveHint(partner, village.claim) }];
   }
   if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
   return [];
