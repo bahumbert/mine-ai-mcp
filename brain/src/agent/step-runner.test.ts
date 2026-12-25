@@ -199,8 +199,9 @@ test("a skill's context gives the wall step the board and the watch's own memo; 
   context.wall!.stale();
   assert.equal(memory.wall.memo.readAt, undefined, "the watch reads the wall at its next pass");
   // The note holds every cell the bot placed: the newest one is the whole list, so a later write keeps the earlier cells.
-  context.wall!.built([{ x: 1, y: 64, z: 2, block: "cobblestone" }]);
-  context.wall!.built([{ x: 1, y: 65, z: 2, block: "cobblestone" }, { x: 1, y: 64, z: 2, block: "stone" }]);
+  context.wall!.noteBuilt([{ x: 1, y: 64, z: 2, block: "cobblestone" }]);
+  context.wall!.noteBuilt([{ x: 1, y: 65, z: 2, block: "cobblestone" }, { x: 1, y: 64, z: 2, block: "stone" }]);
+  assert.equal(context.wall!.built().length, 2, "the step reads the cells the bot noted as its own");
   context.wall!.unseen([{ x: 3, y: 64, z: 2, block: "cobblestone" }]);
   context.wall!.unseen([{ x: 4, y: 64, z: 2, block: "cobblestone" }]);
   assert.deepEqual(memory.wall.unsettled.map((cell) => cell.x), [3, 4], "the cells out of sight wait for the watch");

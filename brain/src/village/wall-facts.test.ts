@@ -22,38 +22,48 @@ const gateRun = (id: string, x: number, z: number): WallRun => run(id, "to_build
 /** A wall read with the given gates and runs; complete, and open unless `closed` says otherwise. */
 const wall = (over: Partial<WallFacts> = {}): WallFacts => ({ gates: [], standing: [], runs: [], complete: true, closed: false, ...over });
 
-const open: WallHintFacts = { member: true, wall: wall({ runs: [run("north 40,12", "to_build"), run("north 42,12", "standing")] }) };
+const open: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [run("north 40,12", "to_build"), run("north 42,12", "standing")] }) };
 
 const text = (facts: WallHintFacts): string[] => wallHint(facts).map((line) => line.text);
 
 test("a closed wall, a wall not read yet, or a bot that is no member gives no hint", () => {
   // A to_build run, so only the closed flag can empty the hint.
-  assert.deepEqual(wallHint({ member: true, wall: wall({ closed: true, runs: [run("north 40,12", "to_build")] }) }), []);
-  assert.deepEqual(wallHint({ member: true, wall: undefined }), []);
-  assert.deepEqual(wallHint({ member: false, wall: open.wall }), []);
+  assert.deepEqual(wallHint({ member: true, skill: true, wall: wall({ closed: true, runs: [run("north 40,12", "to_build")] }) }), []);
+  assert.deepEqual(wallHint({ member: true, skill: true, wall: undefined }), []);
+  assert.deepEqual(wallHint({ member: false, skill: true, wall: open.wall }), []);
+});
+
+test("a persona without the wall skill gets neither the hint nor the list, though its wall is open and it is a member", () => {
+  const withoutSkill: WallHintFacts = { member: true, skill: false, wall: open.wall };
+  assert.deepEqual(wallHint(withoutSkill), []);
+  assert.equal(wallStretchList(withoutSkill, host()), undefined);
+  assert.deepEqual(wallExtra({ memory: withoutSkill, board: undefined, self: "Ayla", areas: [], at: { x: 0, z: 0 }, dimension: "overworld" }), {});
+  // The control: the same facts with the skill do give the list line.
+  assert.notEqual(wallStretchList({ ...withoutSkill, skill: true }, host()), undefined);
 });
 
 test("a wall with only gaps or unread stretches has nothing to build: no hint", () => {
-  assert.deepEqual(wallHint({ member: true, wall: wall({ runs: [run("north 40,12", "gap"), run("east 8,3", "unread")] }) }), []);
+  assert.deepEqual(wallHint({ member: true, skill: true, wall: wall({ runs: [run("north 40,12", "gap"), run("east 8,3", "unread")] }) }), []);
 });
 
 test("an open wall's stretch to build is one pressing building line, naming it with the blocks it needs", () => {
-  const facts: WallHintFacts = { member: true, wall: wall({ runs: [stretch("north 40,12", { x: 40, z: 12 }, 7, 14)] }) };
+  const facts: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [stretch("north 40,12", { x: 40, z: 12 }, 7, 14)] }) };
   assert.deepEqual(wallHint(facts), [{ activities: ["building"], pressing: true, text: "your village's wall is open: 1 stretch to build (north 40,12, needs 14)" }]);
 });
 
 test("two stretches to build name the first, then '; ..'", () => {
-  const two: WallHintFacts = { member: true, wall: wall({ runs: [stretch("east 8,3", { x: 8, z: 3 }, 5, 5), stretch("east 8,5", { x: 8, z: 5 }, 4, 4)] }) };
+  const two: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [stretch("east 8,3", { x: 8, z: 3 }, 5, 5), stretch("east 8,5", { x: 8, z: 5 }, 4, 4)] }) };
   assert.deepEqual(text(two), ["your village's wall is open: 2 stretches to build (east 8,3, needs 5; ..)"]);
 });
 
 test("gates come first, then the stretches to build, then the partly standing ones; a standing gate is no work", () => {
   const facts: WallHintFacts = {
     member: true,
+    skill: true,
     wall: wall({ gates: [gate("gate north 44,12", false)], runs: [run("gate north 44,12", "to_build"), stretch("east 8,3", { x: 8, z: 3 }, 5, 5), stretch("east 8,5", { x: 8, z: 5 }, 4, 2, { partlyStanding: true }), run("east 9,9", "standing")] }),
   };
   assert.deepEqual(text(facts), ["your village's wall is open: 1 gate to build (gate north 44,12, needs 1), 1 stretch to build (east 8,3, needs 5), 1 partly standing (east 8,5, needs 2)"]);
-  const standing: WallHintFacts = { member: true, wall: wall({ gates: [gate("gate north 44,12", true)], runs: [run("gate north 44,12", "standing"), stretch("east 8,3", { x: 8, z: 3 }, 5, 5)] }) };
+  const standing: WallHintFacts = { member: true, skill: true, wall: wall({ gates: [gate("gate north 44,12", true)], runs: [run("gate north 44,12", "standing"), stretch("east 8,3", { x: 8, z: 3 }, 5, 5)] }) };
   assert.deepEqual(text(standing), ["your village's wall is open: 1 stretch to build (east 8,3, needs 5)"]);
 });
 
@@ -62,15 +72,16 @@ const host = (over: Partial<WallListHost> = {}): WallListHost => ({ at: { x: 0, 
 
 test("no list without a member, a wall read, or anything to build", () => {
   assert.equal(wallStretchList(undefined, host()), undefined);
-  assert.equal(wallStretchList({ member: false, wall: wall({ runs: [stretch("west 1,0", { x: 1, z: 0 }, 6, 6)] }) }, host()), undefined, "no member: no line");
-  assert.equal(wallStretchList({ member: true, wall: wall({ runs: [run("west 1,0", "standing")] }) }, host({ members: ["Ayla"], feelingOf: () => "loves" })), undefined, "nothing to build: the tastes alone are no line");
-  assert.equal(wallStretchList({ member: true, wall: wall() }, host()), undefined);
-  assert.equal(wallStretchList({ member: true, wall: wall({ closed: true, runs: [run("west 1,0", "to_build")] }) }, host()), undefined, "closed");
+  assert.equal(wallStretchList({ member: false, skill: true, wall: wall({ runs: [stretch("west 1,0", { x: 1, z: 0 }, 6, 6)] }) }, host()), undefined, "no member: no line");
+  assert.equal(wallStretchList({ member: true, skill: true, wall: wall({ runs: [run("west 1,0", "standing")] }) }, host({ members: ["Ayla"], feelingOf: () => "loves" })), undefined, "nothing to build: the tastes alone are no line");
+  assert.equal(wallStretchList({ member: true, skill: true, wall: wall() }, host()), undefined);
+  assert.equal(wallStretchList({ member: true, skill: true, wall: wall({ closed: true, runs: [run("west 1,0", "to_build")] }) }, host()), undefined, "closed");
 });
 
 test("gates come first, nearest first, then the nearest stretch, whatever the order of the read", () => {
   const facts: WallHintFacts = {
     member: true,
+    skill: true,
     wall: wall({
       gates: [gate("gate north 44,12", false), gate("gate north 20,12", false)],
       runs: [gateRun("gate north 44,12", 44, 12), gateRun("gate north 20,12", 20, 12), stretch("west 30,0", { x: 30, z: 0 }, 6, 6), stretch("west 1,0", { x: 1, z: 0 }, 6, 6)],
@@ -82,6 +93,7 @@ test("gates come first, nearest first, then the nearest stretch, whatever the or
 test("the stretches to build and the partly standing ones are one list by distance, each measured to its nearer end", () => {
   const facts: WallHintFacts = {
     member: true,
+    skill: true,
     wall: wall({
       runs: [
         stretch("west 30,0", { x: 30, z: 0 }, 6, 6),
@@ -97,7 +109,7 @@ test("the stretches to build and the partly standing ones are one list by distan
 });
 
 test("every member whose card loves or dislikes building is named once after the list, holder or not; a neutral one is not", () => {
-  const facts: WallHintFacts = { member: true, wall: wall({ runs: [stretch("west 1,0", { x: 1, z: 0 }, 6, 6), stretch("west 30,0", { x: 30, z: 0 }, 6, 6)] }) };
+  const facts: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [stretch("west 1,0", { x: 1, z: 0 }, 6, 6), stretch("west 30,0", { x: 30, z: 0 }, 6, 6)] }) };
   const feelings: Record<string, "loves" | "likes" | "neutral" | "dislikes" | "hates"> = { Ayla: "loves", Tom: "neutral", Dirk: "hates", Noor: "dislikes", Sam: "likes" };
   const list = wallStretchList(facts, host({ members: Object.keys(feelings), holderOf: () => "Ayla", feelingOf: (name) => feelings[name]! }));
   assert.equal(list, "west 1,0 6 long needs 6, Ayla is building it; west 30,0 6 long needs 6, Ayla is building it; Ayla loves building; Dirk dislikes building; Noor dislikes building");
@@ -105,7 +117,7 @@ test("every member whose card loves or dislikes building is named once after the
 
 test("at most four are listed; a fifth is '; ..', before the members' tastes", () => {
   const runs = [1, 2, 3, 4, 5].map((i) => stretch(`south ${i * 10},0`, { x: i * 10, z: 0 }, 2, 2));
-  const list = wallStretchList({ member: true, wall: wall({ runs }) }, host({ members: ["Ayla"], feelingOf: () => "loves" }));
+  const list = wallStretchList({ member: true, skill: true, wall: wall({ runs }) }, host({ members: ["Ayla"], feelingOf: () => "loves" }));
   assert.equal(list, "south 10,0 2 long needs 2; south 20,0 2 long needs 2; south 30,0 2 long needs 2; south 40,0 2 long needs 2; ..; Ayla loves building");
 });
 
@@ -146,10 +158,10 @@ test("the work part takes holders, members and tastes from the village's board a
   assert.deepEqual(board.claimColumns("the_nether", [{ x: 30, z: 2 }], "Tom"), { ok: true });
   board.tell("Ayla", "Me", card("Ayla", "loves"));
   board.tell("Tom", "Me", card("Tom", "dislikes"));
-  const member = { member: true, wall: wall({ runs: [west, stretch("west 30,0", { x: 30, z: 0 }, 6, 6)] }) };
+  const member = { member: true, skill: true, wall: wall({ runs: [west, stretch("west 30,0", { x: 30, z: 0 }, 6, 6)] }) };
   const input = { memory: member, board, self: "Me", areas: [memberRow(1, 0, "Me"), memberRow(2, 20, "Ayla"), memberRow(3, 40, "Tom")], at: { x: 0, z: 0 }, dimension: "overworld" };
   assert.deepEqual(wallExtra(input), { wall: "west 1,0 6 long needs 6, Ayla is building it; west 30,0 6 long needs 6; Ayla loves building; Tom dislikes building" });
   assert.deepEqual(wallExtra({ ...input, board: undefined }), { wall: "west 1,0 6 long needs 6; west 30,0 6 long needs 6" }, "no board: no holder, no taste");
-  assert.deepEqual(wallExtra({ ...input, memory: { member: false, wall: member.wall } }), {});
-  assert.deepEqual(wallExtra({ ...input, memory: { member: true, wall: wall() } }), {});
+  assert.deepEqual(wallExtra({ ...input, memory: { member: false, skill: true, wall: member.wall } }), {});
+  assert.deepEqual(wallExtra({ ...input, memory: { member: true, skill: true, wall: wall() } }), {});
 });

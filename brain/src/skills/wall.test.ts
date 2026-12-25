@@ -9,10 +9,10 @@ import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { VillageBoard } from "../village/board.ts";
 import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "../village/notes.ts";
-import { addBuiltCells, newWallReader, readVillageWall } from "../village/wall-watch.ts";
-import { DIM, HOME, HOME_ROW, SELF, VILLAGE, world } from "../village/wall-fixtures.test.ts";
+import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, type WallReader } from "../village/wall-watch.ts";
+import { cellsIn, DIM, EAST_WALL, HOME, HOME_ROW, SELF, VILLAGE, wallUp, world } from "../village/wall-fixtures.test.ts";
 import { columnKey, type Column, stretches } from "../village/wall-line.ts";
-import { newWallMemo, readWall, wallSite, type WallContext, type WallMemo } from "../village/wall-read.ts";
+import { markWallStale, newWallMemo, readWall, wallSite, type WallContext, type WallMemo } from "../village/wall-read.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 /** The village of {@link VILLAGE}: the line runs x -10..31, z -10..10; on flat ground its one new gate is at 0,-10. */
@@ -32,6 +32,10 @@ interface World {
   readonly unseen: BuiltCell[][];
   /** How often the step marked the wall stale. */
   readonly stales: () => number;
+  /** The bot's wall reader as agent-memory holds it: the note's cells (a new list on every change) and the cells not yet seen. */
+  readonly reader: WallReader;
+  /** The cells the bot has noted as its own now. */
+  readonly built: readonly BuiltCell[];
 }
 
 function village(extra: Partial<SkillContext> = {}, runtime = world()): World {
@@ -41,9 +45,19 @@ function village(extra: Partial<SkillContext> = {}, runtime = world()): World {
   const noted: BuiltCell[][] = [];
   const unseen: BuiltCell[][] = [];
   let stales = 0;
-  const host = { board, memo: () => memo, stale: () => { stales += 1; }, built: (cells: readonly BuiltCell[]) => { noted.push([...cells]); }, unseen: (cells: readonly BuiltCell[]) => { unseen.push([...cells]); } };
+  // The host as the step runner wires it, on the real reader.
+  const reader = newWallReader();
+  reader.memo = memo;
+  reader.home = HOME;
+  const host = {
+    board, memo: () => memo, stale: () => { stales += 1; markWallStale(memo); },
+    built: () => reader.built,
+    noteBuilt: (cells: readonly BuiltCell[]) => { noted.push([...cells]); addBuiltCells(reader, cells); },
+    forget: (cells: readonly BuiltCell[]) => { forgetBuiltCells(reader, cells); },
+    unseen: (cells: readonly BuiltCell[]) => { unseen.push([...cells]); reader.unsettled = [...reader.unsettled, ...cells]; },
+  };
   const context = contextFor(runtime, { self: SELF, home: () => HOME, areas: [...VILLAGE], claims: [], lightBlock: "torch", wall: host, ...extra });
-  return { runtime, board, memo, context, noted, unseen, stales: () => stales };
+  return { runtime, board, memo, context, noted, unseen, stales: () => stales, reader, get built() { return reader.built; } };
 }
 
 function carry(runtime: FakeRuntime, ...inventory: { name: string; count: number }[]): void {
@@ -58,7 +72,7 @@ const at = (runtime: FakeRuntime, x: number, y: number, z: number): string | und
 
 /** The watch's read of the whole wall into the memo, as agent-memory's timer does it. */
 async function watched(w: World): Promise<void> {
-  const context: WallContext = { source: w.runtime, self: SELF, dimension: DIM, at: HOME.door, home: HOME, areas: VILLAGE, claims: [], lightBlock: "torch" };
+  const context: WallContext = { source: w.runtime, self: SELF, dimension: DIM, at: HOME.door, home: HOME, areas: VILLAGE, claims: [], lightBlock: "torch", built: w.built };
   for (let pass = 0; pass < 12; pass += 1) if ((await readWall(context, w.memo, pass))?.complete === true) return;
   assert.fail("the wall is not complete after 12 passes");
 }
@@ -264,7 +278,8 @@ test("the other open stretch was built and the gate shut in since the watch: thi
 test("a stretch with nothing left to place is no trap, though none is open: it already stands", async () => {
   const w = village();
   gatelessWall(w, []);
-  assert.deepEqual(await run(w, build(SOUTH_1)), done("the south wall, south -10,10, already stands: nothing placed; the wall is closed"));
+  // Not "closed": the home is shut in by this wall, a sealed part, which is a gap of the wall (spec D5).
+  assert.deepEqual(await run(w, build(SOUTH_1)), done("the south wall, south -10,10, already stands: nothing placed"));
   assert.equal(buildCalls(w.runtime).length, 0);
 });
 
@@ -776,4 +791,312 @@ test("after the step that closed the wall, a go_to past it is sent and ends, wit
   assert.equal(result.status, "done");
   assert.equal(w.runtime.submitted.at(-1)!.tool, "navigate");
   assert.equal(buildCalls(w.runtime).length, builds);
+});
+
+/** The home's three sides of the line: its columns x 9 and less. */
+function homeSides(w: World): Column[] {
+  const site = wallSite({ source: w.runtime, self: SELF, dimension: DIM, at: HOME.door, home: HOME, areas: VILLAGE, claims: [], lightBlock: "torch" })!;
+  return site.line.filter((column) => column.x <= 9);
+}
+
+/** The bot's own wall: the home's three sides and the old east wall, 2 high, every cell noted as the bot's. Its cut gate is {@link GATE}. */
+function ownWall(w: World): void {
+  const columns = [...homeSides(w), ...EAST_WALL];
+  wallUp(w.runtime, columns);
+  addBuiltCells(w.reader, cellsIn(columns));
+}
+
+/** A standing gate on the member's side of the line. */
+const MEMBER_GATE: Column = { x: 11, z: -10 };
+const MEMBER_STRETCH = "south 11,10";
+/** The cut gate on the middle column of the old east wall, an inner edge. */
+const INNER_GATE = "gate east 10,0";
+const LINE_COLUMN: Column = { x: 0, z: -10 };
+const INNER_COLUMN: Column = { x: 10, z: 0 };
+
+/**
+ * The whole line walled by others but the stretches of `open` (1 high), a gate standing on the member's side, and the old
+ * east wall the bot's own: the home's one way out is {@link INNER_GATE}.
+ */
+function innerCutWall(w: World, open: readonly string[] = []): void {
+  walledBut(w, open, MEMBER_GATE);
+  wallUp(w.runtime, EAST_WALL);
+  addBuiltCells(w.reader, cellsIn(EAST_WALL));
+}
+
+const carryGate = (runtime: FakeRuntime): void => carry(runtime, { name: "oak_fence_gate", count: 1 }, { name: "cobblestone", count: 64 });
+
+const notedAt = (w: World, { x, z }: Column): BuiltCell[] => w.built.filter((cell) => cell.x === x && cell.z === z);
+
+/** The next step, after one that was stopped: the same bot under a signal of its own. */
+const next = (w: World, step: Step): Promise<SkillResult> => runStep(step, { ...w.context, signal: new AbortController().signal });
+
+type Stop = "cancel" | "death";
+const STOPS: readonly Stop[] = ["cancel", "death"];
+
+/**
+ * Stops the step while it runs `tool`: by the brain's cancel, or by a death, where the runtime cancels the running action.
+ * `also`: what else happens at that moment.
+ */
+function stopDuring(w: World, tool: "build_structure" | "pick_up_items", how: Stop, abort: AbortController, also: () => void = () => undefined): void {
+  w.runtime.durations[tool] = 1;
+  const wait = w.runtime.wait.bind(w.runtime);
+  let stopped = false;
+  w.runtime.wait = (actionId) => {
+    if (!stopped) {
+      stopped = true;
+      also();
+      if (how === "cancel") abort.abort();
+      else w.runtime.die("zombie");
+    }
+    return wait(actionId);
+  };
+}
+
+/** The watch's timer pass through the bot's reader, as agent-memory runs it: cells not yet seen are settled first. */
+async function watchPass(w: World): Promise<void> {
+  const input = { source: w.runtime, self: SELF, home: HOME, snapshot: { position: HOME.door, dimension: DIM }, areas: VILLAGE, claims: [], lightBlock: "torch", periodMs: 0, log: () => undefined, keepBuilt: (cells: readonly BuiltCell[]) => { addBuiltCells(w.reader, cells); } };
+  await readVillageWall(w.reader, input, 0, () => undefined);
+}
+
+test("a cut gate in the bot's own wall is claimed and built like any gate: its noted cells dug, the gate placed and noted, the dug cells forgotten", async () => {
+  const w = village();
+  ownWall(w);
+  carry(w.runtime, { name: "oak_fence_gate", count: 1 }, { name: "cobblestone", count: 64 });
+  await watched(w);
+  const result = await run(w, putGate(GATE));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.startsWith(`put a gate through your old wall at ${GATE}`), JSON.stringify(result));
+  assert.equal(at(w.runtime, 0, 64, -10), "oak_fence_gate");
+  assert.deepEqual(w.noted.at(-1), [{ x: 0, y: 64, z: -10, block: "oak_fence_gate" }]);
+  assert.equal(w.built.some((cell) => cell.x === 0 && cell.z === -10 && cell.block === "cobblestone"), false);
+  assert.deepEqual(buildCalls(w.runtime).map((call) => [call.remove_wrong_blocks, call.blocks.map((b) => [b.x, b.y, b.z, b.block_name])]),
+    [[true, [[0, 64, -10, "air"], [0, 65, -10, "air"]]], [false, [[0, 64, -10, "oak_fence_gate"]]]]);
+  assert.deepEqual(w.runtime.submitted.map((call) => call.tool).filter((tool) => tool === "build_structure" || tool === "pick_up_items"), ["build_structure", "pick_up_items", "build_structure"]);
+});
+
+/** What happens after the cut's build call that digs (`remove_wrong_blocks`) or the one that places its gate. */
+function afterBuild(w: World, call: "dig" | "gate", then: () => void): void {
+  const place = w.runtime.succeedEffects.build_structure!;
+  w.runtime.succeedEffects.build_structure = (input) => {
+    place(input);
+    if (input.remove_wrong_blocks === (call === "dig")) then();
+  };
+}
+
+const PICK_ANOTHER = "pick another stretch or gate, or do something else";
+
+test("a cut whose dig is refused for good: the gate is not sent, and the answer does not say to send it again", async () => {
+  const w = village();
+  ownWall(w);
+  carryGate(w.runtime);
+  await watched(w);
+  w.runtime.failNext.build_structure = { error: "[BUILD_PROTECTED_REGION] 2 cells are protected" };
+  assert.equal(await refused(w, putGate(GATE)), `could not put a gate through your old wall at ${GATE}: [BUILD_PROTECTED_REGION] 2 cells are protected; ${PICK_ANOTHER}`);
+  assert.equal(buildCalls(w.runtime).length, 1);
+});
+
+test("a cut dug but with its gate refused: on the line it says to send it again and that works; on an inner edge it does not", async () => {
+  const line = village();
+  ownWall(line);
+  carryGate(line.runtime);
+  await watched(line);
+  afterBuild(line, "dig", () => { line.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] no route" }; });
+  assert.equal(await refused(line, putGate(GATE)), `could not put a gate through your old wall at ${GATE}: [BUILD_INCOMPLETE] no route; send wall again to go on`);
+  assert.equal((await run(line, putGate(GATE))).status, "done");
+  const inner = village();
+  innerCutWall(inner);
+  carryGate(inner.runtime);
+  await watched(inner);
+  afterBuild(inner, "dig", () => { inner.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] no route" }; });
+  assert.equal(await refused(inner, putGate(INNER_GATE)), `could not put a gate through your old wall at ${INNER_GATE}: [BUILD_INCOMPLETE] no route; ${PICK_ANOTHER}`);
+});
+
+test("a cut column that cannot be read, before the dig or after the gate went in: the answer says so, not that nothing was placed", async () => {
+  const unread = `could not read ${GATE}: go closer to it, then send wall again`;
+  const before = village();
+  ownWall(before);
+  carryGate(before.runtime);
+  await watched(before);
+  before.runtime.succeedEffects.navigate = () => { for (const y of [64, 65]) set(before.runtime, LINE_COLUMN, y, "unloaded"); };
+  assert.equal(await refused(before, putGate(GATE)), unread);
+  assert.equal(buildCalls(before.runtime).length, 0);
+  const after = village();
+  ownWall(after);
+  carryGate(after.runtime);
+  await watched(after);
+  const blocksIn = after.runtime.blocksIn.bind(after.runtime);
+  afterBuild(after, "gate", () => {
+    after.runtime.blocksIn = () => {
+      after.runtime.blocksIn = blocksIn;
+      return Promise.reject(new Error("view_blocks failed"));
+    };
+  });
+  assert.equal(await refused(after, putGate(GATE)), unread);
+});
+
+test("a cancel with the cut column only half dug: the next step digs the rest and puts the gate in, with no watch pass between", async () => {
+  const abort = new AbortController();
+  const w = village({ signal: abort.signal });
+  ownWall(w);
+  carryGate(w.runtime);
+  await watched(w);
+  stopDuring(w, "build_structure", "cancel", abort, () => set(w.runtime, LINE_COLUMN, 65, "air"));
+  assert.deepEqual(await run(w, putGate(GATE)), { status: "stopped" });
+  assert.deepEqual(notedAt(w, LINE_COLUMN), [{ x: 0, y: 64, z: -10, block: "cobblestone" }]);
+  const result = await next(w, putGate(GATE));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(at(w.runtime, 0, 64, -10), "oak_fence_gate");
+});
+
+test("an old wall run holding the cut gate that cannot be read now: the step answers that the wall was not read, nothing dug", async () => {
+  const w = village();
+  innerCutWall(w);
+  carryGate(w.runtime);
+  await watched(w);
+  set(w.runtime, { x: 10, z: 1 }, 64, "unloaded");
+  assert.equal(await refused(w, putGate(INNER_GATE)), "could not read all of your village's wall: go closer to it, then send wall again");
+  assert.equal(buildCalls(w.runtime).length, 0);
+});
+
+const NO_SUCH_GATE = /^there is no wall stretch or gate "gate north 0,-10"/u;
+const CUT_REFUSALS: readonly { readonly name: string; readonly change: (w: World) => void; readonly detail: RegExp }[] = [
+  { name: "a block nobody noted above the cut column since the watch read it", change: (w) => set(w.runtime, LINE_COLUMN, 66, "cobblestone"), detail: NO_SUCH_GATE },
+  { name: "a noted cell of the cut column swapped since the watch read it", change: (w) => set(w.runtime, LINE_COLUMN, 64, "oak_planks"), detail: NO_SUCH_GATE },
+  { name: "no gate in the bot's inventory", change: (w) => carry(w.runtime, { name: "cobblestone", count: 64 }), detail: /^needs 1 oak_fence_gate, you carry 0/u },
+];
+
+for (const { name, change, detail } of CUT_REFUSALS) {
+  test(`${name}: the cut gate is refused, nothing dug`, async () => {
+    const w = village();
+    ownWall(w);
+    carryGate(w.runtime);
+    await watched(w);
+    change(w);
+    assert.match(await refused(w, putGate(GATE)), detail);
+    assert.equal(buildCalls(w.runtime).length, 0);
+    assert.equal(at(w.runtime, 0, 65, -10), "cobblestone");
+  });
+}
+
+test("a fence gate someone else puts on the cut column while the bot walks there: refused, and not noted as the bot's own", async () => {
+  const w = village();
+  ownWall(w);
+  carryGate(w.runtime);
+  await watched(w);
+  w.runtime.succeedEffects.navigate = () => {
+    set(w.runtime, LINE_COLUMN, 64, "oak_fence_gate");
+    set(w.runtime, LINE_COLUMN, 65, "air");
+  };
+  assert.match(await refused(w, putGate(GATE)), /^there is no wall stretch or gate/u);
+  assert.equal(w.runtime.submitted.some((call) => call.tool === "navigate"), true, "it walked there");
+  assert.deepEqual(w.noted, []);
+});
+
+test("a stretch while the cut gate is missing: the gates go in first, the cut one among them", async () => {
+  const line = village();
+  ownWall(line);
+  carryGate(line.runtime);
+  await watched(line);
+  assert.match(await refused(line, build(MEMBER_STRETCH)), /^put the gates in first: .*gate north 0,-10/u);
+  const inner = village();
+  innerCutWall(inner, [MEMBER_STRETCH]);
+  carryGate(inner.runtime);
+  await watched(inner);
+  assert.equal(await refused(inner, build(MEMBER_STRETCH)), `put the gates in first: ${INNER_GATE}`);
+  assert.equal(buildCalls(inner.runtime).length, 0);
+});
+
+test("a cut gate that is the last thing missing, on the line or on an inner edge: the step says the wall is closed", async () => {
+  const line = village();
+  walledBut(line, [], MEMBER_GATE);
+  ownWall(line);
+  const inner = village();
+  innerCutWall(inner);
+  for (const [w, id, side] of [[line, GATE, "north"], [inner, INNER_GATE, "east"]] as const) {
+    carryGate(w.runtime);
+    await watched(w);
+    assert.deepEqual(await run(w, putGate(id)), done(`put a gate through your old wall at ${id}, the ${side} side; the wall is closed`));
+  }
+});
+
+test("after the gate on the inner edge is built, the next step builds the last stretch with no watch pass between, and the wall is closed", async () => {
+  const w = village();
+  innerCutWall(w, [MEMBER_STRETCH]);
+  carryGate(w.runtime);
+  await watched(w);
+  assert.equal((await run(w, putGate(INNER_GATE))).status, "done");
+  assert.deepEqual(await run(w, build(MEMBER_STRETCH)), done("built the south wall, south 11,10: 7 cobblestone placed; the wall is closed"));
+});
+
+test("a gate another member put in the old wall is an opening read from the world: the stretch closes the wall, the gate id is no longer listed, the bot's note unchanged", async () => {
+  const w = village();
+  innerCutWall(w, [MEMBER_STRETCH]);
+  carryGate(w.runtime);
+  await watched(w);
+  set(w.runtime, INNER_COLUMN, 64, "oak_fence_gate");
+  set(w.runtime, INNER_COLUMN, 65, "air");
+  assert.deepEqual(await run(w, build(MEMBER_STRETCH)), done("built the south wall, south 11,10: 7 cobblestone placed; the wall is closed"));
+  assert.match(await refused(w, putGate(INNER_GATE)), /^there is no wall stretch or gate "gate east 10,0"/u);
+  assert.deepEqual(notedAt(w, INNER_COLUMN), cellsIn([INNER_COLUMN]));
+});
+
+for (const how of STOPS) {
+  test(`a ${how} between the dig and the gate of a cut on the line: the dug cells leave the note, and the next step puts a gate there`, async () => {
+    const abort = new AbortController();
+    const w = village({ signal: abort.signal });
+    ownWall(w);
+    carryGate(w.runtime);
+    await watched(w);
+    stopDuring(w, "pick_up_items", how, abort);
+    assert.deepEqual(await run(w, putGate(GATE)), { status: "stopped" });
+    assert.deepEqual([at(w.runtime, 0, 64, -10), at(w.runtime, 0, 65, -10)], ["air", "air"], "dug, no gate yet");
+    assert.deepEqual(notedAt(w, LINE_COLUMN), []);
+    const result = await next(w, putGate(GATE));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal(at(w.runtime, 0, 64, -10), "oak_fence_gate");
+  });
+
+  test(`a ${how} between the dig and the gate of a cut on an inner edge: the old id is unknown and a stretch is built, with no watch pass between`, async () => {
+    const abort = new AbortController();
+    const w = village({ signal: abort.signal });
+    innerCutWall(w, [MEMBER_STRETCH]);
+    carryGate(w.runtime);
+    await watched(w);
+    stopDuring(w, "pick_up_items", how, abort);
+    assert.deepEqual(await run(w, putGate(INNER_GATE)), { status: "stopped" });
+    assert.deepEqual(notedAt(w, INNER_COLUMN), []);
+    const gone = await next(w, putGate(INNER_GATE));
+    assert.ok(gone.status === "failed" && gone.detail.startsWith(`there is no wall stretch or gate "${INNER_GATE}"`), JSON.stringify(gone));
+    assert.deepEqual(await next(w, build(MEMBER_STRETCH)), done("built the south wall, south 11,10: 7 cobblestone placed; the wall is closed"));
+  });
+}
+
+test("a death that leaves the cut column unreadable: once it is read again, the dug cells leave the note, the standing ones stay, and the gate goes in", async () => {
+  const cases = [
+    { name: "dug, then in an unloaded chunk", tool: "pick_up_items", blind: "unloaded", kept: 0 },
+    { name: "not dug yet, in an unloaded chunk", tool: "build_structure", blind: "unloaded", kept: 2 },
+    { name: "dug, then the read fails", tool: "pick_up_items", blind: "failed", kept: 0 },
+  ] as const;
+  for (const { name, tool, blind, kept } of cases) {
+    const w = village();
+    ownWall(w);
+    carryGate(w.runtime);
+    await watched(w);
+    const blocksIn = w.runtime.blocksIn.bind(w.runtime);
+    let shown: readonly string[] = [];
+    stopDuring(w, tool, "death", new AbortController(), () => {
+      shown = [64, 65].map((y) => at(w.runtime, 0, y, -10)!);
+      if (blind === "failed") w.runtime.blocksIn = () => Promise.reject(new Error("view_blocks failed"));
+      else for (const y of [64, 65]) set(w.runtime, LINE_COLUMN, y, "unloaded");
+    });
+    assert.deepEqual(await run(w, putGate(GATE)), { status: "stopped" }, name);
+    w.runtime.blocksIn = blocksIn;
+    [64, 65].forEach((y, i) => set(w.runtime, LINE_COLUMN, y, shown[i]!));
+    await watchPass(w);
+    assert.equal(notedAt(w, LINE_COLUMN).length, kept, name);
+    const result = await next(w, putGate(GATE));
+    assert.equal(result.status, "done", `${name}: ${JSON.stringify(result)}`);
+    assert.equal(at(w.runtime, 0, 64, -10), "oak_fence_gate", name);
+  }
 });

@@ -32,6 +32,12 @@ export function restoreBuiltCells(reader: WallReader, noted: readonly BuiltCell[
   reader.builtRead = true;
 }
 
+/** Drops the cells a step dug out of the wall (spec D3, D9): whatever block they held, the note no longer keeps them. */
+export function forgetBuiltCells(reader: WallReader, gone: readonly BuiltCell[]): void {
+  const keys = new Set(gone.map((cell) => areaKey(cell.x, cell.y, cell.z)));
+  reader.built = reader.built.filter((cell) => !keys.has(areaKey(cell.x, cell.y, cell.z)));
+}
+
 /** Adds the cells a step placed to those kept, a cell placed again counting as new; returns the whole list the note holds. */
 export function addBuiltCells(reader: WallReader, cells: readonly BuiltCell[]): readonly BuiltCell[] {
   const kept = new Map<string, BuiltCell>();
@@ -44,7 +50,10 @@ export function addBuiltCells(reader: WallReader, cells: readonly BuiltCell[]): 
   return reader.built;
 }
 
-/** Reads the cells a step could not see: those holding their block are the bot's own, the others are dropped, unloaded ones wait. */
+/**
+ * Reads the cells a step could not see: those holding their block are the bot's own, the others are dropped, unloaded ones
+ * wait. A noted cell among them that no longer holds its block (a cut dug it) leaves the note.
+ */
 async function settleUnseen(reader: WallReader, source: WallSource, keep: (cells: readonly BuiltCell[]) => void): Promise<void> {
   const cells = reader.unsettled;
   if (cells.length === 0) return;
@@ -55,7 +64,10 @@ async function settleUnseen(reader: WallReader, source: WallSource, keep: (cells
   const settled = new Set(cells.filter((cell) => seen(cell) !== "unloaded"));
   reader.unsettled = reader.unsettled.filter((cell) => !settled.has(cell));
   const placed = [...settled].filter((cell) => seen(cell) === cell.block);
-  if (placed.length > 0) keep(addBuiltCells(reader, placed));
+  const looked = new Set([...settled].map(({ x, y, z }) => areaKey(x, y, z)));
+  const gone = reader.built.filter((cell) => looked.has(areaKey(cell.x, cell.y, cell.z)) && seen(cell) !== cell.block);
+  forgetBuiltCells(reader, gone);
+  if (placed.length > 0 || gone.length > 0) keep(addBuiltCells(reader, placed));
 }
 
 /** The memo this home's wall is read into, by the watch and by a `wall` step: another home starts over. */
@@ -117,7 +129,7 @@ export async function readVillageWall(reader: WallReader, input: VillageWallInpu
   if (landOutOfReach(plots, snapshot, "") !== null) return;
   await settleUnseen(reader, input.source, input.keepBuilt);
   if (!wallDue(memo, now, input.periodMs)) return;
-  const facts = await readWall({ source: loggedSource(reader, input), self: input.self, dimension: home.dimension, at: snapshot.position, home, areas: input.areas, claims: input.claims, lightBlock: input.lightBlock }, reader.memo, now);
+  const facts = await readWall({ source: loggedSource(reader, input), self: input.self, dimension: home.dimension, at: snapshot.position, home, areas: input.areas, claims: input.claims, lightBlock: input.lightBlock, built: reader.built }, reader.memo, now);
   if (facts === undefined) return;
   reader.facts = facts;
   const runs = wallNoteRuns(reader.memo, facts);

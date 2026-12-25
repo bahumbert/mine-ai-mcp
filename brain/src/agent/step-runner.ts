@@ -124,9 +124,9 @@ function wallContext(host: StepRunnerHost): Pick<SkillContext, "wall"> {
   const { memory } = host;
   return { wall: {
     board,
-    memo: (home) => wallMemoFor(memory.wall, home),
-    stale: () => markWallStale(memory.wall.memo),
-    built: (cells) => { memory.keepWallBuilt(cells); },
+    memo: (home) => wallMemoFor(memory.wall, home), stale: () => markWallStale(memory.wall.memo),
+    built: () => memory.wall.built,
+    noteBuilt: (cells) => { memory.keepWallBuilt(cells); }, forget: (cells) => { memory.keepWallBuilt([], cells); },
     unseen: (cells) => { memory.wall.unsettled = [...memory.wall.unsettled, ...cells]; },
   } };
 }

@@ -16,7 +16,7 @@ import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
 import type { EndedWarehouse, WarehouseNote } from "../village/places-note.ts";
 import type { BuiltCell } from "../village/notes.ts";
-import { addBuiltCells, newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
+import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
 import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
@@ -180,8 +180,8 @@ export class AgentMemory {
   }
 
   /** Keeps wall cells it placed as its own and saves the whole list (see {@link saveWallBuiltNote}). */
-  keepWallBuilt(cells: readonly BuiltCell[]): void {
-    addBuiltCells(this.wall, cells);
+  keepWallBuilt(cells: readonly BuiltCell[], gone: readonly BuiltCell[] = []): void {
+    forgetBuiltCells(this.wall, gone); addBuiltCells(this.wall, cells);
     void saveWallBuiltNote(this.noteSaver(), this.wall);
   }
 

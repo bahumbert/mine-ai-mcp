@@ -6,8 +6,8 @@ import { areaKey, type Position } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
 import { FakeRuntime } from "../testing.ts";
-import { claimOf, DIM, HOME, HOME_ROW, HOST, HOUSE, plotRow, SELF, VILLAGE, world } from "./wall-fixtures.test.ts";
-import { columnKey, innerRuns, stretches } from "./wall-line.ts";
+import { cellsIn, claimOf, DIM, EAST_WALL, HOME, HOME_ROW, HOST, HOUSE, MEMBER_HOME, plotRow, SELF, VILLAGE, wallUp, world } from "./wall-fixtures.test.ts";
+import { type Column, columnKey, innerRuns, stretches } from "./wall-line.ts";
 import { wallNoteSchema } from "./notes.ts";
 import { lightForms, markWallStale, newWallMemo, readWall, type WallFacts, wallDue, wallNoteRuns, wallSite, WALL_READS_PER_PASS, type WallContext, type WallMemo, type WallNoteRun, type WallRun, type WallSource } from "./wall-read.ts";
 import { newWallReader, readVillageWall, standingCellsOf, type VillageWallInput } from "./wall-watch.ts";
@@ -530,4 +530,67 @@ test("not closed: every stretch stands but the inner runs cannot be read, so the
   const facts = await buildWall(claimed, contextOf(counting(claimed).source, VILLAGE, { claims: [claimOf("eve", over.min, over.max)] }), newWallMemo());
   assert.equal(facts.closed, false);
   assert.ok(facts.runs.some((run) => run.state === "gap"), "the stranger's claim is a gap");
+});
+
+/** The line columns west of the shared edge (x -10..9): the home's three sides, each cobblestone 2 high. */
+function walledHome(runtime: FakeRuntime, areas: readonly ProtectedArea[]): Column[] {
+  const sides = wallSite(contextOf(counting(runtime).source, areas))!.line.filter((column) => column.x <= 9);
+  wallUp(runtime, sides);
+  return sides;
+}
+
+test("a home walled on three sides and by its old east wall, all its sealing cells noted: a cut gate on a line column, its two cells, and the stretches cut at it", async () => {
+  const areas = [HOME_ROW, MEMBER_HOME];
+  const runtime = world();
+  const sides = walledHome(runtime, areas);
+  wallUp(runtime, EAST_WALL);
+  const built = cellsIn([...sides, ...EAST_WALL]);
+  const facts = await readWhole(contextOf(counting(runtime).source, areas, { built }));
+  const cut = facts.gates.filter((gate) => gate.cut === true);
+  assert.equal(cut.length, 1);
+  assert.deepEqual({ id: cut[0]!.id, x: cut[0]!.x, z: cut[0]!.z, standing: cut[0]!.standing, y: cut[0]!.y, cells: cut[0]!.cells }, {
+    id: "gate north 0,-10", x: 0, z: -10, standing: false, y: 64,
+    cells: [{ x: 0, y: 64, z: -10, block: "cobblestone" }, { x: 0, y: 65, z: -10, block: "cobblestone" }],
+  });
+  const over = facts.runs.filter((run) => run.id !== cut[0]!.id && run.from.x <= 0 && 0 <= run.to.x && run.from.z <= -10 && -10 <= run.to.z);
+  assert.deepEqual(over, [], "no stretch crosses the cut gate's column");
+  assert.ok(facts.runs.every((run) => run.why !== "sealed"), "the sealed part is served by the cut gate");
+});
+
+test("only the old east wall's cells noted: the cut gate is on an inner column, no line unit changes and no stretch changes", async () => {
+  const areas = [HOME_ROW, MEMBER_HOME];
+  const runtime = world();
+  walledHome(runtime, areas);
+  wallUp(runtime, EAST_WALL);
+  const without = await readWhole(contextOf(counting(runtime).source, areas));
+  const facts = await readWhole(contextOf(counting(runtime).source, areas, { built: cellsIn(EAST_WALL) }));
+  const cut = facts.gates.filter((gate) => gate.cut === true);
+  assert.deepEqual(cut.map((gate) => ({ x: gate.x, z: gate.z })), [{ x: 10, z: 0 }], "the cut gate is the east wall's middle column");
+  const stretchesOf = (runs: readonly WallRun[]) => runs.filter((run) => run.state !== "old" && !run.id.startsWith("gate") && run.why !== "sealed");
+  assert.deepEqual(stretchesOf(facts.runs), stretchesOf(without.runs), "no stretch changes");
+});
+
+test("a whole line walled by others, no level column: the sealed part is named and the wall is not closed", async () => {
+  const areas = [HOME_ROW, MEMBER_HOME];
+  const runtime = world();
+  wallUp(runtime, wallSite(contextOf(counting(runtime).source, areas))!.line);
+  const facts = await readWhole(contextOf(counting(runtime).source, areas));
+  assert.deepEqual(facts.runs.filter((run) => run.why === "sealed").map((run) => run.id), ["sealed -9,-9"]);
+  assert.equal(facts.closed, false);
+});
+
+test("no note: no cut gate and one run why sealed; before the wall is complete, no sealed run", async () => {
+  const areas = [HOME_ROW, MEMBER_HOME];
+  const runtime = world();
+  walledHome(runtime, areas);
+  wallUp(runtime, EAST_WALL);
+  const facts = await readWhole(contextOf(counting(runtime).source, areas));
+  assert.equal(facts.gates.filter((gate) => gate.cut === true).length, 0);
+  assert.deepEqual(facts.runs.filter((run) => run.why === "sealed").map((run) => ({ id: run.id, state: run.state })), [{ id: "sealed -9,-9", state: "gap" }]);
+  const site = wallSite(contextOf(counting(runtime).source, areas))!;
+  const inner = new Set(innerRuns(site.land, site.line).map((run) => `${Math.min(...run.map((c) => c.x)) - 1},${Math.min(...run.map((c) => c.z)) - 1}`));
+  const unread: WallSource = { blocksIn: (min, max) => (inner.has(`${min.x},${min.z}`) ? Promise.reject(new Error("unloaded")) : runtime.blocksIn(min, max)) };
+  const early = await readWall(contextOf(unread, areas), newWallMemo(), 0);
+  assert.equal(early?.complete, false, "an inner run is not read yet");
+  assert.equal(early?.runs.some((run) => run.why === "sealed"), false, "no sealed run before the wall is complete");
 });

@@ -21,8 +21,12 @@ export interface WallStepHost {
   memo(home: HomeRecord): WallMemo;
   /** The step changed the wall: the watch reads it again at its next pass. */
   stale(): void;
+  /** The cells the bot placed for the wall (the `village_built` note as kept): a cut gate's cells are read from them. */
+  built(): readonly BuiltCell[];
   /** Keeps the cells the step placed as the bot's own (the `village_built` note). */
-  built(cells: readonly BuiltCell[]): void;
+  noteBuilt(cells: readonly BuiltCell[]): void;
+  /** Drops the cells the step dug out of the wall from the note: they are no longer the bot's own (spec D9). */
+  forget(cells: readonly BuiltCell[]): void;
   /** Cells the step sent blocks to and could not see afterwards (a death): the watch reads them later. */
   unseen(cells: readonly BuiltCell[]): void;
 }
@@ -52,14 +56,14 @@ function memberRead(context: SkillContext, status: BotSnapshot): { read: WallCon
   const { wall: host, self } = context;
   const home = context.home?.() ?? null;
   if (host === undefined || self === undefined || home === null || !sameDimension(status.dimension, home.dimension)) return undefined;
-  const read: WallContext = { source: context.runtime, self, dimension: home.dimension, at: status.position, home, areas: context.areas ?? [], claims: context.claims ?? [], lightBlock: context.lightBlock ?? "" };
+  const read: WallContext = { source: context.runtime, self, dimension: home.dimension, at: status.position, home, areas: context.areas ?? [], claims: context.claims ?? [], lightBlock: context.lightBlock ?? "", built: host.built() };
   const site = wallSite(read);
   return site === undefined ? undefined : { read, site, home, host };
 }
 
 /** The gates, then the stretches between them, each with what it takes now. */
 function partsOf(site: WallSite, facts: WallFacts, memo: WallMemo): Part[] {
-  const gates = facts.gates.map((gate): Part => ({ id: gate.id, gate: true, side: gate.side, columns: [{ x: gate.x, z: gate.z }], needs: gate.standing ? 0 : 1 }));
+  const gates = facts.gates.map((gate): Part => ({ id: gate.id, gate: true, side: gate.side, columns: [{ x: gate.x, z: gate.z }], needs: gate.standing ? 0 : 1, ...(gate.cells !== undefined && gate.cells.length > 0 && { cut: gate.cells }) }));
   const runs = stretches(site.land, site.line, facts.gates).map((stretch): Part => ({
     id: stretch.id,
     gate: false,
@@ -168,5 +172,5 @@ export async function wall(context: SkillContext, step: WallStep): Promise<Skill
   const staysOpen = keepsOpen(host.board, read, missed);
   const refusal = (part.gate ? null : trapRefusal({ facts, parts, part, staysOpen })) ?? materialRefusal(step, part, kinds[material], status.inventory) ?? tooFar;
   if (refusal !== null) return failed(refusal);
-  return buildClaimed(host, { context, read, site, memo, part, material, note: (cells) => host.built(cells), unseen: (cells) => host.unseen(cells) });
+  return buildClaimed(host, { context, read, site, memo, part, material, note: (cells) => host.noteBuilt(cells), unseen: (cells) => host.unseen(cells), forget: (cells) => host.forget(cells), built: () => host.built() });
 }

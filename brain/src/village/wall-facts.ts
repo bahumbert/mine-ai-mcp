@@ -11,8 +11,11 @@ import { villageMembers } from "./land.ts";
 import type { Column } from "./wall-line.ts";
 import type { WallFacts, WallRun } from "./wall-read.ts";
 
-/** What the hint needs of the bot's wall: whether it is a member of the village here, and the last read's facts (none before one). */
-export type WallHintFacts = { readonly member: boolean; readonly wall?: WallFacts };
+/**
+ * What the hint needs of the bot's wall: whether it is a member of the village here, whether its persona has the `wall` skill (no
+ * skill, no hint and no list: it could not build what they name), and the last read's facts (none before one).
+ */
+export type WallHintFacts = { readonly member: boolean; readonly skill: boolean; readonly wall?: WallFacts };
 
 /** The most stretches the work prompt's list gives; a further one is `; ..` (spec D10). */
 const LIST_SHOWN = 4;
@@ -50,12 +53,12 @@ function groupPart(runs: readonly WallRun[], label: (count: number) => string): 
 }
 
 /**
- * The hint of an open wall: nothing when the bot is no member here, the wall is not read yet, it is closed, or nothing is
+ * The hint of an open wall: nothing when the bot is no member here or has no wall skill, the wall is not read yet, it is closed, or nothing is
  * buildable (a gap or an unread stretch is no work to do).
  */
 export function wallHint(facts: WallHintFacts | undefined): Opportunity[] {
   const wall = facts?.wall;
-  if (facts?.member !== true || wall === undefined || wall.closed) return [];
+  if (facts?.member !== true || facts.skill !== true || wall === undefined || wall.closed) return [];
   const { gates, stretches, partlyStanding } = buildable(wall);
   const parts = [
     groupPart(gates, (count) => `${count} ${count === 1 ? "gate" : "gates"} to build`),
@@ -90,11 +93,11 @@ function tasteOf(name: string, host: WallListHost): string[] {
 /**
  * The work prompt's stretch list: the gates first, then the stretches to build and the partly standing ones, each nearest
  * first; at most four, the rest `; ..`; then each other member who loves or dislikes building, once. Undefined when the
- * bot is no member, the wall is not read or closed, or nothing is buildable.
+ * bot is no member or has no wall skill, the wall is not read or closed, or nothing is buildable.
  */
 export function wallStretchList(facts: WallHintFacts | undefined, host: WallListHost): string | undefined {
   const wall = facts?.wall;
-  if (facts?.member !== true || wall === undefined || wall.closed) return undefined;
+  if (facts?.member !== true || facts.skill !== true || wall === undefined || wall.closed) return undefined;
   const { gates, stretches, partlyStanding } = buildable(wall);
   const byDistance = (runs: WallRun[]) => [...runs].sort((a, b) => distanceOf(a, host.at) - distanceOf(b, host.at));
   const ordered = [...byDistance(gates), ...byDistance([...stretches, ...partlyStanding])];

@@ -11,9 +11,11 @@ import type { BlockArea, Position, ProtectedArea } from "../runtime-types.ts";
 import { type PlotBox, sameOwner } from "../../../src/world/plots.ts";
 import { landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
 import { WALL_NOTE_MAX_RUNS } from "./notes.ts";
-import { gateColumns, type Gate, isExit } from "./wall-gates.ts";
+import { gateColumns, type Gate, type GateInput, isExit, sealedParts } from "./wall-gates.ts";
 import { columnKey, type Column, type EdgeSide, innerRuns, plotEdges, range, shapeOf, sideOfLine, type Stretch, stretches, wallLine } from "./wall-line.ts";
-import { type GapWhy, type GateState, level, surveyGate, surveyInner, surveyStretch, type StretchState } from "./wall-survey.ts";
+import { type GapWhy, type GateState, holds, level, opensThrough, surveyGate, surveyInner, surveyStretch, type StretchState } from "./wall-survey.ts";
+import type { BuiltCell } from "./notes.ts";
+import { areaKey } from "../runtime-client.ts";
 
 /** Units a pass reads: each is one `blocksIn`, two view_blocks reads (48 a pass, spec D5). */
 export const WALL_READS_PER_PASS = 24;
@@ -37,6 +39,8 @@ export type WallContext = {
   readonly claims: readonly SignClaimFact[];
   /** The light block's name (`persona.settings.light.block`, as the production caller passes it). */
   readonly lightBlock: string;
+  /** The cells the bot placed for the wall (the `village_built` note); none when absent. */
+  readonly built?: readonly BuiltCell[];
 };
 
 /** The land the wall is read on, as the survey takes it. `doors` and `wanting` feed the gates (spec D2). */
@@ -49,10 +53,15 @@ export type WallSite = {
   readonly doors: Column[];
   readonly wanting: PlotBox[];
   readonly homeDoor: Column;
+  /** The bot's noted cells (`WallContext.built`). */
+  readonly built: readonly BuiltCell[];
 };
 
-/** A gate as the wall lists it: a new one (not standing, `leadsOut` true) or a standing one. */
-export type WallGate = Gate & { readonly standing: boolean; readonly y?: number; readonly leadsOut: boolean };
+/**
+ * A gate as the wall lists it: a new one (not standing, `leadsOut` true) or a standing one. A cut gate (`cut`, spec D9) also
+ * lists `cells`: the noted cells it digs, the lowest of them is `y`.
+ */
+export type WallGate = Gate & { readonly standing: boolean; readonly y?: number; readonly leadsOut: boolean; readonly cells?: readonly BuiltCell[] };
 
 /** One stretch, gate or inner run of the wall, as the `village_wall` note writes it. */
 export type WallRun = {
@@ -60,7 +69,8 @@ export type WallRun = {
   readonly from: { readonly x: number; readonly z: number };
   readonly to: { readonly x: number; readonly z: number };
   readonly state: "standing" | "to_build" | "gap" | "unread" | "old";
-  readonly why?: GapWhy;
+  /** `sealed`: a part of the land that no gate reaches and that the bot's old wall seals (complete walls only, spec D9). */
+  readonly why?: GapWhy | "sealed";
   /** The blocks the run needs: the cells to place (a gate: its one block). Zero unless `to_build`. */
   readonly fill: number;
   /** A `to_build` run some of whose columns stand (a mend, or a natural barrier on the line): spec D10's "partly standing". */
@@ -84,10 +94,18 @@ export type WallFacts = {
 /** What one line column holds from its last full read (a read with no unloaded cell). */
 type ColumnKept = { readonly state: StretchState; readonly gate: GateState; readonly level: boolean };
 
+/**
+ * A wall column of the bot's that opens onto its neighbours once its noted cells are dug (spec D9), as the read saw it: the
+ * neighbour keys, the noted cells it digs (`held`, those still holding their block), and the JSON of all its noted cells
+ * then (a note that changed since makes the record stale, so it does not open anything).
+ */
+type OpenRecord = { readonly column: Column; readonly keys: readonly string[]; readonly held: readonly BuiltCell[]; readonly cells: string };
+
 /** What the wall keeps between passes: the reads per column and per inner run, and the last attempt of each unit. */
 export type WallMemo = {
   readonly columns: Map<string, ColumnKept>;
   readonly runs: Map<string, { readonly barriers: Column[] }>;
+  readonly opens: Map<string, OpenRecord>;
   /** The pass number of the last attempt at each column or run id (0 or absent: never tried). */
   readonly tried: Map<string, number>;
   seq: number;
@@ -113,7 +131,7 @@ export function lightForms(lightBlock: string): ReadonlySet<string> {
 }
 
 export function newWallMemo(): WallMemo {
-  return { columns: new Map(), runs: new Map(), tried: new Map(), seq: 0 };
+  return { columns: new Map(), runs: new Map(), opens: new Map(), tried: new Map(), seq: 0 };
 }
 
 /** The next pass is due: no pass yet, or the period ran out, or {@link markWallStale} was called. */
@@ -158,6 +176,7 @@ export function wallSite(context: WallContext): WallSite | undefined {
     doors,
     wanting: plots.filter((plot) => plot.kind !== "home").map(boxOf),
     homeDoor: columnOf(home.door),
+    built: context.built ?? [],
   };
 }
 
@@ -183,10 +202,14 @@ function isComplete(site: WallSite, memo: WallMemo, runs: readonly Column[][]): 
   return site.line.every((column) => memo.columns.has(columnKey(column))) && runs.every((run) => memo.runs.has(runIdOf(run)));
 }
 
-/** The new gates of the complete wall, from the reads kept (spec D2 through `gateColumns`). */
-function newGates(site: WallSite, memo: WallMemo): Gate[] {
+/** The gate input of the land as the reads kept it: the openable columns are those whose noted cells are still the read's. */
+function gateInputOf(site: WallSite, memo: WallMemo): GateInput {
   const kept = (column: Column) => memo.columns.get(columnKey(column));
-  return gateColumns({
+  const openable = new Map<string, ReadonlySet<string>>();
+  for (const [key, record] of memo.opens) {
+    if (record.cells === JSON.stringify(cellsAt(site, record.column))) openable.set(key, new Set(record.keys));
+  }
+  return {
     boxes: site.land,
     line: site.line,
     doors: site.doors,
@@ -195,12 +218,47 @@ function newGates(site: WallSite, memo: WallMemo): Gate[] {
     standing: standingColumns(site, memo),
     barriers: barrierKeys(site, memo),
     homeDoor: site.homeDoor,
-  });
+    houses: site.houses,
+    openable,
+  };
 }
 
-/** The gate columns the line is cut at: the standing gates always; the new ones once the wall is complete (spec D5). */
+/** The new gates of the complete wall, from the reads kept (spec D2 through `gateColumns`). */
+function newGates(site: WallSite, memo: WallMemo): Gate[] {
+  return gateColumns(gateInputOf(site, memo));
+}
+
+/**
+ * The gate columns the line is cut at: the standing gates always; the new ones once the wall is complete (spec D5). A cut
+ * gate (spec D9) is one of them only on a line column: an inner one is listed, but no line unit is cut at it.
+ */
 function cutColumns(site: WallSite, memo: WallMemo, complete: boolean): Column[] {
-  return complete ? [...standingColumns(site, memo), ...newGates(site, memo)] : standingColumns(site, memo);
+  if (!complete) return standingColumns(site, memo);
+  const lineKeys = new Set(site.line.map(columnKey));
+  return [...standingColumns(site, memo), ...newGates(site, memo).filter((gate) => gate.cut !== true || lineKeys.has(columnKey(gate)))];
+}
+
+/** The noted cells of one column. */
+function cellsAt(site: WallSite, column: Column): BuiltCell[] {
+  return site.built.filter((cell) => cell.x === column.x && cell.z === column.z);
+}
+
+/**
+ * Records what a column of the bot's opens onto in this read (spec D9): its noted cells dug, the neighbours it opens onto. A
+ * column with no noted cells, one in a house or a foreign area, or one that opens onto nothing, has no record.
+ */
+function recordOpens(read: BlockArea, site: WallSite, memo: WallMemo, column: Column): void {
+  const key = columnKey(column);
+  memo.opens.delete(key);
+  const noted = cellsAt(site, column);
+  if (noted.length === 0 || holds(site.houses, column) || holds(site.foreign, column)) return;
+  const keys = opensThrough(read, column, noted);
+  if (keys.size === 0) return;
+  const held = noted
+    .filter((cell) => read.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block)
+    .sort((a, b) => a.y - b.y)
+    .map(({ x, y, z, block }): BuiltCell => ({ x, y, z, block }));
+  memo.opens.set(key, { column: { x: column.x, z: column.z }, keys: [...keys], held, cells: JSON.stringify(noted) });
 }
 
 function distanceTo(at: Position, columns: readonly Column[]): number {
@@ -248,14 +306,17 @@ async function readUnit(source: WallSource, site: WallSite, memo: WallMemo, unit
   for (const key of keys) memo.tried.set(key, memo.seq);
   const read = await source.blocksIn(box.min, box.max).catch(() => undefined);
   if (read === undefined) return false;
-  if (unit.kind === "run") return keepRun(read, unit, memo, edges);
+  if (unit.kind === "run") return keepRun(read, site, unit, memo, edges);
   const kept = unit.columns.map((column) => keepColumn(read, site, memo, { id: columnKey(column), side: unit.side, columns: [column] }, column, lightForms));
   return kept.every(Boolean);
 }
 
-function keepRun(read: BlockArea, unit: Unit, memo: WallMemo, edges: ReadonlySet<string>): boolean {
+function keepRun(read: BlockArea, site: WallSite, unit: Unit, memo: WallMemo, edges: ReadonlySet<string>): boolean {
   const run = surveyInner(read, unit.columns, edges);
-  if (!run.unread) memo.runs.set(unit.id, { barriers: run.barriers });
+  if (!run.unread) {
+    memo.runs.set(unit.id, { barriers: run.barriers });
+    for (const column of unit.columns) recordOpens(read, site, memo, column);
+  }
   return !run.unread;
 }
 
@@ -264,6 +325,7 @@ function keepColumn(read: BlockArea, site: WallSite, memo: WallMemo, single: Str
   const gate = surveyGate(read, column, site.land, site.line, site.houses);
   if (state.unread || gate.state === "unread") return false;
   memo.columns.set(columnKey(column), { state, gate, level: level(read, column, site.land, site.line, site.foreign, site.houses) });
+  recordOpens(read, site, memo, column);
   return true;
 }
 
@@ -310,7 +372,12 @@ export async function rereadWall(context: WallContext, site: WallSite, memo: Wal
   const isGate = (unit: Unit) => unit.id.startsWith("gate ");
   memo.seq += 1;
   await readUnits(context, site, memo, units().filter((unit) => isUnread(unit, memo)), signal);
-  const missed = await readUnits(context, site, memo, units().filter((unit) => isGate(unit) || unit.id === wanted), signal);
+  // An inner run that holds a listed cut gate is read again too: a gate built or dug there leaves the list at once (spec D9).
+  const cutGates = factsOf(site, memo, runs).gates.filter((gate) => gate.cut === true);
+  const holdsCut = (unit: Unit) => (unit.kind === "run" ? cutGates.filter((gate) => unit.columns.some((c) => c.x === gate.x && c.z === gate.z)) : []);
+  const picked = units().filter((unit) => isGate(unit) || unit.id === wanted || holdsCut(unit).length > 0);
+  const unread = await readUnits(context, site, memo, picked, signal);
+  const missed = [...unread, ...picked.filter((unit) => unread.includes(unit.id)).flatMap((unit) => holdsCut(unit).map((gate) => gate.id))];
   if (!factsOf(site, memo, runs).gates.some((gate) => gate.leadsOut)) {
     const others = units().filter((unit) => unit.kind === "line" && !isGate(unit) && unit.id !== wanted);
     missed.push(...(await readUnits(context, site, memo, others, signal)));
@@ -329,6 +396,20 @@ export async function rereadUnits(context: WallContext, site: WallSite, memo: Wa
   const picked = unitsOf(site, memo, runs, isComplete(site, memo, runs)).filter((unit) => wants(unit.id, unit.kind === "run"));
   const missed = await readUnits(context, site, memo, picked, signal);
   return { facts: factsOf(site, memo, runs), missed: new Set(missed) };
+}
+
+/**
+ * Reads again, as they are now, the units that hold one column (its gate, or its inner run). A step that dug the column does
+ * it on every way out, so no abort stops it: the next call judges the wall by what stands, not by the wall that was dug.
+ */
+export async function rereadColumn(context: WallContext, site: WallSite, memo: WallMemo, column: Column): Promise<void> {
+  const runs = innerRuns(site.land, site.line);
+  const holdsIt = (columns: readonly Column[]) => columns.some((c) => c.x === column.x && c.z === column.z);
+  // What was kept of it is from before the dig: until a read works, it counts as never read.
+  memo.columns.delete(columnKey(column));
+  for (const run of runs.filter(holdsIt)) memo.runs.delete(runIdOf(run));
+  memo.seq += 1;
+  await readUnits(context, site, memo, unitsOf(site, memo, runs, isComplete(site, memo, runs)).filter((unit) => holdsIt(unit.columns)));
 }
 
 function compareRanks(a: readonly number[], b: readonly number[]): number {
@@ -355,8 +436,27 @@ function gatesFacts(site: WallSite, memo: WallMemo, complete: boolean): WallGate
     if (side === undefined) return [];
     return [{ id: `gate ${side} ${columnKey(column)}`, side, x: column.x, z: column.z, standing: true, y: memo.columns.get(columnKey(column))?.gate.y, leadsOut: isExit(column, shape, lineKeys, blocked) }];
   });
-  const missing = complete ? newGates(site, memo).map((gate): WallGate => ({ ...gate, standing: false, y: memo.columns.get(columnKey(gate))?.gate.y, leadsOut: true })) : [];
+  const missing = complete ? newGates(site, memo).map((gate): WallGate => (gate.cut === true ? cutGateOf(gate, memo) : { ...gate, standing: false, y: memo.columns.get(columnKey(gate))?.gate.y, leadsOut: true })) : [];
   return [...standingGates, ...missing];
+}
+
+/** A cut gate (spec D9): its noted cells that still hold their block, and the lowest of them as its row. */
+function cutGateOf(gate: Gate, memo: WallMemo): WallGate {
+  const held = memo.opens.get(columnKey(gate))?.held ?? [];
+  return { ...gate, standing: false, y: held.length > 0 ? Math.min(...held.map((cell) => cell.y)) : undefined, cells: held, leadsOut: true };
+}
+
+/**
+ * The sealed parts of a complete wall (spec D9): each part no gate reaches, that the bot's own old wall (its barriers and its
+ * standing line columns) seals, as one gap run from its first column. A wall the bot did not place is never named here.
+ */
+function sealedRunsOf(site: WallSite, memo: WallMemo, gates: readonly WallGate[]): WallRun[] {
+  const stood = site.line.filter((column) => (memo.columns.get(columnKey(column))?.state.standing.length ?? 0) > 0);
+  const walls = new Set([...barrierKeys(site, memo), ...stood.map(columnKey)]);
+  return sealedParts(gateInputOf(site, memo), gates, walls).map((column): WallRun => {
+    const at = { x: column.x, z: column.z };
+    return { id: `sealed ${columnKey(column)}`, from: at, to: at, state: "gap", why: "sealed", fill: 0, partlyStanding: false };
+  });
 }
 
 function factsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][]): WallFacts {
@@ -372,11 +472,12 @@ function factsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][]): Wal
     const last = kept.barriers[kept.barriers.length - 1]!;
     return [{ id: runIdOf(run), from: first, to: last, state: "old", fill: 0, partlyStanding: false }];
   });
-  const allRuns = [...stretchRuns, ...gateRuns, ...oldRuns];
+  const sealedRuns = complete ? sealedRunsOf(site, memo, gates) : [];
+  const allRuns = [...stretchRuns, ...gateRuns, ...oldRuns, ...sealedRuns];
   return { gates, standing: standingCells(site, memo, gates), runs: allRuns, complete, closed: closedOf(complete, allRuns) };
 }
 
-/** Closed (spec D5): the wall is complete and every stretch and gate run (not an old one) stands; a wall with none is not closed. */
+/** Closed (spec D5): the wall is complete and every stretch, gate and sealed run (not an old one) stands; a wall with none is not closed. */
 function closedOf(complete: boolean, runs: readonly WallRun[]): boolean {
   const walled = runs.filter((run) => run.state !== "old");
   return complete && walled.length > 0 && walled.every((run) => run.state === "standing");

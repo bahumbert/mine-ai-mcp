@@ -13,7 +13,9 @@ import { areaKey, type BotSnapshot, type KnownContainer, type Position, type Pro
 import { runStep } from "../skills.ts";
 import { villageRowsSeenBy } from "../testing-land.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
-import { AgentMemory } from "./agent-memory.ts";
+import { AgentMemory, HOME_AREA_READ_MS } from "./agent-memory.ts";
+import { cellsIn, DIM, EAST_WALL, HOME, HOST, MEMBER_HOME, plotRow, wallUp, world } from "../village/wall-fixtures.test.ts";
+import { wallSite } from "../village/wall-read.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
 import { keepNoteIds } from "../test-support/fake-note-ids.ts";
 import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";
@@ -992,10 +994,11 @@ test("a member's open village wall reaches the goal hints once the home's refres
   memory.setHome(homeA);
   const houseFacts = { houseShortfall: [], smallHouse: [], carriedBlocks: [], cheapHouse: undefined, temporaryHouse: null };
   const source = { memory, runtime, facts: undefined as never, style: undefined, self: testPersona().username, log: () => undefined };
-  const wallLines = async () => opportunitiesFor(source, await runtime.status(), [], { needs: [], houseFacts }).filter((hint) => hint.text.startsWith("your village's wall is open"));
+  const wallLines = async (wallSkill = true) => opportunitiesFor(source, await runtime.status(), [], { needs: [], houseFacts }, undefined, wallSkill).filter((hint) => hint.text.startsWith("your village's wall is open"));
   assert.deepEqual(await wallLines(), [], "no wall read yet");
   await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
   assert.equal((await wallLines()).length, 1, "the open wall's line");
+  assert.deepEqual(await wallLines(false), [], "a persona without the wall skill gets no wall line");
 });
 
 test("a member's work call names the wall stretches it can build, whatever its own taste for building (walls Task 16)", async (t) => {
@@ -1415,4 +1418,21 @@ test("a save of the wall cells that fails deletes no older note; the next save h
   await place(1);
   await until(() => builtNotes(runtime).length === 1);
   assert.deepEqual(notedCells(runtime), [wallCell(-2), wallCell(0), wallCell(1)]);
+});
+
+test("a recalled village_built note gives a cut gate in the wall's facts through the home's refresh (walls Task 28)", async () => {
+  const self = testPersona().username;
+  const runtime = world();
+  runtime.areas = [plotRow(self, "home", HOST, 1, 1, false), MEMBER_HOME];
+  const read = { source: runtime, self, dimension: DIM, at: HOST, home: HOME, areas: runtime.areas, claims: [], lightBlock: "torch" };
+  const own = [...wallSite(read)!.line.filter((column) => column.x <= 9), ...EAST_WALL];
+  wallUp(runtime, own);
+  runtime.notes = [memoryNote({ kind: "village_built", cells: cellsIn(own) })];
+  const memory = memoryWith(runtime);
+  await memory.recallMemory();
+  await memory.recallAreas();
+  memory.setHome(HOME);
+  const snapshot = { ...runtime.snapshot, position: HOST, dimension: DIM };
+  for (let pass = 0; pass < 12 && memory.wall.facts?.complete !== true; pass += 1) await memory.refreshHome(runtime, snapshot, pass * HOME_AREA_READ_MS);
+  assert.deepEqual(memory.wall.facts?.gates.filter((gate) => gate.cut === true).map((gate) => gate.id), ["gate north 0,-10"]);
 });

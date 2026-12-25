@@ -222,7 +222,7 @@ function goalWorstWall(): GoalInput {
     gates: [gate("gate north -30000,-30000"), gate("gate north -30000,-29999")], standing: [], complete: true, closed: false,
     runs: [gateRun("gate north -30000,-30000"), gateRun("gate north -30000,-29999"), stretch("north -30000,-29998"), stretch("north -30000,-29997"), stretch("north -30000,-29996", true), stretch("north -30000,-29995", true)],
   };
-  return { ...base, opportunities: [...wallHint({ member: true, wall: facts }), ...base.opportunities] };
+  return { ...base, opportunities: [...wallHint({ member: true, skill: true, wall: facts }), ...base.opportunities] };
 }
 
 test("the goal worst case with the wall's hint, beside a bed, a chest and a light, fits the goal budget (plan 2026-12-23-collab-s5-walls Task 15 step 2)", () => {

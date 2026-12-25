@@ -6,11 +6,12 @@ import { tagsOf } from "../../../src/world/block-tags.js";
 import { plotBox, type PlotBox, type PlotKind, sameOwner } from "../../../src/world/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import { blockKindSchema } from "../runtime-blocks.ts";
-import type { Position } from "../runtime-client.ts";
+import { areaKey, type Position } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
 import { FakeRuntime } from "../testing.ts";
-import type { Column } from "./wall-line.ts";
+import type { BuiltCell } from "./notes.ts";
+import { type Column, range } from "./wall-line.ts";
 
 export const HOST: { x: number; y: number; z: number } = { x: 0, y: 64, z: 0 };
 export const SELF = "bot";
@@ -72,6 +73,17 @@ export const HOME: HomeRecord = {
   name: "ana", door: HOST, facing: "north", dimension: DIM, min: HOUSE.min, max: HOUSE.max,
   house: { size: "small", style: "medieval", door: HOST, facing: "north", materials: {}, dimension: DIM },
 };
+
+/** The old east wall of {@link VILLAGE}: the column of the two homes' shared edge, x 10, z -9..9 (an inner edge). */
+export const EAST_WALL: readonly Column[] = range(-9, 9).map((z) => ({ x: 10, z }));
+
+/** Walls the columns 2 high in cobblestone. */
+export function wallUp(runtime: FakeRuntime, columns: readonly Column[]): void {
+  for (const column of columns) for (const y of [64, 65]) runtime.world.set(areaKey(column.x, y, column.z), "cobblestone");
+}
+
+/** The `village_built` cells of columns {@link wallUp} walled: what the bot placed itself. */
+export const cellsIn = (columns: readonly Column[]): BuiltCell[] => columns.flatMap((column) => [64, 65].map((y) => ({ x: column.x, y, z: column.z, block: "cobblestone" })));
 
 /** A structure or area claim by `owner` over the box from `min` to `max`, its sign at `min`. */
 export function claimOf(owner: string, min: Position, max: Position, kind: SignClaimFact["kind"] = "area"): SignClaimFact {
