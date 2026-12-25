@@ -1648,9 +1648,12 @@ test("the own goal waits the same way when the goal call finds the model unavail
 test("an order taken while the agent waits for the model starts at once", async (t) => {
   const runtime = new FakeRuntime();
   // A long poll: the wait would last seconds, so only the new order can end it in time.
-  const { agent, events, chat, action } = journaledAgent(t, runtime, {}, { pollMs: 60_000 });
+  const logs: string[] = [];
+  const { agent, events, chat, action } = journaledAgent(t, runtime, {}, { pollMs: 60_000, log: (line) => logs.push(line) });
   chat.reply({ say: "On it.", route: "act", request: "collect 2 dirt" }, { say: "Sand coming.", route: "act", request: "collect 3 sand" }, { say: "Sand!" });
   action.unavailable(1).reply({ done: "sand is here" });
+  // The orders go to a started agent: one sent during the startup runs against however many turns the startup takes.
+  await until(() => logs.some((line) => line.startsWith("listening as")));
   await agent.handle(say("Steve", "get me 2 dirt"));
   await until(() => action.requests.length === 1);
   await until(() => events.some((event) => event.kind === "state" && event.step === "waiting for the model"));

@@ -193,7 +193,7 @@ async function settleIn(claim: Claim, house: FreeHouseNote, sign: NonNullable<No
   const notes = await reserveHouse(claim, house, room);
   if (context.signal.aborted) return STOPPED;
   const facing = house.template === undefined && room !== null ? faceOfRoom(door, room) ?? house.facing : house.facing;
-  moveIn(claim, { ...house, facing }, room, sign);
+  await moveIn(claim, { ...house, facing }, room, sign);
   context.villageMove?.moveDone(door);
   context.villageMove?.freeHouses?.claimed(door, house.template === undefined ? undefined : house.builder);
   await keepClaim(claim.keep, null);
@@ -234,7 +234,7 @@ async function reserveHouse({ context, self, door }: Claim, house: FreeHouseNote
 }
 
 /** The claimed house is remembered as its own and made the home, as a move's house is. */
-function moveIn({ context, self, door, dimension }: Claim, house: FreeHouseNote, room: Room | null, sign: NonNullable<NonNullable<KnownPlace["house"]>["claim"]>): void {
+async function moveIn({ context, self, door, dimension }: Claim, house: FreeHouseNote, room: Room | null, sign: NonNullable<NonNullable<KnownPlace["house"]>["claim"]>): Promise<void> {
   const template = house.template === undefined ? undefined : templateOfHouse(house);
   const record: HomeRecord["house"] = {
     ...(house.template !== undefined && { template: house.template }),
@@ -249,7 +249,7 @@ function moveIn({ context, self, door, dimension }: Claim, house: FreeHouseNote,
   const name = `the ${houseKind(house)} you claimed`;
   const previous = context.home?.() ?? null;
   if (previous !== null && !isHomeHouse(previous, door, dimension)) rememberFormerHome(context, previous);
-  moveHome(context, { name, door, facing: house.facing, dimension, min: room?.min ?? door, max: room?.max ?? door, house: record });
+  await moveHome(context, { name, door, facing: house.facing, dimension, min: room?.min ?? door, max: room?.max ?? door, house: record });
   context.remember?.({ name, detail: `door ${door.x} ${door.y} ${door.z} facing ${house.facing}`, own: true, house: record });
 }
 

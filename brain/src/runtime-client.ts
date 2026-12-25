@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
 import { readBlockBox } from "./building/read-block-box.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
-import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
+import { chunksAlong, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
@@ -16,7 +16,7 @@ import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeR
 import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
 import { craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
 import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
-import { ownChests, plotBoxesIn, readChestFacts } from "./chest-facts.ts";
+import { readKnownChests } from "./chest-facts.ts";
 import { callOffFight, writeChestAccess, type ChestAccess, type SideCallsRuntime } from "./runtime-side-calls.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
@@ -159,6 +159,7 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, Side
    * nearest first. A chest it only opened elsewhere (a village's, another bot's) is not listed; unreadable areas count as no village.
    */
   knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]>;
+  readKnownContainers(owner: string, near: Position, within: number, dimension: string): Promise<KnowledgeRead<KnownContainer>>;
   /** One read-only SQL statement over the bot's data (`query_bot_data`), as rows of cells in column order. */
   queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]>;
   submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, waitMs: number): Promise<ForegroundState>;
@@ -443,10 +444,9 @@ export class McpBotRuntime implements BotRuntime {
     return { status: result.status, error: result.error ?? null };
   }
 
-  async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> {
-    const sql = ownContainersSql(owner, near, within, dimension);
-    return sql === null ? [] : ownChests((await this.queryBotData(sql)).map(containerRow), await readChestFacts((text) => this.queryBotData(text), this.username, dimension), plotBoxesIn(await this.protectedRegions().catch(() => []), dimension));
-  }
+  async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> { return (await this.readKnownContainers(owner, near, within, dimension)).values; }
+
+  async readKnownContainers(owner: string, near: Position, within: number, dimension: string): Promise<KnowledgeRead<KnownContainer>> { return readKnownChests(ownContainersSql(owner, near, within, dimension), (sql) => this.readQueryBotData(sql), (text) => this.queryBotData(text), this.username, dimension, () => this.protectedRegions().catch(() => [])); }
 
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
     return (await this.readQueryBotData(sql)).values;

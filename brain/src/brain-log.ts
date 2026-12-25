@@ -187,6 +187,8 @@ export type BrainEvent =
   | { readonly kind: "village"; readonly event: "claimed"; readonly detail: string }
   /** What this bot stored in the village warehouse. */
   | { readonly kind: "village"; readonly event: "stored_warehouse"; readonly detail: string }
+  /** What `move_things` carried from the old house to the home (S2b D9), and the old land given back once all of it is (D8 step 4). */
+  | { readonly kind: "village"; readonly event: "hauled" | "old_land_released"; readonly detail: string }
   /** A vote on a newcomer, written by the bot that asks it (collaboration S4): opened, each answer, closed. */
   | VoteJournalEvent
   /** A need's line (collaboration S2b): posted, taken, declined or over, with the poster and the need's id. */

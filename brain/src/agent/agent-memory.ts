@@ -15,6 +15,7 @@ import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
 import { type EndedWarehouse, type FreeHouseNote, type FreeHouses, NO_FREE_HOUSES, type WarehouseNote } from "../village/places-note.ts";
 import type { BuiltCell } from "../village/notes.ts";
+import { forgetReleasedAt } from "../village/old-land.ts";
 import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
@@ -37,7 +38,6 @@ import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
 import { farmPlaces, isNearFarm, keptNotes, type FarmReading } from "./farm-places.ts";
 import { chestsKey, homeChestRoom, homeDetail } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
-
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
 /** Outcomes of its own objectives remembered for the goal tier. */
@@ -522,7 +522,7 @@ export class AgentMemory {
     const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: 8 * KNOWN_FARMS,times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
     try {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
-      const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
+      const parsed = recall(rows.map((row) => String(row[1] ?? "")), limits); const recalled = parsed.haul?.released === undefined ? parsed : await forgetReleasedAt(parsed, this.options.runtime, this.options.persona.username); // no release: no extra await, so startup keeps its turn order
       this.places.push(...recalled.places);
       [this.home, this.pens] = [recalled.home, recalled.pens];
       this.lately.push(...recalled.lately);

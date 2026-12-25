@@ -1,13 +1,16 @@
-// move_things (collaboration S2b, spec D8 steps 1-3): one trip from the old house's chests to the new home, what the haul
-// note keeps of it, and every way a trip ends early. The chests are played over the shared runtime fake (chest-fixtures).
+// move_things (collaboration S2b, spec D8 steps 1-4): one trip from the old house's chests to the new home, what the haul
+// note keeps of it, the old land given back once every old chest is read and empty, the journal lines of a trip, and every
+// way a trip ends early. The chests are played over the shared runtime fake (chest-fixtures).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import type { HomeRecord } from "../mind.ts";
+import type { KnownPen } from "../memory.ts";
 import type { CarriedStack, ForegroundState, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
-import type { HaulNote } from "../village/notes.ts";
+import { penForStep } from "./pen-choice.ts";
+import { haulNoteSchema, type HaulNote } from "../village/notes.ts";
 import { homeAt, plotRow } from "../village/village-fixtures.test.ts";
 import { chest, type Chest, itemsOf, known, playChests } from "./chest-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -33,6 +36,8 @@ interface Trip {
   readonly runtime: FakeRuntime;
   /** Every haul note saved, oldest first. */
   readonly saved: HaulNote[];
+  /** Every village journal line the trip wrote (`hauled`, `old_land_released`), oldest first. */
+  readonly journaled: { readonly event: string; readonly detail: string }[];
   readonly context: SkillContext;
   note(): HaulNote | null;
 }
@@ -47,6 +52,8 @@ interface Setup {
   readonly home?: HomeRecord | null;
   readonly signal?: AbortSignal;
   readonly areas?: ProtectedArea[];
+  /** The pens the bot keeps (`context.pens`); default none. */
+  readonly pens?: readonly KnownPen[];
 }
 
 /** A moved bot, Dirk, at its new home, with an old home plot holding the chests of the world. */
@@ -60,10 +67,11 @@ function trip(setup: Setup = {}): Trip {
   playChests(runtime, chests);
   let note: HaulNote | null = setup.note === undefined ? haulOf() : setup.note;
   const saved: HaulNote[] = [];
-  const villageMove = { pendingMove: () => null, moveDone: () => {}, haulNote: () => note, saveHaul: (next: HaulNote) => { note = next; saved.push(next); } };
+  const journaled: { event: string; detail: string }[] = [];
+  const villageMove = { pendingMove: () => null, moveDone: () => {}, haulNote: () => note, saveHaul: (next: HaulNote) => { note = next; saved.push(next); }, journalHaul: (event: { readonly event: string; readonly detail?: string }) => { journaled.push({ event: event.event, detail: event.detail ?? "" }); } };
   const home = setup.home === undefined ? HOME : setup.home;
-  const context = contextFor(runtime, { self: "Dirk", home: () => home, villageMove, ...(setup.signal !== undefined && { signal: setup.signal }) });
-  return { runtime, saved, context, note: () => note };
+  const context = contextFor(runtime, { self: "Dirk", home: () => home, pens: () => setup.pens ?? [], villageMove, ...(setup.signal !== undefined && { signal: setup.signal }) });
+  return { runtime, saved, journaled, context, note: () => note };
 }
 
 const run = (world: Trip): Promise<SkillResult> => runStep(stepSchema.parse({ skill: "move_things" }), world.context);
@@ -104,8 +112,8 @@ test("one trip takes what the old chest holds, walks home, stores it and leaves 
   assert.deepEqual(world.note()?.carried, []);
   assert.deepEqual(notedAtWithdraw, TAKEN);
   assert.match(detailOf(result), /^took 64 cobblestone, 3 torch from your old chests; stored 64 cobblestone, 3 torch in your home chest at /u);
-  assert.match(detailOf(result), /your old chests hold nothing more$/u);
-  assert.deepEqual(actions(world.runtime), ["inspect 2,-2", "withdraw 2,-2", "navigate", "deposit 199,-1"]);
+  assert.match(detailOf(result), /your old chests hold nothing more; released your old land \(1 plot\)$/u);
+  assert.deepEqual(actions(world.runtime), ["inspect 2,-2", "withdraw 2,-2", "navigate", "deposit 199,-1", "unprotect_region"]);
 });
 
 test("a bot with no old land is refused before any action: no move, no noted door, no home, or gone back to its old house", async () => {
@@ -147,13 +155,20 @@ test("the only axe or bed stays carried and leaves the note; so does an item no 
   assert.equal(actions(world.runtime).some((call) => call.startsWith("deposit")), false);
 });
 
-test("with no free slot it says so before any walk", async () => {
-  const full = Array.from({ length: 36 }, (_, index) => stack(`dirt_${index}`, 1));
-  const world = trip({ inventory: full });
-  const result = await run(world);
-  assert.equal(result.status, "failed");
-  assert.equal(detailOf(result), "your pockets are full: store_items or drop_item first, then move_things again");
-  assert.deepEqual(world.runtime.submitted, []);
+test("with no free slot and an old chest still holding something, it says what the chests hold and have unread, walks nowhere and releases nothing", async () => {
+  const { items: _items, ...bare } = known(chest(OLD_CHEST_2));
+  const seen = chest(OLD_CHEST, { cobblestone: 64, torch: 3 });
+  for (const [containers, held] of [
+    [[known(seen)], "as last seen, your old chests hold 64 cobblestone, 3 torch (in 1 of them)"],
+    [[known(seen), bare], "as last seen, your old chests hold 64 cobblestone, 3 torch (in 1 of them); 1 of them not looked into yet"],
+  ] as const) {
+    const world = trip({ inventory: FULL(), containers, areas: [...rows(), BOX(3)] });
+    const result = await run(world);
+    assert.equal(result.status, "failed");
+    assert.equal(detailOf(result), `${held}; your pockets are full: store_items or drop_item first, then move_things again`);
+    assert.deepEqual(actions(world.runtime), []);
+    assert.deepEqual(regionIds(world.runtime), [1, 2, 3]);
+  }
 });
 
 test("one free slot and a part stack of the item take a whole stack and the part's room", async () => {
@@ -223,21 +238,69 @@ test("another owner's chest on an old plot is never opened", async () => {
   assert.deepEqual(Object.fromEntries(chests[1]!.holds), { gold_ingot: 9 });
 });
 
-test("a chest of the new home, and a container outside the old boxes, are not old chests", async () => {
+test("a chest of the new home, and a container outside the old boxes, are not old chests: the old land is released", async () => {
   const chests = [chest({ x: 15, y: 64, z: 0 }, { gold_ingot: 9 }), chest(NEW_CHEST, { apple: 1 })];
   const world = trip({ chests });
   const result = await run(world);
   assert.equal(result.status, "done", detailOf(result));
-  assert.equal(detailOf(result), "no chest of yours stands on your old land: nothing to carry");
-  assert.deepEqual(world.runtime.submitted, []);
+  assert.equal(detailOf(result), "no chest of yours stands on your old land: nothing to carry; released your old land (1 plot)");
+  assert.deepEqual(unprotected(world.runtime), [1]);
+});
+
+/** A pen on a pen plot (15 wide) at x -17, which touches the old home plot (21 wide) on its west side, with 4 animals last counted. */
+const OLD_PEN: KnownPen = {
+  state: "ready", box: { min: { x: -19, y: 64, z: -1 }, max: { x: -15, y: 67, z: 1 } }, gate: { x: -15, y: 64, z: 0 }, facing: "east", size: 3, dimension: "overworld", madeAt: "t0", homeDoor: OLD, regionId: 5,
+  census: { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 2, young: 1 }, { name: "sheep", adults: 1, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 },
+};
+/** An old land of two plots, the home's and the pen's, its one known chest gone (so empty). */
+const penned = (setup: Setup = {}): Trip => trip({ chests: [chest(NEW_CHEST, { apple: 1 })], containers: [known(chest(OLD_CHEST, { cobblestone: 64 }))], areas: [...rows(), plotRow(5, "pen", { x: -17, y: 64, z: 0 }, "Dirk")], pens: [OLD_PEN], ...setup });
+/** The note as a restart reads it back from the memory. */
+const restarted = (note: HaulNote | null): HaulNote => haulNoteSchema.parse(JSON.parse(JSON.stringify(note)));
+
+test("a trip that would release and finds animals in an old pen says so and releases nothing; the next one, after a restart too, releases", async () => {
+  const world = penned();
+  const first = await run(world);
+  assert.equal(first.status, "done", detailOf(first));
+  assert.equal(detailOf(first), "your old chests hold nothing: nothing to carry; your old pens hold 3 cow, 1 sheep at gate x=-15 y=64 z=0, so your old land is not given up yet: {\"skill\":\"pen\",\"do\":\"cull\",\"animal\":\"<id>\",\"keep\":<n>} kills the grown ones beyond keep for their drops (go_to that gate first: it acts on the pen within 48 blocks of you that holds the most grown ones of that kind), or send move_things again: once your old chests are empty it gives the land up and the animals still there stay");
+  // Sent from the old gate, the named step takes the old pen, not one kept at the new home.
+  const named = /\{"skill":"pen"[^}]*\}/u.exec(detailOf(first))![0].replace("<id>", "cow").replace("<n>", "0");
+  const atNewHome: KnownPen = { ...OLD_PEN, gate: { x: 205, y: 64, z: 0 } };
+  assert.equal(penForStep([atNewHome, OLD_PEN], stepSchema.parse(JSON.parse(named)), { position: { x: -15, y: 64, z: 0 }, dimension: "overworld" }), OLD_PEN);
+  assert.deepEqual(unprotected(world.runtime), []);
+  assert.deepEqual(world.note()?.released, RELEASED);
+
+  const next = penned({ note: restarted(world.note()) });
+  const second = await run(next);
+  assert.equal(second.status, "done", detailOf(second));
+  assert.equal(detailOf(second), "your old chests hold nothing: nothing to carry; 4 animals in your old pens stay there; released your old land (2 plots)");
+  assert.deepEqual([...unprotected(next.runtime)].sort(), [1, 5]);
+});
+
+test("a trip that cannot release yet does not count as telling: the first one that would release still releases nothing", async () => {
+  const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST)];
+  const areas = [...rows(), plotRow(5, "pen", { x: -17, y: 64, z: 0 }, "Dirk")];
+  const world = trip({ chests, areas, pens: [OLD_PEN] });
+  beforeChest(world, "inspect", () => { world.runtime.failNext.use_container = { error: "[CONTAINER_UNREACHABLE] Pathfinder could not reach the container: no path." }; });
+  await run(world);
+  const next = trip({ chests, areas, pens: [OLD_PEN], note: restarted(world.note()) });
+  const second = await run(next);
+  assert.equal(second.status, "done", detailOf(second));
+  assert.match(detailOf(second), /your old land is not given up yet/u);
+  assert.deepEqual(unprotected(next.runtime), []);
+});
+
+test("a pen of another dimension on the same columns holds no animal of the old land: the land is released at once", async () => {
+  const world = penned({ pens: [{ ...OLD_PEN, dimension: "minecraft:the_nether" }] });
+  const result = await run(world);
+  assert.equal(detailOf(result), "your old chests hold nothing: nothing to carry; released your old land (2 plots)");
 });
 
 test("a known chest that is gone counts as empty", async () => {
   const world = trip({ chests: [chest(NEW_CHEST)], containers: [known(chest(OLD_CHEST, { cobblestone: 64 }))] });
   const result = await run(world);
   assert.equal(result.status, "done", detailOf(result));
-  assert.equal(detailOf(result), "your old chests hold nothing: nothing to carry");
-  assert.deepEqual(actions(world.runtime), ["inspect 2,-2"]);
+  assert.equal(detailOf(result), "your old chests hold nothing: nothing to carry; released your old land (1 plot)");
+  assert.deepEqual(actions(world.runtime), ["inspect 2,-2", "unprotect_region"]);
 });
 
 test("a withdraw that moves nothing is told with its cause, and leaves no haul", async () => {
@@ -249,9 +312,9 @@ test("a withdraw that moves nothing is told with its cause, and leaves no haul",
   assert.deepEqual(world.note()?.carried, []);
 });
 
-test("an old chest that cannot be opened is told, and the next one is taken", async () => {
+test("an old chest that cannot be opened is told, the next one is taken, and the old land is kept", async () => {
   const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest(OLD_CHEST_2, { torch: 3 }), chest(NEW_CHEST)];
-  const world = trip({ chests });
+  const world = trip({ chests, areas: [...rows(), BOX(3)] });
   beforeChest(world, "inspect", (input) => {
     if (input.x === OLD_CHEST.x) world.runtime.failNext.use_container = { error: "[CONTAINER_UNREACHABLE] Pathfinder could not reach the container: no path." };
   });
@@ -259,6 +322,9 @@ test("an old chest that cannot be opened is told, and the next one is taken", as
   assert.equal(result.status, "done", detailOf(result));
   assert.match(detailOf(result), /could not open the chest at x=2 y=64 z=-2: \[CONTAINER_UNREACHABLE\]/u);
   assert.match(detailOf(result), /your old chests still hold 64 cobblestone \(in 1 of them\)/u);
+  assert.deepEqual(unprotected(world.runtime), []);
+  assert.deepEqual(regionIds(world.runtime), [1, 2, 3]);
+  assert.deepEqual(world.note()?.released, RELEASED);
 });
 
 test("no room at home fails the trip, keeps the haul in the note and says so", async () => {
@@ -328,7 +394,7 @@ const CUTS: readonly Cut[] = [
   {
     name: "a reflex after the home deposit stored all of it",
     arrange(world) { afterChest(world, "deposit", () => CUT); },
-    status: "done", carried: [], sent: [...TAKE, ...STORE],
+    status: "done", carried: [], sent: [...TAKE, ...STORE, "unprotect_region"],
     says: /stored 64 cobblestone, 3 torch in your home/u, never: /store_items|store again|remembered/u,
   },
   {
@@ -373,4 +439,189 @@ test("a read that throws (containers, claims or regions) fails with nothing chan
     assert.deepEqual(world.runtime.submitted, []);
     assert.deepEqual(world.saved, []);
   }
+});
+
+// ---- the old land is released once every old chest is read and empty (spec D8 step 4) ----
+
+const BOX = (regionId: number): ProtectedArea => ({ regionId, label: "chest", owner: "Dirk", min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 70, z: 1 }, dimension: "overworld" });
+const FULL = (): CarriedStack[] => Array.from({ length: 36 }, (_, index) => stack(`dirt_${index}`, 1));
+/** The regions the fake's unprotect was asked for, in order. */
+const unprotected = (runtime: FakeRuntime): number[] => runtime.submitted.filter((call) => call.tool === "unprotect_region").map((call) => call.input.region_id as number);
+const regionIds = (runtime: FakeRuntime): number[] => runtime.areas.map((area) => area.regionId);
+
+test("once every old chest is read and empty, the old boxes then the old plots are released, and the note names the door and the centres", async () => {
+  const world = trip({ areas: [...rows(), BOX(3)] });
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(unprotected(world.runtime), [3, 1]);
+  assert.deepEqual(regionIds(world.runtime), [2]);
+  assert.deepEqual(world.note()?.released, { doors: [OLD], centres: [OLD] });
+  assert.match(detailOf(result), /; released your old land \(1 plot, 1 box\)$/u);
+});
+
+test("a full pack does not hold the release back when every old chest reads empty", async () => {
+  const world = trip({ inventory: FULL(), chests: [chest(OLD_CHEST), chest(NEW_CHEST)], areas: rows() });
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(unprotected(world.runtime), [1]);
+});
+
+test("a double chest whose halves show one holding is taken once, and the old land is released", async () => {
+  // (unverified: stopgap for the double-chest contract check, not written yet; it waits for that check, or for Task 18's live read of a double chest. Both halves answer one holding here.)
+  const shared = new Map([["cobblestone", 64]]);
+  const chests: Chest[] = [{ at: OLD_CHEST, holds: shared, slots: 54 }, { at: OLD_CHEST_2, holds: shared, slots: 54 }, chest(NEW_CHEST)];
+  const world = trip({ chests, areas: rows() });
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(withdraws(world.runtime).length, 1);
+  assert.deepEqual(held(world.runtime), {});
+  assert.equal(chests[2]!.holds.get("cobblestone"), 64);
+  assert.match(detailOf(result), /^took 64 cobblestone from your old chests/u);
+  assert.deepEqual(unprotected(world.runtime), [1]);
+});
+
+test("worn armour and the off-hand are not pockets: with them in the inventory a free slot still takes a stack", async () => {
+  const carried = [stack("iron_chestplate", 1), stack("shield", 1), ...Array.from({ length: 34 }, (_, index) => stack(`dirt_${index}`, 1))];
+  const world = trip({ inventory: carried, chests: [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST)], areas: rows() });
+  world.runtime.snapshot = { ...world.runtime.snapshot, armour: { worn: [{ slot: "torso", item: "iron_chestplate" }], carried: [] }, offHand: { name: "shield", count: 1 } };
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /^took 64 cobblestone from your old chests/u);
+});
+
+test("a release that fails midway leaves the rest for the next trip, which reads the chests of what is left again", async () => {
+  const world = trip({ areas: [...rows(), BOX(3)] });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => {
+    if (regionId !== 1) return release(regionId);
+    world.runtime.submitted.push({ tool: "unprotect_region", input: { region_id: regionId } });
+    return { status: "failed", error: "[INTERNAL] the store is down." };
+  };
+  const first = await run(world);
+  assert.equal(first.status, "failed", detailOf(first));
+  assert.match(detailOf(first), /the store is down/u);
+  assert.deepEqual(regionIds(world.runtime), [1, 2]);
+  world.runtime.unprotectRegion = release;
+  const before = actions(world.runtime).length;
+  const second = await run(world);
+  assert.equal(second.status, "done", detailOf(second));
+  assert.deepEqual(regionIds(world.runtime), [2]);
+  assert.deepEqual(world.note()?.released, { doors: [OLD], centres: [OLD] });
+  assert.ok(actions(world.runtime).slice(before).includes("inspect 2,-2"), JSON.stringify(actions(world.runtime).slice(before)));
+});
+
+// ---- reads that are cut short, the pack and the old chests, the give-back's answers, the journal, the stop ----
+
+test("a chest read cut short (not complete) fails the trip before any action", async () => {
+  const world = trip({ inventory: [stack("bread", 5)], note: haulOf([{ item: "bread", count: 5 }]) });
+  const known = world.runtime.knownContainers.bind(world.runtime);
+  world.runtime.readKnownContainers = async (owner, near, within, dimension) => ({ values: await known(owner, near, within, dimension), complete: false });
+  const result = await run(world);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /^could not read your land and chests \(.*\): nothing was moved; send move_things again$/u);
+  assert.deepEqual(world.runtime.submitted, []);
+});
+
+test("a protected-area read cut short (not complete) fails the trip before any action", async () => {
+  const world = trip({ inventory: [stack("bread", 5)], note: haulOf([{ item: "bread", count: 5 }]) });
+  const regions = world.runtime.protectedRegions.bind(world.runtime);
+  world.runtime.readProtectedRegions = async () => ({ values: await regions(), complete: false });
+  const result = await run(world);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /^could not read your land and chests \(.*\): nothing was moved; send move_things again$/u);
+  assert.deepEqual(world.runtime.submitted, []);
+  assert.deepEqual(world.saved, []);
+});
+
+test("two old plots: every old chest is read before the first plot is given back", async () => {
+  // A farm plot (13 wide) at x -17 touches the old home plot on its west side: one old land of two plots, the chest on the farm.
+  const farm = plotRow(3, "farm", { x: -17, y: 64, z: 0 }, "Dirk");
+  const world = trip({ chests: [chest({ x: -15, y: 64, z: 0 }, { torch: 3 }), chest(NEW_CHEST)], areas: [...rows(), farm] });
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  const firstRelease = actions(world.runtime).indexOf("unprotect_region");
+  assert.ok(actions(world.runtime).slice(0, firstRelease).includes("inspect -15,0"), JSON.stringify(actions(world.runtime)));
+  assert.deepEqual(unprotected(world.runtime), [3, 1]);
+});
+
+test("a known chest with no contents read yet, that cannot be looked into, keeps the old land", async () => {
+  const { items: _items, ...bare } = known(chest(OLD_CHEST, { cobblestone: 64 }));
+  const world = trip({ chests: [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST)], containers: [bare, known(chest(NEW_CHEST))], areas: rows() });
+  beforeChest(world, "inspect", () => { world.runtime.failNext.use_container = { error: "[CONTAINER_UNREACHABLE] Pathfinder could not reach the container: no path." }; });
+  const result = await run(world);
+  assert.match(detailOf(result), /1 of your old chests was not looked into/u);
+  assert.deepEqual(unprotected(world.runtime), []);
+  assert.deepEqual(world.note()?.released, RELEASED);
+});
+
+test("a full pack after the first chest: the second known chest is not opened and is counted as still holding", async () => {
+  const filler = Array.from({ length: 35 }, (_, index) => stack(`dirt_${index}`, 1));
+  const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest(OLD_CHEST_2, { torch: 3 }), chest(NEW_CHEST)];
+  const world = trip({ inventory: filler, chests, areas: rows() });
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(actions(world.runtime).includes("inspect -2,-2"), false, JSON.stringify(actions(world.runtime)));
+  assert.match(detailOf(result), /your old chests still hold 3 torch \(in 1 of them\)/u);
+  assert.deepEqual(unprotected(world.runtime), []);
+});
+
+test("a give-back that throws is told, the note keeps the plot's centre, and nothing more is released", async () => {
+  const world = trip({ areas: [...rows(), BOX(3)] });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => {
+    if (regionId === 1) throw new Error("[INTERNAL] the store is down.");
+    return release(regionId);
+  };
+  const result = await run(world);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /could not confirm giving back your old land \(.*the store is down/u);
+  // Unknown whether the store released it: the note keeps the plot, and the next trip finds it released or releases it again.
+  assert.deepEqual(world.note()?.released, { doors: [OLD], centres: [OLD] });
+  // The box went first (boxes before plots); the plot whose answer was cut is still there.
+  assert.deepEqual(regionIds(world.runtime), [1, 2]);
+});
+
+test("a give-back the server refuses leaves the plot's centre out of the note, so the next trip releases it again", async () => {
+  const world = trip({ areas: rows() });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => {
+    if (regionId !== 1) return release(regionId);
+    world.runtime.submitted.push({ tool: "unprotect_region", input: { region_id: regionId } });
+    return { status: "failed", error: "[NOT_OWNER] the region is not yours." };
+  };
+  const result = await run(world);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.deepEqual(world.note()?.released, { doors: [], centres: [] });
+});
+
+test("the journal gets one hauled line for a trip that stored something, and old_land_released once the land is given back", async () => {
+  const world = trip({ areas: [...rows(), BOX(3)] });
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(world.journaled.map(({ event }) => event), ["hauled", "old_land_released"]);
+  assert.match(world.journaled[0]!.detail, /64 cobblestone, 3 torch/u);
+  assert.equal(world.journaled[1]!.detail, "released your old land (1 plot, 1 box)");
+});
+
+test("a trip that releases nothing journals no old_land_released line", async () => {
+  const world = trip({ areas: rows() });
+  beforeChest(world, "inspect", () => { world.runtime.failNext.use_container = { error: "[CONTAINER_UNREACHABLE] Pathfinder could not reach the container: no path." }; });
+  const result = await run(world);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.deepEqual(world.journaled.map(({ event }) => event), []);
+  assert.deepEqual(unprotected(world.runtime), []);
+});
+
+test("a stop during the give-back ends the trip as stopped: the plot after the cut is not released", async () => {
+  const controller = new AbortController();
+  const world = trip({ areas: [...rows(), BOX(3)], signal: controller.signal });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => {
+    const outcome = await release(regionId);
+    if (regionId === 3) controller.abort();
+    return outcome;
+  };
+  const result = await run(world);
+  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(regionIds(world.runtime), [1, 2]);
 });

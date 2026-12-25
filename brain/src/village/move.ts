@@ -17,7 +17,9 @@ import { areaNamed } from "../skills/protected-areas.ts";
 import { walkKeeping } from "../walks.ts";
 import type { VillageFreeHouses, VillageWarehouse, WarehouseLines } from "./build-as.ts";
 import { isWarehouseDoor, villageLand, warehousePlots } from "./land.ts";
+import type { BrainEvent } from "../brain-log.ts";
 import type { HaulNote } from "./notes.ts";
+import { oldLandStands } from "./old-land.ts";
 
 /** The move this bot agreed to make and has not ended. `door`: the partner's home door when known from the agreement. */
 export interface PendingVillageMove {
@@ -42,14 +44,31 @@ export interface VillageMoveState {
   /** The haul note: the old house's door, what `move_things` carries and what it released (S2b D8); absent: none kept. */
   haulNote?(): HaulNote | null;
   saveHaul?(note: HaulNote): void;
+  /** Writes a journal line of the move's haul (`hauled`, `old_land_released`); absent: no journal. */
+  journalHaul?(event: Extract<BrainEvent, { kind: "village" }>): void;
+}
+
+/**
+ * Whether the haul of an earlier move is still open when the moved home `previous` is left: the noted old house still has
+ * land to give back. A land read that fails or is cut cannot tell, so the haul counts as open (its old door is kept).
+ */
+async function haulOpen(note: HaulNote | null, previous: HomeRecord, land: Pick<SkillContext, "runtime" | "self">): Promise<boolean> {
+  const oldDoor = note?.oldDoor ?? null;
+  if (oldDoor === null || land.self === undefined) return false;
+  const read = await land.runtime.readProtectedRegions().catch(() => null);
+  return read?.complete !== true || oldLandStands(read.values, land.self, previous, oldDoor);
 }
 
 /**
  * The move's house replaced the home `previous`: its door is noted as the old house `move_things` empties (S2b D8). A home
- * in another dimension than the new one's, or on the same door, leaves the note as it was.
+ * in another dimension than the new one's or on the same door leaves the note as it was. So does a moved house left while
+ * the noted old house still has land to give back (a second house built while the move is pending, whose door is the new
+ * land); once none is left, the move is over and the house it leaves is noted.
  */
-export function noteOldDoor(state: VillageMoveState | undefined, previous: HomeRecord | null, home: Pick<HomeRecord, "door" | "dimension">): void {
-  if (state?.saveHaul === undefined || previous === null || !sameDimensionName(previous.dimension, home.dimension) || sameCentre(previous.door, home.door)) return;
+export async function noteOldDoor(state: VillageMoveState | undefined, previous: HomeRecord | null, home: Pick<HomeRecord, "door" | "dimension">, land: Pick<SkillContext, "runtime" | "self">): Promise<void> {
+  if (state?.saveHaul === undefined || previous === null) return;
+  if (!sameDimensionName(previous.dimension, home.dimension) || sameCentre(previous.door, home.door)) return;
+  if (previous.moved === true && await haulOpen(state.haulNote?.() ?? null, previous, land)) return;
   const note = state.haulNote?.() ?? null;
   state.saveHaul({ kind: "haul", oldDoor: previous.door, carried: note?.carried ?? [], released: note?.released ?? { doors: [], centres: [] } });
 }
@@ -58,8 +77,8 @@ export function noteOldDoor(state: VillageMoveState | undefined, previous: HomeR
  * The one change of home of a move (S1 D6), a house built beside the partner or a free house claimed: the old home is
  * noted for `move_things` (S2b D8), and the new one is marked moved.
  */
-export function moveHome(context: Pick<SkillContext, "villageMove" | "home" | "setHome">, home: HomeRecord): void {
-  noteOldDoor(context.villageMove, context.home?.() ?? null, home);
+export async function moveHome(context: Pick<SkillContext, "villageMove" | "home" | "setHome" | "runtime" | "self">, home: HomeRecord): Promise<void> {
+  await noteOldDoor(context.villageMove, context.home?.() ?? null, home, context);
   context.setHome?.({ ...home, moved: true });
 }
 

@@ -40,12 +40,16 @@ export const helpNoteSchema = z.object({
   covered: z.partialRecord(z.enum(ACTIVITIES), z.string().min(1)),
 });
 
-/** The "haul" note (spec D8): the old base's door, what the bot carries, and the doors and centres it released. */
+/**
+ * The "haul" note (spec D8): the old base's door, what the bot carries, the doors and centres it released, and whether it was
+ * told of the animals in its old pens (said once per noted door, before the first release).
+ */
 export const haulNoteSchema = z.object({
   kind: z.literal("haul"),
   oldDoor: position.nullable(),
   carried: z.array(z.object({ item: z.string().min(1), count: z.number().int().min(0) })),
   released: z.object({ doors: z.array(position), centres: z.array(position) }),
+  animalsTold: z.literal(true).optional(),
 });
 
 /** A run of the village wall as the bot last read it (spec D7): a line stretch, a gate or an inner run, and its state. */

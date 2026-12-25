@@ -768,6 +768,11 @@ export class FakeRuntime implements BotRuntime {
     return this.containers.filter((known) => bare(known.dimension ?? "overworld") === bare(dimension) && (known.placedBy ?? owner) === owner);
   }
 
+  /** `knownContainers` answered complete; a test that cuts the read replaces this method. */
+  async readKnownContainers(owner: string, near: Position, within: number, dimension: string): Promise<KnowledgeRead<KnownContainer>> {
+    return { values: await this.knownContainers(owner, near, within, dimension), complete: true };
+  }
+
   /** Every SQL statement asked of `queryBotData`. */
   readonly queries: string[] = [];
 

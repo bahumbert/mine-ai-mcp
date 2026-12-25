@@ -20,7 +20,9 @@ import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, SIGNED_TEMPLATES } from "../skills/skill-fixtures.test.ts";
 import { abortAtBuild, BUILD, builder, detailOf, fresh } from "../skills/unfinished-note-fixtures.test.ts";
 import { moveHouseLeft, moveOfHouse, moveSite, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
-import type { HaulNote } from "./notes.ts";
+import { haulNoteSchema, type HaulNote } from "./notes.ts";
+import { plotRow } from "./village-fixtures.test.ts";
+import { FakeRuntime } from "../testing.ts";
 
 const DIM = "minecraft:overworld";
 /** The partner's home door: 60 blocks east of the mover, so its land's near edge is 50 blocks away. */
@@ -419,19 +421,71 @@ test("build: a wait aborted on the walk to the partner's land builds nothing", a
   assert.equal(world.building.unfinished, null);
 });
 
-test("noteOldDoor keeps the replaced door with the haul so far; another dimension, the same door, no home or no note keeper change nothing", () => {
+/** The land `noteOldDoor` reads to tell whether the old door's land still stands: Dirk's rows, as the fake holds them. */
+function landOf(rows: readonly ProtectedArea[] = []) {
+  const runtime = new FakeRuntime();
+  runtime.areas.push(...rows);
+  return { runtime, self: "Dirk" };
+}
+
+test("noteOldDoor keeps the replaced door with the haul so far; another dimension, the same door, no home or no note keeper change nothing", async () => {
   const saved: HaulNote[] = [];
   const earlier: HaulNote = { kind: "haul", oldDoor: { x: -5, y: 64, z: 0 }, carried: [{ item: "bread", count: 2 }], released: { doors: [{ x: 1, y: 64, z: 1 }], centres: [] } };
   const state: VillageMoveState = { ...moveState(), haulNote: () => earlier, saveHaul: (note) => void saved.push(note) };
   const old = { door: { x: 0, y: 64, z: 0 }, dimension: "overworld" } as HomeRecord;
   const next = { door: { x: 80, y: 64, z: 0 }, dimension: DIM };
-  noteOldDoor(state, { ...old, dimension: "minecraft:the_nether" }, next);
-  noteOldDoor(state, { ...old, door: next.door }, next);
-  noteOldDoor(state, null, next);
-  noteOldDoor(moveState(), old, next);
+  await noteOldDoor(state, { ...old, dimension: "minecraft:the_nether" }, next, landOf());
+  await noteOldDoor(state, { ...old, door: next.door }, next, landOf());
+  await noteOldDoor(state, null, next, landOf());
+  await noteOldDoor(moveState(), old, next, landOf());
   assert.deepEqual(saved, []);
-  noteOldDoor(state, old, next);
+  await noteOldDoor(state, old, next, landOf());
   assert.deepEqual(saved, [{ ...earlier, oldDoor: old.door }]);
+});
+
+// A moved home (the first move's house) is left for another one: whether its door is noted depends on the old door's land.
+const FIRST: Position = { x: 0, y: 64, z: 0 };
+const SECOND = { door: { x: 80, y: 64, z: 0 }, dimension: DIM, moved: true } as HomeRecord;
+const THIRD = { door: { x: 160, y: 64, z: 0 }, dimension: DIM };
+const OLD_HOME_ROW = plotRow(1, "home", FIRST, "Dirk");
+const SECOND_ROW = { ...plotRow(2, "home", SECOND.door, "Dirk"), landId: 2 };
+const FIRST_NOTE: HaulNote = { kind: "haul", oldDoor: FIRST, carried: [{ item: "bread", count: 2 }], released: { doors: [], centres: [] }, animalsTold: true };
+
+/** The notes saved when `SECOND` is replaced by `THIRD`, with `FIRST_NOTE` (or `note`) recalled over `rows`. */
+async function savedAtNextMove(rows: readonly ProtectedArea[], land = landOf(rows), previous: HomeRecord = SECOND, next: Pick<HomeRecord, "door" | "dimension"> = THIRD): Promise<HaulNote[]> {
+  const saved: HaulNote[] = [];
+  // The note as a restart reads it back from the memory.
+  const recalled = haulNoteSchema.parse(JSON.parse(JSON.stringify(FIRST_NOTE)));
+  const state: VillageMoveState = { ...moveState(), haulNote: () => recalled, saveHaul: (note) => void saved.push(note) };
+  await noteOldDoor(state, previous, next, land);
+  return saved;
+}
+
+test("once no land of the old door is left to give back, the next move notes the house it leaves, not yet told of any animals", async () => {
+  const next = [{ kind: "haul", oldDoor: SECOND.door, carried: FIRST_NOTE.carried, released: FIRST_NOTE.released }];
+  // All released: no own row on the old door.
+  assert.deepEqual(await savedAtNextMove([SECOND_ROW]), next);
+  // None left: the old door's plot is part of the land the moved home works (its sides touch).
+  const touching = { ...SECOND, door: { x: 21, y: 64, z: 0 } };
+  assert.deepEqual(await savedAtNextMove([OLD_HOME_ROW, plotRow(2, "home", touching.door, "Dirk")], undefined, touching), [{ ...next[0], oldDoor: touching.door }]);
+});
+
+test("a second house built while the move is pending keeps the old door: its land still stands, the moved house on its plot, on none or in another dimension", async () => {
+  assert.deepEqual(await savedAtNextMove([OLD_HOME_ROW, SECOND_ROW]), []);
+  assert.deepEqual(await savedAtNextMove([OLD_HOME_ROW]), []);
+  // The old house is in the overworld: a moved home in the nether says nothing of its land.
+  const nether = "minecraft:the_nether";
+  const netherRow = { ...SECOND_ROW, dimension: nether };
+  assert.deepEqual(await savedAtNextMove([OLD_HOME_ROW, netherRow], undefined, { ...SECOND, dimension: nether }, { ...THIRD, dimension: nether }), []);
+});
+
+test("when the land cannot be read whole, the noted old door is kept: the read fails, or is cut", async () => {
+  const failing = landOf();
+  failing.runtime.readProtectedRegions = async () => { throw new Error("bot data is down"); };
+  assert.deepEqual(await savedAtNextMove([], failing), []);
+  const cut = landOf();
+  cut.runtime.readProtectedRegions = async () => ({ values: [], complete: false });
+  assert.deepEqual(await savedAtNextMove([], cut), []);
 });
 
 // ---- what the work prompt reads ---------------------------------------------------------------------------------------

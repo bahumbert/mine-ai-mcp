@@ -4,7 +4,8 @@
 import { QUERY_BOT_DATA_MAX_ROWS } from "#src/bot-data/query-result.js";
 import { chestOwnerOf, NO_PLOTS, type OwnedBox, type PlotBoxes, type Position3 } from "#src/world/chest-owner.js";
 import { sameOwner } from "#src/world/plots.js";
-import { sameDimension, sameDimensionSql } from "./bot-data-sql.ts";
+import { containerRow, type KnownContainer, sameDimension, sameDimensionSql } from "./bot-data-sql.ts";
+import type { KnowledgeRead } from "./runtime-query.ts";
 import { plotBoxesFor, type ProtectedRegion } from "../../src/world/protected-regions.ts";
 
 /** The claims of a dimension and the containers this bot placed there (keyed `x,y,z`): what a judge of chests needs. */
@@ -78,4 +79,22 @@ export function ownChests<T extends { readonly x: number; readonly y: number; re
 /** The plot boxes of the bot's protected areas in `dimension` (an area without a dimension counts in it): what `ownChests` reads for the warehouses. */
 export function plotBoxesIn(areas: readonly (Pick<ProtectedRegion, "min" | "max" | "village" | "plot"> & { readonly dimension?: string })[], dimension: string): PlotBoxes {
   return plotBoxesFor(areas.filter((area) => area.dimension === undefined || sameDimension(area.dimension, dimension)));
+}
+
+/**
+ * The chests the bot knows of near a point (`sql`: its rows, null for none), judged by `ownChests`, with the evidence of the
+ * read: `complete` is false when the rows were cut or the read failed, so a caller that gives land back never trusts a short list.
+ */
+export async function readKnownChests(
+  sql: string | null,
+  rows: (sql: string) => Promise<KnowledgeRead<readonly (string | number | null)[]>>,
+  query: BotDataQuery,
+  self: string,
+  dimension: string,
+  regions: () => Promise<Parameters<typeof plotBoxesIn>[0]>,
+): Promise<KnowledgeRead<KnownContainer>> {
+  if (sql === null) return { values: [], complete: true };
+  const read = await rows(sql);
+  const facts = await readChestFacts(query, self, dimension);
+  return { values: ownChests(read.values.map(containerRow), facts, plotBoxesIn(await regions(), dimension)), complete: read.complete };
 }

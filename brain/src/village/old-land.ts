@@ -1,10 +1,10 @@
 // The old land of a bot that moved (collaboration S2b, spec D8): the own plots joined to the replaced home's door, outside
 // the land it works now, and the boxes it built on them. `move_things` carries what their chests hold to the new home.
-import { insideColumns, plotGap, sameOwner } from "../../../src/world/plots.ts";
+import { insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
-import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
+import { type Plot, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { joinedPlots, workedPlots } from "./land.ts";
 
 /**
@@ -23,10 +23,114 @@ export function oldLand(
   const worked = workedPlots(areas, self, dimension, home);
   if (worked.length === 0) return [];
   const own = areas.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self) && sameDimension(area, dimension));
-  const plots = own.flatMap((area) => plotOf(area) ?? []);
+  // A warehouse is never old land: it stays protected, and a box on it is not carried either (`warehouse` plots are kept out).
+  const plots = own.flatMap((area) => plotOf(area) ?? []).filter((plot) => plot.kind !== "warehouse");
   const start = plots.find((plot) => plot.kind === "home" && insideColumns({ min: oldDoor, max: oldDoor }, plot));
   if (start === undefined) return [];
   const old = joinedPlots(plots, start).filter((plot) => !worked.some((other) => other.regionId === plot.regionId));
   const oldIds = new Set(old.map((plot) => plot.regionId));
   return own.filter((area) => oldIds.has(area.regionId) || (area.plot === undefined && old.some((plot) => plotGap(area, plot) === -1) && !worked.some((plot) => plotGap(area, plot) === -1)));
+}
+
+/**
+ * Whether the old house of `oldDoor` still has land to give back, seen from the moved home `home`: false once no own home
+ * plot stands on that door (all released, the door's plot last) or {@link oldLand} finds none of it left to give back. A home
+ * on no plot, or in another dimension than the old house, says nothing of that land: a plot standing on the door keeps it.
+ */
+export function oldLandStands(areas: readonly ProtectedArea[], self: string, home: Pick<HomeRecord, "door" | "dimension" | "moved">, oldDoor: Position): boolean {
+  const doorPlots = areas.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self) && atDoor(area, oldDoor));
+  if (doorPlots.length === 0) return false;
+  if (!doorPlots.every((area) => sameDimension(area, home.dimension)) || workedPlots(areas, self, home.dimension, home).length === 0) return true;
+  return oldLand(areas, self, home.dimension, home, oldDoor).length > 0;
+}
+
+/** Whether `area` is the home plot the replaced door stands on (the old land's start, joined to all the others). */
+export function atDoor(area: ProtectedArea, oldDoor: Position): boolean {
+  return area.plot?.kind === "home" && insideColumns({ min: oldDoor, max: oldDoor }, area);
+}
+
+/** The plots in the order a walk from `start` reaches them, by the rule of `joinedPlots` (one land, or sides in contact). */
+function walkOrder(plots: readonly Plot[], start: Plot): Plot[] {
+  const order: Plot[] = [start];
+  const reached = new Set<number>([start.regionId]);
+  for (let at = 0; at < order.length; at++) {
+    const from = order[at]!;
+    for (const plot of plots) {
+      if (reached.has(plot.regionId) || !(plot.landId === from.landId || sharedSide(from, plot) >= PLOT_CONTACT)) continue;
+      reached.add(plot.regionId);
+      order.push(plot);
+    }
+  }
+  return order;
+}
+
+/**
+ * The order the old land is given back in (spec D8 step 4): its built boxes, then its plots the farthest from the door's
+ * first (a walk from the door's plot, reversed), the door's plot last, so a give-back cut midway leaves the door's plot to find
+ * the rest by. A plot the walk does not reach is given back after them.
+ */
+export function releaseOrder(old: readonly ProtectedArea[], oldDoor: Position): ProtectedArea[] {
+  const plots = old.flatMap((area) => plotOf(area) ?? []);
+  const doorArea = old.find((area) => atDoor(area, oldDoor));
+  const doorPlot = doorArea === undefined ? undefined : plotOf(doorArea);
+  const byId = new Map(old.map((area) => [area.regionId, area]));
+  const walked = doorPlot === undefined ? [] : walkOrder(plots, doorPlot).reverse().map((plot) => byId.get(plot.regionId)!);
+  const ordered = [...old.filter((area) => area.plot === undefined), ...walked];
+  return [...ordered, ...old.filter((area) => !ordered.includes(area))];
+}
+
+/** The places a give-back released, as the haul note keeps them: the old doors and the plot centres. */
+export interface ReleasedPlaces {
+  readonly doors: readonly Position[];
+  readonly centres: readonly Position[];
+}
+
+/** Whether a box lies in the columns of a released plot of `kind` (the plot's own box, from the rule around its centre). */
+function onReleased(box: { readonly min: Position; readonly max: Position }, released: ReleasedPlaces, kind: PlotKind): boolean {
+  return released.centres.some((centre) => insideColumns(box, plotBox(kind, centre)));
+}
+
+/** The parts of a recall {@link forgetReleased} reads and filters. */
+export interface Recallable {
+  readonly haul: { readonly released: ReleasedPlaces } | null;
+  readonly home: { readonly door: Position } | null;
+  readonly places: readonly { readonly house?: { readonly door: Position } }[];
+  readonly farms: readonly { readonly centre: Position }[];
+  readonly pens: readonly { readonly box: { readonly min: Position; readonly max: Position } }[];
+}
+
+/**
+ * The recalled notes that name released land are dropped at restart (spec D8 step 4): a farm by its middle on a farm plot,
+ * a pen by its box on a pen plot, the home and the own houses by their door on a home plot or at a released door. A note
+ * counts on its own plot kind only, since the note keeps no kind of released plot. A note lying in the columns of a land of
+ * the bot's own still standing (`standing`: its own plots and boxes, not village rows) is kept: the bot built there again.
+ * Nothing is dropped when no haul note released a place.
+ */
+export function forgetReleased<R extends Recallable>(recalled: R, standing: readonly ProtectedArea[] = []): R {
+  const released = recalled.haul?.released;
+  if (released === undefined || (released.doors.length === 0 && released.centres.length === 0)) return recalled;
+  const lost = (box: { readonly min: Position; readonly max: Position }, kind: PlotKind): boolean => onReleased(box, released, kind) && !standing.some((area) => insideColumns(box, area));
+  const houseLost = (door: Position): boolean => {
+    const at = { min: door, max: door };
+    return (released.doors.some((doorOf) => sameCentre(doorOf, door)) || lost(at, "home")) && !standing.some((area) => insideColumns(at, area));
+  };
+  const home = recalled.home;
+  return {
+    ...recalled,
+    home: home !== null && houseLost(home.door) ? null : home,
+    places: recalled.places.filter((place) => place.house === undefined || !houseLost(place.house.door)),
+    farms: recalled.farms.filter((farm) => !lost({ min: farm.centre, max: farm.centre }, "farm")),
+    pens: recalled.pens.filter((pen) => !lost(pen.box, "pen")),
+  };
+}
+
+/**
+ * {@link forgetReleased} for the recall at start: the own land the world still holds is read first (a failed read keeps
+ * nothing standing, so the released notes are dropped as before). Nothing is read when no haul note released a place.
+ */
+export async function forgetReleasedAt<R extends Recallable>(recalled: R, runtime: Pick<BotRuntime, "readProtectedRegions">, self: string): Promise<R> {
+  const released = recalled.haul?.released;
+  if (released === undefined || (released.doors.length === 0 && released.centres.length === 0)) return recalled;
+  const read = await runtime.readProtectedRegions().then((regions) => regions.values, () => []);
+  return forgetReleased(recalled, read.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self)));
 }

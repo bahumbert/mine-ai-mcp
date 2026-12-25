@@ -131,6 +131,7 @@ export class VillageController implements VillagePeer {
   saveHelp(note: HelpNote): void { this.needs.notes.saveHelp(note); }
   saveHaul(note: HaulNote): void { this.needs.notes.saveHaul(note); }
   haulNote(): HaulNote | null { return this.needs.notes.haulNote(); }
+  journalHaul(event: Extract<BrainEvent, { kind: "village" }>): void { this.deps.journal(event); }
   coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity> { return this.needs.coveredWork(snapshot.players); }
 
   // --- what the goal tier is shown ---
@@ -221,9 +222,7 @@ export class VillageController implements VillagePeer {
   stillPartner(name: string): boolean { return this.needs.stillPartner(name); }
 
   /** A need line of a need this bot posted: it goes to the bot's journal. */
-  needJournal(event: NeedJournalEvent): void {
-    this.deps.journal(event);
-  }
+  needJournal(event: NeedJournalEvent): void { this.deps.journal(event); }
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */
   endedWhy(id: string): NeedEnd | null {

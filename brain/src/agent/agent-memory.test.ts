@@ -132,6 +132,36 @@ test("a stage-less tend keeps no old estimate, restarts the tally and leaves mis
   assert.equal(memory.nearMinutes(old), null, "a trimmed farm's tally is dropped");
 });
 
+test("after a release and a restart, recall names no farm of the old land and keeps the farm beside it", async () => {
+  const runtime = new FakeRuntime();
+  const farmAt = (x: number): KnownFarm => ({ crop: "wheat_seeds", size: 3, centre: { x, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", state: { planted: 8, ripe: 0, empty: 0 } });
+  const old = { x: 0, y: 64, z: 0 };
+  runtime.notes = [
+    memoryNote({ kind: "farm", farm: farmAt(17) }),
+    memoryNote({ kind: "farm", farm: farmAt(30) }),
+    memoryNote({ kind: "haul", oldDoor: old, carried: [], released: { doors: [old], centres: [old, { x: 17, y: 64, z: 0 }] } }),
+  ];
+  const restarted = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.farms.map((farm) => farm.centre.x), [30]);
+});
+
+test("after a release and a restart, set_home names no house of the old land: its home and its noted place are not recalled", async () => {
+  const runtime = new FakeRuntime();
+  const old = { x: 0, y: 64, z: 0 };
+  const oldHome: HomeRecord = { ...homeA, door: old, house: { ...homeA.house, door: old, dimension: "overworld" } };
+  const oldPlace: KnownPlace = { name: "the old house", detail: "door 0 64 0 facing north", own: true, house: oldHome.house };
+  runtime.notes = [
+    memoryNote({ kind: "home", home: oldHome }),
+    memoryNote({ kind: "place", place: oldPlace }),
+    memoryNote({ kind: "haul", oldDoor: old, carried: [], released: { doors: [old], centres: [old] } }),
+  ];
+  const restarted = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.equal(restarted.home, null);
+  assert.deepEqual(restarted.places.filter((place) => place.house !== undefined), []);
+});
+
 test("a cancelled tend keeps all 25 near-minutes and the next reading continues that tally", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

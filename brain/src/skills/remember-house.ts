@@ -28,7 +28,7 @@ export async function rememberHouse(context: SkillContext, { own: built, moving,
   if (firstOwn || moving) {
     const dimension = identity.dimension ?? (await context.runtime.status()).dimension;
     const home = { name, door, facing, dimension, ...houseBox(plan.batches.flat()), house };
-    if (moving) moveHome(context, home);
+    if (moving) await moveHome(context, home);
     else context.setHome?.(home);
   }
   if (moving && written) context.villageMove?.moveDone(door);

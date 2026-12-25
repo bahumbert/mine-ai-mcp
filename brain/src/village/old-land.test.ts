@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
-import { oldLand } from "./old-land.ts";
+import { forgetReleased, forgetReleasedAt, oldLand, releaseOrder } from "./old-land.ts";
 
 const OLD: Position = { x: 0, y: 64, z: 0 };
 const NEW: Position = { x: 200, y: 64, z: 0 };
@@ -63,4 +63,76 @@ test("there is no old land in another dimension than the home's, or with no own 
 test("a plot of the old base that touches the new land is worked, not old", () => {
   const beside = plot(7, "farm", { x: 183, y: 64, z: 0 }, "Dirk");
   assert.deepEqual(ids(oldLand([...ROWS, beside], "Dirk", DIM, moved, OLD)), [1, 2, 3]);
+});
+
+/** A warehouse of its own beside the old home, on its west side (its box from the rule). */
+const oldWarehouse = plot(4, "warehouse", { x: -17, y: 64, z: 0 }, "Dirk");
+
+test("a warehouse of your own beside the old home is not old land: it stays protected", () => {
+  assert.deepEqual(ids(oldLand([...ROWS, oldWarehouse], "dirk", DIM, moved, OLD)), [1, 2, 3]);
+});
+
+// Recall after a release (spec D8 step 4): the notes that name released land are dropped, by the plot kind each sits on.
+const RELEASED = { doors: [OLD], centres: [OLD, { x: 17, y: 64, z: 0 }, { x: -30, y: 64, z: 0 }] };
+const pen = (x: number, z: number) => ({ box: { min: { x: x - 3, y: 64, z: z - 3 }, max: { x: x + 3, y: 68, z: z + 3 } } });
+function recalledWith(overrides: { home?: { door: Position } | null; places?: { house?: { door: Position } }[]; farms?: { centre: Position }[]; pens?: { box: { min: Position; max: Position } }[]; released?: typeof RELEASED | null }) {
+  return {
+    haul: overrides.released === null ? null : { released: overrides.released ?? RELEASED },
+    home: overrides.home === undefined ? { door: NEW } : overrides.home,
+    places: overrides.places ?? [],
+    farms: overrides.farms ?? [],
+    pens: overrides.pens ?? [],
+  };
+}
+
+test("recall drops the farm, pen and home notes that stand on released plots and keeps the others", () => {
+  const kept = forgetReleased(recalledWith({
+    home: { door: OLD },
+    farms: [{ centre: { x: 17, y: 64, z: 0 } }, { centre: { x: 30, y: 64, z: 0 } }],
+    pens: [pen(-30, 0), pen(-100, 0)],
+  }));
+  assert.equal(kept.home, null);
+  assert.deepEqual(kept.farms.map((farm) => farm.centre.x), [30]);
+  assert.deepEqual(kept.pens.map((item) => item.box.min.x), [-103]);
+});
+
+test("a farm at the edge of a released farm plot is dropped and one a block past it is kept", () => {
+  const kept = forgetReleased(recalledWith({ farms: [{ centre: { x: 23, y: 64, z: 0 } }, { centre: { x: 24, y: 64, z: 0 } }] }));
+  assert.deepEqual(kept.farms.map((farm) => farm.centre.x), [24]);
+});
+
+test("with no haul note, or none released, recall keeps every farm", () => {
+  const farms = [{ centre: { x: 17, y: 64, z: 0 } }];
+  assert.deepEqual(forgetReleased(recalledWith({ farms, released: null })).farms, farms);
+  assert.deepEqual(forgetReleased(recalledWith({ farms, released: { doors: [], centres: [] } })).farms, farms);
+});
+
+test("recall drops the own house named at a released door, and keeps the one at a door not released", () => {
+  const kept = forgetReleased(recalledWith({ places: [{ house: { door: OLD } }, { house: { door: NEW } }, {}] }));
+  assert.deepEqual(kept.places.map((place) => place.house?.door ?? null), [NEW, null]);
+});
+
+test("a farm note on a released spot that the bot's own standing land covers is kept", () => {
+  const farms = [{ centre: { x: 17, y: 64, z: 0 } }];
+  assert.deepEqual(forgetReleased(recalledWith({ farms }), [plot(40, "farm", { x: 17, y: 64, z: 0 }, "Dirk")]).farms, farms);
+});
+
+test("restart reads the own land the world holds: a farm rebuilt on a released spot is kept", async () => {
+  const farms = [{ centre: { x: 17, y: 64, z: 0 } }];
+  const standing = [plot(40, "farm", { x: 17, y: 64, z: 0 }, "Dirk")];
+  const kept = await forgetReleasedAt(recalledWith({ farms }), { readProtectedRegions: async () => ({ values: standing, complete: true }) }, "dirk");
+  assert.deepEqual(kept.farms, farms);
+});
+
+test("restart with the land unreadable drops the released notes as if nothing stood", async () => {
+  const kept = await forgetReleasedAt(recalledWith({ farms: [{ centre: { x: 17, y: 64, z: 0 } }] }), { readProtectedRegions: async () => { throw new Error("down"); } }, "Dirk");
+  assert.deepEqual(kept.farms, []);
+});
+
+// Give-back order (spec D8 step 4): a chain of farms joined to the home, given in store order shuffled.
+test("the old land is given back box first, then farthest plot from the door, the door's plot last", () => {
+  const far = plot(5, "farm", { x: 43, y: 64, z: 0 }, "Dirk");
+  const mid = plot(4, "farm", { x: 30, y: 64, z: 0 }, "Dirk");
+  const near = plot(2, "farm", { x: 17, y: 64, z: 0 }, "Dirk");
+  assert.deepEqual(releaseOrder([far, oldHome, mid, near, oldHouse], OLD).map((area) => area.regionId), [3, 5, 4, 2, 1]);
 });
