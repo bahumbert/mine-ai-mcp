@@ -2,7 +2,7 @@ import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
 import type { BlockRole, Facing, MaterialCount, Variants } from "./building/blueprint.ts";
-import type { ClassicSize } from "./building/templates.ts";
+import type { BuildAs, ClassicSize } from "./building/templates.ts";
 import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
 import type { ConversationKind, PlannedLength } from "./conversation/state.ts";
@@ -91,6 +91,8 @@ export interface KnownPlace {
     readonly claim?: NonNullable<ClaimResult["claim"]>;
     /** Built for a village move: only its claim ends the move. */
     readonly forMove?: true;
+    /** Built for the village: no home of the bot's; a free house's sign names nobody. */
+    readonly as?: BuildAs;
   };
 }
 
@@ -442,7 +444,8 @@ export interface ChosenObjective {
 
 export interface SignLinesInput {
   readonly persona: Persona;
-  readonly occasion: "claim";
+  /** `free`: the sign of a house built for a newcomer, whose first line stays empty. */
+  readonly occasion: "claim" | "free";
   readonly owner: string;
   readonly what: string;
 }

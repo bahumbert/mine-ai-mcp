@@ -16,7 +16,7 @@ export interface VisitHouse {
   readonly dimension: string;
   readonly owner: string;
   readonly what: string;
-  /** What an unfinished house is built as (a remembered house keeps none). */
+  /** What the house is built as: a free house's sign names nobody. */
   readonly as?: BuildAs | undefined;
   readonly claim: ClaimResult["claim"];
   /** The house's plan from its template (null when nobody has a template for it any more: nothing to claim a sign for). */
@@ -51,8 +51,10 @@ export function visitHouses(context: SkillContext, places: readonly KnownPlace[]
     const house = place.house;
     const owner = ownerOfNote(context, place);
     if (house === undefined || owner === undefined || house.dimension === undefined) continue;
+    // A free house is visited while the note holds it: once claimed or ended, nothing is written there.
+    if (house.as === "free" && context.villageMove?.freeHouses?.holds(house.door) !== true) continue;
     houses.push({
-      door: house.door, dimension: house.dimension, owner, what: place.name, claim: house.claim ?? null,
+      door: house.door, dimension: house.dimension, owner, what: place.name, as: house.as, claim: house.claim ?? null,
       plan: () => planOfHouse(house, house, house.materials, house.shapes),
       remember: (claim) => context.remember?.({ ...place, house: { ...house, owner, claim } }),
     });

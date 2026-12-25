@@ -16,6 +16,7 @@ import { protectPlot } from "./reserve.ts";
 import {
   blocked,
   byRegionId,
+  FREE_PLOT_LABEL,
   homeLand,
   homePlotClash,
   horizontal,
@@ -73,9 +74,9 @@ export function plotsNamed(land: readonly LandPlot[], beside: string): readonly 
   return own.length > 0 ? own : named;
 }
 
-/** Another member's home plot: its house is theirs, and no new farm or pen of the bot's is placed by it; the village warehouse may be. */
+/** Another member's home plot: its house is theirs, and no new farm or pen of the bot's is placed by it; the village warehouse or a free house may be. */
 function isMemberHome(plot: LandPlot, placed: PlotKind): boolean {
-  return placed !== "warehouse" && plot.kind === "home" && plot.member !== undefined;
+  return (placed === "farm" || placed === "pen") && plot.kind === "home" && plot.member !== undefined;
 }
 
 function nearestFirst(list: readonly Position[], standing: Position): Position[] {
@@ -91,10 +92,12 @@ export function sideOf(plot: Plot, at: Position): PlotSide {
   return PLOT_SIDES[Math.round(angle / 45) % 8] ?? "north";
 }
 
-/** "home", "farm", "pen"; numbered by region id when its owner has several of the kind on the land: "pen 1", "pen 2". */
+/** "home", "farm", "pen", "free house"; numbered by region id when its owner has several of the name on the land: "pen 1", "pen 2". */
 function kindName(plot: LandPlot, land: readonly LandPlot[]): string {
-  const sameKind = land.filter((other) => other.kind === plot.kind && other.member === plot.member).sort(byRegionId);
-  return sameKind.length === 1 ? plot.kind : `${plot.kind} ${sameKind.findIndex((other) => other.regionId === plot.regionId) + 1}`;
+  const nameOf = (of: LandPlot) => (of.free === true ? FREE_PLOT_LABEL : of.kind);
+  const name = nameOf(plot);
+  const sameName = land.filter((other) => nameOf(other) === name && other.member === plot.member).sort(byRegionId);
+  return sameName.length === 1 ? name : `${name} ${sameName.findIndex((other) => other.regionId === plot.regionId) + 1}`;
 }
 
 /** The plot's name on the land: the bot's own by its kind ("pen 2"), a member's led by its owner (`"Theo"'s farm`). */
@@ -308,7 +311,8 @@ function nearestOrder(standing: Position): SpotOrder {
 }
 
 /** The step that makes room for a kind with no place touching its land (the refusal names it unless `short`). */
-const NO_ROOM_STEP: Record<Exclude<PlotKind, "home">, string> = {
+const NO_ROOM_STEP: Record<PlotKind, string> = {
+  home: "build a house on open ground, a free house goes beside a plot of your land, then send this again there",
   farm: "build a house on open ground, a farm goes beside its land, then send this again there",
   pen: "build a house on open ground and set_home it, a pen goes beside your home's land, then send this again",
   warehouse: "build a house on open ground, a warehouse goes beside a plot of your land, then send this again there",
@@ -316,7 +320,7 @@ const NO_ROOM_STEP: Record<Exclude<PlotKind, "home">, string> = {
 
 /** The spots a wish gets, or the refusal with the room line of every place; a named place without a spot takes no other. */
 function spotsOf(
-  kind: Exclude<PlotKind, "home">,
+  kind: PlotKind,
   places: readonly PlotPlace[],
   land: readonly LandPlot[],
   wish: PlotWish,
@@ -354,7 +358,7 @@ function spotsOf(
  */
 async function judgedPlaces(
   context: SkillContext,
-  kind: Exclude<PlotKind, "home">,
+  kind: PlotKind,
   land: readonly Plot[],
   areas: readonly ProtectedArea[],
   places: readonly PlotPlace[],
@@ -362,7 +366,8 @@ async function judgedPlaces(
 ): Promise<{ readonly work: () => readonly PlaceWork[]; readonly order: SpotOrder }> {
   const survey = context.landSurvey;
   const landId = land[0]?.landId;
-  if (survey === undefined || landId === undefined) return { work: () => unreadWork(places), order: nearestOrder(standing) };
+  // The survey judges ground for farms, pens and warehouses: a free house's places are named unread, nearest first.
+  if (survey === undefined || landId === undefined || kind === "home") return { work: () => unreadWork(places), order: nearestOrder(standing) };
   if (survey.isStale(kind, landId)) await survey.judge(kind, context.runtime, land, areas, standing, context.self ?? "", { signal: context.signal, soil: context.soil });
   return {
     // A judge that failed left nothing of this land: the places are still named, unread.
@@ -381,7 +386,7 @@ async function judgedPlaces(
  */
 export async function findPlot(
   context: SkillContext,
-  kind: Exclude<PlotKind, "home">,
+  kind: PlotKind,
   wish: PlotWish,
   choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string }>,
   short = false,
@@ -407,7 +412,7 @@ export async function findPlot(
   // A farm is worked on the worked land (after a move, the land of the new door); a pen stays on its home's land.
   const penLand = () => (homeHere === null ? landNear(own, status.position) : homeLand(own, homeHere.door));
   const land: readonly LandPlot[] = kind === "pen" ? penLand() : farmLand(areas, self, status.dimension, homeHere, status.position);
-  if (land.length === 0) return { refused: "build a house first: a farm or a pen goes beside your land" };
+  if (land.length === 0) return { refused: `build a house first: ${kind === "home" ? "a free house" : "a farm or a pen"} goes beside your land` };
   const here = areas.filter((area) => sameDimension(area, status.dimension));
   const places = plotPlaces(kind, land, here, status.position, self);
   const judged = await judgedPlaces(context, kind, land, here, places, status.position);
@@ -434,7 +439,7 @@ export async function findPlot(
   if ("refused" in chosen) {
     const [first] = spots;
     // A stopped step judged nothing: no place is held for it.
-    if (first !== undefined && !context.signal.aborted) context.landSurvey?.hold(kind, land, first);
+    if (first !== undefined && !context.signal.aborted && kind !== "home") context.landSurvey?.hold(kind, land, first);
     return { refused: withRoomLine(chosen.refused, kind, land, judged.work()) };
   }
   return { centre: chosen.centre, land };

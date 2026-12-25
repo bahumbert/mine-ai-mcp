@@ -647,6 +647,18 @@ test("a two-gate pen note reads back with gates 2, an old note reads gates absen
   assert.match(memoryNote({ kind: "pen", pen: { ...TWO, state: "building" } }).note, /is being built/u);
 });
 
+test("a restart reads back a remembered free house as free, and the places note's free houses and ends (plan collab-s3-warehouse T10)", () => {
+  const door = { x: 1, y: 64, z: 2 };
+  const place = { name: "a free house", detail: "a house", house: { size: "small" as const, style: "medieval", door, facing: "north" as const, materials: {}, owner: "Ayla", dimension: "overworld", as: "free" as const } };
+  assert.deepEqual(recall([memoryNote({ kind: "place", place }).context], LIMITS).places, [place]);
+  const house = { builder: "Ayla", door, facing: "north" as const, min: door, max: door, template: "medieval-small", size: "small" as const, style: "medieval", materials: { roof: "oak_planks" }, shapes: { roof: { stairs: "oak_stairs" } }, plainRoles: ["wall" as const], dimension: "overworld" };
+  const free = { houses: [house], ended: [{ ended: { x: 9, y: 64, z: 9 }, builder: "Theo" }] };
+  const written = memoryNote({ kind: "village_places", warehouse: null, free: free.houses, freeEnded: free.ended });
+  assert.deepEqual(recall([written.context], LIMITS).villageFree, free);
+  assert.match(written.note, /I know of 1 free house: Ayla's at x=1 y=64 z=2/u);
+  assert.deepEqual(recall([], LIMITS).villageFree, { houses: [], ended: [] });
+});
+
 test("an unfinished house keeps its \"as\", and the note it replaced keeps its own, through a restart (plan collab-s3-warehouse T4)", () => {
   const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
   const home = { kind: "small medieval house", site, part: 1 };

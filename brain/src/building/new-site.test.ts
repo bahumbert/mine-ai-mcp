@@ -7,6 +7,8 @@ import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { contextFor, MEDIEVAL_SMALL_RECORD } from "../skills/skill-fixtures.test.ts";
+import type { VillageWarehouse } from "../village/build-as.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { replacedHouseNote } from "./new-site.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
@@ -172,7 +174,11 @@ test("a new house's site refusal names the asker only when an order is on: the n
 
 test("a site refusal of a build \"as\" names \"as\" with the coordinates to build there", async () => {
   const claims = [claimOver(await defaultHouseBox())];
-  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south", as: "free" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims })));
+  // A free house is a member's, beside the village land: Theo's plot and Ayla's own, the asked door beside Theo's.
+  const member = { pendingMove: () => null, moveDone: () => undefined, warehouse: { movingTo: () => null, isMember: () => true } as unknown as VillageWarehouse };
+  const runtime = botAtOrigin();
+  runtime.areas = [plotRow(50, "home", { x: 21, y: 64, z: -2 }, "Theo", { village: true }), plotRow(51, "home", { x: 21, y: 64, z: 19 }, "Ayla", { village: true })];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south", as: "free", x: 0, y: 64, z: -2 }, contextFor(runtime, { style: "medieval", self: "Ayla", claims, villageMove: member })));
   assert.match(detail, /build there with those coordinates and "as":"free"/u);
 });
 

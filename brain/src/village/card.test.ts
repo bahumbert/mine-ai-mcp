@@ -3,7 +3,7 @@ import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { writeCard, type WarehouseTold } from "./card.ts";
+import { writeCard, type HouseTold, type WarehouseTold } from "./card.ts";
 import { writeMemberHouses, type LandWriter } from "./land.ts";
 import { cardOf, homeAt, plotRow } from "./village-fixtures.test.ts";
 
@@ -163,4 +163,34 @@ test("writeCard: the bot's own warehouse is not written from a card, another bui
   assert.deepEqual(areas.map((area) => area.regionId), [50]);
   await writeCard(writer, cardOf("Dirk", { warehouse: warehouseOf("Dirk") }));
   assert.equal(areas.filter((area) => area.plot?.kind === "warehouse" && area.owner === "Dirk").length, 1, "Dirk's warehouse is written");
+});
+
+/** A free house of `builder` at `door`, as a card tells it. */
+function freeOf(builder: string, door: Position = DOOR): HouseTold {
+  return { builder, door, facing: "south", ...plotBox("home", door), template: "medieval-small", materials: {} };
+}
+
+test("writeCard: each free house is its builder's village home plot (no sign claims it), the bot's own not", async () => {
+  const runtime = new FakeRuntime();
+  const areas: ProtectedArea[] = [];
+  const writer = writerOver(runtime, areas);
+  assert.equal(await writeCard(writer, cardOf("Ayla", { houses: [{ owner: "Dirk", door: DOOR }], free: [freeOf("Dirk"), freeOf("self", { x: 60, y: 64, z: 0 })] })), "written");
+  assert.deepEqual(areas.map((area) => [area.owner, area.plot?.kind, area.plot?.centre, area.village]), [["Dirk", "home", DOOR, true]]);
+  assert.equal(areas[0]?.label, "free house", "named a free house, never Dirk's home, also when the card lists it in houses too");
+});
+
+test("writeCard: freeEnded releases that builder's village row at that door only", async () => {
+  const runtime = new FakeRuntime();
+  const theirs = plotRow(1, "home", DOOR, "Dirk", { village: true });
+  const other = plotRow(2, "home", { x: 60, y: 64, z: 0 }, "Theo", { village: true });
+  runtime.areas.push(theirs, other);
+  const areas: ProtectedArea[] = [theirs, other];
+  const writer = writerOver(runtime, areas);
+  const claimed = { ...writer, claims: [{ owner: "Dirk", door: DOOR, dimension: "overworld", min: DOOR, max: DOOR, kind: "structure" as const, pending: false, sign: DOOR, lines: ["Dirk"] }] };
+  await writeCard(claimed, cardOf("Ayla", { freeEnded: [{ ended: DOOR, builder: "Dirk" }] }));
+  assert.deepEqual(areas.map((area) => area.regionId), [1, 2], "a row Dirk's own sign claims is not released by a told end");
+  await writeCard(writer, cardOf("Dirk", { freeEnded: [{ ended: DOOR, builder: "Ayla" }, { ended: { x: 60, y: 64, z: 0 }, builder: "Dirk" }] }));
+  assert.deepEqual(areas.map((area) => area.regionId), [1, 2], "another builder's end at those doors releases nothing");
+  assert.equal(await writeCard(writer, cardOf("Ayla", { freeEnded: [{ ended: DOOR, builder: "Dirk" }] })), "written");
+  assert.deepEqual(areas.map((area) => area.regionId), [2]);
 });

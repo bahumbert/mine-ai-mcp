@@ -63,7 +63,7 @@ export function houseInPlot(context: SkillContext, plot: { readonly min: Positio
 /**
  * `release_area` on a home or warehouse plot of the bot's own: given back with its boxes when it holds no house. The door of
  * a known or unfinished house keeps it, and so does a door block at its middle (a house no note names), read from where the
- * bot is. A warehouse given back is told ended.
+ * bot is. A warehouse or a free house given back is told ended.
  */
 async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centre: Position): Promise<SkillResult> {
   const kept = (why: string): SkillResult => ({ status: "failed", detail: `area #${area.regionId} ${why}` });
@@ -82,7 +82,10 @@ async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centr
   const kind = (await context.runtime.blockKinds([cell.name]))[cell.name];
   if (kind?.tags?.includes(DOORS_TAG) === true) return kept(`has a door at its middle (${placeText(centre)}): a house stands there, and its ${plot.kind} plot stays with it; a farm or a pen goes beside it`);
   const released = await releasePlot(context, plot);
-  if (plot.kind === "warehouse" && released.status === "done") context.villageMove?.warehouse?.released(centre);
+  if (released.status === "done") {
+    if (plot.kind === "warehouse") context.villageMove?.warehouse?.released(centre);
+    else context.villageMove?.freeHouses?.released(centre);
+  }
   return released;
 }
 

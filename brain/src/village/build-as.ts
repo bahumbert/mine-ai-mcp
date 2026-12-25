@@ -1,30 +1,32 @@
-// Building the village warehouse (collaboration S3 D1-D2, plan 2026-12-23-collab-s3-warehouse Task 5): who may start it,
-// its site beside the village land, its fit in a warehouse plot, its one job a village on the board, what the village is
-// told while it stands or goes, and what the prompts offer. The model chooses to build it; code says why it cannot.
-import { insideColumns, plotBox, sameOwner } from "../../../src/world/plots.ts";
+// Building a house for the village, `build` with `as` (collaboration S3 D1-D2 and D4, plan 2026-12-23-collab-s3-warehouse
+// Tasks 5 and 10): the warehouse or a free house for a newcomer. Who may start one, its site beside the village land, its
+// plot, what the village is told while it stands or goes; for the warehouse its one job a village on the board and what
+// the prompts offer. The model chooses to build; code says why it cannot.
+import { insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { Step } from "../actions.ts";
 import { ACTIVITIES } from "../activities.ts";
 import { feelingOf } from "../activity-draw.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
+import { builtWith } from "../building/house-facts.ts";
 import { groundedDoor, houseBox, siteBox } from "../building/house-site.ts";
 import { planTemplate, siteAt, type HousePlan, type Site } from "../building/plan.ts";
-import { housesOf, resumeStep, TEMPLATES, type Template } from "../building/templates.ts";
+import { housesOf, resumeStep, TEMPLATES, type BuildAs, type Template } from "../building/templates.ts";
 import { farmLand, ownerWords, type FarmHome, type LandPlot } from "../land/farm-land.ts";
 import { findPlot, placesLine, plotName, plotPlaces, unreadWork, type PlotWish } from "../land/places.ts";
-import { nearestPlot, PLOT_SIDES, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
+import { FREE_PLOT_LABEL, nearestPlot, PLOT_SIDES, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
 import { releasePlot } from "../land/reserve.ts";
 import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
 import type { ItemCount, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { walkKeeping } from "../walks.ts";
-import type { WarehouseTold } from "./card.ts";
+import type { HouseTold, WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import { columnsOf, firstLoaded } from "./move.ts";
 import type { Need } from "./need.ts";
-import { warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { addFreeHouse, endFreeHouse, warehouseNoteOf, type FreeHouseNote, type WarehouseNote } from "./places-note.ts";
 import type { VillageRows } from "./rows.ts";
 
 /** What a build and the prompts need of the village's warehouse (`VillageController.warehouse`). */
@@ -53,6 +55,40 @@ export interface VillageWarehouse {
   released(door: Position): void;
   /** Whether building it is offered to this bot now: a member that likes building, knows none, and no member builds it. */
   offered(): boolean;
+}
+
+/** What a build and the claim visit need of this bot's free houses (`VillageController.freeHouses`). */
+export interface VillageFreeHouses {
+  /** Whether the note holds this bot's own free house at `door`: not claimed, not ended. */
+  holds(door: Position): boolean;
+  /** Every part stands: noted, told to the members, written in the journal. */
+  built(told: HouseTold, dimension?: string): void;
+  /** Its plot is released: when it was a noted free house of this bot, dropped from the note and its end told. */
+  released(door: Position): void;
+}
+
+/** One bot's free houses: the controller's own, and the rows that keep the note and tell its change. */
+export class BuilderFreeHouses implements VillageFreeHouses {
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "memory" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">) {}
+
+  holds(door: Position): boolean {
+    return this.own(door) !== undefined;
+  }
+
+  built(told: HouseTold, dimension?: string): void {
+    const already = this.holds(told.door);
+    const house: FreeHouseNote = { ...told, ...(dimension !== undefined && { dimension }) };
+    this.rows.keepFree(addFreeHouse(this.deps.memory.villageFree, house));
+    if (!already) this.deps.journal({ kind: "village", event: "free_built", detail: placeText(told.door) });
+  }
+
+  released(door: Position): void {
+    if (this.holds(door)) this.rows.keepFree(endFreeHouse(this.deps.memory.villageFree, { ended: door, builder: this.deps.self }));
+  }
+
+  private own(door: Position): FreeHouseNote | undefined {
+    return this.deps.memory.villageFree.houses.find((house) => sameOwner(house.builder, this.deps.self) && sameCentre(house.door, door));
+  }
 }
 
 /** The work prompt's warehouse, only while building it is offered: the places for it beside the village land, if any. */
@@ -179,9 +215,15 @@ export function startWarehouse(context: SkillContext, template: Template, { unfi
   return holder === null || resumed !== null ? null : { status: "failed", detail: `${holder} is building the village warehouse: one is enough; choose other work` };
 }
 
-/** The door of the warehouse left unfinished in this dimension, which the next `build` as the warehouse goes back to; else null. */
-export function warehouseLeft(step: Extract<Step, { skill: "build" }>, unfinished: UnfinishedHouse | null | undefined, dimension: string): Position | null {
-  if (step.as !== "warehouse" || unfinished?.as !== "warehouse" || unfinished.dimension === undefined) return null;
+/** Why this bot may not start a free house from `template`, else null. A free house resumed is refused nothing. */
+export function startFree(context: SkillContext, template: Template, { unfinished, resumed }: { readonly unfinished: UnfinishedHouse | null | undefined; readonly resumed: UnfinishedHouse | null }): SkillResult | null {
+  const why = resumed === null ? freeRefusal(context, template, unfinished) : null;
+  return why === null ? null : { status: "failed", detail: why };
+}
+
+/** The door of the house built "as" left unfinished in this dimension, which the next `build` of the same `as` goes back to; else null. */
+export function leftAs(step: Extract<Step, { skill: "build" }>, unfinished: UnfinishedHouse | null | undefined, dimension: string): Position | null {
+  if (step.as === undefined || unfinished?.as !== step.as || unfinished.dimension === undefined) return null;
   return sameDimensionName(unfinished.dimension, dimension) ? unfinished.site.door : null;
 }
 
@@ -200,25 +242,60 @@ export function announceWarehouse(context: SkillContext, plan: HousePlan, plot: 
   context.villageMove?.warehouse?.reserved({ builder: context.self ?? "", door, facing, min: plot.min, max: plot.max, template: plan.template.id, ready: false, stock: [] }, dimension);
 }
 
+/** How a build "as" ended: whether every part stands, and the dimension it stands in. */
+interface BuildEnd {
+  readonly built: boolean;
+  readonly dimension: string | undefined;
+}
+
 /**
- * After a warehouse build: with every part standing it is told ready; its plot is kept while its unfinished note is, else it
- * is released, the note cleared and the end told.
+ * After a build "as": with every part standing it is told (the warehouse ready, the free house on the card); else its plot
+ * is kept while its unfinished note is, and released with the end told.
  */
-export async function settleWarehouse(context: SkillContext, plot: Plot, built: boolean): Promise<void> {
-  if (built) return context.villageMove?.warehouse?.built(plot.centre);
+export async function settleBuildAs(context: SkillContext, as: BuildAs, plan: HousePlan, plot: Plot, { built, dimension }: BuildEnd): Promise<void> {
+  const village = context.villageMove;
+  if (built) {
+    if (as === "warehouse") village?.warehouse?.built(plot.centre);
+    else village?.freeHouses?.built(freeTold(context.self ?? "", plan), dimension);
+    return;
+  }
   const note = context.building?.unfinished;
-  if (note?.as === "warehouse" && sameCentre(note.site.door, plot.centre)) return;
+  if (note?.as === as && sameCentre(note.site.door, plot.centre)) return;
   const released = await releasePlot(context, plot);
-  if (released.status === "done") context.villageMove?.warehouse?.released(plot.centre);
+  if (released.status !== "done") return;
+  if (as === "warehouse") village?.warehouse?.released(plot.centre);
+  else village?.freeHouses?.released(plot.centre);
+}
+
+/** The free house of `builder` built to `plan`, as its card tells it. */
+function freeTold(builder: string, plan: HousePlan): HouseTold {
+  const { template } = plan;
+  const { min, max } = houseBox(plan.batches.flat());
+  return { builder, ...builtWith(plan), min, max, template: template.id, ...(template.classic !== undefined && { size: template.classic.size, style: template.classic.style }) };
+}
+
+/** Why a house for the village may not be started by one who is no member of one, the words of each case in `why`; null for a member. */
+function memberRefusal(context: SkillContext, why: { readonly moving: string; readonly none: string }): string | null {
+  const village = context.villageMove?.warehouse;
+  const moving = village?.movingTo() ?? null;
+  if (moving !== null) return `your move beside ${moving} is not done: ${why.moving}; build your house there first, without "as"`;
+  return village === undefined || !village.isMember() ? `you are in no village: ${why.none}; build without "as"` : null;
+}
+
+/** The reason of {@link startFree}'s refusal, in the order a bot can act on; null when there is none. */
+function freeRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined): string | null {
+  const stranger = memberRefusal(context, { moving: "a free house is for your village's newcomer", none: "a free house is built for a village's newcomer" });
+  if (stranger !== null) return stranger;
+  if (unfinished?.as === "free") return `your free house is unfinished: ${resumeStep(unfinished)} finishes it, or abandon_house gives it up`;
+  return template.structure === "house" ? null : `a ${template.kind} is no house: build a free house from a house template`;
 }
 
 /** The reason of {@link startWarehouse}'s refusal that no job decides, in the order a bot can act on; null when there is none. */
 function startRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined): string | null {
-  const warehouse = context.villageMove?.warehouse;
+  const stranger = memberRefusal(context, { moving: "a shared warehouse is for a village's members", none: "a shared warehouse is a village's" });
+  if (stranger !== null) return stranger;
+  const warehouse = context.villageMove!.warehouse!;
   const areas = context.areas ?? [];
-  const moving = warehouse?.movingTo() ?? null;
-  if (moving !== null) return `your move beside ${moving} is not done: a shared warehouse is for a village's members; build your house there first, without "as"`;
-  if (warehouse === undefined || !warehouse.isMember()) return `you are in no village: a shared warehouse is a village's; build without "as"`;
   if (unfinished?.as === "warehouse") return `your village warehouse is unfinished: ${resumeStep(unfinished)} finishes it, or abandon_house gives it up`;
   const own = areas.find((area) => area.plot?.kind === "warehouse" && sameOwner(area.owner, context.self ?? ""));
   if (own !== undefined) return `you hold a warehouse plot #${own.regionId} already: release_area #${own.regionId} if no warehouse stands there`;
@@ -229,9 +306,11 @@ function startRefusal(context: SkillContext, template: Template, unfinished: Unf
   return `the ${template.kind} does not fit the warehouse plot: build the warehouse with "template": ${fitting.join(", ")}`;
 }
 
-/** The village land a warehouse goes beside, and what may stand in the way of a site there. */
+/** The village land a house for the village goes beside, and what may stand in the way of a site there. */
 interface SiteSearch {
   readonly context: SkillContext;
+  /** What the refusals call it: "warehouse" or "free house". */
+  readonly noun: string;
   readonly planAt: (site: Site) => HousePlan;
   readonly facing: HousePlan["site"]["facing"] | undefined;
   readonly ignoreClaims: boolean | undefined;
@@ -256,19 +335,23 @@ function siteClear(search: SiteSearch, standing: Standing, spot: Position): bool
   return overlapsOf(standing.areas, columns).length === 0 && claimsOver(standing.claims, columns).length === 0;
 }
 
-/** `findPlot`'s choice for a warehouse: the grounded door on the first clear, loaded spot, walking to the land when none is. */
-async function chooseDoor(search: SiteSearch, spots: readonly Position[], land: readonly LandPlot[]): Promise<{ readonly centre: Position } | { readonly refused: string }> {
-  const { context } = search;
+/** Whether `land` is the village's: it holds a member's plot, or this bot's home. */
+function isVillageLand(context: SkillContext, land: readonly LandPlot[]): boolean {
   const home = context.home?.() ?? null;
-  const onVillageLand = land.some((plot) => plot.member !== undefined || (home !== null && insideColumns({ min: home.door, max: home.door }, plot)));
-  if (!onVillageLand) return { refused: "this is not your village's land: walk back to it, then send build again" };
+  return land.some((plot) => plot.member !== undefined || (home !== null && insideColumns({ min: home.door, max: home.door }, plot)));
+}
+
+/** `findPlot`'s choice for a house for the village: the grounded door on the first clear, loaded spot, walking to the land when none is. */
+async function chooseDoor(search: SiteSearch, spots: readonly Position[], land: readonly LandPlot[]): Promise<{ readonly centre: Position } | { readonly refused: string }> {
+  const { context, noun } = search;
+  if (!isVillageLand(context, land)) return { refused: "this is not your village's land: walk back to it, then send build again" };
   const standing = await standingIn(search, (await context.runtime.status()).dimension);
   const clear = spots.filter((spot) => siteClear(search, standing, spot));
-  if (clear.length === 0) return { refused: "every place for the warehouse beside your village land is taken or claimed: try another \"beside\" or \"side\", or choose other work" };
+  if (clear.length === 0) return { refused: `every place for the ${noun} beside your village land is taken or claimed: try another "beside" or "side", or choose other work` };
   let spot = await firstLoaded(context, clear);
   if (spot === undefined) {
     const target = nearestPlot(land, (await context.runtime.status()).position)!.centre;
-    const outcome = await walkKeeping(context, target, "Walk to my village land to find a site for the warehouse.", { items: [], reserve: [], scaffold: [] }, []);
+    const outcome = await walkKeeping(context, target, `Walk to my village land to find a site for the ${noun}.`, { items: [], reserve: [], scaffold: [] }, []);
     if (context.signal.aborted) return { refused: "stopped" };
     if (outcome.status !== "succeeded") return { refused: `could not reach your village land at ${placeText(target)}: ${outcome.error ?? outcome.status}; send build again to try` };
     spot = await firstLoaded(context, clear);
@@ -278,11 +361,11 @@ async function chooseDoor(search: SiteSearch, spots: readonly Position[], land: 
 }
 
 /**
- * The place a warehouse step wishes. A side word in `beside` is the side of the land, not a plot's name (17 of 40 builds of
- * the second bench sent "beside":"north" with no "side"): it takes that side's place, of the one plot that has one there. A
- * `side` that is another word contradicts it: a refusal.
+ * The place a step "as" wishes. A side word in `beside` is the side of the land, not a plot's name (17 of 40 builds of the
+ * second warehouse bench sent "beside":"north" with no "side"): it takes that side's place, of the one plot that has one
+ * there. A `side` that is another word contradicts it: a refusal.
  */
-function warehouseWish(step: Extract<Step, { skill: "build" }>): { readonly wish: PlotWish } | { readonly refused: string } {
+function placeWish(step: Extract<Step, { skill: "build" }>): { readonly wish: PlotWish } | { readonly refused: string } {
   const sideWord = PLOT_SIDES.find((side) => side === step.beside);
   if (sideWord === undefined) return { wish: { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) } };
   if (step.side !== undefined && step.side !== sideWord) return { refused: `"beside" "${sideWord}" is a side, and "side" "${step.side}" is another: give one side, or the same word` };
@@ -294,14 +377,44 @@ function warehouseWish(step: Extract<Step, { skill: "build" }>): { readonly wish
  * when the step names its own coordinates and no place. A refusal ends the step.
  */
 export async function warehouseSite(context: SkillContext, step: Extract<Step, { skill: "build" }>, planAt: (site: Site) => HousePlan, at: Position | null): Promise<{ readonly door: Position } | SkillResult | null> {
-  const wished = step.beside !== undefined || step.side !== undefined;
-  if (at !== null && !wished) return null;
-  const picked = warehouseWish(step);
+  if (at !== null && step.beside === undefined && step.side === undefined) return null;
+  return wishedSite(context, "warehouse", step, { context, noun: "warehouse", planAt, facing: step.facing, ignoreClaims: step.ignore_claims });
+}
+
+/**
+ * The door of a new free house (S3 D4): at the step's coordinates when they stand beside the village land and off the
+ * builder's own home plot (null then: the step's door is taken), else beside the village land at its `beside` and `side`,
+ * as a warehouse's. A refusal ends the step.
+ */
+export async function freeHouseSite(context: SkillContext, step: Extract<Step, { skill: "build" }>, planAt: (site: Site) => HousePlan, at: Position | null): Promise<{ readonly door: Position } | SkillResult | null> {
+  if (at !== null && step.beside === undefined && step.side === undefined) {
+    const why = await namedSiteRefusal(context, at);
+    return why === null ? null : { status: "failed", detail: why };
+  }
+  return wishedSite(context, "home", step, { context, noun: "free house", planAt, facing: step.facing, ignoreClaims: step.ignore_claims });
+}
+
+/** The door at the place of the room the step wishes, for a plot of `kind`. */
+async function wishedSite(context: SkillContext, kind: "warehouse" | "home", step: Extract<Step, { skill: "build" }>, search: SiteSearch): Promise<{ readonly door: Position } | SkillResult> {
+  const picked = placeWish(step);
   if ("refused" in picked) return { status: "failed", detail: picked.refused };
-  const search: SiteSearch = { context, planAt, facing: step.facing, ignoreClaims: step.ignore_claims };
-  const found = await findPlot(context, "warehouse", picked.wish, (spots, land) => chooseDoor(search, spots, land));
+  const found = await findPlot(context, kind, picked.wish, (spots, land) => chooseDoor(search, spots, land));
   if (context.signal.aborted) return { status: "stopped" };
   return "refused" in found ? { status: "failed", detail: found.refused } : { door: found.centre };
+}
+
+/** Why a free house may not have its door at `at`: on the builder's own home plot, or beside no plot of the village land; else null. */
+async function namedSiteRefusal(context: SkillContext, at: Position): Promise<string | null> {
+  const { dimension } = await context.runtime.status();
+  const self = context.self ?? "";
+  const areas = await context.runtime.protectedRegions();
+  const box = plotBox("home", at);
+  const own = areas.find((area) => area.plot?.kind === "home" && sameOwner(area.owner, self) && sameDimension(area, dimension) && plotGap(box, area) === -1);
+  if (own !== undefined) return `a free house at ${placeText(at)} overlaps your own ${own.label === FREE_PLOT_LABEL ? FREE_PLOT_LABEL : "home"} plot #${own.regionId}: a free house takes its own ground beside your village land; leave out x y z, or give "beside" or "side"`;
+  const home = context.home?.() ?? null;
+  const land = farmLand(areas, self, dimension, home !== null && sameDimensionName(home.dimension, dimension) ? home : null, at);
+  if (isVillageLand(context, land) && land.some((plot) => sharedSide(box, plot) >= PLOT_CONTACT)) return null;
+  return `a free house at ${placeText(at)} is not beside your village land: give "beside" or "side", or leave out x y z`;
 }
 
 /**

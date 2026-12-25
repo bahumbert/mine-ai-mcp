@@ -1,14 +1,18 @@
-// The village places note (collaboration S3, spec D2; kind `village_places`): the warehouse this bot built, was told, or was
-// passed on by a member. The newest note is the state (recall keeps the last). The builder's own word wins over a relayed
-// one at the same door; a warehouse that ends clears the note, which keeps its door to pass the end on. Only the warehouse
-// is kept here (the free houses and the scored ones come with L2 and L3).
+// The village places note (collaboration S3, spec D2; kind `village_places`): the warehouse and the free houses this bot
+// built, was told, or was passed on by a member. The newest note is the state (recall keeps the last). The builder's own word
+// wins over a relayed one at the same door; a warehouse or free house that ends leaves its door to pass the end on. The
+// scored ones come with L3.
 import { z } from "zod";
+import { materialsSchema, plainRolesSchema, shapesSchema } from "../building/material-schemas.ts";
 import type { Facing } from "../building/blueprint.ts";
+import { CLASSIC_SIZES } from "../building/templates.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
+import { placeText } from "../../../src/world/place-text.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
-import type { WarehouseTold } from "./card.ts";
+import type { HouseTold, WarehouseTold } from "./card.ts";
 import { facing, position } from "./memory-note.ts";
 
 /** Where a warehouse note came from: this bot built it, the builder told it, or a member passed it on. */
@@ -30,16 +34,31 @@ export interface WarehouseNote {
   readonly source: WarehouseSource;
 }
 
-/** A warehouse that ended: its door and the member that built it, so its end touches no other member's at that door. */
-export interface EndedWarehouse {
+/** A warehouse or free house that ended: its door and the member that built it, so its end touches no other member's at that door. */
+export interface EndedPlace {
   readonly ended: Position;
   readonly builder: string;
 }
 
-/** The places note: the warehouse the bot knows, or none; with none, the one that ended, to be passed on. */
+export type EndedWarehouse = EndedPlace;
+
+/** A free house the bot knows: as told, with the dimension it stands in. */
+export type FreeHouseNote = HouseTold & { readonly dimension?: string };
+
+/** The free houses the bot knows, and those that ended, kept to be passed on. */
+export interface FreeHouses {
+  readonly houses: readonly FreeHouseNote[];
+  readonly ended: readonly EndedPlace[];
+}
+
+export const NO_FREE_HOUSES: FreeHouses = { houses: [], ended: [] };
+
+/** The places note: the warehouse the bot knows, or none; with none, the one that ended; and the free houses. */
 export interface PlacesNote {
   readonly warehouse: WarehouseNote | null;
   readonly ended?: EndedWarehouse;
+  readonly free?: readonly FreeHouseNote[];
+  readonly freeEnded?: readonly EndedPlace[];
 }
 
 const warehouseSchema = z.object({
@@ -58,7 +77,27 @@ const warehouseSchema = z.object({
 
 const endedSchema = z.object({ ended: position, builder: z.string().min(1) });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional() });
+const freeHouseSchema = z.object({
+  builder: z.string().min(1),
+  door: position,
+  facing,
+  min: position,
+  max: position,
+  template: z.string().optional(),
+  size: z.enum(CLASSIC_SIZES).optional(),
+  style: z.string().optional(),
+  materials: materialsSchema,
+  shapes: shapesSchema.optional(),
+  plainRoles: plainRolesSchema.optional(),
+  dimension: z.string().optional(),
+});
+
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedSchema).optional() });
+
+/** The free houses of a note as recall reads it; none for no note, or one kept before notes had them. */
+export function freeHousesOf(note: PlacesNote | undefined): FreeHouses {
+  return { houses: note?.free ?? [], ended: note?.freeEnded ?? [] };
+}
 
 /** The note of a warehouse as its card tells it, from `source`, in the card's dimension. */
 export function warehouseNoteOf(told: WarehouseTold, source: WarehouseSource, dimension?: string): WarehouseNote {
@@ -93,18 +132,72 @@ export function mergeWarehouse(current: WarehouseNote | null, incoming: Warehous
   return { ...kept, ...(stock !== undefined && { stock }), ...(stockAt !== undefined && { stockAt }) };
 }
 
-/** Whether `ended` is of this warehouse: the same door and the same builder (another may have built at that door since). */
-export function isEndedWarehouse(warehouse: { readonly door: Position; readonly builder: string }, ended: EndedWarehouse): boolean {
-  return sameCentre(warehouse.door, ended.ended) && sameOwner(warehouse.builder, ended.builder);
+/** Whether `ended` is of this place: the same door and the same builder (another may have built at that door since). */
+export function isEndedPlace(place: { readonly door: Position; readonly builder: string }, ended: EndedPlace): boolean {
+  return sameCentre(place.door, ended.ended) && sameOwner(place.builder, ended.builder);
 }
 
 /** The note after `ended`: cleared when it is of the warehouse kept, else unchanged. */
 export function endWarehouse(current: WarehouseNote | null, ended: EndedWarehouse): WarehouseNote | null {
-  return current !== null && isEndedWarehouse(current, ended) ? null : current;
+  return current !== null && isEndedPlace(current, ended) ? null : current;
 }
 
-/** The note in words for the model: whose warehouse it is, where its door is, and how the bot came to know it. */
+/** `free` with `house` kept in place of the one at its door of its builder, whose end it undoes. */
+export function addFreeHouse(free: FreeHouses, house: FreeHouseNote): FreeHouses {
+  const houses = free.houses.filter((kept) => !(sameCentre(kept.door, house.door) && sameOwner(kept.builder, house.builder)));
+  return { houses: [...houses, house], ended: free.ended.filter((ended) => !isEndedPlace(house, ended)) };
+}
+
+/** `free` without the house `ended` is of, its end kept to be passed on; the same object when it changes nothing. */
+export function endFreeHouse(free: FreeHouses, ended: EndedPlace): FreeHouses {
+  const houses = free.houses.filter((house) => !isEndedPlace(house, ended));
+  const known = free.ended.some((kept) => sameCentre(kept.ended, ended.ended) && sameOwner(kept.builder, ended.builder));
+  if (known && houses.length === free.houses.length) return free;
+  return { houses, ended: known ? free.ended : [...free.ended, ended] };
+}
+
+/** What one member's card tells of free houses, and who reads it. */
+export interface FreeWord {
+  readonly teller: string;
+  readonly self: string;
+  readonly dimension: string;
+  readonly houses: readonly HouseTold[];
+  readonly ended: readonly EndedPlace[];
+}
+
+/**
+ * The free houses kept after a card is told. The bot's own are its own word only. A relayed word neither replaces a house
+ * already kept nor brings back one that ended; the builder's own does both. The same object when nothing changes.
+ */
+export function mergeFree(current: FreeHouses, word: FreeWord): FreeHouses {
+  let free = current;
+  for (const ended of word.ended) if (!sameOwner(ended.builder, word.self)) free = endFreeHouse(free, ended);
+  for (const house of word.houses) {
+    if (sameOwner(house.builder, word.self)) continue;
+    const kept = free.houses.find((other) => sameCentre(other.door, house.door) && sameOwner(other.builder, house.builder));
+    const isBuildersWord = sameOwner(word.teller, house.builder);
+    if (!isBuildersWord && (kept !== undefined || free.ended.some((ended) => isEndedPlace(house, ended)))) continue;
+    const next: FreeHouseNote = { ...house, dimension: word.dimension };
+    if (kept !== undefined && JSON.stringify(kept) === JSON.stringify(next)) continue;
+    free = addFreeHouse(free, next);
+  }
+  return free;
+}
+
+/** The free houses of `dimension` as a card tells them. */
+export function freeTold(free: FreeHouses, dimension: string): HouseTold[] {
+  return free.houses.filter((house) => house.dimension === undefined || sameDimension(house.dimension, dimension)).map(({ dimension: _, ...told }) => told);
+}
+
+/** The note in words for the model: whose warehouse it is, where its door is, how the bot came to know it, and the free houses. */
 export function describePlacesNote(note: PlacesNote): string {
+  const free = (note.free ?? []).map((house) => `${house.builder}'s at ${placeText(house.door)}`);
+  const houses = free.length === 0 ? "" : ` I know of ${free.length} free house${free.length === 1 ? "" : "s"}: ${free.join(", ")}.`;
+  return `${describeWarehouse(note)}${houses}`;
+}
+
+/** The warehouse sentence of {@link describePlacesNote}. */
+function describeWarehouse(note: PlacesNote): string {
   const warehouse = note.warehouse;
   if (warehouse === null) return note.ended === undefined ? "I know of no village warehouse." : `The village warehouse at ${note.ended.ended.x} ${note.ended.ended.y} ${note.ended.ended.z} is gone.`;
   // A note read from a row alone (no card told it, so no facing) says only what the land shows.

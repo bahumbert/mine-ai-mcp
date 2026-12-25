@@ -4,6 +4,7 @@ import { areaWords } from "../../src/world/protected-regions.ts";
 import { sameOwner } from "../../src/world/plots.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
+import { FREE_PLOT_LABEL, sameCentre } from "./land/plots.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import type { KnownPlace } from "./mind.ts";
 import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
@@ -130,11 +131,12 @@ export function describeOverlaps(owner: Owner, overlapping: readonly ProtectedAr
  * Her own earlier protections of this same house: a region of hers, with its label, around its door (live 2026-10-04:
  * resuming her unfinished house, its site was refused for overlapping #12, the same house protected before with a
  * slightly different box). Read from the runtime, not from what this session learnt: after a restart the old box is
- * still there, and it is hers all the same.
+ * still there, and it is hers all the same. A free house's plot has its own label: it is this house's by its door.
  */
 export function earlierProtections(owner: Owner, label: string, door: Position, current: number, areas: readonly ProtectedArea[]): number[] {
+  const isFreePlot = (area: ProtectedArea) => area.label === FREE_PLOT_LABEL && area.plot !== undefined && sameCentre(area.plot.centre, door);
   return areas.filter((area) =>
-    !isPeerArea(area) && area.regionId !== current && ownedBy(area, owner) && area.label === label &&
+    !isPeerArea(area) && area.regionId !== current && ownedBy(area, owner) && (area.label === label || isFreePlot(area)) &&
     door.x >= area.min.x - 1 && door.x <= area.max.x + 1 && door.z >= area.min.z - 1 && door.z <= area.max.z + 1,
   ).map((area) => area.regionId);
 }

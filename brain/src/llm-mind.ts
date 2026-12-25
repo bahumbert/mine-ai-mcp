@@ -86,7 +86,10 @@ export class LlmMind implements Mind {
 
   async signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]> {
     const width = input.persona.settings.signLineChars;
-    const prompt = `You put a sign beside the door of ${JSON.stringify(input.what)}; its first line already says ${JSON.stringify(input.owner)}. Write up to three short lines for the rest, in character. The sign is public: never coordinates, stocks or anything private. Each line holds at most ${width} characters, spaces and punctuation included; a longer sentence goes on over the next line.`;
+    const rest = input.occasion === "free"
+      ? "its first line stays empty, so it names nobody yet. Write up to three short lines for the rest, in character: this house on our land is free for a newcomer: say so."
+      : `its first line already says ${JSON.stringify(input.owner)}. Write up to three short lines for the rest, in character.`;
+    const prompt = `You put a sign beside the door of ${JSON.stringify(input.what)}; ${rest} The sign is public: never coordinates, stocks or anything private. Each line holds at most ${width} characters, spaces and punctuation included; a longer sentence goes on over the next line.`;
     return this.ask("sign", this.models.chat, signLinesSystemPrompt(input.persona), [{ key: "occasion", maxLevel: 0, render: () => prompt }], signal, (json, attempt) => {
       const lines = z.object({ lines: z.array(z.string()) }).parse(json).lines;
       const fitted = fitSignLines(lines, width);

@@ -182,6 +182,7 @@ export type BrainEvent =
   | { readonly kind: "village"; readonly event: "proposed" | "accepted" | "refused" | "cancelled" | "lapsed" | "moved"; readonly partner: string; readonly detail?: string }
   /** The warehouse this bot built (collaboration S3), with its door. */
   | { readonly kind: "village"; readonly event: "warehouse_built"; readonly detail: string }
+  | { readonly kind: "village"; readonly event: "free_built"; readonly detail: string }
   /** What this bot stored in the village warehouse. */
   | { readonly kind: "village"; readonly event: "stored_warehouse"; readonly detail: string }
   /** A vote on a newcomer, written by the bot that asks it (collaboration S4): opened, each answer, closed. */

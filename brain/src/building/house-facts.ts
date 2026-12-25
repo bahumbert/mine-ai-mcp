@@ -62,6 +62,11 @@ export function houseBillItems(house: UnfinishedHouseRecord | null): string[] {
   return (house === null ? null : unfinishedHousePlan(house))?.bill.map((entry) => entry.item) ?? [];
 }
 
+/** What a finished house keeps of how it was built: its door, facing, materials, substitute shapes and plain roles. */
+export function builtWith({ site, materials, shapes, plainRoles }: HousePlan) {
+  return { door: site.door, facing: site.facing, materials, ...(Object.keys(shapes).length > 0 && { shapes }), ...(plainRoles.length > 0 && { plainRoles }) };
+}
+
 /** The persona's own small house: its classic template at the style it likes (none shipped: no small house to tell about). */
 export function ownSmallHouse(style: string | undefined, position: Position): HousePlan | null {
   const template = classicTemplate(style, "small");

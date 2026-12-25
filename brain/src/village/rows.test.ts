@@ -10,11 +10,11 @@ import type { WarehouseNote } from "./places-note.ts";
 import { cardOf, DIM, plotRow } from "./village-fixtures.test.ts";
 import { VillageRows } from "./rows.ts";
 
-type RowsMemory = Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "memorize" | "rememberOwnOutcome">;
+type RowsMemory = Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "memorize" | "rememberOwnOutcome">;
 
 // The memory the rows read is its land rows, claims and places note; the stores the rows do not read are stubs.
 function memoryOver(areas: ProtectedArea[], villagePlaces: WarehouseNote | null = null): RowsMemory {
-  return { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: null, memorize: async () => true, rememberOwnOutcome: () => undefined };
+  return { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: null, villageFree: { houses: [], ended: [] }, memorize: async () => true, rememberOwnOutcome: () => undefined };
 }
 
 function rowsOver(areas: ProtectedArea[], runtime: FakeRuntime, board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }), memory = memoryOver(areas)): VillageRows {
@@ -53,6 +53,17 @@ test("a dropped move releases the told farm and the told village warehouse of Ay
   assert.deepEqual(runtime.submitted.filter((entry) => entry.tool === "unprotect_region").map((entry) => entry.input), [{ region_id: 1 }, { region_id: 2 }], "the told farm and the village warehouse, the rows the move wrote, are released");
   assert.deepEqual(areas.map((area) => area.regionId), [3], "the bot's own warehouse (3) stays");
   assert.equal(memory.villagePlaces, built, "the note of the warehouse it built stays");
+});
+
+test("a dropped move forgets the told free houses and keeps those the bot built", async () => {
+  const runtime = new FakeRuntime();
+  const memory = memoryOver([]);
+  const freeOf = (builder: string, x: number) => ({ builder, door: { x, y: 64, z: 0 }, facing: "south" as const, ...plotBox("home", { x, y: 64, z: 0 }), template: "medieval-small", materials: {} });
+  memory.villageFree = { houses: [freeOf("Ayla", 20), freeOf("Dirk", 60)], ended: [] };
+  const rows = rowsOver([], runtime, undefined, memory);
+  rows.releaseMove(DIM);
+  await rows.writeCards(DIM, () => ({ owners: [], moveTo: null }));
+  assert.deepEqual(memory.villageFree.houses.map((house) => house.builder), ["Dirk"]);
 });
 
 test("a relayed second warehouse is neither written nor noted while the older stands, and is once the older has ended", async () => {

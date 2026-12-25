@@ -1,16 +1,18 @@
 // The land card (collaboration S1, warehouse S3): a village member's card, its home, the farms or pens it has on the host's
 // land, and its warehouse. The card's rows are written as village rows; the bot's own name is never written from a card.
-import type { Facing } from "../building/blueprint.ts";
+import type { BlockRole, Facing, Variants } from "../building/blueprint.ts";
+import type { Materials } from "../building/plan.ts";
+import type { ClassicSize } from "../building/templates.ts";
 import { PLOT_CONTACT, plotBox, sameOwner, sharedSide } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
-import { sameCentre, sameDimension } from "../land/plots.ts";
+import { FREE_PLOT_LABEL, sameCentre, sameDimension } from "../land/plots.ts";
 import { protectPlot } from "../land/reserve.ts";
 import type { Preferences } from "../persona.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import { isDoorRow, releaseRow, type LandWriter } from "./land.ts";
-import type { EndedWarehouse } from "./places-note.ts";
+import type { EndedPlace, EndedWarehouse } from "./places-note.ts";
 
 export interface CardHouse {
   readonly owner: string;
@@ -39,9 +41,28 @@ export interface WarehouseTold {
 }
 
 /**
+ * A free house as told (S3 D4-D5): its builder, door, facing, house box and what it was built from, so another can live in
+ * it. Its sign's first line is empty, so no claim names it: members keep its plot from the card.
+ */
+export interface HouseTold {
+  readonly builder: string;
+  readonly door: Position;
+  readonly facing: Facing;
+  readonly min: Position;
+  readonly max: Position;
+  readonly template?: string;
+  readonly size?: ClassicSize;
+  readonly style?: string;
+  readonly materials: Materials;
+  readonly shapes?: Variants;
+  readonly plainRoles?: readonly BlockRole[];
+}
+
+/**
  * A member's card: its owner, the dimension it is in, the door of its home (null when it has none) and whether that home
- * is temporary (a temporary home is not written), the houses it lists, the farms and pens of its home's land, and its
- * warehouse (told, or `{ ended, builder }` once it is gone; absent when the card says nothing about one).
+ * is temporary (a temporary home is not written), the houses it lists, the farms and pens of its home's land, its
+ * warehouse (told, or `{ ended, builder }` once it is gone; absent when the card says nothing about one), the free houses
+ * it knows of and those that ended.
  */
 export interface LandCard {
   readonly owner: string;
@@ -51,6 +72,8 @@ export interface LandCard {
   readonly houses: readonly CardHouse[];
   readonly plots: readonly CardPlot[];
   readonly warehouse?: WarehouseTold | EndedWarehouse;
+  readonly free?: readonly HouseTold[];
+  readonly freeEnded?: readonly EndedPlace[];
   /** Told once after the owner stored in the warehouse or took from it (`[]` for a take): what it put in (L3 keeps a tally of it). */
   readonly stored?: readonly ItemCount[];
   /** The owner's own persona lists (spec D1: not stored; absent when its persona has none). */
@@ -65,18 +88,21 @@ interface Pending {
 }
 
 /**
- * Writes a card's home (under its owner, before its plots), the listed houses, and the plots as village rows, each under its
- * owner; the warehouse is one more plot of the same passes, so it is tried again while another row of the card lands beside
- * it. A row already held is not asked again. A card in another dimension is kept for later and writes nothing; no row of the
- * bot's own name is written. Returns "refused" when a row is still not taken after the last pass (or a warehouse release was
- * refused), so the card is tried again.
+ * Writes a card's home (under its owner, before its plots), the listed houses, the free houses (no sign claims them) and
+ * the plots as village rows, each under its owner; the warehouse is one more plot of the same passes, so it is tried again
+ * while another row of the card lands beside it. A free house that ended releases its builder's row first. A row already held
+ * is not asked again. A card in another dimension is kept for later and writes nothing; no row of the bot's own name is
+ * written. Returns "refused" when a row is still not taken after the last pass (or a release was refused), so the card is
+ * tried again.
  */
 export async function writeCard(writer: LandWriter, card: LandCard): Promise<"kept" | "written" | "refused"> {
   if (!sameDimensionName(card.dimension, writer.dimension)) return "kept";
   const own = sameOwner(card.owner, writer.self);
   const home = own || card.door === null || card.temporary ? [] : [{ owner: card.owner, door: card.door }];
-  let housed = true;
-  for (const house of [...home, ...card.houses]) if (!sameOwner(house.owner, writer.self)) housed = await writeHome(writer, house.owner, house.door) && housed;
+  // Free houses before the listed houses, which hold their doors too: the row is named a free house, never a home.
+  const free = (card.free ?? []).map((house) => ({ owner: house.builder, door: house.door, label: FREE_PLOT_LABEL }));
+  let housed = await releaseEndedFree(writer, card.freeEnded ?? []);
+  for (const house of [...home, ...free, ...card.houses]) if (!sameOwner(house.owner, writer.self)) housed = await writeHome(writer, house) && housed;
   const told = card.warehouse === undefined || isSecondWarehouse(writer, card.owner, card.warehouse) ? null : await readyWarehouse(writer, card.warehouse);
   const pending: Pending[] = card.plots.filter((plot) => !sameOwner(plot.owner, writer.self) && !holdsPlot(writer, plot));
   if (told !== null && told !== "refused") pending.push(told);
@@ -136,6 +162,16 @@ async function readyWarehouse(writer: LandWriter, told: WarehouseTold | EndedWar
   return { kind: "warehouse", centre: told.door, owner: told.builder };
 }
 
+/**
+ * Releases the village row each ended free house's builder holds at its door; false when a release was refused. A row the
+ * builder's own sign claims there is its house since, and stays (spec D2: a claim's row is never replaced by a told one).
+ */
+async function releaseEndedFree(writer: LandWriter, ended: readonly EndedPlace[]): Promise<boolean> {
+  const claimed = (place: EndedPlace) => (writer.claims ?? []).some((claim) => claim.door !== undefined && sameCentre(claim.door, place.ended) && sameOwner(claim.owner, place.builder) && sameDimensionName(claim.dimension, writer.dimension));
+  const isEnded = (area: ProtectedArea) => ended.some((place) => sameOwner(area.owner, place.builder) && isDoorRow(area, place.ended) && !claimed(place));
+  return releaseAll(writer, writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && isEnded(area)));
+}
+
 /** Whether a row is a village warehouse in the bot's dimension, centred on `door`. */
 function isWarehouseAt(writer: LandWriter, area: ProtectedArea, door: Position): boolean {
   return isVillageWarehouse(area) && area.plot !== undefined && sameCentre(area.plot.centre, door) && sameDimension(area, writer.dimension);
@@ -154,9 +190,9 @@ async function releaseAll(writer: LandWriter, rows: readonly ProtectedArea[]): P
 }
 
 /** A member's home plot at its door, flagged village, unless the row is held; false when it is refused (logged). */
-async function writeHome(writer: LandWriter, owner: string, door: Position): Promise<boolean> {
+async function writeHome(writer: LandWriter, { owner, door, label }: { readonly owner: string; readonly door: Position; readonly label?: string }): Promise<boolean> {
   if (writer.areas.some((area) => isVillageRowOf(writer, area, owner) && isDoorRow(area, door))) return true;
-  const write = await protectPlot(writer, "home", door, `${owner}'s home`, "a house on the village land", owner, true);
+  const write = await protectPlot(writer, "home", door, label ?? `${owner}'s home`, "a house on the village land", owner, true);
   if (!("refused" in write)) return true;
   writer.log(`${owner}'s house at ${placeText(door)} is refused: ${write.refused}`);
   return false;

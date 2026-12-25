@@ -15,7 +15,7 @@ import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
 import { walkKeeping } from "../walks.ts";
-import type { VillageWarehouse, WarehouseLines } from "./build-as.ts";
+import type { VillageFreeHouses, VillageWarehouse, WarehouseLines } from "./build-as.ts";
 import { isWarehouseDoor, villageLand, warehousePlots } from "./land.ts";
 
 /** The move this bot agreed to make and has not ended. `door`: the partner's home door when known from the agreement. */
@@ -36,6 +36,8 @@ export interface VillageMoveState {
   moveDone(door: Position): void;
   /** Its part in the village's warehouse; absent in a village with none to build (S3, `build-as.ts`). */
   readonly warehouse?: VillageWarehouse;
+  /** Its free houses (S3 D4); absent with no village. */
+  readonly freeHouses?: VillageFreeHouses;
 }
 
 /** What the partner's land is read from. */

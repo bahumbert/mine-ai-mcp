@@ -291,6 +291,68 @@ test("a visit that places the carried sign: the step's after inventory no longer
   assert.equal(run.after?.inventory.some(({ name }) => name === "oak_sign"), false, "after is read after the visit's placement");
 });
 
+/** A free house the bot built and remembers: visited with the free lines while its note holds it (S3 D4). */
+const FREE_PLACE: KnownPlace = { name: "the small medieval house you built, free for a newcomer", detail: "a house", house: { size: "small", style: "medieval", door: DOOR, facing: "north", materials: {}, owner: "Ayla", dimension: "overworld", as: "free" } };
+const holding = (held: boolean) => ({ pendingMove: () => null, moveDone: () => undefined, freeHouses: { holds: () => held, built: () => undefined, released: () => undefined } });
+
+/** A visit of the bot's free house (or `places`), with the model giving `lines` and the signs as they stand. */
+function freeVisit(options: { readonly lines?: string[]; readonly signs?: readonly SignReading[]; readonly held?: boolean; readonly places?: readonly KnownPlace[]; readonly unfinished?: boolean } = {}) {
+  const f = fixture();
+  f.runtime.signs = options.signs ?? [];
+  const asked: string[] = [];
+  const remembered: KnownPlace[] = [];
+  const building = { unfinished: options.unfinished === true ? { kind: "small medieval house", site: { door: DOOR, facing: "north" as const }, part: 1, owner: "Ayla", dimension: "overworld", as: "free" as const } : null };
+  const context = contextFor(f.runtime, { self: "Ayla", body: f.body, building, villageMove: holding(options.held ?? true), remember: (place) => remembered.push(place), signLines: async (input) => { asked.push(input.occasion); return options.lines ?? ["Free house"]; } });
+  const places = options.places ?? [FREE_PLACE];
+  const visit = (visits: ClaimVisits = new ClaimVisits()) => visits.check(context, visitHouses(context, places), f.runtime.snapshot);
+  const written = () => f.runtime.submitted.filter(({ tool }) => tool === "place_sign").map(({ input }) => [input.lines, input.fill_blank === true]);
+  return { f, visit, written, asked, remembered };
+}
+
+for (const row of [
+  { name: "no sign: one is placed", options: {}, filled: false },
+  { name: "a blank sign: it is filled", options: { signs: [sign(["", "", "", ""])] }, filled: true },
+  { name: "unfinished, mid-build", options: { unfinished: true, places: [] }, filled: false },
+] as const) {
+  test(`arrival at a free house with ${row.name}, with the free lines and never a name`, async () => {
+    const { visit, written, asked } = freeVisit(row.options);
+    assert.match(await visit() ?? "", /claim visit: (placed|filled)/u);
+    assert.deepEqual(written(), [[["", "Free house"], row.filled]]);
+    assert.deepEqual(asked, ["free"]);
+  });
+}
+
+test("a free house whose model gives no line is left unsigned, and tried again at the next visit", async () => {
+  const lines: string[] = [];
+  const { f, visit, written, remembered } = freeVisit({ lines });
+  const visits = new ClaimVisits();
+  assert.match(await visit(visits) ?? "", /unwritten/u);
+  assert.deepEqual(written(), []);
+  assert.equal(remembered.length, 0);
+  lines.push("Come in");
+  f.runtime.snapshot = { ...f.runtime.snapshot, position: { ...DOOR, x: 13 } };
+  await visit(visits);
+  f.runtime.snapshot = { ...f.runtime.snapshot, position: DOOR };
+  await visit(visits);
+  assert.deepEqual(written(), [[["", "Come in"], false]]);
+});
+
+test("a free house whose sign stands keeps it: its first line empty is standing, a name on it is taken", async () => {
+  for (const [front, status, kept] of [[["", "Free house", "", ""], "standing", ["free"]], [["Theo", "mine", "", ""], "taken", []]] as const) {
+    const { visit, written, remembered } = freeVisit({ signs: [sign([...front])] });
+    assert.match(await visit() ?? "", new RegExp(`claim visit: ${status}`, "u"));
+    assert.deepEqual(written(), []);
+    assert.deepEqual(remembered.map((place) => place.house?.as), kept, "a standing sign is remembered as the free house's");
+  }
+});
+
+test("a remembered free house the note no longer holds (claimed, or ended) is not visited: no name is ever written on it", async () => {
+  const { visit, written, f } = freeVisit({ held: false });
+  assert.equal(await visit(), null);
+  assert.deepEqual(written(), []);
+  assert.equal(f.calls.readSigns, 0);
+});
+
 for (const row of [
   { name: "two houses of one template and name, beside a place with no house", places: [{ name: "the field", detail: "wheat", own: true }, ownPlace(TWIN_NAME, DOOR), ownPlace(TWIN_NAME, FAR_DOOR)], visits: [[DOOR, null], [FAR_DOOR, null]] },
   { name: "the same door in another dimension", places: [ownPlace(TWIN_NAME, DOOR), ownPlace(TWIN_NAME, DOOR, "the_nether")], visits: [[DOOR, null], [DOOR, null]] },

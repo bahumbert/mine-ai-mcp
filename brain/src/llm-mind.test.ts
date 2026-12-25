@@ -81,6 +81,15 @@ test("signLines: persona first, the owner named, tier sign logged", async () => 
   assert.equal(calls[0]?.tier, "sign");
 });
 
+test("signLines of a free house: its first line stays empty and the sign says it is free for a newcomer", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ lines: ["Free house"] });
+  assert.deepEqual(await mind.signLines({ ...signInput, occasion: "free" }, signal), ["Free house"]);
+  const prompt = chat.requests[0]?.[1]?.content ?? "";
+  assert.match(prompt, /its first line stays empty.*this house on our land is free for a newcomer: say so/u);
+  assert.doesNotMatch(prompt, /Steve/u, "no owner is named");
+});
+
 test("two malformed or schema replies: no lines", async () => {
   const schema = { lines: null };
   for (const [first, second] of [[schema, schema], ["not json", "still not json"]]) {

@@ -10,7 +10,7 @@ import type { LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { homeSigned, isWarehouseDoor, villageMembers, warehousePlots, workedPlots } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
-import { warehouseTold } from "./places-note.ts";
+import { freeTold, warehouseTold } from "./places-note.ts";
 import { offerFor, type Candidate, type VillageFacts } from "./offer.ts";
 import type { VillageLand } from "./prompts.ts";
 
@@ -108,22 +108,25 @@ export class VillageKnowledge {
     });
   }
 
-  /** This bot's card: its home, the member houses it holds and the farms and pens of its home's land, each with its owner. */
+  /** This bot's card: its home, the member houses it holds and the farms and pens of its home's land, each with its owner; the warehouse and free houses it knows. */
   card(): LandCard {
     const { memory, self } = this.deps;
     const home = memory.home;
-    const houses = villageMembers(memory.areas, self).flatMap((owner) => {
+    const dimension = home?.dimension ?? this.view().dimension;
+    const free = freeTold(memory.villageFree, dimension);
+    const freeEnded = memory.villageFree.ended;
+    const members = villageMembers(memory.areas, self).flatMap((owner) => {
       const door = this.houseDoorOf(owner);
       return door === null ? [] : [{ owner, door }];
     });
-    const dimension = home?.dimension ?? this.view().dimension;
+    const houses = [...members, ...free.map((house) => ({ owner: house.builder, door: house.door }))];
     const tastes = this.deps.tastes;
     // The warehouse this bot built or was told of goes on in its card (a note with no facing tells none), else one's end.
     const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : memory.villageWarehouseEnded;
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
-      ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }),
+      ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
     };
   }
 
@@ -157,7 +160,9 @@ export class VillageKnowledge {
     const { areas, claims } = this.deps.memory;
     const claim = claims.find((found) => sameOwner(found.owner, name) && found.door !== undefined && !isWarehouseDoor(found.door, warehousePlots(areas, found.dimension)));
     if (claim?.door !== undefined) return claim.door;
-    const row = this.deps.memory.areas.find((area) => area.village === true && sameOwner(area.owner, name) && area.plot?.kind === "home");
+    // A free house it built is nobody's home: its plot is no door of the builder's.
+    const free = this.deps.memory.villageFree.houses.filter((house) => sameOwner(house.builder, name));
+    const row = this.deps.memory.areas.find((area) => area.village === true && sameOwner(area.owner, name) && area.plot?.kind === "home" && !free.some((house) => sameCentre(house.door, area.plot!.centre)));
     return row?.plot?.centre ?? null;
   }
 

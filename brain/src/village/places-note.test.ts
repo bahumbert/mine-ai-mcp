@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import type { Position } from "../runtime-client.ts";
-import { endWarehouse, mergeWarehouse, warehouseNoteOf, warehouseNoteOfRow, warehouseTold, type WarehouseNote } from "./places-note.ts";
+import type { HouseTold } from "./card.ts";
+import { endWarehouse, mergeFree, mergeWarehouse, warehouseNoteOf, warehouseNoteOfRow, warehouseTold, type FreeHouses, type WarehouseNote } from "./places-note.ts";
 import { plotRow } from "./village-fixtures.test.ts";
 
 const DOOR: Position = { x: 21, y: 64, z: 0 };
@@ -46,5 +47,36 @@ test("village_places: {ended} at the warehouse's door clears the note; another d
   assert.equal(endWarehouse(built, { ended: DOOR, builder: "Dirk" }), null, "the warehouse at the door is gone");
   assert.equal(endWarehouse(built, { ended: OTHER_DOOR, builder: "Dirk" }), built, "a warehouse at another door is kept");
   assert.equal(endWarehouse(built, { ended: DOOR, builder: "Ayla" }), built, "another builder's warehouse at that door has ended, not this one");
+});
+
+/** A free house of `builder` at `door`, as a card tells it; `template` tells two words apart. */
+function freeOf(builder: string, door: Position = DOOR, template = "medieval-small"): HouseTold {
+  return { builder, door, facing: "south", ...plotBox("home", door), template, materials: {} };
+}
+const NONE: FreeHouses = { houses: [], ended: [] };
+const told = (teller: string, houses: readonly HouseTold[] = [], ended: FreeHouses["ended"] = []) => ({ teller, self: "Ayla", dimension: "minecraft:overworld", houses, ended });
+
+test("free houses: a told one is kept with its dimension, the builder's word wins over a relayed one, the bot's own is never taken from another", () => {
+  const relayed = mergeFree(NONE, told("Bo", [freeOf("Dirk", DOOR, "relayed"), freeOf("Ayla", OTHER_DOOR)]));
+  assert.deepEqual(relayed.houses, [{ ...freeOf("Dirk", DOOR, "relayed"), dimension: "minecraft:overworld" }]);
+  const builders = mergeFree(relayed, told("Dirk", [freeOf("Dirk", DOOR, "built")]));
+  assert.deepEqual(builders.houses.map((house) => house.template), ["built"]);
+  assert.deepEqual(mergeFree(builders, told("Bo", [freeOf("Dirk", DOOR, "relayed")])), builders);
+  assert.equal(mergeFree(builders, told("Dirk", [freeOf("Dirk", DOOR, "built")])), builders, "nothing new: the same object");
+});
+
+test("free houses: an end drops that builder's house at that door only, is kept to be passed on, and a relay of it is not taken again", () => {
+  const kept = mergeFree(NONE, told("Dirk", [freeOf("Dirk"), freeOf("Dirk", OTHER_DOOR)]));
+  const other = mergeFree(kept, told("Theo", [], [{ ended: DOOR, builder: "Theo" }]));
+  assert.equal(other.houses.length, 2, "another builder's end");
+  const ended = mergeFree(kept, told("Dirk", [], [{ ended: DOOR, builder: "Dirk" }]));
+  assert.deepEqual(ended.houses.map((house) => house.door), [OTHER_DOOR]);
+  assert.deepEqual(ended.ended, [{ ended: DOOR, builder: "Dirk" }]);
+  assert.deepEqual(mergeFree(ended, told("Bo", [freeOf("Dirk")])).houses.map((house) => house.door), [OTHER_DOOR], "a stale relay");
+  const again = mergeFree(ended, told("Dirk", [freeOf("Dirk")]));
+  assert.equal(again.houses.length, 2, "the builder built at that door again");
+  assert.deepEqual(again.ended, []);
+  const own: FreeHouses = { houses: [freeOf("Ayla")], ended: [] };
+  assert.deepEqual(mergeFree(own, told("Bo", [], [{ ended: DOOR, builder: "Ayla" }])).houses, own.houses, "its own never ends on another's word");
 });
 

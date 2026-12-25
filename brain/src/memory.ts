@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
 import { sameHerdSpot, type KnownHerd } from "./herd-spot.ts";
-import { BUILD_ROLES, SHAPES } from "./building/blueprint.ts";
+import { materialsSchema, plainRolesSchema, shapesSchema } from "./building/material-schemas.ts";
 import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
@@ -13,7 +13,7 @@ import type { ActivityTime } from "./time-spent.ts";
 import { describePen, penSchema } from "./pen-memory.ts";
 import { facing, position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
 import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
-import { describePlacesNote, placesNoteSchema, type EndedWarehouse, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
+import { describePlacesNote, freeHousesOf, placesNoteSchema, type EndedWarehouse, type FreeHouses, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -176,7 +176,7 @@ export type Memory =
   | WallBuiltNote
   /** Monitor only: the unlit ground of a member's village area, written when a list changes (see notes.ts). */
   | UnlitNote
-  /** The village warehouse the bot knows; the newest note wins (see places-note.ts). */
+  /** The village warehouse and free houses the bot knows; the newest note wins (see places-note.ts). */
   | ({ readonly kind: "village_places" } & PlacesNote);
 
 export interface PastConversation {
@@ -203,6 +203,8 @@ export interface Recalled {
   readonly villagePlaces: WarehouseNote | null;
   /** The warehouse that ended, kept to be passed on; null when none did (the same note). */
   readonly villageWarehouseEnded: EndedWarehouse | null;
+  /** The free houses it knows and those that ended (the same note). */
+  readonly villageFree: FreeHouses;
   /** The newest "help" and "haul" notes (`village/notes.ts`), or null when none was ever noted; the village keeps them. */
   readonly help: HelpNote | null;
   readonly haul: HaulNote | null;
@@ -250,23 +252,20 @@ export interface RecallLimits {
 export const PREFIX = "brain memory";
 const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "village", "animal_use", "pen", "pens", "herd", "village_places", "help", "haul"] as const; // not "shelter": the monitor reads those notes
 
-const materials = z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1));
-const shapes = z.partialRecord(z.enum(BUILD_ROLES), z.partialRecord(z.enum(SHAPES), z.string().min(1)));
 const claimFields = {
   owner: z.string().min(1).optional(),
   dimension: z.string().min(1).optional(),
   claim: z.strictObject({ position, facing, attach: z.enum(["ground", "wall"]), placed: z.boolean() }).optional(),
 };
-const plainRoles = z.array(z.enum(BUILD_ROLES));
 // The unfinished note's fields; its `previous` is one more such note without a `previous` (a note keeps one level).
 const unfinishedFields = {
   kind: z.string().min(1),
   site: z.object({ door: position, facing }),
   part: z.number().int().min(0),
   prepared: z.boolean().optional(),
-  materials: materials.optional(),
-  shapes: shapes.optional(),
-  plainRoles: plainRoles.optional(),
+  materials: materialsSchema.optional(),
+  shapes: shapesSchema.optional(),
+  plainRoles: plainRolesSchema.optional(),
   refused: z.array(position).optional(),
   template: z.string().min(1).optional(),
   family: z.string().min(1).optional(),
@@ -278,7 +277,7 @@ const unfinishedFields = {
   ...claimFields,
 };
 /** A house built: by its template, or (an older note) by its classic size and style; a classic one carries both. */
-const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials, shapes: shapes.optional(), plainRoles: plainRoles.optional(), forMove: z.literal(true).optional(), ...claimFields });
+const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials: materialsSchema, shapes: shapesSchema.optional(), plainRoles: plainRolesSchema.optional(), forMove: z.literal(true).optional(), as: z.enum(BUILD_AS).optional(), ...claimFields });
 const memorySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("place"), place: z.object({ name: z.string().min(1), detail: z.string(), own: z.boolean().optional(), house: houseSchema.optional() }) }),
   z.object({ kind: z.literal("own_objective"), outcome: z.string().min(1) }),
@@ -510,7 +509,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, villageFree: freeHousesOf(placesNote), help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 /** The memory a note's context carries; null when it is not one of the brain's or does not parse. */

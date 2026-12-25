@@ -7,7 +7,7 @@ import { quotedSignText } from "../../../src/world/protected-regions.ts";
 import { askerWay } from "../asker-words.ts";
 import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
+import { FREE_PLOT_LABEL, homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
 import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
@@ -161,10 +161,14 @@ export async function homePlotRefusal(context: SkillContext, site: NewSite & { r
     : keepsFromBases(rule)
       ? noOwnSite(rule, plan.site.door, "ask whoever asked you, or ")
       : `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`;
-  // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5).
-  const overlapping = clashing.plot?.kind === "home" && context.self !== undefined && sameOwner(clashing.owner, context.self)
-    ? `your home #${clashing.regionId}: build at least 21 blocks from that door, or improve that house`
-    : areaNamed(clashing, context.self);
+  // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5);
+  // a free house it built is no home, and `improve_house` never works on it.
+  const ownPlot = clashing.plot?.kind === "home" && context.self !== undefined && sameOwner(clashing.owner, context.self);
+  const overlapping = !ownPlot
+    ? areaNamed(clashing, context.self)
+    : clashing.label === FREE_PLOT_LABEL
+      ? `your free house #${clashing.regionId}: build at least 21 blocks from its door`
+      : `your home #${clashing.regionId}: build at least 21 blocks from that door, or improve that house`;
   return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}): its home plot would overlap ${overlapping}; ${where}` };
 }
 

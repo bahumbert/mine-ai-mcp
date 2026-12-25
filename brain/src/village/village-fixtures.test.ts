@@ -10,7 +10,7 @@ import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
 import { VillageController } from "./controller.ts";
 import type { NeedJournalEvent, VoteJournalEvent } from "./notes.ts";
-import type { EndedWarehouse, WarehouseNote } from "./places-note.ts";
+import type { EndedWarehouse, FreeHouses, WarehouseNote } from "./places-note.ts";
 import type { LandCard } from "./card.ts";
 
 export const DIM = "minecraft:overworld";
@@ -71,8 +71,8 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const events: VillageEvent[] = [];
   /** The need lines of the bot's journal (the poster's own, from the board's calls to its peer). */
   const needs: NeedJournalEvent[] = [];
-  /** The warehouses the bot built and the stores it made in one, from its journal. */
-  const built: Extract<BrainEvent, { kind: "village"; event: "warehouse_built" | "stored_warehouse" }>[] = [];
+  /** The warehouses and free houses the bot built and the stores it made in a warehouse, from its journal. */
+  const built: Extract<BrainEvent, { kind: "village"; event: "warehouse_built" | "stored_warehouse" | "free_built" }>[] = [];
   /** The vote lines of its journal (the asker's own, spec S4 D9). */
   const votes: VoteJournalEvent[] = [];
   const logs: string[] = [];
@@ -83,13 +83,14 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     places: [] as KnownPlace[],
     villagePlaces: null as WarehouseNote | null,
     villageWarehouseEnded: null as EndedWarehouse | null,
+    villageFree: { houses: [], ended: [] } as FreeHouses,
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };
   const controller = new VillageController({
     self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
-    journal: (event) => { if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse") built.push(event); else if ("activity" in event) needs.push(event); else votes.push(event); },
+    journal: (event) => { if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse" || event.event === "free_built") built.push(event); else if ("activity" in event) needs.push(event); else votes.push(event); },
     log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
   });
   const snapshot = (): BotSnapshot => runtime.snapshot;
