@@ -10,6 +10,7 @@ import { protectPlot } from "../land/reserve.ts";
 import type { Preferences } from "../persona.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import { isDoorRow, releaseRow, type LandWriter } from "./land.ts";
+import type { EndedWarehouse } from "./places-note.ts";
 
 export interface CardHouse {
   readonly owner: string;
@@ -33,12 +34,14 @@ export interface WarehouseTold {
   readonly template?: string;
   readonly ready: boolean;
   readonly stock: readonly ItemCount[];
+  /** When the stock was seen in its chests (wall time), absent with none seen: the newer of two is the one kept. */
+  readonly stockAt?: number;
 }
 
 /**
  * A member's card: its owner, the dimension it is in, the door of its home (null when it has none) and whether that home
  * is temporary (a temporary home is not written), the houses it lists, the farms and pens of its home's land, and its
- * warehouse (told, or `{ ended }` once it is gone; absent when the card says nothing about one).
+ * warehouse (told, or `{ ended, builder }` once it is gone; absent when the card says nothing about one).
  */
 export interface LandCard {
   readonly owner: string;
@@ -47,7 +50,9 @@ export interface LandCard {
   readonly temporary: boolean;
   readonly houses: readonly CardHouse[];
   readonly plots: readonly CardPlot[];
-  readonly warehouse?: WarehouseTold | { readonly ended: Position };
+  readonly warehouse?: WarehouseTold | EndedWarehouse;
+  /** Told once after the owner stored in the warehouse or took from it (`[]` for a take): what it put in (L3 keeps a tally of it). */
+  readonly stored?: readonly ItemCount[];
   /** The owner's own persona lists (spec D1: not stored; absent when its persona has none). */
   readonly tastes?: Preferences;
 }
@@ -105,7 +110,7 @@ function mayBeTaken(writer: LandWriter, plot: Pending): boolean {
  * Whether `teller`'s card tells a second warehouse, one to hold back: a village warehouse row already stands at another door
  * in the dimension, and the older stays (S3 D1). Only a builder's own word, over its own older row, is taken all the same.
  */
-export function isSecondWarehouse(land: Pick<LandWriter, "areas" | "dimension">, teller: string, told: WarehouseTold | { readonly ended: Position }): boolean {
+export function isSecondWarehouse(land: Pick<LandWriter, "areas" | "dimension">, teller: string, told: WarehouseTold | EndedWarehouse): boolean {
   if ("ended" in told) return false;
   const relayed = !sameOwner(teller, told.builder);
   return land.areas.some((area) => isVillageWarehouse(area) && area.plot !== undefined && sameDimension(area, land.dimension)
@@ -114,11 +119,11 @@ export function isSecondWarehouse(land: Pick<LandWriter, "areas" | "dimension">,
 
 /**
  * The warehouse a card tells, as a plot to write: a village home or plain row at its door is released first. `{ ended }`
- * releases the village warehouse row at its door. Null when nothing is to write (the bot's own, a row a sign claim at its
- * door keeps, or the warehouse already written); "refused" when a release was refused.
+ * releases its builder's village warehouse row at its door. Null when nothing is to write (the bot's own, a row a sign claim
+ * at its door keeps, or the warehouse already written); "refused" when a release was refused.
  */
-async function readyWarehouse(writer: LandWriter, told: WarehouseTold | { readonly ended: Position }): Promise<Pending | "refused" | null> {
-  if ("ended" in told) return (await releaseAll(writer, writer.areas.filter((area) => isWarehouseAt(writer, area, told.ended)))) ? null : "refused";
+async function readyWarehouse(writer: LandWriter, told: WarehouseTold | EndedWarehouse): Promise<Pending | "refused" | null> {
+  if ("ended" in told) return (await releaseAll(writer, writer.areas.filter((area) => isWarehouseAt(writer, area, told.ended) && sameOwner(area.owner, told.builder)))) ? null : "refused";
   if (sameOwner(told.builder, writer.self)) return null;
   const held = writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && (isDoorRow(area, told.door) || isWarehouseAt(writer, area, told.door)));
   const claimed = held.find((area) => area.plot?.kind !== "warehouse" && (writer.claims ?? []).some((claim) => claim.door !== undefined && sameCentre(claim.door, told.door) && sameOwner(claim.owner, area.owner) && !sameOwner(claim.owner, told.builder) && sameDimensionName(claim.dimension, writer.dimension)));

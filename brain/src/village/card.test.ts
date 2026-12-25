@@ -89,7 +89,7 @@ test("writeCard: a card that says nothing of a warehouse removes none; {ended} r
   await writeCard(writer, cardOf("Dirk"));
   assert.deepEqual(areas.map((area) => area.regionId), [1, 2], "no field, no release");
   assert.equal(runtime.submitted.some((entry) => entry.tool === "unprotect_region"), false);
-  await writeCard(writer, cardOf("Dirk", { warehouse: { ended: DOOR } }));
+  await writeCard(writer, cardOf("Dirk", { warehouse: { ended: DOOR, builder: "Dirk" } }));
   assert.deepEqual(areas.map((area) => area.regionId), [2], "the warehouse (1) is released, the farm (2) stays");
 });
 
@@ -98,7 +98,7 @@ test("writeCard: {ended} at another door keeps the warehouse at this one", async
   const warehouse = plotRow(1, "warehouse", DOOR, "Dirk", { village: true });
   runtime.areas.push(warehouse);
   const areas: ProtectedArea[] = [warehouse];
-  await writeCard(writerOver(runtime, areas), cardOf("Dirk", { warehouse: { ended: { x: 60, y: 64, z: 0 } } }));
+  await writeCard(writerOver(runtime, areas), cardOf("Dirk", { warehouse: { ended: { x: 60, y: 64, z: 0 }, builder: "Dirk" } }));
   assert.deepEqual(areas.map((area) => area.regionId), [1], "the warehouse at the door stays");
 });
 

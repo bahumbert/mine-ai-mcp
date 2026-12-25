@@ -109,6 +109,27 @@ test("the worst work call with no event fits with the warehouse's usage and its 
   assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
 });
 
+test("the worst work call with no event fits with the shared warehouse's fact at its longest; a situation event leaves it out (plan 2026-12-23-collab-s3-warehouse Task 6)", async () => {
+  const item = "waxed_weathered_cut_copper_stairs";
+  const stock = Array.from({ length: 4 }, () => `2304 ${item}`).join(", ");
+  const needs = Array.from({ length: 2 }, () => `Abcdefghijklmnop 2304 ${item}`).join(", ");
+  const sharedWarehouse = { fact: `shared warehouse (put in and take freely), as last seen: ${stock}; needs: ${needs}. To store there add "to":"warehouse" to store_items.` };
+  const input = { ...workWorst(), situation: undefined, hasHome: false, sharedWarehouse };
+  const system = workSystemPrompt(input.persona, true, true, true, hasAnimalUses(input), offeredLines(input));
+  const fitted = fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.text.includes(sharedWarehouse.fact));
+  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
+  const base = { ...workP50(), room: undefined, hasHome: false };
+  const event = { ...base, situation: situationWorst() };
+  const [plain, offered, decided, deciding] = await workTexts(base, { ...base, sharedWarehouse }, event, { ...event, sharedWarehouse });
+  assert.ok(!plain?.system.includes('"skill":"store_items"') && offered?.system.includes('"skill":"store_items"'), "store_items with no home while a warehouse is known");
+  const [homed] = await workTexts({ ...base, hasHome: true, sharedWarehouse });
+  assert.ok(offered?.system.includes('"to":"warehouse"}  walk to your village\'s shared warehouse') && !offered.system.includes("walk home and put"), "with no home, the usage line is the warehouse's");
+  assert.ok(homed?.system.includes("walk home and put") && !homed.system.includes('"to":"warehouse"}'), "with a home, the usage line is unchanged");
+  assert.ok(offered?.user.includes(sharedWarehouse.fact) && !plain?.user.includes("shared warehouse"), offered?.user);
+  assert.deepEqual(deciding, decided, "a situation event decides: the fact and the step are left out");
+});
+
 const USE_ON_LINE ='{"skill":"use_on","animal":"<id>","item":"<id>"}';
 
 /** The system and user text of each work call of `inputs`, in order. */

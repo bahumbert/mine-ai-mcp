@@ -10,7 +10,7 @@ import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
 import { VillageController } from "./controller.ts";
 import type { NeedJournalEvent, VoteJournalEvent } from "./notes.ts";
-import type { WarehouseNote } from "./places-note.ts";
+import type { EndedWarehouse, WarehouseNote } from "./places-note.ts";
 import type { LandCard } from "./card.ts";
 
 export const DIM = "minecraft:overworld";
@@ -71,8 +71,8 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const events: VillageEvent[] = [];
   /** The need lines of the bot's journal (the poster's own, from the board's calls to its peer). */
   const needs: NeedJournalEvent[] = [];
-  /** The warehouses the bot built, from its journal. */
-  const built: Extract<BrainEvent, { kind: "village"; event: "warehouse_built" }>[] = [];
+  /** The warehouses the bot built and the stores it made in one, from its journal. */
+  const built: Extract<BrainEvent, { kind: "village"; event: "warehouse_built" | "stored_warehouse" }>[] = [];
   /** The vote lines of its journal (the asker's own, spec S4 D9). */
   const votes: VoteJournalEvent[] = [];
   const logs: string[] = [];
@@ -82,14 +82,14 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     home: spec.home ?? (spec.door === undefined ? null : homeAt(spec.door)),
     places: [] as KnownPlace[],
     villagePlaces: null as WarehouseNote | null,
-    villageWarehouseEnded: null as Position | null,
+    villageWarehouseEnded: null as EndedWarehouse | null,
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };
   const controller = new VillageController({
     self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
-    journal: (event) => { if ("partner" in event) events.push(event); else if (event.event === "warehouse_built") built.push(event); else if ("activity" in event) needs.push(event); else votes.push(event); },
+    journal: (event) => { if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse") built.push(event); else if ("activity" in event) needs.push(event); else votes.push(event); },
     log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
   });
   const snapshot = (): BotSnapshot => runtime.snapshot;
@@ -109,6 +109,22 @@ export function friends(o: { readonly ayla?: Spec; readonly dirk?: Spec } = {}) 
   const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70 }, ...o.ayla });
   const dirk = villager(world, "Dirk", { door: DIRK_DOOR, rates: { Ayla: 70 }, ...o.dirk });
   return { world, ayla, dirk };
+}
+
+/** Where {@link warehouseMember}'s warehouse has its door: south of Ayla's home. */
+export const WAREHOUSE_DOOR: Position = { x: 0, y: 64, z: 17 };
+
+/** Ayla, a member of Theo's village, who built the warehouse at {@link WAREHOUSE_DOOR} (a medieval small house), ready unless told not. */
+export function warehouseMember(options: { readonly ready?: boolean; readonly dimension?: string } = {}) {
+  const world = new World(["Ayla", "Theo"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+  const row = plotRow(50, "home", { x: 21, y: 64, z: 0 }, "Theo", { village: true });
+  ayla.memory.areas.push(row);
+  ayla.runtime.areas.push(row);
+  ayla.runtime.itemFamilies = { storage: ["chest", "barrel"] };
+  ayla.controller.warehouse.reserved({ builder: "Ayla", door: WAREHOUSE_DOOR, facing: "south", ...plotBox("warehouse", WAREHOUSE_DOOR), template: "medieval-small", ready: false, stock: [] }, options.dimension ?? DIM);
+  if (options.ready !== false) ayla.controller.warehouse.built(WAREHOUSE_DOOR);
+  return { world, ayla };
 }
 
 /** Ayla proposes to Dirk (her line is told with its card, as the agent does), Dirk sees the offer. */

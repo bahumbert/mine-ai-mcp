@@ -132,7 +132,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     item: minecraftId.optional(),
     count: z.number().int().min(1).max(2304).optional(),
   }).refine((step) => (step.items === undefined) !== (step.item === undefined), { message: "drop_item takes items: [{item, count}, ...]" }),
-  z.strictObject({ skill: z.literal("store_items"), items: movedItems }),
+  z.strictObject({ skill: z.literal("store_items"), items: movedItems, to: z.enum(["home", "warehouse"]).optional() }),
   z.strictObject({ skill: z.literal("craft_item"), item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
   z.strictObject({
     skill: z.literal("get_items"),
@@ -468,7 +468,7 @@ export function describeStep(step: Step): string {
     case "ask_chest": return `ask ${step.owner} for ${describeItemList(step.items)} out of their chest`;
     case "ask_help": return step.items === undefined ? "stop asking the village for help" : `ask the village for ${describeItemList(step.items)}`;
     case "drop_item": return `drop ${dropEntries(step).map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")}`;
-    case "store_items": return `store ${step.items.map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")} at home`;
+    case "store_items": return `store ${step.items.map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")} ${step.to === "warehouse" ? "in the shared warehouse" : "at home"}`;
     case "craft_item": return `craft ${step.count} ${step.item}`;
     case "get_items": return `get ${describeMaterials(step.items)}`;
     case "eat": return `eat ${step.food}`;

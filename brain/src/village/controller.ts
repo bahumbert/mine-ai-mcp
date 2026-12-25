@@ -13,7 +13,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
-import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
 import { BuilderWarehouse, type VillageWarehouse } from "./build-as.ts";
@@ -123,7 +123,7 @@ export class VillageController implements VillagePeer {
       deps, knows: this.knows, online: () => this.online, note: () => this.state,
       agree: (offer) => this.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
-    this.warehouse = new BuilderWarehouse(deps, this.rows);
+    this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
   }
@@ -546,9 +546,9 @@ export class VillageController implements VillagePeer {
   }
 
   /** Tells the members and the pending partner this bot's card, whether or not they are on the board yet. */
-  tellMembers(): void {
+  tellMembers(stored?: readonly ItemCount[]): void {
     this.toldPlots = JSON.stringify(this.knows.ownPlots());
-    for (const name of this.knows.friendsOfTheLand()) this.deps.board.tell(this.deps.self, name, this.knows.card());
+    for (const name of this.knows.friendsOfTheLand()) this.deps.board.tell(this.deps.self, name, { ...this.knows.card(), ...(stored !== undefined && { stored }) });
   }
 
   /** After a farm step: the members are told again when a farm or pen was added or released. */

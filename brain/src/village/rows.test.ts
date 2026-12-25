@@ -71,7 +71,7 @@ test("a relayed second warehouse is neither written nor noted while the older st
   await rows.writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null }));
   assert.deepEqual(doors(), [older], "the older warehouse row stays alone");
   assert.deepEqual(memory.villagePlaces?.door, older, "the note keeps the older warehouse");
-  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouse: { ended: older } }));
+  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouse: { ended: older, builder: "Ayla" } }));
   await rows.writeCards(DIM, () => ({ owners: ["Ayla"], moveTo: null }));
   await rows.writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null })); // Bo's card is unchanged, told again at a later status
   assert.deepEqual(doors(), [second], "the second warehouse is written once the older one has ended");
@@ -89,7 +89,7 @@ test("a warehouse ended on its builder's card stays released while a member's ca
   const rows = rowsOver(areas, runtime, board, memory);
   const status = () => rows.writeCards(DIM, () => ({ owners: ["Ayla", "Bo"], moveTo: null }));
   await status();
-  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouse: { ended: door } }));
+  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouse: { ended: door, builder: "Ayla" } }));
   await status();
   await status();
   assert.deepEqual(areas.map((area) => area.regionId), [102], "the warehouse stays released");

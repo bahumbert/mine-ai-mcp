@@ -6,7 +6,7 @@ import { insideColumns, plotBox, plotGap, sharedSide } from "../../../src/world/
 import { stepSchema, type Step } from "../actions.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
-import { planTemplate } from "../building/plan.ts";
+import { planTemplate, type Site } from "../building/plan.ts";
 import { templateFor } from "../building/templates.ts";
 import { memoryNote, recall, type Memory, type RecallLimits } from "../memory.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "../mind.ts";
@@ -14,7 +14,7 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, refusedBuild } from "../skills/skill-fixtures.test.ts";
 import { SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
-import { warehouseRoom, warehouseWords } from "./build-as.ts";
+import { warehouseRoom, warehouseSite, warehouseWords } from "./build-as.ts";
 import { ClaimVisits, visitHouses } from "../agent/claim-visit.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { AYLA_DOOR, plotRow, villager, World, type Villager } from "./village-fixtures.test.ts";
@@ -241,7 +241,7 @@ test("a second warehouse build elsewhere while one is unfinished is refused with
 async function releasedThenBuildable(world: World, ayla: Villager, door: Position): Promise<void> {
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");
   assert.equal(ayla.memory.villagePlaces, null, "the note is cleared");
-  assert.deepEqual(toldTo(world, "Theo"), { ended: door });
+  assert.deepEqual(toldTo(world, "Theo"), { ended: door, builder: "Ayla" });
   assert.equal(world.board.warehouseJobOf(), null);
   const next = builder(ayla);
   const result = await runStep(AS_WAREHOUSE, next.context);
@@ -369,7 +369,7 @@ test("a relayed word of a warehouse that ended is not written again; the builder
   assert.equal(mo.memory.villagePlaces, null);
   const door = { x: 0, y: 64, z: -17 };
   const told = { builder: "Ayla", door, facing: "south" as const, ...plotBox("warehouse", door), ready: true, stock: [] };
-  mo.memory.villageWarehouseEnded = door;
+  mo.memory.villageWarehouseEnded = { ended: door, builder: "Ayla" };
   const stale = { owner: "Theo", dimension: "minecraft:overworld", door: null, temporary: false, houses: [], plots: [], warehouse: told };
   world.board.tell("Theo", "Mo", stale);
   await mo.controller.atStatus(mo.snapshot());
@@ -385,7 +385,7 @@ test("a warehouse row still held after its end was told is not noted again", asy
   const { ayla } = pair();
   const door = { x: 0, y: 64, z: -17 };
   ayla.memory.areas.push(plotRow(70, "warehouse", door, "Theo", { village: true }));
-  ayla.memory.villageWarehouseEnded = door;
+  ayla.memory.villageWarehouseEnded = { ended: door, builder: "Theo" };
   await ayla.controller.atStatus(ayla.snapshot());
   assert.equal(ayla.memory.villagePlaces, null);
 });
@@ -395,7 +395,7 @@ test("the builder never drops its own warehouse on another's word that it ended"
   const door = { x: 0, y: 64, z: -17 };
   const own = { builder: "Ayla", door, ...plotBox("warehouse", door), facing: "south" as const, ready: true, source: "built" as const };
   ayla.memory.villagePlaces = own;
-  world.board.tell("Theo", "Ayla", { owner: "Theo", dimension: "minecraft:overworld", door: null, temporary: false, houses: [], plots: [], warehouse: { ended: door } });
+  world.board.tell("Theo", "Ayla", { owner: "Theo", dimension: "minecraft:overworld", door: null, temporary: false, houses: [], plots: [], warehouse: { ended: door, builder: "Ayla" } });
   await ayla.controller.atStatus(ayla.snapshot());
   assert.deepEqual(ayla.memory.villagePlaces, own);
   assert.equal(ayla.memory.villageWarehouseEnded, null);
@@ -440,4 +440,131 @@ test("a warehouse named beside the host's home touches it", async () => {
   const [plot] = warehousePlotsOf(ayla);
   const host = plotBox("home", THEO_DOOR);
   assert.ok(sharedSide(plot!, host) >= 4 && plot!.min.z > host.max.z, `south of the host's home: ${JSON.stringify(plot!.min)}`);
+});
+
+/** The warehouse both members of {@link sameDoorRebuilt} build, one after the other, beside Theo's home. */
+const REBUILT_DOOR: Position = { x: 21, y: 64, z: -17 };
+const REBUILT = { builder: "Ayla", door: REBUILT_DOOR, facing: "south" as const, ...plotBox("warehouse", REBUILT_DOOR), ready: true, stock: [] };
+
+/** Mo, a member of Ayla's and Theo's houses: the warehouse Ayla built has ended, and Theo's new one is on the same spot. */
+async function sameDoorRebuilt() {
+  const doors = { Ayla: AYLA_DOOR, Theo: THEO_DOOR, Mo: { x: 42, y: 64, z: 0 } };
+  const { world, bots } = village(["Ayla", "Theo", "Mo"], doors);
+  const { Ayla: ayla, Theo: theo, Mo: mo } = bots as Record<string, Villager>;
+  holdsHome(ayla!, 50, "Theo", THEO_DOOR);
+  holdsHome(ayla!, 51, "Mo", doors.Mo);
+  holdsHome(theo!, 50, "Ayla", AYLA_DOOR);
+  holdsHome(theo!, 51, "Mo", doors.Mo);
+  holdsHome(mo!, 50, "Theo", THEO_DOOR);
+  holdsHome(mo!, 51, "Ayla", AYLA_DOOR);
+  ayla!.controller.warehouse.reserved(REBUILT);
+  await mo!.controller.atStatus(mo!.snapshot());
+  ayla!.controller.warehouse.released(REBUILT_DOOR);
+  await mo!.controller.atStatus(mo!.snapshot());
+  theo!.controller.warehouse.reserved({ ...REBUILT, builder: "Theo" });
+  await mo!.controller.atStatus(mo!.snapshot());
+  const warehouseRows = () => mo!.memory.areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.owner);
+  return { world, mo: mo!, warehouseRows };
+}
+
+test("a stale end of a warehouse releases nothing of the one another member built at the same door", async () => {
+  const { world, mo, warehouseRows } = await sameDoorRebuilt();
+  assert.deepEqual(warehouseRows(), ["Theo"]);
+  // Ayla has not heard of Theo's yet and tells her card again with the end of her own.
+  world.board.tell("Ayla", "Mo", { ...world.board.cardOf("Mo", "Ayla")!, temporary: true });
+  await mo.controller.atStatus(mo.snapshot());
+  assert.deepEqual(warehouseRows(), ["Theo"]);
+  assert.equal(noted(mo)?.builder, "Theo");
+});
+
+test("a member that heard a warehouse ended takes another builder's at the same door from a relay", async () => {
+  const doors = { Ayla: AYLA_DOOR, Theo: THEO_DOOR, Mo: { x: 42, y: 64, z: 0 } };
+  const { world, bots } = village(["Ayla", "Theo", "Mo"], doors);
+  const { Ayla: ayla, Mo: mo } = bots as Record<string, Villager>;
+  holdsHome(ayla!, 50, "Theo", THEO_DOOR);
+  holdsHome(ayla!, 51, "Mo", doors.Mo);
+  holdsHome(mo!, 50, "Theo", THEO_DOOR);
+  holdsHome(mo!, 51, "Ayla", AYLA_DOOR);
+  ayla!.controller.warehouse.reserved(REBUILT);
+  await mo!.controller.atStatus(mo!.snapshot());
+  ayla!.controller.warehouse.released(REBUILT_DOOR);
+  await mo!.controller.atStatus(mo!.snapshot());
+  // Theo's new one, told by Ayla only: a relayed word.
+  world.board.tell("Ayla", "Mo", { ...world.board.cardOf("Mo", "Ayla")!, warehouse: { ...REBUILT, builder: "Theo" } });
+  await mo!.controller.atStatus(mo!.snapshot());
+  assert.equal(noted(mo!)?.builder, "Theo");
+  assert.equal(noted(mo!)?.source, "relayed");
+});
+
+test("a warehouse row of another owner at the door of an ended one is noted from the land", async () => {
+  const { ayla } = pair();
+  const door = { x: 0, y: 64, z: -17 };
+  ayla.controller.warehouse.released(door); // its own ends: the door is kept to be passed on
+  ayla.memory.areas.push(plotRow(70, "warehouse", door, "Theo", { village: true }));
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.equal(noted(ayla)?.builder, "Theo");
+});
+
+test("a protected area or a claim of another dimension in the site's columns refuses no warehouse, at its choice or at its build", async () => {
+  const { ayla } = pair();
+  const huge = { min: { x: -200, y: 0, z: -200 }, max: { x: 200, y: 128, z: 200 } };
+  ayla.runtime.areas.push({ regionId: 90, label: "portal", owner: "Zed", ...huge, dimension: "the_nether" });
+  const claim = { owner: "Zed", sign: { x: 0, y: 64, z: 0 }, ...huge, dimension: "minecraft:the_nether" };
+  const { context } = builder(ayla, { claims: [claim] as unknown as NonNullable<SkillContext["claims"]> });
+  const planAt = (site: Site) => planTemplate(templateFor("medieval-small")!, site);
+  const found = await warehouseSite(context, AS_WAREHOUSE as Extract<Step, { skill: "build" }>, planAt, null);
+  assert.ok(found !== null && "door" in found, JSON.stringify(found));
+  const built = await runStep(AS_WAREHOUSE, context);
+  assert.equal(built.status, "done", detail(built));
+});
+
+test("a mover that holds its host's rows but has not moved is offered no warehouse and may not build one", async () => {
+  const { ayla, theo } = pair();
+  assert.equal(theo.controller.warehouse.offered(), true, "a member before the move");
+  theo.controller.load({ pending: { partner: "Ayla", role: "mover", door: AYLA_DOOR, at: "2026-12-24T12:00:00.000Z" }, refusedBy: null });
+  assert.equal(theo.controller.warehouse.offered(), false);
+  const result = await runStep(AS_WAREHOUSE, builder(theo).context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /your move beside Ayla is not done.*without "as"/u);
+  assert.equal(warehousePlotsOf(theo).length, 0);
+  assert.equal(ayla.controller.warehouse.offered(), true, "the host is a member all along");
+});
+
+test("an error of settling the warehouse after a throw is logged, and the build's own error goes on", async () => {
+  const { ayla } = pair();
+  const { context } = builder(ayla);
+  ayla.runtime.protectRegion = async () => { throw new Error("the box write was cut"); };
+  ayla.runtime.unprotectRegion = async () => { throw new Error("the plot release was cut"); };
+  await assert.rejects(runStep(AS_WAREHOUSE, context), /the box write was cut/u);
+  assert.ok(ayla.logs.some((line) => /warehouse.*the plot release was cut/u.test(line)), JSON.stringify(ayla.logs));
+});
+
+test("a stop while the finished warehouse's sign is written, then the resume, journals the warehouse built once", async () => {
+  const { world, ayla } = pair();
+  const stop = new AbortController();
+  let writes = 0;
+  // The first write is refused; the second, after every part stands, is cut by a stop.
+  const { context, building } = builder(ayla, { signal: stop.signal, signLines: async () => { writes += 1; if (writes === 2) stop.abort(); return ["Stores"]; } });
+  ayla.runtime.failNext.place_sign = { error: "[PLACE_SIGN_FAILED] no" };
+  const cut = await runStep(AS_WAREHOUSE, context);
+  assert.equal(cut.status, "stopped", detail(cut));
+  assert.equal(writes, 2, "the stop fell in the second write");
+  assert.equal(building.unfinished?.as, "warehouse");
+  const again = builder(ayla);
+  again.building.unfinished = building.unfinished;
+  const done = await runStep(AS_WAREHOUSE, again.context);
+  assert.equal(done.status, "done", detail(done));
+  assert.deepEqual(ayla.built.map((event) => event.event), ["warehouse_built"]);
+  assert.equal((toldTo(world, "Theo") as { ready?: boolean }).ready, true);
+});
+
+test("a free house asked for by a player, with no own, is its builder's and no home", async () => {
+  const { ayla } = pair();
+  const { context, places, homes } = builder(ayla, { requester: "Theo" });
+  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, position: { x: 80.5, y: 64, z: 80.5 } };
+  const result = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "free" }), context);
+  assert.equal(result.status, "done", detail(result));
+  assert.equal(places[0]?.house?.owner, "Ayla");
+  assert.equal(places[0]?.own, undefined);
+  assert.equal(homes.length, 0);
 });

@@ -6,6 +6,7 @@ import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import { warehouseRoom } from "../village/build-as.ts";
 import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
+import { storeInput } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
@@ -43,10 +44,10 @@ export interface DecideStepHost {
 }
 
 /**
- * The work input's village: the places for the house while a move is to be made, and for the warehouse while building it
- * is offered; no field with nothing to show.
+ * The work input's village: the places for the house while a move is to be made, for the warehouse while building it is
+ * offered, and the warehouse it may store in; no field with nothing to show.
  */
-function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse"> {
+function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "sharedWarehouse"> {
   const { memory, options } = host;
   const self = options.persona.username;
   const villageMove = villageMoveLines(host.villageMove ?? undefined, {
@@ -55,7 +56,8 @@ function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: reado
   });
   const offered = host.villageMove?.warehouse?.offered() === true;
   const villageWarehouse = offered ? { room: warehouseRoom({ areas: memory.areas, self, dimension: snapshot.dimension, position: snapshot.position, home: memory.home }) } : undefined;
-  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }) };
+  const sharedWarehouse = storeInput(host.villageMove?.warehouse, { areas: memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory });
+  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(sharedWarehouse !== undefined && { sharedWarehouse }) };
 }
 
 /**

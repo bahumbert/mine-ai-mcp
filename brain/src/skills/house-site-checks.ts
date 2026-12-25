@@ -10,7 +10,7 @@ import { homePlotRefusal, ownSiteRule, replacedHouseNote, siteRefusal } from "..
 import type { HousePlan } from "../building/plan.ts";
 import { templateOfHouse, type FirstStepChoices } from "../building/templates.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { homePlotClash } from "../land/plots.ts";
+import { homePlotClash, sameDimension as areaIn } from "../land/plots.ts";
 import { claimsOver,claimsToKeepOff, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -53,11 +53,12 @@ export async function checkNewHouseSite({ context, step, plan, what, snapshot, o
   // clear one is (live 2026-10-03: told only "choose another zone clear of it", she stepped one block at a time,
   // and each refused start left its site protected for good: 16 house boxes, most of them never built).
   // Hers, then the areas other bots hold near the door when the runtime gives any (a setting, off by default).
-  const areas = await everyArea(context.runtime, plan.site.door);
+  // Those of this dimension, and their claims: the same columns of another dimension stand in no way.
+  const areas = (await everyArea(context.runtime, plan.site.door)).filter((area) => areaIn(area, snapshot.dimension));
   // What a new house or wall here would leave untracked, said before anything is replaced (the old structure's step is read first).
   const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates);
   // Others' sign claims are kept clear of too unless the step says otherwise.
-  const claims = claimsToKeepOff(context, step.ignore_claims);
+  const claims = claimsToKeepOff(context, step.ignore_claims).filter((claim) => sameDimension(claim.dimension, snapshot.dimension));
   // The home plot (21 x 21 around the door) of a house must not overlap another home plot of the same bot; a house built
   // for another player and a wall reserve none, so they clash with none. The plot rule runs on the rows of her own
   // store, as the store runs it when the plot is reserved: an area another bot holds is no row of it (the site check

@@ -13,7 +13,7 @@ import type { ActivityTime } from "./time-spent.ts";
 import { describePen, penSchema } from "./pen-memory.ts";
 import { facing, position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
 import { describeVillageNote, haulNoteSchema, helpNoteSchema, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallNote } from "./village/notes.ts";
-import { describePlacesNote, placesNoteSchema, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
+import { describePlacesNote, placesNoteSchema, type EndedWarehouse, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -199,8 +199,8 @@ export interface Recalled {
   /** The latest village note's move state, or null when none was ever noted (see memory-note.ts). */
   readonly village: VillageNote | null;
   readonly villagePlaces: WarehouseNote | null;
-  /** The door of a warehouse that ended, kept to be passed on; null when none did (the same note). */
-  readonly villageWarehouseEnded: Position | null;
+  /** The warehouse that ended, kept to be passed on; null when none did (the same note). */
+  readonly villageWarehouseEnded: EndedWarehouse | null;
   /** Oldest first. */
   readonly lately: readonly string[];
   readonly unfinished: UnfinishedHouse | null;

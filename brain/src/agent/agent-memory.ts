@@ -14,7 +14,7 @@ import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-pl
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
-import type { WarehouseNote } from "../village/places-note.ts";
+import type { EndedWarehouse, WarehouseNote } from "../village/places-note.ts";
 import { newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
@@ -97,7 +97,7 @@ export class AgentMemory {
   readonly claims: SignClaimFact[] = [];
   /** The village warehouse the bot built, was told of, or reads from its land (the last `village_places` note): its card tells it on. */
   villagePlaces: WarehouseNote | null = null;
-  villageWarehouseEnded: Position | null = null;
+  villageWarehouseEnded: EndedWarehouse | null = null;
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   /** Saves the unfinished house to memory when it changed (also while a step runs: a throw skips the save after it). */
   readonly unfinishedSaver = new UnfinishedHouseSaver((house) => this.memorize({ kind: "unfinished_house", house }), () => this.building.unfinished);

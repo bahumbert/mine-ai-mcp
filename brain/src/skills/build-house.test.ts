@@ -1797,7 +1797,7 @@ const AS_WAREHOUSE = { skill: "build", structure: "house", size: "small", as: "w
 
 // A warehouse is a village's (T5) and no member builds one yet. Ayla's home plot #1 touches the door (0 64 2) these
 // builds name, and Theo's touches hers.
-const NO_WAREHOUSE = { known: () => null, takeJob: () => null, endJob: () => {}, reserved: () => {}, built: () => {}, released: () => {}, offered: () => false };
+const NO_WAREHOUSE = { known: () => null, needs: () => [], stocked: () => {}, isMember: () => true, movingTo: () => null, dropped: () => {}, takeJob: () => null, endJob: () => {}, reserved: () => {}, built: () => {}, released: () => {}, offered: () => false };
 
 /** Ayla's village, in the store and in what she knows, and her part in its warehouse. */
 function inVillage(runtime: FakeRuntime) {

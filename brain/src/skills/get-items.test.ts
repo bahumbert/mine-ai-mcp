@@ -23,6 +23,8 @@ import { smeltAtHome, craftAtHome } from "../gathering/stations.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
 import { smeltCalls, smeltRuntime } from "./smelt-fixtures.test.ts";
+import { warehouseMember } from "../village/village-fixtures.test.ts";
+import { CHEST_FETCH_RANGE } from "../gathering/limits.ts";
 
 /** Enforce settle's cell/count invariant, which the receipt schema cannot express (gathering-b review, 2026-12-05). */
 function collectReceipt(value: unknown) {
@@ -2470,4 +2472,83 @@ test("in the Nether, logs seen in the overworld are named as the overworld's, no
   runtime.seen = { dark_oak_log: { dimension: "the_nether", x: 700, z: 8 } };
   const here = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
   assert.match(here.status === "failed" ? here.detail : "", /you saw some 700 blocks east, around 700 8: go_to 700 8 yourself/u);
+});
+
+/** A member whose warehouse is told to hold oak logs, with its chest standing; the chest is a known row once inspected, or from the start. */
+function toldWarehouse(seen: boolean) {
+  const { ayla } = warehouseMember();
+  const runtime = ayla.runtime;
+  ayla.memory.villagePlaces = { ...ayla.memory.villagePlaces!, stock: [{ item: "oak_log", count: 8 }] };
+  runtime.recipes = HOUSE_RECIPES;
+  runtime.simulateInventory = true;
+  runtime.world.set("1,64,14", "chest");
+  let opened = seen;
+  runtime.queryBotData = async (sql) => {
+    if (sql.includes("GROUP BY item_name")) return [["oak_log", 5]];
+    return sql.includes("FROM observed_container_items") && opened ? [[1, 64, 14, "chest", "oak_log", 8]] : [];
+  };
+  runtime.succeedEffects.use_container = (input) => {
+    if (input.operation === "inspect") opened = true;
+    if (input.operation === "withdraw") for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, count);
+  };
+  const context = contextFor(runtime, { self: "Ayla", areas: ayla.memory.areas, villageMove: ayla.controller });
+  const sent = () => runtime.submitted.filter((call) => call.tool === "use_container").map((call) => [call.input.operation, call.input.x, call.input.z]);
+  return { ayla, runtime, context, sent };
+}
+
+test("a wanted item is taken from the warehouse, its chest inspected first only when just the told stock holds it; the stock left is kept", async () => {
+  for (const known of [false, true]) {
+    const { ayla, context, sent } = toldWarehouse(known);
+    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(sent(), [...(known ? [] : [["inspect", 1, 14]]), ["withdraw", 1, 14]], `known: ${known}`);
+    assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_log", count: 5 }], "the stock left is kept");
+  }
+});
+
+test("a stop or a reflex during the walk or the inspect of the warehouse ends the fetch with nothing more sent", async () => {
+  const cases = [["navigate", "stop"], ["use_container", "stop"], ["navigate", "reflex"], ["use_container", "reflex"]] as const;
+  for (const [tool, how] of cases) {
+    const { runtime, ayla } = toldWarehouse(false);
+    const controller = new AbortController();
+    // Stopped on the walk to a warehouse with no chest left, it has looked at nothing: the told stock stays.
+    if (tool === "navigate") runtime.world.delete("1,64,14");
+    // A survival reflex takes the body while the call runs: the action ends `cancelled` with no abort of ours.
+    if (how === "reflex") runtime.durations[tool] = 1;
+    const submit = runtime.submit.bind(runtime);
+    runtime.submit = async (sent, input) => {
+      const state = await submit(sent, input);
+      if (sent === tool && how === "stop") controller.abort();
+      if (sent === tool && how === "reflex" && state.state === "pending") await runtime.cancel(state.actionId);
+      return state;
+    };
+    const context = contextFor(runtime, { self: "Ayla", areas: ayla.memory.areas, villageMove: ayla.controller, signal: controller.signal });
+    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
+    if (how === "stop") assert.deepEqual(result, { status: "stopped" }, tool);
+    else assert.match(result.status === "failed" ? result.detail : "", /cancelled by caller \(the body was taken: .*send get_items again/u, tool);
+    assert.deepEqual(runtime.submitted.map((call) => call.tool), tool === "navigate" ? ["navigate"] : ["navigate", "use_container"], `${how} during ${tool}`);
+    assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_log", count: 8 }], `${how} during ${tool}: stock`);
+  }
+});
+
+test("each wanted item the told stock holds and no seen chest does is looked for, though another is seen", async () => {
+  const { runtime, context, sent } = toldWarehouse(true);
+  const known = runtime.queryBotData;
+  runtime.queryBotData = async (sql) => (await known(sql)).map((row) => (row.length === 6 ? [1, 64, 14, "chest", "bread", 2] : row));
+  await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }, { item: "bread", count: 1 }] }, context);
+  assert.ok(sent().some(([operation]) => operation === "inspect"), JSON.stringify(sent()));
+});
+
+test("a look that opens no chest keeps the told stock", async () => {
+  const { ayla, runtime, context } = toldWarehouse(false);
+  runtime.failNext.use_container = { error: "[CONTAINER_OPEN_FAILED] it did not open", status: "failed" };
+  await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
+  assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_log", count: 8 }]);
+});
+
+test("a warehouse beyond the fetch range is not walked to for its told stock", async () => {
+  const { runtime, context } = toldWarehouse(false);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: CHEST_FETCH_RANGE + 1, y: 64, z: 17 } };
+  await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
+  assert.ok(!runtime.submitted.some((call) => call.tool === "navigate" && call.input.z === 17), JSON.stringify(runtime.submitted));
 });

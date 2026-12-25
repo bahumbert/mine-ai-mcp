@@ -41,9 +41,10 @@ test("village_places: a told warehouse keeps its builder, door, box, facing, tem
   assert.deepEqual(warehouseTold(note), { ...told, ready: false }, "the card tells the same warehouse back");
 });
 
-test("village_places: {ended} at the warehouse's door clears the note; another door's ended warehouse does not", () => {
+test("village_places: {ended} at the warehouse's door clears the note; another door's or another builder's does not", () => {
   const built = noteOf("Dirk", "built");
-  assert.equal(endWarehouse(built, DOOR), null, "the warehouse at the door is gone");
-  assert.equal(endWarehouse(built, OTHER_DOOR), built, "a warehouse at another door is kept");
+  assert.equal(endWarehouse(built, { ended: DOOR, builder: "Dirk" }), null, "the warehouse at the door is gone");
+  assert.equal(endWarehouse(built, { ended: OTHER_DOOR, builder: "Dirk" }), built, "a warehouse at another door is kept");
+  assert.equal(endWarehouse(built, { ended: DOOR, builder: "Ayla" }), built, "another builder's warehouse at that door has ended, not this one");
 });
 

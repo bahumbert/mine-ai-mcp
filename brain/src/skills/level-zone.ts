@@ -1,6 +1,8 @@
 // Making a zone flat at a walking level: the protection of its margin, the plan, the tools and fill, the batches.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { askerWay } from "../asker-words.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { sameDimension as areaIn } from "../land/plots.ts";
 import { SUPPORT_REACH, levelBox, levelPlan, partPlanFor, type LevelOptions, type TerrainCell, type Zone } from "../building/terrain.ts";
 import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building/tool-loss.ts";
 import type { Stacks } from "../gathering/stacks.ts";
@@ -88,13 +90,15 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
   // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
   // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
   // The other bots' areas too (plan 2026-11-25-sign-claims-a3 T14): the runtime refuses leveling inside them.
-  const regions = await everyArea(context.runtime, { x: Math.floor((min.x + max.x) / 2), y: level, z: Math.floor((min.z + max.z) / 2) });
+  // Those of this dimension, and their claims: the same columns of another dimension stand in no way.
+  const { dimension } = await context.runtime.status();
+  const regions = (await everyArea(context.runtime, { x: Math.floor((min.x + max.x) / 2), y: level, z: Math.floor((min.z + max.z) / 2) })).filter((area) => areaIn(area, dimension));
   // Her own leveling margins an earlier leveling left over the zone (its release in `finally` throws with a body that is down: run 17b) go first.
   const stale = ownLevelingOver(context, regions, { min, max }).filter((area) => !ownRegions.includes(area.regionId));
   for (const area of stale) await releaseArea(context, area.regionId);
   // Her own plots are her land to level (ADR-035): the boxes built on them still refuse.
   const overlapping = withoutOwnPlots(overlapsOf(regions, { min, max }, ownRegions), context.self);
-  const claimed = claimsOver(options.claims ?? [], { min, max });
+  const claimed = claimsOver((options.claims ?? []).filter((claim) => sameDimension(claim.dimension, dimension)), { min, max });
   if (overlapping.length === 0 && claimed.length === 0) return null;
   const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
   const override = overlapping.length === 0 ? ignoreClaimsClause("level it") : "";

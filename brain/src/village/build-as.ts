@@ -4,8 +4,10 @@
 import { insideColumns, plotBox, sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { Step } from "../actions.ts";
+import { ACTIVITIES } from "../activities.ts";
 import { feelingOf } from "../activity-draw.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
+import { describeMaterials } from "../building/blueprint.ts";
 import { groundedDoor, houseBox, siteBox } from "../building/house-site.ts";
 import { planTemplate, siteAt, type HousePlan, type Site } from "../building/plan.ts";
 import { housesOf, resumeStep, TEMPLATES, type Template } from "../building/templates.ts";
@@ -14,13 +16,14 @@ import { findPlot, placesLine, plotName, plotPlaces, unreadWork } from "../land/
 import { nearestPlot, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
 import { releasePlot } from "../land/reserve.ts";
 import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { ItemCount, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { walkKeeping } from "../walks.ts";
 import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import { columnsOf, firstLoaded } from "./move.ts";
+import type { Need } from "./need.ts";
 import { warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 import type { VillageRows } from "./rows.ts";
 
@@ -28,12 +31,22 @@ import type { VillageRows } from "./rows.ts";
 export interface VillageWarehouse {
   /** The warehouse this bot knows (its note), null with none. */
   known(): WarehouseNote | null;
+  /** The open needs of the village's members, as posted on the board. */
+  needs(): readonly Need[];
+  /** What the warehouse holds after this bot's store or take, noted and told; `stored` is what it put in, journalled. */
+  stocked(stock: readonly ItemCount[], stored: readonly ItemCount[]): void;
+  /** Whether this bot is a member of a village: one that still has to move there is not. */
+  isMember(): boolean;
+  /** The host this bot still has to move beside, null with no move to make. */
+  movingTo(): string | null;
+  /** An error that settling it after a failed build dropped: logged. */
+  dropped(error: unknown): void;
   /** Takes the village's one warehouse job: null with it taken, else the member that builds it now. */
   takeJob(): string | null;
   /** Ends the job this bot holds. */
   endJob(): void;
   /** Its plot is reserved: noted and told, not ready yet. */
-  reserved(told: WarehouseTold): void;
+  reserved(told: WarehouseTold, dimension?: string): void;
   /** Every part stands: told ready, written in the journal, and the job ends. */
   built(door: Position): void;
   /** Its plot is released: the note cleared, the end told to the members, and the job ends. */
@@ -56,10 +69,31 @@ export function warehouseUsage(warehouse: WarehouseLines | undefined): string {
 
 /** One bot's part in its village's warehouse: the controller's own, and the rows that keep the note and tell its change. */
 export class BuilderWarehouse implements VillageWarehouse {
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "memory" | "tastes" | "journal">, private readonly rows: Pick<VillageRows, "keep">) {}
+  /** `movingTo`: the host this bot still has to move beside, null with no move to make; `tell` tells the members a fresh stock. */
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "memory" | "tastes" | "journal" | "log" | "wallNow">, private readonly rows: Pick<VillageRows, "keep">, readonly movingTo: () => string | null, private readonly tell: (stored: readonly ItemCount[]) => void) {}
 
   known(): WarehouseNote | null {
     return this.deps.memory.villagePlaces;
+  }
+
+  needs(): readonly Need[] {
+    const { board, self, memory: { areas } } = this.deps;
+    return villageMembers(areas, self).flatMap((name) => ACTIVITIES.flatMap((activity) => board.openNeed(name, activity) ?? []));
+  }
+
+  stocked(stock: readonly ItemCount[], stored: readonly ItemCount[]): void {
+    const note = this.known();
+    if (note === null) return;
+    // Kept first: keeping a changed note tells the members too, and the word of the fresh stock is the one that must last.
+    // Wall time (it is saved and compared between bots), and past the one this bot knew: two stores in one millisecond.
+    this.rows.keep({ ...note, stock, stockAt: Math.max((this.deps.wallNow ?? Date.now)(), (note.stockAt ?? 0) + 1) }, null);
+    this.tell(stored);
+    if (stored.length > 0) this.deps.journal({ kind: "village", event: "stored_warehouse", detail: describeMaterials(stored) });
+  }
+
+  isMember(): boolean {
+    // A mover holds its host's rows (from the host's card) before its own house is on the land: no member yet.
+    return this.movingTo() === null && villageMembers(this.deps.memory.areas, this.deps.self).length > 0;
   }
 
   takeJob(): string | null {
@@ -71,22 +105,30 @@ export class BuilderWarehouse implements VillageWarehouse {
     this.deps.board.endWarehouseJob(this.deps.self);
   }
 
-  reserved(told: WarehouseTold): void {
-    this.rows.keep(warehouseNoteOf(told, "built"), null);
+  reserved(told: WarehouseTold, dimension?: string): void {
+    const known = this.known();
+    // Resumed after it was told ready (a stop at its sign): it stays ready, with what it stores.
+    const standing = known?.ready === true && sameCentre(known.door, told.door);
+    this.rows.keep(warehouseNoteOf(standing ? { ...told, ready: true, stock: known.stock ?? [], ...(known.stockAt !== undefined && { stockAt: known.stockAt }) } : told, "built", dimension), null);
   }
 
   built(door: Position): void {
     const note = this.known();
+    const already = note?.ready === true && sameCentre(note.door, door);
     if (note !== null) this.rows.keep({ ...note, ready: true }, null);
-    this.deps.journal({ kind: "village", event: "warehouse_built", detail: placeText(door) });
+    if (!already) this.deps.journal({ kind: "village", event: "warehouse_built", detail: placeText(door) });
     this.endJob();
   }
 
   released(door: Position): void {
     const note = this.known();
     // A second plot of its own, at another door than the warehouse it knows, ends nothing the members were told.
-    if (note === null || sameCentre(note.door, door)) this.rows.keep(null, door);
+    if (note === null || sameCentre(note.door, door)) this.rows.keep(null, { ended: door, builder: this.deps.self });
     this.endJob();
+  }
+
+  dropped(error: unknown): void {
+    this.deps.log(`village: the warehouse was not settled after a failed build: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   offered(): boolean {
@@ -94,7 +136,7 @@ export class BuilderWarehouse implements VillageWarehouse {
     const feeling = feelingOf("building", tastes);
     if (feeling !== "loves" && feeling !== "likes") return false;
     const holder = board.warehouseJobOf();
-    return villageMembers(areas, self).length > 0 && this.known() === null && !areas.some((area) => area.plot?.kind === "warehouse") && (holder === null || sameOwner(holder, self));
+    return this.isMember() && this.known() === null && !areas.some((area) => area.plot?.kind === "warehouse") && (holder === null || sameOwner(holder, self));
   }
 }
 
@@ -139,9 +181,9 @@ export async function withWarehouseJob(context: SkillContext, run: () => Promise
 }
 
 /** The plot of the warehouse being built is noted and told, not ready: before its sign is written. */
-export function announceWarehouse(context: SkillContext, plan: HousePlan, plot: Plot): void {
+export function announceWarehouse(context: SkillContext, plan: HousePlan, plot: Plot, dimension: string | undefined): void {
   const { door, facing } = plan.site;
-  context.villageMove?.warehouse?.reserved({ builder: context.self ?? "", door, facing, min: plot.min, max: plot.max, template: plan.template.id, ready: false, stock: [] });
+  context.villageMove?.warehouse?.reserved({ builder: context.self ?? "", door, facing, min: plot.min, max: plot.max, template: plan.template.id, ready: false, stock: [] }, dimension);
 }
 
 /**
@@ -160,7 +202,9 @@ export async function settleWarehouse(context: SkillContext, plot: Plot, built: 
 function startRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined): string | null {
   const warehouse = context.villageMove?.warehouse;
   const areas = context.areas ?? [];
-  if (warehouse === undefined || villageMembers(areas, context.self ?? "").length === 0) return `you are in no village: a shared warehouse is a village's; build without "as"`;
+  const moving = warehouse?.movingTo() ?? null;
+  if (moving !== null) return `your move beside ${moving} is not done: a shared warehouse is for a village's members; build your house there first, without "as"`;
+  if (warehouse === undefined || !warehouse.isMember()) return `you are in no village: a shared warehouse is a village's; build without "as"`;
   if (unfinished?.as === "warehouse") return `your village warehouse is unfinished: ${resumeStep(unfinished)} finishes it, or abandon_house gives it up`;
   const own = areas.find((area) => area.plot?.kind === "warehouse" && sameOwner(area.owner, context.self ?? ""));
   if (own !== undefined) return `you hold a warehouse plot #${own.regionId} already: release_area #${own.regionId} if no warehouse stands there`;
@@ -179,10 +223,23 @@ interface SiteSearch {
   readonly ignoreClaims: boolean | undefined;
 }
 
+/** The areas and claims that stand in the way of a site: those of the bot's dimension only. */
+interface Standing {
+  readonly areas: readonly ProtectedArea[];
+  readonly claims: readonly SignClaimFact[];
+}
+
+/** What stands in `dimension` now: the store's areas and the claims the step keeps off. */
+async function standingIn(search: SiteSearch, dimension: string): Promise<Standing> {
+  const areas = await search.context.runtime.protectedRegions();
+  const claims = claimsToKeepOff(search.context, search.ignoreClaims);
+  return { areas: areas.filter((area) => sameDimension(area, dimension)), claims: claims.filter((claim) => sameDimensionName(claim.dimension, dimension)) };
+}
+
 /** Whether no area or claim stands in the columns a house with its door on `spot` and its leveling take. */
-function siteClear(search: SiteSearch, areas: readonly ProtectedArea[], spot: Position): boolean {
+function siteClear(search: SiteSearch, standing: Standing, spot: Position): boolean {
   const columns = columnsOf(siteBox(search.planAt(siteAt(spot, null, search.facing))));
-  return overlapsOf(areas, columns).length === 0 && claimsOver(claimsToKeepOff(search.context, search.ignoreClaims), columns).length === 0;
+  return overlapsOf(standing.areas, columns).length === 0 && claimsOver(standing.claims, columns).length === 0;
 }
 
 /** `findPlot`'s choice for a warehouse: the grounded door on the first clear, loaded spot, walking to the land when none is. */
@@ -191,8 +248,8 @@ async function chooseDoor(search: SiteSearch, spots: readonly Position[], land: 
   const home = context.home?.() ?? null;
   const onVillageLand = land.some((plot) => plot.member !== undefined || (home !== null && insideColumns({ min: home.door, max: home.door }, plot)));
   if (!onVillageLand) return { refused: "this is not your village's land: walk back to it, then send build again" };
-  const areas = await context.runtime.protectedRegions();
-  const clear = spots.filter((spot) => siteClear(search, areas, spot));
+  const standing = await standingIn(search, (await context.runtime.status()).dimension);
+  const clear = spots.filter((spot) => siteClear(search, standing, spot));
   if (clear.length === 0) return { refused: "every place for the warehouse beside your village land is taken or claimed: try another \"beside\" or \"side\", or choose other work" };
   let spot = await firstLoaded(context, clear);
   if (spot === undefined) {

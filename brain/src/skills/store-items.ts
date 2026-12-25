@@ -1,4 +1,4 @@
-// store_items: walk home and put items into the chests there, placing a carried container when none has room (spec 2026-12-11-l6-storage-stock D1).
+// store_items: walk home (or to the village's shared warehouse) and put items into the chests there, placing a carried container when none has room (spec 2026-12-11-l6-storage-stock D1, collaboration S3 D3).
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { insideHome } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
@@ -10,6 +10,8 @@ import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import type { WarehouseNote } from "../village/places-note.ts";
+import { tellStock, usableWarehouse, warehouseChests } from "../village/warehouse.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { ActOutcome } from "../body.ts";
@@ -22,6 +24,9 @@ const NO_HOME = "you have no home: build your own house or set_home first (drop_
 const NO_FREE_CELL = "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house";
 /** The refusal when the cells beside the house were looked at too (the bot's own plot, `besideHouseSpots`). */
 const NO_FREE_CELL_BESIDE = "no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it (the cell and the one above it empty; beside it, solid ground under the cell) or build a bigger house";
+const NO_WAREHOUSE = "you know no shared warehouse: leave \"to\" out to store at home";
+const NO_WAREHOUSE_NO_HOME = "you know no shared warehouse, and you have no home: build your own house or set_home first";
+const NO_HOME_SHARED = "you have no home: add \"to\":\"warehouse\" to store in your village's shared warehouse, or build your own house or set_home first";
 
 /** What the deposits moved so far, counted from the inventory read after each action, never from a request. */
 interface Ledger {
@@ -75,12 +80,11 @@ async function homeChests(context: SkillContext, home: HomeRecord): Promise<{ al
   return { all, usable: all.filter((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount) };
 }
 
-/** Deposits what is still to store into the chest at `at`; "stopped" when the step was aborted, so nothing more is sent. */
+/** Deposits what is still to store into the chest at `at`; "stopped" when the step was aborted, so nothing more is sent (what it had moved is counted). */
 async function depositAt(context: SkillContext, ledger: Ledger, at: Position, why: string): Promise<"stopped" | "went on"> {
   const items = [...remainingOf(ledger)].filter(([, count]) => count > 0).map(([item, count]) => ({ item_name: item, count }));
   if (items.length === 0) return "went on";
   const outcome = await context.body.act("use_container", { operation: "deposit", x: at.x, y: at.y, z: at.z, items }, why, { signal: context.signal });
-  if (context.signal.aborted) return "stopped";
   const after = (await context.runtime.status()).inventory;
   let tookSome = false;
   for (const item of ledger.target.keys()) {
@@ -90,6 +94,7 @@ async function depositAt(context: SkillContext, ledger: Ledger, at: Position, wh
   }
   ledger.inventory = after;
   if (tookSome) ledger.into.push(at);
+  if (context.signal.aborted) return "stopped";
   if (outcome.status !== "succeeded") noteFailure(ledger, outcome, "use_container");
   return "went on";
 }
@@ -118,10 +123,17 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
   // A home whose template is no longer known has no spot to give: the refusal below is the same as for a full room.
   const blueprint = templateOfHouse(home.house, context.templates)?.blueprint;
   const plot = await ownHomePlot(context, home);
+  const spotOf = (): Position | undefined => blueprint === undefined ? undefined : chestSpots(blueprint, home.door, home.facing, taken, area)[0]
+    ?? (plot === undefined ? undefined : besideHouseSpots(blueprint, home.door, home.facing, plot, taken, area)[0]);
+  // The beside-house cells were looked at only when the bot has its own plot (no plot row: the inside text stays).
+  return placeOnSpot(context, spotOf, container, taken, ledger, why, { full: plot === undefined ? NO_FREE_CELL : NO_FREE_CELL_BESIDE, where: "your home" });
+}
+
+/** Places the container on the first spot `spotOf` still gives, at most {@link CHEST_PLACE_TRIES} times; `full` is said, and `noFreeCell` set, when it gives none. */
+async function placeOnSpot(context: SkillContext, spotOf: () => Position | undefined, container: CarriedStack, taken: Position[], ledger: Ledger, why: string, words: { readonly full: string; readonly where: string }): Promise<Placement | "stopped"> {
   let refusal: string | null = null;
   for (let attempt = 0; attempt < CHEST_PLACE_TRIES; attempt++) {
-    const spot = blueprint === undefined ? undefined : chestSpots(blueprint, home.door, home.facing, taken, area)[0]
-      ?? (plot === undefined ? undefined : besideHouseSpots(blueprint, home.door, home.facing, plot, taken, area)[0]);
+    const spot = spotOf();
     if (spot === undefined) break;
     const outcome = await context.body.act("place_block", { block_name: container.name, x: spot.x, y: spot.y, z: spot.z }, why, { signal: context.signal });
     if (context.signal.aborted) return "stopped";
@@ -136,15 +148,90 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
     refusal = outcome.error ?? `place_block ${outcome.status}`;
     taken.push(spot);
   }
-  // The beside-house cells were looked at only when the bot has its own plot (no plot row: the inside text stays).
-  return refusal === null ? { at: null, error: plot === undefined ? NO_FREE_CELL : NO_FREE_CELL_BESIDE, noFreeCell: true } : { at: null, error: `could not place a chest in your home: ${refusal}` };
+  return refusal === null ? { at: null, error: words.full, noFreeCell: true } : { at: null, error: `could not place a chest in ${words.where}: ${refusal}` };
 }
 
-/** The result, counted from the inventory: what went in and where, the room it made, what is still carried; a failure leads with its cause. */
-function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[]): SkillResult {
+/** The carried container in the warehouse: the template's spots, then the cells beside the house inside the plot; its own full text, never `noFreeCell` (the home's). */
+async function placeShared(context: SkillContext, note: WarehouseNote, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
+  const area = await context.runtime.blocksIn(note.min, note.max);
+  const blueprint = templateOfHouse({ ...(note.template !== undefined && { template: note.template }) }, context.templates)?.blueprint;
+  const plot: Plot = { regionId: 0, kind: "warehouse", centre: note.door, landId: 0, min: note.min, max: note.max };
+  const { door, facing } = note;
+  const spotOf = (): Position | undefined => blueprint === undefined || facing === undefined ? undefined
+    : chestSpots(blueprint, door, facing, taken, area)[0] ?? besideHouseSpots(blueprint, door, facing, plot, taken, area)[0];
+  // What it can do next: its chests are offered only when one stands there, the home only when it has one here.
+  const next = [taken.length > 0 ? "take something out of its chests" : "clear a floor cell there", ...(await hasHomeHere(context) ? ["store at home (leave \"to\" out)"] : [])];
+  const full = `no free cell in the shared warehouse to put the chest on: ${next.join(", or ")}`;
+  const placed = await placeOnSpot(context, spotOf, container, taken, ledger, why, { full, where: "the shared warehouse" });
+  return placed === "stopped" ? placed : { at: placed.at, error: placed.error };
+}
+
+/** Walks to `door`, `named` in the refusal; null when there, else the step's result. */
+async function walkToDoor(context: SkillContext, door: Position, named: string, why: string): Promise<SkillResult | null> {
+  const walk = await context.body.act("navigate", navigateInput(door, GO_TO_RANGE), why, { signal: context.signal });
+  if (context.signal.aborted) return { status: "stopped" };
+  return walk.status === "succeeded" ? null : { status: "failed", detail: `could not walk to ${named} (door ${placeText(door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
+}
+
+/** Deposits into each of `chests` in turn until all is in or the body is taken; "stopped" when the step was aborted. */
+async function depositInto(context: SkillContext, ledger: Ledger, chests: readonly Position[], why: string): Promise<"stopped" | "went on"> {
+  for (const chest of chests) {
+    if (await depositAt(context, ledger, chest, why) === "stopped") return "stopped";
+    if (ledger.interrupted || listItems(remainingOf(ledger)) === "") break;
+  }
+  return "went on";
+}
+
+/** Whether it has a home in the dimension it stands in: only then can it be told to store there. */
+async function hasHomeHere(context: SkillContext): Promise<boolean> {
+  const home = context.home?.() ?? null;
+  return home !== null && sameDimension(home.dimension, (await context.runtime.status()).dimension);
+}
+
+const ledgerOf = async (context: SkillContext, target: ReadonlyMap<string, number>): Promise<Ledger> =>
+  ({ target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false });
+
+/**
+ * Stores into the village's shared warehouse (collaboration S3 D3): walks to its door, reads its containers from the world,
+ * deposits, and places a carried container there when none took all. Its chests are read after the walk: they may not be
+ * loaded before it.
+ */
+async function storeShared(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string): Promise<SkillResult> {
+  const before = await context.runtime.status();
+  const note = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
+  if (note === null) return { status: "failed", detail: await hasHomeHere(context) ? NO_WAREHOUSE : NO_WAREHOUSE_NO_HOME };
+  const { target, notes } = itemsToStore(step.items, before.inventory);
+  if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
+  const unreached = await walkToDoor(context, note.door, "the shared warehouse", why);
+  if (unreached !== null) return unreached;
+  const chests = await warehouseChests(context.runtime, note);
+  const ledger = await ledgerOf(context, target);
+  const placement = await depositAndPlace(context, ledger, chests, why, (container) => placeShared(context, note, container, [...chests], ledger, why));
+  // What went in before a stop is told too: it is in the chests.
+  const stored = [...ledger.moved].flatMap(([item, count]) => (count > 0 ? [{ item, count }] : []));
+  if (stored.length > 0) await tellStock(context, note, before.dimension, stored);
+  if (placement === "stopped") return { status: "stopped" };
+  const none = placement.at === null && placement.error === null && !ledger.interrupted && listItems(remainingOf(ledger)) !== "";
+  const full = `no chest in the shared warehouse took them and you carry none (${ledger.lastError ?? "no chest stands there"})${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}`;
+  return describeOutcome(ledger, none ? { at: null, error: full } : placement, notes, "the shared warehouse");
+}
+
+/** Deposits into `chests`, then places a carried container with `place` when something is left, and deposits there. */
+async function depositAndPlace(context: SkillContext, ledger: Ledger, chests: readonly Position[], why: string, place: (container: CarriedStack) => Promise<Placement | "stopped">): Promise<Placement | "stopped"> {
+  if (await depositInto(context, ledger, chests, why) === "stopped") return "stopped";
+  const carried = ledger.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
+  if (ledger.interrupted || listItems(remainingOf(ledger)) === "" || carried === undefined) return { at: null, error: null };
+  const placed = await place(carried);
+  if (placed === "stopped") return "stopped";
+  if (placed.at !== null && await depositAt(context, ledger, placed.at, why) === "stopped") return "stopped";
+  return placed;
+}
+
+/** The result, counted from the inventory: what went in and where (`whose` chests), the room it made, what is still carried; a failure leads with its cause. */
+function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[], whose = "your home"): SkillResult {
   const stored = listItems(ledger.moved);
   const left = listItems(remainingOf(ledger));
-  const chests = ledger.into.length === 1 ? `in your home chest at ${placeText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(placeText).join(", ")}`;
+  const chests = ledger.into.length === 1 ? `in ${whose} chest at ${placeText(ledger.into[0]!)}` : `in ${whose} chests at ${ledger.into.map(placeText).join(", ")}`;
   const placed = placement.at !== null && ledger.into.some((cell) => sameCell(cell, placement.at!));
   const empty = placement.at !== null && !placed ? [`the chest you placed stands empty at ${placeText(placement.at)}`] : [];
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
@@ -163,9 +250,13 @@ function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly s
  * store, no chest with room and no container carried.
  */
 export async function storeItems(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string): Promise<SkillResult> {
+  if (step.to === "warehouse") return storeShared(context, step, why);
   const home = context.home?.() ?? null;
   const before = await context.runtime.status();
-  if (home === null || !sameDimension(home.dimension, before.dimension)) return { status: "failed", detail: NO_HOME };
+  if (home === null || !sameDimension(home.dimension, before.dimension)) {
+    const shared = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
+    return { status: "failed", detail: shared === null ? NO_HOME : NO_HOME_SHARED };
+  }
   const { target, notes } = itemsToStore(step.items, before.inventory);
   if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
   const chests = await homeChests(context, home);
@@ -173,21 +264,10 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
   if (chests.usable.length === 0 && container === undefined) {
     return { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
   }
-  const walk = await context.body.act("navigate", navigateInput(home.door, GO_TO_RANGE), why, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  if (walk.status !== "succeeded") return { status: "failed", detail: `could not walk to your home (door ${placeText(home.door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
-  const ledger: Ledger = { target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false };
-  for (const chest of chests.usable) {
-    if (await depositAt(context, ledger, chest, why) === "stopped") return { status: "stopped" };
-    if (ledger.interrupted || listItems(remainingOf(ledger)) === "") break;
-  }
-  let placement: Placement = { at: null, error: null };
-  const carried = ledger.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
-  if (!ledger.interrupted && listItems(remainingOf(ledger)) !== "" && carried !== undefined) {
-    const placed = await placeContainer(context, home, carried, chests.all.map(({ x, y, z }) => ({ x, y, z })), ledger, why);
-    if (placed === "stopped") return { status: "stopped" };
-    placement = placed;
-    if (placed.at !== null && await depositAt(context, ledger, placed.at, why) === "stopped") return { status: "stopped" };
-  }
-  return describeOutcome(ledger, placement, notes);
+  const unreached = await walkToDoor(context, home.door, "your home", why);
+  if (unreached !== null) return unreached;
+  const ledger = await ledgerOf(context, target);
+  const taken = chests.all.map(({ x, y, z }) => ({ x, y, z }));
+  const placement = await depositAndPlace(context, ledger, chests.usable, why, (container) => placeContainer(context, home, container, taken, ledger, why));
+  return placement === "stopped" ? { status: "stopped" } : describeOutcome(ledger, placement, notes);
 }

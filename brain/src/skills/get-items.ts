@@ -12,6 +12,8 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChestLoan } from "../relations/chest-board.ts";
 import type { BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import type { WarehouseNote } from "../village/places-note.ts";
+import { inWarehouse, tellStock, usableWarehouse, warehouseChests } from "../village/warehouse.ts";
 import { mergedKeep, NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
 import { awayFrom, backStep, failedFetchNote, houseScaffoldKeep } from "../walks.ts";
 import { makeRoom } from "./drop-items.ts";
@@ -68,14 +70,21 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
   const board = context.chestBoard;
   const loans = options.fromChests === true && self !== null && board !== undefined ? loansIn(board, self, before.dimension) : new Map<string, ChestLoan>();
   // The bot's own chests, and the lent ones capped at what the grant rows still allow (spec D1, D6).
-  const stock = options.fromChests === true ? await takeableStock(context.runtime, self, loans, names, before.position, before.dimension) : [];
+  const shared = options.fromChests === true ? usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension) : null;
+  const read = async () => options.fromChests === true ? takeableStock(context.runtime, self, loans, names, before.position, before.dimension) : [];
+  let stock = await read();
+  if (shared !== null && toldOnly(shared, stock, names, before.position)) {
+    const ended = await lookInWarehouse(context, shared, before.dimension);
+    if (ended !== null) return ended;
+    stock = await read();
+  }
   const lenders = [...new Set(stock.flatMap((row) => row.owner === undefined ? [] : [row.owner]))];
   // The grants read now: each stop and the note are planned from what the grant rows allow at that moment.
   const grantsNow = async (): Promise<Map<string, number>> => self === null || lenders.length === 0 ? new Map<string, number>() : grantsLeft(context.runtime, self, lenders);
   // One stop per call, planned from what is still short and the grants left now: a chest that gave less than its stock said leaves the rest to the next (takeFromChests asks again).
   const nextStop: NextStop = async (short, visited) => nextChestStop(short, stock.filter((row) => !visited.has(chestKey(row))), CHEST_FETCH_RANGE, await grantsNow());
   const chests: Chests = { stock, loans, nextStop, grantsNow };
-  const fetch = () => fetchAndReturn(context, before, items, options, chests);
+  const fetch = () => fetchAndReturn(context, before, items, options, shared === null ? chests : { ...chests, shared });
   // What the chests give is not scaffolding either, on the way there and back (the gather keeps its own items likewise).
   return (await nextStop(items, new Set())) === undefined ? fetch() : withMaterialsKept(context.runtime, names, fetch);
 }
@@ -86,6 +95,38 @@ interface Chests {
   readonly loans: ReadonlyMap<string, ChestLoan>;
   readonly nextStop: NextStop;
   readonly grantsNow: () => Promise<Map<string, number>>;
+  /** The village warehouse the bot may use: a take from it tells the members the stock left. */
+  readonly shared?: WarehouseNote;
+}
+
+/** Whether some wanted item is in the warehouse only by what was told of it: no chest seen inside its box holds that item, and it is in range. */
+function toldOnly(shared: WarehouseNote, stock: readonly HeldStock[], names: readonly string[], from: Position): boolean {
+  return Math.hypot(shared.door.x - from.x, shared.door.z - from.z) <= CHEST_FETCH_RANGE
+    && (shared.stock ?? []).some(({ item, count }) => count > 0 && names.includes(item) && !stock.some((row) => row.item === item && inWarehouse(shared, row)));
+}
+
+/**
+ * Walks to the warehouse and opens its chests, so that what they hold is known: the chest round then takes from them, and
+ * what they show is told as the stock. Null to go on, else the step's end (stopped, or the body was taken).
+ */
+async function lookInWarehouse(context: SkillContext, shared: WarehouseNote, dimension: string): Promise<SkillResult | null> {
+  const why = "Look in the village warehouse for what I need.";
+  const taken = (error: string | null): SkillResult => ({ status: "failed", detail: `${error ?? "cancelled"} (the body was taken: a reflex or an event cut it short; send get_items again when it is over)` });
+  const walk = await context.body.act("navigate", navigateInput(shared.door, GO_TO_RANGE), why, { signal: context.signal });
+  if (context.signal.aborted) return { status: "stopped" };
+  if (walk.status === "cancelled") return taken(walk.error);
+  if (walk.status !== "succeeded") return null;
+  const chests = await warehouseChests(context.runtime, shared);
+  let seen = chests.length === 0;
+  for (const { x, y, z } of chests) {
+    const opened = await context.body.act("use_container", { operation: "inspect", x, y, z }, why, { signal: context.signal });
+    if (context.signal.aborted) return { status: "stopped" };
+    if (opened.status === "cancelled") return taken(opened.error);
+    seen ||= opened.status === "succeeded";
+  }
+  // With no chest opened it saw nothing: the stock it was told stays.
+  if (seen) await tellStock(context, shared, dimension, []);
+  return null;
 }
 
 async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: FetchOptions, chests: Chests): Promise<SkillResult> {
@@ -95,7 +136,13 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   // What it carried stays carried: crafting the new items must not quietly use up the others (the planks for the walls).
   const keep = [...new Set(inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(inventory, item) }));
   // What a stop took of a loan counts as it ends, and its lender hears of its chest: a stopped or thrown step too.
-  const taking = await takeFromChests(context, items, chests.nextStop, (stop) => recordLentTake(context, chests.loans, stop));
+  const { shared } = chests;
+  let fromShared = false;
+  const taking = await takeFromChests(context, items, chests.nextStop, async (stop) => {
+    fromShared ||= shared !== undefined && stop.gave.length > 0 && inWarehouse(shared, stop.stop);
+    await recordLentTake(context, chests.loans, stop);
+  });
+  if (shared !== undefined && fromShared) await tellStock(context, shared, startDimension, []);
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);
   const note = chestNote(await chestsLeftBehind(context, chests, targets));

@@ -316,7 +316,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   if (resumed === null) noteUnfinished(context, unfinishedNote(sitePlan, { part: 0, prepared: false }));
   // The members learn the warehouse before its sign: they keep its plot as a warehouse, never a house.
   const warehousePlot = held.plot?.plot.kind === "warehouse" ? held.plot.plot : null;
-  if (warehousePlot !== null) announceWarehouse(context, plan, warehousePlot);
+  if (warehousePlot !== null) announceWarehouse(context, plan, warehousePlot, held.dimension);
   let result: SkillResult;
   try {
     result = await buildInHome(context, sitePlan, reserved, held);
@@ -326,7 +326,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
     // given up), and the first error goes on.
     const givenBack = await giveBack(context, held).then(() => true, () => false);
     if (givenBack && resumed === null && held.standing === 0) noteUnfinished(context, before);
-    if (warehousePlot !== null) await settleWarehouse(context, warehousePlot, held.standing === plan.batches.length).catch(() => undefined);
+    if (warehousePlot !== null) await settleWarehouse(context, warehousePlot, held.standing === plan.batches.length).catch((dropped: unknown) => context.villageMove?.warehouse?.dropped(dropped));
     throw error;
   }
   if (warehousePlot !== null) await settleWarehouse(context, warehousePlot, held.standing === plan.batches.length);

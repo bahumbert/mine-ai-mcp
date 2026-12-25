@@ -329,6 +329,8 @@ export interface WorkInput {
   readonly villageMove?: import("./village/move.ts").MoveLines;
   /** Building the village warehouse is offered (collaboration S3 D1): the places for it, named in the prompt. */
   readonly villageWarehouse?: import("./village/build-as.ts").WarehouseLines;
+  /** A shared warehouse it may store in (collaboration S3 D3): `store_items` is offered with no home, and its fact line shown. */
+  readonly sharedWarehouse?: import("./village/warehouse.ts").SharedWarehouse;
   /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
   readonly claims?: readonly SignClaimFact[];
   /** Steps taken for this objective, oldest first (the last few). */
@@ -341,7 +343,7 @@ export interface WorkInput {
   readonly earlierFailures?: readonly EarlierFailure[];
   /** It owns a house with temporary parts: only then is `improve_house` offered in the skill list. */
   readonly ownsTemporaryHouse?: boolean;
-  /** It has a home record: only then is `store_items` offered in the skill list. */
+  /** It has a home record: then `store_items` is offered in the skill list (also with `sharedWarehouse`). */
   readonly hasHome?: boolean;
   /** Whether its own house or known farm allows farming to be offered. */
   readonly farmOffered?: boolean;

@@ -11,6 +11,7 @@ import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { houseBox } from "../building/house-site.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
+import { warehouseMember } from "../village/village-fixtures.test.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
 
 const DOOR: Position = { x: 0, y: 64, z: 0 };
@@ -409,4 +410,142 @@ test("a placing that fails after some items went in, a chest placed and left emp
   const noCell = await store(crowded, [{ item: "cobblestone" }]);
   assert.equal(noCell.status, "failed");
   assert.match(detailOf(noCell), /^no free cell in your home to put the chest on: .*; stored 64 cobblestone in your home chest at x=-1 y=64 z=-1 first; still carrying 64 cobblestone/u);
+});
+
+// The village's shared warehouse (`to: "warehouse"`, collaboration S3 D3): its chests are read from the world.
+
+/** Ayla's warehouse with these containers standing at its middle's north, her bag and the game's answers. */
+function shared(inventory: CarriedStack[], chests: readonly Position[] = [{ x: 1, y: 64, z: 14 }], options: Parameters<typeof warehouseMember>[0] = {}) {
+  const { world, ayla } = warehouseMember(options);
+  const runtime = ayla.runtime;
+  runtime.snapshot = { ...runtime.snapshot, inventory, chestItem: "chest" };
+  playTheGame(runtime);
+  for (const chest of chests) runtime.world.set(`${chest.x},${chest.y},${chest.z}`, "chest");
+  return { world, ayla, runtime };
+}
+
+async function storeShared(bot: ReturnType<typeof shared>, items: unknown[], extra: { signal?: AbortSignal } = {}): Promise<SkillResult> {
+  const step = stepSchema.parse({ skill: "store_items", items, to: "warehouse" });
+  const { ayla, runtime } = bot;
+  return runStep(step, contextFor(runtime, { self: "Ayla", areas: ayla.memory.areas, villageMove: ayla.controller, home: () => ayla.memory.home, ...extra }));
+}
+
+const storedIn = (bot: ReturnType<typeof shared>) => bot.ayla.built.filter((event) => event.event === "stored_warehouse");
+
+test("to \"home\" sends what a step with no \"to\" sends", async () => {
+  const plain = homeRuntime([COBBLE(64)]);
+  const named = homeRuntime([COBBLE(64)]);
+  const asked = await store(plain, [{ item: "cobblestone" }]);
+  const home = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }], to: "home" }), contextFor(named, { self: "Ayla", home: () => HOME }));
+  assert.deepEqual(home, asked);
+  assert.deepEqual(named.submitted, plain.submitted);
+});
+
+test("to \"warehouse\" with none ready in this dimension, or by a mover, is refused before any action", async () => {
+  const none = shared([COBBLE(64)]);
+  none.ayla.memory.villagePlaces = null;
+  const unready = shared([COBBLE(64)], undefined, { ready: false });
+  const elsewhere = shared([COBBLE(64)], undefined, { dimension: "minecraft:the_nether" });
+  const mover = shared([COBBLE(64)]);
+  mover.ayla.controller.load({ pending: { partner: "Theo", role: "mover", door: null, at: "2026-12-24T12:00:00.000Z" }, refusedBy: null });
+  for (const bot of [none, unready, elsewhere, mover]) {
+    assert.deepEqual(await storeShared(bot, [{ item: "cobblestone" }]), { status: "failed", detail: "you know no shared warehouse: leave \"to\" out to store at home" });
+    assert.deepEqual(bot.runtime.submitted, [], "no walk, no deposit");
+  }
+});
+
+test("to \"warehouse\" walks to its door and deposits into the chest standing there though no chest row is known; the members are told what it stored", async () => {
+  const bot = shared([COBBLE(64)]);
+  const result = await storeShared(bot, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(tools(bot.runtime), ["navigate", "use_container"]);
+  assert.deepEqual(calls(bot.runtime, "navigate"), [{ x: 0, y: 64, z: 17, range: 1 }]);
+  assert.deepEqual(calls(bot.runtime, "use_container"), [{ ...DEPOSIT, x: 1, y: 64, z: 14, items: [{ item_name: "cobblestone", count: 64 }] }]);
+  assert.match(detailOf(result), /^stored 64 cobblestone in the shared warehouse chest at x=1 y=64 z=14/u);
+  assert.deepEqual(bot.world.board.cardOf("Theo", "Ayla")?.stored, [{ item: "cobblestone", count: 64 }]);
+  assert.equal(storedIn(bot).length, 1);
+});
+
+test("a full warehouse chest is followed by the carried chest placed at a template spot, then by the deposit there", async () => {
+  const bot = shared([COBBLE(64), CHEST_STACK]);
+  failInTurn(bot.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);
+  const result = await storeShared(bot, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(tools(bot.runtime), ["navigate", "use_container", "place_block", "use_container"]);
+  const placed = calls(bot.runtime, "place_block")[0]!;
+  assert.ok(Math.abs(Number(placed.x)) <= 1 && Number(placed.z) >= 14 && Number(placed.z) <= 16, `inside the house: ${JSON.stringify(placed)}`);
+  assert.match(detailOf(result), /; placed it there/u);
+});
+
+test("full chests with no chest carried, and no chest at all, say what to get; a refusal is reported", async () => {
+  const full = shared([COBBLE(64)]);
+  failInTurn(full.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);
+  const refused = await storeShared(full, [{ item: "cobblestone" }]);
+  assert.equal(refused.status, "failed");
+  assert.match(detailOf(refused), /^no chest in the shared warehouse took them and you carry none \(\[CONTAINER_BATCH_INCOMPLETE\] the chest is full\): get_items chest makes one/u);
+  assert.equal("noFreeCell" in refused, false);
+  assert.equal(storedIn(full).length, 0);
+  const empty = await storeShared(shared([COBBLE(64)], []), [{ item: "cobblestone" }]);
+  assert.match(detailOf(empty), /^no chest in the shared warehouse took them and you carry none \(no chest stands there\): get_items chest makes one/u);
+});
+
+test("a chest gone from the warehouse is reported and the next one takes the items", async () => {
+  const bot = shared([COBBLE(64)], [{ x: -1, y: 64, z: 14 }, { x: 1, y: 64, z: 14 }]);
+  failInTurn(bot.runtime, "use_container", ["[CONTAINER_NOT_PRESENT] no container at that cell"]);
+  const result = await storeShared(bot, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(calls(bot.runtime, "use_container").map((call) => call.x), [-1, 1]);
+});
+
+test("with no spot left in the warehouse the refusal says so and never keeps noFreeCell for the home", async () => {
+  const bot = shared([COBBLE(64), CHEST_STACK], []);
+  for (let x = -6; x <= 6; x += 1) for (let z = 11; z <= 23; z += 1) bot.runtime.world.set(`${x},64,${z}`, "white_bed");
+  const result = await storeShared(bot, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /^no free cell in the shared warehouse to put the chest on: clear a floor cell there, or store at home \(leave "to" out\)/u);
+  assert.equal("noFreeCell" in result, false);
+  assert.deepEqual(tools(bot.runtime), ["navigate"]);
+});
+
+test("a stop on the walk to the warehouse or during a deposit ends the step with nothing more sent", async () => {
+  const cases: { tool: ForegroundTool; sent: ForegroundTool[] }[] = [{ tool: "navigate", sent: ["navigate"] }, { tool: "use_container", sent: ["navigate", "use_container"] }];
+  for (const { tool, sent } of cases) {
+    const bot = shared([COBBLE(64)], [{ x: -1, y: 64, z: 14 }, { x: 1, y: 64, z: 14 }]);
+    const result = await storeShared(bot, [{ item: "cobblestone" }], { signal: abortAt(bot.runtime, tool, "success") });
+    assert.deepEqual(result, { status: "stopped" }, tool);
+    assert.deepEqual(tools(bot.runtime), sent, tool);
+    // What the stopped deposit had moved is in the chest: journalled and told like any store.
+    assert.equal(storedIn(bot).length, tool === "use_container" ? 1 : 0, tool);
+  }
+});
+
+test("a chest placed in the warehouse and left empty by a stop is the next store's chest", async () => {
+  const bot = shared([COBBLE(64), CHEST_STACK], []);
+  assert.deepEqual(await storeShared(bot, [{ item: "cobblestone" }], { signal: abortAt(bot.runtime, "place_block", "success") }), { status: "stopped" });
+  const placed = calls(bot.runtime, "place_block")[0]!;
+  bot.runtime.world.set(`${placed.x},${placed.y},${placed.z}`, "chest");
+  const before = bot.runtime.submitted.length;
+  const again = await storeShared(bot, [{ item: "cobblestone" }]);
+  assert.equal(again.status, "done", detailOf(again));
+  assert.deepEqual(bot.runtime.submitted.slice(before).map((call) => [call.tool, call.input.x]), [["navigate", 0], ["use_container", placed.x]]);
+});
+
+test("a bot with a warehouse and no home is never told to store at home", async () => {
+  const homeless = (bot: ReturnType<typeof shared>) => { bot.ayla.memory.home = null; return bot; };
+  const unnamed = homeless(shared([COBBLE(64)]));
+  const atHome = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }] }), contextFor(unnamed.runtime, { self: "Ayla", areas: unnamed.ayla.memory.areas, villageMove: unnamed.ayla.controller, home: () => null }));
+  assert.match(detailOf(atHome), /^you have no home: add "to":"warehouse" to store in your village's shared warehouse/u);
+  const none = homeless(shared([COBBLE(64)]));
+  none.ayla.memory.villagePlaces = null;
+  assert.equal(detailOf(await storeShared(none, [{ item: "cobblestone" }])), "you know no shared warehouse, and you have no home: build your own house or set_home first");
+  const crowded = homeless(shared([COBBLE(64), CHEST_STACK], []));
+  for (let x = -6; x <= 6; x += 1) for (let z = 11; z <= 23; z += 1) crowded.runtime.world.set(`${x},64,${z}`, "white_bed");
+  assert.match(detailOf(await storeShared(crowded, [{ item: "cobblestone" }])), /^no free cell in the shared warehouse to put the chest on: clear a floor cell there(;|$)/u);
+});
+
+test("the shared warehouse's full text offers to take from its chests only when one stands there", async () => {
+  const bot = shared([COBBLE(64), CHEST_STACK], [{ x: 1, y: 64, z: 14 }]);
+  for (let x = -6; x <= 6; x += 1) for (let z = 11; z <= 23; z += 1) if (x !== 1 || z !== 14) bot.runtime.world.set(`${x},64,${z}`, "white_bed");
+  failInTurn(bot.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);
+  assert.match(detailOf(await storeShared(bot, [{ item: "cobblestone" }])), /^no free cell in the shared warehouse to put the chest on: take something out of its chests, or store at home \(leave "to" out\)/u);
 });
