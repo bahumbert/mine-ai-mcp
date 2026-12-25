@@ -86,7 +86,7 @@ export class VillageKnowledge {
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
     return this.deps.memory.areas.flatMap((area) => {
       const plot = area.village === true ? plotOf(area) : undefined;
-      if (plot === undefined || plot.kind === "home" || !members.some((member) => sameOwner(member, area.owner)) || !sameDimension(area, dimension)) return [];
+      if (plot === undefined || plot.kind === "home" || plot.kind === "warehouse" || !members.some((member) => sameOwner(member, area.owner)) || !sameDimension(area, dimension)) return [];
       return [{ kind: plot.kind, centre: plot.centre, owner: area.owner }];
     });
   }
@@ -98,7 +98,7 @@ export class VillageKnowledge {
     const worked = home === null ? null : new Set(workedPlots(memory.areas, self, home.dimension, home).map((plot) => plot.regionId));
     return memory.areas.flatMap((area) => {
       const plot = plotOf(area);
-      if (plot === undefined || plot.kind === "home" || !sameOwner(area.owner, self)) return [];
+      if (plot === undefined || plot.kind === "home" || plot.kind === "warehouse" || !sameOwner(area.owner, self)) return [];
       if (worked === null ? !sameDimension(area, this.view().dimension) : !worked.has(plot.regionId)) return [];
       return [{ kind: plot.kind, centre: plot.centre, owner: self }];
     });

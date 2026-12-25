@@ -3,6 +3,7 @@ import type { LevelOptions, Zone } from "../building/terrain.ts";
 import { farmPlot, type FarmSize } from "../farming/plot.ts";
 import { isSoil as farmSoil, type TillFacts } from "../farming/site.ts";
 import type { Position } from "../runtime-client.ts";
+import type { SurveyKind } from "./spot-work.ts";
 
 /**
  * The one levelling call of a build on a plot, shared by the skill and the survey, so the work the model reads is the
@@ -10,8 +11,9 @@ import type { Position } from "../runtime-client.ts";
  * as today's farm call plus the lower rule on the water's row (amendment a2 D2; `isSoil` defaults to farmland or a block
  * of the `dirt` tag). pen: the 13 x 13 columns centred on the middle at size 9 (the fence box of `planPenAround` plus the
  * row outside it: `floor((size + 1) / 2) + 1` from the middle), level = middle.y, options `{ below: 1 }`.
+ * warehouse: levelled flat like a pen (no water, no soil test; collaboration S3 Task 1 gives it the pen's shape).
  */
-export function buildLevel(kind: "farm" | "pen", centre: Position, size: number, isSoil?: (name: string, tags: readonly string[]) => boolean): {
+export function buildLevel(kind: SurveyKind, centre: Position, size: number, isSoil?: (name: string, tags: readonly string[]) => boolean): {
   readonly zone: Zone;
   readonly level: number;
   readonly options: LevelOptions & { readonly fillWith?: string };

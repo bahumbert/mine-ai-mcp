@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { BlockCorner, ProtectedRegion, ReleasedSeen } from "../world/protected-regions.js";
-import type { PlotKind } from "../world/plots.js";
+import { PLOT_KINDS, type PlotKind } from "../world/plots.js";
 import type { BotDataOperation } from "./bot-data-operations.js";
 import { BotDataWorkerLost } from "./bot-data-worker-lost.js";
 import { dataVersionOp } from "./operations/places.js";
@@ -75,7 +75,7 @@ const rowSchema = z.object({
   max_z: z.number().int(),
   owner: z.string().min(1),
   label: z.string().min(1),
-  plot_kind: z.enum(["home", "farm", "pen"]).nullable(),
+  plot_kind: z.enum(PLOT_KINDS).nullable(),
   centre_x: z.number().int().nullable(),
   centre_y: z.number().int().nullable(),
   centre_z: z.number().int().nullable(),

@@ -3,10 +3,12 @@
  * decision for a new plot. Pure, imports only types: the store and the brain's fake both run `decidePlot`, so a
  * refusal cannot differ between them.
  */
-export type PlotKind = "home" | "farm" | "pen";
+/** Every plot kind: the one list the protect_region input, the answers' schemas and the store's row enum are made from. The SQL CHECK in `bot-data.sql` repeats it by hand: keep the two in step (a migration widens the CHECK). */
+export const PLOT_KINDS = ["home", "farm", "pen", "warehouse"] as const;
+export type PlotKind = (typeof PLOT_KINDS)[number];
 
-/** Side of each plot on x and z, odd so that every plot has a middle block (ADR-035). */
-export const PLOT_SIDE: Readonly<Record<PlotKind, number>> = { home: 21, farm: 13, pen: 15 };
+/** Side of each plot on x and z, odd so that every plot has a middle block (ADR-035); a warehouse is 13 (collaboration S3). */
+export const PLOT_SIDE: Readonly<Record<PlotKind, number>> = { home: 21, farm: 13, pen: 15, warehouse: 13 };
 /** Rows of a plot below and above its centre's row (the door, the water, the pen's middle). */
 export const PLOT_BELOW = 4;
 export const PLOT_ABOVE = 10;

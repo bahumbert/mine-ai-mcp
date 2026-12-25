@@ -12,12 +12,13 @@ import {
   sharedSide,
   type LandRow,
   type PlotCentre,
+  type PlotKind,
 } from "./plots.js";
 
 const DIMENSION = "overworld";
 
 /** A stored plot row of `kind` on `centre`, as the store reads it (box from the plot rule). */
-function plotRow(regionId: number, kind: "home" | "farm" | "pen", centre: PlotCentre, owner: string, landId: number | null): LandRow {
+function plotRow(regionId: number, kind: PlotKind, centre: PlotCentre, owner: string, landId: number | null): LandRow {
   const box = plotBox(kind, centre);
   return { regionId, dimension: DIMENSION, owner, min: box.min, max: box.max, plot: { kind, centre }, landId };
 }
@@ -27,11 +28,16 @@ function boxRow(regionId: number, owner: string, min: PlotCentre, max: PlotCentr
   return { regionId, dimension: DIMENSION, owner, min, max, landId };
 }
 
-test("every plot side is odd, so a plot has a middle block", () => {
-  assert.deepEqual(PLOT_SIDE, { home: 21, farm: 13, pen: 15 });
+test("every plot side is odd, so a plot has a middle block; a warehouse is 13 wide with the same rows", () => {
+  assert.deepEqual(PLOT_SIDE, { home: 21, farm: 13, pen: 15, warehouse: 13 });
   assert.equal(plotHalf("home"), 10);
   assert.equal(plotHalf("farm"), 6);
   assert.equal(plotHalf("pen"), 7);
+  assert.equal(plotHalf("warehouse"), 6);
+  assert.deepEqual(plotBox("warehouse", { x: 0, y: 64, z: 0 }), {
+    min: { x: -6, y: 60, z: -6 },
+    max: { x: 6, y: 74, z: 6 },
+  });
 });
 
 test("a plot's box spans its side on x and z, and rows below and above its centre", () => {
@@ -298,4 +304,34 @@ test("a seen farm or pen touching no plot of its owner is a land of its own; a t
   const aylaHome = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla", null);
   assert.deepEqual(decidePlot([aylaHome], ask("farm", 17, true)), { kind: "create", box: plotBox("farm", { x: 17, y: 64, z: 0 }), landId: 1 });
   assert.deepEqual(decidePlot([boHome], ask("farm", 12, true)), { kind: "plot_overlap", row: boHome }, "contact is skipped, overlap is not");
+});
+
+test("a warehouse ask: touching its land or a village plot is created, apart is not_touching, overlap is plot_overlap; a farm joins a warehouse of its land", () => {
+  const rows = [plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null)];
+  const askAt = (x: number, z: number) => ({ dimension: DIMENSION, owner: "Ann", kind: "warehouse" as const, centre: { x, y: 64, z } });
+  // The home's east side is at x 10: a warehouse at x 17 touches it (its west side at x 11), along its whole length.
+  assert.deepEqual(decidePlot(rows, askAt(17, 0)), { kind: "create", box: plotBox("warehouse", { x: 17, y: 64, z: 0 }), landId: 1 });
+  assert.deepEqual(decidePlot(rows, askAt(17, 13)), { kind: "create", box: plotBox("warehouse", { x: 17, y: 64, z: 13 }), landId: 1 }, "4 blocks");
+  assert.deepEqual(decidePlot(rows, askAt(17, 14)), { kind: "not_touching" }, "3 blocks");
+  assert.deepEqual(decidePlot(rows, askAt(18, 0)), { kind: "not_touching" }, "a gap of 1");
+  assert.deepEqual(decidePlot(rows, askAt(12, 0)), { kind: "plot_overlap", row: rows[0] }, "overlapping the home");
+  // Dirk's warehouse touches a village plot of Ayla's (flagged village) and not a plot of Tom's, which nobody flagged.
+  const farm = { x: 17, y: 64, z: 0 };
+  const village = { ...plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla", null), village: true };
+  assert.deepEqual(decidePlot([village], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", kind: "warehouse", centre: farm }), {
+    kind: "create",
+    box: plotBox("warehouse", farm),
+    landId: 1,
+  });
+  const tomHome = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Tom", null);
+  assert.deepEqual(decidePlot([tomHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", kind: "warehouse", centre: farm }), {
+    kind: "not_touching",
+  });
+  // A farm touching the warehouse joins its land, as it joins a farm.
+  const withWarehouse = [rows[0], plotRow(2, "warehouse", { x: 17, y: 64, z: 0 }, "Ann", 1)];
+  assert.deepEqual(decidePlot(withWarehouse, { dimension: DIMENSION, owner: "Ann", kind: "farm", centre: { x: 30, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("farm", { x: 30, y: 64, z: 0 }),
+    landId: 1,
+  });
 });

@@ -278,7 +278,7 @@ test("an old database gets the plot columns and keeps its rows", async (t) => {
     assert.equal(row !== undefined && "plot" in row, false, "a row without a plot has no plot key");
     assert.throws(() => migrated.transaction((db) => db.exec(
       "INSERT INTO protected_regions (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, plot_kind) VALUES ('overworld', 0, 64, 0, 1, 64, 1, 'Ayla', 'x', 'r', 'Ayla', 't', 'mine')",
-    )), "plot_kind takes home, farm or pen only");
+    )), "plot_kind takes home, farm, pen or warehouse only");
   }
 });
 

@@ -16,7 +16,7 @@ import {
 
 export type SafeZone = { readonly kind: "region"; readonly region: ProtectedRegion };
 
-/** The safe zone holding the cell (any owner's region, the bot's own included but not its farm or pen plots, nor a village farm plot of another member), or null. */
+/** The safe zone holding the cell (any owner's region, the bot's own included but not its farm, pen or warehouse plots, nor a village farm plot of another member), or null. */
 export function safeZoneAt(bot: Bot, cell: BlockCorner): SafeZone | null {
   const region = safeZoneRegionAt(bot, cell);
   return region === null ? null : { kind: "region", region };

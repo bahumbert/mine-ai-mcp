@@ -74,7 +74,7 @@ export class VillageRows {
     if (!sameDimensionName(card.dimension, dimension)) return;
     for (const row of [...this.deps.memory.areas]) {
       const { plot } = row;
-      if (row.village !== true || row.seen === true || plot === undefined || plot.kind === "home" || !sameOwner(row.owner, card.owner) || !sameDimension(row, dimension)) continue;
+      if (row.village !== true || row.seen === true || plot === undefined || (plot.kind !== "farm" && plot.kind !== "pen") || !sameOwner(row.owner, card.owner) || !sameDimension(row, dimension)) continue;
       if (!card.plots.some((told) => sameOwner(told.owner, row.owner) && told.kind === plot.kind && sameCentre(told.centre, plot.centre))) await this.release(row);
     }
   }

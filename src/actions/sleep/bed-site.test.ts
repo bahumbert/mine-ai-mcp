@@ -101,7 +101,7 @@ for (const tps of RATES) {
     assertNoSafeZone(h, result, "open ground");
     assert.equal(
       failure(result),
-      "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground; " +
+      "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm, pen or warehouse plot) or in a closed pocket underground; " +
         "none of the 960 footprints within 4 blocks is one (320 blocked, 320 without a full block under, 316 outside a safe zone, 4 in my body). " +
         "Go into such a safe zone and call sleep again; or, outside another owner's region, stand in a roofed hole one block wide and two high " +
         "with a space two long and two high beside your feet, closed all round by full blocks that do not fall, and call sleep again.",

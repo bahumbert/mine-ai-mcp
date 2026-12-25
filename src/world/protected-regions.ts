@@ -343,7 +343,7 @@ export function anyRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null
 }
 
 /**
- * The first row holding the cell that is a bed's safe zone: any row but the bot's own farm and pen plots, whose open
+ * The first row holding the cell that is a bed's safe zone: any row but the bot's own farm, pen and warehouse plots, whose open
  * ground is no shelter (review 2026-12-22 SF1), and a village farm plot (`isCommunity`). Their built boxes, the home
  * plot and other owners' rows still count.
  */

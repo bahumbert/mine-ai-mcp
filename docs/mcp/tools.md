@@ -497,7 +497,7 @@ Protect a box of blocks in the current dimension from this bot's own digging and
 scaffolding: every route refuses to break or place a block inside it, `collect_block`
 never takes a block inside it (the refusal reason names the region), and walking
 through and opening doors stay allowed. Give `corner_a` and `corner_b`, or `center`
-and `radius` (0-31), or a `plot`: `kind` home, farm or pen, and `center`; the plot's box
+and `radius` (0-31), or a `plot`: `kind` home, farm, pen or warehouse, and `center`; the plot's box
 follows from the kind. A box may name a `land` (the region id of its plot): it is built
 on that land and must lie in its plot's columns. Each side is at most 64 blocks and at
 most 64 lands exist; a built box takes no land. `owner` is whose build it is (a player's
@@ -509,7 +509,7 @@ cells on a village plot's outer columns (its `village_wall` input). With the hos
 also respects the regions the other bots stored (read from their bot-data files every
 5 s, named "<bot>'s protected area" with no id), whoever the `owner` is. The same box for the same
 owner returns the existing region with `created: false`. Errors: `[REGION_TOO_LARGE]`,
-`[LAND_LIMIT_REACHED]`, `[PLOT_OVERLAP]`, `[PLOT_NOT_TOUCHING]` (a farm or pen must touch
+`[LAND_LIMIT_REACHED]`, `[PLOT_OVERLAP]`, `[PLOT_NOT_TOUCHING]` (a farm, pen or warehouse must touch
 a plot of its land along at least 4 blocks of a side), `[BUILT_BOX_OUTSIDE_PLOT]`.
 Regions persist in `main.protected_regions`. A call cancelled before the store answered
 returns `cancelled`: the region may have been stored. Runs beside the
@@ -1483,7 +1483,7 @@ with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
 `[BED_NIGHT_NOT_OVER]`: still in bed when the wait ended). The wait counts
 server ticks, so a slow server gets the same game time.
 A carried bed is placed only inside a
-safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground;
+safe zone (a protected region you may build in, not your own farm, pen or warehouse plot) or in a closed pocket underground;
 elsewhere the call uses a free bed standing in a safe zone, else answers `[BED_NO_SAFE_ZONE]`. Inside the bot's own home
 plot the bed is placed only where the bot can see the floor under its foot, never through a wall or a shut door; it walks
 a few steps once when that is needed, and the refusal counts such ground `out of sight`. Before it sleeps in a bed it

@@ -50,3 +50,15 @@ test("an untold farm and pen of Ayla are released; her told farm, seen farm, hom
   await rows.writeCards(DIM, () => ({ owners: ["Ayla"], moveTo: null }));
   assert.deepEqual(areas.map((area) => area.regionId), [1, 4, 5, 6, 7, 8], "the untold farm (2) and pen (3) are released, the rest stay");
 });
+
+test("a village warehouse of Ayla stays when a card that lists no plot is told: a card carries farms and pens only", async () => {
+  const runtime = new FakeRuntime();
+  const warehouse = plotRow(1, "warehouse", { x: 20, y: 64, z: 0 }, "Ayla", { village: true });
+  const areas = [warehouse];
+  runtime.areas.push(...areas);
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+  board.tell("Ayla", "Dirk", { owner: "Ayla", dimension: DIM, door: null, temporary: false, houses: [], plots: [] });
+  const rows = rowsOver(areas, runtime, board);
+  await rows.writeCards(DIM, () => ({ owners: ["Ayla"], moveTo: null }));
+  assert.deepEqual(areas.map((area) => area.regionId), [1], "the warehouse (1) is not a farm or pen the card left out, so it stays");
+});

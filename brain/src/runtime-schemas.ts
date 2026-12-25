@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { blockKindSchema } from "./runtime-blocks.ts";
 import { errorCode } from "./runtime-errors.ts";
+import { PLOT_KINDS } from "../../src/world/plots.ts";
 import { positionSchema } from "./status-schema.ts";
 
 /** The part of a tool's JSON input schema that tells the values a property accepts. */
@@ -57,7 +58,7 @@ const areaSchema = z.object({
   min: positionSchema,
   max: positionSchema,
   dimension: z.string().optional(),
-  plot: z.object({ kind: z.enum(["home", "farm", "pen"]), centre: positionSchema }).optional(),
+  plot: z.object({ kind: z.enum(PLOT_KINDS), centre: positionSchema }).optional(),
   landId: z.number().nullish(),
   /** A village row (collaboration S1): the store sends the flag only when it is set. */
   village: z.boolean().optional(),

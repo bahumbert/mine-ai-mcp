@@ -234,8 +234,43 @@ const seenStep: MigrationStep = {
   },
 };
 
+const PROTECTED_REGION_COLUMNS =
+  "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, plot_kind, centre_x, centre_y, centre_z, land_id, village, seen";
+const RELEASED_SEEN_COLUMNS = "released_id, dimension, plot_kind, centre_x, centre_y, centre_z, owner";
+
+/**
+ * The warehouse plot kind (collaboration S3): the `plot_kind` check of `protected_regions` and `released_seen` takes
+ * `warehouse`. SQLite cannot change a CHECK, so both tables are rebuilt: the old ones are renamed aside, the latest schema
+ * creates the new ones (with the views, which the rename would otherwise re-check), and every row is copied with its ids.
+ */
+const warehouseKindStep: MigrationStep = {
+  version: 8,
+  name: "warehouse-kind",
+  up(database) {
+    dropViews(database);
+    database.exec("DROP INDEX IF EXISTS released_seen_key");
+    database.exec("ALTER TABLE protected_regions RENAME TO protected_regions_before_warehouse");
+    database.exec("ALTER TABLE released_seen RENAME TO released_seen_before_warehouse");
+    database.exec(BOT_DATA_SCHEMA);
+    const counts = {
+      regions: countRows(database, "protected_regions_before_warehouse"),
+      released: countRows(database, "released_seen_before_warehouse"),
+    };
+    database.exec(`
+      INSERT INTO protected_regions (${PROTECTED_REGION_COLUMNS}) SELECT ${PROTECTED_REGION_COLUMNS} FROM protected_regions_before_warehouse;
+      INSERT INTO released_seen (${RELEASED_SEEN_COLUMNS}) SELECT ${RELEASED_SEEN_COLUMNS} FROM released_seen_before_warehouse;
+      DROP TABLE protected_regions_before_warehouse;
+      DROP TABLE released_seen_before_warehouse;`);
+    return counts;
+  },
+};
+
+function countRows(database: DatabaseSync, table: string): number {
+  return Number((database.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
+}
+
 export const BOT_DATA_STEPS: readonly MigrationStep[] = [
-  baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep, landPlotsStep, villageStep, seenStep,
+  baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep, landPlotsStep, villageStep, seenStep, warehouseKindStep,
 ];
 
 /** Whether the table exists and lacks the column. */

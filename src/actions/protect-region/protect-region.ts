@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import type { PlotOutcome, ProtectOutcome, ProtectedRegionStore } from "../../bot-data/protected-regions.js";
 import { StoreWriteCut, waitForStore } from "../../bot-data/store-wait.js";
-import { sameOwner } from "../../world/plots.js";
+import { sameOwner, type PlotKind } from "../../world/plots.js";
 import { describeProtectedRegion, ownerWords } from "../../world/protected-regions.js";
 import { defineAction } from "../action.js";
 import {
@@ -47,7 +47,7 @@ function boxResult(outcome: ProtectOutcome): ProtectRegionResult {
   }
 }
 
-function plotResult(outcome: PlotOutcome, plotKind: "home" | "farm" | "pen"): ProtectRegionResult {
+function plotResult(outcome: PlotOutcome, plotKind: PlotKind): ProtectRegionResult {
   switch (outcome.kind) {
     case "created":
     case "existing":

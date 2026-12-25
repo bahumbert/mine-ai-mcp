@@ -100,6 +100,18 @@ test("protecting stores the region for this bot by default, again returns it, an
   assert.deepEqual(regions.list(), []);
 });
 
+test("protect_region stores a warehouse plot and reads it back", async (t) => {
+  const { bot } = createFakeBot({ username: "Ayla" });
+  const regions = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  const protect = createProtectRegionAction(bot, regions);
+  const run = (input: unknown) => protect.execute(protect.parse(input), {});
+
+  assert.equal((await run({ plot: { kind: "home", center: { x: 0, y: 64, z: 0 } }, label: "Ayla's home", reason: "mine" })).status, "succeeded");
+  const made = await run({ plot: { kind: "warehouse", center: { x: 17, y: 64, z: 0 } }, label: "store", reason: "shared" });
+  assert.equal(made.status === "succeeded" && made.region?.plot?.kind, "warehouse");
+  assert.equal(regions.list()[1]?.plot?.kind, "warehouse");
+});
+
 test("a village region of another member is stored flagged; village over the bot's own name, or with no owner, is refused", async (t) => {
   const { bot } = createFakeBot({ username: "Ayla" });
   const regions = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
@@ -184,7 +196,7 @@ test("a plot refusal names what blocks it and the next step, and a built box nam
   });
   assert.deepEqual(await run({ corner_a: { x: -2, y: 63, z: -2 }, corner_b: { x: 2, y: 70, z: 2 }, land: 99, label: "shed", reason: "mine" }), {
     status: "failed", created: false, region: null,
-    error: "[BUILT_BOX_OUTSIDE_PLOT] #99 is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.",
+    error: "[BUILT_BOX_OUTSIDE_PLOT] #99 is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.",
   });
   const built = await run({ corner_a: { x: -2, y: 63, z: -2 }, corner_b: { x: 2, y: 70, z: 2 }, land: 1, label: "shed", reason: "mine" });
   assert.equal(built.status === "succeeded" && built.region?.landId, 1);

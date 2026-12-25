@@ -63,3 +63,19 @@ test("a protect_region answer carries the seen flag of its row; an ordinary answ
   const ordinary = await regionOutcome(Promise.resolve({ result: { status: "succeeded", region } }));
   assert.equal(ordinary.status === "succeeded" && "seen" in ordinary.area, false);
 });
+
+test("a protect_region answer of a warehouse plot parses through the answer schema (S3 Task 1)", async () => {
+  const warehouse = {
+    regionId: 6,
+    dimension: "overworld",
+    owner: "Ayla",
+    label: "Ayla's warehouse",
+    min: { x: 11, y: 60, z: -6 },
+    max: { x: 23, y: 74, z: 6 },
+    plot: { kind: "warehouse", centre: { x: 17, y: 64, z: 0 } },
+    landId: 1,
+  };
+  const outcome = await regionOutcome(Promise.resolve({ result: { status: "succeeded", region: warehouse } }));
+  assert.equal(outcome.status, "succeeded");
+  assert.equal(outcome.status === "succeeded" && outcome.area.plot?.kind, "warehouse");
+});

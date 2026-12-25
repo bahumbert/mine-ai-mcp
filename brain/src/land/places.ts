@@ -1,4 +1,4 @@
-// Where a new farm or pen plot goes: the places beside each plot of a land, their judged work and the room line, and `findPlot`,
+// Where a new farm, pen or warehouse plot goes (any non-home kind): the places beside each plot of a land, their judged work and the room line, and `findPlot`,
 // which picks the spot a wish names. The plot rows and lands are `plots.ts`, the farm's land and whose it is `farm-land.ts`;
 // the reservation is `reserve.ts`.
 import { PLOT_CONTACT, plotBox, plotHalf, sameOwner, sharedSide, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
@@ -189,7 +189,7 @@ export function noRoomWhy(self: string | undefined, inTheWay: RoomBlockers, clai
   }
   if (inTheWay.zones.length > 0) {
     const owners = inTheWay.zones.filter((base, index) => inTheWay.zones.findIndex((other) => sameOwner(other.owner, base.owner)) === index).map((base) => `${JSON.stringify(base.owner)}'s land`);
-    parts.push(`too close to ${owners.join(" and ")} (a new farm or pen keeps ${ZONE_KEEP_DISTANCE} free blocks from it)`);
+    parts.push(`too close to ${owners.join(" and ")} (a new farm, pen or warehouse keeps ${ZONE_KEEP_DISTANCE} free blocks from it)`);
   }
   return parts.length === 0 ? "" : `; ${parts.join("; ")}`;
 }
@@ -287,6 +287,7 @@ function nearestOrder(standing: Position): SpotOrder {
 const NO_ROOM_STEP: Record<Exclude<PlotKind, "home">, string> = {
   farm: "build a house on open ground, a farm goes beside its land, then send this again there",
   pen: "build a house on open ground and set_home it, a pen goes beside your home's land, then send this again",
+  warehouse: "build a house on open ground, a warehouse goes beside a plot of your land, then send this again there",
 };
 
 /** The spots a wish gets, or the refusal with the room line of every place; a named place without a spot takes no other. */

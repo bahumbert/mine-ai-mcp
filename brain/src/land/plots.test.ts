@@ -511,18 +511,18 @@ test("a built box whose land is no plot of its owner is refused: a missing row, 
   const missing = await runtime.protectRegion({ min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house.", land: 99 });
   assert.deepEqual(missing, {
     status: "failed",
-    error: "[BUILT_BOX_OUTSIDE_PLOT] #99 is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.",
+    error: "[BUILT_BOX_OUTSIDE_PLOT] #99 is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.",
   });
   runtime.seedLand({ home: ORIGIN, owner: "Tom" });
   const tomsPlot = await runtime.protectRegion({ min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house.", land: 1 });
   assert.deepEqual(tomsPlot, {
     status: "failed",
-    error: "[BUILT_BOX_OUTSIDE_PLOT] #1 is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.",
+    error: "[BUILT_BOX_OUTSIDE_PLOT] #1 is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.",
   });
   assert.equal(runtime.areas.length, 1);
 });
 
-const NOT_A_PLOT = (id: number) => `[BUILT_BOX_OUTSIDE_PLOT] #${id} is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.`;
+const NOT_A_PLOT = (id: number) => `[BUILT_BOX_OUTSIDE_PLOT] #${id} is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.`;
 const HOUSE_BOX = { min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house." };
 
 test("the fake answers a plot request with the store's texts: overlap with a plot, overlap with another's box, no contact, land limit", async () => {
@@ -984,10 +984,10 @@ test("home places are not bound by the zone: the same home places with and witho
 
 test("a zone's refusal quotes the owner's name the way the farm's sign does: a quote in the name is escaped", () => {
   const inTheWay = { areas: [], boxes: [], zones: [seenBox(41, 'T"om')] };
-  assert.equal(noRoomWhy("Ayla", inTheWay, []), `; too close to "T\\"om"'s land (a new farm or pen keeps 60 free blocks from it)`);
+  assert.equal(noRoomWhy("Ayla", inTheWay, []), `; too close to "T\\"om"'s land (a new farm, pen or warehouse keeps 60 free blocks from it)`);
   // One owner once, however a row spells the name's letters.
   const twice = { ...inTheWay, zones: [seenBox(41, "Tom"), { ...seenBox(41, "tom"), regionId: 3 }] };
-  assert.equal(noRoomWhy("Ayla", twice, []), `; too close to "Tom"'s land (a new farm or pen keeps 60 free blocks from it)`);
+  assert.equal(noRoomWhy("Ayla", twice, []), `; too close to "Tom"'s land (a new farm, pen or warehouse keeps 60 free blocks from it)`);
 });
 
 test("a seen row from x 41 on, 30 free blocks east of the home: the west side and a north spot at x 4 are listed; east and north x 5 are not", () => {
@@ -1024,6 +1024,6 @@ test("rows 30 free blocks from the home on all four sides: no place, 'too close 
   );
   const result = await findPlot(contextFor(runtime), "farm", {}, async () => ({ refused: "not offered" }), false, (inTheWay) => noRoomWhy("self", inTheWay, []));
   assert.ok("refused" in result);
-  assert.match(result.refused, /too close to "Tom"'s land \(a new farm or pen keeps 60 free blocks from it\)/u);
+  assert.match(result.refused, /too close to "Tom"'s land \(a new farm, pen or warehouse keeps 60 free blocks from it\)/u);
   assert.doesNotMatch(result.refused, /in the way/u);
 });
