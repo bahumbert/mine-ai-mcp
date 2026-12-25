@@ -4,6 +4,7 @@ import test from "node:test";
 import { preferencesSchema } from "../persona.ts";
 import { plotRow } from "./wall-fixtures.test.ts";
 import { VillageBoard } from "./board.ts";
+import type { BlockKind } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { wallExtra, wallHint, wallListHost, wallStretchList, type WallHintFacts, type WallListHost } from "./wall-facts.ts";
 import type { WallFacts, WallGate, WallRun } from "./wall-read.ts";
@@ -22,6 +23,14 @@ const gateRun = (id: string, x: number, z: number): WallRun => run(id, "to_build
 /** A wall read with the given gates and runs; complete, and open unless `closed` says otherwise. */
 const wall = (over: Partial<WallFacts> = {}): WallFacts => ({ gates: [], standing: [], runs: [], complete: true, closed: false, old: [], takeDownDue: false, ...over });
 
+/** Game data of the names a test carries, as `blockKinds` answers: a cube, a slab, a fence, fence gates; a sword is no block. */
+const block = (over: Partial<BlockKind> = {}): BlockKind => ({ tool: "pickaxe", solid: true, fullCube: true, harvest: null, tags: [], ...over });
+const KINDS: ReadonlyMap<string, BlockKind | null> = new Map([
+  ["cobblestone", block()], ["dirt", block({ tool: "shovel" })], ["cobblestone_slab", block({ fullCube: false })], ["oak_fence", block({ fullCube: false, tags: ["fences"] })],
+  ["oak_fence_gate", block({ fullCube: false, tags: ["fence_gates"] })], ["spruce_fence_gate", block({ fullCube: false, tags: ["fence_gates"] })], ["stone_sword", null],
+]);
+const kindsOf = async (): Promise<typeof KINDS> => KINDS;
+
 const open: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [run("north 40,12", "to_build"), run("north 42,12", "standing")] }) };
 
 const text = (facts: WallHintFacts): string[] => wallHint(facts).map((line) => line.text);
@@ -37,9 +46,21 @@ test("a persona without the wall skill gets neither the hint nor the list, thoug
   const withoutSkill: WallHintFacts = { member: true, skill: false, wall: open.wall };
   assert.deepEqual(wallHint(withoutSkill), []);
   assert.equal(wallStretchList(withoutSkill, host()), undefined);
-  assert.deepEqual(wallExtra({ memory: withoutSkill, board: undefined, self: "Ayla", areas: [], at: { x: 0, z: 0 }, dimension: "overworld" }), {});
   // The control: the same facts with the skill do give the list line.
   assert.notEqual(wallStretchList({ ...withoutSkill, skill: true }, host()), undefined);
+});
+
+test("with no wall work the work part is empty and no block is looked up: no skill, no member, nothing to build", async () => {
+  const work = async (memory: WallHintFacts) => {
+    const asked: string[][] = [];
+    const part = await wallExtra({ memory, board: undefined, self: "Ayla", areas: [], at: { x: 0, z: 0 }, dimension: "overworld", inventory: [{ name: "cobblestone", count: 64 }], kindsOf: async (names) => (asked.push([...names]), KINDS) });
+    return { part, asked };
+  };
+  for (const memory of [{ ...open, skill: false }, { ...open, member: false }, { member: true, skill: true, wall: wall() }, { member: true, skill: true }]) {
+    assert.deepEqual(await work(memory), { part: {}, asked: [] }, JSON.stringify(memory));
+  }
+  // The control: with work the list is given, the carried kinds looked up.
+  assert.deepEqual((await work(open)).asked, [["cobblestone"]]);
 });
 
 test("a wall with only gaps or unread stretches has nothing to build: no hint", () => {
@@ -48,12 +69,12 @@ test("a wall with only gaps or unread stretches has nothing to build: no hint", 
 
 test("an open wall's stretch to build is one pressing building line, naming it with the blocks it needs", () => {
   const facts: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [stretch("north 40,12", { x: 40, z: 12 }, 7, 14)] }) };
-  assert.deepEqual(wallHint(facts), [{ activities: ["building"], pressing: true, text: "your village's wall is open: 1 stretch to build (north 40,12, needs 14)" }]);
+  assert.deepEqual(wallHint(facts), [{ activities: ["building"], pressing: true, text: "your village's wall is open: 1 stretch to build (north 40,12, takes 14 blocks)" }]);
 });
 
 test("two stretches to build name the first, then '; ..'", () => {
   const two: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [stretch("east 8,3", { x: 8, z: 3 }, 5, 5), stretch("east 8,5", { x: 8, z: 5 }, 4, 4)] }) };
-  assert.deepEqual(text(two), ["your village's wall is open: 2 stretches to build (east 8,3, needs 5; ..)"]);
+  assert.deepEqual(text(two), ["your village's wall is open: 2 stretches to build (east 8,3, takes 5 blocks; ..)"]);
 });
 
 test("gates come first, then the stretches to build, then the partly standing ones; a standing gate is no work", () => {
@@ -62,9 +83,9 @@ test("gates come first, then the stretches to build, then the partly standing on
     skill: true,
     wall: wall({ gates: [gate("gate north 44,12", false)], runs: [run("gate north 44,12", "to_build"), stretch("east 8,3", { x: 8, z: 3 }, 5, 5), stretch("east 8,5", { x: 8, z: 5 }, 4, 2, { partlyStanding: true }), run("east 9,9", "standing")] }),
   };
-  assert.deepEqual(text(facts), ["your village's wall is open: 1 gate to build (gate north 44,12, needs 1), 1 stretch to build (east 8,3, needs 5), 1 partly standing (east 8,5, needs 2)"]);
+  assert.deepEqual(text(facts), ["your village's wall is open: 1 gate to build (gate north 44,12, takes 1 fence gate), 1 stretch to build (east 8,3, takes 5 blocks), 1 partly standing (east 8,5, takes 2 blocks)"]);
   const standing: WallHintFacts = { member: true, skill: true, wall: wall({ gates: [gate("gate north 44,12", true)], runs: [run("gate north 44,12", "standing"), stretch("east 8,3", { x: 8, z: 3 }, 5, 5)] }) };
-  assert.deepEqual(text(standing), ["your village's wall is open: 1 stretch to build (east 8,3, needs 5)"]);
+  assert.deepEqual(text(standing), ["your village's wall is open: 1 stretch to build (east 8,3, takes 5 blocks)"]);
 });
 
 // The work prompt's wall line: the stretches and gates a member may build, gates first then the nearest, at most four.
@@ -87,7 +108,7 @@ test("gates come first, nearest first, then the nearest stretch, whatever the or
       runs: [gateRun("gate north 44,12", 44, 12), gateRun("gate north 20,12", 20, 12), stretch("west 30,0", { x: 30, z: 0 }, 6, 6), stretch("west 1,0", { x: 1, z: 0 }, 6, 6)],
     }),
   };
-  assert.equal(wallStretchList(facts, host()), "gate north 20,12 1 long needs 1; gate north 44,12 1 long needs 1; west 1,0 6 long needs 6; west 30,0 6 long needs 6");
+  assert.equal(wallStretchList(facts, host()), "gate north 20,12 1 long takes 1 fence gate; gate north 44,12 1 long takes 1 fence gate; west 1,0 6 long takes 6 blocks; west 30,0 6 long takes 6 blocks");
 });
 
 test("the stretches to build and the partly standing ones are one list by distance, each measured to its nearer end", () => {
@@ -105,20 +126,20 @@ test("the stretches to build and the partly standing ones are one list by distan
       ],
     }),
   };
-  assert.equal(wallStretchList(facts, host()), "west 0,-7 7 long needs 7; west 0,2 7 long needs 7; west 3,0 6 long needs 6; west 5,0 6 long needs 2; ..");
+  assert.equal(wallStretchList(facts, host()), "west 0,-7 7 long takes 7 blocks; west 0,2 7 long takes 7 blocks; west 3,0 6 long takes 6 blocks; west 5,0 6 long takes 2 blocks; ..");
 });
 
 test("every member whose card loves or dislikes building is named once after the list, holder or not; a neutral one is not", () => {
   const facts: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [stretch("west 1,0", { x: 1, z: 0 }, 6, 6), stretch("west 30,0", { x: 30, z: 0 }, 6, 6)] }) };
   const feelings: Record<string, "loves" | "likes" | "neutral" | "dislikes" | "hates"> = { Ayla: "loves", Tom: "neutral", Dirk: "hates", Noor: "dislikes", Sam: "likes" };
   const list = wallStretchList(facts, host({ members: Object.keys(feelings), holderOf: () => "Ayla", feelingOf: (name) => feelings[name]! }));
-  assert.equal(list, "west 1,0 6 long needs 6, Ayla is building it; west 30,0 6 long needs 6, Ayla is building it; Ayla loves building; Dirk dislikes building; Noor dislikes building");
+  assert.equal(list, "west 1,0 6 long takes 6 blocks, Ayla is building it; west 30,0 6 long takes 6 blocks, Ayla is building it; Ayla loves building; Dirk dislikes building; Noor dislikes building");
 });
 
 test("at most four are listed; a fifth is '; ..', before the members' tastes", () => {
   const runs = [1, 2, 3, 4, 5].map((i) => stretch(`south ${i * 10},0`, { x: i * 10, z: 0 }, 2, 2));
   const list = wallStretchList({ member: true, skill: true, wall: wall({ runs }) }, host({ members: ["Ayla"], feelingOf: () => "loves" }));
-  assert.equal(list, "south 10,0 2 long needs 2; south 20,0 2 long needs 2; south 30,0 2 long needs 2; south 40,0 2 long needs 2; ..; Ayla loves building");
+  assert.equal(list, "south 10,0 2 long takes 2 blocks; south 20,0 2 long takes 2 blocks; south 30,0 2 long takes 2 blocks; south 40,0 2 long takes 2 blocks; ..; Ayla loves building");
 });
 
 /** A host whose board holds the given claims. */
@@ -168,8 +189,8 @@ test("a gap keeps the wall open and old stretches still due: the hint says old s
 
 test("a cut gate off the line with old stretches due: both in the one hint and list", () => {
   const facts: WallHintFacts = { member: true, skill: true, wall: wall({ takeDownDue: true, gates: [gate("gate east 10,0", false)], runs: [gateRun("gate east 10,0", 10, 0)], old: [old("old 10,-9", { x: 10, z: -9 }, 7)] }) };
-  assert.deepEqual(text(facts), ["your village's wall is open: 1 gate to build (gate east 10,0, needs 1), 1 old stretch to take down (old 10,-9)"]);
-  assert.equal(wallStretchList(facts, host()), 'gate east 10,0 1 long needs 1; 1 old stretch to take down with "take_down":true: old 10,-9 7 long');
+  assert.deepEqual(text(facts), ["your village's wall is open: 1 gate to build (gate east 10,0, takes 1 fence gate), 1 old stretch to take down (old 10,-9)"]);
+  assert.equal(wallStretchList(facts, host()), 'gate east 10,0 1 long takes 1 fence gate; 1 old stretch to take down with "take_down":true: old 10,-9 7 long');
 });
 
 test("the work list names the old stretches to take down with their length and holder, tastes after; before they are due, no list", () => {
@@ -194,16 +215,54 @@ function card(owner: string, feeling: "loves" | "dislikes"): LandCard {
   return { owner, dimension: "overworld", door: null, temporary: false, houses: [], plots: [], tastes };
 }
 
-test("the work part takes holders, members and tastes from the village's board and rows, in the bot's dimension only", () => {
+test("the work part takes holders, members and tastes from the village's board and rows, in the bot's dimension only", async () => {
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
   assert.deepEqual(board.claimColumns("overworld", [{ x: 1, z: 2 }], "Ayla"), { ok: true });
   assert.deepEqual(board.claimColumns("the_nether", [{ x: 30, z: 2 }], "Tom"), { ok: true });
   board.tell("Ayla", "Me", card("Ayla", "loves"));
   board.tell("Tom", "Me", card("Tom", "dislikes"));
   const member = { member: true, skill: true, wall: wall({ runs: [west, stretch("west 30,0", { x: 30, z: 0 }, 6, 6)] }) };
-  const input = { memory: member, board, self: "Me", areas: [memberRow(1, 0, "Me"), memberRow(2, 20, "Ayla"), memberRow(3, 40, "Tom")], at: { x: 0, z: 0 }, dimension: "overworld" };
-  assert.deepEqual(wallExtra(input), { wall: "west 1,0 6 long needs 6, Ayla is building it; west 30,0 6 long needs 6; Ayla loves building; Tom dislikes building" });
-  assert.deepEqual(wallExtra({ ...input, board: undefined }), { wall: "west 1,0 6 long needs 6; west 30,0 6 long needs 6" }, "no board: no holder, no taste");
-  assert.deepEqual(wallExtra({ ...input, memory: { member: false, skill: true, wall: member.wall } }), {});
-  assert.deepEqual(wallExtra({ ...input, memory: { member: true, skill: true, wall: wall() } }), {});
+  const input = { memory: member, board, self: "Me", areas: [memberRow(1, 0, "Me"), memberRow(2, 20, "Ayla"), memberRow(3, 40, "Tom")], at: { x: 0, z: 0 }, dimension: "overworld", inventory: [], kindsOf };
+  const taken = "takes 6 blocks, 6 more to fetch";
+  assert.deepEqual(await wallExtra(input), { wall: `west 1,0 6 long ${taken}, Ayla is building it; west 30,0 6 long ${taken}; Ayla loves building; Tom dislikes building` });
+  assert.deepEqual(await wallExtra({ ...input, board: undefined }), { wall: `west 1,0 6 long ${taken}; west 30,0 6 long ${taken}` }, "no board: no holder, no taste");
+});
+
+/** The list of one gate and one 14-block stretch as a bot carrying `inventory` is told it. */
+async function toldWith(inventory: readonly { name: string; count: number }[], read: () => Promise<typeof KINDS> = kindsOf): Promise<string | undefined> {
+  const facts = wall({ gates: [gate("gate north 44,12", false)], runs: [gateRun("gate north 44,12", 44, 12), stretch("west 1,0", { x: 1, z: 0 }, 7, 14)] });
+  return (await wallExtra({ memory: { member: true, skill: true, wall: facts }, board: undefined, self: "Me", areas: [], at: { x: 0, z: 0 }, dimension: "overworld", inventory, kindsOf: read })).wall;
+}
+
+const GATE_ENTRY = "gate north 44,12 1 long takes 1 fence gate";
+const STRETCH_ENTRY = "west 1,0 7 long takes 14 blocks";
+
+test("each stretch and gate says whether the bot carries what it takes, one kind of block as the wall step counts it", async () => {
+  const none = "1 more to fetch";
+  const all = "nothing to fetch";
+  const cases: readonly [string, readonly { name: string; count: number }[], string, string][] = [
+    ["one kind in two stacks adds up", [{ name: "cobblestone", count: 8 }, { name: "cobblestone", count: 6 }], none, all],
+    ["one short", [{ name: "cobblestone", count: 13 }], none, "1 more cobblestone to fetch"],
+    ["none", [], none, "14 more to fetch"],
+    ["kinds that only add up together are short, the most carried one named", [{ name: "cobblestone", count: 8 }, { name: "dirt", count: 9 }], none, "5 more dirt to fetch"],
+    ["a slab, a fence, a sword and a fence gate are no block of a stretch", [{ name: "oak_fence_gate", count: 14 }, { name: "cobblestone_slab", count: 64 }, { name: "stone_sword", count: 1 }, { name: "oak_fence", count: 9 }], all, "14 more to fetch"],
+    ["a fence is no gate", [{ name: "oak_fence", count: 3 }], none, "14 more to fetch"],
+    ["any wood's gate", [{ name: "spruce_fence_gate", count: 1 }], all, "14 more to fetch"],
+  ];
+  for (const [name, inventory, gateSays, stretchSays] of cases) assert.equal(await toldWith(inventory), `${GATE_ENTRY}, ${gateSays}; ${STRETCH_ENTRY}, ${stretchSays}`, name);
+});
+
+test("when the block kinds cannot be read, the list says what each part takes and nothing of what is carried", async () => {
+  const failed = async (): Promise<never> => { throw new Error("blockKinds failed"); };
+  assert.equal(await toldWith([{ name: "cobblestone", count: 64 }], failed), `${GATE_ENTRY}; ${STRETCH_ENTRY}`);
+});
+
+test("the work part says the take-down is due only while an old stretch is: the usage line's second form", async () => {
+  const part = (over: Partial<WallFacts>) => wallExtra({ memory: { member: true, skill: true, wall: wall(over) }, board: undefined, self: "Me", areas: [], at: { x: 0, z: 0 }, dimension: "overworld", inventory: [], kindsOf });
+  const olds = [old("old 10,-9", { x: 10, z: -9 }, 7)];
+  assert.equal((await part({ closed: true, takeDownDue: true, old: olds })).wallTakeDown, true);
+  const notDue = await part({ runs: [west], old: olds });
+  assert.notEqual(notDue.wall, undefined, "a list to build");
+  assert.equal(notDue.wallTakeDown, undefined);
+  assert.equal((await part({ takeDownDue: true, runs: [west] })).wallTakeDown, undefined, "due, with no old stretch");
 });

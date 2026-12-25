@@ -228,7 +228,7 @@ function goalWorstWall(): GoalInput {
 test("the goal worst case with the wall's hint, beside a bed, a chest and a light, fits the goal budget (plan 2026-12-23-collab-s5-walls Task 15 step 2)", () => {
   const goal = goalWorstWall();
   const hint = goal.opportunities.find((opportunity) => opportunity.activities.includes("building"))?.text;
-  assert.equal(hint, "your village's wall is open: 2 gates to build (gate north -30000,-30000, needs 1; ..), 2 stretches to build (north -30000,-29998, needs 21; ..), 2 partly standing (north -30000,-29996, needs 21; ..)");
+  assert.equal(hint, "your village's wall is open: 2 gates to build (gate north -30000,-30000, takes 1 fence gate; ..), 2 stretches to build (north -30000,-29998, takes 21 blocks; ..), 2 partly standing (north -30000,-29996, takes 21 blocks; ..)");
   const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
   console.log(`goal with wall hint: ${fitted.estimated}/${PROMPT_BUDGET.goal - reservedTokens("goal")}, shrunk ${fitted.shrunk.join(" | ")}`);
   assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);

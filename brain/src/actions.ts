@@ -44,6 +44,10 @@ const placeName = z.string().trim().min(1).max(24).regex(/^[^\p{Cc}]*$/u, "a pla
 const noneIsNotGiven = (value: unknown): unknown => (value === "none" ? undefined : value);
 const besideField = z.preprocess(noneIsNotGiven, placeName.optional()).optional();
 const sideField = z.preprocess(noneIsNotGiven, z.enum(PLOT_SIDES).optional()).optional();
+/** The `wall` step's take-down form, in its usage line and in the refusal of `"stretch":"take_down"`. */
+const TAKE_DOWN_FORM = '{"skill":"wall","stretch":"<old id>","take_down":true}';
+/** What the work prompt's wall line adds while an old stretch is due. */
+export const WALL_TAKE_DOWN_USAGE = `${TAKE_DOWN_FORM} takes an old stretch down.`;
 /** A `build`'s `beside`: a partner's plot with its owner ("Ayla_the_builder's farm 2", `village/move.ts`), longer than a place name. */
 const partnerPlotField = z.preprocess(noneIsNotGiven, z.string().trim().min(1).max(40).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters").optional()).optional();
 
@@ -244,7 +248,14 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("call_off_fight"), player: playerName }),
   // One stretch or gate of the village wall, or an old stretch taken down (spec 2026-12-23-collab-s5-walls D6, D9).
   z.strictObject({ skill: z.literal("wall"), stretch: z.string().trim().min(1).max(40).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, "a wall id has no control characters"), block: minecraftId.optional(), gate: minecraftId.optional(), take_down: z.literal(true).optional() })
-    .refine((step) => (step.take_down === true ? step.block === undefined && step.gate === undefined : (step.block === undefined) !== (step.gate === undefined)), { message: `wall takes "stretch" with "block" (a stretch) or "gate" (a gate), or with "take_down": true alone` }),
+    .superRefine((step, ctx) => {
+      // The field's name sent as the id (first bench, 2026-12-25: 20 of 40 take-down answers): one advice, the right form.
+      if (step.stretch === "take_down") {
+        ctx.addIssue({ code: "custom", path: ["stretch"], message: `"take_down" is no wall id: "stretch" names one from your wall list; an old stretch is taken down with ${TAKE_DOWN_FORM}` });
+      } else if (step.take_down === true ? step.block !== undefined || step.gate !== undefined : (step.block === undefined) === (step.gate === undefined)) {
+        ctx.addIssue({ code: "custom", message: `wall takes "stretch" with "block" (a stretch) or "gate" (a gate), or with "take_down": true alone` });
+      }
+    }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;

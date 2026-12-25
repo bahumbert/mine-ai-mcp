@@ -291,6 +291,18 @@ test("wall takes a stretch with a block or a gate, or take_down alone, never bot
   ]) assert.equal(accepts(bad), false, JSON.stringify(bad));
 });
 
+test('a "take_down" sent as the stretch is refused with the right form of the step, and nothing else said (walls plan Task 18b)', () => {
+  const RIGHT = /"take_down" is no wall id: .*\{"skill":"wall","stretch":"<old id>","take_down":true\}/u;
+  for (const fields of [{}, { block: "cobblestone" }, { gate: "oak_fence_gate" }, { take_down: true }]) {
+    const step = { skill: "wall", stretch: "take_down", ...fields };
+    const parsed = stepSchema.safeParse(step);
+    assert.equal(parsed.success, false, JSON.stringify(step));
+    const refusal = describeStepError(step, parsed.error!);
+    assert.match(refusal, RIGHT, JSON.stringify(step));
+    assert.doesNotMatch(refusal, /wall takes "stretch" with "block"/u, `${JSON.stringify(step)}: one advice only`);
+  }
+});
+
 test("wall is described by its stretch and material, and another stretch is another step", () => {
   const build = (stretch: string) => stepSchema.parse({ skill: "wall", stretch, block: "cobblestone" });
   assert.equal(describeStep(build("north 40,12")), "build the wall stretch north 40,12 with cobblestone");

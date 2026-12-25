@@ -335,6 +335,8 @@ export interface WorkInput {
   readonly villageWarehouse?: import("./village/build-as.ts").WarehouseLines;
   /** The village wall's stretches and gates this member may build, gates first, at most 4, as the work prompt's "- Wall:" line says them (plan 2026-12-23-collab-s5-walls Task 16); absent: none, and wall is not offered. */
   readonly wall?: string;
+  /** An old wall stretch is due to be taken down: the wall usage line shows that form of the step too. */
+  readonly wallTakeDown?: true;
   /** The doors `claim_house` is offered for (collaboration S3 D6, `claimOffered`): its line names them; absent or empty: not offered. */
   readonly claimHouse?: readonly Position[];
   /** A shared warehouse it may store in (collaboration S3 D3): `store_items` is offered with no home, and its fact line shown. */

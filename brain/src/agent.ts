@@ -522,7 +522,7 @@ export class Agent {
     });
     this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);
     const room = this.rooms.room(offers, this.memory.areas, snapshot.dimension, snapshot.position);
-    return { ...wallExtra({ memory: { member: this.memory.wall.member, skill: skills.includes("wall"), wall: this.memory.wall.facts }, board: this.options.villageBoard, self: persona.username, areas: this.memory.areas, at: snapshot.position, dimension: snapshot.dimension }),
+    return { ...await wallExtra({ memory: { member: this.memory.wall.member, skill: skills.includes("wall"), wall: this.memory.wall.facts }, board: this.options.villageBoard, self: persona.username, areas: this.memory.areas, at: snapshot.position, dimension: snapshot.dimension, inventory: snapshot.inventory, kindsOf: (names) => this.facts.kindsOf(names) }),
       animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(),
       animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot),
       farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }),

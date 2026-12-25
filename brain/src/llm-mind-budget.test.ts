@@ -239,17 +239,17 @@ test("the ordinary work worst with the longer pen line (bring and cull), the use
 });
 
 /**
- * The longest wall list: four missing gates (and a stretch past the four listed) at five-digit coordinates, each held by another
- * 16-character member who dislikes building (plan 2026-12-23-collab-s5-walls Task 16). More members who love or dislike
- * building would each add their own words: the list bounds its entries, not the village.
+ * The longest wall list: five stretches (four listed) at five-digit coordinates, each held by another 16-character member who
+ * dislikes building (plan 2026-12-23-collab-s5-walls Task 16), and each short of the longest full block name (Task 18b: a
+ * short count names its block, so a stretch entry is now longer than a gate's). More members who love or dislike building
+ * would each add their own words: the list bounds its entries, not the village.
  */
 function longestWallList(): string {
   const members = ["A", "B", "C", "D"].map((first) => `${first}bcdefghijklmnop`);
-  const gates = [1, 2, 3, 4].map((i) => ({ id: `gate north -3000${i},-30000`, side: "north" as const, x: -30000 - i, z: -30000, standing: false, y: 64, leadsOut: true }));
-  const gateRuns = gates.map(({ id, x, z }): WallRun => ({ id, from: { x, z }, to: { x, z }, state: "to_build", fill: 1, partlyStanding: false }));
-  const fifth: WallRun = { id: "north -30000,-29999", from: { x: -30000, z: -29999 }, to: { x: -30000, z: -29993 }, state: "to_build", fill: 21, partlyStanding: false };
-  const holders = new Map(gates.map((gate, index) => [gate.id, members[index]!]));
-  const list = wallStretchList({ member: true, skill: true, wall: { gates, standing: [], runs: [...gateRuns, fifth], complete: true, closed: false, old: [], takeDownDue: false } },{ at: { x: 0, z: 0 }, holderOf: (run) => holders.get(run.id), feelingOf: () => "dislikes", members });
+  const runs = [1, 2, 3, 4, 5].map((i): WallRun => ({ id: `north -3000${i},-30000`, from: { x: -30000 - i, z: -30000 }, to: { x: -30000 - i, z: -29994 }, state: "to_build", fill: 21, partlyStanding: false }));
+  const holders = new Map(runs.slice(0, 4).map((run, index) => [run.id, members[index]!]));
+  const carries = { block: 1, blockName: "waxed_weathered_chiseled_copper", gate: 0 };
+  const list = wallStretchList({ member: true, skill: true, wall: { gates: [], standing: [], runs, complete: true, closed: false, old: [], takeDownDue: false } }, { at: { x: 0, z: 0 }, holderOf: (run) => holders.get(run.id), feelingOf: () => "dislikes", members, carries });
   assert.ok(list !== undefined, "the longest list is listed");
   for (const name of members) assert.ok(list.includes(`${name} is building it`), `${name}'s entry, the name whole`);
   assert.equal(list.split(" dislikes building").length - 1, 4, "each member's taste once");
@@ -259,8 +259,10 @@ function longestWallList(): string {
 
 test("the work worst with a member's longest wall list fits the work room, the list whole, ordinary and respawn (plan 2026-12-23-collab-s5-walls Task 16)", () => {
   for (const base of [{ ...workWorst(), situation: undefined }, workWorst()]) {
-    const input = { ...base, wall: longestWallList() };
-    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+    // The take-down form with the longest list: the longest the two can be together.
+    const input = { ...base, wall: longestWallList(), wallTakeDown: true as const };
+    const lines = { ...offeredLines(input), wallTakeDown: input.wallTakeDown };
+    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), lines), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
     assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
     assert.ok(fitted.text.includes(`- Wall: ${input.wall}.`), "the longest list is whole in the fitted prompt");
     console.log(`work worst${base.situation === undefined ? " (ordinary)" : " (respawn)"} with the longest wall list: ${fitted.estimated}/${room("work")}`);
@@ -766,9 +768,14 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // Its true worst (four gates at five-digit coordinates and a fifth run, each holder another 16-character member who dislikes
 // building) moves the edge to 10604 (a scan in steps of 1 from 10400 to 10900, 2026-12-25: every budget from 10604 keeps
 // the facts line); the budget rose 10589 -> 10604.
-const DEATH_TRIP_FACTS_EDGE = 10604;
+// Each entry of that list now says what it takes and whether the bot carries it (plan 2026-12-23-collab-s5-walls Task 18b:
+// "takes 1 fence gate, nothing to fetch" for "needs 1"), which moves the edge to 10638 (a scan in steps of 1 from 10550 to
+// 10850, 2026-12-25); the budget rose 10604 -> 10638. A short count then names its block, so the worst is four short
+// stretches of the longest block name: the edge moves to 10667 (a scan in steps of 1 from 10600 to 10900, 2026-12-25);
+// the budget rose 10638 -> 10667.
+const DEATH_TRIP_FACTS_EDGE = 10667;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10604);
+  assert.equal(PROMPT_BUDGET.work, 10667);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const partner = "Abcdefghijklmnop";
@@ -832,11 +839,14 @@ test("the worst respawn event keeps the fight reflex option at both shrink level
 });
 
 const WALL_USAGE = 'Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".';
+const WALL_TAKE_DOWN_USAGE = '{"skill":"wall","stretch":"<old id>","take_down":true} takes an old stretch down.';
 
 test("a member with stretches to build is offered wall: its usage in the skills and its stretch list (the caller's text) in the work facts; with none the prompts are today's (plan 2026-12-23-collab-s5-walls Task 16)", async () => {
   const base = { ...workP50(), room: undefined };
-  const list = "gate west 5 long needs 1; north 18 long needs 18, Ayla is building it, Ayla loves building";
-  const [plain, offered] = await workTexts({ ...base, wall: undefined }, { ...base, wall: list });
+  const list = "gate west 5 long takes 1 fence gate; north 18 long takes 18 blocks, nothing to fetch, Ayla is building it, Ayla loves building";
+  const [plain, offered, due] = await workTexts({ ...base, wall: undefined }, { ...base, wall: list }, { ...base, wall: list, wallTakeDown: true });
+  assert.ok(due?.system.includes(`- ${WALL_USAGE} ${WALL_TAKE_DOWN_USAGE}\n`), "an old stretch due: the take-down form too");
+  assert.equal(due?.system.replace(` ${WALL_TAKE_DOWN_USAGE}`, ""), offered?.system, "the form is the only change");
   assert.ok(!plain?.system.includes("Wall: "), "no wall: no usage line");
   assert.doesNotMatch(plain?.user ?? "", /- Wall: /u);
   assert.ok(offered?.system.includes(`- ${WALL_USAGE}\n`), "a member with stretches: the usage line is offered");

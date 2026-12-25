@@ -1,11 +1,13 @@
 // The village wall's facts for the bots (collaboration S5): the hint (Task 15, spec D7 and D10) and the work prompt's stretch
 // list (Task 16, spec D6 and D10). A member's wall with work tells what it can do: gates first, then stretches to build, then
-// the partly standing ones, each named with the blocks it needs; with none left, the bot's old stretches to take down (Task
-// 20, spec D9). No taste gates the hint or the list: building is the model's choice.
+// the partly standing ones, each named with what it takes and, in the list, whether the bot carries it; with none left, the
+// bot's old stretches to take down (Task 20, spec D9). No taste gates the hint or the list: building is the model's choice.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { feelingOf } from "../activity-draw.ts";
+import { carried, type Stacks } from "../gathering/stacks.ts";
 import type { Opportunity } from "../opportunities.ts";
 import type { Preferences } from "../persona.ts";
+import type { BlockKind } from "../runtime-blocks.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
 import type { ColumnClaim, VillageBoard } from "./board.ts";
 import { villageMembers } from "./land.ts";
@@ -22,9 +24,30 @@ export type WallHintFacts = { readonly member: boolean; readonly skill: boolean;
 /** The most stretches the work prompt's list gives; a further one is `; ..` (spec D10). */
 const LIST_SHOWN = 4;
 
-/** What a stretch list needs of the world: the bot's position, who holds a stretch, and the other members and how each feels about building. */
+/** The most the bot carries of one block a stretch takes (and which, when it carries any), and of one a gate takes. */
+export type WallCarried = { readonly block: number; readonly blockName?: string; readonly gate: number };
+
+/** Whether the `wall` step takes a block of this kind: any fence gate in a gate, a full block in a stretch. */
+export const fitsWallPart = (gate: boolean, kind: BlockKind | null | undefined): boolean =>
+  gate ? kind?.tags?.includes("fence_gates") === true : kind?.fullCube === true;
+
+/** What the bot carries for the wall: of one block only, as the step builds a part from one. */
+function carriedForWall(inventory: Stacks, kinds: ReadonlyMap<string, BlockKind | null>): WallCarried {
+  const most = (gate: boolean) => inventory
+    .filter((stack) => fitsWallPart(gate, kinds.get(stack.name)))
+    .map((stack) => ({ name: stack.name, count: carried(inventory, stack.name) }))
+    .reduce<{ name?: string; count: number }>((best, next) => (next.count > best.count ? next : best), { count: 0 });
+  const block = most(false);
+  return { block: block.count, ...(block.name !== undefined && { blockName: block.name }), gate: most(true).count };
+}
+
+/**
+ * What a stretch list needs of the world: the bot's position, who holds a stretch, the other members and how each feels
+ * about building, and what the bot carries for the wall (absent: the block kinds could not be read, so nothing is said of it).
+ */
 export type WallListHost = {
   readonly at: { readonly x: number; readonly z: number };
+  readonly carries?: WallCarried;
   /** Another member holding a column of the run, or undefined when none does. */
   readonly holderOf: (run: Pick<WallRun, "id" | "from" | "to">) => string | undefined;
   readonly members: readonly string[];
@@ -49,19 +72,29 @@ function buildable(wall: WallFacts): { gates: WallRun[]; stretches: WallRun[]; p
 }
 
 /** What the bot is told of a wall: the runs to build (none once closed) and the old stretches due to be taken down. */
-function workOf(wall: WallFacts): ReturnType<typeof buildable> & { readonly old: readonly OldStretch[] } {
+type Work = ReturnType<typeof buildable> & { readonly old: readonly OldStretch[] };
+
+function workOf(wall: WallFacts): Work {
   const build = wall.closed ? { gates: [], stretches: [], partlyStanding: [] } : buildable(wall);
   return { ...build, old: wall.takeDownDue ? wall.old : [] };
+}
+
+/** The work a member with the wall skill has on its read wall; undefined for any other bot, and with no wall read yet. */
+function memberWork(facts: WallHintFacts | undefined): Work | undefined {
+  return facts?.member === true && facts.skill === true && facts.wall !== undefined ? workOf(facts.wall) : undefined;
 }
 
 /** `<k> old stretch(es) to take down`, the words of spec D9. */
 const oldCount = (old: readonly OldStretch[]): string => `${old.length} old ${old.length === 1 ? "stretch" : "stretches"} to take down`;
 
-/** One group of the hint: its count, and the first run named with its blocks (`; ..` when more than one). */
-function groupPart(runs: readonly WallRun[], label: (count: number) => string): string | undefined {
+/** What one part takes, the words of the hint and of the list: one gate, or the blocks a stretch still misses. */
+const takesWords = (run: WallRun, gate: boolean): string => (gate ? "takes 1 fence gate" : `takes ${run.fill} block${run.fill === 1 ? "" : "s"}`);
+
+/** One group of the hint: its count, and the first run named with what it takes (`; ..` when more than one). */
+function groupPart(runs: readonly WallRun[], gate: boolean, label: (count: number) => string): string | undefined {
   const first = runs[0];
   if (first === undefined) return undefined;
-  return `${label(runs.length)} (${first.id}, needs ${first.fill}${runs.length > 1 ? "; .." : ""})`;
+  return `${label(runs.length)} (${first.id}, ${takesWords(first, gate)}${runs.length > 1 ? "; .." : ""})`;
 }
 
 /**
@@ -69,13 +102,13 @@ function groupPart(runs: readonly WallRun[], label: (count: number) => string): 
  * nothing is to build or take down (a gap or an unread stretch is no work to do).
  */
 export function wallHint(facts: WallHintFacts | undefined): Opportunity[] {
-  const wall = facts?.wall;
-  if (facts?.member !== true || facts.skill !== true || wall === undefined) return [];
-  const { gates, stretches, partlyStanding, old } = workOf(wall);
+  const work = memberWork(facts);
+  if (work === undefined) return [];
+  const { gates, stretches, partlyStanding, old } = work;
   const build = [
-    groupPart(gates, (count) => `${count} ${count === 1 ? "gate" : "gates"} to build`),
-    groupPart(stretches, (count) => `${count} ${count === 1 ? "stretch" : "stretches"} to build`),
-    groupPart(partlyStanding, (count) => `${count} partly standing`),
+    groupPart(gates, true, (count) => `${count} ${count === 1 ? "gate" : "gates"} to build`),
+    groupPart(stretches, false, (count) => `${count} ${count === 1 ? "stretch" : "stretches"} to build`),
+    groupPart(partlyStanding, false, (count) => `${count} partly standing`),
   ].filter((part): part is string => part !== undefined);
   const parts = [...build, ...(old.length === 0 ? [] : [`${oldCount(old)} (${old[0]!.id}${old.length > 1 ? "; .." : ""})`])];
   if (parts.length === 0) return [];
@@ -90,9 +123,23 @@ const lengthOf = (run: WallRun): number => Math.max(Math.abs(run.to.x - run.from
 const distanceOf = (run: Pick<WallRun, "from" | "to">, at: WallListHost["at"]): number =>
   Math.min(...[run.from, run.to].map((end) => Math.abs(end.x - at.x) + Math.abs(end.z - at.z)));
 
-/** One list entry: `<id> <length> long needs <fill>`, then who is building it. */
-function entryOf(run: WallRun, host: WallListHost): string {
-  const head = `${run.id} ${lengthOf(run)} long needs ${run.fill}`;
+/**
+ * What a part takes, and whether the bot carries it now (first bench, 2026-12-25: "needs 14" read as "you lack 14" with 64
+ * carried). A gate takes one gate, a stretch the blocks it still misses. A stretch's short count names the block it is
+ * counted from: the step counts one kind, so the same count of another kind would not do.
+ */
+function takesOf(run: WallRun, gate: boolean, carries: WallCarried | undefined): string {
+  const takes = takesWords(run, gate);
+  if (carries === undefined) return takes;
+  const missing = gate ? 1 - carries.gate : run.fill - carries.block;
+  if (missing <= 0) return `${takes}, nothing to fetch`;
+  const kind = gate || carries.blockName === undefined ? "" : `${carries.blockName} `;
+  return `${takes}, ${missing} more ${kind}to fetch`;
+}
+
+/** One list entry: `<id> <length> long <what it takes>`, then who is building it. */
+function entryOf(run: WallRun, gate: boolean, host: WallListHost): string {
+  const head = `${run.id} ${lengthOf(run)} long ${takesOf(run, gate, host.carries)}`;
   const holder = host.holderOf(run);
   return holder === undefined ? head : `${head}, ${holder} is building it`;
 }
@@ -121,11 +168,14 @@ function oldEntryOf(old: OldStretch, host: WallListHost): string {
  * there is nothing to build or take down.
  */
 export function wallStretchList(facts: WallHintFacts | undefined, host: WallListHost): string | undefined {
-  const wall = facts?.wall;
-  if (facts?.member !== true || facts.skill !== true || wall === undefined) return undefined;
-  const { gates, stretches, partlyStanding, old } = workOf(wall);
+  const work = memberWork(facts);
+  if (work === undefined) return undefined;
+  const { gates, stretches, partlyStanding, old } = work;
   const byDistance = <T extends Pick<WallRun, "from" | "to">>(runs: readonly T[]) => [...runs].sort((a, b) => distanceOf(a, host.at) - distanceOf(b, host.at));
-  const built = [...byDistance(gates), ...byDistance([...stretches, ...partlyStanding])].map((run) => entryOf(run, host));
+  const built = [
+    ...byDistance(gates).map((run) => entryOf(run, true, host)),
+    ...byDistance([...stretches, ...partlyStanding]).map((run) => entryOf(run, false, host)),
+  ];
   const oldEntries = byDistance(old.map((stretch) => ({ ...endsOf(stretch), stretch }))).map(({ stretch }) => oldEntryOf(stretch, host));
   const ordered = [...built, ...oldEntries];
   if (ordered.length === 0) return undefined;
@@ -161,23 +211,43 @@ export function wallListHost(input: {
   };
 }
 
-/**
- * The work prompt's wall part for a bot (`agent.ts` spreads it into the work input): `{ wall }` when the bot has a stretch
- * list, `{}` otherwise, so no village leaves the prompt as it was. The board supplies the holders and the members' tastes,
- * the rows (`areas`) the members.
- */
-export function wallExtra(input: {
+/** What the bot carries for the wall; undefined when the block kinds cannot be read, so the list says nothing of it. */
+async function readCarried(inventory: Stacks, kindsOf: WallExtraInput["kindsOf"]): Promise<WallCarried | undefined> {
+  const kinds = await kindsOf(inventory.map((stack) => stack.name)).catch(() => null);
+  return kinds === null ? undefined : carriedForWall(inventory, kinds);
+}
+
+/** What {@link wallExtra} is made from. */
+type WallExtraInput = {
   readonly memory: WallHintFacts;
   readonly board: Pick<VillageBoard, "heldColumns" | "cardOf"> | undefined;
   readonly self: string;
   readonly areas: readonly ProtectedArea[];
   readonly at: WallListHost["at"];
   readonly dimension: string;
-}): { readonly wall?: string } {
+  readonly inventory: Stacks;
+  readonly kindsOf: (names: readonly string[]) => Promise<ReadonlyMap<string, BlockKind | null>>;
+};
+
+/**
+ * The work prompt's wall part for a bot (`agent.ts` spreads it into the work input): `{ wall }` when the bot has a stretch
+ * list, `wallTakeDown` with it while an old stretch is due (the usage line's second form), `{}` otherwise, so no village
+ * leaves the prompt as it was. The board supplies the holders and the members' tastes, the rows (`areas`) the members.
+ */
+export async function wallExtra(input: WallExtraInput): Promise<{ readonly wall?: string; readonly wallTakeDown?: true }> {
   const { memory, board, self, areas, at, dimension } = input;
-  const wall = wallStretchList(memory, wallListHost({
-    at, self, claims: board?.heldColumns(dimension) ?? [], members: villageMembers(areas, self),
-    tastesOf: (name) => board?.cardOf(self, name)?.tastes,
-  }));
-  return wall === undefined ? {} : { wall };
+  const work = memberWork(memory);
+  if (work === undefined) return {};
+  const toBuild = work.gates.length + work.stretches.length + work.partlyStanding.length;
+  // Old stretches alone take no block: nothing to look up.
+  const carries = toBuild === 0 ? undefined : await readCarried(input.inventory, input.kindsOf);
+  const wall = wallStretchList(memory, {
+    ...wallListHost({
+      at, self, claims: board?.heldColumns(dimension) ?? [], members: villageMembers(areas, self),
+      tastesOf: (name) => board?.cardOf(self, name)?.tastes,
+    }),
+    ...(carries !== undefined && { carries }),
+  });
+  if (wall === undefined) return {};
+  return work.old.length === 0 ? { wall } : { wall, wallTakeDown: true };
 }

@@ -10,7 +10,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "../village/board.ts";
 import type { BuiltCell } from "../village/notes.ts";
-import { otherHolder } from "../village/wall-facts.ts";
+import { fitsWallPart, otherHolder } from "../village/wall-facts.ts";
 import { columnKey, stretches } from "../village/wall-line.ts";
 import { takeGoneCells } from "../village/wall-old.ts";
 import { rereadForTakeDown, rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallSite, wallSite } from "../village/wall-read.ts";
@@ -103,8 +103,7 @@ function materialRefusal(step: WallStep, part: Part, kind: BlockKind | undefined
   const [field, other] = part.gate ? ["gate", "block"] : ["block", "gate"];
   const name = part.gate ? step.gate : step.block;
   if (name === undefined) return `a ${part.gate ? "gate" : "stretch"} takes "${field}", not "${other}": send it again with "${field}"`;
-  if (part.gate && kind?.tags?.includes("fence_gates") !== true) return `"${name}" is no fence gate: name a fence gate in "gate"`;
-  if (!part.gate && kind?.fullCube !== true) return `"${name}" is no full block: name a full block in "block"`;
+  if (!fitsWallPart(part.gate, kind)) return part.gate ? `"${name}" is no fence gate: name a fence gate in "gate"` : `"${name}" is no full block: name a full block in "block"`;
   const has = carried(inventory, name);
   return has < part.needs ? `needs ${part.needs} ${name}, you carry ${has}: fetch the rest with get_items, then send it again` : null;
 }

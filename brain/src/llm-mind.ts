@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema, WALL_TAKE_DOWN_USAGE } from "./actions.ts";
 import { bareStepAnswer } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
@@ -505,10 +505,10 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
  * `offeredLines`, what the `build` line says of the pending village move and the offered warehouse, the doors of the
  * `claim_house` line, and `sharedStore`: a shared warehouse the bot may store in, beside its `home` or as its only store.
  */
-type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "claimHouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "wallTakeDown" | "claimHouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
 
 function usageLines(input: WorkInput): UsageLines {
-  return { ...offeredLines(input), villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, claimHouse: input.claimHouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
+  return { ...offeredLines(input), wallTakeDown: input.wallTakeDown, villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, claimHouse: input.claimHouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
 }
 
 /** The work input the work call reads: the village's places are in its room line, and a situation event leaves the warehouse and the claim out (S3 D11). */
@@ -525,6 +525,7 @@ function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): 
   const asHouse = skill === "build" ? warehouseUsage(lines.villageWarehouse, family, TEMPLATES) : "";
   const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);
   if (skill === "store_items" && lines.sharedStore !== undefined) return storeUsage(line, lines.sharedStore.home);
+  if (skill === "wall" && lines.wallTakeDown === true) return `${line} ${WALL_TAKE_DOWN_USAGE}`;
   return skill === "build" ? `${line}${moveUsage(lines.villageMove)}` : line;
 }
 

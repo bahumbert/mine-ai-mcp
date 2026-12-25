@@ -129,7 +129,7 @@ test("a stretch with a water gap is still listed for its other columns; once the
   const w = walledWorld(open);
   for (const y of [62, 63]) set(w.runtime, open[0]!, y, "water");
   carry(w.runtime, { name: "cobblestone", count: 64 });
-  assert.deepEqual(wallHint({ member: true, skill: true, wall: await watched(w) }).map((hint) => hint.text), ["your village's wall is open: 1 partly standing (south -10,10, needs 2)"]);
+  assert.deepEqual(wallHint({ member: true, skill: true, wall: await watched(w) }).map((hint) => hint.text), ["your village's wall is open: 1 partly standing (south -10,10, takes 2 blocks)"]);
   assert.equal(await refused(w, takeDown()), "old stretches are taken down once the new wall is built; open: south -10,10");
   await run(w, wallStep({ stretch: "south -10,10", block: "cobblestone" }));
   assert.equal(at(w.runtime, -4, 64, 10), "cobblestone");

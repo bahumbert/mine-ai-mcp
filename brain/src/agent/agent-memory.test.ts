@@ -1005,6 +1005,10 @@ test("a member's work call names the wall stretches it can build, whatever its o
   const runtime = new FakeRuntime();
   runtime.areas = memberRows();
   runtime.notes = [memoryNote({ kind: "home", home: homeA })];
+  // Enough cobblestone for any stretch and a gate for any gap: the list says so (walls plan Task 18b).
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 640 }, { name: "oak_fence_gate", count: 8 }] };
+  runtime.blockTags = { oak_fence_gate: ["fence_gates"] };
+  runtime.blockKindOverrides = { oak_fence_gate: { fullCube: false } };
   const dislikes = { loves: [], likes: [], dislikes: ["building" as const], hates: [] };
   const { agent, planner, action } = journaledAgent(t, runtime, { goal: "live well", preferences: dislikes });
   // The goal call is held until the home's refresh has read the wall, so the work call comes after it.
@@ -1014,7 +1018,8 @@ test("a member's work call names the wall stretches it can build, whatever its o
   await until(() => agent["memory"].wall.facts !== undefined);
   release();
   await until(() => action.requests.length > 0);
-  assert.match(action.requests[0]?.[1]?.content ?? "", /^- Wall: .* long needs \d+/mu);
+  assert.match(action.requests[0]?.[1]?.content ?? "", /^- Wall: .* long takes \d+ (?:blocks?|fence gates?), nothing to fetch/mu);
+  assert.doesNotMatch(action.requests[0]?.[1]?.content ?? "", /more to fetch/u);
 });
 
 test("wall cells a step could not see are read on the home's refresh and saved as the bot's own", async () => {
