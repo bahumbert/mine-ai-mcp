@@ -23,6 +23,7 @@ import type { AgentMemory } from "./agent-memory.ts";
 import { refreshPen } from "./pen-census.ts";
 import { answerOnly, type VillageController } from "../village/controller.ts";
 import { asksMe, helpOnly, shownNeed, type HelpHost, type ShownNeed } from "../village/help.ts";
+import { asksMyVote, shownVote, voteOnly } from "../village/voter.ts";
 
 /** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
 const CHAT_PEN_WAIT_MS = 2_000;
@@ -160,6 +161,8 @@ export interface HeardDecision {
   readonly chestAsk?: ChestAsk;
   /** The member's need the call was shown, which alone a help yes or no may answer. */
   readonly need?: ShownNeed;
+  /** The id of the village vote the call was shown, which alone a vote yes or no may answer. */
+  readonly seenVoteId?: string;
 }
 
 /** Whether the name is another agent of the project (not a player). */
@@ -198,9 +201,9 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly st
   host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
   // The answer to an offer comes by whisper, naming nobody: it is heard, and joins no conversation (collaboration S1).
   if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && host.village?.proposedToMe(message.username) === true) return true;
-  // So is the whisper of a bot that asks for items out of my chest, or asks me to fetch some: it joins a conversation only
-  // when it names me (specs 2026-12-23-collab-s2a-chests D4 and -s2b-needs D5).
-  if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username)) && !named.some((name) => name.toLowerCase() === host.options.persona.username.toLowerCase())) return true;
+  // So is the whisper of a bot that asks for items out of my chest, asks me to fetch some, or asks my vote: it joins a
+  // conversation only when it names me (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5 and -s4-votes D3).
+  if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username)) && !named.some((name) => name.toLowerCase() === host.options.persona.username.toLowerCase())) return true;
   host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }
@@ -287,18 +290,19 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const village = host.village?.chatInput(message.username, snapshot);
       const chest = await host.relations?.chests?.shown(message.username, snapshot);
       const need = shownNeed(host.help, message.username, persona.preferences);
-      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), persona, message: heardMessage,...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, village?.offered === true) }), ...(village !== undefined && { village }) };
+      const vote = shownVote(host.help, host.relations, message.username);
+      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage,...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, village?.offered === true || vote !== undefined) }), ...(village !== undefined && { village }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
       if (call.made) host.relations?.chests?.heard(chest?.ask);
-      const answersOnly = (reply: typeof decision) => helpOnly(lendOnly(answerOnly(reply, village, log), message.username, log), message.username, log);
+      const answersOnly = (reply: typeof decision) => voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), message.username, log), message.username, log), input, message.username, log);
       decision = answersOnly(decision);
       let checked: BotSnapshot | undefined;
       if (host.relations !== null && decision.trade !== undefined) ({ decision, snapshot: checked } = await host.relations.checkedTrade(decision, input, { speaker: message.username, heardAt: wallTimeOf(heardAt), snapshot, signal: host.runSignal() }));
       decision = answersOnly(decision); // a refused trade's line is asked again: the second reply answers as the first one does
       host.resetModelFailures();
-      return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }) };
+      return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }), ...(vote !== undefined && { seenVoteId: vote.id }) };
     } catch (error) {
       if (host.runSignal().aborted) return null;
       if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {

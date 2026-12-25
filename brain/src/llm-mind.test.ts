@@ -2394,6 +2394,22 @@ test("a chat with a vote shows its line in the user message only and the reply's
   assert.equal((await mind.chat(voteWhisper(), signal)).vote, undefined, "a vote that is neither yes nor no is no answer");
 });
 
+// A shown question's line may name another bot (a join's names the host), so it is read as spoken to that bot: the
+// answer is taken all the same, and a reply sent back for it could come again without the answer.
+for (const [shown, input, answer] of [
+  ["vote", voteWhisper(), { vote: "yes" }],
+  ["need", needWhisper(), { help: "yes" }],
+  ["chest ask", { ...needWhisper(), need: undefined, chest: askedChest }, { lend: "yes" }],
+] as const) {
+  test(`an answer to a ${shown} on a line read as speaking to another is taken on the first reply, never sent back`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ spoken_to: ["Player3"], say: "Sure.", route: "talk", request: "", ...answer }, { spoken_to: ["Player3"], say: "", route: "ignore", request: "" });
+    const decision = await mind.chat(input, signal);
+    assert.equal(chat.requests.length, 1);
+    assert.deepEqual({ route: decision.route, to: decision.to, vote: decision.vote, help: decision.help, lend: decision.lend }, { route: "ignore", to: ["Player3"], vote: undefined, help: undefined, lend: undefined, ...answer });
+  });
+}
+
 test("a vote answer on a reply held as for someone else comes back on the held reading", async () => {
   const { chat, mind } = scriptedMind();
   const held = { spoken_to: ["Player3"], say: "On it.", route: "act", request: "fetch wood", starts_now: true, vote: "no" };

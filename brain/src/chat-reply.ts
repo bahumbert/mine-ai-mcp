@@ -80,6 +80,15 @@ export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecis
   return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
 }
 
+/**
+ * Whether the reply answers a question the call showed: a village vote, a member's need, or a chest ask or grant. Such a
+ * line is hers to answer though it may name another bot. What an answer does (what may be lent) is decided elsewhere.
+ */
+export function answersShownQuestion(input: ChatInput, reply: ChatReply): boolean {
+  const { lend, help, vote } = answerFields(input, reply);
+  return lend !== undefined || help !== undefined || vote !== undefined;
+}
+
 /** The decision of a reply that passed every check; `type` is the one held for the line, else the reply's; `mayShout`: a server that limits talk, outside a conversation. */
 export function chatDecisionOf(input: ChatInput, reply: ChatReply, to: readonly string[], type: MessageType | undefined, mayShout: boolean): ChatDecision {
   const acts = reply.route === "act" || reply.route === "later";

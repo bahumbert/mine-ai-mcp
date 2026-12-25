@@ -93,7 +93,7 @@ export class VoteBook {
    * A voter's answer. "taken" once; "not_asked" for a name that is not asked or already answered; "closed" for a vote that
    * is not open (an unknown id, or one that closed). The asker hears each answer; the vote closes as soon as its answers decide it.
    */
-  answerVote(id: string, by: string, yes: boolean, now: number): "taken" | "not_asked" | "closed" {
+  answerVote(id: string, by: string, yes: boolean, now: number = this.board.now()): "taken" | "not_asked" | "closed" {
     this.board.lapse(now);
     const vote = this.open.get(id);
     if (vote === undefined) return "closed";

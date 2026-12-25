@@ -483,3 +483,17 @@ test("the help host of an agent reads the members, bands and told tastes as they
   const { score, payBackMinutes, helpQuietMinutes } = persona.settings.relations;
   assert.deepEqual(host.bounds, { answerMs: score.requestAnswerMinutes * MINUTE, startMs: payBackMinutes * MINUTE, quietMs: helpQuietMinutes * MINUTE });
 });
+
+test("while a host's village votes on a newcomer, its accept or refuse is not said; once the vote is over its words are", () => {
+  const world = new World(["Hana", "Finn", "Ayla"]);
+  const hana = villager(world, "Hana", { door: DIRK_DOOR });
+  hana.memory.areas.push(plotRow(900, "home", { x: 121, y: 64, z: 0 }, "Finn", { village: true }), plotRow(901, "home", { x: 142, y: 64, z: 0 }, "Pat", { village: true }));
+  villager(world, "Finn");
+  villager(world, "Ayla", { door: AYLA_DOOR, rates: { Hana: 70 } });
+  const opened = world.board.votes.openVote({ kind: "join", asker: "Ayla", candidate: "Ayla", host: "Hana", door: null }, world.time);
+  assert.ok("vote" in opened);
+  const says = (action: "accept" | "refuse") => hana.controller.speaking(talk({ action }, "No, sorry."), "Ayla", undefined, hana.snapshot());
+  for (const action of ["accept", "refuse"] as const) assert.deepEqual(says(action), { say: "", whisper: false }, action);
+  world.board.votes.cancelVote(opened.vote.id);
+  assert.deepEqual(says("refuse"), { say: "No, sorry.", whisper: false });
+});

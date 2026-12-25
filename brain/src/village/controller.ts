@@ -310,6 +310,8 @@ export class VillageController implements VillagePeer {
       return plain;
     }
     if (action === "propose") return this.propose(speaker, decision.village?.mover, decision.say);
+    // While their join is voted on, an accept or a refuse is this host's vote: its words would tell them (spec S4 D3).
+    if (this.joins.openOn(speaker, this.deps.self) !== undefined) return { say: "", whisper: false };
     return seenOfferId === undefined ? plain : { say: decision.say, whisper: true };
   }
 

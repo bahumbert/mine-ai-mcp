@@ -26,6 +26,9 @@ import { ChestBoard } from "../relations/chest-board.ts";
 import { requestLines } from "../relations/requests.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { callOffFightOnStop } from "./chat-routing.ts";
+import { newRelation } from "../relations/record.ts";
+import { voteOf } from "../village/vote-fixtures.test.ts";
+import { AYLA_DOOR, DIRK_DOOR, homeAt, plotRow, talk as villageTalk, villager, World } from "../village/village-fixtures.test.ts";
 
 /** The objective rows that put an order on top (taken), typed so their text and requester read as fields. */
 const takenOrders = (events: readonly BrainEvent[]) =>
@@ -1483,4 +1486,290 @@ test("a player's stop ends the errand, and a new need can be taken after it", on
   post(board, "ore", ["Ayla"], { activity: "mining", items: [{ item: "coal", count: 8 }] });
   await handled(clock, bot, theoWhisper("and some coal?"));
   assert.deepEqual(onStack(bot.stack), ["ore"]);
+}));
+
+// A village vote (collaboration S4, spec D3): its asker's whisper is heard, the chat call shows the vote, and the
+// model's "vote" is the only answer counted; a reply that answers it sends no words and takes nothing else on. The board
+// is real; Theo asks to live on the land of Hana, whose members are Ayla and Finn.
+// The board and the controllers on it read one clock, `monotonicNow()`: the test's mocked clock moves both.
+function votingBoard() {
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+  const counted: string[] = [];
+  board.join("Theo", { voteAnswered: (_vote, by, yes) => { counted.push(`${by} ${yes ? "yes" : "no"}`); } });
+  board.join("Hana", { members: () => ["Hana", "Ayla", "Finn"] });
+  board.join("Finn", {});
+  /** Theo's vote on `host`'s land, whispered to its voters; the bots it asks must be on the board by then. */
+  const ask = (host = "Hana") => {
+    const vote = voteOf(board.votes.openVote({ kind: "join", asker: "Theo", candidate: "Theo", host, door: null }, monotonicNow()));
+    board.votes.whisperedVote(vote.id, vote.asked, monotonicNow());
+    return vote;
+  };
+  return { board, counted, ask };
+}
+
+const voteReply = (vote: "yes" | "no", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "Alright.", route: "talk", request: "", vote, ...extra });
+const theoAsks = () => theoWhisper("Could I live beside you all?");
+const dislikes = (bot: ReturnType<typeof helperAgent>, name: string) => bot.agent["relations"]!.load({ relations: [newRelation(name, Date.now(), -40)], skipped: 0 });
+const VOTE_LINE = /Vote: "Theo" asks to live on your village's land \(3 members, you are one\)\. The most yes wins, a tie refuses\. Say in "vote": "yes" or "no"\./u;
+const NOT_OBEYING = /You don't feel like doing what Theo asks right now/u;
+
+for (const said of ["yes", "no"] as const) {
+  test(`a voter that dislikes the candidate has its model asked with the hint, and its ${said} is counted as ${said}`, onClock(async (clock) => {
+    const vb = votingBoard();
+    const bot = helperAgent(vb.board);
+    dislikes(bot, "Theo");
+    vb.ask();
+    bot.chat.reply(voteReply(said));
+    await handled(clock, bot, theoAsks());
+    assert.equal(bot.chat.requests.length, 1);
+    assert.match(promptOf(bot.chat, 0), new RegExp(`${VOTE_LINE.source}\\nYou do not feel like accepting: you dislike Theo\\.`, "u"));
+    assert.deepEqual(vb.counted, [`Ayla ${said}`]);
+  }));
+}
+
+// Invitations and claims are asked by a member, about another bot or a house: the line states what the speaker is not.
+for (const [kind, candidate, door, members, line] of [
+  ["invite", "Zed", null, ["Theo", "Ayla", "Finn"], `Vote: "Theo" wants to invite "Zed" to live on your village's land (3 members). You count "Zed": dislike (-40). Say in "vote": "yes" or "no".\nYou do not feel like accepting: you dislike Zed.`],
+  ["claim", "Theo", { x: 7, y: 64, z: 9 }, ["Theo", "Ayla", "Finn", "Mo"], `Vote: "Theo" asks to take the free house at 7 64 9 as theirs (3 members). Say in "vote": "yes" or "no".`],
+] as const) {
+  test(`the chat call shows the ${kind} vote with its candidate's feeling or its house`, onClock(async (clock) => {
+    const vb = votingBoard();
+    vb.board.join("Theo", { members: () => [...members] });
+    vb.board.join("Mo", {});
+    const bot = helperAgent(vb.board);
+    dislikes(bot, "Zed");
+    voteOf(vb.board.votes.openVote({ kind, asker: "Theo", candidate, host: null, door }, monotonicNow()));
+    bot.chat.reply(voteReply("yes"));
+    await handled(clock, bot, theoAsks());
+    assert.ok(promptOf(bot.chat, 0).includes(line), promptOf(bot.chat, 0));
+    assert.equal(vb.board.votes.openVoteOf("Theo")?.answers.get("Ayla"), true);
+  }));
+}
+
+test("no order roll's line about the asker while its vote is shown; once answered the vote is shown no more", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board, "Ayla", { obeyRandom: () => 1 });
+  dislikes(bot, "Theo");
+  vb.ask();
+  bot.chat.reply(voteReply("no"), { spoken_to: ["Ayla"], say: "", route: "talk", request: "" });
+  await handled(clock, bot, theoAsks());
+  assert.doesNotMatch(promptOf(bot.chat, 0), NOT_OBEYING);
+  await handled(clock, bot, say("Theo", "Ayla, well?"));
+  assert.doesNotMatch(promptOf(bot.chat, 1), /Vote:/u);
+  assert.match(promptOf(bot.chat, 1), NOT_OBEYING, "the roll is as before once no vote is shown");
+}));
+
+test("a vote's whisper naming nobody is heard when idle, and not without a vote", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board);
+  assert.equal(await heardAlone(clock, bot, theoAsks()), null, "an agent's line is not heard outside a conversation");
+  assert.equal(bot.chat.requests.length, 0);
+  const vote = vb.ask();
+  bot.chat.reply(voteReply("yes"));
+  const chat = await heardAlone(clock, bot, theoAsks());
+  assert.equal(chat?.seenVoteId, vote.id);
+}));
+
+test("a vote's whisper is heard in a talk with a third bot: its answer is counted, its speaker joins nothing and the talk takes no line for it", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board);
+  bot.chat.reply({ spoken_to: ["Ayla"], say: "Fine, Vex.", route: "talk", request: "" }, voteReply("yes"));
+  await handled(clock, bot, say("Vex", "Ayla, how are you?"));
+  const talks = bot.agent["talks"]!;
+  const lines = talks.current?.lines;
+  vb.ask();
+  await handled(clock, bot, theoAsks());
+  assert.deepEqual(vb.counted, ["Ayla yes"]);
+  assert.deepEqual([talks.isMember("Vex"), talks.isMember("Theo"), talks.current?.lines], [true, false, lines]);
+}));
+
+test("a reply with no vote leaves it open: sent as any line, and the running talk takes none for an asker outside it", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board);
+  bot.chat.reply({ spoken_to: ["Ayla"], say: "Fine, Vex.", route: "talk", request: "" }, { spoken_to: ["Ayla"], say: "Let me think.", route: "talk", request: "" });
+  await handled(clock, bot, say("Vex", "Ayla, how are you?"));
+  const talks = bot.agent["talks"]!;
+  const lines = talks.current?.lines;
+  const vote = vb.ask();
+  await handled(clock, bot, theoAsks());
+  assert.equal(bot.runtime.said.length, 2);
+  assert.deepEqual([vb.board.votes.voteAsking("Ayla", "Theo")?.id, vb.counted], [vote.id, []]);
+  assert.deepEqual([talks.isMember("Theo"), talks.current?.lines], [false, lines]);
+}));
+
+for (const route of ["ignore", "talk", "later", "act"] as const) {
+  test(`a vote on a ${route} line is counted once: its words are not sent and no order is taken`, onClock(async (clock) => {
+    const vb = votingBoard();
+    const bot = helperAgent(vb.board);
+    vb.ask();
+    bot.chat.reply(voteReply("yes", route === "ignore" ? { spoken_to: ["Vex"], say: "", route } : { route }));
+    await handled(clock, bot, theoAsks());
+    assert.deepEqual(vb.counted, ["Ayla yes"]);
+    assert.equal(bot.chat.requests.length, 1, "taken once, with no send-back");
+    assert.deepEqual([bot.runtime.said, onStack(bot.stack)], [[], []]);
+  }));
+}
+
+test("a reply with a vote and an order, a give and a trade sends no words and takes none of the three", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board, "Ayla", { tradeBoard: new TradeBoard() });
+  vb.ask();
+  bot.chat.reply(voteReply("yes", { route: "act", request: "give_item 3 bread to Theo", starts_now: true, trade: { action: "propose", give: [{ item: "bread", count: 1 }], get: [{ item: "iron_ingot", count: 3 }], first: "me" }, asks_of: ["Theo"], asks_what: "iron" }));
+  await handled(clock, bot, theoAsks());
+  assert.deepEqual([vb.counted, bot.runtime.said, onStack(bot.stack)], [["Ayla yes"], [], []]);
+  assert.equal(bot.events.some((event) => event.kind === "trade"), false, "no trade was made");
+  assert.ok(bot.logs.includes(`the line answers Theo's vote (yes): its words, order and trade are not sent or taken (say "Alright.", request "give_item 3 bread to Theo")`), bot.logs.join("\n"));
+}));
+
+test("one reply that answers a need and a vote: both are applied", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board);
+  post(vb.board, "n1");
+  vb.ask();
+  bot.chat.reply(voteReply("yes", { help: "yes" }));
+  await handled(clock, bot, theoAsks());
+  assert.match(promptOf(bot.chat, 0), VOTE_LINE);
+  assert.match(promptOf(bot.chat, 0), /"Theo" asks you for 64 spruce_log/u);
+  assert.deepEqual([vb.counted, onStack(bot.stack), bot.runtime.said], [["Ayla yes"], ["n1"], []]);
+}));
+
+test("a vote's answer on a superseded line is still counted, once", onClock(async (clock, scope) => {
+  const vb = votingBoard();
+  const runtime = new FakeRuntime();
+  const logs: string[] = [];
+  const { events, chat } = journaledAgent(scope, runtime, lovesWood("Ayla"), { villageBoard: vb.board, conversations: needTalk(), otherAgents: others("Theo"), log: (line) => logs.push(line) });
+  await clockUntil(clock, () => logs.some((line) => line.startsWith("listening as")));
+  const release = chat.hold();
+  chat.reply(voteReply("yes"), { spoken_to: ["Vex"], say: "", route: "ignore", request: "" });
+  vb.ask();
+  runtime.inbox.push(theoAsks());
+  await clockUntil(clock, () => chat.requests.length === 1);
+  runtime.inbox.push(theoWhisper("please"));
+  await clockUntil(clock, () => runtime.inbox.length === 0);
+  release();
+  await clockUntil(clock, () => events.some((event) => event.kind === "chat" && event.superseded));
+  assert.deepEqual(vb.counted, ["Ayla yes"]);
+  assert.deepEqual(runtime.said, []);
+}));
+
+test("a vote closed and a second opened during the chat call: the answer changes nothing", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board);
+  const first = vb.ask();
+  const release = bot.chat.hold();
+  bot.chat.reply(voteReply("yes"));
+  const answered = bot.agent.handle(theoAsks());
+  await clockUntil(clock, () => bot.chat.requests.length === 1);
+  vb.board.votes.cancelVote(first.id);
+  const second = vb.ask();
+  release();
+  await clock.settle(answered, 10_000);
+  assert.equal(vb.board.votes.openVoteOf("Theo")?.id, second.id);
+  assert.deepEqual([...vb.board.votes.openVoteOf("Theo")!.answers, ...vb.counted], []);
+  assert.ok(bot.logs.includes("village: the vote Theo asked is over: the yes is not counted"), bot.logs.join("\n"));
+  assert.deepEqual(bot.runtime.said, []);
+}));
+
+test("an answer that comes after the deadline is dropped and logged", onClock(async (clock) => {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board);
+  vb.ask();
+  const release = bot.chat.hold();
+  bot.chat.reply(voteReply("no"));
+  const answered = bot.agent.handle(theoAsks());
+  await clockUntil(clock, () => bot.chat.requests.length === 1);
+  await clock.advance(3 * 60_000 + 1);
+  release();
+  await clock.settle(answered, 10_000);
+  assert.deepEqual(vb.counted, []);
+  assert.ok(bot.logs.includes("village: the vote Theo asked is over: the no is not counted"), bot.logs.join("\n"));
+}));
+
+const underWay: readonly (readonly [string, () => Work])[] = [
+  ["an order", () => newWork({ text: "come here", requester: "Theo", purpose: null })],
+  ["a shelter being dug", shelter],
+  ["its own goal", ownGoal],
+];
+for (const [name, work] of underWay) {
+  test(`a vote on a stop line aborts nothing under ${name}`, onClock(async (clock) => {
+    const vb = votingBoard();
+    const bot = helperAgent(vb.board);
+    const under = running(work());
+    bot.stack.push(under);
+    vb.ask();
+    bot.chat.reply(voteReply("yes", { route: "stop" }));
+    await handled(clock, bot, theoAsks());
+    assert.deepEqual(vb.counted, ["Ayla yes"]);
+    assert.deepEqual([bot.stack, under.step?.signal.aborted], [[under], false]);
+  }));
+}
+
+// The host of a join sees the vote line in place of S1's accept-or-refuse line; its village accept or refuse is its vote.
+const MOVER = { signedHome: true, members: 0, pending: false, member: false, partnerIsBest: true, plots: 0, home: "real" } as const;
+
+/** Ayla hosts: her land holds Finn and Hana, and Theo's proposal to live beside her is posted on the board. */
+function hosting() {
+  const vb = votingBoard();
+  const bot = helperAgent(vb.board);
+  const rows = [plotRow(900, "home", { x: 121, y: 64, z: 0 }, "Finn", { village: true }), plotRow(901, "home", { x: 142, y: 64, z: 0 }, "Hana", { village: true })];
+  bot.runtime.areas.push(...rows);
+  bot.agent["memory"].areas.push(...rows);
+  bot.agent["memory"].home = homeAt(AYLA_DOOR);
+  vb.board.propose({ id: "o1", proposer: "Theo", partner: "Ayla", mover: "proposer", postedAt: monotonicNow(), proposerFacts: MOVER });
+  return { ...vb, bot };
+}
+const hostReply = (extra: object) => ({ spoken_to: ["Ayla"], say: "No, sorry.", route: "talk", request: "", ...extra });
+
+for (const [given, extra, counted] of [
+  ["village refuse and no vote", { village: { action: "refuse" } }, "Ayla no"],
+  ["village accept and no vote", { village: { action: "accept" } }, "Ayla yes"],
+  ["a vote of no beside a village accept", { vote: "no", village: { action: "accept" } }, "Ayla no"],
+] as const) {
+  test(`a host's ${given} is its vote: the offer stands and its words reach nobody`, onClock(async (clock) => {
+    const host = hosting();
+    host.ask("Ayla");
+    host.bot.chat.reply(hostReply(extra));
+    await handled(clock, host.bot, theoAsks());
+    const prompt = promptOf(host.bot.chat, 0);
+    assert.match(prompt, /Vote: "Theo" asks to live on your village's land \(3 members/u);
+    assert.doesNotMatch(prompt, /Theo proposed living together/u);
+    assert.deepEqual(host.counted, [counted]);
+    assert.notEqual(host.board.offerBetween("Ayla", "Theo"), null);
+    assert.deepEqual(host.bot.runtime.said, []);
+  }));
+}
+
+test("a host's accept that opens a late vote, and a refuse said again while it is open: neither reaches the candidate", onClock(async (clock) => {
+  const host = hosting();
+  host.bot.chat.reply(hostReply({ village: { action: "accept" } }), hostReply({ village: { action: "refuse" } }));
+  await handled(clock, host.bot, theoAsks());
+  assert.deepEqual(host.counted, ["Ayla yes"]);
+  await handled(clock, host.bot, theoWhisper("well?"));
+  assert.equal(host.bot.chat.requests.length, 2);
+  assert.deepEqual(host.counted, ["Ayla yes"], "the first answer stands");
+  assert.deepEqual(host.bot.runtime.said, []);
+  assert.notEqual(host.board.offerBetween("Ayla", "Theo"), null);
+}));
+
+test("a village of three bots where all answer yes: the newcomer notes its pending move", onClock(async (clock) => {
+  const world = new World(["Ayla", "Hana", "Finn", "Mo"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Hana: 70 } });
+  const [hana, finn, mo] = ["Hana", "Finn", "Mo"].map((name) => {
+    const bot = helperAgent(world.board, name, { otherAgents: others("Ayla") });
+    bot.runtime.snapshot = { ...bot.runtime.snapshot, players: world.names.filter((other) => other !== name).map((username) => ({ username, position: { x: 3, y: 64, z: 3 } })) };
+    return bot;
+  }) as [ReturnType<typeof helperAgent>, ReturnType<typeof helperAgent>, ReturnType<typeof helperAgent>];
+  const rows = [plotRow(900, "home", { x: 121, y: 64, z: 0 }, "Finn", { village: true }), plotRow(901, "home", { x: 142, y: 64, z: 0 }, "Mo", { village: true })];
+  hana.runtime.areas.push(...rows);
+  hana.agent["memory"].areas.push(...rows);
+  hana.agent["memory"].home = homeAt(DIRK_DOOR);
+  const line = ayla.controller.speaking(villageTalk({ action: "propose" }), "Hana", undefined, ayla.snapshot());
+  await line.asking;
+  for (const [name, bot] of [["Hana", hana], ["Finn", finn], ["Mo", mo]] as const) {
+    bot.chat.reply(voteReply("yes", { spoken_to: [name] }));
+    await handled(clock, bot, { username: "Ayla", channel: "whisper", message: line.say, addressed: false });
+  }
+  assert.deepEqual([ayla.note().pending?.role, ayla.note().pending?.partner], ["mover", "Hana"]);
+  assert.deepEqual(ayla.votes.map((event) => event.event), ["vote_opened", "vote_answered", "vote_answered", "vote_closed"]);
+  assert.deepEqual([hana, finn, mo].map((bot) => bot.runtime.said), [[], [], []]);
 }));

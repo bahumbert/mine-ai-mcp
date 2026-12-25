@@ -22,7 +22,7 @@ import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold } from "./chat-reply-checks.ts";
-import { addressees, answerFields, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
+import { addressees, answerFields, answersShownQuestion, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
@@ -162,10 +162,10 @@ export class LlmMind implements Mind {
       // A complaint read as someone else's stays one when the reply comes back as spoken to her.
       const speaksToHer = speaksTo(to, input.persona.username);
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
-      const notHers = listenerHold.check(reply.route, to, speaksToHer);
+      const notHers = !speaksToHer && answersShownQuestion(input, reply) ? to : listenerHold.check(reply.route, to, speaksToHer); // an answer to a shown question is held as it reads, never sent back for that
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
-      // A "help" answer is no order (spec 2026-12-23-collab-s2b-needs D5): no order check sends it back or drops it; the agent drops what else it says to do.
-      if (answerFields(input, reply).help !== undefined) return chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
+      // A "help" or "vote" answer is no order (specs 2026-12-23-collab-s2b-needs D5, -s4-votes D3): no order check sends it back or drops it; the agent drops what else it says to do.
+      if (answerFields(input, reply).help !== undefined || answerFields(input, reply).vote !== undefined) return chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
       const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
       if (atCap !== null) {
