@@ -39,7 +39,8 @@ test("an order from a name the persona lists in authority is taken with no roll,
   assert.deepEqual(takenObjectives(events), ["Server: collect 16 oak_log"]);
   assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
   assert.equal(rolled.count, 0, "the listed name is not rolled");
-  chat.reply({ say: "No.", route: "later", request: "give Theo 5 bread" });
+  const later = { say: "No.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(later, later); // a refused order's yes goes back once
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
   assert.equal(rolled.count, 1, "a stranger is rolled");
   assert.ok(logs.includes("not taken: Theo rated -8, chance 27 %, rolled no (\"give Theo 5 bread\")"), logs.join("\n"));
@@ -50,7 +51,8 @@ test("a listed name keeps the trade refusals and skips only the roll", async (t)
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs, rolled } = moodyAgent(t, tradingRuntime(), -8, 0.99, { preferences: PREFS, authority: ["Theo"] }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, BUILD_ORDER);
+  // With his offer waiting, each of her lines is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, BUILD_ORDER, { answer: "none" });
   action.reply({ give_up: "test" });
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
