@@ -9,7 +9,7 @@ import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
 import { VillageController } from "./controller.ts";
-import type { NeedJournalEvent } from "./notes.ts";
+import type { NeedJournalEvent, VoteJournalEvent } from "./notes.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import type { LandCard } from "./card.ts";
 
@@ -71,6 +71,8 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const events: VillageEvent[] = [];
   /** The need lines of the bot's journal (the poster's own, from the board's calls to its peer). */
   const needs: NeedJournalEvent[] = [];
+  /** The vote lines of its journal (the asker's own, spec S4 D9). */
+  const votes: VoteJournalEvent[] = [];
   const logs: string[] = [];
   const memory = {
     areas: [...runtime.areas],
@@ -84,12 +86,13 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const controller = new VillageController({
     self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
-    journal: (event) => { if ("partner" in event) events.push(event); else needs.push(event); }, log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
+    journal: (event) => { if ("partner" in event) events.push(event); else if ("activity" in event) needs.push(event); else votes.push(event); },
+    log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
   });
   const snapshot = (): BotSnapshot => runtime.snapshot;
   const note = () => controller.note();
   const villageRows = (): ProtectedArea[] => memory.areas.filter((area) => area.village === true);
-  return { name, controller, runtime, memory, notes, told, events, needs, logs, snapshot, note, villageRows };
+  return { name, controller, runtime, memory, notes, told, events, needs, votes, logs, snapshot, note, villageRows };
 }
 
 export type Villager = ReturnType<typeof villager>;

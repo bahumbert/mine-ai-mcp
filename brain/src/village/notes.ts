@@ -5,6 +5,7 @@ import { ACTIVITIES, type Activity } from "../activities.ts";
 import type { ItemCount } from "../runtime-client.ts";
 import type { NeedEnd } from "./need.ts";
 import { position } from "./memory-note.ts";
+import type { VoteKind, VoteResult } from "./vote.ts";
 
 /** A need's journal line (kind `village`): posted, taken, declined, or over (with `why`). Each is written once. */
 export interface NeedJournalEvent {
@@ -22,6 +23,16 @@ export interface NeedJournalEvent {
   /** How the need ended (`need_over`). */
   readonly why?: NeedEnd;
 }
+
+/**
+ * A vote's journal line (kind `village`, collaboration S4 D9), written by the asker: opened, each answer, closed. The
+ * monitor folds them by `id` (`.agent/monitor/src/votes.ts`, `VoteRow`).
+ */
+export type VoteJournalEvent = { readonly kind: "village"; readonly id: string } & (
+  | { readonly event: "vote_opened"; readonly voteKind: VoteKind; readonly candidate: string; readonly voters: readonly string[]; readonly size: number }
+  | { readonly event: "vote_answered"; readonly voter: string; readonly answer: "yes" | "no" }
+  | { readonly event: "vote_closed"; readonly result: VoteResult; readonly yes: number; readonly no: number; readonly silent: number }
+);
 
 /** The "help" note (spec D6): per activity, the name of the taker that covered the poster's work of it; the newest note wins. */
 export const helpNoteSchema = z.object({

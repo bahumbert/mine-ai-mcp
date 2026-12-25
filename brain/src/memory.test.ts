@@ -49,6 +49,17 @@ test("a village note says the pending move and comes back as data, the last one 
   assert.equal(recall([], LIMITS).village, null);
 });
 
+test("a village note keeps the numbers of a refusal by vote and the mark of a voted move; an older note without them recalls", () => {
+  const refusedBy = { partner: "Theo", at: "2026-12-23T09:00:00.000Z", yes: 1, no: 2 };
+  const pending = { partner: "Ayla", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z", voted: true as const };
+  assert.deepEqual(recall([memoryNote({ kind: "village", pending, refusedBy }).context], LIMITS).village, { pending, refusedBy });
+  const older = { partner: "Theo", at: "2026-12-23T09:00:00.000Z" };
+  assert.deepEqual(recall([memoryNote({ kind: "village", pending: null, refusedBy: older }).context], LIMITS).village, { pending: null, refusedBy: older });
+  const none = { ...older, yes: 0, no: 0 };
+  assert.deepEqual(recall([memoryNote({ kind: "village", pending: null, refusedBy: none }).context], LIMITS).village, { pending: null, refusedBy: none });
+  assert.equal(recall([memoryNote({ kind: "village", pending: null, refusedBy: { ...older, yes: -1, no: 0 } }).context], LIMITS).village, null, "a count below none is no village note");
+});
+
 test("the village note comes back through recallQuery, past nine newer place notes", (t) => {
   const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
   const pending = { partner: "Theo", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z" };

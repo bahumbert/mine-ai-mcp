@@ -48,7 +48,7 @@ export class VillageKnowledge {
 
   /** The best-liked bot at the friend band, by this bot's own ratings (R7), or null. */
   bestFriend(): string | null {
-    const candidates = this.candidates().map((candidate) => ({ ...candidate, reachable: true, refusedLately: false, busy: false, knowsHome: true }));
+    const candidates = this.candidates().map((candidate) => ({ ...candidate, reachable: true, refusedLately: false, knowsHome: true }));
     const found = offerFor({ member: false, pending: false, hasHome: true, candidates });
     return "partner" in found ? found.partner : null;
   }
@@ -63,12 +63,15 @@ export class VillageKnowledge {
   /** This bot's own facts about a move with `partner`. */
   facts(partner: string): VillageFacts {
     const { memory, self } = this.deps;
-    const others = villageMembers(memory.areas, self).length;
+    const members = villageMembers(memory.areas, self);
+    const others = members.length;
+    // The size a vote reads: a newcomer agreed with a member and not yet signed counts, `partner` itself never.
+    const size = this.deps.board.votes.voteSize([self, ...members], partner);
     const land = this.ownLand();
     const best = this.bestFriend();
     return {
       signedHome: memory.home !== null && homeSigned(memory.places, memory.home),
-      members: others === 0 ? 0 : others + 1,
+      members: size > 1 ? size : 0,
       pending: this.view().note.pending !== null,
       member: others > 0,
       partnerIsBest: best !== null && sameOwner(best, partner),
@@ -169,14 +172,12 @@ export class VillageKnowledge {
     const mine = this.deps.memory.home?.door;
     return this.deps.otherAgents().filter((name) => this.isBot(name)).map((name) => {
       const home = this.homeOf(name);
-      const card = this.deps.board.cardOf(this.deps.self, name);
       return {
         // The shown (rounded) score: two records drift apart by their ages, and a tie is broken by the nearer home.
         name, band: this.bandOf(name), score: Math.round(this.deps.rating(name)),
         homeDistance: home === null || mine === undefined ? null : Math.hypot(home.x - mine.x, home.z - mine.z),
         reachable: this.view().online.has(name.toLowerCase()), refusedLately: this.refusedLately(name),
-        // A village of three takes nobody until it can vote: its card lists two member houses.
-        busy: (card?.houses.length ?? 0) >= 2, knowsHome: home !== null,
+        knowsHome: home !== null,
       };
     });
   }

@@ -12,12 +12,16 @@ export interface VillageMove {
   readonly at: string;
   /** The mover's home door when the move was agreed (null: it had none): the home it leaves, not its reserved plot. */
   readonly from?: Position | null;
+  /** The members voted it (collaboration S4): the host cannot cancel it. */
+  readonly voted?: true;
 }
 
-/** A refused offer: the partner that refused, wall time (ISO). */
+/** A refused offer: the partner that refused, wall time (ISO); `yes` and `no` when its village refused it by a vote. */
 export interface VillageRefusal {
   readonly partner: string;
   readonly at: string;
+  readonly yes?: number;
+  readonly no?: number;
 }
 
 /** The latest village note, as recall reads it. */
@@ -37,8 +41,8 @@ export const facing = z.enum(["north", "south", "east", "west"]);
 /** The schema of a stored note (memory.ts reads it with the other kinds). */
 export const villageMemorySchema = z.object({
   kind: z.literal("village"),
-  pending: z.object({ partner: z.string().min(1), role: z.enum(["mover", "host"]), door: position.nullable(), at: z.string().min(1), from: position.nullable().optional() }).nullable(),
-  refusedBy: z.object({ partner: z.string().min(1), at: z.string().min(1) }).nullable(),
+  pending: z.object({ partner: z.string().min(1), role: z.enum(["mover", "host"]), door: position.nullable(), at: z.string().min(1), from: position.nullable().optional(), voted: z.literal(true).optional() }).nullable(),
+  refusedBy: z.object({ partner: z.string().min(1), at: z.string().min(1), yes: z.number().int().min(0).optional(), no: z.number().int().min(0).optional() }).nullable(),
 });
 
 /** The village note as the sentences the model reads (spec D4): the move agreed, and the last refusal. */

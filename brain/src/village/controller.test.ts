@@ -198,14 +198,13 @@ for (const [change, lapses, apply] of [
   });
 }
 
-for (const [houses, offered] of [[1, true], [2, false]] as const) {
-  test(`a friend whose card lists ${houses} member house${houses === 1 ? "" : "s"} ${offered ? "is" : "is not"} offered a move`, () => {
-    const { world, ayla } = friends();
-    const list = Array.from({ length: houses }, (_, index) => ({ owner: `Member${index}`, door: { x: 121 + 21 * index, y: 64, z: 0 } }));
-    world.board.tell("Dirk", "Ayla", { owner: "Dirk", dimension: DIM, door: DIRK_DOOR, temporary: false, houses: list, plots: [] });
-    assert.equal(ayla.controller.chatInput("Dirk", ayla.snapshot()) !== undefined, offered);
-  });
-}
+// A village of three or more votes on a newcomer (collaboration S4): a member is offered a move whatever its size.
+test("a friend whose card lists 4 member houses is offered a move", () => {
+  const { world, ayla } = friends();
+  const list = Array.from({ length: 4 }, (_, index) => ({ owner: `Member${index}`, door: { x: 121 + 21 * index, y: 64, z: 0 } }));
+  world.board.tell("Dirk", "Ayla", { owner: "Dirk", dimension: DIM, door: DIRK_DOOR, temporary: false, houses: list, plots: [] });
+  assert.notEqual(ayla.controller.chatInput("Dirk", ayla.snapshot()), undefined);
+});
 
 test("an open offer's facts name the same mover as the offer, from the proposer's side", () => {
   const { world, ayla, dirk } = friends();

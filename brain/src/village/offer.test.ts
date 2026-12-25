@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptRefusal, defaultMover, offerFor, type Candidate, type VillageFacts, type VillageOffer } from "./offer.ts";
+import { acceptRefusal, defaultMover, offerFor, proposalRefusal, type Candidate, type VillageFacts, type VillageOffer } from "./offer.ts";
 
 const friend = (name: string, over: Partial<Candidate> = {}): Candidate => ({
-  name, band: "friend", score: 80, homeDistance: 10, reachable: true, refusedLately: false, busy: false, knowsHome: true, ...over,
+  name, band: "friend", score: 80, homeDistance: 10, reachable: true, refusedLately: false, knowsHome: true, ...over,
 });
 const me = { member: false, pending: false, hasHome: true };
 const facts = (over: Partial<VillageFacts> = {}): VillageFacts => ({
@@ -23,7 +23,7 @@ test("a bot at the like band is not offered", () => {
 
 test("a higher second friend is the one offered, and the lower one is not", () => {
   assert.deepEqual(offerFor({ ...me, candidates: [friend("Theo", { score: 72 }), friend("Ayla", { score: 78 })] }), { partner: "Ayla" });
-  assert.ok("no" in offerFor({ ...me, candidates: [friend("Theo", { score: 72 }), friend("Ayla", { score: 78, busy: true })] }), "the best one is busy: no offer to the lower one");
+  assert.ok("no" in offerFor({ ...me, candidates: [friend("Theo", { score: 72 }), friend("Ayla", { score: 78, refusedLately: true })] }), "the best one refused lately: no offer to the lower one");
 });
 
 test("a tie on score goes to the nearer known home, then to board order", () => {
@@ -36,7 +36,6 @@ test("a tie on score goes to the nearer known home, then to board order", () => 
 test("a member or a pending agreement, in either role, is not offered", () => {
   assert.ok("no" in offerFor({ ...me, member: true, candidates: [friend("Ayla")] }));
   assert.ok("no" in offerFor({ ...me, pending: true, candidates: [friend("Ayla")] }));
-  assert.ok("no" in offerFor({ ...me, candidates: [friend("Ayla", { busy: true })] }), "the partner is a member or pending");
 });
 
 test("a partner that refused lately is not offered", () => {
@@ -61,7 +60,7 @@ test("when the partner moves, the proposer is judged as the host", () => {
   const asHost = (over: Partial<VillageFacts> = {}) => offer({ mover: "partner", proposerFacts: facts(over) });
   assert.equal(acceptRefusal(asHost(), facts()), null);
   assert.equal(acceptRefusal(asHost({ signedHome: false }), facts()), "the host has no signed home: it needs a sign first");
-  assert.equal(acceptRefusal(asHost({ members: 3 }), facts()), "it takes no one until its members can vote");
+  assert.equal(acceptRefusal(asHost({ members: 3 }), facts()), "the members of that village decide it by a vote");
   assert.notEqual(acceptRefusal(asHost(), facts({ partnerIsBest: false })), null, "the mover is the accepter and does not count the host");
 });
 
@@ -81,8 +80,28 @@ test("an accepter pending as host refuses", () => {
   assert.notEqual(acceptRefusal(offer(), facts({ pending: true })), null);
 });
 
-test("a village of 3 takes no one", () => {
-  assert.equal(acceptRefusal(offer({ mover: "proposer" }), facts({ members: 3 })), "it takes no one until its members can vote");
+test("a village of 3 or more takes a newcomer only through an offer a vote passed, however many it has", () => {
+  for (const members of [3, 6]) {
+    assert.equal(acceptRefusal(offer({ mover: "proposer" }), facts({ members })), "the members of that village decide it by a vote");
+    assert.equal(acceptRefusal(offer({ mover: "proposer", voteId: "vote-1" }), facts({ members })), null);
+  }
+});
+
+test("a passed vote waives no other check", () => {
+  assert.notEqual(acceptRefusal(offer({ voteId: "vote-1" }), facts({ members: 3, signedHome: false })), null);
+  assert.notEqual(acceptRefusal(offer({ voteId: "vote-1", proposerFacts: facts({ partnerIsBest: false }) }), facts({ members: 3 })), null);
+});
+
+test("what a proposer is answered before a vote opens: the host's facts, then the mover's, never the size", () => {
+  assert.equal(proposalRefusal(offer(), facts({ members: 5 })), null);
+  assert.equal(proposalRefusal(offer(), facts({ pending: true })), "it is waiting on another move");
+  assert.equal(proposalRefusal(offer(), facts({ signedHome: false })), "the host has no signed home: it needs a sign first");
+  assert.equal(proposalRefusal(offer({ proposerFacts: facts({ partnerIsBest: false }) }), facts()), "the mover does not count the host as its closest friend: nothing to do now");
+});
+
+test("a member never moves, whoever has the home and the plots", () => {
+  assert.equal(defaultMover({ home: "real", plots: 5 }, { home: "none", plots: 0, member: true }), "me");
+  assert.equal(defaultMover({ home: "none", plots: 0, member: true }, { home: "real", plots: 5 }), "them");
 });
 
 test("a village of 2 accepts", () => {
@@ -112,6 +131,5 @@ test("with all equal, the proposer moves", () => {
 test("three bots at 70: after one agreement neither its mover nor its host is offered again, before or after the sign", () => {
   for (const [pending, member] of [[true, false], [false, true]] as const) {
     assert.ok("no" in offerFor({ member, pending, hasHome: true, candidates: [friend("Third", { score: 70 })] }), "the mover or the host");
-    assert.ok("no" in offerFor({ ...me, candidates: [friend("Mover", { score: 70, busy: true }), friend("Host", { score: 70, busy: true })] }), "the third bot");
   }
 });

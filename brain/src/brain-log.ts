@@ -15,7 +15,7 @@ import type { StepCaves } from "./cave-evidence.ts";
 import type { Boldness } from "./persona.ts";
 import type { ExploreOutcome, LightOutcome } from "./skills.ts";
 import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
-import type { NeedJournalEvent } from "./village/notes.ts";
+import type { NeedJournalEvent, VoteJournalEvent } from "./village/notes.ts";
 
 /**
  * The brain's log, read by the monitor's Mind tab (spec 2026-10-02-monitor-shows-the-mind): one JSON line per event,
@@ -180,6 +180,8 @@ export type BrainEvent =
   | RelationEvent
   /** A step of a village move (collaboration S1): offered, answered, ended or done, with the other bot. */
   | { readonly kind: "village"; readonly event: "proposed" | "accepted" | "refused" | "cancelled" | "lapsed" | "moved"; readonly partner: string; readonly detail?: string }
+  /** A vote on a newcomer, written by the bot that asks it (collaboration S4): opened, each answer, closed. */
+  | VoteJournalEvent
   /** A need's line (collaboration S2b): posted, taken, declined or over, with the poster and the need's id. */
   | NeedJournalEvent
   /** What it is doing now: the stack (top last), the step running, if any. */

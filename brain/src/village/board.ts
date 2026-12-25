@@ -10,7 +10,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { clockLapsed, countOf, covered, givenTotal, partGiven, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
-import type { VillageOffer } from "./offer.ts";
+import type { VillageFacts, VillageOffer } from "./offer.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 import { columnKey, type Column } from "./wall-line.ts";
 import type { Vote } from "./vote.ts";
@@ -42,6 +42,14 @@ export interface VillagePeer {
   position?(): MemberPosition | null;
   /** The members its land holds, the bot itself included: a vote's voters are read from its owner's (`openVote`). */
   members?(): string[];
+  /** Its own facts about a move with `partner`, told as `bestFriend` is. */
+  factsFor?(partner: string): VillageFacts;
+  /** A vote this bot asks was opened: it journals it and whispers the voters. Resolves once they are whispered; never rejects. */
+  voteOpened?(vote: Vote): Promise<void>;
+  /** Whether its latest status lists `name` as in the game. */
+  sees?(name: string): boolean;
+  /** Whether it still holds its agreement to move beside `host`. */
+  movesTo?(host: string): boolean;
   /** One answer to a vote this bot asked. */
   voteAnswered?(vote: Vote, by: string, yes: boolean): void;
   /** The vote is closed: the asker's journal line. */
@@ -113,6 +121,40 @@ export class VillageBoard {
   /** Whether the bot is on this board (in this process, joined). */
   isLocal(name: string): boolean {
     return this.peers.has(key(name));
+  }
+
+  /** The facts a bot tells about a move with `partner`, or null when it is not on the board or tells none. */
+  factsOf(name: string, partner: string): VillageFacts | null {
+    return this.peers.get(key(name))?.factsFor?.(partner) ?? null;
+  }
+
+  /** The members a bot's land holds, itself included, as it tells them; none when it is not on the board. */
+  membersOf(name: string): string[] {
+    return this.peers.get(key(name))?.members?.() ?? [];
+  }
+
+  /** Has the vote's asker journal it and whisper its voters; resolves once that is done. */
+  askVoters(vote: Vote): Promise<void> {
+    return this.peers.get(key(vote.asker))?.voteOpened?.(vote) ?? Promise.resolve();
+  }
+
+  /** Whether `viewer`'s latest status lists `name`; false when the viewer is not on the board. */
+  sees(viewer: string, name: string): boolean {
+    return this.peers.get(key(viewer))?.sees?.(name) ?? false;
+  }
+
+  /** Whether `mover` still holds its agreement to move beside `host`; false when it is not on the board. */
+  movesTo(mover: string, host: string): boolean {
+    return this.peers.get(key(mover))?.movesTo?.(host) ?? false;
+  }
+
+  /** Marks an open move as passed by the vote `voteId`: the move as it now stands, or null when it is gone. */
+  passOffer(id: string, voteId: string): VillageOffer | null {
+    const offer = this.offers.get(id);
+    if (offer === undefined) return null;
+    const passed: VillageOffer = { ...offer, voteId };
+    this.offers.set(id, passed);
+    return passed;
   }
 
   /** The open move between two bots, in either order, or null. */
