@@ -185,7 +185,7 @@ async function walkUnderReflex(options: WalkOptions) {
     callsAfter: calls,
     worldAge,
     listenersLeft: listeners.size,
-    pendingGlobalTimers: clock.pendingGlobalTimers(),
+    leftTimers: clock.leftTimers(),
   };
 }
 
@@ -197,7 +197,7 @@ function errorOf(result: WalkRun["result"]): string {
 
 function assertNothingLeft(run: WalkRun) {
   assert.equal(run.callsAfter, run.calls, "a call ran after the end");
-  assert.equal(run.pendingGlobalTimers, 0, "a timer is left after the end");
+  assert.equal(run.leftTimers, "", "a timer is left after the end");
   assert.equal(run.listenersLeft, 0, "a navigation listener is left after the end");
 }
 

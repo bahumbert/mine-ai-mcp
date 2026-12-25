@@ -1,4 +1,6 @@
 /** The fake bot's clock: time a test moves by hand, in 50 ms slices, optionally standing in for the global timers. */
+import strictAssert from "node:assert/strict";
+import looseAssert from "node:assert";
 import { after, mock } from "node:test";
 import type { StallClock } from "../../actions/stall-watch.js";
 
@@ -49,6 +51,11 @@ export interface FakeClock extends StallClock {
    * before and after (T6): the clock's own timers do not see it.
    */
   pendingGlobalTimers(): number;
+  /**
+   * `mocked` and installed: one line per distinct global timer still pending, `<ms> ms timeout|interval made at <file:line>`
+   * with the three frames that made it outside this file; empty when none. A failed assert of the count names these itself.
+   */
+  leftTimers(): string;
   /**
    * `mocked` and installed only: move `Date.now()` by `deltaMs` and nothing else (not `performance.now`, `now()` or a
    * timer's due time), as WSL steps its wall clock under a running process. Steps add up; disposing undoes them.
@@ -152,8 +159,18 @@ function fireDueTimers(timers: Set<ClockTimer>, now: number): void {
   }
 }
 
+/** One global timer still pending: its delay, whether it fires once, and the stack where it was made (read only when named). */
+interface LiveGlobalTimer {
+  readonly ms: unknown;
+  readonly once: boolean;
+  readonly at: Error;
+}
+
 /** The global timers made while a clock is installed that have not fired (a timeout) or been cleared: `FakeClock.pendingGlobalTimers`. */
-const liveGlobalTimers = new Set<unknown>();
+const liveGlobalTimers = new Map<unknown, LiveGlobalTimer>();
+
+/** Set by `pendingGlobalTimers()`: the next wrapped assert that fails names the timers still pending (`nameLeftTimersInFailures`). */
+let countRead = false;
 
 /**
  * A mocked create function that also remembers each handle it returns (the handles a clear must send to the mock) and
@@ -166,9 +183,69 @@ function recordMockHandles<Create extends (...args: never[]) => unknown>(createM
       : callback;
     const handle = Reflect.apply(createMocked, globalThis, [wrapped, ...rest]);
     mockHandles.add(handle);
-    liveGlobalTimers.add(handle);
+    liveGlobalTimers.set(handle, { ms: rest[0], once, at: new Error() });
     return handle;
   }) as unknown as Create;
+}
+
+/** The first `count` frames of a stack that are not in this file, as `file:line`. */
+function callSites(stack: string | undefined, count: number): string[] {
+  const sites: string[] = [];
+  for (const frame of (stack ?? "").split("\n").slice(1)) {
+    if (sites.length === count) break;
+    if (/fake-clock\.ts:\d+/.test(frame)) continue;
+    const site = (frame.match(/\((.+?:\d+)(?::\d+)?\)\s*$/) ?? frame.match(/\bat (.+?:\d+)(?::\d+)?\s*$/))?.[1];
+    if (site !== undefined) sites.push(site);
+  }
+  return sites;
+}
+
+/** `FakeClock.leftTimers`: one line per distinct timer text, repeated ones counted. */
+function leftTimersText(): string {
+  const lines = new Map<string, number>();
+  for (const timer of liveGlobalTimers.values()) {
+    const line = `  ${String(timer.ms ?? 0)} ms ${timer.once ? "timeout" : "interval"} made at ${callSites(timer.at.stack, 3).join(" <- ")}`;
+    lines.set(line, (lines.get(line) ?? 0) + 1);
+  }
+  return [...lines].map(([line, count]) => (count > 1 ? `${line} (x${count})` : line)).join("\n");
+}
+
+/** The assert functions that take a count as a value: each is wrapped by `nameLeftTimersInFailures`. */
+const COUNT_ASSERTS = ["equal", "strictEqual", "deepEqual", "deepStrictEqual", "ok"] as const;
+
+/**
+ * While a mocked clock is installed: a failed assert that read `pendingGlobalTimers()` appends the timers still pending
+ * to its message, naming the line that made each. The wrapper keeps the test's own line on top of its stack. Returns the
+ * function that puts the real asserts back.
+ */
+function nameLeftTimersInFailures(): () => void {
+  const restores: Array<() => void> = [];
+  for (const assertModule of [strictAssert, looseAssert]) {
+    const table = assertModule as unknown as Record<string, unknown>;
+    for (const name of COUNT_ASSERTS) {
+      const real = table[name];
+      if (typeof real !== "function") continue;
+      const wrapper = (...args: unknown[]): unknown => {
+        const counted = countRead;
+        countRead = false;
+        try {
+          return Reflect.apply(real as (...values: unknown[]) => unknown, assertModule, args);
+        } catch (error) {
+          if (error instanceof Error) {
+            if (counted && liveGlobalTimers.size > 0) error.message += `\nglobal timers still pending on the fake clock:\n${leftTimersText()}`;
+            // Every failed assert keeps the test's own line on top, named or not; a caller's own thrown error is left alone.
+            if ((error as { code?: unknown }).code === "ERR_ASSERTION") Error.captureStackTrace(error, wrapper);
+          }
+          throw error;
+        }
+      };
+      table[name] = wrapper;
+      restores.push(() => void (table[name] = real));
+    }
+  }
+  return () => {
+    for (const restore of restores) restore();
+  };
 }
 
 /** A clear that sends a handle the mock created to the mock's clear, and any other handle (a real timer made before the install) to the real one. */
@@ -192,11 +269,14 @@ function installGlobals(now: () => number): () => void {
   performance.now = now;
   const mockHandles = new Set<unknown>();
   liveGlobalTimers.clear();
+  countRead = false;
   globalThis.setTimeout = recordMockHandles(globalThis.setTimeout, mockHandles, true);
   globalThis.setInterval = recordMockHandles(globalThis.setInterval, mockHandles, false);
   globalThis.clearTimeout = clearByHandleOrigin(globalThis.clearTimeout, realTimers.clearTimeout, mockHandles);
   globalThis.clearInterval = clearByHandleOrigin(globalThis.clearInterval, realTimers.clearInterval, mockHandles);
+  const restoreAsserts = nameLeftTimersInFailures();
   return () => {
+    restoreAsserts();
     mock.timers.reset();
     liveGlobalTimers.clear();
     performance.now = realPerformanceNow;
@@ -253,6 +333,19 @@ function runSlice(timers: Set<ClockTimer>, stages: Record<SliceStage, Set<(slice
   for (const step of [...stages.physics]) step(sliceMs);
 }
 
+/** `FakeClock.pendingGlobalTimers`: the count, and the next failed assert names the timers still pending. */
+function countPendingGlobalTimers(): number {
+  countRead = true;
+  return liveGlobalTimers.size;
+}
+
+/** `FakeClock.stepWallClock`: only a mocked clock that is installed has a `Date` to step. */
+function stepMockedWallClock(mode: FakeClockOptions["mode"], installed: boolean, wall: ReturnType<typeof wallStepper>, deltaMs: number): void {
+  if (mode !== "mocked") throw new Error("a manual fake clock has no Date to step: create it with mode mocked");
+  if (!installed) throw new Error("this fake clock is not installed: install it (`using installed = clock.install()`) before stepping its wall clock");
+  wall.step(deltaMs);
+}
+
 export function createFakeClock(options: FakeClockOptions): FakeClock {
   const startMs = options.startMs ?? 0;
   let elapsed = 0;
@@ -302,12 +395,10 @@ export function createFakeClock(options: FakeClockOptions): FakeClock {
       stages[stage].add(step);
       return () => void stages[stage].delete(step);
     },
-    pendingTimers: () => timers.size, pendingGlobalTimers: () => liveGlobalTimers.size,
-    stepWallClock(deltaMs) {
-      if (options.mode !== "mocked") throw new Error("a manual fake clock has no Date to step: create it with mode mocked");
-      if (!ownsGlobals) throw new Error("this fake clock is not installed: install it (`using installed = clock.install()`) before stepping its wall clock");
-      wall.step(deltaMs);
-    },
+    pendingTimers: () => timers.size,
+    pendingGlobalTimers: countPendingGlobalTimers,
+    leftTimers: () => leftTimersText(),
+    stepWallClock: (deltaMs) => stepMockedWallClock(options.mode, ownsGlobals, wall, deltaMs),
     install() {
       refuseInstall();
       const by = installerOfThisCall();
