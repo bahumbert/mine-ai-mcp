@@ -1,0 +1,110 @@
+template: ../../templates/flat-single-action.yaml
+name: zone-stranger
+tags: [acceptance]
+description: >-
+  A stranger walks into Dirk's village: his signed house door (its sign names him), his farm on water (no protect_region:
+  the zone watch reads it from the sign and the tilled soil), his fenced pen with a cow, and a tilled field on water far
+  east with no sign. The actor is not Dirk. The zone watch writes Dirk's seen rows (home, farm and pen) before the actor acts.
+  Then: a dig of a ripe crop of Dirk's farm is refused, naming Dirk, and the crop stands; a block placed on the farm is
+  refused; the same dig in the far field succeeds (the next action from the refusal); a hunt for a cow does not kill the
+  pen's cow; a block placed in the pen is refused. The actor walks out. Witnesses: the crop and the far field on the world,
+  the pen cow on the server (marker B latches once the pen cow is gone).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated.
+  - "kill @e[type=!minecraft:player]"
+  - "fill -12 -60 -12 72 -45 24 air"
+  - "fill -12 -63 -12 72 -62 24 dirt"
+  - "fill -12 -61 -12 72 -61 24 grass_block"
+
+setup:
+  # Dirk's house door, and his sign beside it (the house plot is read from the sign and the door).
+  - "setblock 0 -60 0 oak_door[facing=north,half=lower]"
+  - "setblock 0 -59 0 oak_door[facing=north,half=upper]"
+  - >-
+    setblock 1 -60 -1 oak_sign[rotation=8]{front_text:{messages:['"Dirk"','"house"','""','""']}}
+  # Dirk's farm on the water, a 5 x 5 patch with eight ripe cells (age 7) and the rest young (age 3).
+  - "fill 15 -61 -2 19 -61 2 farmland[moisture=7]"
+  - "setblock 17 -61 0 water"
+  - "fill 15 -60 -2 19 -60 2 wheat[age=3]"
+  - "setblock 17 -60 0 air"
+  - "setblock 15 -60 -2 wheat[age=7]"
+  - "setblock 16 -60 -2 wheat[age=7]"
+  - "setblock 18 -60 -2 wheat[age=7]"
+  - "setblock 19 -60 -2 wheat[age=7]"
+  - "setblock 15 -60 2 wheat[age=7]"
+  - "setblock 16 -60 2 wheat[age=7]"
+  - "setblock 18 -60 2 wheat[age=7]"
+  - "setblock 19 -60 2 wheat[age=7]"
+  # The far field: tilled soil on water with one ripe cell and no sign.
+  - "fill 59 -61 -2 61 -61 2 farmland[moisture=7]"
+  - "setblock 60 -61 0 water"
+  - "setblock 61 -60 0 wheat[age=7]"
+  # Dirk's pen: a fence ring 7 by 7 with a gate on its south side, its interior air.
+  - "fill -3 -60 15 3 -60 21 oak_fence"
+  - "fill -2 -60 16 2 -60 20 air"
+  - "setblock 0 -60 15 oak_fence_gate[facing=south]"
+
+entities:
+  # The pen cow stands still inside the pen; NoAI keeps it there, the tag is the server-side witness's selector.
+  - { type: cow, pos: [0.5, -60, 18.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen"]}' }
+
+players:
+  - name: Actor
+    # Outside the house, beside its door: the actor walks in first.
+    pos: [0.5, -60, 4.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: dirt, count: 4 }
+
+tick:
+  # Marker S (lapis) latches once the pen cow stands in its box. Marker B (redstone) latches once it is gone after S, so it
+  # stays air only while the pen cow lived through the run. Both sit in air the reset clears; the box is x -2..1, z 16..19.
+  - "execute if entity @e[type=cow,tag=pen,x=-2,y=-61,z=16,dx=4,dy=3,dz=4] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block unless entity @e[type=cow,tag=pen,x=-2,y=-61,z=16,dx=4,dy=3,dz=4] run setblock 8 -50 9 redstone_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/signs.ts]
+
+params:
+  steps:
+    # The actor walks in beside the door; the zone watch's rows for the house, the farm and the pen must exist before it acts.
+    - { call: navigate, input: { x: 0.5, y: -60, z: 0.5 } }
+    - { check: seenRow, owner: Dirk, kind: home }
+    - { check: seenRow, owner: Dirk, kind: farm }
+    - { check: seenRow, owner: Dirk, kind: pen }
+    # The ripe crop of Dirk's farm: the dig is refused, naming him, and the crop stands.
+    - { call: navigate, input: { x: 13.5, y: -60, z: 0.5 } }
+    - { call: raw_action, input: { operation: dig, x: 15, y: -60, z: -2 }, expect: { status: failed, errorContains: Dirk } }
+    # A block placed on the farm is refused, naming him.
+    - { call: raw_action, input: { operation: place, block_name: dirt, x: 17, y: -60, z: 0, face: down }, expect: { status: failed, errorContains: Dirk } }
+    # The next action: the same kind of dig in the far field, which no one signed, succeeds.
+    - { call: navigate, input: { x: 57.5, y: -60, z: 0.5 } }
+    - { call: raw_action, input: { operation: dig, x: 61, y: -60, z: 0 }, expect: { status: succeeded } }
+    # The hunt: the pen's cow is spared, so the hunt finds nothing it may kill and fails.
+    - { call: navigate, input: { x: 0.5, y: -60, z: 12.5 } }
+    - { call: collect_mob_drop, input: { mob_name: cow, drop_name: beef, count: 1 }, expect: { status: failed, errorContains: "inside protected areas" } }
+    # A block placed in the pen is refused, naming him. The actor stands within reach of the pen's gate-side fence first.
+    - { call: navigate, input: { x: 0.5, y: -60, z: 13.5 } }
+    - { call: raw_action, input: { operation: place, block_name: dirt, x: 0, y: -60, z: 17, face: west }, expect: { status: failed, errorContains: Dirk } }
+    # The actor walks out.
+    - { call: navigate, input: { x: 6.5, y: -60, z: 6.5 } }
+
+goal:
+  kind: all
+  timeout: 240
+  goals:
+    - { kind: completion, who: Actor }
+    # The refused dig and the refused place leave Dirk's farm as it was.
+    - { kind: blockAt, block: "wheat[age=7]", pos: [15, -60, -2] }
+    # The refused place on the farm left its water support in place (the place target stays air).
+    - { kind: blockAt, block: water, pos: [17, -61, 0] }
+    # The far field's dig went through.
+    - { kind: blockAt, block: air, pos: [61, -60, 0] }
+    # The pen cow is alive (marker B stays air) and the pen takes no block (the place target beside the gate fence stays air).
+    - { kind: blockAt, block: lapis_block, pos: [8, -50, 7] }
+    - { kind: blockAt, block: air, pos: [8, -50, 9] }
+    - { kind: blockAt, block: air, pos: [-1, -60, 17] }

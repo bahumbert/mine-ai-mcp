@@ -4,9 +4,11 @@ import type { ClientCompletion } from "mine-labs/client";
 import { Vec3 } from "vec3";
 import { nearestClearSite, siteBox } from "#brain/building/house-site.ts";
 import { FACINGS } from "#brain/building/blueprint.ts";
-import { planTemplate, siteAt } from "#brain/building/plan.ts";
+import { ownSiteRule } from "#brain/building/new-site.ts";
+import { builderStand, planTemplate, siteAt } from "#brain/building/plan.ts";
 import { templateFor } from "#brain/building/templates.ts";
 import { claimsOver } from "#brain/protected-areas.ts";
+import { ownRegionsSql, protectedAreaOfRow, type ProtectedArea } from "#brain/runtime-regions.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "#brain/runtime-signs.ts";
 import { arenaActionInput, type ArenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
@@ -34,6 +36,7 @@ const stepSchemaFor = (frame: ArenaFrame) => z.union([
   z.strictObject({ check: z.literal("signLines"), at: inputSchema, front: z.array(z.string()), back: z.array(z.string()).optional() }),
   z.strictObject({ check: z.literal("claim"), sign: arenaCell(frame), owner: z.string(), kind: z.enum(["structure", "area"]), min: arenaCell(frame), max: arenaCell(frame) }),
   z.strictObject({ check: z.literal("noClaim"), sign: arenaCell(frame) }),
+  z.strictObject({ check: z.literal("seenRow"), owner: z.string().min(1), kind: z.enum(["home", "farm", "pen"]).optional(), count: z.number().int().positive().default(1) }),
   z.strictObject({ remove: arenaCell(frame) }),
   z.strictObject({ check: z.literal("siteKeepsOff"), owner: z.string(), template: z.string().min(1), door: arenaCell(frame), facing: z.enum(FACINGS).default("north") }),
 ]);
@@ -128,6 +131,12 @@ async function othersClaims(context: ScenarioContext): Promise<SignClaimFact[] |
   return rows === null ? null : rows.map(signClaimOfRow);
 }
 
+/** The protected boxes this bot created (its own store: the zone watch's seen rows are its own too); null when the query failed. */
+async function ownAreas(context: ScenarioContext): Promise<ProtectedArea[] | null> {
+  const rows = await queryRows(context, ownRegionsSql(context.bot.username));
+  return rows === null ? null : rows.map((row) => protectedAreaOfRow(row));
+}
+
 /** Poll `probe` after each wait of {@link CLAIM_POLL_TICKS} server ticks until it gives a value, at most {@link CLAIM_WITHIN_TICKS}; the last miss otherwise. */
 async function pollClaims<T>(context: ScenarioContext, probe: () => Promise<{ value: T } | { miss: string }>): Promise<{ value: T } | { miss: string }> {
   const startedAge = context.bot.time.age;
@@ -174,9 +183,28 @@ async function checkNoClaim(context: ScenarioContext, step: { sign: Cell }): Pro
 }
 
 /**
+ * The zone watch's seen rows: the step waits until this bot's store holds `count` seen rows of `owner` (of plot `kind`
+ * when given), the state the zone pass writes from the signs and the world (a server answer read as a state, polled at
+ * the claim cadence).
+ */
+async function checkSeenRow(context: ScenarioContext, step: { owner: string; kind?: "home" | "farm" | "pen"; count: number }): Promise<string | null> {
+  const found = await pollClaims<ProtectedArea[]>(context, async () => {
+    const areas = await ownAreas(context);
+    if (areas === null) return { miss: "query_bot_data failed" };
+    const seen = areas.filter((area) => area.seen === true && area.owner === step.owner && (step.kind === undefined || area.plot?.kind === step.kind));
+    return seen.length >= step.count
+      ? { value: seen }
+      : { miss: `${seen.length} seen ${step.kind ?? "area"} row(s) of ${JSON.stringify(step.owner)}, wants ${step.count}, among ${areas.length} rows` };
+  });
+  return "miss" in found ? found.miss : null;
+}
+
+/**
  * The brain's site rule against a real claim: the actor's house planned at `door` overlaps the claim of `owner`
- * (`claimsOver`), the nearest clear site (`nearestClearSite`) does not, and the house is built there call by call as
- * `build` sends it (`partInputs`); the scenario's goals read the claimed walls and the new house on the server.
+ * (`claimsOver`), the nearest clear site does not, and the house is built there call by call as `build` sends it
+ * (`partInputs`); the scenario's goals read the claimed walls and the new house on the server. The clear site is the
+ * brain's own (`ownSiteRule`: the zone's distance and the search reach of a known base), read once the owner's seen home
+ * row is stored; the actor walks to its builder stand before the first part.
  */
 async function checkSiteKeepsOff(context: ScenarioContext, step: { owner: string; template: string; door: Cell; facing: (typeof FACINGS)[number] }): Promise<string | null> {
   const template = templateFor(step.template);
@@ -185,11 +213,24 @@ async function checkSiteKeepsOff(context: ScenarioContext, step: { owner: string
   if (claims === null) return "query_bot_data failed";
   const asked = planTemplate(template, { door: step.door, facing: step.facing });
   if (!claimsOver(claims, siteBox(asked)).some((claim) => claim.owner === step.owner)) return `The site at ${cellText(asked.site.door)} overlaps no claim of ${JSON.stringify(step.owner)} (${claims.length} claims read)`;
-  const clear = nearestClearSite(claims.map(({ min, max }) => ({ min, max })), template, asked.site, null);
+  const stored = await pollClaims<ProtectedArea[]>(context, async () => {
+    const areas = await ownAreas(context);
+    if (areas === null) return { miss: "query_bot_data failed" };
+    return areas.some((area) => area.seen === true && area.owner === step.owner && area.plot?.kind === "home")
+      ? { value: areas }
+      : { miss: `no seen home row of ${JSON.stringify(step.owner)} among ${areas.length} rows` };
+  });
+  if ("miss" in stored) return stored.miss;
+  const rule = ownSiteRule(stored.value, context.bot.username, context.bot.game.dimension);
+  const blockers = [...claims, ...stored.value].map(({ min, max }) => ({ min, max }));
+  const clear = nearestClearSite(blockers, template, asked.site, null, undefined, rule.fits, rule.reach);
   if (clear === null) return `No clear site near ${cellText(asked.site.door)}`;
   const plan = planTemplate(template, siteAt(clear, null));
   const over = claimsOver(claims, siteBox(plan));
   if (over.length > 0) return `The clear site at ${cellText(clear)} overlaps the claim of ${JSON.stringify(over[0]!.owner)}`;
+  const stand = builderStand(plan.site);
+  const walked = await context.call("navigate", { x: stand.x, y: stand.y, z: stand.z });
+  if (walked.result.status !== "succeeded") return `Navigate to the builder stand ${cellText(stand)} read ${walked.result.status}: ${walked.summary}`;
   for (const [index, part] of partInputs(plan, false).entries()) {
     if (part === null) continue;
     const call = await context.call("build_structure", buildInput(part, false));
@@ -217,6 +258,7 @@ async function claimStep(context: ScenarioContext, step: Step): Promise<string |
   if (!("check" in step)) return undefined;
   if (step.check === "claim") return checkClaim(context, step);
   if (step.check === "noClaim") return checkNoClaim(context, step);
+  if (step.check === "seenRow") return checkSeenRow(context, step);
   if (step.check === "siteKeepsOff") return checkSiteKeepsOff(context, step);
   return undefined;
 }
