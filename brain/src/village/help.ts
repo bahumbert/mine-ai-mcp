@@ -1,13 +1,15 @@
 // ask_help: a member asks the members of its village that love or like a work to fetch items of it (collaboration S2b,
-// spec D4). It posts the need on the village board, then whispers each helper; the answer comes later, through their chat.
+// spec D4). It posts the need on the village board, then whispers each helper; the answer comes later, through their
+// chat: what the helper's chat call is shown of the need, and what its "help" answer does (spec D5).
 import { randomUUID } from "node:crypto";
 import { ACTIVITIES, describeActivity, type Activity } from "../activities.ts";
 import { feelingOf } from "../activity-draw.ts";
 import { describeItemList, type Step } from "../actions.ts";
 import type { GameFacts } from "../agent/game-facts.ts";
+import type { ChatDecision, ChatInput, Objective } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { Band } from "../relations/types.ts";
-import type { BotRuntime, ItemCount } from "../runtime-client.ts";
+import type { BotRuntime, ItemCount, Position } from "../runtime-client.ts";
 import { onceEach } from "../skills/ask-chest.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
@@ -122,6 +124,63 @@ function askedResult(host: HelpHost, asked: { id: string; activity: Activity; it
   if (open.taker !== null) return { status: "done", detail: `${JSON.stringify(open.taker)} already said yes to fetching ${what}: ${goOn}` };
   const minutes = host.bounds.answerMs / MINUTE_MS;
   return { status: "done", detail: `asked ${quoted(open.to)} for ${what}: ${goOn} With no yes in ${minutes} ${minutes === 1 ? "minute" : "minutes"}, get it yourself.` };
+}
+
+/** The need a chat call is shown: its id, which alone a "help" answer applies to, and what its line says. */
+export interface ShownNeed {
+  readonly id: string;
+  readonly facts: NonNullable<ChatInput["need"]>;
+}
+
+/** Whether `speaker` asked this bot for a need nobody took yet: its whisper is heard though it names nobody. */
+export function asksMe(host: HelpHost | undefined, speaker: string): boolean {
+  return host !== undefined && host.board.needFor(host.self, speaker) !== null;
+}
+
+/** The newest untaken need `speaker` asked of this bot, as its chat call shows it; `mine`: this bot's own preferences. */
+export function shownNeed(host: HelpHost | undefined, speaker: string, mine: Preferences | undefined): ShownNeed | undefined {
+  const need = host?.board.needFor(host.self, speaker) ?? null;
+  if (host === undefined || need === null) return undefined;
+  const { id, poster, items, activity } = need;
+  return { id, facts: { from: poster, list: items, work: activity, theirs: feelingOf(activity, host.tastesOf(poster)), mine: feelingOf(activity, mine), held: host.board.heldBy(host.self) } };
+}
+
+/**
+ * Applies a "help" answer to the need the call was shown. A yes that takes it returns the errand to put on the stack; a
+ * no declines it; no answer leaves it open. Null when there is no errand to take on.
+ */
+export function answerNeed(host: HelpHost | undefined, answer: ChatDecision["help"], shown: ShownNeed | undefined, log: (line: string) => void): Objective | null {
+  if (host === undefined || answer === undefined || shown === undefined) return null;
+  const { id, facts: { from, list, work } } = shown;
+  if (answer === "no") {
+    host.board.declineNeed(id, host.self);
+    return null;
+  }
+  if (!host.board.takeNeed(id, host.self)) {
+    log(`village: the need of ${from} (${describeItemList(list)}) is over or taken: the yes is not applied`);
+    return null;
+  }
+  return { text: errandText(from, list, host.board.cardOf(host.self, from)?.door ?? null), requester: null, purpose: work, errand: { needId: id, poster: from, items: list } };
+}
+
+/** The errand's objective as the model reads it; `home` is the door of the poster's card, null when it told none. */
+export function errandText(poster: string, items: readonly ItemCount[], home: Position | null): string {
+  const to = quoted([poster]);
+  const place = home === null ? "" : ` (their home: ${home.x} ${home.y} ${home.z})`;
+  return `${to} asked you for ${describeItemList(items)} and you said yes: get them, then give_item them to ${to}${place}`;
+}
+
+/**
+ * A reply with "help" is an answer, not an order: its `act` or `later` route, its request and its trade are dropped
+ * (logged), and a yes drops a stop too, which would end the errand it just took.
+ */
+export function helpOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
+  if (decision.help === undefined) return decision;
+  const order = decision.route === "act" || decision.route === "later" || (decision.route === "stop" && decision.help === "yes");
+  if (!order && decision.trade === undefined && decision.request === "") return decision;
+  log(`the line answers ${speaker}'s need (help ${decision.help}): its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
+  const { trade: _trade, ...rest } = decision;
+  return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
 
 /** Ends every open need of the bot, or says there is none. */

@@ -1,7 +1,7 @@
 // Tests of how the agent reads chat: routes, queued requests, superseded lines, whispers and stop.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
@@ -9,7 +9,14 @@ import type { ChatInput, HomeRecord } from "../mind.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { AnimalsRead } from "../runtime-client.ts";
 import { cowsRead, FENCED, fencedRuntime, holdQueue, penMemory, PenReadRuntime, standAt, twoPens } from "./pen-census-fixtures.test.ts";
-import { chatPenLine, decideChat } from "./chat-routing.ts";
+import { chatPenLine, decideChat, decideHeard } from "./chat-routing.ts";
+import type { AgentOptions } from "../agent.ts";
+import type { Activity } from "../activities.ts";
+import { ConversationBudget } from "../conversation/controller.ts";
+import { TradeBoard } from "../relations/board.ts";
+import { VillageBoard } from "../village/board.ts";
+import type { NeedJournalEvent } from "../village/notes.ts";
+import { newWork, type Work } from "./work.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
@@ -1234,4 +1241,246 @@ test("an ask step whispers the owner, keeps the line in the asker's own history,
   runtime.inbox.push({ username: "Steve", channel: "whisper", message: "how is it going?", addressed: false });
   await clockUntil(clock, () => chat.requests.length === 2, 60_000);
   assert.match(chat.requests[1]?.[1]?.content ?? "", /Could I have 3 bread, Theo\?/u);
+}));
+
+// A member's need (collaboration S2b, spec D5): its whisper is heard, the chat call reads it, its "help" answer is
+// applied before any return, and a yes is an errand on the stack. The board is real; Theo asks, Ayla loves cutting wood.
+const spruce = [{ item: "spruce_log", count: 64 }];
+
+function needBoard() {
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+  const journal: NeedJournalEvent[] = [];
+  board.join("Theo", { needJournal: (event) => journal.push(event) });
+  return { board, journal };
+}
+
+/** Theo's need asked of `to`, whispered unless `whispered` is false. */
+function post(board: VillageBoard, id: string, to: readonly string[] = ["Ayla"], extra: { activity?: Activity; items?: typeof spruce; whispered?: boolean } = {}) {
+  board.postNeed({ id, poster: "Theo", items: extra.items ?? spruce, activity: extra.activity ?? "woodcutting", to, bounds: { answerMs: 120_000, startMs: 600_000, quietMs: 900_000 } });
+  if (extra.whispered !== false) board.whispered(id, to);
+}
+
+const lovesWood = (name: string) => ({ id: name, username: name, displayName: name, preferences: { loves: ["woodcutting" as const], likes: [], dislikes: [], hates: [] } });
+const needTalk = () => ({ budget: new ConversationBudget(2), modelFree: () => false });
+
+/** A helper on the board that is not run: its stack moves only by what it is handed. */
+function helperAgent(board: VillageBoard, name = "Ayla", extra: Partial<AgentOptions> = {}) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Theo", position: { x: 4, y: 64, z: 0 } }] };
+  const events: BrainEvent[] = [];
+  const logs: string[] = [];
+  const tiers = scriptedMind();
+  const agent = new Agent({ persona: testPersona(lovesWood(name)), runtime, mind: tiers.mind, otherAgents: others("Theo", "Vex"), log: (line) => logs.push(line), journal: (event) => events.push(event), typing: INSTANT_TYPING, obeyRandom: () => 0, villageBoard: board, conversations: needTalk(), ...extra });
+  return { agent, runtime, events, logs, stack: agent["stack"], ...tiers };
+}
+
+const theoWhisper = (message = "could you fetch me some spruce logs?") => ({ username: "Theo", channel: "whisper" as const, message, addressed: false });
+const helpReply = (help: "yes" | "no", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "Alright.", route: "talk", request: "", help, ...extra });
+/** The stack, bottom first: an errand by the id of its need, any other work by its text. */
+const onStack = (stack: readonly Work[]) => stack.map((work) => work.objective.errand?.needId ?? work.objective.text);
+const promptOf = (chat: { readonly requests: readonly (readonly { readonly content: string }[])[] }, call: number) => chat.requests[call]?.[1]?.content ?? "";
+const heardAlone = (clock: FakeClock, bot: ReturnType<typeof helperAgent>, message: Parameters<typeof decideHeard>[1]) => clock.settle(decideHeard(bot.agent["chatHost"], message, undefined, 0, undefined, []), 10_000);
+const handled = (clock: FakeClock, bot: ReturnType<typeof helperAgent>, message: Parameters<Agent["handle"]>[0]) => clock.settle(bot.agent.handle(message), 10_000);
+
+test("a need's whisper naming nobody is heard when idle, before the need is whispered to all, and not without a need", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  assert.equal(await heardAlone(clock, bot, theoWhisper()), null, "an agent's line is not heard outside a conversation");
+  assert.equal(bot.chat.requests.length, 0);
+  post(board, "n1", ["Ayla"], { whispered: false });
+  board.tell("Theo", "Ayla", { owner: "Theo", dimension: bot.runtime.snapshot.dimension, door: { x: 10, y: 64, z: 0 }, temporary: false, houses: [], plots: [], tastes: { loves: [], likes: [], dislikes: [], hates: ["woodcutting"] } });
+  bot.chat.reply(helpReply("no", { say: "" }));
+  assert.notEqual(await heardAlone(clock, bot, theoWhisper()), null);
+  assert.match(promptOf(bot.chat, 0), /"Theo" asks you for 64 spruce_log \(woodcutting: they hate it, you love it\)\. You hold 0 such requests\. Say in "help": "yes" or "no"\./u);
+}));
+
+test("a need's whisper is heard in a talk with a third bot: its answer is applied, its speaker joins nothing and the talk takes no line for it", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  bot.chat.reply({ spoken_to: ["Ayla"], say: "Fine, Vex.", route: "talk", request: "" }, helpReply("no"));
+  await handled(clock, bot, say("Vex", "Ayla, how are you?"));
+  const talks = bot.agent["talks"]!;
+  const lines = talks.current?.lines;
+  post(board, "n1");
+  await handled(clock, bot, theoWhisper());
+  assert.equal(board.openNeed("Theo", "woodcutting"), null, "declined");
+  assert.deepEqual([talks.isMember("Vex"), talks.isMember("Theo"), talks.current?.lines], [true, false, lines]);
+}));
+
+for (const route of ["ignore", "talk", "later", "act"] as const) {
+  test(`a yes on a ${route} line takes the need: an errand with no requester, journalled to the poster`, onClock(async (clock) => {
+    const { board, journal } = needBoard();
+    const bot = helperAgent(board);
+    post(board, "n1");
+    bot.chat.reply(helpReply("yes", route === "ignore" ? { spoken_to: ["Vex"], say: "", route } : { route, request: route === "talk" ? "" : "fetch wood" }));
+    await handled(clock, bot, theoWhisper());
+    assert.deepEqual(onStack(bot.stack), ["n1"]);
+    const [work] = bot.stack;
+    assert.deepEqual([work?.objective.requester, work?.objective.purpose, work?.objective.errand], [null, "woodcutting", { needId: "n1", poster: "Theo", items: spruce }]);
+    assert.deepEqual(journal.filter((line) => line.event === "need_taken").map((line) => [line.id, line.by]), [["n1", "Ayla"]]);
+    assert.equal(bot.chat.requests.length, 1, "taken once, with no send-back");
+    assert.equal(bot.runtime.said.length, route === "ignore" ? 0 : 1);
+  }));
+}
+
+test("a no declines the need, and a reply with no help leaves it open", onClock(async (clock) => {
+  const { board, journal } = needBoard();
+  const bot = helperAgent(board);
+  post(board, "n1");
+  bot.chat.reply({ spoken_to: ["Ayla"], say: "Let me think.", route: "talk", request: "" }, helpReply("no"));
+  await handled(clock, bot, theoWhisper());
+  assert.equal(board.openNeed("Theo", "woodcutting")?.taker, null, "no field is no answer");
+  await handled(clock, bot, theoWhisper("well?"));
+  assert.equal(board.openNeed("Theo", "woodcutting"), null);
+  assert.equal(journal.filter((line) => line.event === "need_declined").length, 1);
+  assert.deepEqual(bot.stack, []);
+}));
+
+test("a reply with help and an order, a give and a trade takes none of the three: only the errand", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board, "Ayla", { tradeBoard: new TradeBoard() });
+  post(board, "n1");
+  bot.chat.reply(helpReply("yes", { route: "act", request: "give_item 3 bread to Theo", starts_now: true, trade: { action: "propose", give: [{ item: "bread", count: 1 }], get: [{ item: "iron_ingot", count: 3 }], first: "me" } }));
+  await handled(clock, bot, theoWhisper());
+  assert.deepEqual(onStack(bot.stack), ["n1"]);
+  assert.equal(bot.chat.requests.length, 1);
+  assert.equal(bot.events.some((event) => event.kind === "trade"), false, "no trade was made");
+  assert.ok(bot.logs.includes(`the line answers Theo's need (help yes): its request and trade are not taken ("give_item 3 bread to Theo")`), bot.logs.join("\n"));
+}));
+
+test("two bots say yes to one need: one errand", onClock(async (clock) => {
+  const { board } = needBoard();
+  const ayla = helperAgent(board, "Ayla");
+  const bruno = helperAgent(board, "Bruno");
+  post(board, "n1", ["Ayla", "Bruno"]);
+  const releaseAyla = ayla.chat.hold();
+  const releaseBruno = bruno.chat.hold();
+  ayla.chat.reply(helpReply("yes"));
+  bruno.chat.reply(helpReply("yes", { spoken_to: ["Bruno"] }));
+  const first = ayla.agent.handle(theoWhisper());
+  const second = bruno.agent.handle(theoWhisper());
+  await clockUntil(clock, () => ayla.chat.requests.length === 1 && bruno.chat.requests.length === 1);
+  releaseAyla();
+  await clock.settle(first, 10_000);
+  releaseBruno();
+  await clock.settle(second, 10_000);
+  assert.deepEqual([onStack(ayla.stack), onStack(bruno.stack)], [["n1"], []]);
+  assert.ok(bruno.logs.includes("village: the need of Theo (64 spruce_log) is over or taken: the yes is not applied"), bruno.logs.join("\n"));
+}));
+
+test("a need ended before the answer takes nothing", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  post(board, "n1");
+  const release = bot.chat.hold();
+  bot.chat.reply(helpReply("yes"));
+  const answered = bot.agent.handle(theoWhisper());
+  await clockUntil(clock, () => bot.chat.requests.length === 1);
+  board.endNeed("n1", "cancelled");
+  release();
+  await clock.settle(answered, 10_000);
+  assert.deepEqual(bot.stack, []);
+}));
+
+test("with two needs of one poster the call shows the newest, and a yes takes it though a third is posted before the answer", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  post(board, "wood");
+  post(board, "ore", ["Ayla"], { activity: "mining", items: [{ item: "coal", count: 8 }] });
+  const release = bot.chat.hold();
+  bot.chat.reply(helpReply("yes"));
+  const answered = bot.agent.handle(theoWhisper());
+  await clockUntil(clock, () => bot.chat.requests.length === 1);
+  post(board, "wheat", ["Ayla"], { activity: "farming", items: [{ item: "wheat", count: 8 }] });
+  release();
+  await clock.settle(answered, 10_000);
+  assert.match(promptOf(bot.chat, 0), /asks you for 8 coal/u);
+  assert.deepEqual(onStack(bot.stack), ["ore"]);
+  assert.deepEqual([board.openNeed("Theo", "woodcutting")?.taker, board.openNeed("Theo", "farming")?.taker], [null, null]);
+}));
+
+const oldErrand = (): Work => newWork({ text: "an older errand", requester: null, purpose: "mining", errand: { needId: "old", poster: "Theo", items: [{ item: "coal", count: 8 }] } });
+const ownGoal = () => newWork({ text: "own goal", requester: null, purpose: "building" });
+const shelter = () => newWork({ text: "dig a shelter", requester: null, purpose: null }, null, { info: { kind: "night", cause: "night", raisedAt: 0 }, order: null, told: false });
+/** The work with a step running, as the work loop leaves it while its skill runs. */
+function running(work: Work, skill: "collect_block" | "dig_shelter" = "collect_block"): Work {
+  const controller = new AbortController();
+  work.step = controller;
+  work.running = { step: skill === "dig_shelter" ? { skill } : { skill, block: "oak_log", count: 1 }, controller };
+  return work;
+}
+const handOff = () => newWork({ text: "hand over bread", requester: null, purpose: null, handoff: { tradeId: "t1", partner: "Vex", give: [{ item: "bread", count: 1 }], first: true } as never });
+
+const ERRAND_PLACES: readonly (readonly [string, () => Work[], readonly string[]])[] = [
+  ["over its own goal", () => [running(ownGoal())], ["own goal", "n1"]],
+  ["under a player's order", () => [running(newWork({ text: "come here", requester: "Steve", purpose: null }))], ["n1", "come here"]],
+  ["under a trade hand-off, above its own goal", () => [ownGoal(), running(handOff())], ["own goal", "n1", "hand over bread"]],
+  ["under an earlier errand, above its own goal", () => [ownGoal(), running(oldErrand())], ["own goal", "n1", "old"]],
+  ["under a shelter being dug over its own goal", () => [ownGoal(), running(shelter(), "dig_shelter")], ["own goal", "n1", "dig a shelter"]],
+  ["under a shelter with nothing else on the stack", () => [running(shelter(), "dig_shelter")], ["n1", "dig a shelter"]],
+  ["under a queued order and the shelter above it", () => [newWork({ text: "later order", requester: "Steve", purpose: null }), running(shelter(), "dig_shelter")], ["n1", "later order", "dig a shelter"]],
+];
+for (const [name, before, after] of ERRAND_PLACES) {
+  test(`an errand goes ${name}`, onClock(async (clock) => {
+    const { board } = needBoard();
+    const bot = helperAgent(board);
+    const works = before();
+    bot.stack.push(...works);
+    post(board, "n1");
+    bot.chat.reply(helpReply("yes"));
+    await handled(clock, bot, theoWhisper());
+    assert.deepEqual(onStack(bot.stack), after);
+    assert.equal(works.at(-1)?.step?.signal.aborted, after.at(-1) === "n1", "only the own goal's step is set aside");
+  }));
+}
+
+test("a player's later order pauses the errand", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  post(board, "n1");
+  bot.chat.reply(helpReply("yes"), { spoken_to: ["Ayla"], say: "Coming!", route: "act", request: "come here", starts_now: true });
+  await handled(clock, bot, theoWhisper());
+  const errand = running(bot.stack[0]!);
+  await handled(clock, bot, say("Steve", "Ayla, come here"));
+  assert.deepEqual(onStack(bot.stack), ["n1", "come here"]);
+  assert.equal(errand.step?.signal.aborted, true);
+}));
+
+test("a need's whisper read by the chat poll is taken even when a newer line supersedes it", onClock(async (clock, scope) => {
+  const { board, journal } = needBoard();
+  const runtime = new FakeRuntime();
+  const logs: string[] = [];
+  const { agent, events, chat, action } = journaledAgent(scope, runtime, lovesWood("Ayla"), { villageBoard: board, conversations: needTalk(), otherAgents: others("Theo"), log: (line) => logs.push(line) });
+  await clockUntil(clock, () => logs.some((line) => line.startsWith("listening as")));
+  const releaseWork = action.hold();
+  const release = chat.hold();
+  chat.reply(helpReply("yes"), { spoken_to: ["Vex"], say: "", route: "ignore", request: "" });
+  post(board, "n1");
+  try {
+    runtime.inbox.push(theoWhisper());
+    await clockUntil(clock, () => chat.requests.length === 1);
+    runtime.inbox.push(theoWhisper("please"));
+    await clockUntil(clock, () => runtime.inbox.length === 0);
+    release();
+    await clockUntil(clock, () => events.some((event) => event.kind === "chat" && event.superseded) && action.requests.length === 1);
+    assert.deepEqual(onStack(agent["stack"]), ["n1"]);
+    assert.equal(journal.filter((line) => line.event === "need_taken").length, 1);
+    assert.match(action.requests[0]?.[1]?.content ?? "", /Objective \(asked by Theo\): .*asked you for 64 spruce_log and you said yes/u, "the work loop takes the errand up, not as its own goal");
+    assert.match(agent.activity, /\(for Theo\)/u);
+  } finally {
+    releaseWork(); // a work call still held would keep the agent from stopping, and hide a failed assertion behind a timeout
+  }
+}));
+
+test("a player's stop ends the errand, and a new need can be taken after it", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  post(board, "n1");
+  bot.chat.reply(helpReply("yes"), { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" }, helpReply("yes"));
+  await handled(clock, bot, theoWhisper());
+  await handled(clock, bot, say("Steve", "Ayla, stop"));
+  assert.deepEqual(bot.stack, []);
+  post(board, "ore", ["Ayla"], { activity: "mining", items: [{ item: "coal", count: 8 }] });
+  await handled(clock, bot, theoWhisper("and some coal?"));
+  assert.deepEqual(onStack(bot.stack), ["ore"]);
 }));

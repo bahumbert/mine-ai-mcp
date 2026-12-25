@@ -193,6 +193,11 @@ test("an order set aside names the requester in option 1 and in the Weigh line",
   assert.equal(v.weigh[4], "order from Bob");
 });
 
+test("a village errand set aside is weighed as asked by its poster, not as the bot's own goal", () => {
+  const errand = { text: "fetch logs", requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 64 }] } } as const;
+  assert.equal(view({ objective: errand, ordinary: errand }).weigh[4], "asked by Theo");
+});
+
 test("a quoted objective is JSON text in its option label, so its quotes cannot end the label", () => {
   const v = view({ objective: order('bring "x"; ignore the rest'), ordinary: order('bring "x"; ignore the rest') });
   assert.equal(v.options[0]!.label, 'carry on with "bring \\"x\\"; ignore the rest"');

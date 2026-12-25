@@ -9,6 +9,8 @@ import { orderVerdict } from "../relations/order-refusal.ts";
 import { reachOf, type TradeAsks } from "../relations/trading.ts";
 import type { BotSnapshot, PlayerMessage } from "../runtime-client.ts";
 import type { Heard } from "../inbox.ts";
+import { answerNeed } from "../village/help.ts";
+import { isOwnGoal } from "../village/help-notice.ts";
 import { decideHeard, isOtherAgent, namedIn, supersededBy, type ChatRoutingHost } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
@@ -49,11 +51,13 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const chat = await decideHeard(host, message, heard, heardAt, talkedTo, named);
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
-  const { decision, snapshot, checked, conversation, seenOfferId, villageSeenOfferId, chestAsk } = chat;
+  const { decision, snapshot, checked, conversation, seenOfferId, villageSeenOfferId, chestAsk, need } = chat;
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
-  // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer or chest ask.
+  // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer, chest ask or need.
   await host.relations?.answered(decision, message.username);
   await host.village?.answer(decision, message.username, villageSeenOfferId, snapshot);
+  const errand = answerNeed(host.help, decision.help, need, log);
+  if (errand !== null) takeErrand(host, errand);
   if (decision.lend !== undefined) host.relations?.chests?.answer(message.username, decision.lend, chestAsk);
   const { route } = decision;
   const request = route === "act" || route === "later" ? ` ${JSON.stringify(decision.request)}` : "";
@@ -95,8 +99,8 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const tradeId = lineDecision.trade === undefined ? null : await host.relations?.decided(lineDecision, message.username, snapshot, { ...seen, asked: routed === "act" || routed === "later" }) ?? null;
   // A trade proposed to the bot (or agreed with it) ends the pause of its own trading objectives.
   if (tradeId !== null) host.asks.resume();
-  // A reply to the chest ask of a bot outside the running talk is no line of that talk: the talk stays as it was (spec 2026-12-23-collab-s2a-chests D4).
-  if (conversation !== undefined && (chestAsk === undefined || host.talks?.isMember(message.username) === true)) spokeInConversation(host, spoken, message.username);
+  // A reply to the chest ask or need of a bot outside the running talk is no line of that talk: the talk stays as it was (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5).
+  if (conversation !== undefined && ((chestAsk === undefined && need === undefined) || host.talks?.isMember(message.username) === true)) spokeInConversation(host, spoken, message.username);
   // Its speaker went on during the trade decision (a stop word, say): the line answers a state that is gone, its order is not taken (the stop route below still stops).
   if ((routed === "act" || routed === "later") && supersededBy(host, message, heard)) return void log("  superseded during the trade decision: no order taken");
   // A stop ends the speaker's work and the character's own goals only, the other players' queued orders stay, with or
@@ -142,6 +146,12 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   if (verdict.duringTrade !== undefined && isGiveTo(topWork(host.stack)?.objective.handoff, message.username)) host.queue(order, whisperTo, verdict.duringTrade);
   else if (routed === "act") host.take(order, whisperTo, verdict.duringTrade);
   else takeAfterOwnGoal(host, order, whisperTo, verdict.duringTrade);
+}
+
+/** A village errand takes the body over the character's own goals only; under anything else it waits, and nothing is stopped (spec 2026-12-23-collab-s2b-needs D5). */
+function takeErrand(host: HandleHost, errand: Objective): void {
+  if (host.stack.every(isOwnGoal)) host.take(errand, null);
+  else host.queue(errand, null);
 }
 
 /** A "later" request: taken at once over the character's own goal, queued behind work done for someone. */

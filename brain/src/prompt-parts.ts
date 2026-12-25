@@ -542,7 +542,7 @@ function roomPart(room: string | undefined): PromptPart[] {
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
-  const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
+  const whose = input.situation !== undefined ? "an event" : objective.requester === null && objective.errand === undefined ? "your own goal" : `asked by ${objective.requester ?? objective.errand?.poster}`;
   const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [], situationEvent: input.situation !== undefined };
   const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;

@@ -41,7 +41,7 @@ import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.t
 import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
-import { fightsEndedBy, neededWork, pushAbove, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { fightsEndedBy, neededWork, pushAbove, putBelow, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
@@ -165,7 +165,7 @@ export class Agent {
       areasToShow: (snapshot) => this.memory.areasToShow(snapshot),
       refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
       talks: this.talks,
-      relations: this.relations, village: this.village,
+      relations: this.relations, village: this.village, help: createHelpHost(options, this.memory, this.relations, this.facts),
       state: this.state,
       whoWasNamed: this.whoWasNamed,
       lastHeard: this.lastHeard,
@@ -214,7 +214,7 @@ export class Agent {
       startStep: (work, controller, step) => this.startStep(work, controller, step),
       endStep: (work, controller) => this.endStep(work, controller),
       combatStance: this.stanceKeeper,
-      village: this.village, villageMove: this.village, help: createHelpHost(options, this.memory, this.relations, this.facts),
+      village: this.village, villageMove: this.village, help: this.chatHost.help,
     });
     this.rooms = new RoomSurvey({ survey: this.runner.landSurvey, runtime: options.runtime, self: options.persona.username, soil: this.soil, signal: () => this.runSignal, log: (line) => options.log(line) });
     this.ownObjective = {
@@ -247,7 +247,7 @@ export class Agent {
   get activity(): string {
     const top = this.stack.at(-1);
     if (top === undefined) return "idle";
-    const whose = top.situation !== null ? "an event" : top.objective.requester === null ? "your own goal" : `for ${top.objective.requester}`;
+    const whose = top.situation !== null ? "an event" : top.objective.requester === null && top.objective.errand === undefined ? "your own goal" : `for ${top.objective.requester ?? top.objective.errand?.poster}`;
     const paused = this.stack.slice(0, -1).map((work) => JSON.stringify(work.objective.text));
     return `${JSON.stringify(top.objective.text)} (${whose})${paused.length === 0 ? "" : `; set aside: ${paused.join(", ")}`}`;
   }
@@ -405,12 +405,9 @@ export class Agent {
     this.own.endStep();
   }
 
-  /** Takes something on for when the current objective ends: it goes just below it on the stack. */
+  /** Takes something on for later: below the current objective on the stack (an errand below all but own goals). */
   private queue(objective: Objective, whisperTo: string | null = null, duringTrade?: string): void {
-    const work = newWork(objective, whisperTo);
-    const top = topWork(this.stack);
-    if (top === undefined) pushAbove(this.stack, work);
-    else this.stack.splice(this.stack.indexOf(top), 0, work);
+    putBelow(this.stack, newWork(objective, whisperTo));
     this.journalObjective("queued", objective, duringTrade);
     this.wake?.();
   }

@@ -163,6 +163,8 @@ export class LlmMind implements Mind {
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
       const notHers = listenerHold.check(reply.route, to, speaksToHer);
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
+      // A "help" answer is no order (spec 2026-12-23-collab-s2b-needs D5): no order check sends it back or drops it; the agent drops what else it says to do.
+      if (answerFields(input, reply).help !== undefined) return chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
       const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
       if (atCap !== null) {

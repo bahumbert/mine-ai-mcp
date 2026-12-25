@@ -163,9 +163,10 @@ function combatParts(combat: BotSnapshot["combat"]): string[] {
   return parts;
 }
 
-/** Whose work the ordinary stack holds: an order's requester, the bot's own goal, or nothing. */
+/** Whose work the ordinary stack holds: an order's requester, the poster of a village errand, the bot's own goal, or nothing. */
 function whoseWork(ordinary: Objective | null): string {
   if (ordinary === null) return "no work";
+  if (ordinary.errand !== undefined) return `asked by ${ordinary.errand.poster}`;
   return ordinary.requester === null ? "your own goal" : `order from ${ordinary.requester}`;
 }
 

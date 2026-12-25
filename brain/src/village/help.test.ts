@@ -11,7 +11,7 @@ import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { VillageBoard } from "./board.ts";
-import { helpers, type HelpHost } from "./help.ts";
+import { answerNeed, asksMe, helpers, helpOnly, shownNeed, type HelpHost } from "./help.ts";
 import type { NeedEnd } from "./need.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 
@@ -256,6 +256,55 @@ test("a repeated item is asked once, with its counts added and held to 64", asyn
   const w = world();
   await run(w, askStep([{ item: "spruce_log", count: 40 }, { item: "spruce_log", count: 50 }]));
   assert.deepEqual(openWood(w)?.items, [{ item: "spruce_log", count: 64 }]);
+});
+
+/** Theo, a helper on Finn's board, told how Finn and Theo feel about the work, with the need Finn posted. */
+function asked() {
+  const w = world();
+  const theo: HelpHost = { ...w.host, self: "Theo", members: () => ["Finn"], tastesOf: () => tastes([], [], [], ["woodcutting"]) };
+  w.board.postNeed({ id: "n1", poster: "Finn", items: [{ item: "spruce_log", count: 64 }], activity: "woodcutting", to: ["Theo"], bounds });
+  w.board.whispered("n1", ["Theo"]);
+  return { ...w, theo, log: () => {} };
+}
+const mine = tastes(["woodcutting"]);
+const card = (door: { x: number; y: number; z: number } | null) => ({ owner: "Finn", dimension: "minecraft:overworld", door, temporary: false, houses: [], plots: [] });
+
+test("the chat call is shown the need asked of the bot: who, what, the work, both feelings and the needs it holds", () => {
+  const w = asked();
+  assert.deepEqual(shownNeed(w.theo, "finn", mine), { id: "n1", facts: { from: "Finn", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 0 } });
+  assert.equal(shownNeed(w.theo, "Ayla", mine), undefined, "a speaker with no need of its own");
+  assert.equal(shownNeed(undefined, "Finn", mine), undefined, "no village");
+  assert.deepEqual([asksMe(w.theo, "Finn"), asksMe(w.theo, "Ayla"), asksMe(undefined, "Finn")], [true, false, false]);
+  w.board.postNeed({ id: "ore", poster: "Ayla", items: [{ item: "coal", count: 8 }], activity: "mining", to: ["Theo"], bounds });
+  w.board.takeNeed("ore", "Theo");
+  assert.deepEqual([shownNeed(w.theo, "Finn", undefined)?.facts.mine, shownNeed(w.theo, "Finn", undefined)?.facts.held], ["neutral", 1]);
+});
+
+for (const [home, place] of [[{ x: 10, y: 64, z: -3 }, " (their home: 10 64 -3)"], [null, ""]] as const) {
+  test(`a yes makes the errand with the items, the poster and ${home === null ? "no place when its card names no home" : "its home"}`, () => {
+    const w = asked();
+    w.board.tell("Finn", "Theo", card(home));
+    const shown = shownNeed(w.theo, "Finn", mine)!;
+    assert.deepEqual([answerNeed(undefined, "yes", shown, w.log), answerNeed(w.theo, "yes", undefined, w.log)], [null, null], "no village, or no need shown");
+    assert.deepEqual(answerNeed(w.theo, "yes", shown, w.log), {
+      text: `"Finn" asked you for 64 spruce_log and you said yes: get them, then give_item them to "Finn"${place}`,
+      requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Finn", items: [{ item: "spruce_log", count: 64 }] },
+    });
+  });
+}
+
+test("a help answer is no order: act, later and request are dropped with the trade, a yes drops a stop too, a vote is kept", () => {
+  const logs: string[] = [];
+  const log = (line: string) => logs.push(line);
+  const base = { say: "Sure.", request: "give bread", trade: { action: "propose" as const, give: [], get: [], first: "me" as const } };
+  for (const route of ["act", "later"] as const) {
+    assert.deepEqual(helpOnly({ ...base, route, help: "yes", vote: "no" }, "Finn", log), { say: "Sure.", route: "talk", request: "", help: "yes", vote: "no" });
+  }
+  assert.match(logs[0] ?? "", /^the line answers Finn's need \(help yes\): its request and trade are not taken \("give bread"\)$/u);
+  assert.equal(helpOnly({ say: "", route: "stop", request: "stop", help: "yes" }, "Finn", log).route, "talk");
+  assert.deepEqual(helpOnly({ say: "", route: "stop", request: "stop", help: "no" }, "Finn", log), { say: "", route: "stop", request: "", help: "no" });
+  const plain = { say: "Sure.", route: "act" as const, request: "come" };
+  assert.equal(helpOnly(plain, "Finn", log), plain, "a reply with no help is left as it is");
 });
 
 test("cancel ends every open need of the bot, told once each, and says so; with none open it says that", async () => {

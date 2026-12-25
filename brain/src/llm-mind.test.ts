@@ -2344,7 +2344,34 @@ test("a help answer on a reply held as for someone else comes back on the held r
   assert.deepEqual([decision.route, decision.to, decision.help], ["ignore", ["Player3"], "no"]);
 });
 
-const askedVote: ChatInput["vote"] = { id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 };
+test("a help answer is no order: a reply the order checks would send back is taken once, with its help", async () => {
+  const atCap: ChatInput = { ...needWhisper(), speakerOrders: { open: 3, max: 3 } };
+  const replies = [
+    { route: "act", request: "fetch wood", starts_now: false, help: "yes" },
+    { route: "act", request: "", starts_now: true, help: "yes" },
+    { route: "later", request: "fetch wood", help: "yes" },
+    { route: "ignore", spoken_to: "Ayla", help: "no" },
+  ];
+  for (const reply of replies) {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ spoken_to: "Ayla", say: "sure", ...reply });
+    const input = reply.route === "later" ? { ...needWhisper(), canWait: false } : atCap;
+    const decision = await mind.chat(input, signal);
+    assert.deepEqual([chat.requests.length, decision.help, decision.route], [1, reply.help, reply.route], JSON.stringify(reply));
+  }
+});
+
+test("a need and a vote on one line are both shown, and one reply answers both", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "yes to both", help: "yes", vote: "no" });
+  const decision = await mind.chat({ ...needWhisper(), vote: askedVote }, signal);
+  const shown = chat.requests[0]?.[1]?.content ?? "";
+  assert.match(shown, /"Steve" asks you for 64 spruce_log/u);
+  assert.match(shown, /Vote: "Steve" asks to live on your village's land/u);
+  assert.deepEqual([decision.help, decision.vote], ["yes", "no"]);
+});
+
+const askedVote: ChatInput["vote"] ={ id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 };
 /** A vote's whisper naming nobody, as the chat tier reads it when the vote is shown. */
 const voteWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "may I live by your village?", addressed: false }, vote: askedVote });
 

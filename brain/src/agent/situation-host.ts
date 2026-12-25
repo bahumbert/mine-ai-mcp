@@ -22,7 +22,7 @@ import type { DecisionsHost, PendingDecision, PendingStop } from "./pending-deci
 import { checkShelterOffer } from "./shelter-ground.ts";
 import { situationView, type SituationCaution, type SituationView } from "./situation-options.ts";
 import { bedtimeCause, bedtimeEligible, deathCause, restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
-import { pushSituation, topWork } from "./stack.ts";
+import { pushSituation, topWork, workUnderQuestion } from "./stack.ts";
 import type { Work } from "./work.ts";
 
 type JournalEvidence = Pick<SituationLogEvent, "eventId" | "caution" | "offeredForms" | "home" | "noGround" | "options" | "hidden">;
@@ -368,7 +368,7 @@ export class SituationDecisions implements SituationHost {
 
   /** Snapshot, life and order fences also serve the final skill-dispatch guard of `chosen`, the pushed bedtime work. */
   private validBedtime(pending: PendingDecision, snapshot: BotSnapshot | null, chosen?: Work): boolean {
-    return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && topWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
+    return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && workUnderQuestion(this.host.stack, pending.ordinary) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
   }
 
   private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
@@ -378,7 +378,7 @@ export class SituationDecisions implements SituationHost {
       if (!this.validBedtime(pending, snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
     }
     if (answer.kind !== "step") { this.decided(pending, "carried on", '{"done":"carry on"}'); if (pending.info.kind === "bedtime") this.ended(pending.info, "carried on"); return; }
-    if (topWork(this.host.stack) !== pending.ordinary) {
+    if (workUnderQuestion(this.host.stack, pending.ordinary) !== pending.ordinary) {
       this.ended(pending.info, "the work changed");
       this.tell(pending, "the work changed");
       return;
@@ -387,7 +387,7 @@ export class SituationDecisions implements SituationHost {
     this.decided(pending, describeStep(answer.step), chosenOfferedForm(offered, answer.step));
     // A pick of go back while its trip runs keeps that step: it is neither stopped nor begun again (its walk would be lost).
     // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept).
-    const running = topWork(this.host.stack)?.running;
+    const running = pending.ordinary?.running;
     if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
     // Before the push: pushing sets every planned step below aside, the older choice's too, and its journal line names that step.
     const older = this.waitingChoice();

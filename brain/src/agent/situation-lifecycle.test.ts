@@ -77,6 +77,36 @@ for (const whispered of [false, true]) test(`a new ${whispered ? "whispered " : 
   } finally { await h.stop(); }
 });
 
+const ERRAND = { text: "fetch logs for Theo", requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 64 }] } } as const;
+const BEDTIME = { clock: { timeOfDay: 12_600, phase: "day", minutesUntilChange: null, sleeping: false }, inventory: [{ name: "white_bed", count: 1, families: ["bed"] }] } as const;
+
+// A village errand taken on while a question is held has not started: the question was asked over the work beneath it.
+for (const [kind, way] of [["night", "take"], ["bedtime", "take"], ["night", "queue"]] as const) {
+  test(`an errand ${way === "take" ? "taken" : "queued"} while a ${kind} question is held leaves its answer standing`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const h = setup(clock);
+    const own = ordinary(h);
+    h.hold()();
+    const answer = h.hold();
+    h.action.reply(FETCH);
+    try {
+      await h.start();
+      await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
+      if (kind === "night") await h.night();
+      else await h.sample(BEDTIME);
+      await reaches(clock, () => h.action.requests.length === 2);
+      h.agent[way](ERRAND);
+      h.action.reply(HOME, FETCH);
+      answer();
+      await reaches(clock, () => h.situations().some((entry) => entry.event === "decided" || entry.event === "ended"));
+      assert.deepEqual(h.situations().filter((entry) => entry.event === "ended").map((entry) => entry.detail), []);
+      assert.deepEqual(h.stack.map((work) => work.objective.text), [own.objective.text, ERRAND.text, h.stack.at(-1)!.objective.text]);
+      assert.equal(h.stack.at(-1)?.situation?.info.kind, kind, "the errand waits under the answer");
+    } finally { await h.stop(); }
+  });
+}
+
 test("one order hears each of two event decisions once, including a whispered answer", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
