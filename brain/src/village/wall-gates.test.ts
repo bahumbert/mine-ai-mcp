@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PlotBox } from "../../../src/world/plots.ts";
-import { columnKey, stretches, wallLine, type Column } from "./wall-line.ts";
-import { gateColumns, type GateInput } from "./wall-gates.ts";
+import { columnKey, type EdgeSide, stretches, wallLine, type Column } from "./wall-line.ts";
+import { type Gate, gateColumns, type GateInput, sealedParts } from "./wall-gates.ts";
 import { box, home, HOST, keys } from "./wall-fixtures.test.ts";
 
 /** The input of gateColumns over `boxes`, every line column level, no doors, no farms, no standing gates, no barriers. */
@@ -197,6 +197,74 @@ test("gateColumns: a gate whose inward cell is a barrier is not taken; the next 
   const barriers = new Set<string>();
   for (let z = -9; z <= 9; z++) barriers.add(`0,${z}`);
   assert.deepEqual(gateCells(gateInput([home(HOST)], { doors: [{ x: 0, z: -8 }], barriers })), [{ x: -1, z: -10 }, { x: 10, z: 0 }]);
+});
+
+/** The home and a farm east of its old wall at x 10 (oldWallAt(10)); the farm's line columns are the only levels. */
+function breachInput(overrides: Partial<GateInput> = {}): GateInput {
+  const boxes = [home(HOST), box(11, -10, 31, 10)];
+  const eastLine = wallLine(boxes).filter((c) => c.x > 10).map(columnKey);
+  return gateInput(boxes, { barriers: oldWallAt(10), levels: new Set(eastLine), ...overrides });
+}
+
+const plainGate = (x: number, z: number, side: EdgeSide): Gate => ({ id: `gate ${side} ${x},${z}`, side, x, z });
+const cutGate = (x: number, z: number, side: EdgeSide): Gate => ({ ...plainGate(x, z, side), cut: true });
+
+test("gateColumns: a sealed part opens through the bot's own old wall: a line column first, else an inner one beside a served part", () => {
+  const line = new Map([["0,-10", new Set(["0,-9", "0,-11"])]]);
+  const inner = new Map([["10,0", new Set(["9,0", "11,0"])]]);
+  const cases: ReadonlyArray<readonly [string, GateInput, Gate[]]> = [
+    ["not this bot's wall (no openable)", breachInput(), [plainGate(11, -10, "north")]],
+    ["a line breach", breachInput({ openable: line }), [cutGate(0, -10, "north"), plainGate(11, -10, "north")]],
+    ["an inner breach", breachInput({ openable: inner }), [plainGate(11, -10, "north"), cutGate(10, 0, "east")]],
+    ["both: the line one", breachInput({ openable: new Map([...line, ...inner]) }), [cutGate(0, -10, "north"), plainGate(11, -10, "north")]],
+    ["a house's room", breachInput({ openable: line, houses: [box(-9, -9, 9, 9)] }), [plainGate(11, -10, "north")]],
+  ];
+  for (const [label, input, expected] of cases) assert.deepEqual(gateColumns(input), expected, label);
+});
+
+const open = (key: string, ...to: string[]) => [key, new Set(to)] as const;
+
+test("gateColumns: a breach is a line column before an inner one, the line column nearest the part's middle, ties byZThenX", () => {
+  const cases: ReadonlyArray<readonly [string, GateInput, Gate[]]> = [
+    ["a line column before a nearer inner one", breachInput({ openable: new Map([open("5,-10", "5,-9", "5,-11"), open("10,0", "9,0", "11,0")]) }), [cutGate(5, -10, "north"), plainGate(11, -10, "north")]],
+    ["the line column nearest the middle", breachInput({ openable: new Map([open("5,-10", "5,-9", "5,-11"), open("0,10", "0,9", "0,11")]) }), [plainGate(11, -10, "north"), cutGate(0, 10, "south")]],
+    ["a tie goes byZThenX", breachInput({ openable: new Map([open("0,10", "0,9", "0,11"), open("-10,0", "-9,0", "-11,0")]) }), [plainGate(11, -10, "north"), cutGate(-10, 0, "west")]],
+  ];
+  for (const [label, input, expected] of cases) assert.deepEqual(gateColumns(input), expected, label);
+});
+
+test("gateColumns: each bound of a breach has a case on each side of it", () => {
+  const cases: ReadonlyArray<readonly [string, GateInput, Gate[]]> = [
+    ["a line column whose outside neighbour is no opening", breachInput({ openable: new Map([open("0,-10", "0,-9")]) }), [plainGate(11, -10, "north")]],
+    ["a line column opening only outside the part", breachInput({ openable: new Map([open("0,-10", "0,-11")]) }), [plainGate(11, -10, "north")]],
+    ["an inner column whose served neighbour is no opening", breachInput({ openable: new Map([open("10,0", "9,0")]) }), [plainGate(11, -10, "north")]],
+    ["an inner column beside no served part", breachInput({ openable: new Map([open("10,0", "9,0", "11,0")]), levels: new Set() }), []],
+    ["a part partly in a house is still sealed", breachInput({ openable: new Map([open("0,-10", "0,-9", "0,-11")]), houses: [box(-9, -9, 9, 8)] }), [cutGate(0, -10, "north"), plainGate(11, -10, "north")]],
+  ];
+  for (const [label, input, expected] of cases) assert.deepEqual(gateColumns(input), expected, label);
+  assert.deepEqual(sealedParts(breachInput(), gateColumns(breachInput()), new Set()), []);
+});
+
+test("gateColumns: a second sealed part opens onto the first once the first is cut (the parts are judged again)", () => {
+  const input = breachInput({
+    barriers: new Set([...oldWallAt(10), ...oldWallAt(0)]),
+    openable: new Map([open("0,0", "-1,0", "1,0"), open("10,0", "9,0", "11,0")]),
+  });
+  assert.deepEqual(gateColumns(input), [plainGate(11, -10, "north"), cutGate(0, 0, "east"), cutGate(10, 0, "east")]);
+});
+
+test("gateColumns: with every part already served, no breach is cut even when the bot's wall could open", () => {
+  const every = new Set(wallLine([home(HOST), box(11, -10, 31, 10)]).map(columnKey));
+  const gates = gateColumns(breachInput({ openable: new Map([["10,0", new Set(["9,0", "11,0"])]]), levels: every }));
+  assert.ok(gates.length > 0, "the parts still get their gates");
+  assert.deepEqual(gates.filter((gate) => gate.cut), []);
+});
+
+test("sealedParts: the first column of each sealed part beside the bot's old wall; a house's room is no part", () => {
+  const walls = oldWallAt(10);
+  assert.deepEqual(sealedParts(breachInput(), gateColumns(breachInput()), walls), [{ x: -9, z: -9 }]);
+  const inHouse = breachInput({ houses: [box(-9, -9, 9, 9)] });
+  assert.deepEqual(sealedParts(inHouse, gateColumns(inHouse), walls), []);
 });
 
 test("gateColumns: two stores with the same rows give equal gates", () => {

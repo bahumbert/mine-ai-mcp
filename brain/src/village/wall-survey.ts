@@ -7,7 +7,7 @@ import { isFree } from "../building/pen-site.ts";
 import { LAVA } from "../farming/site.ts";
 import { areaKey, type BlockArea, type Position } from "../runtime-client.ts";
 import type { BlockKind } from "../runtime-blocks.ts";
-import { type Column, columnKey, type Shape, shapeOf, step, type Stretch } from "./wall-line.ts";
+import { type Column, columnKey, FOUR, type Shape, shapeOf, step, type Stretch } from "./wall-line.ts";
 
 export type GapWhy = "taken" | "steep" | "roofed" | "house" | "water" | "lava" | "occupied";
 
@@ -123,7 +123,7 @@ function runTop(view: View, column: Column, from: number): number | null {
   return y;
 }
 
-function holds(boxes: readonly PlotBox[], column: Column): boolean {
+export function holds(boxes: readonly PlotBox[], column: Column): boolean {
   return boxes.some((box) => insideColumns({ min: column, max: column }, box));
 }
 
@@ -266,6 +266,50 @@ export function surveyStretch(read: BlockArea, stretch: Stretch, land: readonly 
   const state: StretchState = { id: stretch.id, fill: [], clear: [], standing: [], gaps: [], unread: false };
   for (const column of stretch.columns) addColumn(state, column, surveyColumn(view, column, site, lightForms));
   return state;
+}
+
+/** A cell the bot placed for a wall, with the block it placed there (the village_built note). */
+export type NotedCell = { x: number; y: number; z: number; block: string };
+
+/** The read with each noted cell that still holds its noted block read as air: the cells a gate would dig. */
+function withNotedDug(read: BlockArea, cells: readonly NotedCell[]): BlockArea {
+  const blocks = new Map(read.blocks);
+  // The read's own name for an empty block (the one `isAir` takes); none in the read, no cell is dug.
+  const empty = Object.keys(read.kinds).find((name) => isAir({ name }));
+  if (empty === undefined) return read;
+  for (const cell of cells) {
+    const key = areaKey(cell.x, cell.y, cell.z);
+    if (blocks.get(key) === cell.block) blocks.set(key, empty);
+  }
+  return { ...read, blocks };
+}
+
+/**
+ * The neighbour columns a walled column opens onto once its noted cells are dug (spec D9): the column and the neighbour
+ * both have the same ground g with two free cells above it. The gate goes on the lowest cell the bot still holds, so the
+ * ground must lie right under it (g is that cell less one). A neighbour is named here whatever it is; the caller says
+ * whether it leads out or into a served part. Empty when the column has no such ground or no held cell.
+ */
+export function opensThrough(read: BlockArea, column: Column, cells: readonly NotedCell[]): Set<string> {
+  const opens = new Set<string>();
+  const held = cells
+    .filter((cell) => cell.x === column.x && cell.z === column.z && read.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block)
+    .map((cell) => cell.y);
+  if (held.length === 0) return opens;
+  const dug = withNotedDug(read, cells);
+  const view = viewOf(dug);
+  const ground = groundOf(view, column);
+  if (ground === null || ground !== Math.min(...held) - 1 || !twoFreeAbove(dug, column, ground)) return opens;
+  for (const delta of FOUR) {
+    const next = step(column, delta);
+    if (groundOf(view, next) === ground && twoFreeAbove(dug, next, ground)) opens.add(columnKey(next));
+  }
+  return opens;
+}
+
+/** Whether the two cells above the ground `ground` of a column are free (`isFree`). */
+function twoFreeAbove(read: BlockArea, column: Column, ground: number): boolean {
+  return [ground + 1, ground + 2].every((y) => isFree(read, { x: column.x, y, z: column.z }));
 }
 
 /** The row of the column's fence gate; null when it has none. */

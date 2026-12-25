@@ -11,7 +11,7 @@ import { FakeRuntime } from "../testing.ts";
 import { box, home } from "./wall-fixtures.test.ts";
 import { gateColumns } from "./wall-gates.ts";
 import { type Column, columnKey, plotEdges, type Stretch, stretches, wallLine } from "./wall-line.ts";
-import { level, type StretchState, surveyGate, surveyInner, surveyStretch } from "./wall-survey.ts";
+import { level, type NotedCell, opensThrough, type StretchState, surveyGate, surveyInner, surveyStretch } from "./wall-survey.ts";
 
 /** The top of the flat ground, and the rows a read covers: 4 below a plot's centre row (64) to 8 above (spec D5). */
 const GROUND = 63;
@@ -423,4 +423,35 @@ test("an inner run: an unloaded column or neighbour leaves the run unread", asyn
   assert.deepEqual(await inner((w) => { walled(w, ...RUN); w.put(RUN[0]!, 70, "unloaded"); }), { barriers: ["8,4"], unread: true });
   assert.deepEqual(await inner((w) => w.put({ x: 7, z: 3 }, 70, "unloaded"), [RUN[0]!]), { barriers: [], unread: true });
   assert.deepEqual(surveyInner(await new Terrain().read(box(0, 0, 3, 3)), RUN, EDGES), { barriers: [], unread: true });
+});
+
+/** The noted cells of the walled column AT: two cobblestones the bot placed. */
+const NOTED_WALL: NotedCell[] = [{ x: 4, y: 64, z: 0, block: "cobblestone" }, { x: 4, y: 65, z: 0, block: "cobblestone" }];
+
+/** The neighbours of AT, all on the flat ground 63 (the column's own ground), and the read that covers them. */
+const BESIDE_AT = [{ x: 3, z: 0 }, { x: 5, z: 0 }, { x: 4, z: -1 }, { x: 4, z: 1 }];
+
+/** The neighbour keys AT opens onto, sorted, over a world built by `build`, with `noted` the cells the bot placed. */
+async function opensOf(build: (world: Terrain) => void, noted: readonly NotedCell[] = NOTED_WALL): Promise<string[]> {
+  const world = new Terrain().ground(GROUND, AT, ...BESIDE_AT);
+  build(world);
+  return [...opensThrough(await world.read(box(2, -2, 6, 2)), AT, noted)].sort();
+}
+
+/** Each opensThrough case: the world (`build`), the cells the bot noted (default NOTED_WALL), and the neighbours AT opens onto. */
+const OPENS_CASES: ReadonlyArray<readonly [string, (world: Terrain) => void, readonly NotedCell[] | undefined, string[]]> = [
+  ["a walled column opens onto each neighbour with the same ground and two free cells", (w) => walled(w, AT), undefined, ["3,0", "4,-1", "4,1", "5,0"]],
+  ["a block above the noted wall that no note covers keeps the column closed", (w) => { walled(w, AT); w.put(AT, 66, "cobblestone"); }, undefined, []],
+  ["a wall cell that no note covers is not dug", (w) => walled(w, AT), [NOTED_WALL[1]!], []],
+  ["a wall cell that holds another block than its note is not dug", (w) => { walled(w, AT); w.put(AT, 65, "oak_planks"); }, undefined, []],
+  ["a neighbour walled two high is left out of the set", (w) => { walled(w, AT); walled(w, { x: 3, z: 0 }); }, undefined, ["4,-1", "4,1", "5,0"]],
+  ["a wall cell under the noted one that is gone keeps the column closed (the gate's lowest cell must stand on ground)", (w) => { walled(w, AT); w.put(AT, 64, "air"); }, undefined, []],
+  ["a player's block on the column or on a neighbour's cells above the wall keeps them closed", (w) => { walled(w, AT); for (const c of [AT, { x: 3, z: 0 }, { x: 5, z: 0 }]) w.put(c, 67, "oak_planks"); }, undefined, []],
+  ["a fence in the column's upper cell keeps the column closed", (w) => { walled(w, AT); w.put(AT, 65, "oak_fence"); }, undefined, []],
+  ["a fence in a neighbour's lower cell leaves that neighbour out", (w) => { walled(w, AT); w.put({ x: 3, z: 0 }, 64, "oak_fence"); }, undefined, ["4,-1", "4,1", "5,0"]],
+  ["a fence in a neighbour's upper cell leaves that neighbour out", (w) => { walled(w, AT); w.put({ x: 5, z: 0 }, 65, "oak_fence"); }, undefined, ["3,0", "4,-1", "4,1"]],
+];
+
+test("opensThrough: a walled column opens onto a neighbour only with the same ground, two free cells, and its held cells on that ground", async () => {
+  for (const [label, build, noted, expected] of OPENS_CASES) assert.deepEqual(await opensOf(build, noted), expected, label);
 });
