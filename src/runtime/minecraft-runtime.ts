@@ -4,6 +4,7 @@ import { setProtectedRegionsProvider } from "../world/protected-regions.js";
 import { SignMemory } from "../bot-data/sign-claims.js";
 import { setSignClaimsProvider, setSignScanner } from "../world/claim-provider.js";
 import { attachSignWatch, DEFAULT_SIGN_SETTINGS, type SignSettings } from "./sign-watch.js";
+import { attachZoneWatch } from "./zone-watch.js";
 import type { BlockHighlighter } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
 import type { Action, ActionOutput, ActionResult } from "../actions/index.js";
@@ -410,26 +411,34 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
 }
 
 /**
- * The bot's sign memory, handed to keep-off, and the watch that fills it. The memory's first load was awaited by the
- * caller; a stored row it cannot read leaves the bot without those sign claims, logged by the store's write guard,
- * rather than without a runtime; the watch's own errors are its own (`sign-watch.ts`).
+ * The bot's sign memory, handed to keep-off, the watch that fills it and the zone watch that stores a signed land's
+ * plots after each of its scans. The memory's first load was awaited by the caller; a stored row it cannot read leaves
+ * the bot without those sign claims, logged by the store's write guard, rather than without a runtime; each watch's
+ * errors are its own.
  */
-function attachSignClaims(bot: Bot, memory: SignMemory, settings: SignSettings, resources: AsyncDisposableStack): void {
+function attachSignAndZoneWatches(bot: Bot, memory: SignMemory, regions: ProtectedRegionStore, settings: SignSettings, resources: AsyncDisposableStack): void {
   setSignClaimsProvider(bot, () => memory);
   const watch = resources.use(attachSignWatch(bot, memory, settings));
+  const zones = resources.use(attachZoneWatch(bot, regions, memory));
+  watch.onScan(() => zones.signsScanned());
   // The chest judge scans the signs around it before it reads the claims (spec D2): the watch's scan, run now.
   setSignScanner(bot, () => { watch.scanNow(); });
   resources.defer(() => setSignScanner(bot, null));
 }
 
 /**
- * What the bot learns of the world passing through it: the explored chunks (the frontier, returned) and the signs. Called
- * after the body runner: its server tick pace owns the runtime's first physics listener (`server-tick-pace.test.ts`
- * "failed runtime startup" rolls it back).
+ * What the bot learns of the world passing through it: the explored chunks (the frontier, returned), the signs and the
+ * zones of signed lands. Called after the body runner: its server tick pace owns the runtime's first physics listener
+ * (`server-tick-pace.test.ts` "failed runtime startup" rolls it back).
  */
-function observeWorld(bot: Bot, botData: SqlBotData, signs: SignMemory, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack): SessionFrontier {
-  const frontier = resources.use(attachSessionFrontier(bot, botData));
-  attachSignClaims(bot, signs, options.signs ?? DEFAULT_SIGN_SETTINGS, resources);
+function observeWorld(
+  bot: Bot,
+  stores: { readonly botData: SqlBotData; readonly signs: SignMemory; readonly regions: ProtectedRegionStore },
+  options: MinecraftRuntimeOptions,
+  resources: AsyncDisposableStack,
+): SessionFrontier {
+  const frontier = resources.use(attachSessionFrontier(bot, stores.botData));
+  attachSignAndZoneWatches(bot, stores.signs, stores.regions, options.signs ?? DEFAULT_SIGN_SETTINGS, resources);
   return frontier;
 }
 
@@ -458,7 +467,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   cancelOnDeath(runner.cancelActive);
   const reflexes = resources.use(new ReflexDriver(bot, runner, { lifeSaving: { data: botData, navigate: (route) => navigation.navigate(route) } }));
   const navigation = createForegroundNavigation(bot, runner, routes, resources, () => combat.activeEngagement() !== null);
-  const frontier = observeWorld(bot, botData, signs, options, resources);
+  const frontier = observeWorld(bot, { botData, signs, regions: protectedRegions }, options, resources);
   const perception = resources.use(new CombatPerception(bot, foes));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
   const footingClaim = createFootingClaim();

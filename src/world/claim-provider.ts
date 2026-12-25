@@ -17,7 +17,7 @@ export function readSignClaims(bot: Bot): SignClaimsReader | null {
   return providers.get(bot)?.() ?? null;
 }
 
-/** The sign watch's scan of the bot's surroundings, set by the runtime's `attachSignClaims` and cleared (null) on its dispose. */
+/** The sign watch's scan of the bot's surroundings, set by the runtime's `attachSignAndZoneWatches` and cleared (null) on its dispose. */
 export function setSignScanner(bot: Bot, scan: (() => void) | null): void {
   if (scan === null) scanners.delete(bot);
   else scanners.set(bot, scan);

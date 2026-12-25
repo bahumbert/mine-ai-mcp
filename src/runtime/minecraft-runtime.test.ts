@@ -828,6 +828,30 @@ test("the runtime's sign watch reads a claim sign it passes, with the settings i
   }
 });
 
+test("the runtime's zone watch stores the signed home its sign watch reads, and its region checks read it", async () => {
+  const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
+  // 55 blocks off: the sign is within the scan's 64, past the zone watch's rescan reach of 48, so only the scan starts the pass.
+  const harness = createFakeBot({ username: "RuntimeBot", position: new Vec3(55, 1, -5), groundY: 0, cells: { "0,1,0": half("lower"), "0,2,0": half("upper"), "1,1,-1": "oak_sign" } });
+  const { bot, world, clock } = harness;
+  bot.setMaxListeners(40);
+  const sign = bot.blockAt(new Vec3(1, 1, -1))!;
+  sign.setSignText("Tom\n\n\n", "\n\n\n");
+  world.setCell(new Vec3(1, 1, -1), { name: "oak_sign", properties: {}, entity: sign.entity! });
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "runtime-zones", scope: { kind: "bot", botId: "runtime-bot" } } },
+  });
+  try {
+    for (let slice = 0; readProtectedRegions(bot).length === 0; slice++) {
+      assert.ok(slice < 100, "no seen row after 5 s of body ticks");
+      await clock.advance(50);
+    }
+    assert.deepEqual(readProtectedRegions(bot).map(({ owner, plot, seen }) => ({ owner, plot, seen })),
+      [{ owner: "Tom", plot: { kind: "home", centre: { x: 0, y: 1, z: 0 } }, seen: true }]);
+  } finally {
+    await runtime[Symbol.asyncDispose]();
+  }
+});
+
 test("a sign whose text is written after the watch's last body tick is read by scanSigns at once, with no clock advance", async () => {
   const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
   const harness = createFakeBot({ username: "RuntimeBot", position: new Vec3(5, 1, -5), groundY: 0, cells: { "0,1,0": half("lower"), "0,2,0": half("upper"), "1,1,-1": "oak_sign", "1,1,0": "oak_sign" } });

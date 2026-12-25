@@ -722,6 +722,23 @@ test("collect_block gives another owner's chest the guard's refusal, with no ign
   }
 });
 
+test("a claimed block that a protected row holds is answered by the row, with no ignore_claims offer", async (t) => {
+  for (const held of [false, true]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = createFakeBot({ clock, position: new Vec3(0.5, 64, 0.5), cells: { ...ROOM_FRAME_CELLS, "1,64,1": "gravel" } });
+    await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+    const row = { regionId: 1, dimension: "overworld", min: { x: 0, y: 63, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Theo", label: "home" };
+    setProtectedRegionsProvider(harness.bot, () => (held ? [row] : []));
+    const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+      parseCollectBlockRequest({ block_name: "gravel" }), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
+    const text = JSON.stringify(result);
+    assert.equal(result.collected.blocksBroken, 0, text);
+    assert.equal(text.includes("set ignore_claims"), !held, text);
+    assert.equal(text.includes("inside protected region"), held, text);
+  }
+});
+
 test("a sealed target beside an open one collects the open one", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

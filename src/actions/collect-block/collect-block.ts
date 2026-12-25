@@ -28,11 +28,10 @@ import { droppedItemName } from "../../world/item-pickup.js";
 import { useItemAt } from "../../world/item-use.js";
 import { observeToolTierLoss, type ToolTierLoss } from "../../world/tool-loss.js";
 import { bucketItems } from "../../world/buckets.js";
-import { readSignClaims } from "../../world/claim-provider.js";
-import { guardedBreak } from "../../world/chest-owner.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
+import { claimKeepOff } from "./claim-keep-off.js";
 import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
 import { showTargets } from "./collection-highlights.js";
 import { createCollectionMovements, ownRegionOptions } from "./collection-movements.js";
@@ -172,29 +171,6 @@ function exactTargetStop(
   }
   const decision = canMine(block);
   return decision.kind === "mineable" ? null : outcomes.unmineable(block.name, block.position, decision.reason);
-}
-
-/**
- * Keep-off of others' sign claims for one run (spec 2026-11-25-sign-claims D6): a searched block inside one is passed over with its owner named, and a run that ends unreachable after passing any over says how to take them.
- * An exact target or `ignore_claims` is never refused for a claim, but another owner's guarded chest, door or sign (`guardedBreak`) is always refused with the guard's reason and never offered `ignore_claims`.
- */
-function claimKeepOff(bot: Bot, request: CollectBlockRequest) {
-  const claims = request.exactTarget !== null || request.ignoreClaims ? null : readSignClaims(bot);
-  let passedOver = false;
-  return {
-    refusal({ position }: MinecraftBlock): MineTargetDecision | null {
-      const guarded = position == null ? null : guardedBreak(bot, position);
-      if (guarded !== null) return { kind: "prohibited", reason: guarded };
-      const claim = claims === null || position == null ? null : claims.at(bot.game.dimension, position.x, position.y, position.z);
-      if (claim === null) return null;
-      passedOver = true;
-      return { kind: "prohibited", reason: outcomes.insideClaim(claim.owner) };
-    },
-    explain(result: MineResult): MineResult {
-      if (!passedOver || result.status !== "unreachable") return result;
-      return { ...result, reason: `${result.reason ?? "no route was found"}${outcomes.claimsPassedOver}` };
-    },
-  };
 }
 
 // ── Action execution ──────────────────────────────────────────────────────────────────────

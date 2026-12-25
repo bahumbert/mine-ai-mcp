@@ -51,7 +51,7 @@ export interface PlotAsk {
   readonly village?: boolean;
   /** The bot that stores the plot (its own name); a village ask may touch that bot's plots. */
   readonly self?: string;
-  /** The ask is a seen row (collaboration S2): it counts no land, so the land limit does not refuse it. */
+  /** The ask is a seen row (collaboration S1c): it counts no land, so no land limit refuses it, and it needs no contact. */
   readonly seen?: boolean;
 }
 
@@ -164,7 +164,8 @@ export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision
   const touching = rows
     .filter((row) => isTouchablePlot(row, ask) && sharedSide(row, askBox) >= PLOT_CONTACT)
     .sort((left, right) => left.regionId - right.regionId);
-  if (touching.length === 0 && ask.kind !== "home") return { kind: "not_touching" };
+  // A seen ask needs no contact: the zone pass linked it, maybe to another signer's home (collaboration S1c, spec D4).
+  if (touching.length === 0 && ask.kind !== "home" && ask.seen !== true) return { kind: "not_touching" };
   const first = touching[0];
   const landId = first === undefined ? null : (first.landId ?? first.regionId);
   if (landId === null && ask.seen !== true && landCount(rows) >= MAX_LANDS) return { kind: "limit_reached" };

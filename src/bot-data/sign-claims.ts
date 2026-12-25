@@ -184,6 +184,11 @@ export class SignMemory {
     return true;
   }
 
+  /** Whether a load has ever answered: before it the memory is empty, which says nothing of the signs the store holds. */
+  get loaded(): boolean {
+    return this.#loadedDataVersion !== null;
+  }
+
   sign(key: string): StoredSign | null {
     return this.#signs.get(key) ?? null;
   }

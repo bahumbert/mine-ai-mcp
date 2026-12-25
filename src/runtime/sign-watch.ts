@@ -68,6 +68,8 @@ export interface SignWatchClock {
 export type SignWatch = Disposable & {
   /** Scan now, whatever the cadence; an error is thrown to the caller (the tick's scans log theirs). */
   scanNow(): SignScanReport;
+  /** Call `listener` after every scan that ran, a tick's and `scanNow`'s: the memory's reload of its writes is asked for by then. */
+  onScan(listener: () => void): void;
 };
 
 interface Scan {
@@ -187,7 +189,7 @@ function scanSigns(bot: Bot, memory: SignMemory, settings: SignSettings, at: Dat
 }
 
 /** True at most once per {@link LOG_EVERY_MS}, for monotonic times `at` given in order. */
-function oncePerMinute(): (at: number) => boolean {
+export function oncePerMinute(): (at: number) => boolean {
   let last = Number.NEGATIVE_INFINITY;
   return (at) => {
     if (at - last < LOG_EVERY_MS) return false;
@@ -203,7 +205,7 @@ function columnWithin(corner: Vec3, feet: Vec3, distance: number): boolean {
   return dx * dx + dz * dz <= distance * distance;
 }
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
  * Watch the signs around `bot`: on a body tick, once the world age moved {@link SIGN_SCAN_TICKS} since the last scan and
@@ -222,6 +224,7 @@ export function attachSignWatch(
   let chunkLoaded = false;
   const slowLogDue = oncePerMinute();
   const failureLogDue = oncePerMinute();
+  const scanListeners = new Set<() => void>();
   const scanNow = (): SignScanReport => {
     lastAge = bot.time?.age ?? null;
     lastFeet = bot.entity.position.clone();
@@ -232,6 +235,7 @@ export function attachSignWatch(
     const ended = clock.now();
     report.ms = ended - started;
     if (report.ms > SLOW_SCAN_MS && slowLogDue(ended)) log(`[sign-watch] scan took ${report.ms} ms (${report.read} signs, ${report.claims} claims)`);
+    for (const listener of scanListeners) listener();
     return report;
   };
   const due = (): boolean => {
@@ -254,7 +258,9 @@ export function attachSignWatch(
   bot.on("chunkColumnLoad", onChunk);
   return {
     scanNow,
+    onScan: (listener) => { scanListeners.add(listener); },
     [Symbol.dispose]: () => {
+      scanListeners.clear();
       stopTicks();
       bot.off("chunkColumnLoad", onChunk);
     },

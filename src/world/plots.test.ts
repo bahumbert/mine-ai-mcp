@@ -286,3 +286,16 @@ test("64 seen lands are not counted: one own ask is created", () => {
     landId: null,
   });
 });
+
+test("a seen farm or pen touching no plot of its owner is a land of its own; a told one is not_touching", () => {
+  const boHome = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Bo", null);
+  const ask = (kind: "farm" | "pen", x: number, seen: boolean) => ({ dimension: DIMENSION, owner: "Ayla", kind, centre: { x, y: 64, z: 0 }, seen });
+  for (const [kind, x] of [["farm", 17], ["pen", 18]] as const) {
+    assert.deepEqual(decidePlot([boHome], ask(kind, x, true)), { kind: "create", box: plotBox(kind, { x, y: 64, z: 0 }), landId: null }, kind);
+    assert.deepEqual(decidePlot([boHome], ask(kind, x, false)), { kind: "not_touching" }, kind);
+  }
+  assert.equal(decidePlot([], ask("farm", 17, true)).kind, "create", "no row at all");
+  const aylaHome = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla", null);
+  assert.deepEqual(decidePlot([aylaHome], ask("farm", 17, true)), { kind: "create", box: plotBox("farm", { x: 17, y: 64, z: 0 }), landId: 1 });
+  assert.deepEqual(decidePlot([boHome], ask("farm", 12, true)), { kind: "plot_overlap", row: boHome }, "contact is skipped, overlap is not");
+});

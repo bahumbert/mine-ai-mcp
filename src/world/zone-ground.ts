@@ -69,9 +69,14 @@ export function holdsTilledSoil(bot: Bot, farm: PlotBox, y: number): boolean {
   return holdsState(bot, farm, y, farmlandStateIds(bot));
 }
 
+/** The ring's state ids of each game data, listed once: listing them walks every block, and a pass asks for each pen row. */
+const ringStates = new WeakMap<Bot["registry"], ReadonlySet<number>>();
+
 /** Whether a gate, fence or wall is left in a pen's box, on the rows around its middle (spec D5). */
 export function holdsPenRing(bot: Bot, pen: PlotBox, y: number): boolean {
-  return holdsState(bot, pen, y, stateIdsTagged(bot, RING_TAGS));
+  let ids = ringStates.get(bot.registry);
+  if (ids === undefined) ringStates.set(bot.registry, (ids = stateIdsTagged(bot, RING_TAGS)));
+  return holdsState(bot, pen, y, ids);
 }
 
 /** Whether a pen's ring may run through the cell. */

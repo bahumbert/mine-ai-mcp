@@ -115,6 +115,18 @@ for (const ticksPerSecond of [20, 10]) {
   });
 }
 
+test("onScan hears every scan, a tick's and scanNow's, and none while there is none", async (t) => {
+  const w = watched(t);
+  let heard = 0;
+  w.watch.onScan(() => { heard += 1; });
+  await w.harness.clock.advance(50);
+  assert.equal(heard, 1, "the first tick's scan");
+  await w.harness.clock.advance(5_000);
+  assert.equal(heard, 1, "standing still: no scan, nothing heard");
+  w.watch.scanNow();
+  assert.equal(heard, 2);
+});
+
 test("no scan while the server is stopped, the bot moving", async (t) => {
   const w = watched(t);
   await w.harness.clock.advance(50);
