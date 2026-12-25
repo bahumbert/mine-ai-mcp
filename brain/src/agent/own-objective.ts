@@ -5,7 +5,6 @@ import type { GoalInput } from "../mind.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import type { ChestAsks } from "../relations/chest-asks.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
 import type { SituationDecisions } from "./situation-host.ts";
@@ -21,10 +20,6 @@ export interface OwnObjectiveHost {
   readonly options: AgentOptions;
   readonly memory: AgentMemory;
   readonly facts: GameFacts;
-  /** The chest board whose offer the goal call is shown (spec D6); null with the chest relation off. */
-  readonly chests: ChestAsks | null;
-  /** The item names the bot lacks by its trade needs list, at this inventory. */
-  lacking(inventory: BotSnapshot["inventory"]): readonly string[];
   /** Its part in a village move: the goal tier is hinted of an offer or an agreed move. */
   readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] } | null;
   readonly stack: Work[];
@@ -56,7 +51,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   // The rows are read again before the hints: a site a new row covers is not named in this goal prompt.
   const claims = await host.memory.refreshClaims(snapshot);
-  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log, village: host.village, chests: host.chests, lacking: (inventory) => host.lacking(inventory) }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
+  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log, village: host.village }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {

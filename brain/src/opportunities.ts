@@ -10,8 +10,6 @@ import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import { carriesFamily } from "./inventory-room.ts";
 import { ownerWords } from "./land/farm-land.ts";
-import { quotedName } from "#src/actions/chest-access/contract.ts";
-import type { ChestOffer } from "./relations/chest-asks.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
@@ -80,8 +78,6 @@ export interface OpportunityFacts {
   readonly heardNeeds?: readonly { readonly partner: string; readonly item: string; readonly carried: number; readonly saidAt: number }[];
   /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
-  /** The chest offer of this goal call (spec D6); absent with nothing lacked, no other house claimed, or the chest relation off. */
-  readonly chestOffer?: ChestOffer;
   /** The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). */
   readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true } };
 }
@@ -282,19 +278,6 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 }
 
 /**
- * The chest offer (spec D6): a socialising hint naming the owner of the nearest house, the items lacked (three named, the
- * rest counted) and how the last ask of that owner ended. It says whose house, never what the chest holds, and names no tool.
- */
-function chestOffers(facts: OpportunityFacts): Opportunity[] {
-  const offer = facts.chestOffer;
-  if (offer === undefined) return [];
-  const named = offer.lacked.slice(0, 3).join(", ");
-  const more = offer.lacked.length > 3 ? ` and ${offer.lacked.length - 3} more` : "";
-  const ended = offer.ended === undefined ? "" : ` (you asked ${offer.ended.minutesAgo} min ago: ${offer.ended.state === "refused" ? "they refused" : "no answer"})`;
-  return [{ activities: ["socialising"], text: `you lack ${named}${more}: ${quotedName(offer.owner)} has a house near: you can ask them for items from their chest${ended}` }];
-}
-
-/**
  * Every opportunity found, at most {@link MAX_OPPORTUNITIES}: shown caring needs first, then those of the drawn
  * activities, then the rest. Cut before the drawn ones were picked, a farming lover's
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
@@ -302,7 +285,7 @@ function chestOffers(facts: OpportunityFacts): Opportunity[] {
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
   // What a trade or a village move could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
   const pressing = [tradeNeeds, offersAsked, villageHints].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus, chestOffers].flatMap((finder) => finder(facts));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }

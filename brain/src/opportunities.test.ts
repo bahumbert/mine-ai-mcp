@@ -455,36 +455,3 @@ test("a heard need is a pressing trading opportunity with the partner and the co
   const heardNeeds = ["A", "B", "C", "D"].map((partner) => ({ partner, item: "bread", carried: 2, saidAt: NOW }));
   assert.equal(findOpportunities(settled({ heardNeeds })).length, 3);
 });
-
-test("a chest offer is a socialising hint naming the house's owner and what is lacked, never what the chest holds, names no tool, and is not pressing: it comes after the pressing lines (plan 2026-12-23-collab-s2a-chests Task 12)", () => {
-  const trade = { partner: "Lena", item: "bread", carried: 8, saidAt: NOW };
-  const facts = settled({ heardNeeds: [trade], chestOffer: { owner: "Ayla", lacked: ["bread"] } });
-  const found = findOpportunities(facts);
-  assert.ok(texts(facts).includes(`(socialising) you lack bread: "Ayla" has a house near: you can ask them for items from their chest`), texts(facts).join("\n"));
-  assert.ok(found.every((hint) => !hint.text.includes("ask_chest")), "the goal line names no tool");
-  const offer = found.find((hint) => hint.text.startsWith("you lack"));
-  assert.ok(offer !== undefined);
-  assert.equal(offer.pressing, undefined);
-  assert.ok(found.indexOf(offer) > found.findIndex((hint) => hint.pressing === true));
-});
-
-test("no chest offer, no chest hint; the lacked list names at most three items, then the count of the rest", () => {
-  assert.equal(findOpportunities(settled({ chestOffer: undefined })).filter((hint) => hint.text.startsWith("you lack")).length, 0);
-  const rows: readonly [readonly string[], string][] = [
-    [["bread"], "you lack bread"],
-    [["bread", "carrot", "apple"], "you lack bread, carrot, apple:"],
-    [["bread", "carrot", "apple", "beef"], "you lack bread, carrot, apple and 1 more:"],
-  ];
-  for (const [lacked, start] of rows) {
-    const [offer] = findOpportunities(settled({ chestOffer: { owner: "Ayla", lacked } })).filter((hint) => hint.text.startsWith("you lack"));
-    assert.ok(offer?.text.startsWith(start), `${lacked.length} lacked: ${offer?.text}`);
-  }
-});
-
-test("the offer's last ask says it was refused or unanswered, with its minutes (plan 2026-12-23-collab-s2a-chests Task 12)", () => {
-  const owner = { owner: "Ayla", lacked: ["bread"] };
-  const refused = texts(settled({ chestOffer: { ...owner, ended: { minutesAgo: 4, state: "refused" } } }));
-  assert.ok(refused.some((line) => line.endsWith(`from their chest (you asked 4 min ago: they refused)`)), refused.join("\n"));
-  const silent = texts(settled({ chestOffer: { ...owner, ended: { minutesAgo: 2, state: "no answer" } } }));
-  assert.ok(silent.some((line) => line.endsWith(`from their chest (you asked 2 min ago: no answer)`)), silent.join("\n"));
-});

@@ -1,30 +1,12 @@
 // Gather the facts shared by the activity draw, goal prompt and objective journal.
 import { activityChances, availableActivities, drawTwo } from "../activity-draw.ts";
 import { basicsMissing, caringWeight, type WeightedNeed } from "../caring.ts";
-import { readChestFacts } from "../chest-facts.ts";
 import type { GoalInput } from "../mind.ts";
 import { personaSkills, type Persona } from "../persona.ts";
-import type { ChestOffer } from "../relations/chest-asks.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import type { Shortfall } from "../opportunities.ts";
 import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts";
 import { caringFor, opportunitiesFor, type OpportunitySource } from "./house-opportunities.ts";
 import type { GoalDraw } from "./trade-work.ts";
-
-/**
- * The chest offer of this goal call (spec D6): the claims are read from the database at each call, never from memory. None
- * with nothing lacked, with the chest relation off, or when the claims cannot be read.
- */
-export async function chestOfferFor(source: Pick<OpportunitySource, "chests" | "runtime" | "self">, snapshot: BotSnapshot, lacked: readonly string[]): Promise<ChestOffer | undefined> {
-  if (!source.chests || lacked.length === 0) return undefined;
-  const facts = await readChestFacts((sql) => source.runtime.queryBotData(sql), source.self, snapshot.dimension);
-  return facts === null ? undefined : source.chests.offer(facts.boxes, snapshot, lacked);
-}
-
-/** The item names the goal call lacks: the trade needs list's and the house shortfall's, each once. */
-function lackedItems(needs: readonly string[], houseShortfall: readonly Shortfall[]): string[] {
-  return [...new Set([...needs, ...houseShortfall.map((short) => short.item)])];
-}
 
 /**
  * Prepare the goal's activity choices and hints from one set of house facts. `draw` is the agent's own draw (trading
@@ -33,9 +15,6 @@ function lackedItems(needs: readonly string[], houseShortfall: readonly Shortfal
  */
 export async function prepareGoalInput(source: OpportunitySource, snapshot: BotSnapshot, persona: Persona, random: () => number, draw?: (caringNeeds: number) => GoalDraw): Promise<Pick<GoalInput, "opportunities" | "time" | "drawn" | "chances" | "basics" | "farmOffered"> & { readonly caring: readonly WeightedNeed[] }> {
   const caring = await caringFor(source, snapshot, caringWeight(persona), persona.foodReserve);
-  // A persona whose skill list lacks `ask_chest` gets no offer: its line would name a tool it cannot use.
-  const askable = personaSkills(persona).includes("ask_chest");
-  const chestOffer = askable ? await chestOfferFor(source, snapshot, lackedItems(source.lacking?.(snapshot.inventory) ?? [], caring.houseFacts.houseShortfall)) : undefined;
   const own = draw?.(caring.needs.length);
   const hour = lastOfPlay(source.memory.times);
   const time = own?.time ?? minutesByActivity(hour);
@@ -43,5 +22,5 @@ export async function prepareGoalInput(source: OpportunitySource, snapshot: BotS
   const farmOffered = source.memory.farmOffered();
   const chances = own?.chances ?? activityChances(availableActivities(personaSkills(persona, farmOffered), snapshot, [], caring.needs.length), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   const drawn = own?.drawn ?? drawTwo(chances, random);
-  return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, own?.trading, chestOffer), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered };
+  return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, own?.trading), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered };
 }

@@ -7,10 +7,7 @@ import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport } from "./chest-board.ts";
-import type { OwnedBox } from "#src/world/chest-owner.js";
 import type { ItemCount } from "./types.ts";
-
-const MINUTE_MS = 60_000;
 
 /** A grant, a revoke or a report the body cannot take is tried again this long after. */
 const RETRY_MS = 5_000;
@@ -23,22 +20,6 @@ const WRITTEN_SLACK_MS = 5_000;
 
 /** A `knownContainers` reach that takes every chest known in a dimension (the world border is 30 000 000 blocks out). */
 const EVERY_CHEST = 30_000_000;
-
-/**
- * The chest offer a goal call is shown (spec D6): the owner of the nearest house that is not this bot's, what it lacks (item
- * names; the needs list has no counts) and how its last ask of that owner ended, when that was within the grant's minutes.
- */
-export interface ChestOffer {
-  readonly owner: string;
-  readonly lacked: readonly string[];
-  readonly ended?: { readonly minutesAgo: number; readonly state: "refused" | "no answer" };
-}
-
-/** The distance from `at` to the nearest point of `box`; 0 inside it. */
-function boxDistance(box: OwnedBox, at: Position): number {
-  const gap = (value: number, low: number, high: number) => Math.max(low - value, 0, value - high);
-  return Math.hypot(gap(at.x, box.min.x, box.max.x), gap(at.y, box.min.y, box.max.y), gap(at.z, box.min.z, box.max.z));
-}
 
 export interface ChestAsksDeps {
   readonly self: string;
@@ -127,37 +108,6 @@ export class ChestAsks {
       facts: { ...(read !== undefined && { asked: read.asked }), ...(lent.length > 0 && { lentOpen: { list: lent } }) },
       ...(read !== undefined && { ask }),
     };
-  }
-
-  /**
-   * The chest offer of a goal call that lacks `lacked` (spec D6), or nothing: none while an ask of mine waits or a loan to
-   * me is open, none when no house of an online local bot is claimed (`claims` is read by the caller, a box of mine left out).
-   */
-  offer(claims: readonly OwnedBox[], snapshot: BotSnapshot, lacked: readonly string[]): ChestOffer | undefined {
-    if (lacked.length === 0) return undefined;
-    const { board, self, grantMinutes } = this.deps;
-    const now = this.deps.now();
-    const grantMs = grantMinutes * MINUTE_MS;
-    if (board.asksBy(self).some((ask) => board.pending(ask.owner, self, now) !== undefined)) return undefined;
-    if (board.loansTo(self).some((loan) => board.loan(loan.ask.owner, self, now, grantMs) !== undefined)) return undefined;
-    let nearest: { readonly owner: string; readonly distance: number } | undefined;
-    for (const box of claims) {
-      if (box.own || !board.isLocal(box.owner) || !this.deps.isOnline(box.owner)) continue;
-      const distance = boxDistance(box, snapshot.position);
-      if (nearest === undefined || distance < nearest.distance) nearest = { owner: box.owner, distance };
-    }
-    if (nearest === undefined) return undefined;
-    const ended = this.endedAsk(nearest.owner, now, grantMs);
-    return { owner: nearest.owner, lacked: [...lacked], ...(ended === undefined ? {} : { ended }) };
-  }
-
-  /** My last ask of `owner`, when it was refused or went unanswered within the grant's minutes: its state and its age in minutes. */
-  private endedAsk(owner: string, now: number, grantMs: number): ChestOffer["ended"] {
-    const { board, self } = this.deps;
-    const ask = board.ask(owner, self);
-    const state = board.state(owner, self, now);
-    if (ask === undefined || (state !== "refused" && state !== "no answer") || now - ask.postedAt >= grantMs) return undefined;
-    return { minutesAgo: Math.floor((now - ask.postedAt) / MINUTE_MS), state };
   }
 
   /** As owner: the chat call that was shown `ask` was made, so my silence on it counts. */

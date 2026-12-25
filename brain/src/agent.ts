@@ -221,7 +221,7 @@ export class Agent {
       options,
       memory: this.memory,
       facts: this.facts,
-      village: this.village, chests: this.relations?.chests ?? null, lacking: (inventory) => this.asks.needs.current(monotonicNow(), inventory),
+      village: this.village,
       stack: this.stack,
       guards: this.guards,
       situations: this.situations,
