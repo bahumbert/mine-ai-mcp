@@ -1,9 +1,9 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
-import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
+import { claimCentre, describeClaim, sameNameIn } from "./claim-text.ts";
 import { sameDimension } from "./bot-data-sql.ts";
+import { livesWith } from "./village/shared-lands.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
-import { describeWay } from "./gathering/fetch-farther.ts";
 import { boatMaterials } from "./boats.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
@@ -108,11 +108,6 @@ function andMore(left: number, suffix = ""): string {
   return left > 0 ? `and ${left} more${suffix}` : "";
 }
 
-/** Whether `names` has `name`, ignoring case (player names are compared that way throughout the brain). */
-function sameNameIn(names: readonly string[], name: string): boolean {
-  return names.some((other) => other.toLowerCase() === name.toLowerCase());
-}
-
 // ---- the situation block --------------------------------------------------------------------------------------------
 
 function distanceBetween(from: { readonly x: number; readonly y: number; readonly z: number }, to: { readonly x: number; readonly y: number; readonly z: number }): number {
@@ -203,36 +198,20 @@ function joined(items: readonly string[], more: string): string {
 
 const describeLand = (area: ProtectedArea) => `#${area.regionId} ${area.label} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
 
-/** The middle of a claim's box, across the ground. */
-function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: number } {
-  return { x: (claim.min.x + claim.max.x) / 2, z: (claim.min.z + claim.max.z) / 2 };
-}
-
-/** Sign text as the prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
-export function quotedSignText(text: string): string {
-  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
-}
-
-/** One claim: what, whose, where, the sign's words and whether its owner is here, every player word inside quotes. */
-function describeClaim(claim: SignClaimFact, snapshot: BotSnapshot): string {
-  const owner = quotedSignText(claim.owner);
-  const lines = claim.lines.filter((line) => line.trim() !== "").map(quotedSignText).join(" / ");
-  const online = sameNameIn(snapshot.players.map((player) => player.username), claim.owner) ? "is online" : "is not around now";
-  const pending = claim.pending ? " (its building not seen yet)" : "";
-  return `${claim.kind === "structure" ? "house" : "spot"} claimed by ${owner} ${describeWay(snapshot.position, claimCentre(claim))} (sign: ${lines}; ${owner} ${online})${pending}`;
-}
-
 /**
  * Others' sign claims, nearest box centre first (spec 2026-11-25-sign-claims D7): facts the model weighs, said to be
- * the writer's word; no line when it knows none.
+ * the writer's word; no line when it knows none. Each names the other owners of its land (collaboration S4 D7), left
+ * out at the last shrink level and while a situation event decides.
  */
-export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[]): PromptPart {
+export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[], situationEvent = false): PromptPart {
   const away = (claim: SignClaimFact) => Math.hypot(claimCentre(claim).x - snapshot.position.x, claimCentre(claim).z - snapshot.position.z);
   // Only the dimension it stands in: a situation raised after a portal shows the last list read, from the other side.
   const ordered = claims.filter((claim) => sameDimension(claim.dimension, snapshot.dimension)).sort((a, b) => away(a) - away(b));
+  const lives: ReadonlyMap<SignClaimFact, readonly string[]> = situationEvent ? new Map() : livesWith(claims);
   const render = (level: number): string => {
     if (ordered.length === 0) return "";
-    const shown = ordered.slice(0, shownAt(CLAIMS_SHOWN, level)).map((claim) => describeClaim(claim, snapshot));
+    const showLives = level < CLAIMS_SHOWN.length - 1;
+    const shown = ordered.slice(0, shownAt(CLAIMS_SHOWN, level)).map((claim) => describeClaim(claim, snapshot, showLives ? lives.get(claim) : undefined));
     const more = andMore(ordered.length - shown.length, ", farther away");
     return `- Places claimed by signs (a sign says who claims it; it may be false): ${[...shown, ...(more === "" ? [] : [more])].join("; ")}.`;
   };
@@ -257,13 +236,15 @@ export interface KnownGround {
   readonly areas: readonly ProtectedArea[];
   readonly self: string;
   readonly claims: readonly SignClaimFact[];
+  /** A situation event decides this prompt: the claims then leave out who lives with whom. */
+  readonly situationEvent?: boolean;
 }
 
 /**
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players, areas and claims are,
  * and the players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims, situationEvent }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
@@ -272,7 +253,7 @@ export function situationParts(snapshot: BotSnapshot, activity: string, places: 
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
     areasPart(snapshot, areas, self),
-    claimsPart(snapshot, claims),
+    claimsPart(snapshot, claims, situationEvent === true),
     fixedPart("doing", `- Currently doing: ${activity}.`),
   ];
 }
@@ -562,7 +543,7 @@ function roomPart(room: string | undefined): PromptPart[] {
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
-  const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] };
+  const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [], situationEvent: input.situation !== undefined };
   const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [

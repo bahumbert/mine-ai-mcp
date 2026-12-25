@@ -853,6 +853,32 @@ const claimsText = (claims: readonly SignClaimFact[], level = 0, online: readonl
 /** The text left once every JSON string literal is taken out: what the prompt says outside the quotes. */
 const outsideQuotes = (text: string) => text.replace(/"(?:[^"\\]|\\.)*"/gu, "<quoted>");
 
+test("a claim on shared land says who else lives there, after the claim", () => {
+  const theo = signClaim("Theo", 30, { door: { x: 30, y: 64, z: 0 } });
+  const dirk = signClaim("Dirk", 51, { door: { x: 51, y: 64, z: 0 }, lines: ["Dirk", "Theo's yard"] });
+  assert.match(claimsText([theo, dirk], 0, ["Theo"]), /house claimed by "Theo" 30 blocks east \(sign: "Theo" \/ "keep out"; "Theo" is online\), lives with "Dirk";/u);
+});
+
+test("the lives-with names show two at a time, then the count", () => {
+  const door = (x: number) => ({ x, y: 64, z: 0 });
+  const touching = ["Theo", "Dirk", "Ada", "Bea"].map((owner, index) => signClaim(owner, 21 * index + 0, { door: door(21 * index) }));
+  assert.match(claimsText(touching.slice(0, 2)), /"Theo" is not around now\), lives with "Dirk";/u);
+  assert.match(claimsText(touching.slice(0, 3)), /"Theo" is not around now\), lives with "Ada" and "Dirk";/u, "names in name order");
+  assert.match(claimsText(touching), /"Theo" is not around now\), lives with "Ada", "Bea" and 1 more;/u, "two names, then the count");
+});
+
+test("no lives-with text when the claim stands alone or the level drops the names", () => {
+  const alone = signClaim("Theo", 30, { door: { x: 30, y: 64, z: 0 } });
+  assert.equal(claimsText([alone]), "- Places claimed by signs (a sign says who claims it; it may be false): house claimed by \"Theo\" 30 blocks east (sign: \"Theo\" / \"keep out\"; \"Theo\" is not around now).", "a claim alone is byte for byte as before");
+  const dirk = signClaim("Dirk", 51, { door: { x: 51, y: 64, z: 0 } });
+  const shared = [alone, dirk];
+  assert.match(claimsText(shared, 0), /lives with "Dirk"/u, "the names show at level 0");
+  assert.match(claimsText(shared, 1), /lives with "Dirk"/u, "the names still show one level before the last");
+  assert.equal(claimsText(shared, 2).includes("lives with"), false, "the last level drops the names");
+  const situation = part(workParts({ ...workP50(), snapshot: snapshotWith([], [{ username: "Tom", position: null }]), claims: shared, situation: situationWorst() }), "claims").render(0);
+  assert.equal(situation.includes("lives with"), false, "a situation event drops the names");
+});
+
 test("claims show nearest first with direction and quoted sign", () => {
   assert.equal(claimsText([signClaim("Tom", 30)]),
     "- Places claimed by signs (a sign says who claims it; it may be false): house claimed by \"Tom\" 30 blocks east (sign: \"Tom\" / \"keep out\"; \"Tom\" is online).");

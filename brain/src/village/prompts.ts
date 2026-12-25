@@ -3,7 +3,7 @@
 // field `help`. The code states facts and reads the fields; the model answers.
 import { z } from "zod";
 import type { ChatDecision, ChatInput, VillageDecision } from "../mind.ts";
-import { quotedSignText } from "../prompt-parts.ts";
+import { quotedSignText } from "../claim-text.ts";
 import { sideText } from "../relations/items.ts";
 import { bandWords } from "../relations/record.ts";
 import type { Band } from "../relations/types.ts";

@@ -190,7 +190,7 @@ export function landRows(areas: readonly ProtectedArea[], self: string, dimensio
 }
 
 /** Whether a home box touches (PLOT_CONTACT blocks of shared side) or overlaps a plot. */
-function meetsPlot(box: PlotBox, plot: Plot): boolean {
+export function meetsPlot(box: PlotBox, plot: PlotBox): boolean {
   return plotGap(box, plot) === -1 || sharedSide(box, plot) >= PLOT_CONTACT;
 }
 

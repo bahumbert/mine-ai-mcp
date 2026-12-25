@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import type { ChatInput } from "./mind.ts";
+import type { SignClaimFact } from "./runtime-client.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
@@ -170,6 +171,49 @@ test("the ordinary work worst with the longer pen line (bring and cull), the use
   assert.ok(fitted.text.includes("- Pen:") && fitted.text.includes("- Breeding:"), "the fitted ordinary worst keeps the pen bill and a breed line (plan 2026-12-20-ranching-sooner Task 4)");
   assert.ok(!system(respawn).includes(PEN_LINE) && !system(respawn).includes('"skill":"breed"'), "the respawn worst has neither the pen line nor the breed line");
   console.log(`work worst with the one-form-per-do pen line and the breed line: ${fitted.estimated}/${room("work")}`);
+});
+
+/** 200 houses, each door 21 blocks from the next: one land of 200 owners, so every claim names two and counts the rest. */
+function houseChain(): SignClaimFact[] {
+  return Array.from({ length: 200 }, (_, index) => ({
+    owner: `O${index}`.padEnd(45, "W"), kind: "structure" as const, pending: false, dimension: "overworld",
+    min: { x: 21 * index - 2, y: 64, z: -2 }, max: { x: 21 * index + 2, y: 70, z: 2 }, sign: { x: 21 * index - 3, y: 65, z: 0 },
+    lines: [`O${index}`.padEnd(45, "W"), "keep out", "", ""], door: { x: 21 * index, y: 64, z: 0 },
+  }));
+}
+
+/** Every lives-with clause of a prompt, and whether each one is whole: it ends in its own ; or . after its names. */
+function assertLivesWithWhole(text: string): number {
+  const clauses = [...text.matchAll(/lives with ("[^"]*"(?:, "[^"]*")?(?: and (?:"[^"]*"|\d+ more))?)[;.]/gu)];
+  assert.equal(clauses.length, (text.match(/lives with /gu) ?? []).length, "every lives-with clause ends in its own ; or .");
+  return clauses.length;
+}
+
+test("the work worst with 200 claims on one chain of shared land fits the work room, and every lives-with clause stays whole (plan 2026-12-23-collab-s4-votes Task 7)", () => {
+  const input = { ...workWorst(), situation: undefined, claims: houseChain() };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  const clauses = assertLivesWithWhole(fitted.text);
+  assert.equal(clauses, 3, "the fitted work worst keeps 3 lives-with clauses (the suffix is in the prompt, and each stays whole)");
+  console.log(`work worst with 200 claims on shared land: ${fitted.estimated}/${room("work")}, ${clauses} lives-with clauses`);
+});
+
+test("the goal worst with 200 claims on one chain of shared land fits the goal room, and every lives-with clause stays whole (plan 2026-12-23-collab-s4-votes Task 7)", () => {
+  const input = { ...goalWorst(), claims: houseChain() };
+  const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  const clauses = assertLivesWithWhole(fitted.text);
+  assert.equal(clauses, 6, "the fitted goal worst keeps 6 lives-with clauses (the suffix is in the prompt, and each stays whole)");
+  console.log(`goal worst with 200 claims on shared land: ${fitted.estimated}/${room("goal")}, ${clauses} lives-with clauses`);
+});
+
+test("the chat worst with 200 claims on one chain of shared land fits the chat room, and every lives-with clause stays whole (plan 2026-12-23-collab-s4-votes Task 7)", () => {
+  const input: ChatInput = { ...chatWorst(), claims: houseChain() };
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, false, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+  const clauses = assertLivesWithWhole(fitted.text);
+  assert.equal(clauses, 3, "the fitted chat worst keeps 3 lives-with clauses (the suffix is in the prompt, and each stays whole)");
+  console.log(`chat worst with 200 claims on shared land: ${fitted.estimated}/${room("chat")}, ${clauses} lives-with clauses`);
 });
 
 test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14-animal-farm-pen a8)", () => {

@@ -1,7 +1,7 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
-import { quotedSignText } from "../prompt-parts.ts";
+import { quotedSignText } from "../claim-text.ts";
 import { describeRelation } from "./record.ts";
 import { sideText } from "./items.ts";
 import type { ItemCount, Relation, Scoring } from "./types.ts";
