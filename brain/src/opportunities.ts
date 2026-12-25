@@ -126,7 +126,7 @@ function villageSignHint(partner: string): string {
 }
 
 /** The claim of a free house for a pending mover (S3 D6): it takes the place of building beside the partner. */
-function villageClaimMoveHint(partner: string, door: Position): string {
+export function villageClaimMoveHint(partner: string, door: Position): string {
   return `the free house with door ${placeText(door)} is for your move beside "${partner}": claim_house makes it your home, nothing to build`;
 }
 
@@ -149,7 +149,7 @@ function villageHints(facts: OpportunityFacts): Opportunity[] {
  * What free houses offer her outside a move (S3 D4-D6), never pressing: a friend to invite to one, one to claim, and one
  * more to build, unless a free house of hers is unfinished.
  */
-function freeHouseHints(facts: OpportunityFacts): Opportunity[] {
+export function freeHouseHints(facts: OpportunityFacts): Opportunity[] {
   const village = facts.village;
   const hints: Opportunity[] = [];
   if (village?.invite !== undefined) hints.push({ activities: ["socialising"], text: `you could invite "${village.invite.partner}", your friend, to live on your village's land: a free house stands there` });

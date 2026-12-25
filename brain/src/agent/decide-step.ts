@@ -74,7 +74,7 @@ export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims
  * The work input's doors `claim_house` is offered for (`claimOffered`), whether one waits on a vote, the free signs' line
  * and the result of a claim vote not told yet; no field with nothing.
  */
-async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse" | "claimVote" | "claimNews" | "freeSign">> {
+export async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse" | "claimVote" | "claimNews" | "freeSign">> {
   const { memory, options: { persona, runtime, log } } = host;
   const votes = host.villageMove?.claimVotes;
   const facts = await readClaimFacts({
