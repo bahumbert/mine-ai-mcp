@@ -1,0 +1,47 @@
+template: ../../templates/flat-single-action.yaml
+
+name: wall-stretch-water
+tags: [acceptance]
+description: >-
+  Builds the north side of a village land's wall over a 1-deep water trench (plan 2026-12-23-collab-s5-walls Task 17, spec
+  D2: water 1 deep is filled). Two water cells sit in the wall's first row on the north edge, enclosed by stone and by
+  cobblestone already standing in that row. The driver surveys the north stretch from the world and sends its cells to
+  build_structure: the water cells are placed into, and the wall reads closed after the build. The stone that encloses the
+  water stands one block above the grass outside the water columns, so the survey's outside height there is -60: the
+  water columns x 2 and 3 need 3 cells each (the water and the 2 above it), x 1 and x 4 need 2 each (their cobblestone is
+  the ground), x 0 and x 5 to x 8 need 2 each: 20 cells. Red: the survey finds another count, a water cell is left, or the
+  wall is not closed after.
+
+geometry:
+  # The trench's floor and walls: stone under the water and beside it, outside and inside the land's north edge.
+  - fill: { block: stone, from: [2, -61, -4], to: [3, -61, -4] }
+  - fill: { block: stone, from: [2, -60, -5], to: [3, -60, -5] }
+  - fill: { block: stone, from: [2, -60, -3], to: [3, -60, -3] }
+  # The water: 1 deep, in the wall's first row, between two cobblestone cells that already stand in it.
+  - fill: { block: water, from: [2, -60, -4], to: [3, -60, -4] }
+  - setblock: { block: cobblestone, at: [1, -60, -4] }
+  - setblock: { block: cobblestone, at: [4, -60, -4] }
+
+players:
+  - name: Actor
+    pos: [4.5, -60, 0.5]
+    inventory:
+      - { item: cobblestone, count: 32 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/wall-stretch.ts]
+
+params:
+  boxes:
+    - { min: { x: 0, y: -60, z: -4 }, max: { x: 8, y: -57, z: 4 } }
+  sides: [north]
+  expectCells: 20
+
+goal:
+  kind: all
+  # 3 x the slowest measured run (test-times.tsv, 10 tps row 14 s): 42 s.
+  timeout: 42
+  goals:
+    - { kind: completion, who: Actor }

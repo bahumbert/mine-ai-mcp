@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+
+name: wall-stretch-slope
+tags: [acceptance]
+description: >-
+  Builds the north side of a village land's wall over a hill (plan 2026-12-23-collab-s5-walls Task 17): the ground rises one
+  block a column from the west edge to a peak at x 4 and falls again to the east edge. The driver surveys the north stretch
+  from the world, as the brain does, and sends its cells to build_structure. The hill's middle columns (x 2 to 6) are at least
+  2 above the grass outside, so they stand as they are (the brain's barrier step, spec D2); the four end columns need cells up
+  to 2 above the higher side: x 0 3, x 1 2, x 7 2, x 8 3, 10 cells. The wall reads closed after the build. Red: the survey
+  finds another count, a column stays open, or the wall is not closed after.
+
+geometry:
+  # The hill: stone under each column of the land, up to the column's own height (x 0 and x 8 stand on the grass).
+  - fill: { block: stone, from: [1, -60, -4], to: [1, -60, 4] }
+  - fill: { block: stone, from: [2, -60, -4], to: [2, -59, 4] }
+  - fill: { block: stone, from: [3, -60, -4], to: [3, -58, 4] }
+  - fill: { block: stone, from: [4, -60, -4], to: [4, -57, 4] }
+  - fill: { block: stone, from: [5, -60, -4], to: [5, -58, 4] }
+  - fill: { block: stone, from: [6, -60, -4], to: [6, -59, 4] }
+  - fill: { block: stone, from: [7, -60, -4], to: [7, -60, 4] }
+
+players:
+  - name: Actor
+    # On the hill's peak, beside the wall's inside (stone top at -57 under x 4).
+    pos: [4.5, -56, 0.5]
+    inventory:
+      - { item: cobblestone, count: 32 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/wall-stretch.ts]
+
+params:
+  boxes:
+    - { min: { x: 0, y: -60, z: -4 }, max: { x: 8, y: -57, z: 4 } }
+  sides: [north]
+  expectCells: 10
+
+goal:
+  kind: all
+  # 3 x the slowest measured run (test-times.tsv, 10 tps row 16 s): 48 s.
+  timeout: 48
+  goals:
+    - { kind: completion, who: Actor }
