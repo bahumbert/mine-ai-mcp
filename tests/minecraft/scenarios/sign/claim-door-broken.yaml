@@ -41,8 +41,10 @@ params:
     # The refusal leaves the door standing: the server's removal refuses an air cell, so it clears the lower half only
     # when the door was still there; the game takes the upper half away with it (a door's neighbour update).
     - { remove: { x: 0, y: -60, z: 0 } }
-    # 9 blocks on from the first walk's end: past the watch's 4-block move even from the last scan's spot.
-    - { call: navigate, input: { x: 3, y: -60, z: -12 } }
+    # The watch scans again once the bot is 4 blocks from its last scan's spot, which lies anywhere along the first walk
+    # (a scan every 40 world ticks, about 11 blocks of this walk): this walk leaves that path sideways, so it ends more
+    # than 4 blocks from every such spot. A walk back along the path may end beside one, and no scan then judges the door.
+    - { call: navigate, input: { x: 10, y: -60, z: -3 } }
     - { check: noClaim, sign: { x: 1, y: -60, z: -1 } }
     - { check: signLines, at: { x: 1, y: -60, z: -1 }, front: [Tom, keep out, "", ""] }
 

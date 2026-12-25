@@ -26,8 +26,9 @@ setup:
   # Dirk's farm on the water, a 5 x 5 patch with eight ripe cells (age 7) and the rest young (age 3).
   - "fill 15 -61 -2 19 -61 2 farmland[moisture=7]"
   - "setblock 17 -61 0 water"
+  # The wheat over the water cell pops by itself (no farmland under it): no command clears it, as the server refuses a
+  # setblock of air on a cell already air ("Could not set the block") and the run would end at its setup.
   - "fill 15 -60 -2 19 -60 2 wheat[age=3]"
-  - "setblock 17 -60 0 air"
   - "setblock 15 -60 -2 wheat[age=7]"
   - "setblock 16 -60 -2 wheat[age=7]"
   - "setblock 18 -60 -2 wheat[age=7]"
@@ -72,26 +73,29 @@ client:
 params:
   steps:
     # The actor walks in beside the door; the zone watch's rows for the house, the farm and the pen must exist before it acts.
-    - { call: navigate, input: { x: 0.5, y: -60, z: 0.5 } }
+    # A walk's target is a block: navigate takes whole numbers only.
+    - { call: navigate, input: { x: 0, y: -60, z: 1 } }
     - { check: seenRow, owner: Dirk, kind: home }
     - { check: seenRow, owner: Dirk, kind: farm }
     - { check: seenRow, owner: Dirk, kind: pen }
     # The ripe crop of Dirk's farm: the dig is refused, naming him, and the crop stands.
-    - { call: navigate, input: { x: 13.5, y: -60, z: 0.5 } }
+    # range 0 on the walks before a raw step: a walk ending one block short leaves its block beyond the 4.5 reach.
+    - { call: navigate, input: { x: 13, y: -60, z: 0, range: 0 } }
     - { call: raw_action, input: { operation: dig, x: 15, y: -60, z: -2 }, expect: { status: failed, errorContains: Dirk } }
-    # A block placed on the farm is refused, naming him.
-    - { call: raw_action, input: { operation: place, block_name: dirt, x: 17, y: -60, z: 0, face: down }, expect: { status: failed, errorContains: Dirk } }
+    # A block placed on the farm (against the top of its water support, into the air cell above) is refused, naming him.
+    - { call: raw_action, input: { operation: place, block_name: dirt, x: 17, y: -61, z: 0, face: up }, expect: { status: failed, errorContains: Dirk } }
     # The next action: the same kind of dig in the far field, which no one signed, succeeds.
-    - { call: navigate, input: { x: 57.5, y: -60, z: 0.5 } }
+    - { call: navigate, input: { x: 57, y: -60, z: 0, range: 0 } }
     - { call: raw_action, input: { operation: dig, x: 61, y: -60, z: 0 }, expect: { status: succeeded } }
     # The hunt: the pen's cow is spared, so the hunt finds nothing it may kill and fails.
-    - { call: navigate, input: { x: 0.5, y: -60, z: 12.5 } }
+    - { call: navigate, input: { x: 0, y: -60, z: 12 } }
     - { call: collect_mob_drop, input: { mob_name: cow, drop_name: beef, count: 1 }, expect: { status: failed, errorContains: "inside protected areas" } }
-    # A block placed in the pen is refused, naming him. The actor stands within reach of the pen's gate-side fence first.
-    - { call: navigate, input: { x: 0.5, y: -60, z: 13.5 } }
-    - { call: raw_action, input: { operation: place, block_name: dirt, x: 0, y: -60, z: 17, face: west }, expect: { status: failed, errorContains: Dirk } }
+    # A block placed on the pen's floor is refused, naming him. The actor stands before the gate, within reach of that
+    # floor over the fence, so an unprotected pen would take the block.
+    - { call: navigate, input: { x: 0, y: -60, z: 13, range: 0 } }
+    - { call: raw_action, input: { operation: place, block_name: dirt, x: 0, y: -61, z: 17, face: up }, expect: { status: failed, errorContains: Dirk } }
     # The actor walks out.
-    - { call: navigate, input: { x: 6.5, y: -60, z: 6.5 } }
+    - { call: navigate, input: { x: 6, y: -60, z: 6 } }
 
 goal:
   kind: all
@@ -104,7 +108,7 @@ goal:
     - { kind: blockAt, block: water, pos: [17, -61, 0] }
     # The far field's dig went through.
     - { kind: blockAt, block: air, pos: [61, -60, 0] }
-    # The pen cow is alive (marker B stays air) and the pen takes no block (the place target beside the gate fence stays air).
+    # The pen cow is alive (marker B stays air) and the pen takes no block (the place target on its floor stays air).
     - { kind: blockAt, block: lapis_block, pos: [8, -50, 7] }
     - { kind: blockAt, block: air, pos: [8, -50, 9] }
-    - { kind: blockAt, block: air, pos: [-1, -60, 17] }
+    - { kind: blockAt, block: air, pos: [0, -60, 17] }

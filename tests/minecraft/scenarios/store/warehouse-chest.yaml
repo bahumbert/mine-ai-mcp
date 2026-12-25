@@ -8,7 +8,8 @@ description: >-
   withdraw of 3 from Theo's chest is refused as Theo's (S2a). Then the actor creates Theo's village home beside the room
   and Theo's village warehouse against it, over the room, which covers the chest and the wall. Its withdraw of 3 now
   succeeds, and a raw dig of the room's west wall is refused, naming Theo, with the wall standing. Red first with the
-  warehouse row's village flag off: the withdraw then stays refused.
+  `village` field left out of the warehouse row (protect_region refuses `village: false`: it takes true or nothing): the
+  second withdraw then stays refused.
 
 geometry:
   # Floor, walls and roof of the room: x 2..6, z -1..3; interior x 3..5, y -60..-58, z 0..2.
