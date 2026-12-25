@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { MAX_CHEST_STOPS } from "../gathering/limits.ts";
 import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain } from "../gain-watch.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import { ChestBoard, type ChestPlace } from "../relations/chest-board.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor, HOUSE_RECIPES } from "./skill-fixtures.test.ts";
@@ -21,14 +24,37 @@ function chestRuntime(rows: readonly Row[], inventory: FakeRuntime["snapshot"]["
   runtime.snapshot = { ...runtime.snapshot, inventory };
   runtime.queryBotData = async (sql) => {
     runtime.queries.push(sql);
+    if (sql.includes("FROM chest_grants")) return runtime.chestGrantRows;
     if (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql)) return [];
     return rows;
   };
   runtime.succeedEffects.use_container = (input) => {
     if (input.operation !== "withdraw") return;
-    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, count);
+    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) {
+      runtime.addItem(item, count);
+      spendGrant(runtime, item, count);
+    }
   };
   return runtime;
+}
+
+/** The grant ledger goes down by what a withdraw took (the runtime keeps it; the fake keeps the same rows). */
+function spendGrant(runtime: FakeRuntime, item: string, count: number): void {
+  runtime.chestGrantRows = runtime.chestGrantRows.map(([name, remaining, end]) => [name, name === item ? Math.max(0, remaining - count) : remaining, end] as const);
+}
+
+const FAR_FUTURE = "2099-01-01T00:00:00.000Z";
+const GRANT = (item: string, remaining: number): readonly [string, number, string] => [item, remaining, FAR_FUTURE];
+const GET_ITEM = (item: string, count: number) => ({ skill: "get_items" as const, items: [{ item, count }] });
+const place = (x: number, held: number, blockName = "chest"): ChestPlace => ({ x, y: 64, z: 0, blockName, items: [{ item: "bread", count: held }] });
+
+/** Ayla's answer to Tester's ask for bread, a yes that lends the chests `places`; the board the context carries. */
+function lentBy(places: readonly ChestPlace[], dimension = "minecraft:overworld"): ChestBoard {
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  board.join("Tester");
+  board.post({ owner: "Ayla", asker: "Tester", items: [{ item: "bread", count: 8 }], say: "Could I take bread from your chest?", postedAt: monotonicNow(), dimension });
+  board.answer("Ayla", "Tester", { lend: "yes", places }, monotonicNow());
+  return board;
 }
 
 const calls = (runtime: FakeRuntime, tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
@@ -102,6 +128,15 @@ test("a partial withdraw counts what it moved", async () => {
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.match(detailOf(result), /^took 3 oak_log from the chest at x=10 y=64 z=0; /u);
   assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [17]);
+  assert.doesNotMatch(detailOf(result), /stopped short|CONTAINER_TRANSFER_INCOMPLETE/u);
+});
+
+test("get_items walks to at most MAX_CHEST_STOPS chests, then gathers the rest", async () => {
+  const runtime = chestRuntime(Array.from({ length: MAX_CHEST_STOPS + 1 }, (_, at): Row => [10 * (at + 1), 64, 0, "chest", "oak_log", 1]));
+  const result = await runStep(GET(20), contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(calls(runtime, "use_container").length, MAX_CHEST_STOPS);
+  assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [20 - MAX_CHEST_STOPS]);
 });
 
 test("the only chest is 1500 blocks away: no withdraw, gathering as today, the detail ends with a note", async () => {
@@ -327,3 +362,163 @@ test("an abort during the withdraw clears the heading it set (the watch is not l
   assert.equal(result.status, "stopped");
   assert.deepEqual(headings, [{ x: 10, z: 0 }, null]);
 });
+
+// Chests Ayla lent Tester (a grant of bread, spec 2026-12-23-collab-s2a-chests D6): read from the loan's places, capped by the grant rows.
+
+test("a chest Ayla lent is withdrawn from up to the grant: 3 granted, 8 asked, 3 taken from it and 5 gathered, the take clause says lent by Ayla", async () => {
+  const runtime = chestRuntime([]);
+  runtime.chestGrantRows = [GRANT("bread", 3)];
+  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 74)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container"), [{ operation: "withdraw", x: 100, y: 64, z: 0, items: [{ item_name: "bread", count: 3 }] }]);
+  assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [5]);
+  assert.match(detailOf(result), /took 3 bread from the chest at x=100 y=64 z=0 lent by "Ayla"/u);
+  assert.equal(carried(runtime, "bread"), 8);
+});
+
+test("two lent chests, A holding 1 and B 9, 3 granted, 8 asked: A gives 1, B is asked the 2 the grant still allows, 5 gathered", async () => {
+  const runtime = chestRuntime([]);
+  runtime.chestGrantRows = [GRANT("bread", 3)];
+  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 1), place(200, 9)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container"), [
+    { operation: "withdraw", x: 100, y: 64, z: 0, items: [{ item_name: "bread", count: 1 }] },
+    { operation: "withdraw", x: 200, y: 64, z: 0, items: [{ item_name: "bread", count: 2 }] },
+  ]);
+  assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [5]);
+});
+
+test("a lent chest and the bot's own chest at one place are one stop: the own chest's 8 are taken, uncapped, and no `lent by` is said", async () => {
+  const runtime = chestRuntime([[100, 64, 0, "chest", "bread", 74]]);
+  runtime.chestGrantRows = [GRANT("bread", 3)];
+  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 74)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container"), [{ operation: "withdraw", x: 100, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
+  assert.deepEqual(calls(runtime, "collect_block"), []);
+  assert.doesNotMatch(detailOf(result), /lent by/u);
+});
+
+test("two lent chests, A holding 9 for 3 granted and asked: A gives 3 and B is not walked to", async () => {
+  const runtime = chestRuntime([]);
+  runtime.chestGrantRows = [GRANT("bread", 3)];
+  const result = await runStep(GET_ITEM("bread", 3), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 9), place(200, 9)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container").map((input) => input.x), [100]);
+  assert.equal(carried(runtime, "bread"), 3);
+});
+
+test("a lent chest A believed to hold 3 gives 1: the stop after it asks B for the 2 still missing (the plan is made again before each stop)", async () => {
+  const runtime = chestRuntime([]);
+  runtime.chestGrantRows = [GRANT("bread", 3)];
+  runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_INCOMPLETE] Observed withdraw transfer 1/3.", status: "partial", effect: () => { runtime.addItem("bread", 1); spendGrant(runtime, "bread", 1); } };
+  const result = await runStep(GET_ITEM("bread", 3), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 3), place(200, 9)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container"), [
+    { operation: "withdraw", x: 100, y: 64, z: 0, items: [{ item_name: "bread", count: 3 }] },
+    { operation: "withdraw", x: 200, y: 64, z: 0, items: [{ item_name: "bread", count: 2 }] },
+  ]);
+  assert.deepEqual(calls(runtime, "collect_block"), []);
+  assert.equal(carried(runtime, "bread"), 3);
+});
+
+/** Each way a lent chest lends nothing, with the grant rows and the board it is given; all 8 are gathered and no chest is withdrawn from. */
+const LENDS_NOTHING: readonly { readonly why: string; readonly prepare: (runtime: FakeRuntime) => void; readonly board: () => ChestBoard | undefined }[] = [
+  { why: "no grant row (no grant of Ayla's bread)", prepare: () => {}, board: () => lentBy([place(100, 74)]) },
+  {
+    why: "a grant read that fails",
+    prepare: (runtime) => {
+      runtime.chestGrantRows = [GRANT("bread", 3)];
+      const read = runtime.queryBotData;
+      runtime.queryBotData = async (sql) => {
+        if (sql.includes("FROM chest_grants")) throw new Error("grants unreadable");
+        return read(sql);
+      };
+    },
+    board: () => lentBy([place(100, 74)]),
+  },
+  { why: "a loan with no places", prepare: (runtime) => { runtime.chestGrantRows = [GRANT("bread", 3)]; }, board: () => lentBy([]) },
+  { why: "a loan Ayla stopped", prepare: (runtime) => { runtime.chestGrantRows = [GRANT("bread", 3)]; }, board: () => { const board = lentBy([place(100, 74)]); board.stop("Ayla", "Tester"); return board; } },
+  { why: "no chest board", prepare: (runtime) => { runtime.chestGrantRows = [GRANT("bread", 3)]; }, board: () => undefined },
+  {
+    why: "a chest in another dimension than the bot's",
+    prepare: (runtime) => {
+      runtime.chestGrantRows = [GRANT("bread", 3)];
+      runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+    },
+    board: () => lentBy([place(100, 74)]),
+  },
+];
+
+for (const { why, prepare, board } of LENDS_NOTHING) {
+  test(`a lent chest that lends nothing is not withdrawn from (${why}): all 8 gathered`, async () => {
+    const runtime = chestRuntime([]);
+    prepare(runtime);
+    const chestBoard = board();
+    const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", ...(chestBoard !== undefined && { chestBoard }) }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(calls(runtime, "use_container"), []);
+    assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [8]);
+  });
+}
+
+test("a lent chest beyond the range is noted as lent, never as the bot's own: \"Ayla\" lends you 3 bread", async () => {
+  const runtime = chestRuntime([]);
+  runtime.chestGrantRows = [GRANT("bread", 3)];
+  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(1500, 74)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container"), []);
+  assert.match(detailOf(result), /; note: "Ayla" lends you 3 bread in a chest 1500 blocks away at x=1500 y=64 z=0$/u);
+  assert.doesNotMatch(detailOf(result), /you have/u);
+});
+
+test("a grant the near chest used up is not noted: 3 granted, 9 at the near lent chest and 9 beyond the range, 8 asked: no note", async () => {
+  const runtime = chestRuntime([]);
+  runtime.chestGrantRows = [GRANT("bread", 3)];
+  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 9), place(1500, 9)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container").map((input) => input.x), [100]);
+  assert.doesNotMatch(detailOf(result), /note:/u);
+});
+
+test("the note of a lent chest beyond the range gives what the grant still allows after the withdraw: 5 granted, 3 taken near, 2 left: lends you 2 bread", async () => {
+  const runtime = chestRuntime([]);
+  runtime.chestGrantRows = [GRANT("bread", 5)];
+  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 3), place(1500, 9)]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(detailOf(result), /; note: "Ayla" lends you 2 bread in a chest 1500 blocks away at x=1500 y=64 z=0$/u);
+});
+
+test("a partial withdraw the runtime cuts short with a kept code says what it took, then the runtime's own error: no `stopped short`, no `could not take`", async () => {
+  const cases = [
+    // More than the grant allowed (5 taken of 3): the grant is used up, and the bot's inventory gained the 5.
+    { error: useContainerOutcomes.overGrant(5, "bread", 3, "Ayla", useContainerOutcomes.overGrantBecause.inventoryGain), gained: 5, spent: 3 },
+    { error: useContainerOutcomes.windowClosed("2 bread", true), gained: 2, spent: 2 },
+  ];
+  for (const { error, gained, spent } of cases) {
+    const runtime = chestRuntime([]);
+    runtime.chestGrantRows = [GRANT("bread", 3)];
+    runtime.failNext.use_container = { error, status: "partial", effect: () => { runtime.addItem("bread", gained); spendGrant(runtime, "bread", spent); } };
+    const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 74)]) }));
+    assert.match(detailOf(result), new RegExp(`^took ${gained} bread from the chest at x=100 y=64 z=0 lent by "Ayla"; the chest at x=100 y=64 z=0: `, "u"), detailOf(result));
+    assert.ok(detailOf(result).includes(error), detailOf(result));
+    assert.doesNotMatch(detailOf(result), /stopped short|could not take/u);
+  }
+});
+
+test("the same item asked twice is taken from the chests as one sum: chests of 6 and 10, oak_log 5 and 7 asked: 6 then 6", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 6], [20, 64, 0, "chest", "oak_log", 10]]);
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 5 }, { item: "oak_log", count: 7 }] }, contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container").map((input) => (input.items as { count: number }[])[0]?.count), [6, 6]);
+  assert.equal(carried(runtime, "oak_log"), 12);
+});
+
+test("a failed withdraw from an own chest is passed: the next known chest in range is walked to and gives", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74], [900, 64, 0, "chest", "oak_log", 74]]);
+  runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_FAILED] Could not withdraw: the chest holds none now" };
+  const result = await runStep(GET(20), contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container").map((input) => input.x), [10, 900]);
+  assert.equal(carried(runtime, "oak_log"), 20);
+});
+

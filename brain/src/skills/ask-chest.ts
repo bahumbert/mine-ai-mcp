@@ -1,6 +1,7 @@
 // ask_chest: one bot of this brain asks another for items out of its chest. The asker posts the ask on the chest board,
 // whispers the owner and does not wait: the owner answers through its own chat, and the asker reads the answer later
 // (spec 2026-12-23-collab-s2a-chests D3-D6).
+import { readChestFacts } from "../chest-facts.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -25,16 +26,27 @@ function onceEach(items: readonly ItemCount[]): ItemCount[] {
   return [...totals].map(([item, count]) => ({ item, count }));
 }
 
+/**
+ * Whether `owner` claims a chest the bot knows in `dimension`: a claim in the claims the step was given, or a box of the owner's
+ * in the bot's own data (`readChestFacts`), never the bot's own box. A failed read leaves only the claims given.
+ */
+async function claimsChest(context: SkillContext, owner: string, dimension: string): Promise<boolean> {
+  const named = (name: string) => name.toLowerCase() === owner.toLowerCase();
+  if (context.claims?.some((claim) => named(claim.owner)) === true) return true;
+  if (context.self === undefined) return false;
+  const facts = await readChestFacts((sql) => context.runtime.queryBotData(sql), context.self, dimension);
+  return facts?.boxes.some((box) => !box.own && named(box.owner)) ?? false;
+}
+
 /** Asks `owner` for items out of its chest: refused before any whisper when the owner is no bot of this brain, claims no chest the bot knows, is already asked and still waiting, or is not in the game. */
 export async function askChest(context: SkillContext, step: AskChestStep): Promise<SkillResult> {
   const board = context.chestBoard;
   const { owner } = step;
   const asker = context.self ?? "";
   if (board === undefined || !board.isLocal(owner)) return { status: "failed", detail: `"${owner}" is not a bot you can ask: leave their chest` };
-  const claimed = context.claims?.some((claim) => claim.owner.toLowerCase() === owner.toLowerCase()) ?? false;
-  if (!claimed) return { status: "failed", detail: `"${owner}" claims no chest you know of` };
-  if (board.state(owner, asker, monotonicNow()) === "waiting") return { status: "failed", detail: `you already asked "${owner}": no answer yet` };
   const snapshot = await context.runtime.status();
+  if (!await claimsChest(context, owner, snapshot.dimension)) return { status: "failed", detail: `"${owner}" claims no chest you know of` };
+  if (board.state(owner, asker, monotonicNow()) === "waiting") return { status: "failed", detail: `you already asked "${owner}": no answer yet` };
   if (findPlayer(snapshot, owner) === undefined) return { status: "failed", detail: `"${owner}" is not in the game` };
   const items = onceEach(step.items);
   // Posted before the whisper: the owner's chat may read the line before the send returns, and it must find the ask then.

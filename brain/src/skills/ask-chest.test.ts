@@ -60,11 +60,44 @@ test("with no board at all, an owner is no bot you can ask", async () => {
   assert.deepEqual(result, { status: "failed", detail: '"Ayla" is not a bot you can ask: leave their chest' });
 });
 
-test("a bot of this brain that claims no chest the bot knows is refused", async () => {
+/** A data read that throws, as a body whose bot data is down gives. */
+const DATA_DOWN = async () => { throw new Error("bot data is down"); };
+
+for (const [why, queryBotData] of [["the claims given name another owner", undefined], ["the data read fails and no claim is given", DATA_DOWN]] as const) {
+  test(`a bot of this brain that claims no chest the bot knows is refused (${why})`, async () => {
+    const runtime = world();
+    if (queryBotData !== undefined) runtime.queryBotData = queryBotData;
+    const result = await runStep(askStep, contextFor(runtime, { self: "Theo", ...(queryBotData === undefined && { claims: [claimOf("Finn")] }), chestBoard: boardWith("Theo", "Ayla") }));
+    assert.deepEqual(result, { status: "failed", detail: '"Ayla" claims no chest you know of' });
+    assert.deepEqual(runtime.submitted, []);
+  });
+}
+
+/** A claim row of `observed_claims` as `readChestFacts` reads it: Ayla's area, its door at 0 64 0, claimed at 10:00 on 23 December. */
+const AYLA_CLAIM_ROW = ["Ayla", "area", 0, 60, 0, 10, 70, 10, 0, 64, 0, "2026-12-23T10:00:00.000Z"];
+
+test("a bot of this brain whose claims list is empty asks an owner whose claim its data holds in the dimension", async () => {
   const runtime = world();
-  const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Finn")], chestBoard: boardWith("Theo", "Ayla") }));
-  assert.deepEqual(result, { status: "failed", detail: '"Ayla" claims no chest you know of' });
+  runtime.queryBotData = async (sql) => (sql.includes("FROM observed_claims") ? [AYLA_CLAIM_ROW] : []);
+  const result = await runStep(askStep, contextFor(runtime, { self: "Theo", chestBoard: boardWith("Theo", "Ayla") }));
+  assert.deepEqual(result, { status: "done", detail: 'asked "Ayla" to take 3 bread: no answer yet' });
+  assert.equal(runtime.submitted.length, 1);
+});
+
+test("the bot's own claim is no other owner's claim: an ask of itself is refused, nothing is whispered", async () => {
+  const runtime = world();
+  runtime.queryBotData = async (sql) => (sql.includes("FROM observed_claims") ? [["Theo", "area", 0, 60, 0, 10, 70, 10, 0, 64, 0, "2026-12-23T10:00:00.000Z"]] : []);
+  const ask = stepSchema.parse({ skill: "ask_chest", owner: "Theo", op: "take", items: [{ item: "bread", count: 3 }], say: "Bread from my own chest?" });
+  const result = await runStep(ask, contextFor(runtime, { self: "Theo", chestBoard: boardWith("Theo", "Ayla") }));
+  assert.deepEqual(result, { status: "failed", detail: '"Theo" claims no chest you know of' });
   assert.deepEqual(runtime.submitted, []);
+});
+
+test("a failed read of the data leaves the claims list as it is: a claim listed there is asked", async () => {
+  const runtime = world();
+  runtime.queryBotData = async () => { throw new Error("bot data is down"); };
+  const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardWith("Theo", "Ayla") }));
+  assert.deepEqual(result, { status: "done", detail: 'asked "Ayla" to take 3 bread: no answer yet' });
 });
 
 test("a second ask of the same owner while the first is open is refused", async () => {

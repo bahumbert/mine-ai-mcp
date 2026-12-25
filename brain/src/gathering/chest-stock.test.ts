@@ -7,7 +7,7 @@ import { temporaryBotData } from "../../../src/test-support/bot-data.js";
 import { claimOn, runtimeOver } from "../chest-claims-testing.ts";
 import { chestStockSql } from "../bot-data-sql.ts";
 import { FakeRuntime } from "../testing.ts";
-import { chestsHolding, planChestStops, type HeldStock } from "./chest-stock.ts";
+import { chestNote, chestsHolding, grantKey, grantsLeft, planChestStops, type HeldStock } from "./chest-stock.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "./limits.ts";
 
 const NEAR = { x: 0, y: 64, z: 0 };
@@ -63,6 +63,50 @@ test("planChestStops: no more than MAX_CHEST_STOPS stops; chests in range left u
 test("planChestStops: the same item asked twice is needed as the sum", () => {
   const plan = planChestStops([{ item: "cobblestone", count: 5 }, { item: "cobblestone", count: 7 }], [held(10, "cobblestone", 30, 10)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
   assert.deepEqual(plan.stops.map((stop) => stop.takes), [[{ item: "cobblestone", count: 12 }]]);
+});
+
+test("planChestStops: granted rows of one owner and item are capped together at the grant's remaining; a row of an owner with no grant is no stop", () => {
+  const stock = [
+    { ...held(10, "bread", 5, 10), owner: "Ayla" },
+    { ...held(20, "bread", 5, 20), owner: "Ayla" },
+    { ...held(30, "bread", 9, 30), owner: "Ben" },
+  ];
+  const plan = planChestStops([{ item: "bread", count: 8 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS, new Map([[grantKey("Ayla", "bread"), 3]]));
+  assert.deepEqual(plan.stops.map((stop) => [stop.x, stop.takes]), [[10, [{ item: "bread", count: 3 }]]]);
+  assert.deepEqual(plan.farther, []);
+});
+
+test("planChestStops: a lent chest beyond the range is noted only for what its grant still allows after the stops", () => {
+  const lent = (x: number, count: number, distance: number): HeldStock => ({ ...held(x, "bread", count, distance), owner: "Ayla" });
+  const used = planChestStops([{ item: "bread", count: 8 }], [lent(10, 9, 10), lent(1500, 9, 1500)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS, new Map([[grantKey("Ayla", "bread"), 3]]));
+  assert.deepEqual(used.farther, [], "the near chest takes the whole grant of 3: nothing is left to note");
+  const left = planChestStops([{ item: "bread", count: 8 }], [lent(10, 3, 10), lent(1500, 9, 1500)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS, new Map([[grantKey("Ayla", "bread"), 5]]));
+  assert.deepEqual(left.farther.map((entry) => [entry.x, entry.count]), [[1500, 2]], "the grant of 5 less the 3 taken near: 2 left");
+});
+
+test("grantsLeft: a grant counts while it has items left and has not ended; a read that fails has no key", async () => {
+  const now = Date.parse("2026-12-24T10:00:00.000Z");
+  const read = async (rows: readonly (readonly (string | number | null)[])[]) => {
+    const runtime = new FakeRuntime();
+    runtime.queryBotData = async () => rows;
+    return grantsLeft(runtime, "Tester", ["Ayla"], () => now);
+  };
+  const ended = await read([["bread", 3, new Date(now).toISOString()]]);
+  assert.equal(ended.get(grantKey("Ayla", "bread")), undefined, "a grant that ends this very millisecond allows nothing");
+  const open = await read([["bread", 3, new Date(now + 1).toISOString()]]);
+  assert.equal(open.get(grantKey("Ayla", "bread")), 3, "a grant ending one millisecond later still counts");
+  const used = await read([["bread", 0, new Date(now + 60_000).toISOString()]]);
+  assert.equal(used.get(grantKey("Ayla", "bread")), undefined, "a used-up grant allows nothing");
+  const failing = new FakeRuntime();
+  failing.queryBotData = async () => { throw new Error("grants unreadable"); };
+  assert.equal((await grantsLeft(failing, "Tester", ["Ayla"], () => now)).get(grantKey("Ayla", "bread")), undefined, "a failed read leaves no key");
+});
+
+test("chestNote names the bot's own chests and a lent one apart: you have ..., then \"Ayla\" lends you ...", () => {
+  assert.equal(
+    chestNote([held(1500, "cobblestone", 200, 1500), { ...held(1500, "bread", 3, 1500), owner: "Ayla" }]),
+    `; note: you have 200 cobblestone in a chest 1500 blocks away at x=1500 y=64 z=0, "Ayla" lends you 3 bread in a chest 1500 blocks away at x=1500 y=64 z=0`,
+  );
 });
 
 test("planChestStops: a farther chest is named per item, the nearest beyond the range", () => {
