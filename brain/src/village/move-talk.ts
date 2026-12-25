@@ -118,7 +118,8 @@ export class MoveTalk {
     const me = side(mine, villageMembers(deps.memory.areas, deps.self).length > 0);
     const them = side(theirs, deps.board.factsOf(partner, deps.self)?.member === true);
     const mover = !proposed ? defaultMover(me, them) : defaultMover(them, me) === "me" ? "them" : "me";
-    return villageFactsText(partner, theirs, mine, blocks, mover);
+    const freeHouse = (deps.board.cardOf(deps.self, partner)?.free?.length ?? 0) > 0;
+    return villageFactsText(partner, theirs, mine, blocks, mover, freeHouse);
   }
 
   private partnerPosition(partner: string, snapshot: BotSnapshot): Position | null {
@@ -216,6 +217,8 @@ export class MoveTalk {
     const host = deps.board.factsOf(partner, deps.self);
     const member = host?.member === true;
     if (member && named === "them") return this.unsent(`${partner} is a member of a village and does not move: propose that you move beside its land.`);
+    // A member's proposal is an invitation (S3 D5): the other side moves.
+    if (mine.member && named === "me") return this.unsent(`You are in a village and do not move: propose that ${partner} moves beside your land.`);
     if (joins.refusedBy(partner)) return this.unsent(`${partner}'s village refused you lately: you cannot ask them again yet.`);
     const mover = named ?? defaultMover(mine, { home: theirs.home, plots: theirs.farms + theirs.pens, member });
     const offer: VillageOffer = {
@@ -235,7 +238,7 @@ export class MoveTalk {
     }
     if (posted === "posted") {
       joins.proposed(offer.id, say);
-      this.host.journal("proposed", partner);
+      this.host.journal(mine.member ? "invited" : "proposed", partner);
     }
     return { say, whisper: true };
   }

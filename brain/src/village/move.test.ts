@@ -11,7 +11,7 @@ import { siteBox } from "../building/house-site.ts";
 import { planTemplate } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
 import { ROOM_PLACES, sideOf } from "../land/places.ts";
-import type { Plot } from "../land/plots.ts";
+import { FREE_PLOT_LABEL, type Plot } from "../land/plots.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { overlapsBox } from "../protected-areas.ts";
 import { placeText } from "../../../src/world/place-text.ts";
@@ -172,6 +172,14 @@ test("moveSite: a partner's home that is not a row (a temporary house) is kept c
   const home = plotBox("home", door);
   assert.notEqual(plotGap(home, plotBox("home", HOST)), -1, "not over the partner's house");
   assert.ok(sharedSide(home, plotBox("home", HOST)) >= PLOT_CONTACT || sharedSide(home, farm) >= PLOT_CONTACT, JSON.stringify(door));
+});
+
+test("moveSite: the partner's free house is not taken for its home: the home it has no row for is still kept clear", async () => {
+  const freeHouse = { ...villageRow(PARTNER, "home", { x: 39, y: 64, z: 0 }), label: FREE_PLOT_LABEL };
+  const world = scene({ rows: [freeHouse], door: HOST });
+  // East of the free house lies the partner's home itself.
+  const door = doorOf(await site(world, { side: "east" }));
+  assert.notEqual(plotGap(plotBox("home", door), plotBox("home", HOST)), -1, `over the partner's house: ${JSON.stringify(door)}`);
 });
 
 test("moveSite: with no row, claim or door of the partner the land is not known, and says how it comes", async () => {

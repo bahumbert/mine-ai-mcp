@@ -15,7 +15,7 @@ import { planTemplate, siteAt, type HousePlan, type Site } from "../building/pla
 import { housesOf, resumeStep, TEMPLATES, type BuildAs, type Template } from "../building/templates.ts";
 import { farmLand, ownerWords, type FarmHome, type LandPlot } from "../land/farm-land.ts";
 import { findPlot, placesLine, plotName, plotPlaces, unreadWork, type PlotWish } from "../land/places.ts";
-import { FREE_PLOT_LABEL, nearestPlot, PLOT_SIDES, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
+import { bareDimension, FREE_PLOT_LABEL, nearestPlot, PLOT_SIDES, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
 import { releasePlot } from "../land/reserve.ts";
 import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
 import type { ItemCount, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -28,6 +28,7 @@ import { columnsOf, firstLoaded } from "./move.ts";
 import type { Need } from "./need.ts";
 import { addFreeHouse, endFreeHouse, warehouseNoteOf, type FreeHouseNote, type WarehouseNote } from "./places-note.ts";
 import type { VillageRows } from "./rows.ts";
+import { needsVote } from "./vote.ts";
 
 /** What a build and the prompts need of the village's warehouse (`VillageController.warehouse`). */
 export interface VillageWarehouse {
@@ -69,12 +70,23 @@ export interface VillageFreeHouses {
   gone(door: Position, builder: string): void;
   /** This bot claimed the house at `door` (`builder`: undefined for a player's): `gone`, written in the journal and told. */
   claimed(door: Position, builder: string | undefined): void;
+  /**
+   * The free houses standing, when building one is offered to this bot (S3 D4): a member that likes building, in a
+   * village of fewer than three; else null. An unfinished one of its own is the caller's to check.
+   */
+  offered(): number | null;
 }
 
 /** One bot's free houses: the controller's own, and the rows that keep the note and tell its change. */
 export class BuilderFreeHouses implements VillageFreeHouses {
   /** `tell` sends the cards that say this bot claimed the house at `door`, to its members and the builder. */
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "memory" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">, private readonly tell: (door: Position, builder: string | undefined) => void) {}
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "memory" | "tastes" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">, private readonly isMember: () => boolean, private readonly tell: (door: Position, builder: string | undefined) => void) {}
+
+  offered(): number | null {
+    const { board, self, tastes, memory } = this.deps;
+    if (!likesBuilding(tastes) || !this.isMember() || needsVote(board.votes.voteSize([self, ...villageMembers(memory.areas, self)]))) return null;
+    return memory.villageFree.houses.length;
+  }
 
   holds(door: Position): boolean {
     return this.own(door) !== undefined;
@@ -121,7 +133,23 @@ export function warehouseUsage(warehouse: WarehouseLines | undefined, family: st
   const fitting = housesOf(templates).filter(fitsWarehouse);
   const house = fitting.find((template) => template.family === family) ?? fitting[0];
   const usage = ` {"skill":"build","template":"${house?.id ?? "<id>"}","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`;
-  return warehouse.room === null ? usage : `${usage} Place it at a place of the room for a warehouse ("beside" its plot, "side" its direction), no x y z.`;
+  return warehouse.room === null ? usage : `${usage} ${placeClause("warehouse")}`;
+}
+
+/** The free house's step there, only while building one is offered (S3 D4); `free`'s room as the warehouse's. */
+export function freeUsage(free: WarehouseLines | undefined): string {
+  if (free === undefined) return "";
+  const usage = ` {"skill":"build","size":"small","as":"free"}  builds a free house on your village land for a newcomer, not your home.`;
+  return free.room === null ? usage : `${usage} ${placeClause("free house")}`;
+}
+
+/** How a step takes a place of the room line: no place named by the line's own words, no coordinates. */
+const placeClause = (noun: string): string => `Place it at a place of the room for a ${noun} ("beside" its plot, "side" its direction), no x y z.`;
+
+/** Whether the persona loves or likes building: only then is a building for the village offered to it (S3 D1, D4). */
+function likesBuilding(tastes: VillageDeps["tastes"]): boolean {
+  const feeling = feelingOf("building", tastes);
+  return feeling === "loves" || feeling === "likes";
 }
 
 /** One bot's part in its village's warehouse: the controller's own, and the rows that keep the note and tell its change. */
@@ -190,8 +218,7 @@ export class BuilderWarehouse implements VillageWarehouse {
 
   offered(): boolean {
     const { board, self, tastes, memory: { areas } } = this.deps;
-    const feeling = feelingOf("building", tastes);
-    if (feeling !== "loves" && feeling !== "likes") return false;
+    if (!likesBuilding(tastes)) return false;
     const holder = board.warehouseJobOf();
     return this.isMember() && this.known() === null && !areas.some((area) => area.plot?.kind === "warehouse") && (holder === null || sameOwner(holder, self));
   }
@@ -219,20 +246,27 @@ function fitsWarehouse(template: Template): boolean {
   return fits;
 }
 
+/** A `build` "as" about to start: the house left unfinished, the one it goes back to, and the dimension it is asked in. */
+export interface BuildStart {
+  readonly unfinished: UnfinishedHouse | null | undefined;
+  readonly resumed: UnfinishedHouse | null;
+  readonly dimension: string;
+}
+
 /**
  * Why this bot may not start the village's warehouse from `template`, else null with the job taken. A warehouse resumed
  * takes the job again (a restart lost it) and is refused nothing: its plot is older than any told since.
  */
-export function startWarehouse(context: SkillContext, template: Template, { unfinished, resumed }: { readonly unfinished: UnfinishedHouse | null | undefined; readonly resumed: UnfinishedHouse | null }): SkillResult | null {
-  const why = resumed === null ? startRefusal(context, template, unfinished) : null;
+export function startWarehouse(context: SkillContext, template: Template, { unfinished, resumed, dimension }: BuildStart): SkillResult | null {
+  const why = resumed === null ? startRefusal(context, template, unfinished, dimension) : null;
   if (why !== null) return { status: "failed", detail: why };
   const holder = context.villageMove?.warehouse?.takeJob() ?? null;
   return holder === null || resumed !== null ? null : { status: "failed", detail: `${holder} is building the village warehouse: one is enough; choose other work` };
 }
 
 /** Why this bot may not start a free house from `template`, else null. A free house resumed is refused nothing. */
-export function startFree(context: SkillContext, template: Template, { unfinished, resumed }: { readonly unfinished: UnfinishedHouse | null | undefined; readonly resumed: UnfinishedHouse | null }): SkillResult | null {
-  const why = resumed === null ? freeRefusal(context, template, unfinished) : null;
+export function startFree(context: SkillContext, template: Template, { unfinished, resumed, dimension }: BuildStart): SkillResult | null {
+  const why = resumed === null ? freeRefusal(context, template, unfinished, dimension) : null;
   return why === null ? null : { status: "failed", detail: why };
 }
 
@@ -297,21 +331,28 @@ function memberRefusal(context: SkillContext, why: { readonly moving: string; re
   return village === undefined || !village.isMember() ? `you are in no village: ${why.none}; build without "as"` : null;
 }
 
+/** The refusal of a new house "as" while one is unfinished; from another dimension no step here would resume it. */
+function unfinishedRefusal(noun: string, unfinished: UnfinishedHouse, dimension: string): string {
+  const away = unfinished.dimension !== undefined && !sameDimensionName(unfinished.dimension, dimension) ? bareDimension(unfinished.dimension) : null;
+  const finish = away === null ? `: ${resumeStep(unfinished)} finishes it` : ` in ${away}: finish it there`;
+  return `your ${noun} is unfinished${finish}, or abandon_house gives it up`;
+}
+
 /** The reason of {@link startFree}'s refusal, in the order a bot can act on; null when there is none. */
-function freeRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined): string | null {
+function freeRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined, dimension: string): string | null {
   const stranger = memberRefusal(context, { moving: "a free house is for your village's newcomer", none: "a free house is built for a village's newcomer" });
   if (stranger !== null) return stranger;
-  if (unfinished?.as === "free") return `your free house is unfinished: ${resumeStep(unfinished)} finishes it, or abandon_house gives it up`;
+  if (unfinished?.as === "free") return unfinishedRefusal("free house", unfinished, dimension);
   return template.structure === "house" ? null : `a ${template.kind} is no house: build a free house from a house template`;
 }
 
 /** The reason of {@link startWarehouse}'s refusal that no job decides, in the order a bot can act on; null when there is none. */
-function startRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined): string | null {
+function startRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined, dimension: string): string | null {
   const stranger = memberRefusal(context, { moving: "a shared warehouse is for a village's members", none: "a shared warehouse is a village's" });
   if (stranger !== null) return stranger;
   const warehouse = context.villageMove!.warehouse!;
   const areas = context.areas ?? [];
-  if (unfinished?.as === "warehouse") return `your village warehouse is unfinished: ${resumeStep(unfinished)} finishes it, or abandon_house gives it up`;
+  if (unfinished?.as === "warehouse") return unfinishedRefusal("village warehouse", unfinished, dimension);
   const own = areas.find((area) => area.plot?.kind === "warehouse" && sameOwner(area.owner, context.self ?? ""));
   if (own !== undefined) return `you hold a warehouse plot #${own.regionId} already: release_area #${own.regionId} if no warehouse stands there`;
   const known = warehouse.known();
@@ -436,13 +477,32 @@ async function namedSiteRefusal(context: SkillContext, at: Position): Promise<st
  * The places the work prompt names for a warehouse beside the village land ("room for a warehouse: south of your home,
  * ..."), ground unread; null with none.
  */
-export function warehouseRoom(facts: { readonly areas: readonly ProtectedArea[]; readonly self: string; readonly dimension: string; readonly position: Position; readonly home: FarmHome }): string | null {
+export function warehouseRoom(facts: RoomFacts): string | null {
+  return villageRoom(facts, "warehouse", "warehouse");
+}
+
+/** The places a free house's plot fits beside the village land, for its `build` step; else null. */
+export function freeHouseRoom(facts: RoomFacts): string | null {
+  return villageRoom(facts, "home", "free house");
+}
+
+/** What a room line reads of the bot: its rows, its home, and where it stands. */
+export interface RoomFacts {
+  readonly areas: readonly ProtectedArea[];
+  readonly self: string;
+  readonly dimension: string;
+  readonly position: Position;
+  readonly home: FarmHome;
+}
+
+/** The places a `plot` of the kind fits beside the village land, as the room line names them for a `noun`; else null. */
+function villageRoom(facts: RoomFacts, plot: "warehouse" | "home", noun: string): string | null {
   const { areas, self, dimension, position, home } = facts;
   const here = home !== null && sameDimensionName(home.dimension, dimension) ? home : null;
   // The village land is the home's own: a bot far from it is still told the places on it.
   const land = farmLand(areas, self, dimension, here, here?.door ?? position);
   if (!land.some((plot) => plot.member !== undefined)) return null;
-  const places = plotPlaces("warehouse", land, areas.filter((area) => sameDimension(area, dimension)), position, self);
-  const whose = (plot: LandPlot) => (land.find((other) => other.regionId === plot.regionId)?.member === undefined ? `your ${plotName(plot, land)}` : plotName(plot, land));
-  return placesLine("room for a warehouse", unreadWork(places), whose, () => "");
+  const places = plotPlaces(plot, land, areas.filter((area) => sameDimension(area, dimension)), position, self);
+  const whose = (beside: LandPlot) => (land.find((other) => other.regionId === beside.regionId)?.member === undefined ? `your ${plotName(beside, land)}` : plotName(beside, land));
+  return placesLine(`room for a ${noun}`, unreadWork(places), whose, () => "");
 }

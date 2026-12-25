@@ -92,6 +92,39 @@ test("an offered warehouse is a building hint that states what can be done, not 
   assert.deepEqual(findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" }, warehouse: true } }).map((found) => [found.activities[0], found.pressing]), [["socialising", true], ["building", undefined]]);
 });
 
+const FREE_DOOR = { x: 0, y: 64, z: 21 };
+type VillageFacts = NonNullable<OpportunityFacts["village"]>;
+const villageFound = (village: VillageFacts, over: Partial<OpportunityFacts> = {}) => findOpportunities({ ...settled(), ...over, village });
+
+test("building a free house is a building hint with the count standing, not a pressing one; none while its own is unfinished", () => {
+  assert.deepEqual(villageFound({ buildFree: { standing: 0 } }), [{ activities: ["building"], text: "your village has no free house for a newcomer: you could build one on your land" }]);
+  assert.deepEqual(villageFound({ buildFree: { standing: 1 } }).map((found) => found.text), ["your village has 1 free house for a newcomer: you could build another"]);
+  assert.deepEqual(villageFound({ buildFree: { standing: 2 } }).map((found) => found.text), ["your village has 2 free houses for a newcomer: you could build another"]);
+  const unfinished = { kind: "medieval house", template: "medieval-small", site: { door: FREE_DOOR, facing: "south" as const }, part: 1, prepared: true, materials: {}, as: "free" as const };
+  assert.deepEqual(villageFound({ buildFree: { standing: 0 } }, { unfinished }).filter((found) => found.text.includes("free house for")), []);
+});
+
+test("a claim is pressing for a mover, in place of moving beside; a member's is not pressing", () => {
+  assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "mover" }, claim: FREE_DOOR }), [{
+    activities: ["building"],
+    text: `the free house with door x=0 y=64 z=21 is for your move beside "Ayla": claim_house makes it your home, nothing to build`,
+    pressing: true,
+  }]);
+  assert.deepEqual(villageFound({ claim: FREE_DOOR }), [{
+    activities: ["building"], text: "you could claim the free house with door x=0 y=64 z=21: claim_house makes it your home",
+  }]);
+  assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "mover", built: true }, claim: FREE_DOOR }).map((found) => found.text), [
+    `your house beside "Ayla" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`,
+  ], "its own house stands already: it is signed, nothing claimed");
+  assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "host" } }), []);
+});
+
+test("an invitation names the friend and the free house, a socialising hint that is not pressing", () => {
+  assert.deepEqual(villageFound({ invite: { partner: "Tom" } }), [{
+    activities: ["socialising"], text: `you could invite "Tom", your friend, to live on your village's land: a free house stands there`,
+  }]);
+});
+
 test("a move agreed as the mover is the village hint, ahead of an open offer", () => {
   const both = { ...settled(), village: { offered: { partner: "Theo" }, pending: { partner: "Ayla", role: "mover" as const } } };
   assert.deepEqual(findOpportunities(both).map((found) => found.text), [villageMoveHint("Ayla")]);

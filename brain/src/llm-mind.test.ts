@@ -2218,7 +2218,7 @@ test("with no claim offered no prompt names claim_house, and each is byte-equal 
 
 test("an offered claim adds one claim_house line with the door to the work prompt only, and none while a situation event decides", async () => {
   const offered = await workSystemSent({ claimHouse: [FREE_DOOR] });
-  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9}  make the free house with that door your home';
+  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home';
   assert.equal(offered.split("\n").filter((each) => each.includes("claim_house")).join(), line);
   assert.equal(offered.replace(`${line}\n`, ""), await workSystemSent({}), "nothing else changes");
   const persona = testPersona();

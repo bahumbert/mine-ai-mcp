@@ -76,6 +76,20 @@ export function claimAtDoorQuery(self: string, dimension: string, door: Position
 }
 
 /**
+ * The statement listing the signs in `at.dimension` (either spelling) whose front line 1 is blank and another line is not,
+ * a free house's (spec S3 D5), on a sign `self` did not place; nearest to `at.position` first (horizontally), at most
+ * {@link CLAIMS_READ}. Rows: sign x y z, front lines JSON.
+ */
+export function freeSignsQuery(self: string, at: { readonly position: Position; readonly dimension: string }): string {
+  const [x, z] = [Math.floor(at.position.x), Math.floor(at.position.z)];
+  const line = (index: number) => `trim(coalesce(json_extract(front_json, '$[${index}]'), ''))`;
+  return "SELECT block_x, block_y, block_z, front_json FROM observed_signs " +
+    `WHERE replace(dimension, 'minecraft:', '') = replace(${sqlText(at.dimension)}, 'minecraft:', '') ` +
+    `AND ${line(0)} = '' AND ${line(1)} || ${line(2)} || ${line(3)} <> '' AND coalesce(placed_by_bot_id, '') <> ${sqlText(self)} ` +
+    `ORDER BY (block_x - (${x})) * (block_x - (${x})) + (block_z - (${z})) * (block_z - (${z})), sign_key LIMIT ${CLAIMS_READ}`;
+}
+
+/**
  * The statement giving the claims others than `self` (any case) hold at `doors` in `dimension` (either spelling), whoever
  * placed the sign: `signClaims` leaves out a sign `self` placed until its text is seen changed. Rows: owner, door x y z.
  */

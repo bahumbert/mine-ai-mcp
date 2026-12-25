@@ -168,6 +168,28 @@ test("a sign naming the bot is offered whatever else holds, before the free hous
   assert.deepEqual(claimOffered(claim({ namedDoors: [{ ...FREE }] })), [FREE]);
 });
 
+const SIGNED = { x: 0, y: 64, z: 42 };
+
+test("a free house a sign offers is one more free house: offered to one that may claim and has no real house, each door once", () => {
+  const freeSigns = [{ door: SIGNED, words: ["come in"] }];
+  assert.deepEqual(claimOffered(claim({ freeSigns })), [FREE, SIGNED]);
+  assert.deepEqual(claimOffered(claim({ freeDoors: [], freeSigns })), [SIGNED]);
+  assert.deepEqual(claimOffered(claim({ realHouseOnLand: true, freeSigns })), []);
+  assert.deepEqual(claimOffered(claim({ member: false, freeSigns })), []);
+  assert.deepEqual(claimOffered(claim({ claimDoor: BEGUN, freeSigns })), [BEGUN]);
+});
+
+test("a member that knows a free house, in a village of fewer than three, is offered to invite a friend", () => {
+  const member = { member: true, pending: false, hasHome: true };
+  for (const size of [1, 2]) assert.deepEqual(offerFor({ ...member, invite: { size }, candidates: [friend("Tom")] }), { partner: "Tom" }, `size ${size}`);
+  for (const size of [3, 4]) assert.ok("no" in offerFor({ ...member, invite: { size }, candidates: [friend("Tom")] }), `size ${size}`);
+  assert.ok("no" in offerFor({ ...member, candidates: [friend("Tom")] }), "a member that knows no free house");
+  assert.ok("no" in offerFor({ ...member, pending: true, invite: { size: 2 }, candidates: [friend("Tom")] }), "waiting on a move");
+  assert.ok("no" in offerFor({ ...member, invite: { size: 2 }, candidates: [friend("Tom", { band: "like", score: 50 })] }), "no friend at the friend band");
+  assert.ok("no" in offerFor({ ...member, invite: { size: 2 }, candidates: [friend("Tom", { refusedLately: true })] }));
+  assert.ok("no" in offerFor({ ...member, invite: { size: 2 }, candidates: [friend("Tom", { reachable: false })] }));
+});
+
 test("the claim_house line names the first door to send, and the other doors beside it", () => {
-  assert.equal(claimUsage([FREE, NAMED]), '{"skill":"claim_house","x":40,"y":64,"z":9}  make the free house with that door your home (other such doors: x=-12 y=70 z=5)');
+  assert.equal(claimUsage([FREE, NAMED]), '{"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home (other such doors: x=-12 y=70 z=5)');
 });

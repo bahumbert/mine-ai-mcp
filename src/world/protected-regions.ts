@@ -424,6 +424,9 @@ export function regionRefusalText(region: ProtectedRegion): string {
   return `inside ${describeProtectedRegion(region)}`;
 }
 
+/** How a placement refused for another's region ends: a caller tells that refusal, which stays, from one a retry may pass. */
+export const PLACEMENT_REFUSED_END = ": build elsewhere or ask its owner.";
+
 /**
  * The refusal text for a dig or a placement at a cell inside someone else's region, or null when the cell is free to
  * change (outside every region, in the bot's own, or in a village farm plot). The one wording every world change outside navigation's routes
@@ -442,7 +445,7 @@ export function regionChangeRefusal(
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) is ${regionRefusalText(region)}`;
   return change === "dig"
     ? `Dig cell ${where}: dig elsewhere or ask its owner.`
-    : `Placement cell ${where}: build elsewhere or ask its owner.`;
+    : `Placement cell ${where}${PLACEMENT_REFUSED_END}`;
 }
 
 /**

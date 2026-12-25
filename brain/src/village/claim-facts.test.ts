@@ -39,12 +39,12 @@ type Memory = ClaimSources["memory"];
 
 /** A member with no house of its own that knows Dirk's free house, with the fields given changed. */
 const memoryOf = (over: Partial<Memory> = {}): Memory => ({
-  areas: villageRows(), home: null, places: [], building: { unfinished: null }, villageFree: { houses: [freeHouse()], ended: [] }, villageClaim: null, ...over,
+  areas: villageRows(), claims: [], home: null, places: [], building: { unfinished: null }, villageFree: { houses: [freeHouse()], ended: [] }, villageClaim: null, ...over,
 });
 
 /** The doors claim_house is offered for, with no sign naming the bot unless `over` gives a query. */
 async function offered(memory: Memory, over: Partial<ClaimSources> = {}): Promise<readonly Position[]> {
-  return claimOffered(await readClaimFacts({ memory, self: SELF, dimension: DIM, pendingMover: false, query: async () => [], log: () => undefined, ...over }));
+  return claimOffered(await readClaimFacts({ memory, self: SELF, dimension: DIM, pendingMover: false, query: async () => [], world: new FakeRuntime(), log: () => undefined, ...over }));
 }
 
 /** An own row of the home plot at `door`, on the land `landId`. */
@@ -69,7 +69,7 @@ test("with no village row of another, no free house is offered; to a pending mov
   assert.deepEqual(await offered(stranger), []);
   assert.deepEqual(await offered(stranger, { pendingMover: true }), [FREE_DOOR]);
   // A mover holds its host's rows before its own house is on the land: no member yet.
-  const mover = await readClaimFacts({ memory: memoryOf(), self: SELF, dimension: DIM, pendingMover: true, query: async () => [], log: () => undefined });
+  const mover = await readClaimFacts({ memory: memoryOf(), self: SELF, dimension: DIM, pendingMover: true, query: async () => [], world: new FakeRuntime(), log: () => undefined });
   assert.deepEqual([mover.pendingMover, mover.member], [true, false]);
 });
 
@@ -169,6 +169,14 @@ test("a claim with no door names none, and at most 200 doors are read", (t) => {
   assert.equal(doors().length, 0);
 });
 
+test("a bot with a house on the village land, or no member, is read no sign of a free house", async () => {
+  const asked: string[] = [];
+  const query: ClaimSources["query"] = async (sql) => { asked.push(sql); return []; };
+  await offered(memoryOf({ areas: [...villageRows(), ownRow(OWN_DOOR)], home: homeAt(OWN_DOOR) }), { query });
+  await offered(memoryOf({ areas: [plotRow(3, "farm", at(0, 0), "Dirk", { village: true })] }), { query });
+  assert.deepEqual(asked.filter((sql) => sql.includes("json_extract(front_json")), []);
+});
+
 test("the signs are read only with a village row and no claim begun; a failed read is logged and the free house still offered", async () => {
   let reads = 0;
   const counting: ClaimSources["query"] = async () => {
@@ -179,7 +187,7 @@ test("the signs are read only with a village row and no claim begun; a failed re
   await offered(memoryOf({ villageClaim: freeHouse() }), { query: counting });
   assert.equal(reads, 0);
   await offered(memoryOf(), { query: counting });
-  assert.equal(reads, 1);
+  assert.equal(reads, 2, "the signs that name it, then the signs of free houses");
   const lines: string[] = [];
   const failing: ClaimSources["query"] = async () => { throw new Error("the store is closed"); };
   assert.deepEqual(await offered(memoryOf(), { query: failing, log: (line) => lines.push(line) }), [FREE_DOOR]);

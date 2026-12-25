@@ -10,7 +10,7 @@ import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
 import { VillageController } from "./controller.ts";
 import type { NeedJournalEvent, VoteJournalEvent } from "./notes.ts";
-import type { EndedWarehouse, FreeHouses, WarehouseNote } from "./places-note.ts";
+import type { EndedWarehouse, FreeHouseNote, FreeHouses, WarehouseNote } from "./places-note.ts";
 import type { LandCard } from "./card.ts";
 
 export const DIM = "minecraft:overworld";
@@ -85,6 +85,7 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     villagePlaces: null as WarehouseNote | null,
     villageWarehouseEnded: null as EndedWarehouse | null,
     villageFree: { houses: [], ended: [] } as FreeHouses,
+    villageClaim: null as FreeHouseNote | null,
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };

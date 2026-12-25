@@ -4,7 +4,8 @@ import type { ObjectiveEnd, WorkDecision, WorkInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
-import { warehouseRoom } from "../village/build-as.ts";
+import { freeHouseRoom, warehouseRoom } from "../village/build-as.ts";
+import { freeSignLine } from "../village/free-signs.ts";
 import { readClaimFacts } from "../village/claim-facts.ts";
 import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
 import { claimOffered } from "../village/offer.ts";
@@ -46,10 +47,10 @@ export interface DecideStepHost {
 }
 
 /**
- * The work input's village: the places for the house while a move is to be made, for the warehouse while building it is
- * offered, and the warehouse it may store in; no field with nothing to show.
+ * The work input's village: the places for the house while a move is to be made, for the warehouse and for a free house
+ * while building each is offered, and the warehouse it may store in; no field with nothing to show.
  */
-export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "sharedWarehouse"> {
+export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "sharedWarehouse"> {
   const { memory, options } = host;
   const self = options.persona.username;
   const villageMove = villageMoveLines(host.villageMove ?? undefined, {
@@ -57,20 +58,26 @@ export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims
     position: snapshot.position, houses: ownHousesOf(memory.places, memory.home), unfinished: memory.building.unfinished,
   });
   const offered = host.villageMove?.warehouse?.offered() === true;
-  const villageWarehouse = offered ? { room: warehouseRoom({ areas: memory.areas, self, dimension: snapshot.dimension, position: snapshot.position, home: memory.home }) } : undefined;
+  const room = { areas: memory.areas, self, dimension: snapshot.dimension, position: snapshot.position, home: memory.home };
+  const villageWarehouse = offered ? { room: warehouseRoom(room) } : undefined;
+  // One free house of its own at a time: the unfinished one is finished first.
+  const freeOffered = (host.villageMove?.freeHouses?.offered() ?? null) !== null && memory.building.unfinished?.as !== "free";
+  const villageFree = freeOffered ? { room: freeHouseRoom(room) } : undefined;
   const sharedWarehouse = storeInput(host.villageMove?.warehouse, { areas: memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory });
-  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(sharedWarehouse !== undefined && { sharedWarehouse }) };
+  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(villageFree !== undefined && { villageFree }), ...(sharedWarehouse !== undefined && { sharedWarehouse }) };
 }
 
-/** The work input's doors `claim_house` is offered for (`claimOffered`); no field with none. */
-async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse">> {
+/** The work input's doors `claim_house` is offered for (`claimOffered`) and the free signs' line; no field with nothing. */
+async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse" | "freeSign">> {
   const { memory, options: { persona, runtime, log } } = host;
-  const doors = claimOffered(await readClaimFacts({
+  const facts = await readClaimFacts({
     memory, self: persona.username, dimension: snapshot.dimension,
     pendingMover: (host.villageMove?.pendingMove() ?? null) !== null,
-    query: (sql) => runtime.queryBotData(sql), log,
-  }));
-  return doors.length === 0 ? {} : { claimHouse: doors };
+    query: (sql) => runtime.queryBotData(sql), world: runtime, log,
+  });
+  const doors = claimOffered(facts);
+  const freeSign = freeSignLine(facts.freeSigns ?? []);
+  return { ...(doors.length > 0 && { claimHouse: doors }), ...(freeSign !== undefined && { freeSign }) };
 }
 
 /**

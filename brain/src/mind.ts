@@ -333,6 +333,10 @@ export interface WorkInput {
   readonly villageMove?: import("./village/move.ts").MoveLines;
   /** Building the village warehouse is offered (collaboration S3 D1): the places for it, named in the prompt. */
   readonly villageWarehouse?: import("./village/build-as.ts").WarehouseLines;
+  /** Building a free house is offered (collaboration S3 D4): the places for it, named in the prompt. */
+  readonly villageFree?: import("./village/build-as.ts").WarehouseLines;
+  /** The signs on its village land that name no owner, with their words (S3 D5): whether they offer the house is the model's to read. */
+  readonly freeSign?: string;
   /** The village wall's stretches and gates this member may build, gates first, at most 4, as the work prompt's "- Wall:" line says them (plan 2026-12-23-collab-s5-walls Task 16); absent: none, and wall is not offered. */
   readonly wall?: string;
   /** An old wall stretch is due to be taken down: the wall usage line shows that form of the step too. */

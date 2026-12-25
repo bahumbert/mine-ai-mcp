@@ -14,6 +14,7 @@ import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./
 import { UNKNOWN_BOX_KIND } from "./testing-block-facts.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
 import type { FightRecord } from "./fight-record.ts";
+import { parseViewItemFamilyRequest } from "#src/actions/view-item-family/contract.ts";
 import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
 import { MAX_CELLS } from "#src/actions/view-blocks/contract.ts";
 import { peerRegionsInput } from "./runtime-regions.ts";
@@ -119,6 +120,7 @@ export class FakeRuntime implements BotRuntime {
   itemFamilies: Readonly<Record<string, readonly string[]>> = {};
 
   async itemFamily(family: string): Promise<readonly string[]> {
+    parseViewItemFamilyRequest({ family }); // a name the tool does not take is refused, as by the runtime
     return this.itemFamilies[family] ?? [];
   }
 
@@ -779,14 +781,19 @@ export class FakeRuntime implements BotRuntime {
   /** The chest grant rows `queryBotData` answers, as `[item_name, remaining, expires_at]` (the SQL is proved in `chest-grant-rows.test.ts`). */
   chestGrantRows: (readonly [string, number, string])[] = [];
 
+  /** The free-sign rows `queryBotData` answers, as `[x, y, z, front_json]` (the SQL is proved in `free-signs.test.ts`). */
+  freeSignRows: (readonly [number, number, number, string])[] = [];
+
   /**
    * Answers any query with every saved note as `[note_id, context]`, newest first (the SQL is not run); the claims and this bot's
-   * placed containers are none (a test that judges chests gives its own answer), the chest grants are `chestGrantRows`.
+   * placed containers are none (a test that judges chests gives its own answer), the chest grants are `chestGrantRows` and the
+   * signs with an empty first line `freeSignRows`.
    */
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
     this.answer();
     this.queries.push(sql);
     if (sql.includes("FROM chest_grants")) return this.chestGrantRows;
+    if (sql.includes("FROM observed_signs WHERE") && sql.includes("json_extract(front_json")) return this.freeSignRows;
     if (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql)) return [];
     return this.notes.map((note, index) => [index + 1, note.context]).reverse();
   }

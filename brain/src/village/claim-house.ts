@@ -1,6 +1,7 @@
 // The claim_house step (collaboration S3 D6): the free house behind a door becomes the bot's home. The run can be cut
 // anywhere: the claim note keeps what it began, and the same step finishes it.
 import { placeSignOutcomes } from "../../../src/actions/place-sign/contract.ts";
+import { PLACEMENT_REFUSED_END } from "../../../src/world/protected-regions.ts";
 import { signOwner, signStandsBeside } from "../../../src/world/sign-claim.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
@@ -25,7 +26,7 @@ import type { FreeHouseNote } from "./places-note.ts";
 
 /** What the run reads and keeps of the bot's memory, beside the step's context. */
 export interface HouseClaimKeep {
-  readonly memory: Pick<AgentMemory, "areas" | "home" | "places" | "building" | "villageFree" | "villageClaim" | "memorize">;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "building" | "villageFree" | "villageClaim" | "memorize">;
   readonly log: (line: string) => void;
 }
 
@@ -67,7 +68,7 @@ export async function claimFreeHouse(context: SkillContext, door: Position): Pro
   const { dimension } = await context.runtime.status();
   const pendingMover = (context.villageMove?.pendingMove() ?? null) !== null;
   // Read again here: a door offered when the step was chosen may be gone.
-  const facts = await readClaimFacts({ memory: keep.memory, self, dimension, pendingMover, query: (sql) => context.runtime.queryBotData(sql), log: keep.log });
+  const facts = await readClaimFacts({ memory: keep.memory, self, dimension, pendingMover, query: (sql) => context.runtime.queryBotData(sql), world: context.runtime, log: keep.log });
   if (context.signal.aborted) return STOPPED;
   const why = doorRefusal(facts, door);
   if (why !== null) return failed(why);
@@ -135,7 +136,8 @@ async function signAtDoor(claim: Claim): Promise<DoorSign | string> {
 /** Another has the house: the claim begun ends, and it is no free house any more. */
 async function endTaken(claim: Claim): Promise<void> {
   const house = knownHouse(claim);
-  if (house !== undefined) claim.context.villageMove?.freeHouses?.gone(claim.door, house.builder);
+  // A player's house noted by this claim names the bot as its builder: the bot ends no free house of its own there.
+  if (house !== undefined && !sameOwner(house.builder, claim.self)) claim.context.villageMove?.freeHouses?.gone(claim.door, house.builder);
   await endClaim(claim);
 }
 
@@ -177,9 +179,9 @@ async function writeName(claim: Claim, house: FreeHouseNote, sign: SignReading, 
   const outcome = await context.body.act("place_sign", { ...sign.position, facing: house.facing, attach, lines: [self, ...words].slice(0, 4), claim_free: true }, "Write my name on the free house's sign.", { signal: context.signal });
   if (context.signal.aborted || outcome.status === "cancelled") return STOPPED;
   if (outcome.code === "PLACE_SIGN_CELL_TAKEN") return refusedCell(claim);
-  // No editor: a waxed sign opens none, so the claim ends and no other free door waits on it. A click that never went
-  // out has the same code and keeps the claim.
-  if (outcome.error === placeSignOutcomes.noEditor) {
+  // No editor (a waxed sign opens none) and a cell another's region protects are refused every time: the claim ends and
+  // no other free door waits on it. A click that never went out has the no-editor code too, and keeps the claim.
+  if (outcome.error === placeSignOutcomes.noEditor || outcome.error?.endsWith(PLACEMENT_REFUSED_END) === true) {
     await endClaim(claim);
     return failed(`your name cannot be written on the sign of the house at ${placeText(claim.door)}, choose other work or another house: ${outcome.error}`);
   }

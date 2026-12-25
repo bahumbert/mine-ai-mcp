@@ -8,7 +8,7 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { groundedDoor, siteBox } from "../building/house-site.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { lineOrder, namesPlot, placesLine, plotName, plotPlaces, ROOM_PLACES, unreadWork } from "../land/places.ts";
-import { horizontal, landOutOfReach, nearestPlot, plotOf, sameCentre, sameDimension, spotKey, type Plot, type PlotPlace, type PlotSide } from "../land/plots.ts";
+import { FREE_PLOT_LABEL, horizontal, landOutOfReach, nearestPlot, plotOf, sameCentre, sameDimension, spotKey, type Plot, type PlotPlace, type PlotSide } from "../land/plots.ts";
 import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, overlapsOf, type Box } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
@@ -123,7 +123,8 @@ function partnerLand(move: PendingVillageMove, known: MoveFacts): PartnerLand | 
   const owners = new Map(areas.map((area) => [area.regionId, area.owner]));
   const theirs = areas.filter((area) => area.village === true && sameOwner(area.owner, partner) && area.plot !== undefined);
   const here = theirs.filter((area) => sameDimension(area, dimension));
-  const home = here.find((area) => area.plot?.kind === "home")?.plot;
+  // A free house it built is no home of its own.
+  const home = here.find((area) => area.plot?.kind === "home" && area.label !== FREE_PLOT_LABEL)?.plot;
   if (home !== undefined) {
     const plots = villageLand(areas, self, dimension, home.centre).filter((plot) => !sameOwner(owners.get(plot.regionId) ?? "", self));
     return { partner, plots, owners, keptClear: [] };
@@ -391,9 +392,9 @@ function moveRoomLead(beside: string, side: PlotSide): string {
   return `room for your house (one "build" step from here walks there itself: ${step}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
 }
 
-/** The work input with the move's places (D5) and the warehouse's (S3) after the room line it has; unchanged with none to name. */
-export function withVillageRooms<T extends { readonly room?: string; readonly villageMove?: MoveLines; readonly villageWarehouse?: WarehouseLines }>(input: T): T {
-  const rooms = [input.room, input.villageMove?.room, input.villageWarehouse?.room].filter((room) => typeof room === "string");
+/** The work input with the move's places (D5) and the warehouse's and free house's (S3) after the room line it has; unchanged with none to name. */
+export function withVillageRooms<T extends { readonly room?: string; readonly villageMove?: MoveLines; readonly villageWarehouse?: WarehouseLines; readonly villageFree?: WarehouseLines }>(input: T): T {
+  const rooms = [input.room, input.villageMove?.room, input.villageWarehouse?.room, input.villageFree?.room].filter((room) => typeof room === "string");
   const room = rooms.join("; ");
   return room === (input.room ?? "") ? input : { ...input, room };
 }

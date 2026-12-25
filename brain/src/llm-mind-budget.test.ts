@@ -14,6 +14,7 @@ import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRI
 import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
+import { freeSignLine } from "./village/free-signs.ts";
 import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
 import type { WallRun } from "./village/wall-read.ts";
@@ -104,6 +105,39 @@ test("the build line and the room line name the warehouse while it is offered, n
   assert.equal(noPlace?.system, plain?.system.replace(buildLine, (line) => inHousePart(line, WAREHOUSE_CLAUSE)), "with no room line, no clause that points at it");
   assert.doesNotMatch(noPlace?.user ?? "", /- Room: /u);
   assert.deepEqual(deciding, decided, "a situation event decides: both lines are left out");
+});
+
+const FREE_CLAUSE = ` {"skill":"build","size":"small","as":"free"}  builds a free house on your village land for a newcomer, not your home.`;
+const FREE_PLACE_CLAUSE = ' Place it at a place of the room for a free house ("beside" its plot, "side" its direction), no x y z.';
+const FREE_SIGN_LINE = `- A sign on your village land names no owner, at the door x=40 y=64 z=9: "take it". claim_house takes that house: only if these words offer it.`;
+
+test("the build line and the room line name the free house while it is offered, and a free house's sign is a line, never with a situation event (plan 2026-12-23-collab-s3-warehouse Task 14)", async () => {
+  const base = { ...workP50(), room: undefined };
+  const villageFree = { room: "room for a free house: south of your home" };
+  const villageWarehouse = { room: null };
+  const event = { ...base, situation: situationWorst() };
+  const [plain, offered, both, signed, decided, deciding] = await workTexts(base, { ...base, villageFree },
+    { ...base, villageWarehouse, villageFree }, { ...base, freeSign: FREE_SIGN_LINE }, event, { ...event, villageFree, freeSign: FREE_SIGN_LINE });
+  const buildLine = /^(- \{"skill":"build".*)$/mu;
+  assert.equal(offered?.system, plain?.system.replace(buildLine, (line) => inHousePart(line, `${FREE_CLAUSE}${FREE_PLACE_CLAUSE}`)), "the step is in the build line's house part, nothing else changes");
+  assert.ok(offered?.user.includes("- Room: room for a free house: south of your home."), offered?.user);
+  assert.equal(both?.system, plain?.system.replace(buildLine, (line) => inHousePart(line, `${WAREHOUSE_CLAUSE}${FREE_CLAUSE}${FREE_PLACE_CLAUSE}`)), "both steps, the warehouse's first");
+  assert.equal(signed?.system, plain?.system);
+  assert.equal(signed?.user.split("\n").filter((line) => line === FREE_SIGN_LINE).length, 1, signed?.user);
+  assert.ok(!plain?.user.includes("names no owner"));
+  assert.deepEqual(deciding, decided, "a situation event decides: the lines are left out");
+});
+
+test("the worst work call with no event fits with the free house's usage, its room line, two free signs and the claim line (plan 2026-12-23-collab-s3-warehouse Task 14)", () => {
+  const places = Array.from({ length: ROOM_PLACES }, () => `north of "Abcdefghijklmnop"'s farm 10`).join(", ");
+  const door = { x: -29_999_999, y: -64, z: -29_999_999 };
+  const freeSign = freeSignLine(Array.from({ length: 2 }, () => ({ door, words: Array.from({ length: 3 }, () => "W".repeat(45)) })));
+  const input = { ...workWorst(), situation: undefined, villageWarehouse: { room: null }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [door, door, door], freeSign };
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageWarehouse: input.villageWarehouse, villageFree: input.villageFree, claimHouse: input.claimHouse });
+  const fitted = fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(system.includes('"as":"free"') && system.includes("claim_house"));
+  assert.ok(fitted.text.includes(freeSign!));
+  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
 });
 
 test("the worst work call with no event fits with the warehouse's usage and its room line at its longest (plan 2026-12-23-collab-s3-warehouse Task 5)", () => {

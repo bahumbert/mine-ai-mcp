@@ -1,3 +1,4 @@
+import { placeText } from "../../src/world/place-text.ts";
 import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES, pensLine } from "./caring-finders.ts";
@@ -81,9 +82,17 @@ export interface OpportunityFacts {
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
   /**
    * The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). And
-   * whether building the village warehouse is offered to her (collaboration S3).
+   * of collaboration S3: whether building the village warehouse is offered to her, how many free houses stand when building
+   * one is, the friend she may invite to one and the door of the free house she may claim.
    */
-  readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true }; readonly warehouse?: true };
+  readonly village?: {
+    readonly offered?: { readonly partner: string };
+    readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true };
+    readonly warehouse?: true;
+    readonly buildFree?: { readonly standing: number };
+    readonly invite?: { readonly partner: string };
+    readonly claim?: Position;
+  };
   /** Her village wall's facts and whether she is a member (spec D7): an open wall with something to build is a pressing building line (`village/wall-facts.ts`); absent: none. */
   readonly wall?: WallHintFacts;
 }
@@ -113,15 +122,41 @@ function villageSignHint(partner: string): string {
   return `your house beside "${partner}" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`;
 }
 
-/** The village move she is in: the agreed move as the mover builds (or signs) beside the partner; an offer is a hint to socialise. */
+/** The claim of a free house for a pending mover (S3 D6): it takes the place of building beside the partner. */
+function villageClaimMoveHint(partner: string, door: Position): string {
+  return `the free house with door ${placeText(door)} is for your move beside "${partner}": claim_house makes it your home, nothing to build`;
+}
+
+/**
+ * The village move she is in: the agreed move as the mover signs the house that stands, claims a free house, or builds
+ * beside the partner; an offer is a hint to socialise.
+ */
 function villageHints(facts: OpportunityFacts): Opportunity[] {
   const village = facts.village;
   if (village?.pending?.role === "mover") {
-    const hint = village.pending.built === true ? villageSignHint : villageMoveHint;
-    return [{ activities: ["building"], text: hint(village.pending.partner) }];
+    const { partner, built } = village.pending;
+    if (built === true) return [{ activities: ["building"], text: villageSignHint(partner) }];
+    return [{ activities: ["building"], text: village.claim === undefined ? villageMoveHint(partner) : villageClaimMoveHint(partner, village.claim) }];
   }
   if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
   return [];
+}
+
+/**
+ * What free houses offer her outside a move (S3 D4-D6), never pressing: a friend to invite to one, one to claim, and one
+ * more to build, unless a free house of hers is unfinished.
+ */
+function freeHouseHints(facts: OpportunityFacts): Opportunity[] {
+  const village = facts.village;
+  const hints: Opportunity[] = [];
+  if (village?.invite !== undefined) hints.push({ activities: ["socialising"], text: `you could invite "${village.invite.partner}", your friend, to live on your village's land: a free house stands there` });
+  if (village?.claim !== undefined && village.pending?.role !== "mover") hints.push({ activities: ["building"], text: `you could claim the free house with door ${placeText(village.claim)}: claim_house makes it your home` });
+  if (village?.buildFree !== undefined && facts.unfinished?.as !== "free") {
+    const { standing } = village.buildFree;
+    const count = standing === 0 ? "no free house" : `${standing} free house${standing === 1 ? "" : "s"}`;
+    hints.push({ activities: ["building"], text: `your village has ${count} for a newcomer: you could build ${standing === 0 ? "one on your land" : "another"}` });
+  }
+  return hints;
 }
 
 /** The goal hint of a village that knows no warehouse (also the objective of the warehouse bench). */
@@ -302,7 +337,7 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
   // What a trade or a village move could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
   const pressing = [tradeNeeds, offersAsked, villageHints, () => wallHint(facts.wall)].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus, warehouseHint].flatMap((finder) => finder(facts));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus, warehouseHint, freeHouseHints].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }

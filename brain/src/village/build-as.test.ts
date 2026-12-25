@@ -19,7 +19,7 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, refusedBuild } from "../skills/skill-fixtures.test.ts";
 import { SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
-import { warehouseRoom, warehouseSite, warehouseUsage, warehouseWords } from "./build-as.ts";
+import { freeHouseRoom, freeUsage, warehouseRoom, warehouseSite, warehouseUsage, warehouseWords } from "./build-as.ts";
 import { ClaimVisits, visitHouses } from "../agent/claim-visit.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { AYLA_DOOR, plotRow, villager, World, type Villager } from "./village-fixtures.test.ts";
@@ -240,6 +240,15 @@ test("a second warehouse build elsewhere while one is unfinished is refused with
   assert.equal(result.status, "failed");
   assert.match(detail(result), /your village warehouse is unfinished.*"as":"warehouse"\}/u);
   assert.equal(warehousePlotsOf(ayla).length, 1);
+});
+
+test("a warehouse left unfinished in another dimension is refused without naming a step that would not resume it", async () => {
+  const { ayla } = pair();
+  const { context, building } = builder(ayla);
+  building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "warehouse", site: { door: { x: 0, y: 64, z: 80 }, facing: "north" }, part: 1, owner: "Ayla", dimension: "minecraft:the_nether" };
+  const result = await runStep(AS_WAREHOUSE, context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /^your village warehouse is unfinished in the_nether: finish it there, or abandon_house gives it up$/u);
 });
 
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */
@@ -555,6 +564,19 @@ test("the warehouse usage is a whole step with a house that fits the warehouse p
   assert.equal(named("north-america", "saltbox"), "<id>");
 });
 
+test("the free house usage is a step the schema takes; not offered, it is nothing", () => {
+  const usage = freeUsage({ room: null });
+  assert.equal(freeUsage(undefined), "");
+  assert.equal(stepSchema.safeParse(JSON.parse(usage.slice(1, usage.indexOf("  builds")))).success, true);
+});
+
+test("there is no room line for a free house without village land", () => {
+  const { ayla } = pair();
+  const facts = { self: "Ayla", dimension: "minecraft:overworld", position: AYLA_DOOR };
+  const own = ayla.memory.areas.filter((area) => area.village !== true);
+  assert.equal(freeHouseRoom({ ...facts, areas: own, home: ayla.memory.home }), null);
+});
+
 /** The warehouse both members of {@link sameDoorRebuilt} build, one after the other, beside Theo's home. */
 const REBUILT_DOOR: Position = { x: 21, y: 64, z: -17 };
 const REBUILT = { builder: "Ayla", door: REBUILT_DOOR, facing: "south" as const, ...plotBox("warehouse", REBUILT_DOOR), ready: true, stock: [] };
@@ -804,13 +826,14 @@ test("a free house \"beside\": \"north\" alone takes the room's north place, as 
 for (const row of [
   { name: "a bot in no village", arrange: (ayla: Villager) => { const kept = ayla.memory.areas.filter((area) => area.village !== true); ayla.memory.areas.splice(0, ayla.memory.areas.length, ...kept); }, words: /in no village.*free house/u },
   { name: "a bot with its move still to make", arrange: (ayla: Villager) => ayla.controller.load({ pending: { partner: "Theo", role: "mover", door: THEO_DOOR, at: "2026-12-24T12:00:00.000Z" }, refusedBy: null }), words: /your move beside Theo is not done: a free house/u },
-  { name: "a free house left unfinished elsewhere", unfinished: true, arrange: () => {}, words: /your free house is unfinished.*"as":"free"\}/u },
+  { name: "a free house left unfinished elsewhere", unfinished: "minecraft:overworld", arrange: () => {}, words: /your free house is unfinished.*"as":"free"\} finishes it/u },
+  { name: "a free house left unfinished in another dimension", unfinished: "minecraft:the_nether", arrange: () => {}, words: /^your free house is unfinished in the_nether: finish it there, or abandon_house gives it up$/u },
 ] as const) {
   test(`${row.name} is refused a new free house`, async () => {
     const { ayla } = pair();
     row.arrange(ayla);
     const { context, building } = freeBuilder(ayla);
-    if ("unfinished" in row) building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "free", site: { door: { x: 0, y: 64, z: 80 }, facing: "north" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" };
+    if ("unfinished" in row) building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "free", site: { door: { x: 0, y: 64, z: 80 }, facing: "north" }, part: 1, owner: "Ayla", dimension: row.unfinished };
     const rows = ayla.runtime.areas.length;
     const result = await runStep(AS_FREE, context);
     assert.equal(result.status, "failed", detail(result));

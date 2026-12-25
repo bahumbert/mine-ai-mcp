@@ -1,29 +1,28 @@
 // What a claim of a free house is offered on, gathered from what a bot keeps and the signs it has read (collaboration S3
-// D6): the free houses it was told of, the claim it began, the signs that name it and its own houses on the village land.
-import { plotBox, sameOwner } from "../../../src/world/plots.ts";
+// D6): the free houses it was told of or a sign offers, the claim it began, the signs that name it and its own houses on
+// the village land.
+import { plotBox } from "../../../src/world/plots.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
-import { sameDimension } from "../bot-data-sql.ts";
-import { isTemporaryHouse } from "../building/house-facts.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { namingDoorsQuery } from "../runtime-signs.ts";
-import { ownHousesOf } from "../skills/set-home.ts";
-import { isVillagePlot, isWarehouseDoor, landRows, meetsPlot, onVillageLand, villageMembers, warehousePlots } from "./land.ts";
-import type { ClaimFacts } from "./offer.ts";
+import { readFreeSigns } from "./free-signs.ts";
+import { memoryClaimFacts } from "./knowledge.ts";
+import { isVillagePlot, isWarehouseDoor, landRows, meetsPlot, warehousePlots } from "./land.ts";
+import { mayClaim, type ClaimFacts } from "./offer.ts";
 
 export interface ClaimSources {
-  readonly memory: Pick<AgentMemory, "areas" | "home" | "places" | "building" | "villageFree" | "villageClaim">;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "building" | "villageFree" | "villageClaim">;
   readonly self: string;
   /** The dimension the bot is in: only its doors are offered. */
   readonly dimension: string;
   /** A move it agreed as the mover and has not made. */
   readonly pendingMover: boolean;
   readonly query: BotRuntime["queryBotData"];
+  /** The doors beside the signs are read from the world (`free-signs.ts`). */
+  readonly world: Pick<BotRuntime, "blocksIn" | "status">;
   readonly log: (line: string) => void;
 }
-
-const here = (place: { readonly dimension?: string }, dimension: string): boolean =>
-  place.dimension === undefined || sameDimension(place.dimension, dimension);
 
 /** The village plots it can see in `dimension`. */
 const villagePlots = (areas: ClaimSources["memory"]["areas"], self: string, dimension: string) =>
@@ -35,21 +34,10 @@ const meetsVillageLand = (door: Position, plots: ReturnType<typeof villagePlots>
 /** The facts `claimOffered` and `mayClaim` judge. The signs are read only when they can add an offer. Never rejects. */
 export async function readClaimFacts(sources: ClaimSources): Promise<ClaimFacts> {
   const { memory, self, dimension, pendingMover } = sources;
-  const begun = memory.villageClaim;
-  const claimDoor = begun !== null && here(begun, dimension) ? begun.door : null;
-  const plots = villagePlots(memory.areas, self, dimension);
-  return {
-    pendingMover,
-    // A mover holds its host's rows before its own house is on the land: no member yet.
-    member: !pendingMover && villageMembers(memory.areas, self).length > 0,
-    freeDoors: memory.villageFree.houses.filter((house) => !sameOwner(house.builder, self) && here(house, dimension)).map((house) => house.door),
-    // A house whose home plot the store refused has no row at its door: its ground on the village land counts too, or
-    // a bot that has just claimed it would be offered a second one.
-    realHouseOnLand: ownHousesOf(memory.places, memory.home).some(({ house }) =>
-      house !== undefined && here(house, dimension) && !isTemporaryHouse(house) && (onVillageLand(memory.areas, self, dimension, house.door) || meetsVillageLand(house.door, plots))),
-    claimDoor,
-    namedDoors: claimDoor === null ? await namedDoors(sources) : [],
-  };
+  const kept = memoryClaimFacts(memory, self, dimension, pendingMover);
+  const facts: ClaimFacts = { ...kept, namedDoors: kept.claimDoor === null ? await namedDoors(sources) : [] };
+  const signsAdd = facts.claimDoor === null && !facts.realHouseOnLand && mayClaim(facts) === null;
+  return signsAdd ? { ...facts, freeSigns: await readFreeSigns(sources) } : facts;
 }
 
 /**

@@ -38,7 +38,7 @@ export interface VillageDeps {
   readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
-  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "memorize" | "rememberOwnOutcome">;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome">;
   /** How this bot rates another now (its own relation record, drifted). */
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];
@@ -111,7 +111,8 @@ export class VillageController implements VillagePeer {
       position: () => this.lastPosition, saw: (snapshot) => this.saw(snapshot), atStatus: (snapshot) => this.atStatus(snapshot),
       agree: (offer) => this.agree(offer), endPending: (why) => this.endPending(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
-    [this.warehouse, this.freeHouses] = [new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored)), new BuilderFreeHouses(deps, this.rows, (door, builder) => { this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); })];
+    this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
+    this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), (door, builder) => { this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
   }
@@ -136,19 +137,22 @@ export class VillageController implements VillagePeer {
 
   // --- what the goal tier is shown ---
 
-  /** The village facts of the goal tier: the move's ({@link moveFacts}) and whether a warehouse is offered. */
+  /** The village facts of the goal tier: the move's ({@link moveFacts}), and what warehouses and free houses offer (S3). */
   opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
     this.saw(snapshot);
-    return this.warehouse.offered() ? { ...this.moveFacts(snapshot), warehouse: true } : this.moveFacts(snapshot);
+    const move = this.moveFacts(snapshot);
+    const [warehouse, standing, claim] = [this.warehouse.offered(), this.freeHouses.offered(), this.knows.claimDoor()];
+    if (!warehouse && standing === null && claim === undefined) return move;
+    return { ...move, ...(warehouse && { warehouse: true }), ...(standing !== null && { buildFree: { standing } }), ...(claim !== undefined && { claim }) };
   }
 
-  /** The agreed move (hidden while the partner is offline), else the best friend to talk to. */
+  /** The agreed move (hidden while the partner is offline), else the best friend to talk to, or for a member to invite. */
   private moveFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
     const pending = this.state.pending;
     if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role, ...(this.builtForMove(snapshot.dimension) && { built: true }) } } : undefined;
     const partner = this.knows.offerPartner();
     if (partner === null || this.deps.board.offerBetween(this.deps.self, partner) !== null) return undefined;
-    return { offered: { partner } };
+    return villageMembers(this.deps.memory.areas, this.deps.self).length > 0 ? { invite: { partner } } : { offered: { partner } };
   }
 
   /** Whether the mover's house for the move stands: it only needs its claim sign. False for the host. */

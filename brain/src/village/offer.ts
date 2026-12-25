@@ -2,11 +2,12 @@
 // side refuses on accept, and who moves by default. Each side judges only the facts it owns: a bot's own state, its own
 // score, the signs and cards it has read. No relation band refuses an accept (a model answers that, spec D4). A village
 // of three or more takes a newcomer only through an offer its members' vote passed (collaboration S4). And when a bot is
-// offered a free house to claim (collaboration S3 D6).
+// offered a free house to claim (collaboration S3 D6), or a member that knows one may invite a friend to it (S3 D5).
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { Band } from "../relations/types.ts";
 import type { Position } from "../runtime-client.ts";
+import type { FreeSign } from "./free-signs.ts";
 import { needsVote } from "./vote.ts";
 
 /** One side's facts as a move is judged: its signed home, its village, its own pending agreement, its plots, its home. */
@@ -66,6 +67,8 @@ export interface OwnFacts {
 /** The candidates in board order. */
 export interface OfferFacts extends OwnFacts {
   readonly candidates: readonly Candidate[];
+  /** A member that knows a free house and has a signed home: its village's size. Absent: it invites nobody. */
+  readonly invite?: { readonly size: number };
 }
 
 /** The best-liked friend among the friend band: highest score, then the nearer known home, then board order. */
@@ -84,9 +87,14 @@ function nearer(a: Candidate, b: Candidate): boolean {
   return b.homeDistance === null || a.homeDistance < b.homeDistance;
 }
 
-/** The partner to offer a move to, or the reason none is offered (spec D4 "Offered to P about Q"). */
+/**
+ * The partner to offer a move to, or the reason none is offered (spec D4 "Offered to P about Q"). A member is offered
+ * one only as an invitation: it knows a free house and its village has room without a vote (S3 D5); the other side
+ * then moves.
+ */
 export function offerFor(facts: OfferFacts): { partner: string } | { no: string } {
-  if (facts.member || facts.pending) return { no: "a member, or waiting on a move" };
+  const invites = facts.invite !== undefined && !needsVote(facts.invite.size);
+  if ((facts.member && !invites) || facts.pending) return { no: "a member, or waiting on a move" };
   const best = bestFriend(facts.candidates);
   if (best === null) return { no: "no friend at the friend band" };
   if (!best.reachable) return { no: "not on the board or offline" };
@@ -136,6 +144,8 @@ export interface ClaimFacts {
   readonly claimDoor: Position | null;
   /** The doors on the village land where a sign names it and that are no house it knows. */
   readonly namedDoors: readonly Position[];
+  /** The free houses a sign offers on the village land (`free-signs.ts`); absent: none read. */
+  readonly freeSigns?: readonly FreeSign[];
 }
 
 /**
@@ -152,7 +162,8 @@ export function mayClaim({ pendingMover, member }: Pick<ClaimFacts, "pendingMove
  */
 export function claimOffered(facts: ClaimFacts): readonly Position[] {
   if (facts.claimDoor !== null) return [facts.claimDoor];
-  const free = mayClaim(facts) === null && !facts.realHouseOnLand ? facts.freeDoors : [];
+  const signed = (facts.freeSigns ?? []).map((sign) => sign.door);
+  const free = mayClaim(facts) === null && !facts.realHouseOnLand ? [...facts.freeDoors, ...signed] : [];
   // An old sign with the bot's name must hide no free house: both are offered.
   return [...facts.namedDoors, ...free.filter((door) => !facts.namedDoors.some((named) => sameCentre(named, door)))];
 }
@@ -162,7 +173,7 @@ export function claimUsage(doors: readonly Position[]): string {
   const [first, ...others] = doors;
   const step = first === undefined ? `"x":<x>,"y":<y>,"z":<z>` : `"x":${first.x},"y":${first.y},"z":${first.z}`;
   const more = others.length === 0 ? "" : ` (other such doors: ${others.map(placeText).join("; ")})`;
-  return `{"skill":"claim_house",${step}}  make the free house with that door your home${more}`;
+  return `{"skill":"claim_house",${step}}  make the house with that door your home${more}`;
 }
 
 /** A side of a move as `defaultMover` reads it; `member`: it is a member of a village. */

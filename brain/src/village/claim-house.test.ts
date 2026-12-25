@@ -48,22 +48,24 @@ interface Scene {
   readonly mover?: boolean;
   /** Ayla's home, with an own row at its door. */
   readonly home?: HomeRecord;
+  /** The house behind the door is a player's: no bot built it, none holds a row there and none told of it. */
+  readonly player?: boolean;
 }
 
 /** Ayla on Dirk's village land with the free house Dirk built, its sign by the door, and the context its step runs in. */
-async function scene({ mover = false, home }: Scene = {}) {
+async function scene({ mover = false, home, player = false }: Scene = {}) {
   const world = new World([SELF, "Dirk"]);
   const ownDoor = mover ? OLD_DOOR : home?.door;
   const ayla = villager(world, SELF, { rates: { Dirk: 70 }, ...(ownDoor !== undefined && { door: ownDoor }), ...(home !== undefined && { home }) });
   const dirk = villager(world, "Dirk", { door: HOST_DOOR, rates: { Ayla: 70 } });
   if (mover) await agreed(world, ayla, dirk, "me");
-  const rows = [dirkRow(51, HOST_DOOR), dirkRow(52, FREE_DOOR, FREE_PLOT_LABEL)];
+  const rows = [dirkRow(51, HOST_DOOR), ...(player ? [] : [dirkRow(52, FREE_DOOR, FREE_PLOT_LABEL)])];
   ayla.memory.areas.push(...rows);
   ayla.runtime.areas.push(...rows);
   const memory = Object.assign(ayla.memory, {
     building: { unfinished: null as UnfinishedHouse | null },
     villageClaim: null as FreeHouseNote | null,
-    villageFree: { houses: [freeHouse()], ended: [] } as typeof ayla.memory.villageFree,
+    villageFree: { houses: player ? [] : [freeHouse()], ended: [] } as typeof ayla.memory.villageFree,
   });
   const runtime = ayla.runtime;
   runtime.walkOnNavigate = true;
@@ -83,7 +85,7 @@ async function scene({ mover = false, home }: Scene = {}) {
       home: () => memory.home, setHome: (next) => { memory.home = next; }, remember: (place) => { memory.places.push(place); },
       signLines: async () => ["my house"], houseClaim: { memory, log: (line) => logs.push(line) }, ...extra,
     }));
-  const offered = async () => claimOffered(await readClaimFacts({ memory, self: SELF, dimension: DIM, pendingMover: ayla.controller.pendingMove() !== null, query: (sql) => runtime.queryBotData(sql), log: () => undefined }));
+  const offered = async () => claimOffered(await readClaimFacts({ memory, self: SELF, dimension: DIM, pendingMover: ayla.controller.pendingMove() !== null, query: (sql) => runtime.queryBotData(sql), world: runtime, log: () => undefined }));
   return { world, ayla, dirk, memory, runtime, run, write, offered, logs };
 }
 
@@ -127,6 +129,40 @@ test("a member with no house claims the free house: the sign names it, the plot 
   s.runtime.succeedEffects.use_container = () => s.runtime.addItem("cobblestone", -8);
   const stored = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone", count: 8 }] }), contextFor(s.runtime, { self: SELF, home: () => s.memory.home }));
   assert.equal(stored.status, "done", detailOf(stored));
+});
+
+test("a house only a player's blank-first sign offers is claimed: its name written, the home moved, the door offered no more", async () => {
+  const s = await scene({ player: true });
+  for (const up of [0, 1]) s.runtime.world.set(`${FREE_DOOR.x},${FREE_DOOR.y + up},${FREE_DOOR.z}`, "oak_door");
+  s.runtime.freeSignRows = [[SIGN.x, SIGN.y, SIGN.z, JSON.stringify(FREE_SIGN.front)]];
+  const result = await s.run();
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(s.runtime.submitted.find((call) => call.tool === "place_sign")!.input.lines, [SELF, "my house"]);
+  assert.deepEqual(s.memory.home?.door, FREE_DOOR);
+  assert.deepEqual(claimNotes(s), [FREE_DOOR, null]);
+  assert.deepEqual(rowsAt(s, FREE_DOOR), [[SELF, "house", false]]);
+  assert.deepEqual(await s.offered(), []);
+});
+
+test("a player's house another takes ends no free house in this bot's name", async () => {
+  const s = await scene({ player: true });
+  s.memory.villageClaim = { builder: SELF, door: FREE_DOOR, facing: "south", min: FREE_DOOR, max: FREE_DOOR, materials: {}, dimension: DIM };
+  s.runtime.signs = [signAt(["Theo", "", "", ""])];
+  assert.match(detailOf(await s.run()), /"Theo" has taken it/u);
+  assert.equal(s.memory.villageClaim, null);
+  assert.deepEqual(s.memory.villageFree.ended, []);
+});
+
+test("a write the sign's cell is protected against ends the claim, and the other free doors are offered again", async () => {
+  const s = await scene();
+  s.memory.villageFree = { houses: [freeHouse(), freeHouse({ door: SECOND_DOOR })], ended: [] };
+  s.runtime.failNext.place_sign = { error: "Placement cell (101, 65, 22) is inside protected region #2 'Mia's pen' (owner Mia): build elsewhere or ask its owner." };
+  const result = await s.run();
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /your name cannot be written on the sign.*choose other work.*Mia's pen/su);
+  assert.doesNotMatch(detailOf(result), /send claim_house again/u);
+  assert.equal(s.memory.villageClaim, null);
+  assert.deepEqual(await s.offered(), [FREE_DOOR, SECOND_DOOR]);
 });
 
 test("a pending mover's claim ends its move, remembers its old house and notes it for move_things", async () => {

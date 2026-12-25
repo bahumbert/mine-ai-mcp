@@ -1,21 +1,50 @@
 // What one bot knows for a village move (collaboration S1, spec D3-D4): its own land and facts, the others' land as told or
 // seen, and whom it may ask. It reads only; the controller (controller.ts) decides and writes.
-import { sameOwner } from "../../../src/world/plots.ts";
+import { plotBox, sameOwner } from "../../../src/world/plots.ts";
+import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { isTemporaryHouse } from "../building/house-facts.ts";
 import { bareDimension, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import { band } from "../relations/score.ts";
 import type { Position } from "../runtime-client.ts";
+import { ownHousesOf } from "../skills/set-home.ts";
 import type { LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import type { DoorClaim } from "./handover.ts";
-import { homeSigned, isWarehouseDoor, villageMembers, warehousePlots, workedPlots } from "./land.ts";
+import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, meetsPlot, onVillageLand, villageMembers, warehousePlots, workedPlots } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
 import type { NeedTold } from "./needs-told.ts";
 import { freeTold, warehouseTold } from "./places-note.ts";
-import { offerFor, type Candidate, type VillageFacts } from "./offer.ts";
+import { claimOffered, offerFor, type Candidate, type ClaimFacts, type VillageFacts } from "./offer.ts";
 import type { VillageLand } from "./prompts.ts";
 
 const MINUTE_MS = 60_000;
+
+const here = (place: { readonly dimension?: string }, dimension: string): boolean =>
+  place.dimension === undefined || sameDimensionName(place.dimension, dimension);
+
+/**
+ * Whether a house of its own that is not temporary stands on the village land of `dimension`: joined to it, or its home
+ * plot's ground meeting a village plot (a house whose home plot the store refused has no row at its door, and a bot that
+ * has just claimed it would be offered a second one).
+ */
+function hasRealHouseOnLand(memory: Pick<VillageDeps["memory"], "areas" | "home" | "places">, self: string, dimension: string): boolean {
+  const plots = landRows(memory.areas, self, dimension).filter((plot) => isVillagePlot(memory.areas, plot));
+  return ownHousesOf(memory.places, memory.home).some(({ house }) => house !== undefined && here(house, dimension) && !isTemporaryHouse(house) &&
+    (onVillageLand(memory.areas, self, dimension, house.door) || plots.some((plot) => meetsPlot(plotBox("home", house.door), plot))));
+}
+
+/** What a claim is judged on (`claimOffered`, `mayClaim`) from what the bot keeps; the store's signs add to it. */
+export function memoryClaimFacts(memory: Pick<VillageDeps["memory"], "areas" | "home" | "places" | "villageFree" | "villageClaim">, self: string, dimension: string, pendingMover: boolean): Omit<ClaimFacts, "namedDoors" | "freeSigns"> {
+  const begun = memory.villageClaim;
+  return {
+    pendingMover,
+    // A mover holds its host's rows before its own house is on the land: no member yet.
+    member: !pendingMover && villageMembers(memory.areas, self).length > 0,
+    freeDoors: freeTold(memory.villageFree, dimension).filter((house) => !sameOwner(house.builder, self)).map((house) => house.door),
+    realHouseOnLand: hasRealHouseOnLand(memory, self, dimension),
+    claimDoor: begun !== null && here(begun, dimension) ? begun.door : null,
+  };
+}
 
 /** What the latest status and the note say now. */
 export interface KnowledgeView {
@@ -67,11 +96,36 @@ export class VillageKnowledge {
     return "partner" in found ? found.partner : null;
   }
 
-  /** The best friend a move may be offered to now, or null (spec D4 "Offered to P about Q"). */
+  /** The best friend a move may be offered to now, or null (spec D4 "Offered to P about Q"; a member's is an invitation, S3 D5). */
   offerPartner(): string | null {
-    const members = villageMembers(this.deps.memory.areas, this.deps.self).length;
-    const found = offerFor({ member: members > 0, pending: this.view().note.pending !== null, hasHome: this.deps.memory.home !== null, candidates: this.candidates() });
+    const members = villageMembers(this.deps.memory.areas, this.deps.self);
+    const invite = members.length === 0 ? undefined : this.invitation(members);
+    // An invitation goes to a bot with no village of its own: a member never moves.
+    const candidates = invite === undefined ? this.candidates()
+      : this.candidates().filter(({ name }) => !members.some((member) => sameOwner(member, name)) && this.deps.board.membersOf(name).length <= 1);
+    const found = offerFor({ member: members.length > 0, pending: this.view().note.pending !== null, hasHome: this.deps.memory.home !== null, ...(invite !== undefined && { invite }), candidates });
     return "partner" in found ? found.partner : null;
+  }
+
+  /** What a member invites with: its village's size, once it knows a free house in this dimension and its home is signed. */
+  private invitation(members: readonly string[]): { readonly size: number } | undefined {
+    const { memory, self, board } = this.deps;
+    if (!this.signedHome() || freeTold(memory.villageFree, this.view().dimension).length === 0) return undefined;
+    return { size: board.votes.voteSize([self, ...members]) };
+  }
+
+  /**
+   * The door `claim_house` would be offered for, from what the bot keeps (`claimOffered`); undefined with none. The signs
+   * that only the store holds are left to the work tier, which reads them.
+   */
+  claimDoor(): Position | undefined {
+    const { dimension, note } = this.view();
+    return claimOffered({ ...memoryClaimFacts(this.deps.memory, this.deps.self, dimension, note.pending?.role === "mover"), namedDoors: [] })[0];
+  }
+
+  private signedHome(): boolean {
+    const { memory } = this.deps;
+    return memory.home !== null && homeSigned(memory.places, memory.home);
   }
 
   /** This bot's own facts about a move with `partner`. */
@@ -84,7 +138,7 @@ export class VillageKnowledge {
     const land = this.ownLand();
     const best = this.bestFriend();
     return {
-      signedHome: memory.home !== null && homeSigned(memory.places, memory.home),
+      signedHome: this.signedHome(),
       members: size > 1 ? size : 0,
       pending: this.view().note.pending !== null,
       member: others > 0,

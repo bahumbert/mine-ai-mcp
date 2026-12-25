@@ -66,7 +66,7 @@ async function buildFromStep(context: SkillContext, step: Extract<Step, { skill:
   const back = at === null ? leftAs(step, unfinished, snapshot.dimension) ?? await moveHouseLeft(context, step, unfinished, snapshot.dimension) : null;
   const resumed = resumable(unfinished, { template, as: step.as }, templates, back ?? at ?? snapshot.position);
   if (back !== null && resumed !== null) at = back;
-  const unstarted = step.as === undefined ? null : (step.as === "warehouse" ? startWarehouse : startFree)(context, template, { unfinished, resumed });
+  const unstarted = step.as === undefined ? null : (step.as === "warehouse" ? startWarehouse : startFree)(context, template, { unfinished, resumed, dimension: snapshot.dimension });
   if (unstarted !== null) return unstarted;
   // The player the house is for: the step's `for` (the model named them, over a running order), else whoever asked.
   const asker = step.for ?? context.requester;

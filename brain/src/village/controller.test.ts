@@ -11,9 +11,11 @@ import type { Preferences } from "../persona.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import type { LandCard } from "./card.ts";
+import { readClaimFacts } from "./claim-facts.ts";
 import { createHelpHost } from "./errand.ts";
 import type { NeedDraft, NeedEnd } from "./need.ts";
-import { AYLA_DOOR, DIM, DIRK_DOOR, friends, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
+import { claimOffered } from "./offer.ts";
+import { AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 
 test("the goal facts: offered to the best friend, pending for each role, hidden while the partner is offline", async () => {
   const { world, ayla, dirk } = friends();
@@ -398,4 +400,117 @@ test("the help host of an agent reads the members, bands and told tastes as they
   assert.deepEqual(host.tastesOf("Dirk"), tastes);
   const { score, payBackMinutes, helpQuietMinutes } = persona.settings.relations;
   assert.deepEqual(host.bounds, { answerMs: score.requestAnswerMinutes * MINUTE, startMs: payBackMinutes * MINUTE, quietMs: helpQuietMinutes * MINUTE });
+});
+
+const THEO_DOOR: Position = { x: 21, y: 64, z: 0 };
+const FREE_DOOR: Position = { x: 0, y: 64, z: 21 };
+const BUILDER: Preferences = { loves: ["building"], likes: [], dislikes: [], hates: [] };
+
+/** A free house `builder` built at {@link FREE_DOOR}, as told. */
+const freeTold = (builder: string) => ({ builder, door: FREE_DOOR, facing: "south" as const, ...plotBox("home", FREE_DOOR), template: "medieval-small", materials: {} });
+
+/** The village row of `owner`'s home at `door`, in `bot`'s memory and store. */
+function holdsVillageHome(bot: Villager, regionId: number, owner: string, door: Position): void {
+  const row = plotRow(regionId, "home", door, owner, { village: true });
+  bot.memory.areas.push(row);
+  bot.runtime.areas.push(row);
+}
+
+/** Ayla, a member of Theo's village who likes building and rates Theo above Tom, her other friend; Tom has no home. */
+function inviting(o: { readonly tomRates?: Readonly<Record<string, number>> } = {}) {
+  const world = new World(["Ayla", "Theo", "Tom"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Theo: 90, Tom: 70 }, tastes: BUILDER });
+  holdsVillageHome(ayla, 50, "Theo", THEO_DOOR);
+  villager(world, "Theo", { door: THEO_DOOR, rates: { Ayla: 90 } });
+  const tom = villager(world, "Tom", { rates: o.tomRates ?? { Ayla: 70 } });
+  return { world, ayla, tom };
+}
+
+test("a member that likes building is offered to build a free house, with the count standing; one that knows a free house is offered to invite a friend who is no member", () => {
+  const { ayla } = inviting();
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true, buildFree: { standing: 0 } });
+  ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true, buildFree: { standing: 1 }, invite: { partner: "Tom" } }, "Theo, rated higher, is a member");
+});
+
+test("a village of three is offered neither a free house to build nor an invitation", () => {
+  const { ayla } = inviting();
+  ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
+  holdsVillageHome(ayla, 51, "Dirk", { x: -21, y: 64, z: 0 });
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true });
+  assert.equal(ayla.controller.talk.speaking(talk({ action: "propose" }), "Tom", undefined, ayla.snapshot()).whisper, false);
+  assert.equal(ayla.controller.talk.chatInput("Tom", ayla.snapshot()), undefined);
+});
+
+test("a member whose home has no claim sign yet invites nobody", () => {
+  const world = new World(["Ayla", "Theo", "Tom"]);
+  const signed = homeAt(AYLA_DOOR);
+  const { claim: _claim, ...house } = signed.house!;
+  const ayla = villager(world, "Ayla", { home: { ...signed, house }, rates: { Tom: 70 } });
+  holdsVillageHome(ayla, 50, "Theo", THEO_DOOR);
+  villager(world, "Tom", { rates: { Ayla: 70 } });
+  ayla.controller.freeHouses.built(freeTold("Theo"), DIM);
+  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.invite, undefined);
+});
+
+test("a member with a real house on the land is hinted no claim", () => {
+  const { ayla } = inviting();
+  ayla.controller.freeHouses.built(freeTold("Theo"), DIM);
+  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.claim, undefined);
+});
+
+test("a friend with a village of its own is not invited", () => {
+  const { ayla, tom } = inviting();
+  holdsVillageHome(tom, 60, "Dirk", { x: 200, y: 64, z: 0 });
+  ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
+  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.invite, undefined);
+});
+
+test("a member that does not like building is offered none to build; one with no home of its own may claim", () => {
+  const world = new World(["Ayla", "Theo", "Tom"]);
+  const ayla = villager(world, "Ayla", { rates: { Tom: 70 } });
+  holdsVillageHome(ayla, 50, "Theo", THEO_DOOR);
+  villager(world, "Tom", { rates: { Ayla: 70 } });
+  ayla.controller.freeHouses.built(freeTold("Theo"), DIM);
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { claim: FREE_DOOR });
+});
+
+test("the invitation: the friend moves, the lines name the free house, and once it accepts it is offered the claim", async () => {
+  const { world, ayla, tom } = inviting();
+  ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
+  const inviterFacts = ayla.controller.talk.chatInput("Tom", ayla.snapshot());
+  assert.equal(inviterFacts?.proposable, true);
+  assert.doesNotMatch(inviterFacts!.facts, /free house of theirs/u, "Tom's card tells no free house");
+  const said = ayla.controller.talk.speaking(talk({ action: "propose" }), "Tom", undefined, ayla.snapshot());
+  ayla.controller.told(["Tom"]);
+  assert.equal(said.whisper, true);
+  assert.equal(world.board.offerBetween("Ayla", "Tom")?.mover, "partner");
+  assert.deepEqual(journaled(ayla), ["invited"]);
+  const seen = tom.controller.talk.chatInput("Ayla", tom.snapshot());
+  assert.equal(seen?.mover, "me");
+  assert.match(seen!.facts, /A free house of theirs stands there\./u);
+  await tom.controller.talk.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, tom.snapshot());
+  await tom.controller.atStatus(tom.snapshot());
+  assert.deepEqual([tom.note().pending?.role, tom.note().pending?.partner, ayla.note().pending?.role], ["mover", "Ayla", "host"]);
+  assert.deepEqual(tom.memory.villageFree.houses.map((house) => house.door), [FREE_DOOR]);
+  assert.deepEqual(tom.controller.opportunityFacts(tom.snapshot()), { pending: { partner: "Ayla", role: "mover" }, claim: FREE_DOOR });
+  const facts = await readClaimFacts({ memory: { ...tom.memory, building: { unfinished: null } }, self: "Tom", dimension: DIM, pendingMover: true, query: async () => [], world: tom.runtime, log: () => undefined });
+  assert.deepEqual(claimOffered(facts), [FREE_DOOR]);
+});
+
+test("a member's invitation that names itself as the mover is not sent, and it is told the friend moves", () => {
+  const { world, ayla } = inviting();
+  ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
+  assert.deepEqual(ayla.controller.talk.speaking(talk({ action: "propose", mover: "me" }), "Tom", undefined, ayla.snapshot()), { say: "", whisper: false });
+  assert.equal(world.board.offerBetween("Ayla", "Tom"), null);
+  assert.deepEqual(ayla.told, ["You are in a village and do not move: propose that Tom moves beside your land."]);
+});
+
+test("an invitation to a friend whose best friend is another is not made, and it is told why", () => {
+  const { world, ayla } = inviting({ tomRates: { Theo: 80, Ayla: 70 } });
+  ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
+  ayla.controller.talk.speaking(talk({ action: "propose" }), "Tom", undefined, ayla.snapshot());
+  assert.equal(world.board.offerBetween("Ayla", "Tom"), null);
+  assert.deepEqual(ayla.told, ["Tom does not count you as its closest friend, so it cannot move beside you."]);
+  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.invite, undefined, "not hinted again for a while");
 });

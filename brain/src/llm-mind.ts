@@ -15,7 +15,7 @@ import { AcceptHold } from "./village/answer-line.ts";
 import { parseVillage } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
-import { warehouseUsage } from "./village/build-as.ts";
+import { freeUsage, warehouseUsage } from "./village/build-as.ts";
 import { storeUsage } from "./village/warehouse.ts";
 import { moveUsage, withVillageRooms } from "./village/move.ts";
 import { claimUsage } from "./village/offer.ts";
@@ -505,15 +505,15 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
  * `offeredLines`, what the `build` line says of the pending village move and the offered warehouse, the doors of the
  * `claim_house` line, and `sharedStore`: a shared warehouse the bot may store in, beside its `home` or as its only store.
  */
-type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "wallTakeDown" | "claimHouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "wallTakeDown" | "claimHouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
 
 function usageLines(input: WorkInput): UsageLines {
-  return { ...offeredLines(input), wallTakeDown: input.wallTakeDown, villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, claimHouse: input.claimHouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
+  return { ...offeredLines(input), wallTakeDown: input.wallTakeDown, villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, villageFree: input.villageFree, claimHouse: input.claimHouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
 }
 
-/** The work input the work call reads: the village's places are in its room line, and a situation event leaves the warehouse and the claim out (S3 D11). */
+/** The work input the work call reads: the village's places are in its room line, and a situation event leaves S3's lines out (S3 D11). */
 function workInput(input: WorkInput): WorkInput {
-  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, sharedWarehouse: undefined, claimHouse: undefined });
+  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, villageFree: undefined, freeSign: undefined, sharedWarehouse: undefined, claimHouse: undefined });
 }
 
 /** Whether there is somewhere to store: a home, or a shared warehouse in the call's input. */
@@ -522,7 +522,7 @@ const hasStorage = (shown: WorkInput): boolean => shown.hasHome === true || show
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
   if (skill === "claim_house") return claimUsage(lines.claimHouse ?? []);
   const { family } = styleOrDefault(persona.style);
-  const asHouse = skill === "build" ? warehouseUsage(lines.villageWarehouse, family, TEMPLATES) : "";
+  const asHouse = skill === "build" ? `${warehouseUsage(lines.villageWarehouse, family, TEMPLATES)}${freeUsage(lines.villageFree)}` : "";
   const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);
   if (skill === "store_items" && lines.sharedStore !== undefined) return storeUsage(line, lines.sharedStore.home);
   if (skill === "wall" && lines.wallTakeDown === true) return `${line} ${WALL_TAKE_DOWN_USAGE}`;

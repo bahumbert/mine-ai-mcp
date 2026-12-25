@@ -5,9 +5,9 @@ import { plotBox } from "../../../src/world/plots.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
-import { plotRow } from "../village/village-fixtures.test.ts";
+import { AYLA_DOOR, plotRow, villager, World } from "../village/village-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
-import { decideStep, type DecideStepHost } from "./decide-step.ts";
+import { decideStep, villageInput, type DecideStepHost } from "./decide-step.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { WorkCalls } from "./work-call.ts";
 import { newWork } from "./work.ts";
@@ -72,6 +72,52 @@ test("a member with no house is offered claim_house for the free house it knows;
   runtime.areas = [plotRow(1, "home", { x: 19, y: 64, z: 9 }, "Dirk", { village: true })];
   await decideStep(host, work, status);
   assert.match(prompt(1), /\{"skill":"claim_house","x":40,"y":64,"z":9\}/u);
+});
+
+test("a free house a player's sign offers is a line with its words, and claim_house is offered its door", async () => {
+  const runtime = new FakeRuntime();
+  const { mind, action } = scriptedMind();
+  const persona = testPersona();
+  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  const signal = new AbortController().signal;
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  const host: DecideStepHost = {
+    options, stack: [work], memory, failedSteps: new FailedSteps(),
+    settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
+  };
+  action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } });
+  const door = { x: 40, y: 64, z: 9 };
+  runtime.areas = [plotRow(1, "home", { x: 19, y: 64, z: 9 }, "Dirk", { village: true })];
+  for (const up of [0, 1]) runtime.world.set(`${door.x},${door.y + up},${door.z}`, "oak_door");
+  // A sign with an empty first line, a block beside the door.
+  runtime.freeSignRows = [[door.x + 1, door.y, door.z + 1, JSON.stringify(["", "come in", "", ""])]];
+  await decideStep(host, work, await runtime.status());
+  const prompt = (action.requests[0] ?? []).map((turn) => turn.content).join("\n");
+  assert.match(prompt, /names no owner, at the door x=40 y=64 z=9: "come in"\./u);
+  assert.match(prompt, /\{"skill":"claim_house","x":40,"y":64,"z":9\}/u);
+});
+
+test("the work input offers a free house, with its room, while building one is offered and none of its own is unfinished", async () => {
+  const runtime = new FakeRuntime();
+  const persona = { ...testPersona(), username: "Ayla" };
+  const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const tastes = { loves: ["building"], likes: [], dislikes: [], hates: [] } as const;
+  const ayla = villager(new World(["Ayla", "Theo"]), "Ayla", { door: AYLA_DOOR, tastes });
+  ayla.memory.areas.push(plotRow(50, "home", { x: 21, y: 64, z: 0 }, "Theo", { village: true }));
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  memory.areas.push(...ayla.memory.areas);
+  const host: DecideStepHost = {
+    options, stack: [], memory, failedSteps: new FailedSteps(), villageMove: ayla.controller,
+    settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => new AbortController().signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
+  };
+  const status = { ...await runtime.status(), position: AYLA_DOOR, dimension: "minecraft:overworld" };
+  assert.match(villageInput(host, status, []).villageFree?.room ?? "", /^room for a free house: .*of your home/u);
+  memory.building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "free", site: { door: { x: 0, y: 64, z: 80 }, facing: "north" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" };
+  assert.equal(villageInput(host, status, []).villageFree, undefined, "its own is unfinished");
+  memory.building.unfinished = null;
+  memory.areas.length = ayla.memory.areas.length = 0;
+  assert.equal(villageInput(host, status, []).villageFree, undefined, "in no village");
 });
 
 test("the next decision's input holds her own areas and another bot's near her; memory.areas stays hers", async () => {

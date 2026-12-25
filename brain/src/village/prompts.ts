@@ -64,12 +64,14 @@ export const PROPOSABLE_LINE = `No proposal between you is open: your line can p
 
 /**
  * The agreement's facts line (spec D5 "chat, facts"): the partner's land with the distance, mine, and who moves by default
- * (`defaultMover`, as the one asked sees it: "me" is the one asked). The text states facts; the model answers.
+ * (`defaultMover`, as the one asked sees it: "me" is the one asked). `freeHouse`: a free house of theirs stands there
+ * (S3 D5). The text states facts; the model answers.
  */
-export function villageFactsText(partner: string, theirs: VillageLand, yours: VillageLand, blocksAway: number | null, defaultMover: "me" | "them"): string {
+export function villageFactsText(partner: string, theirs: VillageLand, yours: VillageLand, blocksAway: number | null, defaultMover: "me" | "them", freeHouse = false): string {
   const mover = defaultMover === "me" ? "you" : partner;
   const away = blocksAway === null ? "" : `, ${blocksAway} blocks away`; // unknown: no home of theirs and not seen
-  return `Living together with ${partner}: their land: ${landWords(theirs)}${away}. Yours: ${landWords(yours)}. By default the one with less moves: ${mover}. Members share farms; each keeps its own house.`;
+  const free = freeHouse ? " A free house of theirs stands there." : "";
+  return `Living together with ${partner}: their land: ${landWords(theirs)}${away}. Yours: ${landWords(yours)}. By default the one with less moves: ${mover}. Members share farms; each keeps its own house.${free}`;
 }
 
 const villageSchema = z.object({
