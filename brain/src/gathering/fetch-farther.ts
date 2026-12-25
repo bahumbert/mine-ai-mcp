@@ -90,8 +90,8 @@ const NO_NEAR_CODES: readonly string[] = ["NO_TARGET_IN_RANGE", "NO_LOADED_MATCH
 const SOURCE_MISS_CODES: readonly string[] = [...NO_NEAR_CODES, "NO_REACHABLE_MATCHING_TARGETS"];
 /** The codes whose near places are empty of anything she may take: a source miss, or only blocks under water. */
 const EMPTY_NEAR_CODES: readonly string[] = [...SOURCE_MISS_CODES, "TARGETS_UNDER_WATER"];
-/** The codes the gathering loop reads off a failed step (interruption, lost tool, slow walk): words never go before them. */
-const LOOP_READ_CODES: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST", "NAVIGATION_SLOW"];
+/** The codes the gathering loop reads off a failed step (interruption, lost tool, slow walk, fire): words never go before them. */
+const LOOP_READ_CODES: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST", "NAVIGATION_SLOW", "FIRE"];
 
 /** Failed gathering step: the code its refusal text opens with. */
 const failedCode = (step: Extract<GatherResult, { status: "failed" }>): string => errorCode(step.detail) ?? "";

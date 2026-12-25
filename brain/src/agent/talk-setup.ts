@@ -6,13 +6,14 @@ import type { ChatLine } from "../mind.ts";
 import type { Memory } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { AgentRelations } from "../relations/agent-relations.ts";
-import { describeLacks } from "../relations/chat-trade.ts";
+import { describeLacks, describeShort } from "../relations/chat-trade.ts";
 import type { Handoff } from "../relations/handoff.ts";
 import { ToldPlaces, type PlaceHold } from "../relations/places.ts";
 import type { Position } from "../runtime-client.ts";
+import { isListedAgent } from "../words-carry.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { TalkState } from "./chat-routing.ts";
-import { topWork } from "./stack.ts";
+import { objectiveWork, topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
 /** What the relations and conversations are made from. */
@@ -24,6 +25,8 @@ export interface TalkSetupHost {
   readonly stack: readonly Work[];
   readonly state: TalkState;
   takeHandoff(handoff: Handoff): void;
+  /** The requests on the stack asked by `name` (any case). */
+  openOrdersOf(name: string): number;
   speak(text: string, since: undefined, to: readonly string[] | undefined, whisperTo: string | null, shout: boolean | undefined, place?: Position): Promise<void>;
   memorize(memory: Memory): Promise<boolean>;
 }
@@ -33,12 +36,15 @@ export interface TradePlaces {
   readonly places: ToldPlaces;
   /** What holds a place told with `name` now. */
   readonly live: (name: string) => PlaceHold;
+  /** Says a line to all, ending with `place`; her chat history keeps it without. */
+  readonly sayToAll: (line: string, place: Position) => Promise<void>;
 }
 
-/** What holds a place told with `name`: its trade or offer, its line to be read or the ask carried for it, or the talk on with it. */
+/** What holds a place told with `name`: its trade or offer, its line to be read, the ask carried for it or my ask to anyone, or the talk on with it. */
 function placeHold(host: TalkSetupHost, relations: AgentRelations | null, talks: ConversationController | null, name: string): PlaceHold {
   if ((relations?.tradeOpenWith(name) ?? null) !== null) return "open";
-  if (host.inbox.hasFrom(name) || talks?.carriesTradeWith(name) === true) return "asking";
+  const askingAnyone = host.options.tradeBoard?.askFrom(host.options.persona.username) !== undefined;
+  if (host.inbox.hasFrom(name) || askingAnyone || talks?.carriesTradeWith(name) === true) return "asking";
   return talks?.holds(name) === true ? "talk" : null;
 }
 
@@ -47,12 +53,8 @@ export function createTalkParts(host: TalkSetupHost): { readonly relations: Agen
   const places = new ToldPlaces();
   const relations = createRelations(host, places);
   const talks = createTalks(host, relations, places);
-  return { relations, talks, tradePlaces: { places, live: (name) => placeHold(host, relations, talks, name) } };
-}
-
-/** Whether `name` is one of the other bots of this brain (ignoring case); a player is never one. */
-function isOtherBot(otherAgents: { names(): readonly string[] }, name: string): boolean {
-  return otherAgents.names().some((other) => other.toLowerCase() === name.toLowerCase());
+  const sayToAll = (line: string, place: Position): Promise<void> => host.speak(line, undefined, undefined, null, false, place);
+  return { relations, talks, tradePlaces: { places, live: (name) => placeHold(host, relations, talks, name), sayToAll } };
 }
 
 /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
@@ -62,17 +64,30 @@ function createRelations(host: TalkSetupHost, places: ToldPlaces): AgentRelation
   if (!persona.settings.relations.enabled) return null;
   return new AgentRelations({
     persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
-    isAgent: (name) => isOtherBot(options.otherAgents, name),
+    isAgent: (name) => isListedAgent(options.otherAgents, name),
     localized: localizedChat !== undefined,
     told: (name) => places.of(name),
+    tellPlace: (name, at) => places.told(name, at),
+    say: (line, place) => host.speak(line, undefined, undefined, null, false, place),
     hearingRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     isOnline: (name) => state.onlineNames.some((online) => online.toLowerCase() === name.toLowerCase()),
     waitingFrom: (name) => host.inbox.hasFrom(name),
     lacks: (inventory) => describeLacks([...(topWork(host.stack)?.wanted.keys() ?? [])], inventory ?? state.lastLook?.inventory ?? []),
+    shortOfObjective: (inventory) => describeShort(objectiveWork(host.stack)?.wanted ?? new Map(), inventory),
     journal: (event) => options.journal?.(event), log: (line) => options.log(line),
     ...(options.tradeBoard !== undefined && { board: options.tradeBoard }),
     ...(options.obeyRandom !== undefined && { obeyRandom: options.obeyRandom }),
   });
+}
+
+/** Whether something stands open between her and `name`: a trade, an offer either way, or an order of theirs on the stack. */
+function tradeOn(host: TalkSetupHost, relations: AgentRelations, name: string): boolean {
+  return relations.tradeOpenWith(name) !== null || host.openOrdersOf(name) > 0;
+}
+
+/** Whether the trade with the bot `partner` is over since the wall time `sinceWallMs`, nothing left open. A player is not told a goodbye for a trade. */
+function tradeOver(host: TalkSetupHost, relations: AgentRelations, partner: string, sinceWallMs: number): boolean {
+  return relations.reachesAnyDistance(partner) && relations.trades.endedSince(partner, sinceWallMs) && !tradeOn(host, relations, partner);
 }
 
 /** Its conversations (spec 2026-10-18-conversations-design); null when the brain runs without them. */
@@ -100,7 +115,7 @@ function createTalks(host: TalkSetupHost, relations: AgentRelations | null, plac
     log: (line) => options.log(line),
     history: () => host.history,
     waitingFrom: (name) => host.inbox.hasFrom(name),
-    isAgent: (name) => isOtherBot(options.otherAgents, name),
-    ...(relations !== null && { relations: relations.forConversations() }),
+    isAgent: (name) => isListedAgent(options.otherAgents, name),
+    ...(relations !== null && { relations: relations.forConversations(), offerWaitsFrom: (name) => relations.offerToRead(name) !== undefined, tradeOver: (partner, sinceWallMs) => tradeOver(host, relations, partner, sinceWallMs), tradeOn: (name) => tradeOn(host, relations, name) }),
   });
 }

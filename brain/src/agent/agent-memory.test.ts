@@ -14,6 +14,9 @@ import { AgentMemory } from "./agent-memory.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
 import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";
 import { censusNow } from "./pen-census.ts";
+import { queryBotData } from "../../../src/actions/query-bot-data/query-bot-data.ts";
+import { QUERY_BOT_DATA_MAX_ROWS } from "../../../src/bot-data/query-result.ts";
+import { temporaryBotData } from "../../../src/test-support/bot-data.js";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
 /** Moves the installed clock on to `ms` of monotonic time (the clock only goes forward: a case that starts again makes its own clock). */
@@ -179,7 +182,7 @@ test("a tend after the reminder removes it and restarts the sampled tally", asyn
   }
   const hints = () => findOpportunities({
     now: Date.now(), snapshot: runtime.snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm),
-    unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null,
+    unfinished: null, ownHome: true, temporaryHouse: null,
   });
   assert.match(hints()[0]?.text ?? "", /first crops should be ripe by now/u);
   const detail = memory.knownPlaces()[0]!.detail;
@@ -257,7 +260,8 @@ test("memories an earlier run saved as notes come back: places, its own last obj
   assert.match(prompt, /the old hut \(door 1 64 1 facing south\); the small medieval house you built for Steve/u);
   assert.match(prompt, /collect 16 oak_log: done/u);
   // The memories, then the newest shelter note (none saved here), then its activity notes, to forget those older than its last hour of play.
-  assert.equal(runtime.queries.length, 3);
+  // Then the home survey's two site reads: the no-house line shows with an unfinished normal house too (spec 2026-12-24-small-homes D2, O8).
+  assert.equal(runtime.queries.length, 5);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).unfinished, house);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).places.map((place) => place.name), ["the small medieval house you built for Steve"]);
 });
@@ -282,9 +286,9 @@ test("the goal tier sees what could use doing and how the last hour went, time r
   // The ones for the activities drawn come first (a random draw here), so the order is not asserted.
   assert.match(request, /Things that could use doing, by what they are for: \n- \(/u);
   assert.match(request, /- \(caring\) your stone_pickaxe has 5 uses left/u);
-  // A house's materials are for building; each says the work get_items would do for it: logs are cut, stairs crafted.
-  assert.match(request, /- \(building\) a house of your own needs [^\n]*20 more oak_log \(cutting wood\)/u);
-  assert.match(request, /- \(building\) a house of your own needs [^\n]*spruce_stairs[^\n]*\(crafting\)/u);
+  // With no house of its own the small home's blocks are one count, and the step names the starter (spec 2026-12-24-small-homes D2).
+  assert.match(request, /- \(caring\) you have no house of your own yet: a small home takes 25 full blocks of any kind, you carry \d+: fetch \d+ more \(soil or stone\), then \{"skill":"build","template":"small-home-europe","own":true\}/u);
+  assert.doesNotMatch(request, /a house of your own needs/u);
   assert.doesNotMatch(request, /- \(farming\) you have no farm yet/u);
 });
 
@@ -477,7 +481,7 @@ test("only what a skill of the persona can do is drawn, and an animal in sight m
   assert.deepEqual(own.multipliers, { loves: 0, likes: 3, neutral: 4, dislikes: 0.6, hates: 0.3 });
 });
 
-test("with no house the goal tier is told what a small one takes and which full blocks she carries", async (t) => {
+test("with no house the goal tier is told what a small one takes and how many full blocks she carries", async (t) => {
   const runtime = new FakeRuntime();
   runtime.notBlocks = new Set(["bread", "wooden_sword", "wooden_pickaxe", "wooden_axe", "red_bed"]);
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 150 }, { name: "cobblestone", count: 64 }, { name: "oak_door", count: 1 }, { name: "bread", count: 4 }, { name: "wooden_sword", count: 1, families: ["sword"] }, { name: "wooden_pickaxe", count: 1, families: ["pickaxe"] }, { name: "wooden_axe", count: 1, families: ["axe"] }, { name: "red_bed", count: 1, families: ["bed"] }], foods: [{ name: "bread", count: 4, points: 5, saturation: 6 }] };
@@ -486,7 +490,8 @@ test("with no house the goal tier is told what a small one takes and which full 
   planner.reply({ objective: "rest a while" });
   await until(() => planner.requests.length === 1);
   const request = planner.requests[0]?.[1]?.content ?? "";
-  assert.match(request, /- \(caring\) you have no house of your own yet; a small house takes 16 foundation, 9 floor, 27 wall, [^\n]*; build can use other blocks per role: you carry 150 dirt, 64 cobblestone; a temporary house from what you carry: \{"skill":"build","structure":"house","size":"small","own":true,"materials":\["dirt"\]\} \(improve_house swaps in your style's blocks later\)\n/u);
+  // The dirt and cobblestone she carries (214) are the full blocks counted; the door, food and tools are not (spec D2).
+  assert.match(request, /- \(caring\) you have no house of your own yet, and you carry the 25 full blocks a small home takes \(214 usable\): \{"skill":"build","template":"small-home-europe","own":true\} builds it, for safe nights on land of your own\n/u);
 });
 
 test("a temporary own house is a home: the goal tier sees what is temporary and what improving it needs", async (t) => {
@@ -749,6 +754,59 @@ test("the home survives eight newer places and stays improvable", () => {
   assert.deepEqual(memory.knownPlaces().filter((place) => place.home === true), [homeEntry(homeA)]);
   assert.equal(memory.houseToImprove()?.house?.door.x, DOOR_A.x);
   assert.equal(memory.houseToImprove()?.home, true);
+});
+
+test("newer places drop other places, never a house of its own; a house's older note gives way to its newer one", () => {
+  const memory = memoryWith();
+  const hut = (index: number): KnownPlace => ({ name: `hut ${index}`, detail: "somewhere" });
+  const sameNameB: KnownPlace = { ...placeB, name: placeA.name };
+  memory.learnPlace(placeA);
+  memory.learnPlace(sameNameB);
+  for (let index = 0; index < 9; index++) memory.learnPlace(hut(index));
+  assert.deepEqual(memory.places, [placeA, sameNameB, ...[3, 4, 5, 6, 7, 8].map(hut)], "eight places, the oldest huts gone");
+  const improved: KnownPlace = { ...placeA, detail: "improved", house: { ...placeA.house!, materials: {}, dimension: "minecraft:overworld" } };
+  memory.learnPlace(improved);
+  assert.deepEqual(memory.places, [sameNameB, ...[3, 4, 5, 6, 7, 8].map(hut), improved]);
+});
+
+test("with more houses of its own than the places it keeps, none is dropped and the newest place is still learned", () => {
+  const memory = memoryWith();
+  const house = (x: number): KnownPlace => ({ ...placeA, name: `house ${x}`, house: { ...placeA.house!, door: { x, y: 64, z: 2 } } });
+  const owned = Array.from({ length: 9 }, (_, index) => house(20 * index));
+  for (const place of owned) memory.learnPlace(place);
+  memory.learnPlace({ name: "a ruin", detail: "north" });
+  assert.deepEqual(memory.places, [...owned, { name: "a ruin", detail: "north" }]);
+});
+
+test("a start reads back its home and every house of its own, past newer notes than a query returns by rows or by bytes", async (t) => {
+  const { username } = testPersona();
+  const data = temporaryBotData({ botId: username, closeAfter: t });
+  const house = (x: number): KnownPlace => ({ ...placeA, house: { ...placeA.house!, door: { x, y: 64, z: 2 } } });
+  const note = (place: KnownPlace) => memoryNote({ kind: "place", place }).context;
+  const filler = (size: number) => `brain memory: relation:Theo {"gist":"${"x".repeat(size)}"}`;
+  // Oldest first: the home, one house noted once, the other noted more often than a query returns rows, huts, and long notes past the byte cap.
+  const contexts = [
+    memoryNote({ kind: "home", home: homeA }).context, note(house(40)),
+    ...Array.from({ length: QUERY_BOT_DATA_MAX_ROWS + 10 }, () => note(house(80))),
+    ...Array.from({ length: 9 }, (_, index) => note({ name: `hut ${index}`, detail: "north" })),
+    ...Array.from({ length: 60 }, () => filler(1500)),
+  ];
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES (?, 'memory', ?, '2026-12-11T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(username, context);
+  });
+  const runtime = new FakeRuntime();
+  let truncated = false;
+  runtime.queryBotData = async (sql) => {
+    const read = await queryBotData(data, { sql });
+    truncated ||= read.truncated;
+    return read.rows;
+  };
+  const memory = memoryWith(runtime);
+  assert.notEqual(await memory.recallMemory(), null);
+  assert.equal(truncated, true, "the answer was cut");
+  assert.deepEqual(memory.places.filter((place) => place.own === true).map((place) => place.house?.door.x), [40, 80]);
+  assert.deepEqual(memory.home?.door, homeA.door);
 });
 
 test("a finished home is no house to improve: the temporary own house is", () => {

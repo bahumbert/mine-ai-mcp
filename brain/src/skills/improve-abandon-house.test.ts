@@ -56,6 +56,20 @@ test("improving the roof stops for want of blocks to stand on when its cells are
   assert.ok(builds(carrying).length > 0, "the roof calls were sent");
 });
 
+// The door stands on the block the swap digs (`improvement`), so it pops with it: billed though the world holds the template's door.
+test("a swap of the block under a standing door bills that door again, though it is already the right one", async () => {
+  const medieval = templateFor("medieval-small")!;
+  const { foundation, door } = medieval.palette;
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: foundation!, count: 400 }], policy: DEFAULT_POLICY };
+  runtime.world.set("0,64,2", door!);
+  const house: KnownPlace = { ...TEMPORARY_HOUSE, house: { ...TEMPORARY_HOUSE.house!, materials: { foundation: "dirt" } } };
+  const result = await runStep({ skill: "improve_house" }, contextFor(runtime, { style: "medieval", ownHouse: () => house }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.deepEqual(result.status === "failed" ? result.bill?.filter((entry) => entry.item === door) : [], [{ item: door!, count: 1 }]);
+  assert.equal(runtime.submitted.length, 0, "nothing is sent for want of the door");
+});
+
 test("improve_house keeps its bill and the roof's scaffold on its walk to the house", async () => {
   const roofBlocks = SMALL_MEDIEVAL.filter((stack) => stack.name.startsWith("spruce"));
   const runtime = new FakeRuntime();
@@ -71,27 +85,28 @@ test("improve_house keeps its bill and the roof's scaffold on its walk to the ho
   assert.ok(DEFAULT_POLICY.scaffoldBlocks!.every((kind) => !keep.includes(kind)), "no admitted kind is kept by name");
 });
 
-// Spec 2026-12-24-small-homes D7: an improve at home keeps its home plot, 21 x 21 for a normal house; a starter house's
-// blocks cannot be swapped yet (plan 2026-12-24-small-homes Task 2b), so it asks for no plot at all.
-test("improve_house at home asks for the normal plot for a classic house, and refuses a starter house before any request", async () => {
-  const starterWall = templateFor("small-home-europe")!.palette.wall!;
+// Spec 2026-12-24-small-homes D3/D7: an improve at home keeps its home plot, 21 x 21 for a normal house. A starter home is
+// swapped only once its door hangs and its sign stands (`swappableRoles`): a starter home that is not ready is no house
+// to improve, so it asks for no plot, sends nothing and says what it still needs.
+test("improve_house at home asks for the normal plot for a classic house, and refuses a starter house that is not ready before any request", async () => {
   for (const { name, house, refused } of [
     { name: "a starter house", house: { template: "small-home-europe", family: "europe", starter: true }, refused: true },
     { name: "a classic house", house: { size: "small" as const, style: "medieval" }, refused: false },
   ]) {
     const runtime = new FakeRuntime();
-    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: starterWall, count: 400 }] };
-    // Dirt walls are the temporary part the swap replaces with the template's own wall (carried below).
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: templateFor("small-home-europe")!.palette.wall!, count: 400 }] };
+    // Dirt walls are the temporary part the swap replaces with the template's own wall.
     const knownHouse = { ...house, door: HUT_DOOR, facing: "north" as const, materials: { wall: "dirt" } };
     const place: KnownPlace = { name: `the ${name} you built`, detail: "door 0 64 2 facing north; stand on its roof at 0 70 0", own: true, house: knownHouse };
     const home = { name: "home", door: HUT_DOOR, facing: "north" as const, dimension: "overworld", min: { x: -5, y: 64, z: -3 }, max: { x: 5, y: 64, z: 7 }, house: knownHouse };
-    // The memory offers no small home to improve (`houseToImprove`).
+    // The memory offers no unready small home to improve (`houseToImprove`).
     const result = await runStep({ skill: "improve_house" }, contextFor(runtime, { home: () => home, ownHouse: () => (refused ? null : place), remember: () => undefined }));
     assert.equal(result.status, refused ? "failed" : "done", `${name}: ${JSON.stringify(result)}`);
     assert.equal(runtime.plotRequests[0]?.kind, refused ? undefined : "home", name);
     assert.equal(runtime.plotRequests[0]?.small, undefined, name);
     if (refused) {
-      assert.deepEqual(result, { status: "failed", detail: "your small home's blocks cannot be swapped yet" });
+      const { x, y, z } = HUT_DOOR;
+      assert.deepEqual(result, { status: "failed", detail: `your small europe home still needs a door and a sign before its blocks are swapped: fetch a door and a sign, then build again at its door: {"skill":"build","template":"small-home-europe","x":${x},"y":${y},"z":${z},"own":true}` });
       assert.equal(runtime.submitted.length, 0, `${name}: nothing is sent`);
     }
   }

@@ -19,7 +19,7 @@ import { CRAFTING_STATION } from "../../world/workstations.js";
 import type { ViewWalk } from "../../world/nearby-placement.js";
 import { BLOCK_USE_REACH, approachInSight, seenFromHere, sightWalkWith, type SightApproach } from "../block-in-sight.js";
 import { openingAdvice } from "../opening-advice.js";
-import { standingStationsAtHome } from "../temporary-workstation.js";
+import { atHomePlot, standingStationsAtHome } from "../temporary-workstation.js";
 import { craftItemOutcomes } from "./contract.js";
 
 type CraftingStation =
@@ -159,7 +159,7 @@ export async function prepareCraftingStation(
     forgetPlacement(hold.own);
     const foreign = placement.kind === "no_cell" && placement.foreignArea ? ` The only free cells are ${placement.foreignArea}: a table there would be left where it cannot be picked up again.` : "";
     // A free cell out of the bot's sight is no cell for a table (plan 2026-12-23-r62-fixes D1): say how to open one.
-    const unseen = placement.kind === "no_cell" && !placement.foreignArea ? craftItemOutcomes.noSeenCell(openingAdvice(bot)) : "";
+    const unseen = placement.kind === "no_cell" && !placement.foreignArea ? craftItemOutcomes.noSeenCell(openingAdvice(bot), atHomePlot(bot)) : "";
     return { kind: "failed", error: craftItemOutcomes.craftingTableRequired + foreign + unseen };
   }
   // Counted before the wait below can throw an abort (a table crafted just now was carried for a moment too).

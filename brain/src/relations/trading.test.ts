@@ -7,7 +7,8 @@ import type { Clock } from "../conversation/socialise.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { heardNeeds, offerFor, partnersInReach, reachOf, TradeAsks, tradePlan, tradeRoutine, tradingPartners, tradingShare, wantedItems, withoutRefusedTrading, withTrading } from "./trading.ts";
+import type { OwedItem } from "./items.ts";
+import { heardNeeds, houseTradePlan, offerFor, partnersInReach, reachOf, TradeAsks, tradeNeedsFacts, tradePlan, tradeRoutine, tradingPartners, tradingShare, wantedItems, withoutRefusedTrading, withTrading, type TradeRoutineDeps } from "./trading.ts";
 import type { ActivityTime } from "../time-spent.ts";
 import { newRelation, withSaid } from "./record.ts";
 import type { ItemCount, Trade, TradeState } from "./types.ts";
@@ -52,6 +53,16 @@ test("the same need with another count is no new need: the pause holds", () => {
   assert.equal(asks.paused(3 * MIN), true, "oak_log again, with 10 not 25: no new need, the pause holds");
 });
 
+test("a silent ask to anyone is kept per item for 10 minutes: an ask of more items leaves those", () => {
+  const asks = new TradeAsks();
+  asks.toAnyone.add(["iron_ingot"], 0);
+  assert.deepEqual(asks.toAnyone.unasked(["oak_log", "iron_ingot"], MIN), ["oak_log"]);
+  assert.deepEqual([asks.toAnyone.has(["iron_ingot"], MIN), asks.toAnyone.has(["iron_ingot", "oak_log"], MIN)], [true, false]);
+  asks.toAnyone.add(["oak_log"], MIN);
+  assert.equal(asks.toAnyone.has(["iron_ingot", "oak_log"], 10 * MIN), true, "both said, each within its own 10 minutes");
+  assert.deepEqual(asks.toAnyone.unasked(["iron_ingot", "oak_log"], 10 * MIN + 1), ["iron_ingot"]);
+});
+
 test("TradeAsks refusals last 10 minutes and drop a need every partner refused", () => {
   const asks = new TradeAsks();
   asks.refused.add("Theo", ["iron_ingot"], 0);
@@ -74,6 +85,37 @@ test("offerFor lists the five biggest stacks that are neither wanted nor in the 
   const inventory = [stack("cobblestone", 64), stack("iron_ingot", 40), stack("oak_log", 32), stack("bread", 5)];
   assert.deepEqual(offerFor(inventory, ["iron_ingot"], ["cobblestone"]), [{ item: "oak_log", count: 32 }, { item: "bread", count: 5 }], "the bill's cobblestone is in no offer");
   assert.deepEqual(offerFor(inventory, ["iron_ingot"]).map((o) => o.item), ["cobblestone", "oak_log", "bread"], "no bill: the stack is offered");
+});
+
+const gear = (name: string, family: string, count = 1) => ({ name, count, families: [family] });
+const offered = (inventory: Parameters<typeof offerFor>[0]) => offerFor(inventory, []).map(({ item, count }) => `${count} ${item}`);
+
+test("offerFor keeps back the last weapon and armour of each family she carries", () => {
+  const sword = gear("iron_sword", "sword");
+  const rest = [stack("bread", 1), stack("oak_log", 1), stack("dirt", 1), stack("sand", 1)];
+  assert.deepEqual(offered([sword, ...rest]), ["1 bread", "1 oak_log", "1 dirt", "1 sand"], "one sword among five stacks");
+  assert.deepEqual(offered([gear("iron_sword", "sword", 2)]), ["1 iron_sword"], "of two, one may be offered");
+  assert.deepEqual(offered([gear("stone_sword", "sword"), gear("iron_sword", "sword")]), ["1 iron_sword"], "two stacks of one family");
+  assert.deepEqual(offered([gear("stone_axe", "axe"), gear("bow", "bow"), gear("iron_helmet", "helmet"), gear("iron_boots", "boots"), gear("iron_pickaxe", "pickaxe")]), ["1 iron_pickaxe"], "weapons, bow and armour; a tool that is no weapon is offered");
+  assert.deepEqual(offered([gear("arrow", "arrow", 32)]), ["31 arrow"]);
+});
+
+test("a partner's said need for her only sword is no offer; with a second one it is, and one is offered", async () => {
+  const now = 10 * MIN;
+  const said = theoNeeds(["iron_sword"], now, MIN);
+  assert.deepEqual(heardNeeds([said], [gear("iron_sword", "sword")], same(now), 60), []);
+  assert.equal(heardNeeds([said], [gear("iron_sword", "sword", 2)], same(now), 60)[0]?.carried, 2, "she carries two");
+  const t = setup(theoAt(30));
+  t.runtime.snapshot = { ...t.runtime.snapshot, inventory: [gear("iron_sword", "sword", 3)] };
+  t.chat.reply(OPEN);
+  const intents: unknown[] = [];
+  const carry = t.talks.carryIntent.bind(t.talks);
+  t.talks.carryIntent = (partner, intent) => { intents.push(intent); carry(partner, intent); };
+  const running = t.run({ want: [], offer: ["iron_sword"] });
+  await until(() => t.talks.current !== null);
+  t.talks.said(true);
+  await running;
+  assert.deepEqual(intents, [{ kind: "trade", want: [], offer: [{ item: "iron_sword", count: 2 }] }]);
 });
 
 test("a need with a count stays wanted below it, set or left by a failed get: 25 logs asked for with 3 carried, not with 25 or 26; one of 1 goes once carried", () => {
@@ -138,9 +180,9 @@ function setup(players: FakeRuntime["snapshot"]["players"], startAt = 1_000_000)
     found = state === null ? null : ({ id: "t", partner: "Theo", give, get, first: "me", state, createdAt: now, agreedAt: null, receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [] } as Trade);
   };
   // The fake clock jumps instead of waiting: only for the runs that wait on a partner who never comes (a fake sleep in the follow loop would never yield).
-  const run = (extra: { signal?: AbortSignal; fake?: boolean; since?: number; sinceMonotonic?: number; want?: string[]; offer?: string[] } = {}) => tradeRoutine({
-    runtime, signal: extra.signal ?? controller.signal, partner: "Theo", want: extra.want ?? ["iron_ingot"], ...(extra.offer !== undefined && { offer: extra.offer }), asks,
-    trades: { latestWith: (partner, since) => { reads.push({ partner, since }); return found; } }, talks,
+  const run = (extra: { signal?: AbortSignal; fake?: boolean; since?: number; sinceMonotonic?: number; want?: string[]; offer?: string[]; owed?: OwedItem[]; afterNo?: TradeRoutineDeps["afterNo"] } = {}) => tradeRoutine({
+    runtime, signal: extra.signal ?? controller.signal, partner: "Theo", want: extra.want ?? ["iron_ingot"], ...(extra.offer !== undefined && { offer: extra.offer }), ...(extra.afterNo !== undefined && { afterNo: extra.afterNo }), asks,
+    trades: { tradeOfAskWith: (partner, since) => { reads.push({ partner, since }); return found; }, owed: () => extra.owed ?? [] }, talks,
     context: { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, self: "Ayla" },
     openFacts: { activity: "trading", lately: [], lastFailed: null }, limits, since: extra.since ?? 5, sinceMonotonic: extra.sinceMonotonic ?? extra.since ?? 5, wallNow, ...(extra.fake === true && { clock }),
   });
@@ -326,11 +368,55 @@ const partnerTalksThenLeaves = (t: ReturnType<typeof setup>): void => {
 };
 
 /** A routine whose chance talk and extra opening are both ended by the partner before the bot speaks. */
-const leaverRun = (t: ReturnType<typeof setup>, extra: { since?: number } = {}) => {
+const leaverRun = (t: ReturnType<typeof setup>, extra: { since?: number; afterNo?: TradeRoutineDeps["afterNo"] } = {}) => {
   t.talks.openSocial = async () => { partnerTalksThenLeaves(t); return true; };
   partnerTalksThenLeaves(t);
   return t.run(extra);
 };
+
+/** A routine run whose ask is said once its talk is on; `then` comes instead of the saying. */
+const saidRun = async (t: ReturnType<typeof setup>, afterNo: TradeRoutineDeps["afterNo"], then: () => void = () => t.talks.said(true)) => {
+  const running = t.run({ afterNo });
+  await until(() => t.talks.current !== null);
+  then();
+  return running;
+};
+
+test("only a no or no answer is handed on, the intent released, and the routine takes what comes of it", async () => {
+  const asked = { status: "done" as const, detail: "asked others" };
+  type Drive = (t: ReturnType<typeof setup>, afterNo: TradeRoutineDeps["afterNo"]) => Promise<unknown>;
+  // What is handed on (the end and whether the intent is still carried) and what the routine returns.
+  const rows: readonly (readonly [string, ReturnType<typeof setup>, Drive, readonly unknown[], (result: unknown) => void])[] = [
+    ["a no", setup(theoAt(30)), saidRun, [["Theo did not trade iron_ingot", false]], (result) => assert.deepEqual(result, asked)],
+    ["no answer", setup([]), (t, afterNo) => t.run({ fake: true, afterNo }), [["Theo did not come", false]], (result) => assert.deepEqual(result, asked)],
+    ["a deal", setup(theoAt(30)), (t, afterNo) => { t.setTrade("agreed"); return saidRun(t, afterNo); }, [], (result) => assert.equal((result as { status: string }).status, "done")],
+    ["a stop", setup(theoAt(30)), (t, afterNo) => saidRun(t, afterNo, () => t.controller.abort()), [], (result) => assert.deepEqual(result, { status: "stopped" })],
+    ["no talk", setup(theoAt(30)), (t, afterNo) => { t.chat.reply({ ...OPEN, open: false }); return t.run({ afterNo }); }, [], (result) => assert.equal((result as { status: string }).status, "failed")],
+    ["never got to ask", setup(theoAt(30)), (t, afterNo) => leaverRun(t, { afterNo }), [], (result) => assert.deepEqual(result, { status: "failed", detail: "did not get to ask Theo" })],
+  ];
+  for (const [name, t, drive, handed, returned] of rows) {
+    const calls: unknown[] = [];
+    if (name !== "no talk") t.chat.reply(OPEN);
+    returned(await drive(t, async (no) => {
+      calls.push([no.detail, t.talks.carriesTradeWith("Theo")]);
+      return asked;
+    }));
+    assert.deepEqual(calls, handed, name);
+  }
+});
+
+test("a named ask offers from the free bag: what an agreed trade is owed is not offered", async () => {
+  for (const [offer, want, left] of [[undefined, ["iron_ingot"], [{ item: "oak_log", count: 2 }]], [["oak_log"], [], []]] as const) {
+    const t = setup(theoAt(30));
+    t.talks.heard("Theo", "Ayla, nice day", ["Ayla"], "chat");
+    const owed = [{ item: "oak_log", count: offer === undefined ? 30 : 32, partner: "Bruno", tradeId: "b" }];
+    const running = t.run({ want: [...want], ...(offer !== undefined && { offer: [...offer] }), owed });
+    await until(() => t.runtime.submitted.filter((call) => call.tool === "navigate").length >= 2);
+    assert.deepEqual(t.talks.facts()?.intent?.kind === "trade" ? t.talks.facts()?.intent : null, { kind: "trade", partner: "Theo", want: [...want], offer: [...left] });
+    t.talks.said(true);
+    await running;
+  }
+});
 
 test("a chance talk open when the routine starts: the bot's reply carries the intent, and that line is the ask", async () => {
   const t = setup(theoAt(30));
@@ -338,7 +424,7 @@ test("a chance talk open when the routine starts: the bot's reply carries the in
   const running = t.run();
   await until(() => t.runtime.submitted.filter((call) => call.tool === "navigate").length >= 2);
   assert.deepEqual(t.talks.facts()?.intent, { kind: "trade", partner: "Theo", want: ["iron_ingot"], offer: [{ item: "oak_log", count: 32 }] });
-  t.talks.said(true);
+  t.talks.said(true, "Theo", undefined, () => true); // her reply asks Theo
   assert.deepEqual(await running, { status: "failed", detail: "Theo did not trade iron_ingot" });
   assert.equal(t.talks.askedSince("Theo", 5), true);
   assert.equal(t.asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), true);
@@ -380,6 +466,14 @@ test("a partner who ends the talk before the bot speaks: 'did not get to ask' th
   assert.equal(t.asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), false);
   assert.deepEqual(await leaverRun(t), { status: "failed", detail: "did not get to ask Theo" });
   assert.equal(t.asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), true, "the second miss is a refusal");
+});
+
+test("an ask that failed on the way says why: the walk's own reason ends the result", async () => {
+  const t = setup(theoAt(30));
+  t.runtime.failures.navigate = "no path to Theo: a river is in the way";
+  const result = await t.run();
+  assert.deepEqual(result, { status: "failed", detail: "did not get to ask Theo: no path to Theo: a river is in the way" });
+  assert.equal(t.asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), false, "one miss is no refusal");
 });
 
 test("an extra opening that fails is 'had nothing to say': no refusal, no miss", async () => {
@@ -562,12 +656,12 @@ test("the trading routine's opening waits up to 45 s for its turn, and the socia
   assert.deepEqual(waits, [45_000]);
 });
 
-test("a full conversation cap makes the trading routine fail 'had nothing to say (conversation limit)', with no refusal", async () => {
+test("a full conversation cap makes the trading routine fail 'could not open a talk (conversation limit)', with no refusal", async () => {
   const t = setup(theoAt(3));
   t.talks.openSocial = async () => false;
   Object.defineProperty(t.talks, "openRefusal", { get: () => "conversation limit" });
   const result = await t.run();
-  assert.deepEqual(result, { status: "failed", detail: "had nothing to say to Theo (conversation limit)", reason: "no_talk" });
+  assert.deepEqual(result, { status: "failed", detail: "could not open a talk with Theo (conversation limit)", reason: "no_talk" });
   assert.equal(t.asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), false);
 });
 
@@ -768,6 +862,19 @@ test("tradePlan: the goal prompt's offer form 'Offer Lena my bread' plans the of
   assert.deepEqual(tradePlan("Offer Lena my bread", [], ["Theo", "Lena"], t.asks, snapshot, now, { inReach: ["Theo", "Lena"], heard }), { want: [], partner: "Lena", offer: ["bread"] });
 });
 
+test("a heard need and a planned offer count the free bag: all owed is no offer, part owed keeps the real carried count", () => {
+  const t = setup(theoAt(30));
+  const now = 10 * MIN;
+  const owes = (count: number): OwedItem[] => [{ item: "bread", count, partner: "Bruno", tradeId: "b" }];
+  const said = theoNeeds(["bread"], now, MIN);
+  assert.deepEqual(heardNeeds([said], BAG, same(now), 60, { owed: owes(5) }), []);
+  assert.deepEqual(heardNeeds([said], BAG, same(now), 60, { owed: owes(4) }).map((need) => need.carried), [5]);
+  const heard = [{ partner: "Theo", item: "bread", carried: 5, saidAt: now }];
+  const snapshot = { ...t.runtime.snapshot, inventory: BAG };
+  assert.deepEqual(tradePlan("trade with Theo", [], ["Theo"], t.asks, snapshot, now, { inReach: ["Theo"], heard, owed: owes(5) }), { failed: "nothing to trade for" });
+  assert.deepEqual(tradeNeedsFacts(["iron_ingot"], ["Theo"], t.asks, BAG, now, [], owes(5)).offer, [{ item: "oak_log", count: 12 }]);
+});
+
 test("tradePlan offer: the item no longer carried at plan time, an unnamed partner without a heard need, a far named partner and a refused offer fail", () => {
   const t = setup(theoAt(30));
   const now = Date.now();
@@ -798,6 +905,26 @@ test("tradePlan: an own need wins over a heard one", () => {
   const snapshot = { ...t.runtime.snapshot, inventory: BAG };
   const heard = [{ partner: "Theo", item: "bread", carried: 5, saidAt: Date.now() }];
   assert.deepEqual(tradePlan("trade with someone", ["iron_ingot"], ["Theo"], t.asks, snapshot, Date.now(), { inReach: ["Theo"], heard }), { want: ["iron_ingot"], partner: "Theo" });
+});
+
+test("houseTradePlan: the house's materials are asked of a bot only; a player and an offer keep the plain plan unless the objective names a house material", () => {
+  const t = setup([...theoAt(30), { username: "Steve", position: { x: 5, y: 64, z: 0 } }]);
+  const snapshot = { ...t.runtime.snapshot, inventory: BAG };
+  const now = Date.now();
+  const heardOf = (item: string) => [{ partner: "Theo", item, carried: 5, saidAt: now }];
+  const plan = (objective: string, needs: string[], house: string[], heard = heardOf("bread"), inReach = ["Theo", "Steve"]) => houseTradePlan(objective, needs, ["Theo", "Steve"], t.asks, snapshot, now, { inReach, heard, wanted: [...needs, ...house], isBot: (name) => name === "Theo" });
+  const planks = ["oak_planks"];
+  assert.deepEqual(plan("trade Steve for iron ingots", ["iron_ingot"], planks), { want: ["iron_ingot"], partner: "Steve" }, "a named player");
+  assert.deepEqual(plan("trade with Steve", [], planks, []), { failed: "nothing to trade for" }, "a named player is never told a bot's house material");
+  assert.deepEqual(plan("trade with someone", ["iron_ingot"], planks), { want: ["iron_ingot"], partner: "Steve" }, "no name, a player picked: the plain plan");
+  assert.deepEqual(plan("trade with Theo", ["iron_ingot"], planks), { want: ["iron_ingot", "oak_planks"], partner: "Theo" }, "a bot: the house's too");
+  assert.deepEqual(plan("trade with someone", [], planks, []), { want: ["oak_planks"], partner: "Theo" }, "only the house's: a bot, never the nearer player");
+  assert.deepEqual(plan("trade with Theo", [], planks), { want: [], partner: "Theo", offer: ["bread"] }, "an offer to a bot is kept");
+  assert.deepEqual(plan("give Theo my oak logs", [], ["oak_log"], heardOf("oak_log")), { want: [], partner: "Theo", offer: ["oak_log"] }, "the offer hands over the house material it names");
+  assert.deepEqual(plan("trade Theo for oak logs", [], ["oak_log"]), { want: ["oak_log"], partner: "Theo" }, "a partly carried house material named: asked, not offered past");
+  assert.deepEqual(plan("trade with someone", [], planks, [], ["Steve"]), { failed: "nothing to trade for" }, "no bot in reach");
+  t.asks.refused.add("Theo", ["oak_log"], now);
+  assert.deepEqual(plan("trade Theo for oak logs", [], ["oak_log"]), { want: [], partner: "Theo", offer: ["bread"] }, "refused the house material: the offer stands");
 });
 
 test("an offer routine offers only the heard item, and a declined offer is refused under the offered item", async () => {

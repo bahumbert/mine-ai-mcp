@@ -3,7 +3,7 @@ import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome, Body } from "../body.ts";
 import type { OwedItem } from "../relations/items.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
-import type { SkillResult } from "../skills.ts";
+import type { SkillContext, SkillResult } from "../skills.ts";
 import { closedAt, holdIfClosed } from "./closed-cell.ts";
 import { carriedRoof, cellOf, MAX_RESUMES, stopped, timingsOf, type ShelterTimings } from "./flow-basics.ts";
 import { DEPTH, isInHole, isInPocket, isInShaft, type ShelterSpot } from "./spot.ts";
@@ -33,6 +33,10 @@ export interface ShelterContext {
   readonly needed?: ReadonlySet<string>;
   /** My side of the agreed trades not yet given: a kind an open trade owes whole is never the roof (the caller passes `SkillContext.owed`). */
   readonly owed?: () => readonly OwedItem[];
+  /** Told what her own dug doorway gives back (the caller passes `SkillContext.dugBack`). */
+  readonly dugBack?: SkillContext["dugBack"];
+  /** The small home's shut-in found a door in the doorway: the home is hung, to be written so. */
+  readonly onDoorFound?: () => void;
   /** Called while she waits, so a watchdog sees the step is alive (plan T3b). */
   readonly alive?: () => void;
   /** Called when she holds the closed cell she stands in (`holdIfClosed`): the caller words the result as a stay, not a dig. */
@@ -48,7 +52,7 @@ export interface ShelterContext {
 }
 
 /** `heldInstead`: asked before a busy body's call is sent again; true drops it, the busy refusal returned (`retryBusy`). */
-export type ShelterAct = (tool: "navigate" | "raw_action" | "sleep", input: Record<string, unknown>, heldInstead?: () => Promise<boolean>) => Promise<ActOutcome>;
+export type ShelterAct = (tool: "navigate" | "raw_action" | "sleep" | "pick_up_items" | "equip", input: Record<string, unknown>, heldInstead?: () => Promise<boolean>) => Promise<ActOutcome>;
 /** Whether the runtime refused because a reflex still holds the body. */
 export const isBusy = (outcome: ActOutcome) => outcome.status === "refused" && outcome.code === "ACTION_BUSY";
 

@@ -315,7 +315,7 @@ test("the second death's context carries the first wake", async (t) => {
   assert.equal(second?.type, "player_death");
   if (second?.type === "player_death") {
     assert.deepEqual(second.payload.context?.respawn, { kind: "last_wake", dimension: "overworld", x: 40.5, y: 64, z: 40.5, distance: 12 });
-    assert.match(second.summary, /respawn where it last woke, 12 blocks away/);
+    assert.match(second.summary, /respawn where it last respawned, 12 blocks away/);
   }
 });
 

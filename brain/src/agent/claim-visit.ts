@@ -10,6 +10,7 @@ import type { SkillContext, UnfinishedHouse } from "../skills.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
 import { ensureClaimSign, type ClaimResult } from "../skills/claim-sign.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { isHomeHouse } from "../skills/set-home.ts";
 import { DOORS_TAG } from "../skills/house-parts.ts";
 
 export interface VisitHouse {
@@ -53,7 +54,12 @@ export function visitHouses(context: SkillContext, places: readonly KnownPlace[]
     houses.push({
       door: house.door, dimension: house.dimension, owner, what: place.name, claim: house.claim ?? null, starter: house.starter === true,
       plan: () => planOfHouse(house, house, house.materials, house.shapes),
-      remember: (claim) => context.remember?.({ ...place, house: { ...house, owner, claim } }),
+      remember: (claim) => {
+        context.remember?.({ ...place, house: { ...house, owner, claim } });
+        // The home is read from its own record, so a claim of the home's sign is written there too.
+        const home = context.home?.() ?? null;
+        if (home !== null && isHomeHouse(home, house.door, house.dimension)) context.setHome?.({ ...home, house: { ...home.house, owner, claim } });
+      },
     });
   }
   const unfinished = context.building?.unfinished;

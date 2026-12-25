@@ -1,18 +1,22 @@
 // Tests of the reach of a trade: a speaker 200 blocks away is not gone to, the reach reason goes back to the chat tier
-// once; and of the place a trade line to a bot carries, and how long a told one is kept.
+// once; whom the goal's trade hint names, however far; and of the place a trade line to a bot carries, and how long a
+// told one is kept.
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent, AgentOptions } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { Inbox } from "../inbox.ts";
+import { memoryNote } from "../memory.ts";
 import type { ChatLine } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { placeSaid, withPlaceSaid } from "../relations/places.ts";
+import { newRelation, withSaid } from "../relations/record.ts";
+import { wild } from "../test-support/drop-fixtures.ts";
 import { agentFor, clockUntil, noChanceTalkSettings, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
 import { takeMessage } from "./chat-routing.ts";
 import type { TradePlaces } from "./talk-setup.ts";
-import { ACCEPT, chatFromFarAgent, failedIronObjective, ORDER, PREFS, savedRelations, takenObjectives, THEO_OFFER, tradingRuntime } from "./trade-fixtures.test.ts";
+import { ACCEPT, acquaintanceNotes, chatFromFarAgent, failedIronObjective, goalCall as goalInput, ORDER, PREFS, savedRelations, takenObjectives, smallHomeNote, THEO_OFFER, tradingRuntime } from "./trade-fixtures.test.ts";
 
 /** `failedIronObjective` with Theo a player heard lately (no bot of this brain), `x` blocks away. */
 async function failedIronWithPlayer(t: Parameters<typeof failedIronObjective>[0], x: number) {
@@ -137,6 +141,94 @@ test("F10: a second reach refusal records no trade", onClock(async (clock, t) =>
   await clockUntil(clock, () => runtime.said.length === 1);
   assert.match(chat.requests[1]?.[1]?.content ?? "", /Theo is too far away to trade with \(out of sight\)/u);
   assert.deepEqual(savedRelations(runtime), []);
+}));
+
+// Wild trade Task 10: one trade line at the goal, naming acquaintances, for a failed get or a house material trading is worth it for.
+const HATES_WOOD = { loves: [], likes: [], dislikes: [], hates: ["woodcutting" as const] };
+const OPENING = { open: true, to: ["Theo"], topic: "trade", length: "short", say: "Theo, want to trade?" };
+/**
+ * A bot whose small home has no door, that hates cutting wood; Theo is another bot of this brain, `x` blocks away (null:
+ * out of view), an acquaintance when `known`.
+ */
+function doorShort(t: Scope, { x = 30, known = true, extra = {} }: { readonly x?: number | null; readonly known?: boolean; readonly extra?: Partial<AgentOptions> } = {}) {
+  const runtime = tradingRuntime();
+  runtime.recipes = { oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] }, oak_door: { makes: 3, needs: [{ item: "oak_planks", count: 6 }] } };
+  runtime.dropSources = { oak_log: [wild("oak_log")] };
+  runtime.notDropped = new Set([...runtime.notDropped, "oak_door"]);
+  runtime.blockTags = { oak_log: ["logs"] };
+  runtime.itemFamilies = { wooden_door: ["oak_door"] };
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: x === null ? null : { x, y: 64, z: 0 } }] };
+  runtime.notes = [...(known ? acquaintanceNotes("Theo") : []), smallHomeNote()];
+  const built = agentFor(t, runtime, { goal: "Look after your home.", preferences: HATES_WOOD, settings: noChanceTalkSettings() }, talkOptions({ otherAgents: others("Theo"), random: () => 0, ...extra }));
+  return { runtime, ...built };
+}
+
+test("a small home with no door and a hated trade of its own: the goal is told to trade with an acquaintance, and trading is drawn", onClock(async (clock, t) => {
+  const { planner } = doorShort(t);
+  planner.reply({ objective: "gather stone" });
+  const prompt = await goalInput(clock, planner);
+  assert.match(prompt, /trade for 1 oak_door \(you hate cutting wood\): ask Theo \(you have no strong feeling about Theo; 30 blocks away, talked 0 min ago; not known whether they have oak_door\); you could give 10 bread/u);
+  assert.match(prompt, /feel most like [^.]*trading items with someone/u);
+}));
+
+test("with no acquaintance, or with the chat mod, a small home with no door gives no trade line", onClock(async (clock, t) => {
+  for (const [name, over] of [["a bot in view never talked with", { known: false }], ["the chat mod", { extra: { localizedChat: { range: 64 } } }]] as const) {
+    const { planner } = doorShort(t, over);
+    planner.reply({ objective: "gather stone" });
+    assert.doesNotMatch(await goalInput(clock, planner), /trade for/u, name);
+  }
+}));
+
+test("an objective drawn from the line asks the far acquaintance for the door the home lacks, from where it stands", onClock(async (clock, t) => {
+  const { planner, chat, agent, runtime } = doorShort(t, { x: null });
+  planner.reply({ objective: "ask Theo to help with my house", for: "trading" });
+  chat.reply(OPENING);
+  assert.match(await goalInput(clock, planner), /ask Theo \(you have no strong feeling about Theo; out of sight, talked 0 min ago; not known whether they have oak_door\)/u);
+  await clockUntil(clock, () => agent.conversation?.kind === "social", 90_000);
+  assert.match(JSON.stringify(chat.requests[0]), /ask for oak_door/u);
+  assert.ok(!runtime.submitted.some((call) => call.tool === "navigate"), "said from where it stands");
+}));
+
+test("after two asks an acquaintance never answered, it is not named for those items and no trading is drawn", onClock(async (clock, t) => {
+  const { planner, chat } = doorShort(t);
+  planner.reply({ objective: "ask Theo for a door", for: "trading" }, { objective: "ask Theo for a door again", for: "trading" }, { objective: "gather stone" });
+  chat.reply(OPENING, OPENING);
+  // Each silent talk has its own wait: the second goal input follows the first miss, the third the refusal.
+  assert.match(await goalInput(clock, planner, 2), /ask Theo \(/u, "one silence is a miss: still named");
+  assert.doesNotMatch(await goalInput(clock, planner, 3), /trade for|feel most like [^.]*trading/u);
+}));
+
+test("a player is offered what they said they need, and asked for what the objective names, never for the house's materials, which stay in the offer", onClock(async (clock, t) => {
+  for (const [objective, intent] of [
+    ["trade my bread with Steve", /You came to offer them your bread: they said they need it/u],
+    ["trade with Steve", /You came to offer them your bread: they said they need it/u],
+    ["trade Steve for iron ingots", /You came to trade: ask for iron_ingot, offer some of 10 bread, 5 oak_planks/u],
+  ] as const) {
+    const { planner, chat, agent, runtime } = doorShort(t);
+    runtime.snapshot = { ...runtime.snapshot, players: [...runtime.snapshot.players, { username: "Steve", position: { x: 5, y: 64, z: 0 } }], inventory: [{ name: "bread", count: 10 }, { name: "oak_planks", count: 5 }] };
+    runtime.notes.push(memoryNote({ kind: "relation", relation: withSaid(newRelation("Steve", Date.now(), 0), [], [{ item: "bread", count: 3 }], Date.now()) }));
+    (agent as unknown as { lastHeard: Map<string, number> }).lastHeard.set("steve", monotonicNow());
+    planner.reply({ objective, for: "trading" });
+    chat.reply({ ...OPENING, to: ["Steve"] });
+    await clockUntil(clock, () => chat.requests.length >= 1, 90_000);
+    assert.match(JSON.stringify(chat.requests[0]), intent, objective);
+  }
+}));
+
+test("a player in reach keeps today's line beside the one naming an acquaintance", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 30, y: 64, z: 0 } }, { username: "Steve", position: { x: 5, y: 64, z: 0 } }] };
+  // No block or recipe for any house material: nothing of the house is worth a trade here, so only the failed get is wanted.
+  runtime.dropSources = {};
+  runtime.notDropped = new Set([...runtime.notDropped, "spruce_stairs", "spruce_slab", "oak_planks", "oak_log", "oak_door", "cobblestone"]);
+  runtime.notes = acquaintanceNotes("Theo");
+  const { agent, planner, action } = agentFor(t, runtime, { goal: "Forge an iron kit.", settings: noChanceTalkSettings() }, talkOptions({ otherAgents: others("Theo"), random: () => 0 }));
+  (agent as unknown as { lastHeard: Map<string, number> }).lastHeard.set("steve", monotonicNow());
+  planner.reply({ objective: "get 3 iron_ingot" }, { objective: "gather wood" });
+  action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
+  const prompt = await goalInput(clock, planner, 2);
+  assert.match(prompt, /trade for iron_ingot you could not get: ask Steve what they would want for it \(you carry 10 bread\)/u);
+  assert.match(prompt, /trade for 3 iron_ingot \(you could not get it\): ask Theo \(you have no strong feeling about Theo; 30 blocks away, talked 0 min ago; not known whether they have iron_ingot\); you could give 10 bread/u);
 }));
 
 const tradePlaces = (agent: Agent): TradePlaces => (agent as unknown as { tradePlaces: TradePlaces }).tradePlaces;
@@ -409,7 +501,8 @@ test("8b: the distance is said in whole blocks from a position between blocks", 
   chat.reply(reply("Let me see."), { gist: "Read an offer." });
   await agent.handle(say("Vex", "Ayla, my offer stands"));
   await clockUntil(clock, () => chat.requests.length > 0);
-  assert.match(chat.requests[0]?.[1]?.content ?? "", /Vex is 41 blocks away \(at 40 64 0\)\./u);
+  // 39.7 and 0.7 blocks apart: 40 straight, rounded, as the players list prints it.
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Vex is 40 blocks away \(at 40 64 0\)\./u);
 }));
 
 test("8b: a trading order from a bot out of sight is taken when it told its place, and refused without one", onClock(async (clock, t) => {
@@ -436,8 +529,9 @@ test("8b: a bot out of sight and unlisted is offered as a trade partner for a fa
     await clockUntil(clock, () => built.planner.requests.length >= 2);
     return JSON.stringify(built.planner.requests[1]);
   };
-  assert.match(await askedFor(true), /ask Theo/u);
-  assert.doesNotMatch(await askedFor(false), /ask Theo/u);
+  // The goal line names acquaintances only (wild trade): a told place shows in trading being open to the draw.
+  assert.match(await askedFor(true), /feel most like [^.]*trading items with someone/u);
+  assert.doesNotMatch(await askedFor(false), /feel most like [^.]*trading/u);
 }));
 
 test("8b: an agreed trade with a far bot whose place is told says how far it is in the block, once it is agreed", onClock(async (clock, t) => {

@@ -1,22 +1,23 @@
 import { z } from "zod";
 import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { bareStepAnswer } from "./bare-step-answer.ts";
+import { tradeAnswer } from "./trade-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { TEMPLATES } from "./building/templates.ts";
-import type { ChatModel } from "./chat-model.ts";
+import type { ChatModel, CompleteOptions } from "./chat-model.ts";
 import { placedRequest } from "./chat-place.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
-import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
-import { askFieldsInstructions, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
+import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type AskAnswer, type AskAnswerInput, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type PickOfferInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
+import { askAnswerPrompt, askFieldsInstructions, describeAsk, describeOffers, parseAsks, parseGistPartners, pickOfferPrompt, readAskAnswer, readPick, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
-import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold } from "./chat-reply-checks.ts";
+import { speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
+import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, OrderSendBacks, remarkSaidAsTalk } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
@@ -95,15 +96,15 @@ export class LlmMind implements Mind {
    * token), sent as one text that every repair round repeats; the first reply teaches the calibration. The lane and the
    * order of the call come from its tier, and for the chat tier from the line (`tierCall`, `model-lanes.ts`).
    */
-  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; readonly decidesSituation?: boolean } = {}): Promise<T> {
-    const { line, badReplyFallback, event, decidesSituation } = extras;
+  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; readonly decidesSituation?: boolean; /** An opening the bot's work waits for. */ readonly need?: boolean; readonly notices?: Pick<CompleteOptions, "queued" | "granted"> } = {}): Promise<T> {
+    const { line, badReplyFallback, event, decidesSituation, need = false, notices } = extras;
     const tokens = budgetFor(tier, this.calibration.window(model.name));
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], tokens, this.calibration.charsPerToken(model.name));
     const budget: PromptBudgetUse = { tokens, estimated: fitted.estimated, shrunk: fitted.shrunk, overBudget: fitted.overBudget };
     const condition = parts.find((part) => part.key === "condition")?.render(0);
     const learn = (promptTokens: number | null, contextTokens: number | null) => this.calibration.learn(model.name, system.length + fitted.text.length, promptTokens, contextTokens);
     // The lane and the order of this call go with every round of it (`model-ask.ts` knows none), as does "never taken back" for the call that decides a situation.
-    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, { ...tierCall(tier, line), ...(decidesSituation === true ? { keep: true } : {}) }) };
+    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, { ...tierCall(tier, line, { need }), ...(decidesSituation === true ? { keep: true } : {}), ...notices }) };
     return ask(laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...call, budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn, badReplyFallback });
   }
 
@@ -127,8 +128,8 @@ export class LlmMind implements Mind {
     const canWait = input.canWait ?? true;
     const parts = chatParts(input, canWait, this.localizedChat);
     const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
-    let capSentBack = false;
     const typeHold = new MessageTypeHold();
+    const orderSendBacks = new OrderSendBacks(input, typeHold);
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
     // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
@@ -136,7 +137,7 @@ export class LlmMind implements Mind {
     let claimed: boolean | undefined;
     const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
     return this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true), parts, signal, (json) => {
-      const reply = chatReplySchema.parse(json);
+      let reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
       // Not addressed and no conversation going on: hers only when read as spoken to everyone around, and not when the
       // history shows it answering someone else (bench 2026-10-09: "yeah, restarting now" after Bob asked the speaker,
@@ -159,15 +160,12 @@ export class LlmMind implements Mind {
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
       const notHers = listenerHold.check(reply.route, to, speaksToHer);
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
+      reply = remarkSaidAsTalk(input, reply, typeHold.type); // before every check below: each reads it as talk
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
-      const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
-      if (atCap !== null) {
-        capSentBack = true;
-        throw new SendBack(atCap, "order-cap");
-      }
+      orderSendBacks.check(reply.route, reply.type, carriesTrade(input, reply));
       // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
-      // though the rule says so). The model judges its own line, in the language it wrote it.
-      if (reply.route === "act" && reply.starts_now === false) {
+      // though the rule says so). The model judges its own line, in the language it wrote it. A refused one (no trade) starts nothing.
+      if (reply.route === "act" && reply.starts_now === false && (input.orderRefusal === undefined || carriesTrade(input, reply))) {
         throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`, "starts-now-false");
       }
       const acts = reply.route === "act" || reply.route === "later";
@@ -214,6 +212,9 @@ export class LlmMind implements Mind {
       // The carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers, plan 2026-12-19-day-dig-in Task 9).
       const bare = bareStepAnswer(reply.step);
       if (bare !== null) return bare.kind === "done" ? this.finishDone(input, bare.text) : { kind: "give_up", reason: bare.text };
+      // Before every send-back: a walk read as the trade must not be refused as a walk that failed lately.
+      const traded = tradeAnswer(reply.step, input.tradeHint);
+      if (traded !== null) return { kind: "trade", ...traded, thought: reply.thought };
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
         if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error, offeredUsage)}`);
@@ -299,7 +300,22 @@ export class LlmMind implements Mind {
     return this.ask("narrate", this.models.chat, narrateSystemPrompt(input.persona), narrateParts(input, news, tell), signal, (json) => narrateReplySchema.parse(json).say);
   }
 
-  async openConversation(input: OpeningInput, signal: AbortSignal): Promise<OpeningDecision> {
+  async answerAsk(input: AskAnswerInput, signal: AbortSignal): Promise<AskAnswer> {
+    // Another agent's line in the queue (priority 2): the asker waits 90 s for it. An unreadable answer is a no.
+    return this.ask("chat", this.models.chat, askAnswerPrompt(personaPrompt(input.persona)), requestParts(describeAsk(input)), signal, readAskAnswer, { line: { fromAgent: true, addressed: false }, badReplyFallback: { yes: false, give: [], get: [], first: "me" } });
+  }
+
+  async pickOffer(input: PickOfferInput, signal: AbortSignal): Promise<{ readonly pick: string }> {
+    const names = input.offers.map((offer) => offer.name);
+    return this.ask("chat", this.models.chat, pickOfferPrompt(personaPrompt(input.persona)), requestParts(describeOffers(input)), signal, (json) => {
+      const written = readPick(json);
+      const pick = written === "" ? "" : names.find((name) => name.toLowerCase() === written.toLowerCase());
+      if (pick === undefined) throw new SendBack(`pick one of ${names.join(", ")}, or "" for none`, "pick-not-offered");
+      return { pick };
+    }, { line: { fromAgent: true, addressed: false }, badReplyFallback: { pick: "" } });
+  }
+
+  async openConversation(input: OpeningInput & Pick<CompleteOptions, "queued" | "granted">, signal: AbortSignal): Promise<OpeningDecision> {
     return this.ask("conversation", this.models.chat, openingSystemPrompt(input.persona, this.localizedChat, input.relations !== undefined), requestParts(describeOpening(input, this.localizedChat)), signal, (json) => {
       const reply = openingReplySchema.parse(json);
       // A line is heard as spoken to someone only when it names them (ADR-017): a nameless opening reaches nobody.
@@ -312,7 +328,7 @@ export class LlmMind implements Mind {
         }
       }
       return { open: reply.open, to: addressees(reply.to), topic: reply.topic.trim(), length: reply.length, say: reply.say.trim(), ...(input.relations !== undefined && parseAsks(reply.asks_of, reply.asks_what)) };
-    });
+    }, { need: input.intent !== undefined, notices: { queued: input.queued, granted: input.granted } });
   }
 
   async sumUpConversation(input: GistInput, signal: AbortSignal): Promise<Gist> {

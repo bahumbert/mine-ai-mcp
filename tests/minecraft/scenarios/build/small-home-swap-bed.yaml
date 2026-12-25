@@ -1,0 +1,66 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: small-home-swap-bed
+tags: [acceptance]
+description: >-
+  The real Agent builds a small home (the build skill, template small-home-europe, asked by a scripted model) from the 26
+  full blocks it carries, then places a white bed by place_block with no cell given: the bot's own rule puts both halves in the
+  furniture row (world z door + 2). Then, with a birch door and an oak sign it is given, the same step hangs both, and 48 oak
+  planks are carried. improve_house, asked by a scripted model, swaps the walls and roof for the planks. Witnesses: B the
+  shell is built; the bed's two halves are in row z=2; P every wall and roof cell holds an oak plank; F the bed, the door and
+  the sign still stand; N the bot is neither inside a wall or roof cell nor standing on one. Not proven: the model's own
+  choice to build or to swap (it is scripted).
+  Spec 2026-12-24-small-homes D3; plan 2026-12-24-small-homes-w2 task 10c.
+
+# The arena is the one of small-home-at-hand.yaml: the ground is grass at y -61, the bot stands at y -60. Its regions,
+# plots and claims are in temporary storage: each run starts with none.
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "fill -16 -60 -8 16 -40 24 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-16, -61, -8], to: [16, -61, 24] }
+  # The two-high rise, inside the home plot (x -4..4, z 2..10).
+  - fill: { block: dirt, from: [-4, -60, 8], to: [-3, -59, 9] }
+  # A small tree inside the levelled box of the home plot (z 5..10): leaves over a three-high trunk.
+  - fill: { block: oak_leaves, from: [3, -58, 5], to: [4, -57, 6] }
+  - fill: { block: oak_log, from: [3, -60, 5], to: [3, -58, 5] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      # The first item is held. The 26 full blocks the house is built from: 12 dirt, 8 cobblestone, 6 netherrack.
+      - { item: iron_shovel, count: 1 }
+      # The site's levelling carries the tool of every kind of block it digs (`toolsMissing`, `level-zone.ts`): a hoe for the
+      # tree's leaves and an axe for its trunk. Without one it fetches a wooden one; the only logs of the scene stand in the
+      # bot's own plot, which collecting refuses.
+      - { item: iron_hoe, count: 1 }
+      - { item: iron_axe, count: 1 }
+      - { item: dirt, count: 12 }
+      - { item: cobblestone, count: 8 }
+      - { item: netherrack, count: 6 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/small-home-swap.ts, --without-runtime]
+
+params:
+  # The door's lower cell, arena-local: the feet level of the bot, as in small-home-at-hand.yaml. The bed gets no cell: place_block
+  # picks it, in the furniture row (z 8, two blocks behind the door's lower cell).
+  template: small-home-europe
+  door: { x: 0, y: -60, z: 6 }
+  facing: north
+  stopInRoof: false
+
+# Measured (6 runs at 20 tps, 6 at 10 tps): the swap 2060-2350 server ticks; the whole run 130 s at 20 tps, 224 s at 10 tps.
+# Bounds (`drivers/small-home-swap.ts`): listening 200, the swap 9400 (4 times 2350). The goal timeout is in game seconds
+# (20 server ticks a second): 4 times the longest run (about 2650 ticks), 530.
+goal:
+  kind: all
+  timeout: 530
+  goals:
+    - { kind: completion, who: Actor }

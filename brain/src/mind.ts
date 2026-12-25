@@ -126,6 +126,8 @@ export interface ChatInput {
   readonly unreadLines?: number;
   /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. */
   readonly speakerOrders?: { readonly open: number; readonly max: number };
+  /** Set when the mood roll turned the speaker's orders down (plan 2026-12-25-vg1-talk T7): what an "act" or "later" reply goes back with. */
+  readonly orderRefusal?: string;
   /** What the agent is doing now, e.g. `idle` or `follow StarOr1 at 3 blocks`. */
   readonly activity: string;
   /** Places the agent knows, oldest first. */
@@ -191,6 +193,8 @@ export interface ChatDecision {
   readonly trade?: TradeDecision;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
+  /** The id of the done trade the line's trade restated, and was removed for: its request is that trade again, no order (vg1c Ayla). */
+  readonly restatesDone?: string;
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */
   readonly asksOf?: readonly string[];
   readonly asksWhat?: string;
@@ -235,8 +239,15 @@ export interface StepRecord {
   readonly sendAgain?: true;
   readonly unconfirmed?: true;
   readonly site?: string;
-  /** The skill the step ran; not shown to the model. */
-  readonly skill?: Step["skill"];
+  /** The skill the step ran (`trade`: the ask a step hint offered); not shown to the model. */
+  readonly skill?: Step["skill"] | "trade";
+  /** The trade hint a short fetch was given (`trade-step-hint.ts`): shown to the model after the detail, never part of it. */
+  readonly hint?: string;
+}
+
+/** A step's detail as the model reads it: its own text, then its trade hint when it has one (`describeStepLines`, the log). */
+export function stepDetailWithHint(record: Pick<StepRecord, "detail" | "hint">): string {
+  return record.hint === undefined ? record.detail : `${record.detail}; ${record.hint}`;
 }
 
 /** How long a failed step is remembered, and how many failures in that time refuse it (owner, 2026-10-10: one retry). */
@@ -338,11 +349,21 @@ export interface WorkInput {
   readonly refused?: Map<string, number>;
   /** Caller-owned one-time corrections; omitted by direct callers that use the mind's objective memory. */
   readonly sentBackSteps?: Set<string>;
+  /** The objective's unused step hint: what makes a `trade` answer (`trade-answer.ts`); absent: there is none. */
+  readonly tradeHint?: TradeHintOpen;
 }
 
-/** The work tier's answer: the next step, or the objective is over. */
+/** The bots a step hint named, and whether the next answer is the first since. */
+export interface TradeHintOpen {
+  readonly names: readonly string[];
+  readonly next: boolean;
+}
+
+/** The work tier's answer: the next step, a trade asked in its place, or the objective is over. */
 export type WorkDecision =
   | { readonly kind: "step"; readonly step: Step; readonly thought: string }
+  /** The trade a step hint offered, asked of `player` in place of the fetch; `walk`: written as a walk to them. */
+  | { readonly kind: "trade"; readonly player: string; readonly walk: boolean; readonly thought: string }
   | { readonly kind: "done"; readonly summary: string }
   /** Impossible, unclear, or it does not know how: the character says why. */
   | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
@@ -454,6 +475,8 @@ export interface OpeningInput {
   readonly lastFailed: { readonly objective: string; readonly reason: string } | null;
   /** Social, partner out of earshot: the line is shouted to call them over. */
   readonly calling: boolean;
+  /** Social, talk held from where the character stands: nobody walks or is called over. */
+  readonly fromHere?: boolean;
   /** One summary line per nearby partner, with what they said they have against what the objective lacks. */
   readonly relations?: readonly string[];
   /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. */
@@ -494,8 +517,43 @@ export interface Gist {
   readonly partners: readonly GistPartner[];
 }
 
+/** What a bot asked by another's ask to anyone is told (plan 2026-12-24-wild-trade Task 15b). */
+export interface AskAnswerInput {
+  readonly persona: Persona;
+  readonly asker: string;
+  readonly want: readonly string[];
+  readonly offer: readonly ItemCount[];
+  readonly bag: BotSnapshot["inventory"];
+  /** What the answering bot's own running objective lacks. */
+  readonly lacks: readonly string[];
+  /** Its record of the asker, as the relations write it. */
+  readonly opinion: string;
+  /** How far the asker is, by sight or by the place on the ask. */
+  readonly where: string;
+}
+
+/** Yes or no to an ask to anyone; the items and who hands over first from the answering bot's side. */
+export interface AskAnswer {
+  readonly yes: boolean;
+  readonly give: readonly ItemCount[];
+  readonly get: readonly ItemCount[];
+  readonly first: "me" | "them";
+}
+
+/** The yeses to my ask to anyone, each written out: its terms, my record of the bot and how far it is (Task 15c). */
+export interface PickOfferInput {
+  readonly persona: Persona;
+  /** What I asked for. */
+  readonly want: readonly string[];
+  readonly offers: readonly { readonly name: string; readonly line: string; readonly opinion: string; readonly where: string }[];
+}
+
 /** The thinking part of an agent (ADR-008, ADR-011). Code around it only runs the skills it picks. */
 export interface Mind {
+  /** Chat tier: whether this bot wants the trade another asks everyone for, and on what terms. */
+  answerAsk(input: AskAnswerInput, signal: AbortSignal): Promise<AskAnswer>;
+  /** Chat tier: which of the yeses to my ask to accept: its bot's name, or "" for none. */
+  pickOffer(input: PickOfferInput, signal: AbortSignal): Promise<{ readonly pick: string }>;
   signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]>;
   /** Chat tier: fast, in character; answers and routes every message it hears. */
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;

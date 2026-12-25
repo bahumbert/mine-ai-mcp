@@ -8,9 +8,12 @@ import type { ShelterHole } from "../shelter/dig-in.ts";
 import { digShelterFlow } from "../shelter/dig-in.ts";
 import { runStep } from "../skills.ts";
 import { shelterNightOf } from "../agent/situations.ts";
-import { SHELTER_NO_NIGHT } from "../skills/dig-shelter.ts";
+import type { HomeRecord } from "../mind.ts";
+import { digShelter, SHELTER_NO_NIGHT } from "../skills/dig-shelter.ts";
+import { holding, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, RECORD, run, said, UPPER_KEY, type HomeRig } from "../shelter/home-shelter-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
 import { builtBox, homePlot, setShelterTime, shelterRuntime } from "./dig-shelter-fixture.test.ts";
+import { contextFor } from "./skill-fixtures.test.ts";
 
 test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both forms", () => {
   for (const minutes of [undefined, 1, 5, 15]) {
@@ -227,4 +230,91 @@ for (const [name, areas] of [
   assert.equal(result.status, "failed");
   assert.match(result.status === "failed" ? result.detail : "", /^no ground /u);
   assert.deepEqual(runtime.submitted, []);
+});
+
+/** Her small home with its door hung and shut at night: the record says hung, the doorway holds the door. */
+function hungHome(options: Parameters<typeof homeRig>[0] = {}) {
+  const r = homeRig(options);
+  for (const key of [LOWER_KEY, UPPER_KEY]) {
+    r.runtime.world.set(key, "oak_door");
+    r.runtime.openCells.set(key, false);
+  }
+  const kept: { home: HomeRecord } = { home: { ...RECORD, house: { ...HOUSE, hung: true } } };
+  const context = contextFor(r.runtime, { body: r.context.body, home: () => kept.home, setHome: (home) => { kept.home = home; }, ownHouses: () => [] });
+  return { r, kept, context };
+}
+
+const STAY: Parameters<typeof digShelter>[1] = { skill: "dig_shelter", home: true };
+const toDay = (r: HomeRig) => { r.runtime.snapshot = { ...r.runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5, timeOfDay: 1_000 } }; };
+const dayAfter = (r: HomeRig, ms: number) => { setTimeout(() => toDay(r), ms); };
+
+test("home:true in a hung small home walks inside and waits for day behind the door", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const { r, kept, context } = hungHome({ outside: true });
+  dayAfter(r, 40_000);
+  const result = await run(clock, r, digShelter(context, STAY), 120_000, 1_000);
+  assert.equal(result.status, "done", said(result));
+  assert.equal(said(result), "the day came; I stayed behind my shut door; resumes: 0");
+  assert.deepEqual(r.runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input), [{ ...INNER, range: 0 }]);
+  assert.deepEqual(r.runtime.submitted.filter((call) => call.tool === "raw_action"), []);
+  assert.equal(kept.home.house.hung, true, "a home with its door stays recorded hung");
+  // The next action from inside: a walk out succeeds and digs nothing.
+  const walked = await run(clock, r, runStep({ skill: "go_to", x: 20, y: 64, z: 0 }, context), 120_000, 1_000);
+  assert.equal(walked.status, "done", said(walked));
+  assert.deepEqual(r.digs(), []);
+});
+
+test("the door removed during the wait: the home is written doorless, she shuts it with blocks and digs out at day", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const { r, kept, context } = hungHome();
+  clock.after(5_000, () => { for (const key of [LOWER_KEY, UPPER_KEY]) { r.runtime.world.set(key, "air"); r.runtime.openCells.delete(key); } });
+  dayAfter(r, 40_000);
+  const result = await run(clock, r, digShelter(context, STAY), 120_000, 1_000);
+  assert.equal(result.status, "done", said(result));
+  assert.equal(said(result), "the day came and my doorway is open; resumes: 1 (my door was gone)");
+  assert.deepEqual(r.places(), [LOWER_KEY, UPPER_KEY]);
+  assert.equal(kept.home.house.hung, undefined);
+  assert.equal(r.blockAt(LOWER), "air");
+});
+
+// The night succeeded: nothing answers `failed` or names a dig (plan 2026-12-25-vg1-review-fixes RF1a, review r2 #5).
+test("a stay the day ends with the door or a wall open, or a door not loaded, is done and names no dig", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const fill = '{"skill":"build","template":"small-home-europe","own":true,"x":0,"y":64,"z":0} fills the wall';
+  for (const [name, spoil, detail] of [
+    ["door open", (r: HomeRig) => { r.runtime.openCells.set(LOWER_KEY, true); }, "the day came; my door stands open"],
+    ["wall open", (r: HomeRig) => { r.runtime.world.set("-1,64,0", "air"); }, `the day came; the wall at -1 64 0 is open; ${fill}`],
+    ["doorway not loaded", (r: HomeRig) => { for (const key of [LOWER_KEY, UPPER_KEY]) r.runtime.unloadedCells.add(key); }, "the day came; I cannot tell whether my door is shut"],
+    ["door gone", (r: HomeRig) => { for (const key of [LOWER_KEY, UPPER_KEY]) { r.runtime.world.set(key, "air"); r.runtime.openCells.delete(key); } }, "the day came and my doorway is open"],
+  ] as const) {
+    const { r, kept, context } = hungHome();
+    clock.after(20, () => { spoil(r); toDay(r); });
+    const result = await run(clock, r, digShelter(context, STAY), 120_000, 1_000);
+    assert.equal(result.status, "done", `${name}: ${said(result)}`);
+    assert.equal(said(result), `${detail}; resumes: 0`, name);
+    assert.deepEqual([r.places(), r.digs()], [[], []], name);
+    assert.equal(kept.home.house.hung, name === "door gone" ? undefined : true, name);
+    // The next action from there: a walk out succeeds and digs nothing.
+    const walked = await run(clock, r, runStep({ skill: "go_to", x: 20, y: 64, z: 0 }, context), 120_000, 1_000);
+    assert.equal(walked.status, "done", `${name}: ${said(walked)}`);
+    assert.deepEqual(r.digs(), [], name);
+  }
+});
+
+test("a stay whose doorway is not loaded does not call the door shut: failed naming the dig", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const { r, context } = hungHome();
+  for (const key of [LOWER_KEY, UPPER_KEY]) r.runtime.unloadedCells.add(key);
+  const result = await run(clock, r, digShelter(context, STAY), 120_000, 1_000);
+  assert.equal(said(result), 'my door at 0 64 0 is not in a loaded chunk: I cannot tell that it is shut; dig in with {"skill":"dig_shelter"} instead; resumes: 0');
+});
+
+test("a stay begun by day ends at its minutes; a walk in a held body refuses is sent again", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const { r, context } = hungHome();
+  toDay(r);
+  let held = 1;
+  intercept(r, (tool) => (tool === "navigate" && held-- > 0 ? holding() : null));
+  const result = await run(clock, r, digShelter(context, { ...STAY, minutes: 1 }), 180_000, 1_000);
+  assert.equal(said(result), "the time in my small home ended; I am inside behind my shut door; resumes: 0");
 });

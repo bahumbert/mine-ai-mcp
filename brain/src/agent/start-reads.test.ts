@@ -65,7 +65,7 @@ function startCalls(runtime: FakeRuntime, fail: Partial<Record<StartCall, (turn:
   // The memory's query is the only one that joins several kinds of notes.
   runtime.queryBotData = async (sql) => {
     if (sql === shelterSql) turn("shelter");
-    else if (sql.includes("UNION ALL")) turn("memory");
+    else if (sql.includes(" UNION ")) turn("memory");
     return query(sql);
   };
   runtime.protectedRegions = async () => { turn("areas"); return areas(); };

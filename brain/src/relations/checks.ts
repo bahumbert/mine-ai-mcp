@@ -37,6 +37,8 @@ export interface CheckInput {
   readonly givenOutside?: ReadonlyMap<string, number>;
   /** Payments held for ended trades (`heldOwed`): kept from every partner but the one they came from, as the give itself keeps them. */
   readonly held?: readonly OwedItem[];
+  /** What my unanswered offers to players name: a player pays on what was said, so a bot is not promised the same items. */
+  readonly offered?: readonly OwedItem[];
 }
 
 /** What other trades I already promised and have not handed over, per item. */
@@ -45,14 +47,14 @@ function promisedOf(trades: readonly Trade[], item: string, except: string | und
     .flatMap((t) => t.give).filter((g) => g.item === item).reduce((sum, g) => sum + g.count, 0);
 }
 
-/** The payments held for ended trades of an item, kept from every partner but the speaker: a count and who handed them over. */
-function heldPaymentsOf(held: readonly OwedItem[], item: string, speaker: string): { readonly count: number; readonly partners: string } {
-  const kept = held.filter((h) => h.item === item && h.partner.toLowerCase() !== speaker.toLowerCase());
+/** Of the entries of an item, those of every partner but the speaker: a count and whose they are. */
+function othersOf(entries: readonly OwedItem[], item: string, speaker: string): { readonly count: number; readonly partners: string } {
+  const kept = entries.filter((h) => h.item === item && h.partner.toLowerCase() !== speaker.toLowerCase());
   return { count: kept.reduce((sum, h) => sum + h.count, 0), partners: [...new Set(kept.map((h) => h.partner))].join(", ") };
 }
 
 /** The inputs that say what I hold of an item for a deal with the speaker: the check's own, and the offer line's. */
-export type HoldsInput = Pick<CheckInput, "speaker" | "snapshot" | "trades" | "givenOutside" | "held">;
+export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
 
 /** My open trade with the speaker when it is a proposal I made that they have not answered: an accept or a propose replaces it. */
 export function answeredWith(trades: readonly Trade[], speaker: string): Trade | undefined {
@@ -62,26 +64,30 @@ export function answeredWith(trades: readonly Trade[], speaker: string): Trade |
 
 /**
  * What I hold of one item for a deal with the speaker. `free` is what I may hand over now: carried, plus what the partner
- * took outside a hand-off, less what other trades promised and held payments; the one count of the decision check and of the
- * offer line (`offerLine`), so the two never disagree. `carried` includes `given`: what the partner took outside a hand-off.
+ * took outside a hand-off, less what other trades promised, held payments and what I offered a player; the one count of the
+ * decision check and of the offer line (`offerLine`), so the two never disagree. `carried` includes `given`: what the
+ * partner took outside a hand-off.
  */
-export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly free: number } {
+export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly offered: { readonly count: number; readonly partners: string }; readonly free: number } {
   const given = i.givenOutside?.get(item) ?? 0;
   const carried = carriedOf(i.snapshot.inventory, item) + given;
   const promised = promisedOf(i.trades, item, answered?.id);
-  const held = heldPaymentsOf(i.held ?? [], item, i.speaker);
-  return { carried, given, promised, held, free: carried - promised - held.count };
+  const held = othersOf(i.held ?? [], item, i.speaker);
+  const offered = othersOf(i.offered ?? [], item, i.speaker);
+  return { carried, given, promised, held, offered, free: carried - promised - held.count - offered.count };
 }
 
-function whatIsWrongWithMySide(i: CheckInput, answered: Trade | undefined): string | null {
-  for (const { item, count } of i.decision.give) {
-    const { carried, promised, held, free } = holdsOf(i, item, answered);
+/** Why `give` is more than what is free for the speaker, in the words the model reads; null when every item of it is free. */
+export function sideShortfall(i: HoldsInput, give: readonly ItemCount[], answered: Trade | undefined, accepting: boolean): string | null {
+  for (const { item, count } of give) {
+    const { carried, promised, held, offered, free } = holdsOf(i, item, answered);
     if (free < count) {
       // An accept cannot change the offer's terms, so the model is told what it may propose instead (a counter-offer).
-      const hint = i.decision.action === "accept" && free > 0 ? `: you may propose ${free} instead` : "";
+      const hint = accepting && free > 0 ? `: you may propose ${free} instead` : "";
       const promisedPart = promised > 0 ? `, ${promised} of them promised in other trades` : "";
       const heldPart = held.count > 0 ? `, ${held.count} of them ${held.partners} handed over for a trade that ended, not given back` : "";
-      return `you carry ${carried} ${item}${promisedPart}${heldPart}, not ${count}${hint}`;
+      const offeredPart = offered.count > 0 ? `, ${offered.count} of them offered to ${offered.partners} and not answered yet` : "";
+      return `you carry ${carried} ${item}${promisedPart}${heldPart}${offeredPart}, not ${count}${hint}`;
     }
   }
   return null;
@@ -121,7 +127,7 @@ export function checkTradeDecision(i: CheckInput): string | null {
   const answered = answeredWith(i.trades, i.speaker);
   if (mine !== undefined && answered === undefined) return `you already have a trade open with ${i.speaker} (${mine.state}): finish or cancel it first`;
   if (open.length - (answered === undefined ? 0 : 1) >= i.maxOpenTrades) return `you already have ${open.length} trades open, the most at once`;
-  return whatIsWrongWithMySide(i, answered) ?? whatIsWrongWithRoom(i);
+  return sideShortfall(i, d.give, answered, d.action === "accept") ?? whatIsWrongWithRoom(i);
 }
 
 export interface ProposalState {

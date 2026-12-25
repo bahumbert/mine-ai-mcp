@@ -39,10 +39,11 @@ export class BuildWalkWatch {
 
 /**
  * The request of one build attempt with its routes watched: a walk to and fro aborts the request's stop signal with
- * the two columns, so every stop path of the build ends it as it ends on a caller's stop. `done` is the build's own
- * progress count; the route's placements and digs are counted here. In the air or in water (a bob) nothing is counted.
+ * what was counted, so every stop path of the build ends it as it ends on a caller's stop; `looped` says that it did.
+ * `done` is the build's own progress count; the route's placements and digs are counted here. In the air or in water
+ * (a bob) nothing is counted.
  */
-export function watchWalk(bot: Bot, request: BuildRequest, done: () => number): BuildRequest {
+export function watchWalk(bot: Bot, request: BuildRequest, done: () => number): { readonly request: BuildRequest; looped(): boolean } {
   const watch = new BuildWalkWatch();
   const loop = new AbortController();
   const stopSignal = request.stopSignal ? AbortSignal.any([request.stopSignal, loop.signal]) : loop.signal;
@@ -52,9 +53,10 @@ export function watchWalk(bot: Bot, request: BuildRequest, done: () => number): 
     const found = watch.stood(bot.entity.position.x, bot.entity.position.z, done() + routeChanges);
     if (found === null) return;
     const { a, b } = found;
-    loop.abort(`walked to and fro between columns ${a.x},${a.z} and ${b.x},${b.z} ${ENTRIES_OF_A_LOOP} times with nothing placed or dug`);
+    // What was counted only: the next step depends on who asked for the build.
+    loop.abort(`walked to and fro: entered column ${a.x},${a.z} ${ENTRIES_OF_A_LOOP} times, last from ${b.x},${b.z}, with nothing placed or dug`);
   };
-  return {
+  const watched: BuildRequest = {
     ...request,
     stopSignal,
     route: async (options) => {
@@ -76,4 +78,6 @@ export function watchWalk(bot: Bot, request: BuildRequest, done: () => number): 
       }
     },
   };
+  // The walk's stop only when it came first: after a caller's stop the build ends with the caller's reason.
+  return { request: watched, looped: () => loop.signal.aborted && stopSignal.reason === loop.signal.reason };
 }

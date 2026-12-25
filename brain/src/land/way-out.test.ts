@@ -50,7 +50,7 @@ const farmPlotRow = (regionId: number, owner: string): ProtectedArea => ({
 
 // The clearance the way out names: the clashing plot's half, the new plot's half and one block between (a farm's half 6
 // beside a normal home's 10: 17; a small plot beside a normal one: 15; small beside small: 9). A row that is a starter's
-// 9 x 9 plot is only built away from: a starter cannot be improved yet (task 2c, spec D7).
+// 9 x 9 plot is only built away from: improving a starter makes no room for a second house (spec D7).
 const CLEARANCE_CASES = [
   { name: "a normal old home beside an own farm: 17", row: farmPlotRow(3, "Ayla"), small: undefined, way: "improve or build your home at least 17 blocks from #3" },
   { name: "a small starter home beside an own normal plot: 15", row: plotRow(3, "Ayla"), small: true as const, way: "improve or build your home at least 15 blocks from #3" },

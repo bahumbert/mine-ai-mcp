@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
 import { readBlockBox } from "./building/read-block-box.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
-import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
+import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, seenMaterialsSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
@@ -23,6 +21,7 @@ import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-s
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
 import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runtime-surface.ts";
+import { newToolClient } from "./runtime-tool-client.ts";
 import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds as CoreCraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool as CoreForegroundTool, ItemCount, PlayerMessage as CorePlayerMessage, PlotRequest, Position, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
 import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
@@ -109,6 +108,12 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   /** Source places with transport and SQL-limit evidence; an explicit dimension reuses the caller's snapshot. */
   readSeenPlaces(block: string, from: Position, beyond: number, limit: number, dimension?: string): Promise<KnowledgeRead<SeenBlock>>;
   /**
+   * Which of these blocks the frontier map saw in the explored chunks of `dimension` (default: the one she is in) within
+   * `within` blocks of `from`, by name; null when the read failed or an id is no Minecraft id, never "none seen" (a failed
+   * read must not read as an absence).
+   */
+  seenMaterials(blocks: readonly string[], from: Position, within: number, dimension?: string): Promise<readonly string[] | null>;
+  /**
    * The explored chunks (in the dimension she is in) a straight line from `from` to `to` crosses, and their mean surface water share
    * (0..1, the bot data's frontier map); null when it crosses none it has explored.
    */
@@ -191,25 +196,7 @@ export const BOX_HALF_HEIGHT = 3;
 /** The runtime contract's longest rationale (`rationaleSchema` in src/server/mcp.ts); a longer one fails the whole call. */
 const MAX_RATIONALE = 200;
 
-/**
- * An output-schema validator that accepts every reply. The SDK client builds one AJV validator per listed tool's
- * output schema at `listTools` (`client/index.js:535`, used only by `callTool`, `:108`): ~1.2 GB and 13 s per Client for
- * the runtime's catalog (spec 2026-10-25-memory-per-bot, measured with `.agent/scripts/ops/mcp-tools-mem.ts`). The
- * server already checks each output against its schema (`McpServer.validateToolOutput`, `sdk/dist/esm/server/mcp.js:132,185`)
- * and the brain reads every reply through its own zod schemas (`callOnce` and each method's schema). The SDK's other
- * check, a tool with an output schema answering without structured content, does not use the validator and stays.
- * `src/server/mcp-client-options.ts` holds the same three lines for `src/` (the brain imports nothing from there).
- */
-const ACCEPT_ANY_OUTPUT: jsonSchemaValidator = {
-  getValidator<T>(): JsonSchemaValidator<T> {
-    return (input) => ({ valid: true, data: input as T, errorMessage: undefined });
-  },
-};
-
-/** The MCP client every brain connection uses (a first connection and each reconnect): no output-schema validators. */
-export function newToolClient(clientName: string): Client {
-  return new Client({ name: clientName, version: "0.1.0" }, { jsonSchemaValidator: ACCEPT_ANY_OUTPUT });
-}
+export { newToolClient } from "./runtime-tool-client.ts";
 
 /** {@link BotRuntime} over one mine-ai-mcp host's Streamable HTTP endpoint (ADR-002: one MCP connection per bot). */
 /** The part of the MCP client the runtime client uses; tests give a fake. */
@@ -407,6 +394,17 @@ export class McpBotRuntime implements BotRuntime {
 
   async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
     return readSeenPlaces((sql) => this.readQueryBotData(sql), block, from, beyond, limit, dimension ?? await this.dimensionNow());
+  }
+
+  async seenMaterials(blocks: readonly string[], from: Position, within: number, dimension?: string): Promise<readonly string[] | null> {
+    try {
+      const sql = seenMaterialsSql(blocks, from, within, dimension ?? await this.dimensionNow());
+      if (sql === null) return null;
+      const read = await this.readQueryBotData(sql);
+      return read.complete ? read.values.map((row) => String(row[0])) : null;
+    } catch {
+      return null;
+    }
   }
 
   async waterAlong(from: Position, to: Position, dimension?: string): Promise<WaterShare | null> {

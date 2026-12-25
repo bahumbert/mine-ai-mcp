@@ -219,11 +219,11 @@ export function farmPromptFacts() {
   const facts = {
     now: Date.parse(now), snapshot: { ...runtime.snapshot, inventory: ["iron_sword", "iron_pickaxe", "iron_axe"].map((name) => ({ name, count: 1 })), foods: [{ name: "bread", count: 8, points: 5, saturation: 6 }] },
     farms: memory.farms, nearMinutes, unfinished: { kind: "small medieval house", site: { door: { x: 5, y: 64, z: 5 }, facing: "north" as const }, part: 1 }, ownHome: false,
-    houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null,
+    temporaryHouse: null,
   };
   const families = ["sword", "pickaxe", "axe"];
   const snapshot = { ...facts.snapshot, inventory: facts.snapshot.inventory.map((stack, index) => ({ ...stack, families: [families[index]!] })) };
-  const opportunities = findOpportunities({ ...facts, snapshot }, ["farming"], caringNeeds({ snapshot, ownHome: false, unfinished: true, smallHouse: [], carriedBlocks: [], ranged: null }, 1));
+  const opportunities = findOpportunities({ ...facts, snapshot }, ["farming"], caringNeeds({ snapshot, ownHome: false, unfinished: true, ranged: null }, 1));
   return { places: memory.knownPlaces(), opportunities };
 }
 
@@ -459,8 +459,7 @@ export function workWorst(): WorkInput {
 function worstCaring() {
   const home = caringNeeds({
     snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null,
-    smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
-    carriedBlocks: Array.from({ length: 5 }, (_, index) => ({ name: filler(24, `block${index}`), count: 999 })),
+    starter: { template: "small-home-europe", blocks: 999, carried: 0, at: goalP50().snapshot.position, dig: { blocks: 999, layers: 99, liquid: true } },
   }, 2);
   // The gear hints at their worst: four better worn-slot entries, four craftable entries needing a table (one per slot,
   // the hand left to the weapon need), and the first armour piece once its raw iron is smelted (the feet, empty; 327
@@ -483,18 +482,18 @@ function worstCaring() {
       { slot: "off-hand" as const, item: gearName("craft3"), table: true },
     ],
   };
-  const gear = caringNeeds({ snapshot: gearSnapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1);
+  const gear = caringNeeds({ snapshot: gearSnapshot, ownHome: true, unfinished: false, ranged: null }, 1);
   const armour = gear.find((need) => need.kind === "armour_unworn")!;
   const craftable = gear.find((need) => need.kind === "gear_craftable")!;
   // The chest need at its worst: an own home with no chest in its box, and the longest craft clause (three missing items,
   // fillers of a real item name's length: the length is what the ledger measures).
   const chest = caringNeeds({
-    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
+    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null,
     chest: { item: gearName("chest0"), homeChests: 0, craft: { status: "missing_materials", missing: [0, 1, 2].map((index) => ({ item: gearName(`plank${index}`), count: 8 })) } },
   }, 1).find((need) => need.kind === "chest")!;
   // The inside light at its worst: no torch carried, the craft clause with three missing items (fillers, as the chest's).
   const light = caringNeeds({
-    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
+    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null,
     homeLight: { interiorUncovered: 3, areaUncovered: null, block: null, lightBlock: "torch", craft: `{"skill":"get_items","items":[{"item":"torch","count":8}]} gets the ${[0, 1, 2].map((index) => `8 ${gearName(`stick${index}`)}`).join(", ")} and makes them` },
   }, 1).find((need) => need.kind === "home_light")!;
   return { home: home.filter((need) => need.kind === "home" || need.kind === "bed"), armour, craftable, chest, light, gearName };
@@ -527,7 +526,7 @@ function worstPen(gate: Position, animal?: string, kinds: readonly number[] = [0
 
 /** The ranching hints the real finder makes for these pens, three minutes after their census: what the goal prompt gets. */
 function ranchingHints(snapshot: GoalInput["snapshot"], pens: readonly KnownPen[]): Opportunity[] {
-  return findOpportunities({ now: Date.parse(WORST_PEN_SEEN) + 3 * 60_000, snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, penNotes: pens }, [], []).filter((hint) => hint.activities.includes("ranching"));
+  return findOpportunities({ now: Date.parse(WORST_PEN_SEEN) + 3 * 60_000, snapshot, farms: [], unfinished: null, ownHome: true, temporaryHouse: null, penNotes: pens }, [], []).filter((hint) => hint.activities.includes("ranching"));
 }
 
 /**
@@ -647,10 +646,10 @@ export function goalWorstApart(): GoalInput {
 export function goalWorstSafety(): GoalInput {
   const { home, chest, light } = worstCaring();
   const starving = caringNeeds({
-    snapshot: { ...goalP50().snapshot, food: 0, foods: [] }, ownHome: false, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
+    snapshot: { ...goalP50().snapshot, food: 0, foods: [] }, ownHome: false, unfinished: false, ranged: null,
   }, 1).find((need) => need.kind === "food")!;
   // A night clock makes the weapon urgent by the finder's own rule; no urgency is forced by hand.
-  const weapon = caringNeeds({ snapshot: { ...goalP50().snapshot, inventory: [], combat: undefined, clock: { phase: "night", minutesUntilChange: 8 } }, ownHome: false, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1).find((need) => need.kind === "weapon")!;
+  const weapon = caringNeeds({ snapshot: { ...goalP50().snapshot, inventory: [], combat: undefined, clock: { phase: "night", minutesUntilChange: 8 } }, ownHome: false, unfinished: false, ranged: null }, 1).find((need) => need.kind === "weapon")!;
   if (weapon.urgency !== 1) throw new Error(`night weapon urgency is ${weapon.urgency}, expected 1`);
   const needs = [starving, weapon, ...[...home, chest, light].map(({ kind, urgency, basic, text }) => ({ kind, urgency, basic, text }))];
   return {

@@ -1,6 +1,8 @@
 import type { Bot } from "mineflayer";
-import { horizontalControlsToward, longestBreakDurationMs, nativeDigTicks, SWIM_UP_TICKS } from "../../navigation/index.js";
+import { Vec3 } from "vec3";
+import { horizontalControlsToward, liveBlockReader, longestBreakDurationMs, nativeDigTicks, SWIM_UP_TICKS } from "../../navigation/index.js";
 import { selectHarvestTool } from "../../navigation/mineflayer/movement-policy.js";
+import { swimCellsOf } from "../../navigation/world/swimming.js";
 import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
 import { foreignRegionAt } from "../../world/protected-regions.js";
@@ -8,6 +10,8 @@ import { airSupplyPoints, FULL_AIR_POINTS, isInWater } from "../perception/body.
 import { routeVerticalControls, swimmingRoof } from "../positioning/swim-escape.js";
 import type { Budgets } from "../state/budgets.js";
 import { AirRoute } from "../positioning/air-route.js";
+import { SIDES, solid } from "./shelter-cells.js";
+import { digLetsLavaIn } from "./unbury.js";
 
 const TICK_MS = 50;
 /** The wall clock allows this many times the tick budget, so a stopped physics clock cannot hold the body. */
@@ -79,7 +83,8 @@ export async function surface(bot: Bot, signal: AbortSignal, budgets: Budgets, m
       // The reflex digs by the body in the water, never by the route policy, so its rule against mining under water
       // does not apply here. A dig that cannot end in time is not started: the stalled ways are tried once more.
       if (roof?.diggable && route.none) {
-        const result = await digRoof(bot, roof, stop);
+        const chosen = roofToDig(bot, roof);
+        const result = await digRoof(bot, chosen, stop);
         if (result === "dug") {
           dug += 1;
           roofDig = "dug";
@@ -87,6 +92,8 @@ export async function surface(bot: Bot, signal: AbortSignal, budgets: Budgets, m
           roofDig = result;
           route.reopenClosedWays();
         }
+        // A ceiling beside the bot opens a way the ways closed so far did not know: ask for it.
+        if (result === "dug" && chosen !== roof) route.reopenClosedWays();
         signal.throwIfAborted();
       }
       try {
@@ -103,6 +110,11 @@ export async function surface(bot: Bot, signal: AbortSignal, budgets: Budgets, m
     for (const control of ["jump", "sneak", "forward", "back", "left", "right"] as const) bot.setControlState(control, false);
   }
 
+  return surfaced(bot, dug, roofDig);
+}
+
+/** What a surfacing came to, read from the body as it ends. */
+function surfaced(bot: Bot, dug: number, roofDig: RoofDig) {
   const airAfter = airSupplyPoints(bot);
   return {
     kind:
@@ -117,6 +129,24 @@ export async function surface(bot: Bot, signal: AbortSignal, budgets: Budgets, m
     roofDig,
     airAfter,
   };
+}
+
+/**
+ * The ceiling to dig: `roof`, unless its dig would let lava in and the ceiling over water beside the bot is safe and
+ * quick enough. With no such ceiling `roof` itself, lava or not: a swimmer under it drowns otherwise.
+ */
+function roofToDig(bot: Bot, roof: Roof): Roof {
+  if (!digLetsLavaIn(bot, roof.position)) return roof;
+  const column = bot.entity.position.floored();
+  const waterAt = swimCellsOf(liveBlockReader(bot));
+  for (const side of SIDES) {
+    const ceiling = bot.blockAt(new Vec3(column.x + side.x, roof.position.y, column.z + side.z));
+    if (ceiling === null || !solid(ceiling) || !ceiling.diggable) continue;
+    const { x, y, z } = ceiling.position;
+    if (waterAt(x, y - 1, z) !== "water" || foreignRegionAt(bot, ceiling.position) !== null) continue;
+    if (!digLetsLavaIn(bot, ceiling.position) && roofDigFits(bot, ceiling, selectHarvestTool(bot, ceiling)?.type ?? null)) return ceiling;
+  }
+  return roof;
 }
 
 /**

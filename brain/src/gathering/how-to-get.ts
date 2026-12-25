@@ -1,6 +1,6 @@
 // How an item is obtained, from the runtime's game data: crafted, smelted, grown, broken from a block or hunted.
 import type { BotRuntime, CraftingNeeds, DropSource, MobSource, SmeltingRecipe } from "../runtime-client.ts";
-import { carried } from "./stacks.ts";
+import { carried, type Stacks } from "./stacks.ts";
 import type { FailedGather, GatherResult } from "./gather-materials.ts";
 import { describeSources } from "./hunt-drops.ts";
 
@@ -77,6 +77,22 @@ interface RareFetch {
 /** "rare (0.5% of breaks)": how a rare drop is told. */
 export function rareNote(chance: number): string {
   return `rare (${Math.round(chance * 1000) / 10}% of breaks)`;
+}
+
+/**
+ * Says so once a rare drop has cost {@link RARE_DROP_BREAKS} blocks without being gained; null while it is still worth
+ * trying. A gain starts the count again.
+ */
+export function rareFruitless(knowledge: Knowledge, inventory: Stacks): string | null {
+  for (const fetch of knowledge.rare.values()) {
+    const now = carried(inventory, fetch.item);
+    if (now > fetch.had && fetch.had >= 0) fetch.broken = 0;
+    fetch.had = now;
+    if (fetch.broken >= RARE_DROP_BREAKS) {
+      return `broke ${fetch.broken} ${fetch.block} without gaining ${fetch.item}: it drops from ${fetch.blocks.join(", ")} but the drop is ${rareNote(fetch.chance)}, so this fetch stops here; decide whether more of it is worth the time, or do something else`;
+    }
+  }
+  return null;
 }
 
 /**

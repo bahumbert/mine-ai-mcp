@@ -23,6 +23,8 @@ export interface ProposalHost {
   readonly find: (tradeId: string) => Trade | undefined;
   readonly record: (trade: Trade, ...events: TradeEvent["event"][]) => Promise<void>;
   readonly startAgreed: (agreed: Trade, partner: string, at: Clocks, carried: BotSnapshot["inventory"]) => Promise<void>;
+  /** Why the items of my side are another trade's, though carried; null when they are free. */
+  readonly promisedElsewhere: (trade: Trade, carried: BotSnapshot["inventory"]) => string | null;
 }
 
 export class OwnProposals {
@@ -77,24 +79,40 @@ export class OwnProposals {
       const kept = this.host.ledgers.earlier.keptFrom(trade.partner, at.now);
       const covered = trade.get.every((g) => Math.min(kept.find((k) => k.item === g.item)?.count ?? 0, carried.filter((c) => c.name === g.item).reduce((n, c) => n + c.count, 0)) >= g.count);
       if (!covered) continue;
-      await this.agree(trade, at, carried, `trade: ${trade.partner} paid my proposal ${trade.id}: agreed`);
+      const taken = this.host.promisedElsewhere(trade, carried);
+      if (taken === null) await this.agree(trade, at, carried, `trade: ${trade.partner} paid my proposal ${trade.id}: agreed`);
+      else await this.endPaid(trade, at, taken);
     }
+  }
+
+  /**
+   * A partner paid my whole proposal for items another trade took: it ends holding the payment, so no work spends it and it
+   * can be given back. No score moves.
+   */
+  private async endPaid(trade: Trade, at: Clocks, taken: string): Promise<void> {
+    this.noted(null, `trade: ${trade.partner}'s deal ${trade.id} not agreed, what they paid is held for them: ${taken}`);
+    this.host.ledgers.earlier.consume(trade.partner, trade.get, at.now);
+    const paid = { ...trade, received: trade.get.map((side) => ({ ...side })), receivedAt: at.wallNow };
+    await this.host.record(cancelTrade(paid, at.wallNow, taken), "cancelled");
   }
 
   /** The proposal `propose` answered (a payment may have agreed it already) is agreed as it stands; the trade's id, or null when none was proposed. */
   async agreeAsked(id: string | null, speaker: string, at: Clocks, carried: BotSnapshot["inventory"]): Promise<string | null> {
     const trade = id === null ? undefined : this.host.find(id);
     if (trade?.state !== "proposed") return id;
-    return (await this.agree(trade, at, carried, `trade: ${speaker} asked for the gift: agreed`)).id;
+    const taken = this.host.promisedElsewhere(trade, carried);
+    // The gift stays a proposal: another trade takes its items.
+    if (taken !== null) return this.noted(id, `trade: ${speaker}'s gift ${trade.id} not agreed: ${taken}`);
+    await this.agree(trade, at, carried, `trade: ${speaker} asked for the gift: agreed`);
+    return trade.id;
   }
 
   /** A proposal of mine agreed on its own terms (it keeps its id): saved, then the give starts at once if covered or is handed to the agent. */
-  private async agree(trade: Trade, at: Clocks, carried: BotSnapshot["inventory"], line: string): Promise<Trade> {
+  private async agree(trade: Trade, at: Clocks, carried: BotSnapshot["inventory"], line: string): Promise<void> {
     this.host.log(line);
     const agreed = agreeTrade(trade, { self: this.host.self, partner: trade.partner, give: trade.give, get: trade.get, first: trade.first, now: at.wallNow });
     await this.host.record(agreed, "agreed");
     await this.host.startAgreed(agreed, trade.partner, at, carried);
-    return agreed;
   }
 
   private noted<T>(answer: T, line: string): T { this.host.log(line); return answer; }

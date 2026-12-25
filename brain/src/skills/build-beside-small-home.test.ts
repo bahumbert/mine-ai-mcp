@@ -1,0 +1,103 @@
+// What a build step meets where the bot's small home stands or is half built (review 2026-12-24 level6-fixes s5 S2, S3, S4): a normal house beside it, the small home a refused house offers, the starter of another family at its door.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { stepSchema } from "../actions.ts";
+import { runStep, type UnfinishedHouse } from "../skills.ts";
+import { SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
+import { farAway } from "./skill-fixtures.test.ts";
+import { agent, AT_DOOR, builtHome, failed, NORMAL, OFFER, partlyBuilt, site, STEP } from "./small-home-fixtures.test.ts";
+import { detailOf, fresh, noted } from "./unfinished-note-fixtures.test.ts";
+
+/** Where a refusal says the nearest clear site has its door. */
+const CLEAR_SITE = /the nearest site clear of them has its door .*? at x=(-?\d+) y=(-?\d+) z=(-?\d+): build there/u;
+
+// S2: told only "yours: the house you built there", a bot standing at its small home had no next step, and the offer came back.
+test("a normal house asked from the front of the small home names the nearest clear site, and the house builds there", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL_HOUSE };
+  const refusal = failed(await runStep(NORMAL, fresh(context)));
+  const [, x, y, z] = CLEAR_SITE.exec(refusal) ?? [];
+  assert.ok(x !== undefined, refusal);
+  assert.doesNotMatch(refusal, /improve_house/u, "improving the small home makes no room for a second house");
+  const built = await runStep({ ...NORMAL, x: Number(x), y: Number(y), z: Number(z) }, fresh(context));
+  assert.equal(built.status, "done", detailOf(built));
+});
+
+// The other side of the S2 bound: one of the houses the site overlaps is a normal one, so the site is told as hers.
+test("a site over a normal house of hers and over her small home is still told as hers", async () => {
+  const { runtime, context } = await builtHome();
+  const door = { x: 12, y: 64, z: 2 };
+  context.remember?.({ name: "House", detail: "", own: true, house: { template: "medieval-small", family: "europe", door, facing: "north", materials: {}, dimension: "overworld" } });
+  runtime.areas.push({ regionId: 90, label: "small medieval house", owner: "Ayla", min: { x: 7, y: 63, z: 2 }, max: { x: 17, y: 72, z: 12 } });
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL_HOUSE };
+  const refusal = failed(await runStep({ ...NORMAL, x: 6, y: 64, z: 2 }, fresh(context)));
+  assert.match(refusal, /#90 'small medieval house' \(yours: the house you built there\)/u);
+  assert.doesNotMatch(refusal, CLEAR_SITE);
+});
+
+// S3: one refusal held "goes on with it" for the half-built home and, last, the step that starts a second one.
+test("with a small home half built far away, a refused normal house names its resume step and offers no second small home", async () => {
+  const { runtime, context } = await partlyBuilt();
+  farAway(runtime, [{ name: "dirt", count: 30 }]);
+  const refusal = failed(await runStep(NORMAL, fresh(context)));
+  assert.match(refusal, /\{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2[^}]*\} goes on with it/u);
+  assert.doesNotMatch(refusal, OFFER);
+});
+
+test("only a half-built small home of her own in this dimension takes the offer of one away", async () => {
+  const halfBuilt: UnfinishedHouse = { kind: "small europe home", template: "small-home-europe", site: { door: { x: 400, y: 64, z: 2 }, facing: "north" }, part: 0, dimension: "overworld" };
+  const rows: readonly (readonly [string, UnfinishedHouse, boolean])[] = [
+    ["hers, her name in another case", { ...halfBuilt, owner: "AYLA" }, false],
+    ["no owner and no dimension on record", { kind: halfBuilt.kind, template: "small-home-europe", site: halfBuilt.site, part: 0 }, false],
+    ["another player's", { ...halfBuilt, owner: "Tom" }, true],
+    ["in another dimension", { ...halfBuilt, owner: "Ayla", dimension: "the_nether" }, true],
+    ["a normal house", noted(400), true],
+  ];
+  for (const [name, unfinished, offered] of rows) {
+    const runtime = site([{ name: "dirt", count: 30 }]);
+    const { context } = agent(runtime);
+    context.building!.unfinished = unfinished;
+    const refusal = failed(await runStep(NORMAL, context));
+    assert.equal(OFFER.test(refusal), offered, `${name}: ${refusal}`);
+  }
+});
+
+// The offer says "from the blocks you carry": under a door on ground that cannot be kept, the build takes one more.
+test("a refused house offers the small home only when the blocks carried cover its ground too", async () => {
+  for (const [ground, blocks, offered] of [["grass_block", 25, true], ["sand", 25, false], ["sand", 26, true]] as const) {
+    const { context } = agent(site([{ name: "dirt", count: blocks }], ground));
+    const refusal = failed(await runStep(NORMAL, context));
+    assert.equal(OFFER.test(refusal), offered, `${ground}, ${blocks}: ${refusal}`);
+  }
+});
+
+// S4: the hint and the `build` line name the persona's starter, the refusal named the refused house's.
+test("a japanese persona refused a medieval house is offered the japanese small home, and that step builds it", async () => {
+  const runtime = site([{ name: "dirt", count: 30 }]);
+  const { context } = agent(runtime, { style: "japanese" });
+  const offered = OFFER.exec(failed(await runStep(NORMAL, context)))?.[1];
+  assert.ok(offered !== undefined, "no small home is offered");
+  assert.equal((JSON.parse(offered) as { template: string }).template, "small-home-east-asia");
+  const built = await runStep(stepSchema.parse(JSON.parse(offered)), context);
+  assert.equal(built.status, "done", detailOf(built));
+});
+
+// S4: another family's starter at the home's own door was refused as an overlap, with no next step.
+test("the starter of another family asked at the small home's door hangs that home's door; one cell off it is not that home", async () => {
+  const other = { ...AT_DOOR, template: "small-home-africa" } as const;
+  const { runtime, context } = await builtHome();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  const done = await runStep(other, fresh(context));
+  assert.equal(done.status, "done", detailOf(done));
+  assert.match(detailOf(done), /^your small home at x=0 y=64 z=2 now has its door/u);
+  const home = context.home!()?.house;
+  assert.deepEqual([home?.template, home?.hung], ["small-home-europe", true]);
+  // Built from the home's own template: the africa one, whose door is another wood, would record the carried oak door as a substitute.
+  assert.deepEqual(home?.materials, { wall: "dirt", roof: "dirt" });
+  const { context: beside } = await builtHome();
+  const off = failed(await runStep({ ...other, x: 1 }, fresh(beside)));
+  assert.match(off, /overlaps protected areas? .*\(yours: the house you built there\)/u);
+  // With no cell named, only the asked starter's own home is taken for it.
+  const near = await runStep({ ...STEP, template: "small-home-africa" }, fresh(beside));
+  assert.doesNotMatch(detailOf(near), /^your small home at /u);
+});

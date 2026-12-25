@@ -99,6 +99,7 @@ const OWN_TEST = new Set([
   "stance-survives-death.ts", "prefer-ranged.ts", "cave-collection.ts", "idle-shallow-water.ts",
   "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
   "buried-in-gravel.ts", // buried-in-gravel.test.ts checks the framed head, walk and walk-back cells in a lane.
+  "buried-in-gravel-lava.ts", // buried-in-gravel-lava.test.ts checks the framed head cell in a lane; the stand-in places no column.
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
   "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
@@ -116,6 +117,8 @@ const OWN_TEST = new Set([
   "joined-ranged-cover-a3.ts", // joined-ranged-cover-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "pen-gate-shut.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its home is arenaCell params, its gate the pen note's world cell; its lane proof is the scene at --lanes 3 (plan 2026-12-14-animal-farm-pen a11) and pen-witness.test.ts holds the pure witnesses.
   "small-home.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its door is arenaCell params and its plot and claim boxes are world cells; its lane proof is the scene small-home-at-hand.yaml, run at lane offsets (z + 512, 1024, 1536) 3 of 3 at 20 and at 10 ticks a second.
+  "house-open-claim.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its door is arenaCell params and its claim box is read from the claim query, the box is compared with the plan's world cells; its proof is the scene claim-open-house.yaml: 3 of 3 at 20 and 10 tps, and 3 of 3 at lane offsets z + 512, 1024, 1536 (doors at z 518, 1030, 1542; 2026-12-24).
+  "small-home-swap.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its door and bed are arenaCell params and its witnesses read world cells; its lane proof is the two scenes small-home-swap-bed.yaml and small-home-swap-stopped.yaml, run with --lanes 3, 3 of 3 at 20 and at 10 ticks a second.
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).

@@ -25,7 +25,8 @@ export type OrderVerdict =
 
 /**
  * Whether an order (an `act`, a `later`, the request of a stop) from `speaker` is taken (spec 2026-11-08-trading-p2-fixes D1).
- * The line's own trade, when it made one, was handled before (`tradeId`: its id, null when none came of it). While a trade or
+ * The line's own trade, when it made one, was handled before (`tradeId`: its id, null when none came of it). A line whose trade
+ * restated a done one asks for that trade again: only an activity of its own is taken. While a trade or
  * offer is open with the speaker, or the line carried a trade that came to nothing, only an order the model read as an
  * activity other than trading (`purpose`, from the chat tier's `work`) is taken: every give and every narration of the partner's
  * act is read as no work, and a give outside the trade is a second hand-off it never sees (s3h). A give inside a taken order
@@ -42,6 +43,7 @@ export function orderVerdict(relations: AgentRelations | null, decision: ChatDec
   const open = relations.tradeOpenWith(speaker);
   const activity = purpose !== null && purpose !== "trading";
   if (!activity) {
+    if (decision.restatesDone !== undefined) return { kind: "refused", log: `not taken: trade ${decision.restatesDone} with ${speaker} is already done (${request})` };
     if (tradeLine) return { kind: "refused", log: `not taken: the line's trade with ${speaker} came to nothing (${request})` };
     if (open !== null) return { kind: "refused", log: `not taken: ${speaker} and I have trade ${open} open; its hand-off is how items move (${request})` };
   }

@@ -19,6 +19,7 @@ const KINDS: Readonly<Record<string, { readonly fullCube: boolean; readonly fall
   sand: { fullCube: true, falls: true },
   oak_leaves: { fullCube: true, tags: ["leaves"] },
   crafting_table: { fullCube: true },
+  white_wool: { fullCube: true },
 };
 
 const kindOf = (name: string): BlockKind | undefined => {
@@ -90,6 +91,17 @@ test("the fill takes the most carried first, the wood last, a tie by name", () =
   for (const [title, carried, expected] of cases) {
     assert.deepEqual(countByName(fillStarter(starterCells(), null, carriedOf(carried), kindOf, new Set()).blocks), expected, title);
   }
+});
+
+test("a block the bed's recipe takes is used after every other: no cell takes the wool while cobblestone is carried, and wool alone still builds the home", () => {
+  const carried = carriedOf({ white_wool: 30, cobblestone: 25 });
+  const last = new Set(["white_wool"]);
+  assert.deepEqual(countByName(fillStarter(starterCells(), null, carried, kindOf, new Set(), last).blocks), { cobblestone: 25 }, "the wool stays carried");
+  const woolOnly = fillStarter(starterCells(), null, carriedOf({ white_wool: 30 }), kindOf, new Set(), last);
+  assert.deepEqual(countByName(woolOnly.blocks), { white_wool: 25 }, "with only wool carried, the home is built of it");
+  assert.equal(woolOnly.short, 0);
+  const woodAndWool = fillStarter(starterCells(), null, carriedOf({ white_wool: 30, oak_log: 30 }), kindOf, new Set(), last);
+  assert.deepEqual(countByName(woodAndWool.blocks), { oak_log: 25 }, "the logs are used before the recipe's wool");
 });
 
 test("a standing full block is kept and not billed, a standing leaf is replaced", () => {

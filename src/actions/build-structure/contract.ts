@@ -325,6 +325,8 @@ export const buildStructureOutcomes = {
     (missing ? `; short of ${missing}` : "") +
     (noScaffold ? `; ${describeNoScaffold(noScaffold)}` : "") +
     ".",
+  /** A walk to and fro with its next step. Skills (levelling, pens, house parts) call this action too, so no "build again". */
+  walkLoop: (counted: string) => `${counted}; walk to another side of the work, then ask for the same work again`,
   /** `noScaffold` is set for a route stop whose cells out of reach lack a block to stand on: the clause leads, the route's words follow. */
   stopped: (reason: string, noScaffold?: NoScaffoldCarried) =>
     `[BUILD_STOPPED] The build stopped: ${noScaffold ? `${describeNoScaffold(noScaffold)}; last route: ${reason}` : reason}.`,

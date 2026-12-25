@@ -1,4 +1,7 @@
 import { sleepMs } from "./wall-timers.ts";
+import { placeBuilt } from "./testing-build.ts";
+import { standingSign } from "./testing-signs.ts";
+import { namesSeenWithin, placesOf } from "./testing-seen.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
 import { type KnowledgeRead } from "./runtime-client.ts";
 import type { SurfaceArea } from "./runtime-types.ts";
@@ -138,12 +141,10 @@ export class FakeRuntime implements BotRuntime {
   placesSigns(): void {
     this.standsSigns = true;
     this.succeedEffects.place_sign = (input) => {
-      const item = typeof input.sign_item === "string" ? input.sign_item : null;
-      if (item === null) return;
-      const at = { x: Number(input.x), y: Number(input.y), z: Number(input.z) };
-      const lines = [...(input.lines as string[]), "", "", "", ""].slice(0, 4) as [string, string, string, string];
-      this.signs = [...this.signs.filter(({ position }) => position.x !== at.x || position.y !== at.y || position.z !== at.z), { position: at, block: item, known: true, front: lines, back: ["", "", "", ""] }];
-      this.addItem(item, -1);
+      const stood = standingSign(this.signs, input);
+      if (stood === null) return;
+      this.signs = stood.signs;
+      this.addItem(stood.item, -1);
     };
   }
 
@@ -177,10 +178,10 @@ export class FakeRuntime implements BotRuntime {
   failureResults: Partial<Record<ForegroundTool, Readonly<Record<string, unknown>>>> = {};
   /** What each next `drop_item` settles with (the runtime's `drop.dropped` counts); none queued: a bare success. */
   dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
-  /** Returned by the next submit instead of accepting it. */
-  refuseNext: Extract<ForegroundState, { state: "refused" }> | null = null;
-  /** The next call settles once with this error/status after `effect` (what it got done before stopping). */
-  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** Returned by the next submit instead of accepting it; `lasting`: by every submit until set to null (a reflex holds the body). */
+  refuseNext: (Extract<ForegroundState, { state: "refused" }> & { readonly lasting?: true }) | null = null;
+  /** The next call settles once with this error/status after `effect`; `cancelled` is a reflex's cut, whose result holds only `kind`, `status` and `error` (`action-runner.ts`; rvg1 Lena 22.53). */
+  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial" | "cancelled"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
   /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
   succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /**
@@ -193,18 +194,17 @@ export class FakeRuntime implements BotRuntime {
   succeedEffects: Partial<Record<ForegroundTool, (input: Readonly<Record<string, unknown>>) => void>> = {};
 
   /**
-   * A succeeding `build_structure` puts each block of its request in the world and takes one from the inventory, as the game does (a failing one is `failNext` with its own effect).
-   * A cell already holding its block is left alone and costs none: the builder places only the cells still wrong (`src/navigation/processes/building/build-process.ts`).
+   * A `build_structure` puts each carried block of its request in the world and takes it from the inventory, and answers the
+   * action's failure when a cell stays wrong (`testing-build.ts`); a scripted failure is `failNext` with its own effect.
    */
   placesBuiltBlocks(): void {
     this.succeedEffects.build_structure = (input) => {
-      for (const block of input.blocks as { x: number; y: number; z: number; block_name: string }[]) {
-        if (this.world.get(`${block.x},${block.y},${block.z}`) === block.block_name) continue;
-        this.world.set(`${block.x},${block.y},${block.z}`, block.block_name);
-        this.addItem(block.block_name, -1);
-      }
+      const site = { world: this.world, holds: (key: string, y: number) => this.held(key, y), dimension: this.snapshot.dimension, carried: (item: string) => this.carried(item), addItem: (item: string, delta: number) => this.addItem(item, delta) };
+      this.shortBuild = placeBuilt(site, input.blocks as Parameters<typeof placeBuilt>[1]);
     };
   }
+  /** What the call being settled left wrong ({@link placesBuiltBlocks}): a test's own effect around it keeps that answer. */
+  private shortBuild: ReturnType<typeof placeBuilt> = null;
   /** Recipes known to the fake crafting planner; items without one are uncraftable. */
   recipes: Readonly<Record<string, FakeRecipe>> = {};
   /** Items whose recipes the fake planner cannot plan (Minecraft: coal, iron ingots, made back from their blocks). */
@@ -453,6 +453,10 @@ export class FakeRuntime implements BotRuntime {
   world = new Map<string, string>();
   /** The top of the fake world's flat ground: under the bot's feet by default, so a house site there is level. */
   groundTop = 63;
+  /** The block at cell `key`, `y` high: what `world` lists, else the flat ground or air. */
+  private held(key: string, y: number): string {
+    return this.world.get(key) ?? (y <= this.groundTop ? "dirt" : "air");
+  }
   /** Tool classes the fake reports per block name (others: none). */
   toolClasses: Readonly<Record<string, ToolClass>> = { dirt: "shovel", grass_block: "shovel", sand: "shovel", gravel: "shovel", stone: "pickaxe", cobblestone: "pickaxe", oak_log: "axe" };
 
@@ -463,7 +467,7 @@ export class FakeRuntime implements BotRuntime {
     this.viewReads.box += 1;
     const blocks = new Map<string, string>();
     for (let x = min.x; x <= max.x; x += 1) for (let y = min.y; y <= max.y; y += 1) for (let z = min.z; z <= max.z; z += 1) {
-      blocks.set(`${x},${y},${z}`, this.world.get(`${x},${y},${z}`) ?? (y <= this.groundTop ? "dirt" : "air"));
+      blocks.set(`${x},${y},${z}`, this.held(`${x},${y},${z}`, y));
     }
     // As the runtime's box read: every known kind with its game tags and `known: true` (`src/actions/view-blocks/view-blocks.ts:159`), a cell the world names "unloaded" the unknown kind (`:136`; `unloadedCells` still answers `cellsAt` only).
     const kinds = Object.fromEntries([...new Set(blocks.values())].map((name): [string, BlockKind] => [name, name === "unloaded" ? UNKNOWN_BOX_KIND : { ...this.kindOf(name), tags: this.blockTags[name] ?? [], known: true }]));
@@ -491,7 +495,7 @@ export class FakeRuntime implements BotRuntime {
       const key = `${x},${y},${z}`;
       if (this.unloadedCells.has(key)) return { name: "unloaded", holdsWater: false, loaded: false };
       const open = this.openCells.get(key);
-      return { name: this.world.get(key) ?? (y <= this.groundTop ? "dirt" : "air"), holdsWater: this.waterCells.has(key), loaded: true, ...(open !== undefined && { open }) };
+      return { name: this.held(key, y), holdsWater: this.waterCells.has(key), loaded: true, ...(open !== undefined && { open }) };
     });
   }
 
@@ -593,9 +597,13 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]> {
-    const seen = this.seen[block];
-    const places = [...(seen === undefined ? [] : [seen]), ...(this.alsoSeen[block] ?? [])];
-    return seenPlacesBeyond(places, this.water, this.snapshot.dimension, from, beyond, limit);
+    return seenPlacesBeyond(placesOf(this.seen[block], this.alsoSeen[block] ?? []), this.water, this.snapshot.dimension, from, beyond, limit);
+  }
+
+  /** Mirrors `seenMaterialsSql`: the names with a place in the dimension (default: hers) within `within` of `from`. */
+  async seenMaterials(blocks: readonly string[], from: Position, within: number, dimension?: string): Promise<readonly string[] | null> {
+    if (this.failReads) return null;
+    return namesSeenWithin(blocks, (block) => placesOf(this.seen[block], this.alsoSeen[block] ?? []), dimension ?? this.snapshot.dimension, from, within);
   }
 
   async seenAt(block: string, from: Position, beyond: number): Promise<SeenBlock | null> {
@@ -779,7 +787,7 @@ export class FakeRuntime implements BotRuntime {
     this.answer();
     if (this.refuseNext !== null) {
       const refusal = this.refuseNext;
-      this.refuseNext = null;
+      this.refuseNext = refusal.lasting ? refusal : null;
       return refusal;
     }
     this.submitted.push({ tool, input });
@@ -957,7 +965,7 @@ export class FakeRuntime implements BotRuntime {
     if (once !== undefined) {
       delete this.failNext[action.tool];
       once.effect?.();
-      return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }) };
+      return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }), ...(once.status === "cancelled" && { result: { kind: "runtime_failure", status: once.status, error: once.error } }) };
     }
     const failure = this.failures[action.tool];
     if (failure !== undefined) {
@@ -972,6 +980,9 @@ export class FakeRuntime implements BotRuntime {
     }
     this.applyEffects(action.tool, action.input);
     this.succeedEffects[action.tool]?.(action.input);
+    const short = this.shortBuild;
+    this.shortBuild = null;
+    if (short !== null && short.status !== "succeeded") return { state: "settled", actionId, status: short.status, error: short.error, result: short };
     if (action.tool === "navigate" && this.walkOnNavigate) {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };

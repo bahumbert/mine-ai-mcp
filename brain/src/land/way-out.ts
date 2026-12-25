@@ -8,7 +8,7 @@ import { homeClearance } from "./plots.ts";
  * An own row is built away from: its plot is the bot's to keep, so it is not released. Another owner's row is released
  * when it is no longer theirs. Null when no row blocks: the store's text already says what gives a plot back. `small`:
  * the refused plot is a starter house's 9 x 9, so the clearance it needs is its own (`homeClearance`). An own row that is
- * itself a starter's 9 x 9 plot is only built away from: a starter cannot be improved yet.
+ * itself a starter's 9 x 9 plot is only built away from: improving a starter makes no room for a second house.
  */
 export function homeWayOut(blocking: ProtectedArea | undefined, self: string, small?: true): string | null {
   if (blocking === undefined) return null;

@@ -1,0 +1,65 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: claim-open-house
+tags: [acceptance]
+description: >-
+  The real Agent builds a hanok (the build skill, template hanok, asked by a scripted model) from the first stage's bill only:
+  49 cobblestone, 39 oak planks, 2 white wool and an oak door, with one oak sign it carries. The step must end after stage 1
+  ("stages 1-1"). Witnesses: C0 the build step itself placed the sign (no claim visit after it wrote one); A every cell of
+  stage 1 holds its planned block; B the door's lower cell reads oak_door; C the sign's cell is a sign at the plan's spot; D
+  after the bot walks away from the door, the claim another bot reads (the query of `signs.ts` for a reader that is not the
+  owner) is an area claim, not pending, whose box holds every floor cell of the plan. Measured red on the base commit
+  e26c18439 (without Tasks 1-5), run 2026-12-24: "witness C0: the claim visit after the build step placed the sign, not the
+  build step: claim visit: placed; Claim sign placed: ActorL1000". The plan's expected red ("no sign: the support waits") did
+  not happen: the sign's support is a floor cell of stage 1, so the sign is placed after stage 1 on the base too. Not proven:
+  the model's own choice to build (it is scripted).
+
+# The arena is the one of small-home-at-hand.yaml: the ground is grass at y -61, the bot stands at y -60. Its regions, plots
+# and claims are in temporary storage: each run starts with none.
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "fill -16 -60 -8 16 -40 24 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-16, -61, -8], to: [16, -61, 24] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      # The first item is held. The tools go first, then the first stage's bill (`plan.stageBill` of stage 1 of hanok at the door
+      # below: 49 cobblestone, 39 oak planks, 2 white wool, 1 oak door, measured by the probe 2026-12-24) and the one oak sign the
+      # claim needs. No dirt: the bill is the stage's own blocks.
+      - { item: iron_shovel, count: 1 }
+      - { item: iron_pickaxe, count: 1 }
+      - { item: iron_axe, count: 1 }
+      - { item: cobblestone, count: 49 }
+      - { item: oak_planks, count: 39 }
+      - { item: white_wool, count: 2 }
+      - { item: oak_door, count: 1 }
+      - { item: oak_sign, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/house-open-claim.ts, --without-runtime]
+
+params:
+  # The door's lower cell, arena-local: the feet level of the bot, as in small-home-at-hand.yaml.
+  template: hanok
+  door: { x: 0, y: -60, z: 6 }
+  facing: north
+
+# Bounds (`drivers/house-open-claim.ts`, server ticks = world age): listening 200, the build 2800 (700 ticks, the measured worst
+# of 6 runs at 20 ticks a second, times 4 as the small home's bound does), the claim 400 (the plan's, as the small home's).
+# Measured spans, 2026-12-24, 6 runs at 20 ticks a second: listening 0, build 680-700, walk 40-60, claim 0; 3 runs at 10 ticks a
+# second: listening 0, build 471-480, walk 20-40, claim 0 (the claim is written before the walk ends, so its poll reads at once). The driver bounds add up
+# to 200 + 2800 + 400 = 3400 ticks; the walk, which has no driver bound, is 60 measured ticks times 4 = 240: about 3640 ticks, which
+# is 182 s of game time at 20 ticks a second. The goal timeout is game seconds of the server: 200 covers it.
+goal:
+  kind: all
+  timeout: 200
+  goals:
+    - { kind: completion, who: Actor }

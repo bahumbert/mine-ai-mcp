@@ -1,0 +1,67 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-walled-in-niche
+tags: [regression]
+description: >-
+  The actor stands against the west wall of a one-wide, two-high box of stone closed on every side (a dug night shelter),
+  with a stone pickaxe, a carried crafting table and planks for two table crafts. There is no cell for the table: before
+  the niche the craft was refused closed_in. It now digs the one wall block to the east, at feet height, sets the table
+  there, crafts and picks the table back up out of the niche; a second craft uses the same niche and digs nothing. Every
+  other wall cell, and the cells behind the niche, stay stone: the box is still closed to the outside (plan
+  2026-12-25-vg1-work Task 11). The off-centre start is the case where a drop at the niche's far end is out of pickup
+  reach and collect_block's route dug the floor and head blocks to get it.
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+
+geometry:
+  - fill: { block: stone, from: [-3, -60, -3], to: [3, -56, 3] }
+  - fill: { block: air, from: [0, -59, 0], to: [0, -58, 0] }
+
+players:
+  - name: Actor
+    pos: [0.3, -59, 0.5]
+    inventory:
+      - { item: stone_pickaxe, count: 1 }
+      - { item: crafting_table, count: 1 }
+      - { item: oak_planks, count: 12 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: craft_item
+      input: { items: [{ item_name: oak_door, count: 3 }], temporary_workstation: true }
+    - action: craft_item
+      input: { items: [{ item_name: oak_door, count: 3 }], temporary_workstation: true }
+      waitServerTicks: 20
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: oak_door, count: 6 }
+    - { kind: hasItem, who: Actor, item: crafting_table, count: 1 }
+    - { kind: hasItem, who: Actor, item: cobblestone, count: 1 }
+    - { kind: blocksAt, block: air, positions: [[1, -59, 0]] }
+    - kind: blocksAt
+      block: stone
+      positions:
+        # The other walls of the box, its floor and its roof.
+        - [-1, -59, 0]
+        - [0, -59, 1]
+        - [0, -59, -1]
+        - [1, -58, 0]
+        - [-1, -58, 0]
+        - [0, -58, 1]
+        - [0, -58, -1]
+        - [0, -60, 0]
+        - [0, -57, 0]
+        # Behind the niche.
+        - [2, -59, 0]
+        - [1, -59, 1]
+        - [1, -59, -1]
+        - [1, -60, 0]

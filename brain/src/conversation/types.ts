@@ -29,7 +29,10 @@ export interface ControllerDeps {
   readonly persona: Persona;
   readonly mind: Mind;
   readonly budget: ConversationBudget;
-  /** Whether bot chat may start a model call now (`ModelQueue.freeFor`): an opening that finds it false is skipped, never queued. */
+  /**
+   * Whether bot chat may start a model call now (`ModelQueue.freeFor`): a chance opening, or a deliberate one with no wait,
+   * that finds it false is skipped; a deliberate one that may wait is queued for its slot and does not ask.
+   */
   readonly modelFree: () => boolean;
   /** Resolves true once a model slot is free within `ms`, false on time-out or abort; absent: a gist does not wait. */
   readonly waitForModel?: (ms: number, signal: AbortSignal) => Promise<boolean>;
@@ -57,6 +60,12 @@ export interface ControllerDeps {
   readonly isAgent?: (name: string) => boolean;
   /** Whether a line of that name waits to be read or is being decided; absent: none does. */
   readonly waitingFrom?: (name: string) => boolean;
+  /** Whether a proposal of that name to her is open and a chat call with them would show it; absent: none is. */
+  readonly offerWaitsFrom?: (name: string) => boolean;
+  /** Whether the trade with that bot ended at or after `sinceWallMs` with nothing left to do between them; absent: none is. */
+  readonly tradeOver?: (partner: string, sinceWallMs: number) => boolean;
+  /** Whether a trade, an offer or an order stands open between her and that name; absent: none does. */
+  readonly tradeOn?: (name: string) => boolean;
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;
 }
@@ -90,6 +99,6 @@ export interface CarriedIntent {
   readonly partner: string;
   readonly intent: NonNullable<OpeningInput["intent"]>;
   readonly carriedAt: number;
-  /** A chat call was shown the intent: her next line is the ask. */
+  /** A chat call was shown the intent: a line of hers whose reply asks its partner is then the ask. */
   shown: boolean;
 }

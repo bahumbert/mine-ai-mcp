@@ -10,7 +10,7 @@ import { flatWorld } from "../../../src/test-support/navigation.ts";
 import { planTemplate, type HousePlan, type Materials, type Site } from "../building/plan.ts";
 import { STYLES } from "../building/styles.ts";
 import { classicTemplate, templateFor, type ClassicSize } from "../building/templates.ts";
-import { withMaterialsKept } from "../gathering/gather-materials.ts";
+import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { buildParts, climbStock, spareCells } from "./house-parts.ts";
@@ -102,6 +102,16 @@ test("a spared air cell is left out of every part and the final check: a chest s
   const unspared = await sentCells([]);
   assert.ok(unspared.some((cell) => sameAt(cell, spared)), "precondition: the cell is built without a spare");
   assert.deepEqual(await sentCells([spared]), unspared.filter((cell) => !sameAt(cell, spared)), "every other cell is still listed, in its order");
+});
+
+test("a door of another wood is sent to the builder facing into the house, at every side of the site", async () => {
+  for (const [facing, inward] of [["north", "south"], ["south", "north"], ["east", "west"], ["west", "east"]] as const) {
+    const runtime = new FakeRuntime();
+    const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing }, { door: "birch_door" });
+    assert.equal(await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", remadeNotes: [] }), null);
+    const doors = builds(runtime).flatMap((call) => call.blocks).filter((cell) => cell.block_name === "birch_door");
+    assert.ok(doors.length > 0 && doors.every((cell) => cell.facing === inward), `${facing}: ${JSON.stringify(doors)}`);
+  }
 });
 
 test("a spare cell that is not air is still built: only air cells are spared", async () => {
@@ -203,7 +213,7 @@ function recordSends(runtime: FakeRuntime, onSend: (part: string) => void = () =
   return { sends, progress: (fact) => { part = fact; } };
 }
 
-/** The send of the part a progress line ends with (`part 6/9`). */
+/** The send of the part a progress line ends with (`part 8/10`). */
 const sendOf = (sends: readonly Send[], part: string): Send => {
   const found = sends.find((send) => send.part.endsWith(part));
   assert.ok(found !== undefined, `precondition: ${part} is sent`);
@@ -213,10 +223,10 @@ const sendOf = (sends: readonly Send[], part: string): Send => {
 /** The audit of a build_structure that left `count` cells with nothing solid to place against. */
 const nothingToPlaceAgainst = (count: number) => ({ structure: { placed: 0, dug: 0, left: [{ reason: "nothing_to_place_against", count, named: [] }], missing: [] } });
 
-/** Fails each build_structure sent for `part` (`part 6/9`) with `result` (and `error`), armed before that progress line is recorded. */
+/** Fails each build_structure sent for `part` (`part 8/10`) with `result` (and `error`), armed before that progress line is recorded. */
 function failingPart(runtime: FakeRuntime, part: number, result: Readonly<Record<string, unknown>>, record: (fact: string) => void, error = `[BUILD_INCOMPLETE] ${part} cells still wrong`): (fact: string) => void {
   return (fact) => {
-    if (fact.endsWith(`part ${part}/9`)) runtime.failNext.build_structure = { error, result };
+    if (fact.endsWith(`part ${part}/10`)) runtime.failNext.build_structure = { error, result };
     record(fact);
   };
 }
@@ -250,22 +260,30 @@ test("climbStock at door y 64 is 12 for a medieval house of either size, and cov
   }
 });
 
-// The medieval small house places 15 cobblestone in part 1 and 1 in part 9 (the doorstep); part 6 climbs 3, parts 1 and 2 none.
-// The "on" rows are red on code that never releases; the "off" rows pass there too: controls (test-writing T9).
-for(const [part, carried, spare] of [[1, 16, false], [1, 17, true], [2, 1, false], [2, 2, true], [6, 3, false], [6, 4, true]] as const) test(`part ${part} with ${carried} cobblestone carried is sent with cobblestone ${spare ? "on" : "off"} the list: it is spare from what this part and the later ones place plus the part's climb, one more at least`, async () => {
+// The medieval small house places 16 cobblestone in part 1 (the one under the door included, which part 3 lists again with
+// the door) and none in a later part, so from part 4 on what is carried is spare; part 8 climbs 3, parts 1 to 7 none.
+// The "on" rows are red on code that never releases; the "off" row passes there too: a control (test-writing T9).
+for(const [part, carried, spare] of [[1, 16, false], [1, 17, true], [8, 3, true]] as const)test(`part ${part} with ${carried} cobblestone carried is sent with cobblestone ${spare ? "on" : "off"} the list: it is spare from what this part and the later ones place, one more at least`, async () => {
   const runtime = withScaffold(new FakeRuntime(), ["dirt", "cobblestone"], [{ name: "cobblestone", count: carried }]);
   const { sends, progress } = recordSends(runtime);
   assert.equal(await keptBuild(runtime, MEDIEVAL_SMALL(), progress), null);
-  assert.equal(sendOf(sends, `part ${part}/9`).scaffold.includes("cobblestone"), spare);
+  assert.equal(sendOf(sends, `part ${part}/10`).scaffold.includes("cobblestone"), spare);
   assert.deepEqual(runtime.snapshot.policy?.scaffoldBlocks, ["dirt", "cobblestone"], "after the build the list is the original");
 });
 
-test("what is spare is read before each part: cobblestone spent climbing at part 6 takes it off the list again for part 7", async () => {
-  const runtime = withScaffold(new FakeRuntime(), ["dirt", "cobblestone"], [{ name: "cobblestone", count: 10 }]);
-  const { sends, progress } = recordSends(runtime, (part) => { if (part.endsWith("part 6/9")) runtime.addItem("cobblestone", -6); });
+test("what is spare is read before each part: planks spent before part 8 take them off the list again for part 8", async () => {
+  const runtime = withScaffold(new FakeRuntime(), ["dirt", "oak_planks"], [{ name: "oak_planks", count: 36 }]);
+  const { sends, progress } = recordSends(runtime, (part) => { if (part.endsWith("part 7/10")) runtime.addItem("oak_planks", -32); });
   assert.equal(await keptBuild(runtime, MEDIEVAL_SMALL(), progress), null);
-  assert.ok(sendOf(sends, "part 6/9").scaffold.includes("cobblestone"), "10 carried: spare at part 6");
-  assert.ok(!sendOf(sends, "part 7/9").scaffold.includes("cobblestone"), "4 carried: part 7 climbs 6 and part 9 places 1, none is spare");
+  assert.ok(sendOf(sends, "part 7/10").scaffold.includes("oak_planks"), "36 carried: spare at part 7 (it places 8 and the rest)");
+  assert.ok(!sendOf(sends, "part 8/10").scaffold.includes("oak_planks"), "4 carried: part 8 places 2 and climbs 3, so 5 are needed and 4 is not spare");
+});
+
+test("the other side of that bound: 5 planks carried at part 8 are spare, one more than the 4 the part and its climb need", async () => {
+  const runtime = withScaffold(new FakeRuntime(), ["dirt", "oak_planks"], [{ name: "oak_planks", count: 36 }]);
+  const { sends, progress } = recordSends(runtime, (part) => { if (part.endsWith("part 7/10")) runtime.addItem("oak_planks", -31); });
+  assert.equal(await keptBuild(runtime, MEDIEVAL_SMALL(), progress), null);
+  assert.ok(sendOf(sends, "part 8/10").scaffold.includes("oak_planks"), "5 carried: part 8 places 2 and climbs 3, so 5 are spare");
 });
 
 test("a dirt roof carried in its exact count is off the list while the parts that place it stand, and back on the list after the last of them", async () => {
@@ -273,8 +291,7 @@ test("a dirt roof carried in its exact count is off the list while the parts tha
   const placing = plan.batches.flatMap((batch, index) => batch.some((cell) => cell.block === "dirt") ? [index + 1] : []);
   const last = Math.max(...placing);
   assert.ok(last < plan.batches.length, "precondition: a later part does not place dirt");
-  const dirt = plan.bill.find((entry) => entry.item === "dirt")!.count;
-  const runtime = withScaffold(new FakeRuntime(), ["dirt", "cobblestone"], [{ name: "cobblestone", count: 16 }, { name: "dirt", count: dirt }]);
+  const runtime = withScaffold(new FakeRuntime(), ["dirt", "cobblestone"], plan.bill.map(({ item, count }) => ({ name: item, count })));
   // The parts take what they place: what is carried stays what is still to place.
   runtime.placesBuiltBlocks();
   const { sends, progress } = recordSends(runtime);
@@ -283,13 +300,17 @@ test("a dirt roof carried in its exact count is off the list while the parts tha
   assert.ok(sendOf(sends, `part ${last + 1}/${plan.batches.length}`).scaffold.includes("dirt"), "the part after the last dirt part: dirt is on the list");
 });
 
-test("the final check counts as the last part: one cobblestone, the doorstep's, stays off the list while every cell is checked", async () => {
-  const runtime = withScaffold(new FakeRuntime(), ["dirt", "cobblestone"], [{ name: "cobblestone", count: 1 }]);
+// An iron door goes last with the cobblestone under it, so the last part places one. The first cell checked climbs nothing
+// (one more at least): 1 carried is what the last part places and stays off the list, 2 carried are spare.
+for (const [carried, spare] of [[1, false], [2, true]] as const) test(`the final check counts as the last part: with ${carried} cobblestone carried and the iron door's doorstep in the last part, the first check is sent with cobblestone ${spare ? "on" : "off"} the list`, async () => {
+  const plan = classicPlan("medieval", "small", SITE, { door: "iron_door" });
+  assert.equal(plan.batches.at(-1)!.filter((cell) => cell.block === "cobblestone").length, 1, "precondition: the last part places one cobblestone");
+  const runtime = withScaffold(new FakeRuntime(), ["dirt", "cobblestone"], [{ name: "cobblestone", count: carried }]);
   const { sends, progress } = recordSends(runtime);
-  assert.equal(await keptBuild(runtime, MEDIEVAL_SMALL(), progress), null);
-  const checks = sends.filter((send) => send.part.startsWith("checking every block"));
-  assert.ok(checks.length > 0, "precondition: the final check is sent");
-  assert.deepEqual(checks.filter((send) => send.scaffold.includes("cobblestone")), []);
+  assert.equal(await keptBuild(runtime, plan, progress), null);
+  const first = sends.find((send) => send.part.startsWith("checking every block"));
+  assert.ok(first !== undefined, "precondition: the final check is sent");
+  assert.equal(first.scaffold.includes("cobblestone"), spare);
 });
 
 test("a part stopped for want of a block to stand on (nothing to place against, or a route refusal) names get_items with the climb count and the first block of the list, unless a block of the list is carried", async () => {
@@ -299,8 +320,9 @@ test("a part stopped for want of a block to stand on (nothing to place against, 
   const lifted = MEDIEVAL_SMALL();
   const fetchDirt = "; you carry too few spare blocks to climb with: get_items 12 dirt";
   const cases: { readonly name: string; readonly carried: readonly { name: string; count: number }[]; readonly result: Readonly<Record<string, unknown>>; readonly climb: boolean; readonly list?: readonly string[]; readonly says?: string; readonly plan?: HousePlan; readonly error?: string; readonly setUp?: (runtime: FakeRuntime) => void; readonly atPart?: (runtime: FakeRuntime) => void }[] = [
-    // Cobblestone carried and withheld (3: one for the doorstep, two spare, part 6 climbs 3) is no block to climb with either.
-    { name: "nothing to place against", carried: [{ name: "diorite", count: 10 }, { name: "cobblestone", count: 3 }], result: nothingToPlaceAgainst(3), climb: true },
+    { name: "nothing to place against", carried: [{ name: "diorite", count: 10 }], result: nothingToPlaceAgainst(3), climb: true },
+    // Cobblestone carried is on the list (no later part places it, so it is spare): a block of the list carried, no climb to name.
+    { name: "a block of the list carried", carried: [{ name: "diorite", count: 10 }, { name: "cobblestone", count: 3 }], result: nothingToPlaceAgainst(3), climb: false },
     { name: "a route refusal", carried: [{ name: "diorite", count: 10 }], result: route, climb: true },
     { name: "a holds-another-block group", carried: [{ name: "diorite", count: 10 }], result: holds, climb: false },
     { name: "one dirt carried", carried: [{ name: "diorite", count: 10 }, { name: "dirt", count: 1 }], result: nothingToPlaceAgainst(3), climb: false },
@@ -317,46 +339,46 @@ test("a part stopped for want of a block to stand on (nothing to place against, 
     const runtime = withScaffold(new FakeRuntime(), scenario.list ?? ["dirt", "cobblestone"], scenario.carried);
     scenario.setUp?.(runtime);
     const { progress } = recordSends(runtime);
-    const failing = failingPart(runtime, 6, scenario.result, progress, scenario.error);
+    const failing = failingPart(runtime, 8, scenario.result, progress, scenario.error);
     const failed = await keptBuild(runtime, scenario.plan ?? MEDIEVAL_SMALL(), (fact) => {
       failing(fact);
-      if (fact.endsWith("part 6/9")) scenario.atPart?.(runtime);
+      if (fact.endsWith("part 8/10")) scenario.atPart?.(runtime);
     });
     assert.equal(failed?.status, "failed", scenario.name);
-    assert.match(failed.detail, /stopped at part 6\/9/u, scenario.name);
+    assert.match(failed.detail, /stopped at part 8\/10/u, scenario.name);
     assert.equal(failed.detail.endsWith(`${scenario.says ?? fetchDirt}; resume here`), scenario.climb, `${scenario.name}: ${failed.detail}`);
     assert.equal(/to climb with/u.test(failed.detail), scenario.climb, scenario.name);
   }
 });
 
 const DIRT_ROOF = classicPlan("medieval", "small", SITE, { roof: "dirt" });
-/** The dirt a dirt-roofed small house places from part 6 on. */
-const DIRT_FROM_PART_6 = DIRT_ROOF.batches.slice(5).flat().filter((cell) => cell.block === "dirt").length;
+/** The dirt a dirt-roofed small house places from part 8 on. */
+const DIRT_FROM_PART_8 = DIRT_ROOF.batches.slice(7).flat().filter((cell) => cell.block === "dirt").length;
 
-/** A house whose list's first block is withheld for it at part 6: what is carried, and the count of that block to fetch (the climb counts 12). */
+/** A house whose list's first block is withheld for it at part 8: what is carried, and the count of that block to fetch (the climb counts 12). */
 const WITHHELD: readonly { readonly name: string; readonly plan: HousePlan; readonly list: readonly string[]; readonly carried: readonly { name: string; count: number }[]; readonly block: string; readonly count: number }[] = [
-  // 3 cobblestone carried: part 6 on places 1, so 10 more make 13.
-  { name: "a list whose every name is withheld for the house", plan: MEDIEVAL_SMALL(), list: ["cobblestone"], carried: [{ name: "cobblestone", count: 3 }], block: "cobblestone", count: 10 },
+  // 3 oak planks carried: part 8 places 2 and the climb counts the house's 12, so 11 more make 14 (the climb clause counts the whole house).
+  { name: "a list whose every name is withheld for the house", plan: MEDIEVAL_SMALL(), list: ["oak_planks"], carried: [{ name: "oak_planks", count: 3 }], block: "oak_planks", count: 11 },
   // The deepslate is still listed, and no surface gives it: the setting's first block is named, not that one.
-  { name: "a house of dirt and cobblestone with neither spare", plan: DIRT_ROOF, list: ["dirt", "cobblestone", "cobbled_deepslate"], carried: [{ name: "diorite", count: 10 }], block: "dirt", count: DIRT_FROM_PART_6 + 12 },
+  { name: "a house of dirt and cobblestone with neither spare", plan: DIRT_ROOF, list: ["dirt", "cobblestone", "cobbled_deepslate"], carried: [{ name: "diorite", count: 10 }], block: "dirt", count: DIRT_FROM_PART_8 + 12 },
 ];
 
 for (const withheld of WITHHELD) test(`${withheld.name}: the climb names the first block of the setting and the count to get, and the house built after that fetch ends with the list as it was`, async () => {
   const runtime = withScaffold(new FakeRuntime(), withheld.list, withheld.carried);
   const { sends, progress } = recordSends(runtime);
-  const failed = await keptBuild(runtime, withheld.plan, failingPart(runtime, 6, nothingToPlaceAgainst(3), progress));
+  const failed = await keptBuild(runtime, withheld.plan, failingPart(runtime, 8, nothingToPlaceAgainst(3), progress));
   assert.equal(failed?.status, "failed", JSON.stringify(failed));
   assert.ok(failed.detail.endsWith(`; you carry too few spare blocks to climb with: get_items ${withheld.count} ${withheld.block}; resume here`), failed.detail);
   runtime.addItem(withheld.block, withheld.count);
   delete runtime.failNext.build_structure;
   sends.length = 0;
   assert.equal(await keptBuild(runtime, withheld.plan, progress), null);
-  assert.ok(sendOf(sends, "part 6/9").scaffold.includes(withheld.block), "what the text named is enough: the block is on the list at part 6");
+  assert.ok(sendOf(sends, "part 8/10").scaffold.includes(withheld.block), "what the text named is enough: the block is on the list at part 8");
   assert.deepEqual(runtime.snapshot.policy?.scaffoldBlocks, withheld.list);
 });
 
 /**
- * How a build leaves at part 7, and what each way needs: what the runtime does there, what is carried besides the house's
+ * How a build leaves at part 9, and what each way needs: what the runtime does there, what is carried besides the house's
  * blocks, and what the build ends as ("throws": the call throws).
  */
 const EXITS: readonly { readonly name: string; readonly ends: "done" | "failed" | "stopped" | "throws"; readonly error?: string; readonly carried?: readonly { name: string; count: number }[]; readonly setUp?: (runtime: FakeRuntime, controller: AbortController) => void; readonly at?: (controller: AbortController) => void }[] = [
@@ -368,17 +390,17 @@ const EXITS: readonly { readonly name: string; readonly ends: "done" | "failed" 
   { name: "a stop while the lost tool is made again", ends: "stopped", error: "[TOOL_TIER_LOST] stone_pickaxe was lost at 1,70,1; family: pickaxe;", setUp: (runtime, controller) => { runtime.succeedEffects.collect_block = () => controller.abort(); } },
 ];
 
-// Oak planks are off the list through part 6 and back on from part 7, one cobblestone is too few to be spare there: each
-// way out gives the list back as it started. Every row is red on the old code (it never releases).
-for (const exit of EXITS) test(`${exit.name} at part 7 leaves the scaffold list as the build found it, after part 7 was sent with the oak planks back on it`, async () => {
+// Part 1 needs 36 oak planks and 16 cobblestone: with 36 planks and 1 cobblestone carried, part 1 sends the list with dirt only, and
+// from part 4 the planks and the cobblestone are on it. Each way out gives the list back as it started. Every row is red on the old code (it never releases).
+for (const exit of EXITS) test(`${exit.name} at part 9 leaves the scaffold list as the build found it, after part 9 was sent with the oak planks and the cobblestone back on it`, async () => {
   const start = ["dirt", "oak_planks", "cobblestone"];
   const runtime = withScaffold(new FakeRuntime(), start, [{ name: "cobblestone", count: 1 }, { name: "oak_planks", count: 36 }, ...(exit.carried ?? [])]);
   const controller = new AbortController();
   exit.setUp?.(runtime, controller);
-  const { progress } = recordSends(runtime, (part) => { if (part.endsWith("part 7/9")) exit.at?.(controller); });
+  const { progress } = recordSends(runtime, (part) => { if (part.endsWith("part 9/10")) exit.at?.(controller); });
   let armed = exit.error !== undefined;
   const run = keptBuild(runtime, MEDIEVAL_SMALL(), (fact) => {
-    if (armed && fact.endsWith("part 7/9")) {
+    if (armed && fact.endsWith("part 9/10")) {
       armed = false;
       runtime.failNext.build_structure = { error: exit.error! };
     }
@@ -386,6 +408,6 @@ for (const exit of EXITS) test(`${exit.name} at part 7 leaves the scaffold list 
   }, controller.signal);
   if (exit.ends === "throws") await assert.rejects(run, /dropped the call/u);
   else assert.equal((await run)?.status ?? "done", exit.ends, JSON.stringify(await run));
-  assert.ok(runtime.scaffoldSettings.some((listed) => listed.join() === "dirt,oak_planks"), "part 7 is sent with the oak planks back on the list");
+  assert.ok(runtime.scaffoldSettings.some((listed) => listed.join() === "dirt,oak_planks,cobblestone"), "part 9 is sent with the oak planks and the cobblestone back on the list: no later part places cobblestone");
   assert.deepEqual(runtime.snapshot.policy?.scaffoldBlocks, start, "the list is the one the build started with");
 });

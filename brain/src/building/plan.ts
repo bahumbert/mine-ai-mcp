@@ -1,4 +1,5 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { inAnyVersionTag } from "#src/world/block-tags.ts";
 import { anchorOf, billOfMaterials, buildBatches, cellsCountedOnce, describeMaterials, DIG_ROLE, FACING_VECTOR, placeBlueprint, placeSign, turnFacing, type BlockRole, type Facing, type MaterialCount, type Position, type SignSpot, type Variants, type WorldCell } from "./blueprint.ts";
 import { areaKey } from "../runtime-types.ts";
 import { DEFAULT_STYLE, STYLES, type Style } from "./styles.ts";
@@ -72,7 +73,7 @@ export interface HousePlan {
   readonly materials: Materials;
   /** The remembered stairs and slabs of substituted roles; absent in legacy notes, which use full blocks. */
   readonly shapes: Variants;
-  /** The roles built as plain full blocks with no shape, even with the style's own block (a house from a list of blocks); empty for any other. */
+  /** The roles built as plain full blocks with no shape, even with the style's own block (a house built from a list of blocks, a form `build` no longer takes); empty for any other. */
   readonly plainRoles: readonly BlockRole[];
   readonly cells: readonly WorldCell[];
   readonly bill: readonly MaterialCount[];
@@ -101,7 +102,8 @@ export type Materials = Partial<Record<BlockRole, string>>;
  * `shapes` (stairs and slabs of the substitute, see `shapesForMaterials`), or full blocks without them (the template's
  * stairs and slabs belong to its own block), and ask no log axis, and no facing or half unless a shape was given
  * (live 2026-10-10: cobblestone pillars asked an axis cobblestone has, so the audit never saw them right; a ladder's
- * facing on stone is the same case). A role named with the template's own block is the template's.
+ * facing on stone is the same case), but a door of any wood keeps its facing (`withoutStates`). A role named with the
+ * template's own block is the template's.
  */
 export function planTemplate(template: Template, site: Site, materials: Materials = {}, shapes: Variants = {}, plainRoles: readonly BlockRole[] = [], over: PlanOverride = {}): HousePlan {
   // A role the template has no block for (no cell asks it) is left out: naming one does not make the house temporary.
@@ -113,7 +115,7 @@ export function planTemplate(template: Template, site: Site, materials: Material
   const palette = { ...template.palette, ...other };
   const placed = placeBlueprint(template.blueprint, palette, site.door, site.facing, variants)
     .map((cell) => !shapeless(cell.role as BlockRole) ? withStatesItHas(cell) : withoutStates(cell, cell.block !== palette[cell.role as BlockRole]));
-  const cells = overriddenCells(placed, over);
+  const cells = overriddenCells([...placed, ...(over.ground ?? [])], over);
   const batches = buildBatches(cells);
   const counted = cellsCountedOnce(batches);
   return {
@@ -123,9 +125,13 @@ export function planTemplate(template: Template, site: Site, materials: Material
   };
 }
 
-/** What a caller changes in a plan: the block of some cells (by `areaKey`: the blocks a starter fills from what it carries), and no door or no sign. */
+/**
+ * What a caller changes in a plan: the block of some cells (by `areaKey`: the blocks a starter fills from what it carries),
+ * floor cells added under a standing home's walls (`ground`, their blocks set like the others), and no door or no sign.
+ */
 export interface PlanOverride {
   readonly blocks?: ReadonlyMap<string, string>;
+  readonly ground?: readonly WorldCell[];
   readonly door?: false;
   readonly sign?: false;
 }
@@ -143,12 +149,16 @@ function overriddenCells(cells: readonly WorldCell[], over: PlanOverride): World
   return replaced.flatMap((cell): WorldCell[] => cell.role !== "door" ? [cell] : [0, 1].map((dy) => ({ x: cell.x, y: cell.y + dy, z: cell.z, block: DIG_CLEAR_BLOCK, role: DIG_ROLE })));
 }
 
-/** A substituted role's cell without the states of the template's own block: never an axis, and no facing or half unless it is a remembered shape (`shaped`). */
+/**
+ * A substituted role's cell without the states of the template's own block: never an axis, and no facing or half unless
+ * it is a remembered shape (`shaped`). A door of any wood keeps its facing: turned, it would leave the doorway open
+ * **(unverified)**.
+ */
 function withoutStates(cell: WorldCell, shaped: boolean): WorldCell {
   const { axis: _axis, ...rest } = cell;
   if (shaped) return rest;
-  const { facing: _facing, half: _half, ...plain } = rest;
-  return plain;
+  const { facing, half: _half, ...plain } = rest;
+  return facing !== undefined && cell.role === "door" && inAnyVersionTag(cell.block, "doors") ? { ...plain, facing } : plain;
 }
 
 /**

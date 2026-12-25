@@ -6,7 +6,7 @@ import { remadeClause } from "../building/tool-loss.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { BUILD_COMPLETE, noteUnfinished } from "./build-house.ts";
-import { claimHouse, type ClaimResult } from "./claim-sign.ts";
+import { claimAtEnd, type ClaimResult } from "./claim-sign.ts";
 import { builtHouseEnd, smallHomeMarks } from "./small-home-build.ts";
 import { noteAfterFinish, type PreviousNote } from "./unfinished-note.ts";
 
@@ -46,9 +46,10 @@ export async function finishHouse(context: SkillContext, finished: FinishedHouse
   const what = `a ${kind}`;
   let { claim, claimRecord } = finished;
   if (!claimWritten(claim)) {
-    claim = await claimHouse(context, { plan, identity, what }, claimRecord);
+    claim = await claimAtEnd(context, { plan, identity, what }, claimRecord, claim);
     claimRecord = claim?.claim ?? claimRecord;
-    if (claim?.status === "stopped" || context.signal.aborted) {
+    // Only a cancel ends the step: a claim stopped by anything else is told with the built house.
+    if (context.signal.aborted) {
       finished.leaveUnfinished(plan.batches.length - 1);
       return { status: "stopped" };
     }

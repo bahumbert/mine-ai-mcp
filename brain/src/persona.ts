@@ -175,7 +175,7 @@ export const personaSchema = z.strictObject({
   /** Skills this character's body can use at all; default: the whole catalog. */
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
   // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `trusted` and `lightBlock` are read only so that an old file parses or is told why not; the others set something.
-  /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
+  /** Chance, at each check with someone near, that the character opens a conversation (default 0.15). */
   sociability: sociabilitySchema.optional(),
   /** How this character takes what happens with someone. */
   temperament: temperamentSchema.optional(),
@@ -319,7 +319,7 @@ export const personaSchema = z.strictObject({
       ...(hunger === undefined ? {} : { hungryAt: hunger }),
       // `trusted` is gone: a parse never sets it (the names in `authority` are the trusted ones).
       safety: { ...safety, ...({} as { trusted?: string[] }) },
-      conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
+      conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.15 },
       relations: { ...relations, ...settings.relations, temperament: temperament ?? settings.relations.temperament ?? temperamentSchema.parse({}) },
     },
   };

@@ -1,6 +1,7 @@
 // Making one of its own houses the home (set_home): the house it stands in, else the nearest door within reach.
 import { SET_HOME_RANGE } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { ownDoorKey } from "../memory-places.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -29,15 +30,31 @@ export function isHomeHouse(home: HomeRecord | null | undefined, door: Position,
 }
 
 /**
+ * Writes whether a small home's door hangs, as a read of its doorway shows it, in the home record and in the house's
+ * place (review 2026-12-24 level6-fixes s6 F2). Hung: its door is never dug and the home is never shut with blocks.
+ * Not hung: a loaded doorway held no door, so the home is one with no door again.
+ */
+export function markHomeHung(records: Pick<SkillContext, "home" | "setHome" | "ownHouses" | "remember">, door: Position, dimension: string | undefined, hung = true): void {
+  const differs = (house: { readonly hung?: boolean }) => (house.hung === true) !== hung;
+  const marked = <House extends { readonly hung?: boolean }>({ hung: _was, ...house }: House) => ({ ...house, ...(hung && { hung }) });
+  const home = records.home?.() ?? null;
+  if (home !== null && differs(home.house) && isHomeHouse(home, door, dimension)) records.setHome?.({ ...home, house: marked(home.house) });
+  for (const place of records.ownHouses?.() ?? []) {
+    const house = place.house;
+    if (house?.starter !== true || !differs(house) || house.door.x !== door.x || house.door.y !== door.y || house.door.z !== door.z) continue;
+    if (dimension === undefined || house.dimension === undefined || sameDimension(house.dimension, dimension)) records.remember?.({ ...place, house: marked(house) });
+  }
+}
+
+/**
  * Every own house it knows, for `set_home` to choose among: the latest note of each door, and the home from its record
  * under its house name (its learned copy, and a copy under the "your home: ..." entry, are never listed twice).
  */
 export function ownHousesOf(places: readonly KnownPlace[], home: HomeRecord | null): KnownPlace[] {
   const byDoor = new Map<string, KnownPlace>();
   for (const place of places) {
-    const house = place.house;
-    if (place.own !== true || house === undefined || isHomeHouse(home, house.door, house.dimension)) continue;
-    byDoor.set(`${house.dimension?.replace(/^minecraft:/u, "") ?? ""} ${house.door.x} ${house.door.y} ${house.door.z}`, place);
+    const key = ownDoorKey(place);
+    if (key !== null && !isHomeHouse(home, place.house!.door, place.house!.dimension)) byDoor.set(key, place);
   }
   const { x, y, z } = home?.door ?? { x: 0, y: 0, z: 0 };
   const homeHouse: KnownPlace[] = home === null ? [] : [{ name: home.name, detail: `door ${x} ${y} ${z} facing ${home.facing}`, own: true, house: { ...home.house, dimension: home.dimension } }];

@@ -4,12 +4,15 @@ import type { ChatLine, ConversationFacts, Nearby, OpeningDecision, OpeningInput
 import { placedLine } from "../relations/places.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { sleepMs } from "../wall-timers.ts";
+import { wordsCarryAnyDistance } from "../words-carry.ts";
 import { ConversationBudget, fallbackGist, maxConversations } from "./budget.ts";
 import { addressed, nearby, pastTalk, playersNear } from "./nearby.ts";
+import { OpeningSlot, queuedOpening, type SlotNotices } from "./open-wait.ts";
 import {
   addMembers, capReached, checkRange, ending, isListed, isMember, lineSaid, manhattan, openConversation, same,
   type Conversation, type ConversationKind, type EndReason, type Limits,
 } from "./state.ts";
+import { TradeEndNotes } from "./trade-end.ts";
 import type { CarriedIntent, ControllerDeps, ConversationEvent, ConversationMemory, ConversationRelations, OpenFacts, Talk, TalkEnd } from "./types.ts";
 
 // Every name this module exported before its split stays importable from here.
@@ -34,7 +37,8 @@ export class ConversationController {
   private record: Conversation | null = null;
   /** Everyone who was a member at some point of the current record. */
   private touched = new Set<string>();
-  private holdsBudget = false;
+  /** The conversation slot of the record she opened; null for one another opened. */
+  private slot: OpeningSlot | null = null;
   /** The current conversation's lines, hers and its members', in the order they were said (the last `gistLines`), for its gist. */
   private lines: ChatLine[] = [];
   /** Her latest line of the chat history that {@link said} kept, so one line is kept once. */
@@ -61,11 +65,15 @@ export class ConversationController {
   private openedTo = new Set<string>();
   /** Whether she said a line in the current record: with a partner's line too, it was a talk with them. */
   private iSpoke = false;
-  /** Partners whose talk this controller ended as a closing one: their next line does not open a record until it was quiet for `silenceSeconds`, unless they noted an opening. */
-  private readonly closed = new Map<string, { at: number; startSeq: number }>();
+  /** Partners whose talk this controller ended as a closing one: their next line does not open a record until it was quiet for `silenceSeconds`, unless they noted an opening or an offer of theirs waits. */
+  private readonly closed = new Map<string, { at: number; startSeq: number; readonly offerLineUsed: boolean }>();
+  /** The closed partner (lower case) whose offer line opened the current record: when this talk closes too, no other gets through. */
+  private offerTalkWith: string | null = null;
+  private readonly tradeEnds: TradeEndNotes;
 
   constructor(private readonly deps: ControllerDeps) {
     this.limits = { ...deps.persona.settings.conversation, talkRange: deps.talkRange };
+    this.tradeEnds = new TradeEndNotes(deps.self, deps.tradeOver ?? (() => false), deps.tradeOn ?? (() => false));
   }
 
   get current(): Conversation | null {
@@ -98,12 +106,9 @@ export class ConversationController {
     return this.spoke.has(name.toLowerCase()) || this.openedTo.has(name.toLowerCase());
   }
 
-  /**
-   * Whether words reach `name` at any distance: one of our bots on a server with no chat distance (wild trade, plan
-   * 2026-12-24). A player, and every bot with Localized Chat, is heard within the talk range only.
-   */
+  /** Whether words reach `name` at any distance ({@link wordsCarryAnyDistance}). */
   wordsCarryTo(name: string): boolean {
-    return this.deps.localized !== true && this.deps.isAgent?.(name) === true;
+    return wordsCarryAnyDistance(this.deps, name);
   }
 
   /** The latest talk with `name` (gist, else topic), or null when there was none; `endedAt` is a wall time. */
@@ -156,9 +161,10 @@ export class ConversationController {
     }
     const pending = this.pendingIntent();
     if (pending !== null) pending.shown = true;
+    const tradeOver = this.tradeEnds.goodbyeDue(c) && pending === null;
     return {
       kind: c.kind, others, opener: c.opener, topic: c.topic, planned: c.planned, lines: c.lines, minutes: Math.round((now - c.startedAt) / 6_000) / 10,
-      iAmOpener: same(c.opener, this.deps.self), sayGoodbye: capReached(c, this.limits, now), lastGists: [...gists].map((talk) => pastTalk(talk, wallNow)),
+      iAmOpener: same(c.opener, this.deps.self), sayGoodbye: capReached(c, this.limits, now) || tradeOver, lastGists: [...gists].map((talk) => pastTalk(talk, wallNow)),
       ...(pending !== null && { intent: { ...pending.intent, partner: pending.partner } }),
     };
   }
@@ -181,6 +187,7 @@ export class ConversationController {
       this.deps.log(`conversation: ${member} left (out of range)`);
       this.journal("left", c, { member, why: "out of range" });
     }
+    this.tradeEnds.goodbyeDue(c); // a look between her chat calls: the lines after a trade's end count from here
     const reason = ending(c, this.deps.self, this.limits, now);
     if (reason !== null && !(reason === "silence" && this.awaitedLineWaits(c, now))) this.end(reason, signal);
   }
@@ -207,9 +214,10 @@ export class ConversationController {
     const draw = this.deps.random();
     this.deps.log(`conversation: chance ${sociability.toFixed(2)} drew ${draw < sociability ? "yes" : "no"}`);
     if (draw >= sociability) return false;
-    if (!this.deps.budget.tryTake()) return false;
+    const slot = new OpeningSlot(this.deps.budget);
+    if (!slot.take()) return false;
     const wallNow = this.deps.wallNow();
-    return this.open("chance", near.map((player) => nearby(this.talks, player.username, player.distance, wallNow)), o, false, null, signal);
+    return this.open("chance", near.map((player) => nearby(this.talks, player.username, player.distance, wallNow)), { ...o, slot }, false, null, signal);
   }
 
   /**
@@ -232,58 +240,87 @@ export class ConversationController {
 
   /**
    * A deliberate opening (the socialising and trading activities): no chance draw, no cooldown. It waits up to `waitMs`
-   * of real time (`performance.now`) for what blocks it (the bot's own talk, a model slot, a conversation slot), then leaves the reason in
-   * {@link openRefusal}.
+   * of real time (`performance.now`) for what blocks it (the bot's own talk, a full conversation cap, and in the model
+   * queue a model slot: the call is queued at once, spec of T10 2026-12-25, and takes its conversation slot only when
+   * granted), then leaves the reason missing last in {@link openRefusal}. With no wait, a model that is not free refuses it
+   * at once.
    */
   async openSocial(partner: string, partnerPosition: Position | null, o: OpenFacts, signal: AbortSignal, waitMs = 0): Promise<boolean> {
     this.refusal = null;
     const deadline = performance.now() + waitMs;
+    const pollMs = this.deps.openPollMs ?? OPEN_POLL_MS;
     for (;;) {
       if (signal.aborted) return false;
       if (this.holds(partner)) return true;
-      const blocked = this.openBlocker();
-      if (blocked === null) break;
+      const slot = new OpeningSlot(this.deps.budget);
+      const blocked = this.openBlocker(waitMs > 0, slot);
       const left = deadline - performance.now();
-      if (left <= 0) {
-        this.refusal = blocked;
-        this.deps.log(`conversation: opening to ${partner} refused: ${blocked}`);
-        return false;
+      if (blocked !== null) {
+        if (left <= 0) return this.refuse(partner, blocked);
+        await sleepMs(Math.min(left, pollMs), signal).catch(() => undefined);
+        continue;
       }
-      await this.pauseWithin(Math.min(left, this.deps.openPollMs ?? OPEN_POLL_MS), blocked === "model busy", signal);
+      if (waitMs <= 0) return this.openDeliberate(partner, partnerPosition, { ...o, slot }, signal);
+      const queued = await queuedOpening({ ms: left, pollMs, talkOn: () => this.record !== null, slot, signal }, (stop, notices) => this.openDeliberate(partner, partnerPosition, { ...o, slot, notices }, stop));
+      // The partner may have spoken while the call waited or ran: it is their talk now.
+      if (queued.opened || this.holds(partner)) return true;
+      if (queued.calledOff === "no model slot") return this.refuse(partner, "model busy");
+      if (queued.calledOff === null) return false;
     }
+  }
+
+  /** Leaves why a deliberate opening was blocked in {@link openRefusal}. */
+  private refuse(partner: string, why: string): false {
+    this.refusal = why;
+    this.deps.log(`conversation: opening to ${partner} refused: ${why}`);
+    return false;
+  }
+
+  /** The opening call of a deliberate opening; `notices`: told by the model queue about its model slot. */
+  private openDeliberate(partner: string, partnerPosition: Position | null, o: OpenFacts & { readonly slot: OpeningSlot; readonly notices?: SlotNotices }, signal: AbortSignal): Promise<boolean> {
     const wallNow = this.deps.wallNow();
     const away = partnerPosition === null ? null : manhattan(o.snapshot.position, partnerPosition);
     // An online partner words carry to is spoken to from here, however far: there is nothing to call it over for.
     const calling = !(this.wordsCarryTo(partner) && isListed(o.snapshot, partner)) && (away === null || away > this.limits.talkRange);
     const near = [nearby(this.talks, partner, calling ? null : away, wallNow)];
-    return this.open("social", near, o, calling, partner, signal);
+    const fromHere = this.heldFromHere(o.snapshot, partner, o.intent !== undefined);
+    return this.open("social", near, { ...o, fromHere }, calling, partner, signal);
   }
 
-  /** What stops a deliberate opening now; null when nothing does, and then a conversation slot is taken. */
-  private openBlocker(): string | null {
+  /**
+   * Whether a talk with `partner` is held from where the bot stands, with no walk, call wait or follow: words carry to it
+   * and it is online, and it is farther than the talk range or out of sight, or she came to trade (nobody walks before a deal).
+   */
+  heldFromHere(snapshot: BotSnapshot, partner: string, trading: boolean): boolean {
+    if (!this.wordsCarryTo(partner) || !isListed(snapshot, partner)) return false;
+    const position = snapshot.players.find((player) => same(player.username, partner))?.position ?? null;
+    return trading || position === null || manhattan(snapshot.position, position) > this.limits.talkRange;
+  }
+
+  /**
+   * What stops a deliberate opening now, null when nothing does. A `queued` one waits for the model in the model queue,
+   * not here, and takes its conversation slot when granted; any other takes it now.
+   */
+  private openBlocker(queued: boolean, slot: OpeningSlot): string | null {
     if (this.record !== null) return `in a talk with ${this.record.members.filter((name) => !same(name, this.deps.self)).join(", ")}`;
+    if (queued) return slot.free ? null : "conversation limit";
     if (!this.deps.modelFree()) return "model busy";
-    return this.deps.budget.tryTake() ? null : "conversation limit";
+    return slot.take() ? null : "conversation limit";
   }
 
-  /** Sleeps `ms` of real time, or waits that long for a model slot; ends early on abort. */
-  private async pauseWithin(ms: number, forModel: boolean, signal: AbortSignal): Promise<void> {
-    const started = performance.now();
-    if (forModel && this.deps.waitForModel !== undefined && (await this.slotWithin(ms, signal))) return;
-    // A wait that failed early must not turn the loop into a spin.
-    await sleepMs(Math.max(0, ms - (performance.now() - started)), signal).catch(() => undefined);
-  }
-
-  private async open(kind: ConversationKind, near: readonly Nearby[], o: OpenFacts, calling: boolean, partner: string | null, signal: AbortSignal): Promise<boolean> {
+  private async open(kind: ConversationKind, near: readonly Nearby[], o: OpenFacts & { readonly slot: OpeningSlot; readonly fromHere?: boolean; readonly notices?: SlotNotices }, calling: boolean, partner: string | null, signal: AbortSignal): Promise<boolean> {
     let decision: OpeningDecision;
     try {
-      decision = await this.deps.mind.openConversation({
+      const input = {
         persona: this.deps.persona, kind, near, activity: o.activity, lately: o.lately, lastFailed: o.lastFailed, calling,
+        ...(o.fromHere === true && { fromHere: true }),
         ...(o.intent !== undefined && { intent: o.intent }),
         ...(this.deps.relations !== undefined && { relations: this.deps.relations.openingLines(near.map((n) => n.username)) }),
-      }, signal);
+        ...o.notices,
+      };
+      decision = await this.deps.mind.openConversation(input, signal);
     } catch (error) {
-      this.deps.budget.give();
+      o.slot.release();
       this.deps.log(`conversation: opening call failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
@@ -291,20 +328,22 @@ export class ConversationController {
     const wallNow = this.deps.wallNow();
     if (kind === "chance" && !decision.open) this.restFarPairs(near, now);
     // Only the names the line holds hear it as spoken to them (a favour of ADR-017's name rule).
-    const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, this.limits.talkRange)).filter((name) => namesWord(decision.say, name));
+    const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, near.map((n) => n.username))).filter((name) => namesWord(decision.say, name));
     this.deps.log(`conversation: opening answer open=${decision.open} to=${to.join(",")} length=${decision.length} say=${JSON.stringify(decision.say)}`);
     // A line heard while the model thought may have opened one already: it is the conversation now.
     if (!decision.open || decision.say === "" || to.length === 0 || this.record !== null) {
       if (decision.open && decision.say !== "" && to.length === 0) this.deps.log("conversation: opening names nobody it is for");
-      this.deps.budget.give();
+      o.slot.release();
       return false;
     }
+    // A call that was told of no grant took none yet: the cap holds here too.
+    if (!o.slot.take()) return this.refuse(to.join(", "), "conversation limit");
     const waitUntil = calling ? now + CALL_WAIT_MS : undefined;
     const c = openConversation({
       self: this.deps.self, opener: this.deps.self, kind, members: to, topic: decision.topic, planned: decision.length, whisper: false, now, wallNow,
       ...(waitUntil !== undefined && { waitUntil }),
     });
-    this.begin(c, true);
+    this.begin(c, o.slot);
     this.openedTo = new Set(to.map((name) => name.toLowerCase()));
     this.iSpoke = true;
     this.deps.budget.noteOpening(this.deps.self, to);
@@ -346,9 +385,11 @@ export class ConversationController {
     const namesHer = named.some((name) => same(name, self));
     if (c === null) {
       if (!namesHer) return;
-      if (this.refusedAfterTalk(speaker, now)) return;
+      const after = this.admitAfterClosedTalk(speaker, now);
+      if (after === "refused") return;
       const opened = openConversation({ self, opener: speaker, kind: "chance", members: named, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
-      this.begin(opened, false);
+      this.begin(opened, null);
+      if (after === "offer") this.offerTalkWith = speaker.toLowerCase();
       this.spoke.add(speaker.toLowerCase());
       this.keep(speaker, text, wallNow);
       lineSaid(opened, now);
@@ -356,13 +397,13 @@ export class ConversationController {
       return;
     }
     // Two characters opened to each other at once: one conversation. The later username takes the other as opener.
-    if (c.opener === self && this.holdsBudget && c.lines === 1 && isMember(c, speaker) && namesHer && speaker.toLowerCase() < self.toLowerCase()) {
+    if (c.opener === self && this.slot !== null && c.lines === 1 && isMember(c, speaker) && namesHer && speaker.toLowerCase() < self.toLowerCase()) {
       this.deps.log(`conversation: ${speaker} opened to me at the same time, so they are the opener`);
       c.opener = speaker;
       c.planned = null;
       c.topic = "";
-      this.holdsBudget = false;
-      this.deps.budget.give();
+      this.slot.release();
+      this.slot = null;
     }
     if (!isMember(c, speaker)) {
       if (!namesHer && !near && !named.some((name) => isMember(c, name))) return;
@@ -379,8 +420,11 @@ export class ConversationController {
     }
   }
 
-  /** Her own line in the conversation: a goodbye ends it, and so does a line after the cap told her to say goodbye. */
-  said(close: boolean, answering?: string | null, signal?: AbortSignal): void {
+  /**
+   * Her own line in the conversation: a goodbye ends it, and so does a line after the cap told her to say goodbye. A
+   * carried ask shown to her counts as said only when `carriesAsk` holds for its partner: her reply asks them.
+   */
+  said(close: boolean, answering?: string | null, signal?: AbortSignal, carriesAsk: (partner: string) => boolean = () => false): void {
     const c = this.record;
     if (c === null) return;
     const now = this.deps.now();
@@ -388,7 +432,7 @@ export class ConversationController {
     const asked = this.pendingIntent();
     // In a group talk only a line answering the carried partner speaks to them; in a talk of two any line does.
     const toPartner = asked !== null && (c.members.length <= 2 || (answering != null && same(answering, asked.partner)));
-    if (asked?.shown === true && toPartner) {
+    if (asked?.shown === true && toPartner && carriesAsk(asked.partner)) {
       this.askedAt.set(asked.partner.toLowerCase(), now);
       this.deps.budget.noteOpening(this.deps.self, [asked.partner]);
     }
@@ -407,8 +451,8 @@ export class ConversationController {
     const endedWall = this.deps.wallNow();
     const { self } = this.deps;
     this.record = null;
-    if (this.holdsBudget) this.deps.budget.give();
-    this.holdsBudget = false;
+    this.slot?.release();
+    this.slot = null;
     const everyone = [...this.touched];
     this.touched = new Set();
     this.noteTalked(everyone);
@@ -422,7 +466,7 @@ export class ConversationController {
     }
     // Her lines alone, to bots that never said one: there is nothing to sum up, so no gist call.
     const unanswered = this.iSpoke && everyone.every((name) => same(name, self) || (!this.spoke.has(name.toLowerCase()) && this.wordsCarryTo(name)));
-    if (this.closes(reason, c)) for (const name of this.spoke) this.closed.set(name, { at: now, startSeq: this.startSeq });
+    if (this.closes(reason, c)) for (const name of this.spoke) this.closed.set(name, { at: now, startSeq: this.startSeq, offerLineUsed: name === this.offerTalkWith });
     const others = (c.members.filter((name) => !same(name, self)).length > 0 ? c.members : everyone).filter((name) => !same(name, self));
     const lines = this.lines;
     this.lines = [];
@@ -478,15 +522,16 @@ export class ConversationController {
     if (this.lines.length > this.limits.gistLines) this.lines.splice(0, this.lines.length - this.limits.gistLines);
   }
 
-  private begin(c: Conversation, own: boolean): void {
+  private begin(c: Conversation, slot: OpeningSlot | null): void {
     this.record = c;
     this.lines = [];
-    this.holdsBudget = own;
+    this.slot = slot;
     this.touched = new Set(c.members);
     this.startSeq = this.deps.budget.position;
     this.spoke = new Set();
     this.openedTo = new Set();
     this.iSpoke = false;
+    this.offerTalkWith = null;
   }
 
   /**
@@ -509,20 +554,27 @@ export class ConversationController {
   }
 
   /**
-   * A line from a bot whose talk this controller closed does not open a talk again within `silenceSeconds` of that close
-   * (the window restarts with each refused line), unless it noted a deliberate opening to us after that talk began.
+   * What a line naming her may do with no talk on. A line from a bot whose talk this controller closed is "refused"
+   * within `silenceSeconds` of that close (the window restarts with each refused line), unless it noted a deliberate
+   * opening to us after that talk began. One line gets through ("offer") while a proposal of theirs waits, for she reads
+   * it only in a chat call with them: one per closed talk and pair, however many offers follow, so a haggle ends.
    */
-  private refusedAfterTalk(speaker: string, now: number): boolean {
+  private admitAfterClosedTalk(speaker: string, now: number): "open" | "offer" | "refused" {
     const key = speaker.toLowerCase();
     const closed = this.closed.get(key);
-    if (closed === undefined) return false;
-    if (this.deps.isAgent?.(speaker) === true && now - closed.at < this.limits.silenceSeconds * 1_000 && !this.deps.budget.notedSince(speaker, this.deps.self, closed.startSeq)) {
-      closed.at = now;
-      this.deps.log(`conversation: ${speaker} not opened again: our talk is over`);
-      return true;
+    if (closed === undefined) return "open";
+    if (this.deps.isAgent?.(speaker) !== true || now - closed.at >= this.limits.silenceSeconds * 1_000 || this.deps.budget.notedSince(speaker, this.deps.self, closed.startSeq)) {
+      this.closed.delete(key);
+      return "open";
     }
-    this.closed.delete(key);
-    return false;
+    if (!closed.offerLineUsed && this.wordsCarryTo(speaker) && this.deps.offerWaitsFrom?.(speaker) === true) {
+      this.closed.delete(key);
+      this.deps.log(`conversation: ${speaker} opened again: their offer waits`);
+      return "offer";
+    }
+    closed.at = now;
+    this.deps.log(`conversation: ${speaker} not opened again: our talk is over`);
+    return "refused";
   }
 
   private journal(event: ConversationEvent["event"], c: Conversation, more: Partial<Omit<ConversationEvent, "kind" | "event" | "id" | "members">>): void {

@@ -1,14 +1,17 @@
 // What arrives for a trade without a partner the bot saw hand it over: the per-trade baseline of what was carried at agreement, and the collect fallback's start.
+import { HOSTILE_CONTACT_RANGE } from "../../../src/survival/perception/combat/threats.ts";
 import { manhattan } from "../conversation/state.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
+import { distanceBetween } from "../skills/positions.ts";
 import { COLLECT_RADIUS, type Handoff } from "./handoff.ts";
 import { carriedOf } from "./items.ts";
-import { creditTrade, isOpen, owedItems, partnerPosition } from "./trade.ts";
-import type { Clocks, ItemCount, Trade } from "./types.ts";
+import { creditTrade, isOpen, mergeCounts, owedItems, partnerPosition } from "./trade.ts";
+import { type Clocks, type ItemCount, MINUTE_MS, type Trade } from "./types.ts";
 
 /** A partner's line after agreement starts this watch for their payment before the collect fallback. */
 export const COLLECT_WATCH_MS = 5_000;
-
+/** How long a dropped item lies before the game takes it away: 5 game minutes (`pick_up_items`' own words). */
+const DROP_LIFE_MS = 5 * MINUTE_MS;
 
 /**
  * Receipt read from the inventory, not from an action's answer. At agreement each trade notes how much of each owed item
@@ -19,8 +22,40 @@ export const COLLECT_WATCH_MS = 5_000;
 export class Arrivals {
   /** Item -> everything credited to any trade, or explained by my own step, so far. */
   private readonly explained = new Map<string, number>();
-  /** Trade id -> item -> the carried count and the explained total when the trade was agreed. */
-  private readonly baselines = new Map<string, Map<string, { readonly carried: number; readonly explained: number }>>();
+  /** Trade id -> item -> what the bag held when the trade was agreed (my doorway's blocks found back since among it) and the explained total then. */
+  private readonly baselines = new Map<string, Map<string, { carried: number; readonly explained: number }>>();
+  /** Item -> how many my own dug doorway gives back that the bag has not gained yet, what it holds without them, and when the game takes a drop away. */
+  private readonly ownDrops = new Map<string, { count: number; held: number; until: number }>();
+
+  /** My doorway was dug: what it gives back is mine, never a payment. `carried`: the bag before the dig. */
+  dugBack(items: readonly ItemCount[], carried: BotSnapshot["inventory"], now: number): void {
+    for (const { item, count } of mergeCounts([], items)) {
+      const kept = this.ownDrops.get(item);
+      const waited = kept !== undefined && kept.until > now ? kept : { count: 0, held: carriedOf(carried, item) };
+      this.ownDrops.set(item, { count: waited.count + count, held: waited.held, until: now + DROP_LIFE_MS });
+    }
+  }
+
+  /** The gains left once my own doorway's blocks are taken out of them. `before`: the bag they were gained on. */
+  withoutOwn(gains: readonly ItemCount[], before: BotSnapshot["inventory"], now: number): ItemCount[] {
+    return gains.flatMap((gain) => {
+      const own = this.ownDrops.get(gain.item);
+      if (own === undefined || own.until <= now) return [gain];
+      const taken = Math.min(gain.count, own.count);
+      own.count -= taken;
+      own.held += taken;
+      this.countAsCarried(gain.item, taken, before);
+      return gain.count > taken ? [{ item: gain.item, count: gain.count - taken }] : [];
+    });
+  }
+
+  /** Blocks of my own back in the bag count as carried at each agreement, but for those I put in my doorway after it. */
+  private countAsCarried(item: string, count: number, before: BotSnapshot["inventory"]): void {
+    for (const at of [...this.baselines.values()].flatMap((base) => base.get(item) ?? [])) {
+      const missing = at.carried + (this.explained.get(item) ?? 0) - at.explained - carriedOf(before, item);
+      at.carried += count - Math.min(count, Math.max(0, missing));
+    }
+  }
 
   /** Counts credits (and my own step's yields) as accounted for: they are no arrival. */
   explain(items: readonly ItemCount[]): void {
@@ -38,7 +73,17 @@ export class Arrivals {
 
   /** A tick with no previous inventory counted no gain: what the bag gained meanwhile is nobody's payment, so the baselines start again from it. */
   rebase(trades: readonly Trade[], carried: BotSnapshot["inventory"]): void {
+    this.foundBack(carried);
     for (const t of trades) if (this.baselines.has(t.id)) this.start(t, carried);
+  }
+
+  /** What of my own drops this bag already holds is waited for no longer: no tick will count it as a gain. */
+  foundBack(carried: BotSnapshot["inventory"]): void {
+    for (const [item, own] of this.ownDrops) {
+      const found = Math.min(own.count, Math.max(0, carriedOf(carried, item) - own.held));
+      own.count -= found;
+      own.held += found;
+    }
   }
 
   /**
@@ -87,11 +132,23 @@ export interface CollectView {
  */
 export class CollectFallback {
   readonly arrivals = new Arrivals();
-  /** Trade id -> the monotonic reading when the partner's line started the wait for their payment. */
+  /** Trade id -> the monotonic reading when the partner's line, or a cut, started the wait for their payment. */
   private readonly watches = new Map<string, number>();
   private readonly collected = new Set<string>();
   /** Trades whose collect ended: the next tick reads the bag for them. */
   private readonly recheck = new Set<string>();
+  /** Trade id -> where I stood at the first cut of its collect (null: no tick had seen me) and when (monotonic). */
+  private readonly cuts = new Map<string, { readonly spot: Position | null; readonly first: number }>();
+  /** What the last tick showed of me: where I stand, and whether a hostile is within contact range. */
+  private seen: { readonly at: Position; readonly hostileNear: boolean } | null = null;
+
+  /** A tick: a cut collect goes back where it was cut, and not while a hostile is within contact range. */
+  look(snapshot: Pick<BotSnapshot, "position" | "mobs" | "hostiles">): void {
+    // `mobs` keeps the nearest of each species with its distance, `hostiles` every one with its place; an older runtime sends only the first.
+    const hostileNear = snapshot.mobs.some((mob) => mob.hostile && mob.distance <= HOSTILE_CONTACT_RANGE)
+      || (snapshot.hostiles ?? []).some((mob) => distanceBetween(snapshot.position, mob.position) <= HOSTILE_CONTACT_RANGE);
+    this.seen = { at: snapshot.position, hostileNear };
+  }
 
   /**
    * A line of the partner starts the watch of each agreed trade with them that is still owed and was agreed by then, once.
@@ -104,26 +161,43 @@ export class CollectFallback {
     }
   }
 
-  /** The trade was paid in part or whole by a credit: its watch is over. */
-  paid(tradeId: string): void { this.watches.delete(tradeId); }
+  /**
+   * The trade was paid in part or whole by a credit: its watch is over. A watch a cut re-armed stays while something is
+   * still owed: the cut pick-up is yet to be done.
+   */
+  paid(tradeId: string, stillOwed: boolean): void {
+    if (stillOwed && this.cuts.has(tradeId)) return;
+    this.watches.delete(tradeId);
+    this.cuts.delete(tradeId);
+  }
 
   /** A collect ended, whatever its outcome. */
   collectEnded(tradeId: string): void { this.recheck.add(tradeId); }
 
+  /**
+   * A collect the survival reflex cut: the cut pick-up brought nothing, so it is tried again once the watch has run its 5 s
+   * again (`now`: monotonic), where it was first cut, for as long as the dropped items lie.
+   */
+  cut(tradeId: string, now: number): void {
+    this.collected.delete(tradeId);
+    this.watches.set(tradeId, now);
+    if (!this.cuts.has(tradeId)) this.cuts.set(tradeId, { spot: this.seen?.at ?? null, first: now });
+  }
+
   /** The trade ended: everything held for it goes. */
   forget(tradeId: string): void {
-    for (const held of [this.watches, this.collected, this.recheck]) held.delete(tradeId);
+    for (const held of [this.watches, this.collected, this.recheck, this.cuts]) held.delete(tradeId);
     this.arrivals.forget(tradeId);
   }
 
-  /** The trades whose bag is read now: a collect just ended (once), or a watch has run its 5 s with the partner in reach and no hand-off pending. */
+  /** The trades whose bag is read now: a collect just ended (once), or a watch is due (`due`). */
   readNow(view: CollectView, now: number): Set<string> {
     const ids = new Set([...this.recheck, ...this.due(view, now)]);
     this.recheck.clear();
     return ids;
   }
 
-  /** The partner spoke after agreeing and nothing came in 5 s while they stand near: pick up what they may have dropped, once. */
+  /** Pick up what the partner may have dropped, once for each due watch: their line after agreeing, or a cut pick-up. */
   start(view: CollectView, now: number, take: (h: Handoff) => void): void {
     for (const id of this.due(view, now)) {
       const trade = view.find(id);
@@ -131,23 +205,34 @@ export class CollectFallback {
       this.watches.delete(id);
       this.collected.add(id);
       view.pending.set(id, "collect");
-      take({ kind: "collect", tradeId: id, items: owedItems(trade) });
+      const spot = this.cuts.get(id)?.spot ?? null;
+      take({ kind: "collect", tradeId: id, items: owedItems(trade), ...(spot !== null && { spot }) });
     }
   }
 
-  /** Watches due now; a watch of a closed or fully paid trade is dropped. */
+  /** Watches due now; a watch of a closed or fully paid trade, or of a cut older than the game keeps a dropped item, is dropped. */
   private due(view: CollectView, now: number): string[] {
     const due: string[] = [];
     for (const [id, since] of this.watches) {
       const trade = view.find(id);
-      if (trade === undefined || !isOpen(trade) || owedItems(trade).length === 0) {
+      const cut = this.cuts.get(id);
+      if (trade === undefined || !isOpen(trade) || owedItems(trade).length === 0 || (cut !== undefined && now - cut.first >= DROP_LIFE_MS)) {
         this.watches.delete(id);
+        this.cuts.delete(id);
         continue;
       }
-      const there = partnerPosition(view.partners, trade.partner);
-      const near = there !== null && view.position !== null && manhattan(view.position, there) <= COLLECT_RADIUS;
-      if (now - since >= COLLECT_WATCH_MS && near && !view.pending.has(id)) due.push(id);
+      if (now - since >= COLLECT_WATCH_MS && !view.pending.has(id) && this.inReach(view, trade, cut)) due.push(id);
     }
     return due;
+  }
+
+  /**
+   * A partner's line: they stand near. A cut pick-up: no hostile is within contact range and I stand near its spot, wherever
+   * the partner is (with no known spot, as for a line).
+   */
+  private inReach(view: CollectView, trade: Trade, cut: { readonly spot: Position | null } | undefined): boolean {
+    if (cut !== undefined && this.seen?.hostileNear === true) return false;
+    const there = cut?.spot ?? partnerPosition(view.partners, trade.partner);
+    return there !== null && view.position !== null && manhattan(view.position, there) <= COLLECT_RADIUS;
   }
 }

@@ -327,7 +327,7 @@ test("a death event with its context tells the model what the bot held, wore and
     markdown,
     /- State at death: held nothing; armour none; food 20; last health not seen; enclosed; respawn world spawn in another dimension/,
   );
-  assert.match(markdown, /respawn where it last woke, 12 blocks away/);
+  assert.match(markdown, /respawn where it last respawned, 12 blocks away/);
   assert.equal(markdown.match(/State at death/g)?.length, 3, "an old row without context prints no state line");
 });
 

@@ -97,12 +97,13 @@ test("a new house's first refusal gives the stage's bill beside the whole house'
 
 // A resumed house's refusal keeps its bill as a new house's does (plan 2026-12-24-r64-houses-and-pens Task 1): the walls
 // (stage 2 of 4) are next, the roof after them, and the planks the walls lack are the only ones carried.
-const WALLS_NEXT: UnfinishedHouse = { kind: "small medieval house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" }, part: 1, prepared: true, materials: { roof: "oak_planks" } };
+const WALLS_NEXT: UnfinishedHouse = { kind: "small medieval house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" }, part: 3, prepared: true, materials: { roof: "oak_planks" } };
 const NO_PLANKS = SMALL_MEDIEVAL.filter((stack) => !["spruce_stairs", "spruce_slab", "oak_planks"].includes(stack.name));
 
 async function resumedWallsRefusal(inventory: { name: string; count: number }[]) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory };
+  runtime.world.set("0,64,2", "oak_door"); // stage 1 hung it
   return runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: { unfinished: WALLS_NEXT } }));
 }
 
@@ -110,11 +111,12 @@ test("a resumed house's refusal keeps the walls' bill and the whole bill, as a n
   const result = await resumedWallsRefusal(NO_PLANKS);
   assert.equal(result.status, "failed", JSON.stringify(result));
   if (result.status !== "failed") return;
-  assert.equal(result.detail, 'missing 33 oak_planks for stage 2 of 4 (walls) of a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then {"skill":"build","template":"medieval-small","x":0,"y":64,"z":2} again; or choose another house ({"skill":"abandon_house"} gives this one up); resumed your unfinished small medieval house with its saved materials (roof oak_planks)');
+  assert.equal(result.detail, 'missing 31 oak_planks for stage 2 of 4 (walls) of a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then {"skill":"build","template":"medieval-small","x":0,"y":64,"z":2} again; or choose another house ({"skill":"abandon_house"} gives this one up); resumed your unfinished small medieval house with its saved materials (roof oak_planks)');
   const withoutSign = (bill: readonly { item: string; count: number }[] | undefined) => bill?.filter(({ item }) => !item.endsWith("_sign"));
-  // The walls' whole bill, not only the 33 planks the step lacks: the logs and the glass are billed beside them.
-  assert.deepEqual(withoutSign(result.stageBill), [{ item: "oak_planks", count: 33 }, { item: "oak_log", count: 24 }, { item: "glass_pane", count: 3 }], "the walls' bill");
-  assert.deepEqual(withoutSign(result.bill), [{ item: "oak_planks", count: 76 }, { item: "oak_log", count: 24 }, { item: "glass_pane", count: 3 }, { item: "cobblestone", count: 1 }, { item: "oak_door", count: 1 }], "the whole house's bill");
+  // The walls' whole bill, not only the 31 planks the step lacks: the logs and the glass are billed beside them.
+  assert.deepEqual(withoutSign(result.stageBill), [{ item: "oak_planks", count: 31 }, { item: "oak_log", count: 24 }, { item: "glass_pane", count: 3 }], "the walls' bill");
+  // The floor (stage 1, with its cobblestone, the door and the two wall blocks beside it) is built already: the whole bill is what the walls, roof and finish still take.
+  assert.deepEqual(withoutSign(result.bill), [{ item: "oak_planks", count: 74 },{ item: "oak_log", count: 24 }, { item: "glass_pane", count: 3 }], "the whole house's bill");
   const record = recordOf("build a small medieval house", { after: null, label: "build a small medieval house", result, started: 0, actions: [], phases: [], stalled: null, died: null });
   assert.deepEqual([record.bill, record.stageBill], [result.bill, result.stageBill]);
 });
@@ -128,20 +130,21 @@ test("a resumed house's refused walls: the sentence waits for the walls' whole b
     const input: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "Steve", purpose: null }, snapshot: { ...new FakeRuntime().snapshot, inventory }, places: [], areas: [], steps: [recordOf("build a small medieval house", { after: null, label: "build a small medieval house", result, started: 0, actions: [], phases: [], stalled: null, died: null })], paused: [] };
     return workParts(input).find((candidate) => candidate.key === "carried")!.render(0);
   };
-  assert.match(carriedWith(wallsBill), /^Everything stage 2 of 4 \(walls\) of a small medieval house was missing \(33 oak_planks\) is carried now: \{"skill":"build"/u);
+  assert.match(carriedWith(wallsBill), /^Everything stage 2 of 4 \(walls\) of a small medieval house was missing \(31 oak_planks\) is carried now: \{"skill":"build"/u);
   const short = wallsBill.map((stack, index) => (index === 0 ? { ...stack, count: stack.count - 1 } : stack));
   assert.equal(carriedWith(short), "");
   // Only the lacking planks carried, the logs and glass not: no sentence (the old code renders one here).
-  assert.equal(carriedWith([{ name: "oak_planks", count: 33 }]), "");
+  assert.equal(carriedWith([{ name: "oak_planks", count: 31 }]), "");
 });
 
-// The roof (stage 3 of 4, part 4) is the case that went wrong in the live runs. Its stairs and count come from the plan's own
+// The roof (stage 3 of 4, part 7) is the case that went wrong in the live runs. Its stairs and count come from the plan's own
 // bill of the default template, not from a typed number.
-const ROOF_NEXT: UnfinishedHouse = { kind: "small medieval house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" }, part: 4, prepared: true };
+const ROOF_NEXT: UnfinishedHouse = { kind: "small medieval house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" }, part: 6, prepared: true };
 
 async function roofRefusal(stairs: number) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL.filter((stack) => stack.name !== "spruce_stairs"), { name: "spruce_stairs", count: stairs }] };
+  runtime.world.set("0,64,2", "oak_door"); // stage 1 hung it
   return runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: { unfinished: ROOF_NEXT } }));
 }
 

@@ -22,10 +22,11 @@ const DROP_WALK_MS = 8_000;
 
 /**
  * The nearest dropped item new since `baseline`, not tried yet, lying near a removed block (sideways within `DROP_SPREAD`,
- * not above it). Any item entity counts, its stack still unnamed or not: what the sweep proves is its own pickup.
+ * not above it). Any item entity counts, its stack still unnamed or not: what the sweep proves is its own pickup. One
+ * lying in a cell `leaveDrop` names is left there.
  */
-function nextDrop(bot: Bot, baseline: ReadonlySet<number>, tried: ReadonlySet<number>, removed: readonly BlockPosition[]): Entity | null {
-  const near = (entity: Entity) => removed.some((block) => Math.hypot(entity.position.x - (block.x + 0.5), entity.position.z - (block.z + 0.5)) <= DROP_SPREAD && entity.position.y <= block.y + DROP_ABOVE_BLOCK);
+function nextDrop(bot: Bot, baseline: ReadonlySet<number>, tried: ReadonlySet<number>, removed: readonly BlockPosition[], leaveDrop: (position: BlockPosition) => boolean): Entity | null {
+  const near = (entity: Entity) => !leaveDrop(entity.position.floored()) && removed.some((block) => Math.hypot(entity.position.x - (block.x + 0.5), entity.position.z - (block.z + 0.5)) <= DROP_SPREAD && entity.position.y <= block.y + DROP_ABOVE_BLOCK);
   const lying = Object.values(bot.entities).filter((entity) => isItemEntity(entity) && !baseline.has(entity.id) && !tried.has(entity.id) && near(entity));
   return lying.sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0] ?? null;
 }
@@ -38,7 +39,7 @@ async function pickUpDrop(bot: Bot, request: BuildRequest, progress: BuildProgre
   const onCollect = (collector: Entity, item: Entity) => { if (collector.id === bot.entity.id && item.id === drop.id) collected = true; };
   const before = carriedCount(bot);
   // What the walk digs outside the request is a route dig of the build, as its own routes' (`route-digs.ts`): the refill puts it back.
-  const onBreakConfirmed = routeDigRecorder(progress.routeDigs, request.cells);
+  const onBreakConfirmed = routeDigRecorder(progress.routeDigs, request.cells, progress.scaffold);
   bot.on("playerCollect", onCollect);
   try {
     await pickupObservedItem(bot, {
@@ -64,11 +65,11 @@ async function pickUpDrop(bot: Bot, request: BuildRequest, progress: BuildProgre
  * No wait for a late drop: the dig's own confirmation and the build loop's turn after it pass the packets that follow
  * the block's change (the item spawn came 1 ms after it in the Mine Labs run).
  */
-export async function pickUpScaffoldDrops(bot: Bot, request: BuildRequest, progress: BuildProgress, removed: readonly BlockPosition[], tried: Set<number>): Promise<void> {
+export async function pickUpScaffoldDrops(bot: Bot, request: BuildRequest, progress: BuildProgress, removed: readonly BlockPosition[], tried: Set<number>, leaveDrop: (position: BlockPosition) => boolean): Promise<void> {
   const baseline = progress.lyingBeforeTakedown;
   if (removed.length === 0 || baseline === null) return;
   const movements = request.movements(new Set(request.cells.map((cell) => packKey(cell.position.x, cell.position.y, cell.position.z))));
-  for (let drop = nextDrop(bot, baseline, tried, removed); drop !== null; drop = nextDrop(bot, baseline, tried, removed)) {
+  for (let drop = nextDrop(bot, baseline, tried, removed, leaveDrop); drop !== null; drop = nextDrop(bot, baseline, tried, removed, leaveDrop)) {
     request.signal?.throwIfAborted();
     if (request.stopSignal?.aborted === true) return;
     tried.add(drop.id);

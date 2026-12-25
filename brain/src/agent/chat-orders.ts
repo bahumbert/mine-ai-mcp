@@ -11,7 +11,7 @@ import { placedLine } from "../relations/places.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import type { BotSnapshot, PlayerMessage, Position } from "../runtime-client.ts";
 import type { Heard } from "../inbox.ts";
-import { decideHeard, isOtherAgent, lineKept, namedIn, supersededBy, type ChatRoutingHost } from "./chat-routing.ts";
+import { decideHeard, isOtherAgent, lineKept, namedIn, supersededBy, wordsCarryToBot, type ChatRoutingHost, type HeardDecision } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import type { Work } from "./work.ts";
@@ -66,8 +66,9 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // Its speaker went on while the model thought: this reply answers a state that is gone. The newest lines are read
   // next, with this one in the history (spec 2026-10-09-chat-handling, A).
   const superseded = supersededBy(host, message, heard);
+  const overtaken = !superseded && overtakenByHandOver(host, chat);
   const talkId = conversation === undefined ? undefined : host.talks?.current?.id;
-  host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
+  host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(overtaken && { overtaken }), ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
   if (superseded) {
     await dropSuperseded(host, decision, message.username, snapshot, seen);
     return;
@@ -84,6 +85,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const carriesRequest = decision.route === "stop" && decision.request.trim() !== "";
   const routed = carriesRequest ? "act" : decision.route;
   if (routed === "ignore") return;
+  if (overtaken) return dropOvertaken(host, decision, message.username, conversation !== undefined);
   // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.
   const whisperTo = message.channel === "whisper" ? message.username : null;
   const said = sayReply(host, decision, message.username, { since: heard?.readAt ?? heardAt, whisperTo, at: (checked ?? snapshot).position }); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
@@ -109,15 +111,24 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   takeRequest(host, message, { decision, lineDecision, routed, tradeId }, whisperTo, checked ?? snapshot);
 }
 
+/** Whether the reply is a plain line to a bot that a hand-over with it overtook: it was written for a trade that has moved since. */
+function overtakenByHandOver(host: HandleHost, { decision, handMark }: HeardDecision): boolean {
+  return handMark !== undefined && decision.route === "talk" && decision.trade === undefined && host.relations?.handMoved(handMark) === true;
+}
+
+/** The overtaken line is not said; a goodbye it carried still ends the talk. */
+function dropOvertaken(host: HandleHost, decision: ChatDecision, speaker: string, inTalk: boolean): void {
+  host.options.log(`  overtaken: a hand-over with ${speaker} moved while the model thought; the line is dropped`);
+  if (inTalk) spokeInConversation(host, { say: "", close: decision.close === true }, speaker);
+}
+
 /**
  * Says the reply to `speaker`. To a bot, one that proposes or accepts a swap, or comes while a trade ask is carried for
  * that bot, ends with her place `at`, which is kept as told to it.
  */
 function sayReply(host: HandleHost, decision: ChatDecision, speaker: string, o: { readonly since: number; readonly whisperTo: string | null; readonly at: Position }): Promise<void> {
   const swap = decision.trade?.action === "propose" || decision.trade?.action === "accept";
-  // The conversations' rule (`wordsCarryTo`), read here since a brain may run without them or without relations.
-  const bot = host.options.localizedChat === undefined && isOtherAgent(host, speaker);
-  const line = placedLine(decision.say, { bot, trade: swap || host.talks?.carriesTradeWith(speaker) === true }, o.at);
+  const line = placedLine(decision.say, { bot: wordsCarryToBot(host, speaker), trade: swap || host.talks?.carriesTradeWith(speaker) === true }, o.at);
   if (line.place !== undefined) host.tradePlaces.places.toldByMe(speaker, line.place);
   return host.speak(line.text, o.since, [speaker], o.whisperTo, decision.shout === true, line.place);
 }
@@ -136,7 +147,7 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   // told (8b) is reached too, from where Ayla stands.
   const otherAgent = isOtherAgent(host, message.username);
   const told = host.tradePlaces.places.of(message.username) !== null;
-  if (asked.purpose === "trading" && otherAgent && !reachedBy(message.username, world, persona.settings.relations.tradeReach, host.options.localizedChat === undefined, told).inReach) {
+  if (asked.purpose === "trading" && otherAgent && !reachedBy(message.username, world, persona.settings.relations.tradeReach, wordsCarryToBot(host, message.username), told).inReach) {
     log(`not taken: ${message.username} is too far away to trade with (${JSON.stringify(decision.request)})`);
     return;
   }
@@ -190,8 +201,15 @@ function openRequestsOnceSaid(host: HandleHost, said: Promise<void>, decision: C
   void said.then(() => host.relations?.asked(ask.names, ask.what, whisperTo, snapshot), () => undefined);
 }
 
-/** Her line in a conversation counts in it; a goodbye (or a line after the cap) ends it. */
-function spokeInConversation(host: HandleHost, decision: { readonly say: string; readonly close?: boolean }, answering: string): void {
-  if (decision.say.trim() !== "") host.talks?.said(decision.close === true, answering, host.runSignal());
+/**
+ * Her line in a conversation counts in it; a goodbye (or a line after the cap) ends it. It carries a trade ask to a
+ * partner when its reply proposes a trade to them or names them among those it asks: read from its fields, never its words.
+ */
+function spokeInConversation(host: HandleHost, decision: Pick<ChatDecision, "say" | "close" | "trade" | "asksOf">, answering: string): void {
+  const asks = (partner: string): boolean => {
+    const name = partner.toLowerCase();
+    return (decision.trade?.action === "propose" && answering.toLowerCase() === name) || (decision.asksOf ?? []).some((asked) => asked.toLowerCase() === name);
+  };
+  if (decision.say.trim() !== "") host.talks?.said(decision.close === true, answering, host.runSignal(), asks);
   else if (decision.close === true) host.talks?.end("goodbye", host.runSignal());
 }

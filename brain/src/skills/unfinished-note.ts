@@ -9,29 +9,16 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { overlapsBox } from "../protected-areas.ts";
 import type { SkillContext, UnfinishedHouse } from "../skills.ts";
 
-/** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
-export function resumedClause(resumed: UnfinishedHouse, template: Template, step: Extract<Step, { skill: "build" }>): string {
-  const saved = Object.entries(resumed.materials ?? {}).map(([role, block]) => `${role} ${block}`);
-  const withSaved = saved.length === 0 ? "" : ` with its saved materials (${saved.join(", ")})`;
-  const others = step.materials !== undefined && namesOtherMaterials(resumed, template, step.materials);
-  return `; resumed your unfinished ${template.kind}${withSaved}${others ? ", not the step's materials" : ""}`;
-}
-
 /**
- * Whether the step names materials the house is not built with. A list against a house from a list of blocks (one with
- * plain roles): a part's block is not listed; a part the note saves no block for is the template's own, and a listed
- * block that fills no part names nothing else. A role map: a role's block is neither the saved one nor, where the note
- * saves none, the template's own. A list against any other house: a listed block the saved materials do not hold.
+ * The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used
+ * when it named others: a role's block that is neither the saved one nor, where the note saves none, the template's own.
  */
-function namesOtherMaterials(resumed: UnfinishedHouse, template: Template, listed: Materials | string[]): boolean {
-  const saved = resumed.materials ?? {};
-  if (!Array.isArray(listed)) return Object.entries(listed).some(([role, block]) => (saved[role as keyof Materials] ?? template.palette[role as keyof Materials]) !== block);
-  const plain = resumed.plainRoles ?? [];
-  if (plain.length === 0) return listed.some((block) => !Object.values(saved).includes(block));
-  return plain.some((role) => {
-    const block = saved[role] ?? template.palette[role];
-    return block !== undefined && !listed.includes(block);
-  });
+export function resumedClause(resumed: UnfinishedHouse, template: Template, step: Extract<Step, { skill: "build" }>): string {
+  const kept: Materials = resumed.materials ?? {};
+  const saved = Object.entries(kept).map(([role, block]) => `${role} ${block}`);
+  const withSaved = saved.length === 0 ? "" : ` with its saved materials (${saved.join(", ")})`;
+  const others = Object.entries(step.materials ?? {}).some(([role, block]) => (kept[role as keyof Materials] ?? template.palette[role as keyof Materials]) !== block);
+  return `; resumed your unfinished ${template.kind}${withSaved}${others ? ", not the step's materials" : ""}`;
 }
 
 export { houseBox };

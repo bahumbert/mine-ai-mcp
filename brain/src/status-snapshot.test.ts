@@ -26,6 +26,13 @@ test("parseStatus leaves sightings unset when the runtime sends none", () => {
   assert.equal(parseStatus(statusReply()).sightings, undefined);
 });
 
+test("parseStatus keeps every hostile the runtime lists with its place: the mob groups keep one per species", () => {
+  const hostile = (x: number) => ({ name: "zombie", distance: x, position: { x, y: 64, z: 0 }, threat: { damagePerHit: 3, hitsToKillYou: 7, yourHitsToKill: 4, explodes: false, unknownMelee: false } });
+  const nearby = { players: [], mobs: [], hostiles: [hostile(2), hostile(3)] };
+  assert.deepEqual(parseStatus(statusReply({ nearby })).hostiles, [{ name: "zombie", position: { x: 2, y: 64, z: 0 } }, { name: "zombie", position: { x: 3, y: 64, z: 0 } }]);
+  assert.equal(parseStatus(statusReply()).hostiles, undefined, "an older runtime sends none");
+});
+
 test("parseStatus names what is in the bot's hands: the held stack and the off-hand one, nothing else", () => {
   const stack = (name: string, location: string, held: boolean) => ({ slot: 0, location, name, count: 1, held, durability: null, families: [] });
   const stacks = [stack("stone", "main", false), stack("wheat", "hotbar", true), stack("carrot", "off-hand", false)];

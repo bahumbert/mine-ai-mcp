@@ -4,6 +4,7 @@ import type { ActOutcome } from "../body.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
+import { distanceBetween } from "../skills/positions.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
 import { closedAt, holdIfClosed } from "./closed-cell.ts";
 import { shelterHealthWords } from "./health-words.ts";
@@ -282,11 +283,28 @@ export function reportOpenHole(context: ShelterContext, state: ShelterProgress):
   if (state.depth > 0 && state.roof?.placed !== true && state.reported !== state.depth) tellHole(context, state, false);
 }
 
-/** Her health, food and carried food points as the status shows them now; null when the read fails. */
-async function healthNow(runtime: BotRuntime): Promise<{ readonly health: number; readonly food: number; readonly carriedFoodPoints: number } | null> {
+/** The hostile mobs the health line names: the nearest this many. */
+const HOSTILES_NAMED = 3;
+
+/**
+ * What is outside now, for the health line of a stay that did not heal her: it is night, and the nearest hostile mobs with
+ * their distance in blocks. "" when neither holds (a day with no hostile near).
+ */
+export function outsideWords(status: Pick<BotSnapshot, "position" | "clock" | "hostiles">): string {
+  const night = status.clock?.phase === "night" ? "it is still night outside" : null;
+  const near = [...(status.hostiles ?? [])]
+    .map((mob) => ({ name: mob.name, blocks: Math.round(distanceBetween(mob.position, status.position)) }))
+    .sort((a, b) => a.blocks - b.blocks)
+    .slice(0, HOSTILES_NAMED);
+  const mobs = near.length === 0 ? null : `hostile mobs near: ${near.map((mob) => `${mob.name} ${mob.blocks} blocks`).join(", ")}`;
+  return [night, mobs].filter((words) => words !== null).join("; ");
+}
+
+/** Her health, food, carried food points and what is outside, as the status shows them now; null when the read fails. */
+async function healthNow(runtime: BotRuntime): Promise<{ readonly health: number; readonly food: number; readonly carriedFoodPoints: number; readonly outside: string } | null> {
   const status = await runtime.status().catch(() => null);
   if (status === null) return null;
-  return { health: status.health, food: status.food, carriedFoodPoints: status.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0) };
+  return { health: status.health, food: status.food, carriedFoodPoints: status.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0), outside: outsideWords(status) };
 }
 
 /**
@@ -297,7 +315,7 @@ async function withHealthLine(result: SkillResult, healthBefore: number | null, 
   if (!reached || healthBefore === null || (result.status !== "done" && result.status !== "failed")) return result;
   const now = await healthNow(runtime);
   if (now === null) return result;
-  return { ...result, detail: `${result.detail ?? ""}; ${shelterHealthWords(healthBefore, now.health, now.food, now.carriedFoodPoints)}` };
+  return { ...result, detail: `${result.detail ?? ""}; ${shelterHealthWords(healthBefore, now.health, now.food, now.carriedFoodPoints, now.outside)}` };
 }
 
 /**

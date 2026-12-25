@@ -108,6 +108,8 @@ export type BrainEvent =
     readonly thought: string;
     readonly outcome: "done" | "failed" | "interrupted";
     readonly detail: string;
+    /** The trade hint a short fetch was given (`StepRecord.hint`): the monitor shows it after the detail; absent when none. */
+    readonly hint?: string;
     /** A `done` step that got part of what it was asked (plan 2026-12-20-goal-met-reads-done): the monitor shows it as part done. */
     readonly partly?: true;
     /** A `done` step that only answered (`SkillResult` `told`): no step done. A get_items fetched nothing; an explore named a kept place without walking, or stopped on its way for an animal. */
@@ -145,6 +147,8 @@ export type BrainEvent =
     readonly route: Route;
     readonly say: string;
     readonly superseded: boolean;
+    /** A plain line to a bot, dropped unspoken: a hand-over with it moved while the model thought (absent otherwise). */
+    readonly overtaken?: true;
     readonly to?: readonly string[];
     /** What the chat tier read besides the route: where the request happens, whether the line starts it now. */
     readonly place?: Place;

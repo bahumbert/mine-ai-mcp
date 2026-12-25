@@ -1,11 +1,12 @@
 // What a stage needs from the ground up: the cells out of reach of a bot standing on the site's level need blocks to stand on.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_SCAFFOLD_BLOCKS } from "../testing.ts";
+import { BodyDown } from "../runtime-client.ts";
+import { DEFAULT_SCAFFOLD_BLOCKS, FakeRuntime } from "../testing.ts";
 import type { WorldCell } from "./blueprint.ts";
-import { planTemplate } from "./plan.ts";
-import { fetchClause, missingForStage, scaffoldNeed, scaffoldReserve, callWorks, stageCells, stagesBuilt } from "./stage-progress.ts";
-import { templateFor } from "./templates.ts";
+import { planTemplate, type HousePlan } from "./plan.ts";
+import { fetchClause, finalCheckCells, missingForStage, resumeStage, scaffoldNeed, scaffoldReserve, callWorks, stageCells, stagesBuilt } from "./stage-progress.ts";
+import { classicTemplate, templateFor } from "./templates.ts";
 
 const DOOR_Y = 76;
 const cellAt = (above: number, block = "spruce_planks"): WorldCell => ({ x: 0, y: DOOR_Y + above, z: 0, block, role: block === "air" ? "air" : "roof" });
@@ -124,4 +125,87 @@ test("the fetch clause says 'exactly' for the items only and names the blocks to
   assert.equal(fetchClause({ missing: [{ item: "oak_planks", count: 2 }], scaffold: null }), "fetch exactly the missing items with get_items");
   assert.equal(fetchClause({ missing: [{ item: "oak_planks", count: 2 }], scaffold: standOn }), "fetch exactly the missing items and 4 or more blocks to stand on with get_items");
   assert.equal(fetchClause({ missing: [], scaffold: standOn }), "fetch 4 or more blocks to stand on with get_items");
+});
+
+// What the final check bills: every cell of the house not read as standing (finalCheckCells).
+const medievalHouse = (): HousePlan => planTemplate(classicTemplate("medieval", "small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+const keyOf = (cell: WorldCell): string => `${cell.x},${cell.y},${cell.z}`;
+const doorOf = (plan: HousePlan): WorldCell => plan.batches.flat().find((cell) => cell.role === "door")!;
+
+/** A runtime whose world holds every cell of `plan` in its planned block. */
+function standing(plan: HousePlan): FakeRuntime {
+  const runtime = new FakeRuntime();
+  for (const stage of plan.stages) for (const cell of stageCells(plan, stage)) runtime.world.set(keyOf(cell), cell.block);
+  return runtime;
+}
+
+test("a house standing as planned has nothing for the final check to bill", async () => {
+  const plan = medievalHouse();
+  assert.deepEqual(await finalCheckCells(plan, standing(plan)), []);
+});
+
+test("a door the world does not show standing is billed: any air, a wrong block, an unloaded cell", async () => {
+  const plan = medievalHouse();
+  const door = doorOf(plan);
+  for (const read of ["air", "cave_air", "void_air", "dirt", "birch_door", "unloaded"]) {
+    const runtime = standing(plan);
+    runtime.world.set(keyOf(door), read);
+    assert.deepEqual(await finalCheckCells(plan, runtime), [door], read);
+  }
+});
+
+test("the block under a door is billed on its own when it does not stand", async () => {
+  const plan = medievalHouse();
+  const door = doorOf(plan);
+  const footing = plan.batches.flat().find((cell) => cell.x === door.x && cell.y === door.y - 1 && cell.z === door.z);
+  assert.ok(footing !== undefined, "precondition: the plan has a block under the door");
+  const runtime = standing(plan);
+  runtime.world.set(keyOf(footing), "air");
+  assert.deepEqual(await finalCheckCells(plan, runtime), [footing]);
+});
+
+test("a failed read bills every cell of the house: none was read as standing", async () => {
+  const plan = medievalHouse();
+  const runtime = standing(plan);
+  runtime.blocksIn = async () => { throw new Error("the read timed out"); };
+  assert.deepEqual(await finalCheckCells(plan, runtime), plan.stages.flatMap((stage) => stageCells(plan, stage)));
+});
+
+test("a body that is down is not a failed read of the final check: it throws on", async () => {
+  const plan = medievalHouse();
+  const runtime = standing(plan);
+  runtime.blocksIn = async () => { throw new BodyDown(null, new Error("[RUNTIME_UNRESPONSIVE] gone")); };
+  await assert.rejects(finalCheckCells(plan, runtime), BodyDown);
+});
+
+/** A runtime whose doorway, at (0, 64, 2), holds `block`; with none it is the air over the fake's ground. */
+function doorway(block?: string): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.blockTags = { ...runtime.blockTags, birch_door: ["doors", "mob_interactable_doors"] };
+  if (block !== undefined) runtime.world.set("0,64,2", block);
+  return runtime;
+}
+
+test("a resumed house with no door standing goes on at the door's stage; a standing or unread door leaves it at its part's", async () => {
+  const site = { door: { x: 0, y: 64, z: 2 }, facing: "north" } as const;
+  const hanok = planTemplate(templateFor("hanok")!, site);
+  const iron = planTemplate(templateFor("hanok")!, site, { door: "iron_door" });
+  const wall = planTemplate(templateFor("stone-wall")!, site);
+  const failing = doorway();
+  failing.blocksIn = async () => { throw new Error("the read did not answer"); };
+  const walls = hanok.stages[1]!.first;
+  const cases: { readonly name: string; readonly plan: HousePlan; readonly part: number; readonly runtime: FakeRuntime; readonly stage: number }[] = [
+    { name: "no door, the part in the walls", plan: hanok, part: walls, runtime: doorway(), stage: 0 },
+    { name: "no door, the part in the door's stage", plan: hanok, part: 0, runtime: doorway(), stage: 0 },
+    { name: "no door, a part past the end", plan: hanok, part: 999, runtime: doorway(), stage: 0 },
+    { name: "a birch door in an oak plan", plan: hanok, part: walls, runtime: doorway("birch_door"), stage: 1 },
+    { name: "a doorway that is not loaded", plan: hanok, part: walls, runtime: doorway("unloaded"), stage: 1 },
+    { name: "a read that throws", plan: hanok, part: walls, runtime: failing, stage: 1 },
+    { name: "an iron door hangs last: never a later stage than the part's", plan: iron, part: iron.stages[1]!.first, runtime: doorway(), stage: 1 },
+    { name: "a wall has no door", plan: wall, part: wall.stages.at(-1)!.first, runtime: doorway(), stage: wall.stages.length - 1 },
+  ];
+  for (const { name, plan, part, runtime, stage } of cases) assert.equal(await resumeStage(plan, part, runtime), stage, name);
+  const down = doorway();
+  down.blocksIn = async () => { throw new BodyDown(null, new Error("[RUNTIME_UNRESPONSIVE] gone")); };
+  await assert.rejects(resumeStage(hanok, walls, down), BodyDown);
 });

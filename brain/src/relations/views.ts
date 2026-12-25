@@ -8,6 +8,7 @@ import type { HandoffQueue } from "./handoff-queue.ts";
 import { heldOwed } from "./held.ts";
 import type { OwedItem } from "./items.ts";
 import type { TradeLedgers } from "./ledgers.ts";
+import type { PayBackPauses } from "./pay-back-pause.ts";
 import { type HeldWindow, isOpen, owedItems } from "./trade.ts";
 import { type ItemCount, MINUTE_MS, type Trade, type TradeEvent } from "./types.ts";
 
@@ -20,6 +21,7 @@ export interface ViewHost {
   readonly gives: GiveBook;
   readonly queue: HandoffQueue;
   readonly ledgers: TradeLedgers;
+  readonly pauses: PayBackPauses;
   partners(): ReadonlyMap<string, Position | null>;
   position(): Position | null;
   find(tradeId: string): Trade | undefined;
@@ -34,7 +36,13 @@ export function collectViewOf(host: ViewHost): CollectView {
 /** What crediting reads: the book as it stands now and the controller's ledgers. */
 export function creditHostOf(host: ViewHost): CreditHost {
   return { trades: host.deps.book.trades(), settings: host.deps.settings, pending: host.queue.pending, partners: host.partners(), near: host.ledgers.near, earlier: host.ledgers.earlier, collects: host.ledgers.collects, log: host.deps.log,
-    recordReceived: (trade) => host.recordStep(trade, "received"), giveRunning: (id) => host.gives.running(id, host.queue.givePending(id)), collectView: () => collectViewOf(host) };
+    recordReceived: (trade) => host.recordStep(trade, "received"), giveRunning: (id) => giveRunning(host, id), pausedMs: (trade) => host.pauses.pausedMs(trade), collectView: () => collectViewOf(host) };
+}
+
+/** Whether a give for the trade is pending and still inside its pay-back time, its pauses aside (`GiveBook.running`). */
+export function giveRunning(host: ViewHost, tradeId: string): boolean {
+  const trade = host.find(tradeId);
+  return host.gives.running(tradeId, host.queue.givePending(tradeId), trade === undefined ? 0 : host.pauses.pausedMs(trade));
 }
 
 /** What of my side is still to give for a trade: null when it is not open or my side was given. */
@@ -58,7 +66,7 @@ export function payBackLeftMs(host: ViewHost, tradeId: string): number {
   const trade = host.find(tradeId);
   if (trade === undefined || !isOpen(trade)) return 0;
   const since = trade.state === "they_gave" ? host.gives.takenSince(tradeId) ?? trade.receivedAt ?? trade.agreedAt ?? trade.createdAt : trade.state === "i_gave" ? trade.gaveAt ?? trade.createdAt : trade.agreedAt ?? trade.createdAt;
-  return Math.max(0, host.deps.settings.payBackMinutes * MINUTE_MS - (host.deps.wallNow() - since));
+  return Math.max(0, host.deps.settings.payBackMinutes * MINUTE_MS - Math.max(0, host.deps.wallNow() - since - host.pauses.pausedMs(trade)));
 }
 
 /** Whether their payment is still to come for a trade: it is agreed and nothing came yet, or I gave first and some is still owed (the wait for their side ends otherwise). */

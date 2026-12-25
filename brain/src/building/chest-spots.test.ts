@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { besideHouseSpots, chestSpots, type Position } from "./blueprint.ts";
+import { besideHouseSpots, chestSpots, freeBedPairs, takesLastBedPair, type Position } from "./blueprint.ts";
 import type { Plot } from "../land/plots.ts";
 import { housesOf, TEMPLATES, classicTemplate } from "./templates.ts";
 import { STYLES } from "./styles.ts";
@@ -149,4 +149,32 @@ test("a beside-house spot is no spot beside a taken chest, or outside the home p
   ]);
   // A plot ending at x 2 keeps only the two cells on that line: x 3 and x -3 are outside it.
   assert.deepEqual(besideHouseSpots(house3, DOOR, "north", homePlot({ x: -2, y: 60, z: -4 }, { x: 2, y: 70, z: 4 }), [], groundedArea()), [at(-2, -1), at(2, -1)]);
+});
+
+test("a chest in the room that leaves no bed pair of it takes its cell: the room's one pair left is kept for a bed", () => {
+  // Table at (-1, 3) and stone at (-1, 2), (0, 2), (1, 2): the back row's (0, 3) and (1, 3) are the one pair left.
+  const area = openArea({ [key(at(-1, 3))]: "crafting_table", [key(at(-1, 2))]: "stone", [key(at(0, 2))]: "stone", [key(at(1, 2))]: "stone" });
+  const house3 = smallHouse("medieval");
+  assert.equal(takesLastBedPair(house3, DOOR, "north", at(1, 3), area), true, "the other back corner");
+  assert.equal(takesLastBedPair(house3, DOOR, "north", at(0, 3), area), true, "the middle of the back row");
+  assert.equal(takesLastBedPair(house3, DOOR, "north", at(1, 1), area), false, "a cell beside the door keeps no pair");
+});
+
+test("the room's free bed pairs lie side by side behind the door's 3 x 3 columns, on both cells free", () => {
+  const house3 = smallHouse("medieval");
+  // The back row is z 3; z 1 and 2 are within a column of the door's 3 x 3 (z 1) or free of no pair but the back ones.
+  const pairs = (free: (cell: Position) => boolean) => freeBedPairs(house3, DOOR, "north", free).map((pair) => pair.map(({ x, z }) => `${x},${z}`).join(" "));
+  assert.deepEqual(pairs((cell) => cell.z === 3), ["-1,3 0,3", "0,3 1,3"]);
+  assert.deepEqual(pairs((cell) => cell.z === 3 && cell.x !== 0), [], "no two free cells side by side");
+  assert.deepEqual(pairs((cell) => cell.z === 1), [], "beside the door no bed goes");
+});
+
+test("no cell takes a bed pair when the room has a bed, or when the room is empty or has several pairs left", () => {
+  const house3 = smallHouse("medieval");
+  const every = (area: BlockArea) => [at(-1, 3), at(0, 3), at(1, 3), at(-1, 2), at(0, 2), at(1, 2), at(-1, 1), at(1, 1)].filter((spot) => takesLastBedPair(house3, DOOR, "north", spot, area));
+  // A bed (its two cells) in the room: the rule is off for every cell.
+  const bed = openArea({ [key(at(-1, 3))]: "white_bed", [key(at(-1, 2))]: "white_bed", [key(at(-1, 1))]: "crafting_table", [key(at(0, 2))]: "stone", [key(at(1, 2))]: "stone" });
+  assert.deepEqual(every(bed), [], "a bed in the room");
+  // The empty room has six free cells and many pairs: no one cell is in every pair.
+  assert.deepEqual(every(openArea()), [], "the empty room");
 });

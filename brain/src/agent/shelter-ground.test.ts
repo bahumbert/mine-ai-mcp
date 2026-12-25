@@ -8,9 +8,15 @@ import { digShelterFlow, searchShelter } from "../shelter/dig-in.ts";
 import { describeNoSpot } from "../shelter/spot.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { KnownPlace, WorkInput } from "../mind.ts";
-import { SKILL_NAMES } from "../actions.ts";
+import { SKILL_NAMES, stepSchema } from "../actions.ts";
 import { situationEventPart } from "../prompt-parts.ts";
-import type { BlockArea, BotSnapshot } from "../runtime-client.ts";
+import type { BlockArea, BotSnapshot, Position } from "../runtime-client.ts";
+import { centre, DOOR, HOUSE, homeRig, INNER, OUTER, RECORD } from "../shelter/home-shelter-fixtures.test.ts";
+import { runStep } from "../skills.ts";
+import { contextFor } from "../skills/skill-fixtures.test.ts";
+import { checkShelterOffer, coveredForNight } from "./shelter-ground.ts";
+import { HOME_STAY_LABEL } from "./shut-in-menu.ts";
+import { HOME_SHELTER_LABEL, situationView, type SituationView } from "./situation-options.ts";
 import { scriptedMind, testPersona } from "../testing.ts";
 import { homePlot, setShelterTime, shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 import { FETCH, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
@@ -381,4 +387,228 @@ scene("the night situation on her own home plot offers the dig, and the pick dig
     setShelterTime(runtime, 23_459);
     await reaches(clock, () => runtime.snapshot.position.y === 63);
   } finally { await h.stop(); }
+});
+
+/** The night menu of her close small home recorded hung, its door shut, built before the ground is read. */
+function hungNight() {
+  const rigged = homeRig({ outside: true });
+  const hang = (open: boolean | null) => {
+    for (const key of ["0,64,0", "0,65,0"]) {
+      rigged.runtime.world.set(key, "oak_door");
+      if (open === null) rigged.runtime.openCells.delete(key);
+      else rigged.runtime.openCells.set(key, open);
+    }
+  };
+  hang(false);
+  const places = [{ name: "home", detail: "", own: true, home: true, house: { ...HOUSE, hung: true } }];
+  const view = situationView({ info: { kind: "night", cause: "night", raisedAt: 0 }, snapshot: rigged.runtime.snapshot, places, objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  const marks: boolean[] = [];
+  const check = async (): Promise<SituationView> => checkShelterOffer(view, { runtime: rigged.runtime, areas: [], signal: new AbortController().signal, reserved: () => new Set(), onHomeHung: (_door, _dimension, hung) => marks.push(hung) });
+  return { ...rigged, hang, view, marks, check };
+}
+
+const STAY_FORM = '{"skill":"dig_shelter","home":true}';
+// The go home walk of a home recorded hung ends at its inner cell, 0,64,1 (plan 2026-12-25-vg1-homes T2).
+const HUNG_WALK = '{"skill":"go_to","x":0,"y":64,"z":1}';
+const OPEN_FACT = "your small home: its door stands open";
+const formsIn = (view: SituationView) => view.options.map(({ form }) => form);
+const stayLabel = (view: SituationView) => view.options.find(({ form }) => form === STAY_FORM)?.label;
+const unhang = (r: ReturnType<typeof hungNight>) => { for (const key of ["0,64,0", "0,65,0"]) { r.runtime.world.set(key, "air"); r.runtime.openCells.delete(key); } };
+const BACK = [CARRY_FORM, HUNG_WALK, DIG];
+
+test("a hung home with its door shut and nobody inside keeps the stay behind the door", async () => {
+  const r = hungNight();
+  assert.deepEqual(formsIn(r.view), [CARRY_FORM, STAY_FORM]);
+  const read = await r.check();
+  assert.deepEqual(formsIn(read), [CARRY_FORM, STAY_FORM]);
+  assert.equal(stayLabel(read), HOME_STAY_LABEL);
+});
+
+for (const open of [true, null] as const) test(`a hung home whose door reads ${open === null ? "with no state" : "open"}: go home and the plain dig are back, and the door is named`, async () => {
+  const r = hungNight();
+  r.hang(open);
+  const read = await r.check();
+  assert.deepEqual(formsIn(read), BACK);
+  assert.ok(read.facts.includes(OPEN_FACT), read.facts.join(" | "));
+});
+
+test("someone in the room of a hung home at the read: go home and the plain dig are back", async () => {
+  const r = hungNight();
+  r.runtime.snapshot = { ...r.runtime.snapshot, players: [{ username: "Bob", position: { x: 0.5, y: 64, z: 1.5 } }] };
+  const read = await r.check();
+  assert.deepEqual(formsIn(read), BACK);
+  assert.equal(read.facts.includes(OPEN_FACT), false);
+});
+
+test("a hung home whose door is gone, with blocks enough: the record is corrected and the doorless shut-in stands in its place", async () => {
+  const r = hungNight();
+  unhang(r);
+  const read = await r.check();
+  assert.deepEqual(formsIn(read), [CARRY_FORM, STAY_FORM]);
+  assert.equal(stayLabel(read), HOME_SHELTER_LABEL);
+  assert.deepEqual(r.marks, [false]);
+});
+
+test("a hung home whose door is gone, short of blocks: the record is corrected and the plain dig is offered", async () => {
+  const r = hungNight();
+  unhang(r);
+  r.runtime.snapshot = { ...r.runtime.snapshot, inventory: [] };
+  assert.deepEqual(formsIn(await r.check()), BACK);
+  assert.deepEqual(r.marks, [false]);
+});
+
+test("a hung home with a wall open: the plain dig is offered and the wall is named", async () => {
+  const r = hungNight();
+  r.runtime.world.set("-1,64,0", "air");
+  const read = await r.check();
+  assert.deepEqual(formsIn(read), BACK);
+  assert.ok(read.facts.some((fact) => fact.startsWith("your small home: the wall at -1 64 0 is open; ")), read.facts.join(" | "));
+});
+
+for (const [name, spoil] of [
+  ["whose doorway is not loaded", (r: ReturnType<typeof hungNight>) => { for (const key of ["0,64,0", "0,65,0"]) r.runtime.unloadedCells.add(key); }],
+  ["whose read fails", (r: ReturnType<typeof hungNight>) => { r.runtime.cellsAt = () => Promise.reject(new Error("[READ_FAILED] no answer")); }],
+] as const) test(`a hung home ${name} keeps its menu`, async () => {
+  const r = hungNight();
+  spoil(r);
+  assert.deepEqual(formsIn(await r.check()), [CARRY_FORM, STAY_FORM]);
+  assert.deepEqual(r.marks, []);
+});
+
+// A carried bed with no pair of the room left and none there is put in the yard: neither offer of her home promises it
+// (plan 2026-12-25-vg1-review-fixes RF1a, review r2 #1).
+const STAY_NO_PAIR = "go home, walk in and stay behind your shut door until day (you sleep there when a bed is in the room)";
+const SHUT_IN_NO_PAIR = "go home and shut yourself in until day (blocks close the doorway; you sleep there when a bed is in the room; it is opened again when day comes)";
+/** The room's floor cells behind the door's 3 x 3 columns: where a bed pair fits. */
+const BACK_ROW = ["-1,64,2", "0,64,2", "1,64,2"];
+const CARRIED_BED = { name: "white_bed", count: 1, families: ["bed"] };
+
+/** The night menu of her close small home, hung or not, with a bed carried unless `carried` is false. */
+function bedNight(hung: boolean, carried = true) {
+  const r = homeRig({ outside: true });
+  r.runtime.snapshot = { ...r.runtime.snapshot, inventory: [...r.runtime.snapshot.inventory, ...(carried ? [CARRIED_BED] : [])] };
+  for (const key of hung ? ["0,64,0", "0,65,0"] : []) {
+    r.runtime.world.set(key, "oak_door");
+    r.runtime.openCells.set(key, false);
+  }
+  const places = [{ name: "home", detail: "", own: true, home: true, house: { ...HOUSE, ...(hung && { hung: true }) } }];
+  const view = situationView({ info: { kind: "night", cause: "night", raisedAt: 0 }, snapshot: r.runtime.snapshot, places, objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  const check = () => checkShelterOffer(view, { runtime: r.runtime, areas: [], signal: new AbortController().signal, reserved: () => new Set() });
+  const fill = (cells: readonly string[]) => { for (const key of cells) r.runtime.world.set(key, "chest"); };
+  return { ...r, fill, check };
+}
+
+for (const [offer, hung, label, noPair] of [["the stay behind the door", true, HOME_STAY_LABEL, STAY_NO_PAIR], ["the shut-in", false, HOME_SHELTER_LABEL, SHUT_IN_NO_PAIR]] as const) {
+  for (const [name, filled, bedThere, expected] of [
+    ["a pair free, no bed there", [], false, label],
+    ["a pair free, a bed there", [], true, label],
+    ["no pair, a bed there", BACK_ROW, true, label],
+    ["no pair, no bed there", BACK_ROW, false, noPair],
+  ] as const) test(`${offer} with a carried bed, ${name}: ${expected === noPair ? "only a bed in the room is promised" : "as ever"}`, async () => {
+    const r = bedNight(hung);
+    r.fill(filled);
+    if (bedThere) r.bedInRoom();
+    const read = await r.check();
+    assert.equal(stayLabel(read), expected);
+  });
+
+  for (const [name, spoil] of [
+    ["fails", (r: ReturnType<typeof bedNight>) => { const read = r.runtime.cellsAt.bind(r.runtime); r.runtime.cellsAt = (cells) => cells.some((cell) => cell.x === INNER.x && cell.y === INNER.y && cell.z === INNER.z) ? Promise.reject(new Error("[READ_FAILED] no answer")) : read(cells); }],
+    ["finds a cell not loaded", (r: ReturnType<typeof bedNight>) => { r.runtime.unloadedCells.add(BACK_ROW[0]!); }],
+  ] as const) test(`${offer} with a carried bed and no pair, the room's read ${name}: the label stands`, async () => {
+    const r = bedNight(hung);
+    r.fill(BACK_ROW.slice(1));
+    spoil(r);
+    assert.equal(stayLabel(await r.check()), label);
+  });
+}
+
+test("a hung home whose door is gone, with a carried bed and no pair: the shut-in in its place promises only a bed in the room", async () => {
+  const r = bedNight(true);
+  r.fill(BACK_ROW);
+  for (const key of ["0,64,0", "0,65,0"]) { r.runtime.world.set(key, "air"); r.runtime.openCells.delete(key); }
+  assert.equal(stayLabel(await r.check()), SHUT_IN_NO_PAIR);
+});
+
+test("a hung home whose doorway is not loaded, with a carried bed and no pair: the stay promises only a bed in the room", async () => {
+  const r = bedNight(true);
+  r.fill(BACK_ROW);
+  for (const key of ["0,64,0", "0,65,0"]) r.runtime.unloadedCells.add(key);
+  assert.equal(stayLabel(await r.check()), STAY_NO_PAIR);
+});
+
+test("with no bed carried the room is not read for one", async () => {
+  const r = bedNight(true, false);
+  r.fill(BACK_ROW);
+  assert.equal(stayLabel(await r.check()), HOME_STAY_LABEL);
+  assert.equal(r.runtime.cellsRead.some((cells) => cells.some((cell) => cell.x === INNER.x && cell.y === INNER.y && cell.z === INNER.z)), false);
+});
+
+// Who is asked inside an own small home (spec 2026-12-24-small-homes D2a "Asked inside too"; review s6 F2, G15): cover
+// only behind a doorway of full blocks or a shut door, with the walls whole. A loaded door read open, or with no state, is
+// no cover (plan 2026-12-25-vg1-review-fixes RF1b, review r2 #3): `open` gives each door half's state, lower first.
+const DOOR_CELLS = { "0,64,0": "oak_door", "0,65,0": "oak_door" };
+for (const [name, put, covered, marks, hung, open = []] of [
+  ["a shut doorway", { "0,64,0": "oak_planks", "0,65,0": "oak_planks" }, true, [], false],
+  ["a torch in the lower cell", { "0,64,0": "torch", "0,65,0": "oak_planks" }, false, [], false],
+  ["a shut doorway and a wall open", { "0,64,0": "oak_planks", "0,65,0": "oak_planks", "-1,64,0": "air" }, false, [], false],
+  ["a door the record does not know", DOOR_CELLS, true, [true], false, [false, false]],
+  ["a door the record does not know, standing open", DOOR_CELLS, false, [true], false, [true, true]],
+  ["hung, its door standing", DOOR_CELLS, true, [], true, [false, false]],
+  ["hung, its door open", DOOR_CELLS, false, [], true, [true, true]],
+  ["hung, its door of unknown state", DOOR_CELLS, false, [], true],
+  ["hung, its doorway not loaded", {}, true, [], true],
+  ["hung, its door gone", {}, false, [false], true],
+  ["hung, its door gone and the doorway shut with blocks", { "0,64,0": "oak_planks", "0,65,0": "oak_planks" }, true, [false], true],
+  ["hung, with a wall open", { ...DOOR_CELLS, "-1,64,0": "air" }, false, [], true, [false, false]],
+] as const) test(`inside her small home, ${name}: ${covered ? "covered" : "asked"}`, async () => {
+  const rigged = homeRig();
+  rigged.runtime.blockKindOverrides = { ...rigged.runtime.blockKindOverrides, torch: { fullCube: false } };
+  for (const [key, block] of Object.entries(put)) rigged.runtime.world.set(key, block);
+  for (const [index, state] of open.entries()) rigged.runtime.openCells.set(`0,${64 + index},0`, state);
+  if (name === "hung, its doorway not loaded") for (const key of Object.keys(DOOR_CELLS)) rigged.runtime.unloadedCells.add(key);
+  const found: [Position, string, boolean][] = [];
+  const places = [{ name: "home", detail: "", own: true, house: { ...HOUSE, ...(hung && { hung: true }) } }];
+  assert.equal(await coveredForNight(rigged.runtime, places, centre(INNER), (door, dimension, mark) => found.push([door, dimension, mark])), covered);
+  assert.deepEqual(found, marks.map((mark) => [DOOR, "overworld", mark]));
+});
+
+// The next actions from the state "go home" now leaves at a second own small home (plan 2026-12-25-vg1-review-fixes
+// RF1b): she stands on its inner cell behind the shut door, is covered there, and walks out again.
+test("from the inner cell of a second own small home, door shut: she is covered and a go_to outside succeeds", async () => {
+  const rigged = homeRig({ outside: true });
+  for (const key of Object.keys(DOOR_CELLS)) {
+    rigged.runtime.world.set(key, "oak_door");
+    rigged.runtime.openCells.set(key, false);
+  }
+  const old: KnownPlace = { name: "my old home", detail: "", own: true, house: { ...HOUSE, hung: true } };
+  const places: KnownPlace[] = [{ ...homeAt(300), home: true }, old];
+  const view = situationView({ info: { kind: "night", cause: "night", raisedAt: 0 }, snapshot: rigged.runtime.snapshot, places, objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  const goHome = view.options.find(({ label }) => label === "go home")!;
+  const step = stepSchema.parse(JSON.parse(goHome.form));
+  const context = contextFor(rigged.runtime, { body: rigged.context.body, home: () => ({ ...RECORD, door: homeAt(300).house!.door, house: homeAt(300).house! }), ownHouses: () => [old] });
+  assert.equal((await runStep(step, context)).status, "done");
+  assert.deepEqual(rigged.runtime.submitted.filter(({ tool }) => tool === "navigate").map(({ input }) => input.range), [0]);
+  assert.equal(await coveredForNight(rigged.runtime, places, rigged.runtime.snapshot.position), true);
+  assert.equal((await runStep({ skill: "go_to", ...OUTER }, context)).status, "done");
+  assert.deepEqual(rigged.runtime.snapshot.position, centre(OUTER));
+});
+
+// The same spot with the door standing open: she is asked there, and the plain dig the menu then lists ends.
+test("on the inner cell of a second own small home, door open: asked, and the listed plain dig runs to an end", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const rigged = homeRig();
+  for (const key of Object.keys(DOOR_CELLS)) {
+    rigged.runtime.world.set(key, "oak_door");
+    rigged.runtime.openCells.set(key, true);
+  }
+  const places: KnownPlace[] = [{ ...homeAt(300), home: true }, { name: "my old home", detail: "", own: true, house: { ...HOUSE, hung: true } }];
+  assert.equal(await coveredForNight(rigged.runtime, places, rigged.runtime.snapshot.position), false);
+  const view = situationView({ info: { kind: "night", cause: "night", raisedAt: 0 }, snapshot: rigged.runtime.snapshot, places, objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  const offered = await clock.settle(checkShelterOffer(view, { runtime: rigged.runtime, areas: [], signal: new AbortController().signal, reserved: () => new Set() }), 10_000);
+  assert.ok(offered.options.some(({ form }) => form === DIG), String(offered.noGround));
+  const flow = digShelterFlow({ ...rigged.context, dayCame: async () => true }, { minutes: 1 });
+  const result = await clock.settle(flow, 120_000);
+  assert.ok(result.status === "done" || result.status === "failed", JSON.stringify(result));
 });

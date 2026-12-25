@@ -11,7 +11,8 @@ import type { Boldness } from "../persona.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FailedSteps } from "./failed-steps.ts";
-import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView, withoutShelter } from "./situation-options.ts";
+import { HOME_STAY_LABEL } from "./shut-in-menu.ts";
+import { HOME_SHELTER_FORM, HOME_SHELTER_LABEL, SHELTER_FORM, foodFact, gearFact, healthFact, homeCloseBlocks, nightScore, situationView, withPlainDig, withoutShelter } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { CautionDraw } from "../../../src/world/risk-score.ts";
 import { situationEventPart } from "../prompt-parts.ts";
@@ -57,6 +58,8 @@ interface Input {
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
   readonly tripOutcomes?: { readonly trips: number; readonly died: number };
   readonly recovering?: boolean;
+  readonly shutInRunning?: boolean;
+  readonly shutInFailed?: boolean;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -73,6 +76,8 @@ function view(input: Input = {}) {
     ...(input.pileTried === undefined ? {} : { pileTried: input.pileTried }),
     ...(input.tripOutcomes === undefined ? {} : { tripOutcomes: input.tripOutcomes }),
     ...(input.recovering === undefined ? {} : { recovering: input.recovering }),
+    ...(input.shutInRunning === undefined ? {} : { shutInRunning: input.shutInRunning }),
+    ...(input.shutInFailed === undefined ? {} : { shutInFailed: input.shutInFailed }),
   });
 }
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
@@ -715,31 +720,33 @@ test("low health at night with a close home hides the dig with the night menu's 
 
 // A starter home whose door does not hang yet is no shelter: its close place does not withhold the dig (task 2c; Task 2e
 // replaces this rule with the door's own check).
-const starterHouse = (name: string, x: number, hung?: boolean): KnownPlace => {
+const starterHouse = (name: string, x: number, hung?: boolean, record?: boolean): KnownPlace => {
   const place = house(name, x);
-  return { ...place, house: { ...place.house!, template: "small-home-europe", starter: true, ...(hung !== undefined && { hung }) } };
+  return { ...place, ...(record === true && { home: true }), house: { ...place.house!, template: "small-home-europe", starter: true, ...(hung !== undefined && { hung }) } };
 };
 
-test("low health at night with a starter home close: its dig is offered with no hung door, hidden with one", () => {
-  // [the door hung, the dig offered]: an unhung starter is no shelter; a hung one is the close home (its reason).
-  for (const [hung, offered] of [[undefined, true], [true, false]] as const) {
-    const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, hung)] });
-    assert.equal(hasOption(v, "dig an emergency shelter here"), offered, `hung: ${hung ?? "unset"}`);
-    assert.deepEqual(v.hidden, offered ? [] : ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"], `hung: ${hung ?? "unset"}`);
+test("low health at night with a starter home close: its dig is offered with no hung door, hidden with one on the home record", () => {
+  // [the door hung, the home record, the dig offered]: an unhung starter is no shelter; a hung one is the close home (its
+  // reason) only as the home record, the one house whose door a read checks (plan 2026-12-25-vg1-review-fixes RF1b).
+  for (const [hung, record, offered] of [[undefined, false, true], [true, true, false], [true, false, true]] as const) {
+    const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, hung, record)] });
+    assert.equal(hasOption(v, "dig an emergency shelter here"), offered, `hung: ${hung ?? "unset"}, record: ${record}`);
+    // The record's hung home gets the stay behind its door in the dig's place.
+    assert.deepEqual(v.hidden, offered ? [] : [GO_HOME_HIDDEN, SHUT_IN_HIDDEN], `hung: ${hung ?? "unset"}, record: ${record}`);
   }
 });
 
 // The starter note is read at the close home's own door: another place with the same name does not decide it.
-test("low health at night: an unhung starter and a hung one at the close home's door hide the dig", () => {
-  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3), starterHouse("Home", 3, true)] });
+test("low health at night: an unhung starter and a hung one at the home record's door hide the dig", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3), starterHouse("Home", 3, true, true)] });
   assert.equal(hasOption(v, "dig an emergency shelter here"), false);
-  assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+  assert.ok(v.withheld?.some(({ form }) => form === SHELTER_FORM), v.hidden.join(" | "));
 });
 
-test("low health at night: a hung starter at the close home hides the dig, an unhung one far off does not decide it", () => {
-  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, true), starterHouse("Home", 30)] });
+test("low health at night: a hung starter at the home record hides the dig, an unhung one far off does not decide it", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, true, true), starterHouse("Home", 30)] });
   assert.equal(hasOption(v, "dig an emergency shelter here"), false);
-  assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+  assert.ok(v.withheld?.some(({ form }) => form === SHELTER_FORM), v.hidden.join(" | "));
 });
 
 test("low health at night: a hung starter far off does not hide the dig when the close starter is unhung", () => {
@@ -925,4 +932,173 @@ test("night, respawn and low health keep no fact at the shrink floor and read as
   assert.deepEqual(view({ info: respawnInfo, snapshot: ungeared }), { facts: [noHome], kept: [], weigh, options: [carryOn, dig], hidden: [], home: null });
   // By day: low health at night offers the dig too.
   assert.deepEqual(view({ info: lowHealthInfo, snapshot: ungeared, night: false }), { facts: [noHome], kept: [], weigh, options: [carryOn], hidden: [], home: null });
+});
+
+// The home shut-in offer (spec 2026-12-24-small-homes D2a "The offer"): a close small home of mine with no door.
+/** The home record of a small home with its door at x, facing north: its room lies at z 1 and 2, the outside at z -1. */
+const smallHome = (facts: { readonly x?: number; readonly hung?: boolean; readonly starter?: boolean; readonly record?: boolean; readonly dimension?: string } = {}): KnownPlace => ({
+  name: "Home", detail: "", own: true, ...(facts.record === false ? {} : { home: true }),
+  house: { template: "small-home-europe", family: "europe", door: { x: facts.x ?? 25, y: 64, z: 0 }, facing: "north", materials: {}, starter: facts.starter ?? true, ...(facts.hung === true ? { hung: true } : {}), ...(facts.dimension === undefined ? {} : { dimension: facts.dimension }) },
+});
+const forms = (v: ReturnType<typeof view>) => v.options.map(({ form }) => form);
+const hidden = (v: ReturnType<typeof view>, text: string) => v.hidden.includes(text);
+const SHUT_IN_HIDDEN = `dig an emergency shelter here: your small home is close: shut yourself in it instead (${HOME_SHELTER_FORM})`;
+const GO_HOME_FORM = '{"skill":"go_to","x":25,"y":64,"z":0}';
+// The inner cell of the test house (door 25,64,0, facing north): where a hung home's go home walk ends (plan 2026-12-25-vg1-homes T2).
+const GO_HOME_INNER_FORM = '{"skill":"go_to","x":25,"y":64,"z":1}';
+const GO_HOME_HIDDEN = `go home: shutting yourself in walks home by itself (${HOME_SHELTER_FORM})`;
+const player = (x: number, z: number) => ({ username: "Bob", position: { x: x + .5, y: 64, z: z + .5 } });
+const mob = (x: number, z: number, hostile: boolean) => ({ name: hostile ? "zombie" : "sheep", hostile, count: 1, distance: 25, position: { x: x + .5, y: 64, z: z + .5 } });
+const cautious = (playSafe: boolean) => ({ curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .5, draw: playSafe ? .1 : .9, playSafe, boldness: "steady", exposure: null } as const);
+
+test("a close small home with no door offers the shut-in in place of the plain dig and of go home, whatever the draw and with a carried bed", () => {
+  assert.equal(HOME_SHELTER_FORM, '{"skill":"dig_shelter","home":true}');
+  assert.equal(HOME_SHELTER_LABEL, "go home and shut yourself in until day (blocks close the doorway; you sleep there when a bed is in the room or carried; it is opened again when day comes)");
+  for (const [name, input] of [
+    ["night", {}],
+    ["draw off", { caution: cautious(false) }],
+    ["respawn at night", { info: respawnInfo }],
+    ["low health at night", { info: lowHealthInfo }],
+    ["carried bed", { snapshot: snapshot({ inventory: bed }) }],
+  ] as const) {
+    const v = view({ places: [smallHome()], ...input });
+    assert.deepEqual(option(v, HOME_SHELTER_LABEL), { label: HOME_SHELTER_LABEL, form: HOME_SHELTER_FORM }, name);
+    assert.equal(forms(v).includes(SHELTER_FORM), false, name);
+    assert.ok(hidden(v, SHUT_IN_HIDDEN), `${name}: ${v.hidden.join(" | ")}`);
+    assert.deepEqual(v.withheld?.filter(({ form }) => form === SHELTER_FORM), [{ form: SHELTER_FORM, text: SHUT_IN_HIDDEN }], name);
+    assert.equal(forms(v).includes(GO_HOME_FORM), false, name);
+    assert.deepEqual(v.withheld?.filter(({ form }) => form === GO_HOME_FORM), [{ form: GO_HOME_FORM, text: GO_HOME_HIDDEN }], name);
+    assert.ok(hidden(v, GO_HOME_HIDDEN), name);
+  }
+  assert.ok(hasOption(view({ places: [smallHome()], snapshot: snapshot({ inventory: bed }) }), "sleep"), "sleep stays offered");
+});
+
+test("no shut-in for a home that cannot be shut: the plain dig stays as it was", () => {
+  const limit = homeCloseBlocks(nightScore("steady", snapshot()));
+  for (const [name, input, plain] of [
+    ["no small home", { places: [smallHome({ starter: false })] }, false],
+    ["no home record", { places: [smallHome({ record: false })] }, true],
+    ["another own house nearer", { places: [smallHome(), house("Nearer", 5)] }, false],
+    ["another dimension", { places: [smallHome({ dimension: "the_nether" })] }, true],
+    ["player in the room", { places: [smallHome()], snapshot: snapshot({ players: [player(25, 1)] }) }, true],
+    ["player in the doorway", { places: [smallHome()], snapshot: snapshot({ players: [player(25, 0)] }) }, true],
+    ["zombie in the room", { places: [smallHome()], snapshot: snapshot({ mobs: [mob(26, 2, true)] }) }, true],
+    ["daytime", { places: [smallHome()], night: false }, undefined],
+    ["no dig_shelter skill", { places: [smallHome()], skills: SKILL_NAMES.filter((name) => name !== "dig_shelter") }, undefined],
+  ] as const) {
+    const v = view(input);
+    assert.equal(forms(v).includes(HOME_SHELTER_FORM), false, name);
+    if (plain !== undefined) assert.equal(forms(v).includes(SHELTER_FORM), plain, name);
+    assert.equal(v.withheld?.some(({ text }) => text.startsWith("go home:")) ?? false, false, name);
+  }
+  assert.ok(forms(view({ places: [smallHome({ x: Math.floor(limit) })] })).includes(HOME_SHELTER_FORM), "at the close limit");
+  assert.equal(forms(view({ places: [smallHome({ x: Math.ceil(limit) + 1 })] })).includes(HOME_SHELTER_FORM), false, "past the close limit");
+});
+
+test("a close hung home offers the stay behind the door and hides go home", () => {
+  assert.equal(HOME_STAY_LABEL, "go home, walk in and stay behind your shut door until day (you sleep there when a bed is in the room or carried)");
+  const places = [smallHome({ hung: true })];
+  for (const [name, input] of [["night", {}], ["draw off", { caution: cautious(false) }], ["respawn at night", { info: respawnInfo }], ["low health at night", { info: lowHealthInfo }], ["carried bed", { snapshot: snapshot({ inventory: bed }) }]] as const) {
+    const v = view({ places, ...input });
+    assert.deepEqual(option(v, HOME_STAY_LABEL), { label: HOME_STAY_LABEL, form: HOME_SHELTER_FORM }, name);
+    assert.deepEqual(forms(v).filter((form) => form === SHELTER_FORM || form === GO_HOME_INNER_FORM), [], name);
+    assert.deepEqual(v.withheld?.filter(({ form }) => form === SHELTER_FORM || form === GO_HOME_INNER_FORM).map(({ text }) => text).sort(), [SHUT_IN_HIDDEN, GO_HOME_HIDDEN].sort(), name);
+  }
+  // After `sleep`, as the doorless offer stands.
+  const bedded = forms(view({ places, snapshot: snapshot({ inventory: bed }) }));
+  assert.equal(bedded.indexOf(HOME_SHELTER_FORM), bedded.indexOf('{"skill":"sleep"}') + 1);
+  const failed = view({ places, shutInFailed: true });
+  assert.deepEqual(forms(failed).filter((form) => form === HOME_SHELTER_FORM || form === SHELTER_FORM), [HOME_SHELTER_FORM, SHELTER_FORM], "after a failure the plain dig stands beside it");
+  for (const [name, facts] of [["a player in the room", { players: [player(25, 1)] }], ["a zombie in the doorway", { mobs: [mob(25, 0, true)] }]] as const) {
+    const v = view({ places, snapshot: snapshot(facts) });
+    assert.equal(forms(v).includes(HOME_SHELTER_FORM), false, name);
+    assert.ok(forms(v).includes(GO_HOME_INNER_FORM), name);
+    // The record's home still hides the plain dig and is read: its door and walls are checked (RF1b).
+    assert.equal(forms(v).includes(SHELTER_FORM), false, name);
+    assert.ok(v.homeCheck !== undefined, name);
+  }
+  assert.equal(forms(view({ places: [smallHome({ hung: true, x:Math.ceil(homeCloseBlocks(nightScore("steady", snapshot()))) + 1 })] })).includes(HOME_SHELTER_FORM), false, "past the close limit");
+});
+
+test("someone outside the room and a harmless mob inside leave the shut-in offered", () => {
+  for (const [name, facts] of [
+    ["player outside the door", { players: [player(25, -1)] }],
+    ["zombie outside the door", { mobs: [mob(25, -1, true)] }],
+    ["sheep in the room", { mobs: [mob(25, 1, false)] }],
+    ["player of unknown place", { players: [{ username: "Bob", position: null }] }],
+  ] as const) assert.ok(forms(view({ places: [smallHome()], snapshot: snapshot(facts) })).includes(HOME_SHELTER_FORM), name);
+});
+
+test("the go home walk of a small home recorded hung ends at its inner cell; a home not hung keeps its door", () => {
+  const hungForms = forms(view({ places: [smallHome({ hung: true })], night: false }));
+  assert.ok(hungForms.includes(GO_HOME_INNER_FORM), `hung: ${hungForms.join(" | ")}`);
+  assert.equal(hungForms.includes(GO_HOME_FORM), false, "hung: the door is not the walk's end");
+  const freeForms = forms(view({ places: [smallHome()], night: false }));
+  assert.ok(freeForms.includes(GO_HOME_FORM), `not hung: ${freeForms.join(" | ")}`);
+  assert.equal(freeForms.includes(GO_HOME_INNER_FORM), false, "not hung: no inner walk");
+  // A second own home's note from another dimension gives no inner cell here either.
+  const elsewhere = forms(view({ places: [{ ...house("new house", 300), home: true }, smallHome({ record: false, hung: true, dimension: "the_nether" })], night: false }));
+  assert.ok(elsewhere.includes(GO_HOME_FORM) && !elsewhere.includes(GO_HOME_INNER_FORM), `another dimension: ${elsewhere.join(" | ")}`);
+});
+
+test("a hung small home farther off than another house is not the go home walk's end: the nearer house is", () => {
+  const nearer = forms(view({ places: [smallHome({ hung: true }), house("Nearer", 5)], night: false }));
+  assert.ok(nearer.includes('{"skill":"go_to","x":5,"y":64,"z":0}'), `nearer house: ${nearer.join(" | ")}`);
+  assert.equal(nearer.includes(GO_HOME_INNER_FORM), false, "the hung home farther off is not the walk's end");
+});
+
+// A second own small home beside a far home record (plan 2026-12-25-vg1-review-fixes RF1b, review r2 #4): no stay is
+// offered for it, so "go home" must end inside it by its own note, and the plain dig stays, since no read checks its door.
+test("at a second own small home recorded hung, go home ends on its inner cell and the plain dig stays", () => {
+  const limit = homeCloseBlocks(nightScore("steady", snapshot()));
+  for (const [name, record] of [["an ordinary far home record", { ...house("new house", 300), home: true }], ["a far small home record", smallHome({ x: 300, hung: true })]] as const) {
+    const places = [record, smallHome({ hung: true, record: false })];
+    for (const info of [nightInfo, lowHealthInfo]) {
+      const v = view({ info, places });
+      assert.ok(forms(v).includes(GO_HOME_INNER_FORM), `${name}, ${info.kind}: ${forms(v).join(" | ")}`);
+      assert.equal(forms(v).includes(GO_HOME_FORM), false, `${name}, ${info.kind}: the door is not the walk's end`);
+      assert.ok(forms(v).includes(SHELTER_FORM), `${name}, ${info.kind}: the plain dig stays`);
+      assert.equal(forms(v).includes(HOME_SHELTER_FORM), false, `${name}, ${info.kind}: no stay`);
+      assert.equal(v.homeCheck, undefined, `${name}, ${info.kind}: nothing to read`);
+    }
+  }
+  assert.ok(limit > 25, "the second home is close");
+});
+
+test("while a shut-in runs neither it nor the plain dig is offered, at any event", () => {
+  for (const info of [nightInfo, lowHealthInfo, { kind: "bedtime", cause: "beds", raisedAt: 0 } as const]) for (const places of [[smallHome()], []]) {
+    const v = view({ info, places, sheltering: true, shutInRunning: true });
+    assert.deepEqual(forms(v).filter((form) => form === SHELTER_FORM || form === HOME_SHELTER_FORM), [], info.kind);
+    assert.ok(hidden(v, "dig an emergency shelter here: dig_shelter is running"), `${info.kind}: ${v.hidden.join(" | ")}`);
+  }
+});
+
+test("the running dig's fact names dig_shelter as a choice when only the shut-in lists it", () => {
+  const info = { kind: "bedtime", cause: "beds", raisedAt: 0 } as const;
+  const v = view({ info, places: [smallHome()], sheltering: true, snapshot: snapshot({ clock: { phase: "night", minutesUntilChange: 2, timeOfDay: 13_000 } }) });
+  assert.ok(forms(v).includes(HOME_SHELTER_FORM));
+  assert.ok(v.facts.some((text) => text.includes("any step you choose, dig_shelter included,")), v.facts.join(" | "));
+});
+
+test("the swap to the plain dig gives it as it would have stood: offered, hidden by the draw, or left to the carried bed", () => {
+  for (const [name, input, reason] of [
+    ["offered", {}, null],
+    ["draw off", { caution: cautious(false) }, "chance 0.5, draw 0.9: off"],
+    ["carried bed", { snapshot: snapshot({ inventory: bed }) }, BED_DIG_REASON],
+  ] as const) {
+    const swapped = withPlainDig(view({ places: [smallHome()], ...input }));
+    assert.equal(forms(swapped).includes(HOME_SHELTER_FORM), false, name);
+    assert.equal(forms(swapped).includes(SHELTER_FORM), reason === null, name);
+    assert.equal(swapped.hidden.includes(SHUT_IN_HIDDEN), false, name);
+    assert.deepEqual(swapped.withheld?.filter(({ form }) => form === SHELTER_FORM).map(({ text }) => text) ?? [], reason === null ? [] : [`dig an emergency shelter here: ${reason}`], name);
+    assert.equal(swapped.homeCheck, undefined, name);
+    // The whole menu is the one with no home record: go home is back in its place, and no longer hidden.
+    const without = view({ places: [smallHome({ record: false })], ...input });
+    assert.deepEqual(swapped.options, without.options, name);
+    assert.deepEqual([swapped.hidden, swapped.withheld ?? []], [without.hidden, without.withheld ?? []], name);
+  }
+  const info = { kind: "bedtime", cause: "beds", raisedAt: 0 } as const;
+  const bedtime = withPlainDig(view({ info, places: [smallHome()], sheltering: true, snapshot: snapshot({ inventory: bed }) }));
+  assert.equal(bedtime.facts.some((text) => text.includes("dig_shelter included")), false, "the fact follows the swapped menu");
+  assert.ok(bedtime.facts.some((text) => text.startsWith("dig_shelter is running;")));
 });

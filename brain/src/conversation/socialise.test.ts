@@ -178,12 +178,12 @@ test("a slow gist does not hold the routine", async () => {
   assert.match(result.status === "done" ? result.detail : "", /^talked with Theo/u);
 });
 
-test("a full conversation cap with no wait fails at once: 'had nothing to say', with the reason", async () => {
+test("a full conversation cap with no wait fails at once: 'could not open a talk', with the reason", async () => {
   const t = setup(true, theoAt(3));
   t.budget.tryTake();
   t.budget.tryTake();
   const result = await t.run();
-  assert.deepEqual(result, { status: "failed", detail: "had nothing to say to Theo (conversation limit)", reason: "no_talk" });
+  assert.deepEqual(result, { status: "failed", detail: "could not open a talk with Theo (conversation limit)", reason: "no_talk" });
 });
 
 test("with openWaitMs the routine waits for a conversation slot and then opens", async () => {
@@ -208,7 +208,7 @@ test("with openWaitMs a cap that stays full fails at the deadline with the reaso
   t.budget.tryTake();
   t.budget.tryTake();
   const result = await fake.settle(t.run({ openWaitMs: 60 }), 60);
-  assert.deepEqual(result, { status: "failed", detail: "had nothing to say to Theo (conversation limit)", reason: "no_talk" });
+  assert.deepEqual(result, { status: "failed", detail: "could not open a talk with Theo (conversation limit)", reason: "no_talk" });
 });
 
 // Wild trade (plan 2026-12-24-wild-trade, Task 3): words carry to a bot at any distance on a server with no chat distance.
@@ -338,7 +338,7 @@ test("a far bot partner while in a talk with another, also one that names them: 
     t.talks.heard("Bruno", line, named, "chat");
     const result = await fake.settle(t.run(), 10_000, 1_000);
     assert.equal(result.status === "failed" ? result.reason : result.status, "no_talk", `${line}: ${JSON.stringify(result)}`);
-    assert.match(result.status === "failed" ? result.detail : "", /^had nothing to say to Theo \(in a talk with .*Bruno/u);
+    assert.match(result.status === "failed" ? result.detail : "", /^could not open a talk with Theo \(in a talk with .*Bruno/u);
     assert.equal(t.spoken.length, 0, line);
   }
 });
@@ -352,7 +352,7 @@ test("a chance talk our bot never answered does not stand for the ask: the trade
     runtime: t.runtime, signal: t.controller.signal, partner: "Theo", talks: t.talks,
     context: { runtime: t.runtime, body: new Body(t.runtime, () => undefined, INSTANT_TYPING), signal: t.controller.signal, self: "Ayla" },
     openFacts: { activity: "idle", lately: [], lastFailed: null }, limits: { ...limits, talkRange: 32 },
-    since: t.now(), sinceMonotonic: t.now(), wallNow: t.now, want: ["iron_ingot"], asks: new TradeAsks(), trades: { latestWith: () => null },
+    since: t.now(), sinceMonotonic: t.now(), wallNow: t.now, want: ["iron_ingot"], asks: new TradeAsks(), trades: { tradeOfAskWith: () => null, owed: () => [] },
   });
   const result = await t.fake.settle(running, 200_000, 500);
   assert.equal(t.spoken.length, 2, "the ask is said");

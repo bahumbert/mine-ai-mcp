@@ -4,7 +4,7 @@ import type { ChatDecision, ChatInput, TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
 import { RelationBook } from "./book.ts";
-import { describeLacks, itemsYieldedBy, resendRefusedTrade } from "./chat-trade.ts";
+import { describeLacks, describeShort, itemsYieldedBy, resendRefusedTrade } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
 import { withTrade } from "./record.ts";
 import { agreeTrade, proposeTrade } from "./trade.ts";
@@ -13,6 +13,12 @@ import type { Trade } from "./types.ts";
 test("lacks are the wanted items none of which is carried", () => {
   assert.deepEqual(describeLacks(new Set(["iron_ingot", "oak_log"]), [{ name: "oak_log", count: 3 }]), ["iron_ingot"]);
   assert.deepEqual(describeLacks([], [{ name: "oak_log", count: 3 }]), []);
+});
+
+test("short is below the wanted count, not at it", () => {
+  const wanted = new Map([["iron_ingot", 3]]);
+  assert.deepEqual(describeShort(wanted, [{ name: "iron_ingot", count: 2 }]), ["iron_ingot"]);
+  assert.deepEqual(describeShort(wanted, [{ name: "iron_ingot", count: 3 }]), []);
 });
 
 test("a running step yields the items it is out to get, and the block it mines", () => {
@@ -100,6 +106,7 @@ test("a reply re-stating the agreed trade is not sent back and drops no trade (s
   assert.equal(r.asked.length, 0, "no second model call");
   assert.equal(decision.trade, undefined);
   assert.equal(decision.tradeDropped, undefined, "a restatement is no refused trade: the order stays a plain line");
+  assert.equal(decision.restatesDone, undefined, "an agreed trade is not done: its order is judged by the open trade");
   assert.equal(decision.route, "act");
   assert.equal(decision.request, "build a shelter");
   assert.equal(decision.work, "building");
@@ -162,8 +169,20 @@ test("a reply repeating a trade done while the model answered is not sent back, 
   const { decision } = await r.run();
   assert.equal(r.asked.length, 0, "no second model call");
   assert.equal(decision.trade, undefined);
-  assert.equal(decision.tradeDropped, undefined, "the order stays a plain one");
+  assert.equal(decision.tradeDropped, undefined, "no trade came to nothing");
+  assert.equal(decision.restatesDone, done.id, "the order verdict reads that the line restates this done trade");
   assert.ok(r.logs.some((line) => line.includes(`restates ${done.id} (done) with Theo`)), r.logs.join("\n"));
+});
+
+test("a re-answer that repeats a done trade keeps both marks: the refused first trade and the done one", async () => {
+  const world = nearBoth(0);
+  const done = doneAt("Theo", 0);
+  const unaffordable: ChatDecision = { ...accepting(), trade: { action: "propose", give: [{ item: "cobblestone", count: 50 }], get: [{ item: "bread", count: 4 }], first: "me" } };
+  const r = refusal(unaffordable, { chat: world, fresh: async () => world, trades: [done], second: accepting(), heardAt: -1_000 });
+  const { decision } = await r.run();
+  assert.equal(r.asked.length, 1);
+  assert.equal(decision.tradeDropped, true);
+  assert.equal(decision.restatesDone, done.id);
 });
 
 test("a done trade is no restatement of an accept answering my own open proposal with the same terms", async () => {

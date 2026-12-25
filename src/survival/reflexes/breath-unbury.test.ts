@@ -4,101 +4,33 @@
  */
 import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { Vec3 } from "vec3";
 import { z } from "zod";
 import { actionResultSchema, defineAction } from "../../actions/action.js";
-import { installNativeDigClock } from "../../navigation/index.js";
 import { BodyAbort } from "../../session/abort.js";
-import { type FakeClock, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import { sendCellStates } from "../../test-support/fake-bot/fake-server-digging.js";
-import { setAir, waterFixture } from "../../test-support/water.js";
+import { advanceUntil, buriedBody, type BuriedBody, HEAD, reflexRun } from "../../test-support/buried-body.js";
+import { itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { setAir } from "../../test-support/water.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { suffocatingCell, UNBURY_FREE_TICKS } from "../responses/unbury.js";
 import { attachBreathReflex } from "./breath.js";
 
-const HEAD = new Vec3(0, 65, 0);
-
 /** Server ticks from one gravel landing in a head to the next: the measured interval of an 8-block column (commit cd5efc6f5). */
 const GRAVEL_LANDING_TICKS = 8;
-
-/** A bot at (0.5, 64, 0.5) with a shovel in the bag and a block at its eyes, digging on the server's clock as the runtime's bot does. */
-function buriedBody(t: TestContext, block: string, { ticksPerSecond = 20, timeOfDay }: { ticksPerSecond?: number; timeOfDay?: number } = {}) {
-  // Installed: the reflex's waits poll on the global timers, which only the mocked clock moves.
-  const clock = createFakeClock({ mode: "mocked" });
-  const installed = clock.install();
-  const fixture = waterFixture(t, {}, { clock }, { clock, server: { ticksPerSecond, ...(timeOfDay === undefined ? {} : { timeOfDay }) } });
-  const { bot, harness, entity, reflex } = fixture;
-  installNativeDigClock(bot);
-  harness.inventory.updateSlot(37, itemOf(bot.registry, "stone_shovel"));
-  entity.position.set(0.5, 64, 0.5);
-  harness.world.setCell(HEAD, block);
-  /** The server's tick at each finished dig. */
-  const digs: number[] = [];
-  bot.on("diggingCompleted", () => void digs.push(harness.server.gameTime));
-  /** The client's block in the dug cell at each dig's start packet, and every dig packet's status. */
-  const starts: string[] = [];
-  const statuses: number[] = [];
-  const startWaiters: Array<() => void> = [];
-  const write = bot._client.write.bind(bot._client);
-  bot._client.write = ((name: string, data: { status?: number; location?: Vec3 }) => {
-    const dig = name === "block_dig" ? data.status : undefined;
-    if (dig === 0) starts.push(bot.blockAt(data.location!)!.name);
-    if (dig !== undefined) statuses.push(dig);
-    write(name, data as never);
-    if (dig === 0) for (const waiter of startWaiters) waiter();
-  }) as typeof bot._client.write;
-  const claims: string[] = [];
-  const outcomes: Array<{ kind?: string; why?: string; limit?: string; at: number }> = [];
-  const decisions: string[] = [];
-  reflex.onTransition((event) => {
-    const evidence = event.evidence as { response?: string; outcome?: { kind?: string; why?: string }; decision?: unknown };
-    if (event.kind === "claim") claims.push(evidence.response!);
-    if (event.kind === "outcome") outcomes.push({ ...evidence.outcome, at: harness.server.gameTime });
-    if (event.kind === "decision") decisions.push(JSON.stringify(evidence.decision));
-  });
-  return {
-    ...fixture, clock, digs, starts, statuses, claims, outcomes, decisions,
-    onStart: (waiter: () => void) => void startWaiters.push(waiter),
-    /**
-     * A server block change at the head: the world's cell and the packet that tells the client. A stopgap written by hand:
-     * a falling column landing in a dug cell waits for its contract check.
-     */
-    setHead: (name: string) => {
-      harness.world.setCell(HEAD, name);
-      sendCellStates(bot, harness.world, [HEAD]);
-    },
-    ticksMs: (ticks: number) => ticks * (1_000 / ticksPerSecond),
-    [Symbol.dispose]: () => installed[Symbol.dispose](),
-  };
-}
-
-type Body = ReturnType<typeof buriedBody>;
 
 /**
  * The next block of the column: an entity over the head until it lands in the head cell `ticks` server ticks from now.
  * A stopgap written by hand (the entity `falling_block` is the registry's name, unmeasured above a head): it waits for the
  * same contract check as `setHead`.
  */
-function dropNextBlock(body: Body, ticks: number, landed: () => void = () => {}): void {
+function dropNextBlock(body: BuriedBody, ticks: number, landed: () => void = () => {}): void {
   const falling = body.harness.entities.spawn({ name: "falling_block", position: new Vec3(0.5, HEAD.y + 1.5, 0.5) });
   body.clock.after(body.ticksMs(ticks), () => {
     body.harness.entities.remove(falling.id);
     body.setHead("gravel");
     landed();
   });
-}
-
-/** Steps the fake clock 50 ms at a time (the reflex's waits poll on its timers) until `done`, or `limitMs` of fake time. */
-async function advanceUntil(clock: FakeClock, done: () => boolean, limitMs: number): Promise<void> {
-  for (let elapsed = 0; !done() && elapsed < limitMs; elapsed += 50) await clock.advance(50);
-}
-
-/** Runs the reflex until it has answered or `limitMs` passed, then closes it. */
-async function reflexRun(body: Body, limitMs: number, done: () => boolean = () => body.outcomes.length > 0): Promise<void> {
-  const control = attachBreathReflex(body.bot, body.reflex);
-  await advanceUntil(body.clock, done, limitMs);
-  await control[Symbol.asyncDispose]();
 }
 
 for (const ticksPerSecond of [20, 10]) {

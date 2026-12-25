@@ -31,7 +31,7 @@ const ENCLOSURE_MARGIN = 3;
 /** How far above or below the height it was asked at a step out may end. */
 const STEP_OUT_HEIGHT = 2;
 
-const NEIGHBOURS = [
+export const NEIGHBOURS = [
   new Vec3(1, 0, 0),
   new Vec3(-1, 0, 0),
   new Vec3(0, 1, 0),

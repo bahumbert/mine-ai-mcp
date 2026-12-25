@@ -1080,7 +1080,7 @@ test("a refused build's bill stays with its work: the next full inventory lists 
   const work = newWork({ text: "build a house", requester: null, purpose: "building" });
   await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
   assert.equal(work.steps.at(-1)?.outcome, "failed");
-  assert.match(work.steps.at(-1)?.detail ?? "", /missing 9 oak_planks/u, "refused for the planks");
+  assert.match(work.steps.at(-1)?.detail ?? "", /missing 11 oak_planks/u, "refused for the planks");
   runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
   await recordedStep(clock, runner, runtime, work, MINE_DIRT);
   const detail = work.steps.at(-1)?.detail ?? "";

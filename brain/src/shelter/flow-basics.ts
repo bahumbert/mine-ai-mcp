@@ -1,9 +1,9 @@
 // What the stages of a shelter share: its waits, stop result, resume bound, block words and the carried roof block.
-import { heldKinds } from "../relations/items.ts";
+import { freeInventory } from "../relations/items.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import type { ShelterContext } from "./resume.ts";
-import { roofBlock } from "./spot.ts";
+import { roofKinds } from "./spot.ts";
 
 /** How often she looks at the sky while waiting. */
 const WAIT_SLICE_MS = 15_000;
@@ -29,9 +29,17 @@ export const stopped: SkillResult = { status: "stopped" };
 /** Whole block coordinates for the model's next action. */
 export const cellOf = ({ x, y, z }: Position) => `${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}`;
 
-/** The carried block a roof is made of now: never the objective's, nor a kind an open trade owes; null when there is none. */
-export async function carriedRoof(context: ShelterContext): Promise<string | null> {
-  const { inventory } = await context.runtime.status();
+/**
+ * The carried kinds a roof or a doorway may be made of now (never the objective's, and of each only what no open trade is
+ * owed), each with its count, the first first. `unused` (the station and storage kinds, for a doorway) is left out only when given.
+ */
+export async function carriedRoofKinds(context: ShelterContext, unused: ReadonlySet<string> = new Set()): Promise<{ name: string; count: number }[]> {
+  const inventory = freeInventory((await context.runtime.status()).inventory, context.owed?.() ?? []);
   const kinds = await context.runtime.blockKinds(inventory.map((stack) => stack.name));
-  return roofBlock(inventory, kinds, new Set([...(context.needed ?? []), ...heldKinds(context.owed?.() ?? [], inventory)]));
+  return roofKinds(inventory, kinds, new Set(context.needed ?? []), unused).map((kind) => ({ ...kind }));
+}
+
+/** The carried block a roof is made of now: the first of `carriedRoofKinds`; null when there is none. */
+export async function carriedRoof(context: ShelterContext): Promise<string | null> {
+  return (await carriedRoofKinds(context))[0]?.name ?? null;
 }

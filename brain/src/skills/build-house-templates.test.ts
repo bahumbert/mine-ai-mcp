@@ -107,7 +107,8 @@ test("a house without the blocks of its first stage is refused with the exact sh
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_planks", count: 30 }, { name: "cobblestone", count: 4 }] };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval" }));
   assert.equal(result.status, "failed");
-  assert.match(result.status === "failed" ? result.detail : "", /^missing 11 cobblestone for stage 1 of 4 \(floor\) of a small medieval house \(the rest is carried\): fetch exactly the missing items with get_items, then \{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2,"own":true\} again; or build that stage from blocks you carry with "materials", or choose another house$/u);
+  // The floor's bill holds the door it hangs (the house's first stage): 12 cobblestone and 1 oak_door are missing, the door with the floor.
+  assert.match(result.status === "failed" ? result.detail : "", /^missing 12 cobblestone, 1 oak_door for stage 1 of 4 \(floor\) of a small medieval house \(the rest is carried\): fetch exactly the missing items with get_items, then \{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2,"own":true\} again; or build that stage from blocks you carry with "materials", or choose another house; or now, a small home from the blocks you carry: \{"skill":"build","template":"small-home-europe","own":true\}$/u);
   assert.equal(runtime.submitted.length, 0);
 });
 
@@ -117,18 +118,19 @@ test("an unfinished house goes on from the first part of its stage and is checke
   const building = { unfinished: null };
   const submit = runtime.submit.bind(runtime);
   runtime.submit = async (tool, input, ...rest) => {
-    if (tool === "build_structure" && builds(runtime).length === 2) runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+    if (tool === "build_structure" && builds(runtime).length === 4) runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
     return submit(tool, input, ...rest);
   };
   const context = contextFor(runtime, { style: "medieval", building });
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 3\/\d+/u);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 5\/\d+/u);
+  runtime.world.set("0,64,2", "oak_door"); // the first stage's calls hung the door: in the game it stands
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(second.status, "done");
   const calls = builds(runtime);
-  // The third part of nine is in the walls stage (parts 2-4): the floor stage is not built again, the walls are, from their first part.
-  assert.deepEqual(calls[3]!.blocks, calls[1]!.blocks, "the second build starts again at the first part of its stage");
-  assert.ok(calls.slice(11).some((call) => JSON.stringify(call.blocks) === JSON.stringify(calls[0]!.blocks)), "the final check sends the floor again");
+  // The fifth part of ten is in the walls stage (parts 4-6): the floor stage is not built again, the walls are, from their first part.
+  assert.deepEqual(calls[5]!.blocks, calls[3]!.blocks, "the second build starts again at the first part of its stage");
+  assert.ok(calls.slice(12).some((call) => JSON.stringify(call.blocks) === JSON.stringify(calls[0]!.blocks)), "the final check sends the floor again");
 });
 
 test("a missing material names only what is missing, as the get_items step to take, when the stage that needs it comes", async () => {
@@ -143,7 +145,7 @@ test("a build whose bill blocks are owed to a trade stops before the stage that 
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", owed: () => owedSlabs(7) }));
   assert.deepEqual(result, { status: "done", detail: "stages 1-2 of 4 of the small medieval house are built (door at 0 64 2): the roof (stage 3) needs 7 spruce_slab (7 spruce_slab you carry are owed: 7 spruce_slab to Ayla (trade)): fetch exactly the missing items with get_items, then {\"skill\":\"build\",\"template\":\"medieval-small\",\"x\":0,\"y\":64,\"z\":2,\"own\":true} again to go on; or choose another house ({\"skill\":\"abandon_house\"} gives this one up)", goesOn: "stage 2", site: "0,64,2" });
-  assert.equal(runtime.submitted.filter((call) => call.tool === "build_structure").length, 4, "the floor and the walls were built, not the roof");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "build_structure").length, 6, "the floor, the door and the walls were built, not the roof");
   const free = new FakeRuntime();
   free.snapshot = { ...free.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "spruce_slab", count: 7 }] };
   assert.equal((await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(free, { style: "medieval", owed: () => owedSlabs(7) }))).status, "done", "7 more carried than the bill: the owed ones stay and the house is built");
@@ -153,11 +155,11 @@ test("a body that dies mid-part keeps the unfinished house, saved after it is se
   for (const error of [bodyDownError, bodyRestartedError]) {
     const runtime = new FakeRuntime();
     standingBy(runtime);
-    dieOnBuildCall(runtime, 2, error());
+    dieOnBuildCall(runtime, 4, error());
     const { building, saved, context } = recordingContext(runtime, { self: "self" });
     await assert.rejects(runStep(SMALL_HOUSE_STEP, context), (thrown: unknown) => thrown instanceof Error && thrown.message.includes("RUNTIME_UNRESPONSIVE") === (error === bodyDownError));
     const { site, ...record } = building.unfinished ?? ({} as UnfinishedHouse);
-    assert.deepEqual(record, { ...MEDIEVAL_SMALL_RECORD, stage: 1, stageName: "walls", part: 1, prepared: true, materials: {}, owner: "self", dimension: "minecraft:overworld" });
+    assert.deepEqual(record, { ...MEDIEVAL_SMALL_RECORD, stage: 1, stageName: "walls", part: 3, prepared: true, materials: {}, owner: "self", dimension: "minecraft:overworld" });
     assert.ok(site !== undefined, "with its site");
     assert.deepEqual(saved.at(-1), building.unfinished, "the saved record is the one the throw left");
     // The next action from that state: no overlap with her own half-built house (run 17b), parts from the first, wrong blocks removed.
@@ -165,7 +167,7 @@ test("a body that dies mid-part keeps the unfinished house, saved after it is se
     const second = await runStep(SMALL_HOUSE_STEP, context);
     assert.equal(second.status, "done", second.status === "failed" ? second.detail : "");
     const calls = builds(runtime);
-    assert.deepEqual(calls[before]!.blocks, calls[1]!.blocks, "the parts start again from the first part of the stage that was cut (the floor stage stands)");
+    assert.deepEqual(calls[before]!.blocks, calls[3]!.blocks, "the parts start again from the first part of the stage that was cut (the floor stage stands)");
     assert.ok(calls.slice(before).every((call) => call.remove_wrong_blocks), "wrong blocks are removed");
     assert.equal(building.unfinished, null);
     assert.equal(saved.at(-1), null, "the finished house is saved as no unfinished house at once, not only after the step");
@@ -235,7 +237,7 @@ test("a stale leveling region of mine is released by the next leveling", async (
 });
 
 /** A runtime standing by the site with `inventory`. */
-function listRuntime(inventory: BotSnapshot["inventory"]): FakeRuntime {
+function runtimeCarrying(inventory: BotSnapshot["inventory"]): FakeRuntime {
   const runtime = new FakeRuntime();
   standingBy(runtime, inventory);
   return runtime;
@@ -246,7 +248,8 @@ const failedDetail = (result: Awaited<ReturnType<typeof runStep>>): string => (r
 /** The blocks every `build_structure` call placed, by name. */
 const placedNames = (runtime: FakeRuntime): string[] => [...new Set(builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name)))].sort();
 
-const COBBLESTONE_HOUSE: Extract<Step, { skill: "build" }> = { skill: "build", structure: "house", size: "small", own: true, materials: ["cobblestone"] };
+const WALLS_OF_COBBLESTONE = { floor: "cobblestone", wall: "cobblestone", pillar: "cobblestone", trim: "cobblestone", roof: "cobblestone", window: "air" };
+const COBBLESTONE_HOUSE: Extract<Step, { skill: "build" }> = { skill: "build", structure: "house", size: "small", own: true, materials: WALLS_OF_COBBLESTONE };
 
 // The door of a temporary house (D5). The medieval small house's own door is oak; the fake planner crafts each door from its wood.
 const DOOR_RECIPES = {
@@ -256,9 +259,9 @@ const DOOR_RECIPES = {
   birch_door: { makes: 3, needs: [{ item: "birch_planks", count: 6 }] },
 };
 
-/** {@link listRuntime} whose game knows two wooden doors and how to craft them. */
+/** {@link runtimeCarrying} whose game knows two wooden doors and how to craft them. */
 function doorRuntime(inventory: BotSnapshot["inventory"]): FakeRuntime {
-  const runtime = listRuntime(inventory);
+  const runtime = runtimeCarrying(inventory);
   runtime.recipes = DOOR_RECIPES;
   runtime.itemFamilies = { wooden_door: ["oak_door", "birch_door"] };
   runtime.blockTags = { ...runtime.blockTags, birch_door: ["doors", "mob_interactable_doors"] };
@@ -273,16 +276,16 @@ const doorsBilled = (result: Awaited<ReturnType<typeof runStep>>): string[] => (
 
 const buildContext = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) => contextFor(runtime, { style: "medieval", self: "Ayla", ...extra });
 
-test("an own list house whose style's door wood is absent takes the door the bot can craft, and its repeat builds with that door to the end", async () => {
+test("an own temporary house whose style's door wood is absent takes the door the bot can craft, and its repeat builds with that door to the end", async () => {
   const refused = await runStep(COBBLESTONE_HOUSE, buildContext(doorRuntime(BIRCH_PLANKS_AND_TABLE)));
   assert.deepEqual(doorsBilled(refused), ["birch_door"], JSON.stringify(refused));
-  assert.doesNotMatch(failedDetail(refused), /_door/u, "the floor's missing list holds no door");
+  assert.match(failedDetail(refused), /^missing 17 cobblestone, 1 birch_door for stage 1 of 4 \(floor\)/u, "the floor's missing list names the door it hangs and the two wall blocks beside it");
   const again = repeatedStep(failedDetail(refused));
-  assert.deepEqual(again.skill === "build" ? again.materials : null, ["cobblestone"], "a list's repeat keeps the list");
-  const supplied = doorRuntime([{ name: "cobblestone", count: 140 }, { name: "birch_door", count: 1 }]);
+  assert.deepEqual(again.skill === "build" ? again.materials : null, WALLS_OF_COBBLESTONE, "the repeat keeps the role map and names no door");
+  const supplied = doorRuntime([{ name: "cobblestone", count: 140 }, { name: "cobblestone_stairs", count: 100 }, { name: "cobblestone_slab", count: 50 }, { name: "birch_door", count: 1 }]);
   const built = await runStep(again, buildContext(supplied));
   assert.equal(built.status, "done", JSON.stringify(built));
-  assert.deepEqual(placedNames(supplied), ["air", "birch_door", "cobblestone"], "the list's blocks and that door, no stairs or slabs");
+  assert.deepEqual(placedNames(supplied), ["air", "birch_door", "cobblestone", "cobblestone_slab", "cobblestone_stairs"], "the map's blocks and that door");
 });
 
 test("a refused build bills the door the bot can have only for its own temporary house, and its repeat names what the step chose", async () => {
@@ -292,8 +295,8 @@ test("a refused build bills the door the bot can have only for its own temporary
   const floor: Step = { ...COBBLESTONE_HOUSE, materials: { floor: "cobblestone" } };
   const players = { skill: "build", structure: "house", size: "small" } as const;
   const rows: { why: string; step: Step; inventory: BotSnapshot["inventory"]; billed: string[]; repeated: unknown; log?: string; requester?: string }[] = [
-    { why: "logs of one wood near", step: COBBLESTONE_HOUSE, inventory: tableOnly, log: "birch_log", billed: ["birch_door"], repeated: ["cobblestone"] },
-    { why: "nothing to craft from", step: COBBLESTONE_HOUSE, inventory: tableOnly, billed: ["oak_door"], repeated: ["cobblestone"] },
+    { why: "logs of one wood near", step: COBBLESTONE_HOUSE, inventory: tableOnly, log: "birch_log", billed: ["birch_door"], repeated: WALLS_OF_COBBLESTONE },
+    { why: "nothing to craft from", step: COBBLESTONE_HOUSE, inventory: tableOnly, billed: ["oak_door"], repeated: WALLS_OF_COBBLESTONE },
     { why: "a role map, the door not carried yet", step: floor, inventory: BIRCH_PLANKS_AND_TABLE, billed: ["birch_door"], repeated: { floor: "cobblestone" } },
     { why: "a role map, that door carried", step: floor, inventory: birchDoor, billed: ["birch_door"], repeated: { floor: "cobblestone" } },
     { why: "a role map, the style's door carried", step: floor, inventory: oakDoor, billed: ["oak_door"], repeated: { floor: "cobblestone" } },
@@ -302,8 +305,6 @@ test("a refused build bills the door the bot can have only for its own temporary
     { why: "the style's own blocks named", step: { ...COBBLESTONE_HOUSE, materials: { floor: "oak_planks" } }, inventory: birchDoor, billed: ["oak_door"], repeated: { floor: "oak_planks" } },
     { why: "a plain build", step: { ...players, own: true }, inventory: birchDoor, billed: ["oak_door"], repeated: undefined },
     { why: "a player's role map", step: { ...players, materials: { floor: "cobblestone" } }, inventory: BIRCH_PLANKS_AND_TABLE, requester: "steve", billed: ["oak_door"], repeated: { floor: "cobblestone" } },
-    { why: "a player's list, another door craftable", step: { ...players, materials: ["cobblestone"] }, inventory: BIRCH_PLANKS_AND_TABLE, requester: "steve", billed: ["oak_door"], repeated: ["cobblestone"] },
-    { why: "a player's list, another door carried", step: { ...players, materials: ["cobblestone"] }, inventory: birchDoor, requester: "steve", billed: ["birch_door"], repeated: ["cobblestone"] },
     { why: "a wall, which has no door", step: { skill: "build", structure: "wall", template: "stone-wall", own: true, materials: { wall: "dirt" } }, inventory: birchDoor, billed: [], repeated: { wall: "dirt" } },
   ];
   for (const row of rows) {

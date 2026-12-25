@@ -1,6 +1,6 @@
 // What a trade controller answers to the board: the partner's answers to a proposal it posted, the end of an agreed trade, and what its hand-off says.
 import type { Position } from "../runtime-client.ts";
-import type { BoardPeer } from "./board.ts";
+import type { BoardPeer, TradeEndWhy } from "./board.ts";
 import { agreeTrade, cancelTrade, endedByPartner, isOpen } from "./trade.ts";
 import type { Trade } from "./types.ts";
 
@@ -15,6 +15,10 @@ export interface PeerHost {
   tracked(step: () => Promise<void>): Promise<void>;
   record(trade: Trade, event: "agreed" | "cancelled" | "broken"): Promise<void>;
   startAgreed(agreed: Trade, partner: string): Promise<void>;
+  /** Why the accept of my proposal cannot be paid, or null (also with no bag known). */
+  whyUnpayable(trade: Trade): string | null;
+  /** Tells the partner bot that the trade ended on my side. */
+  tellEnd(trade: Trade, why: TradeEndWhy): void;
   /** Whether my wait for the partner's side of that trade is on the agent's stack. */
   waiting(tradeId: string): boolean;
   /** My wait for that trade walks to the partner, once. */
@@ -23,6 +27,8 @@ export interface PeerHost {
   keepSpot(tradeId: string, at: Position): void;
   /** The partner walks to where I wait for it. */
   holdWait(tradeId: string): void;
+  /** The partner pauses the trade's pay-back clock for its situation (`why`), or ends its pause (null). */
+  partnerPause(trade: Trade, why: string | null): Promise<void>;
 }
 
 /** The trade `by` speaks of, when it is mine with `by`; else it is logged (`says`: what `by` said) and there is none. */
@@ -33,16 +39,33 @@ function tradeWith(host: PeerHost, tradeId: string, by: string, says: string): T
   return trade;
 }
 
+/**
+ * The partner accepted my proposal: agreed on the terms it holds, unless my bag no longer pays it. Its record is agreed
+ * already, so one cancelled here (now, or before the accept was read) is told the end before it pays for nothing.
+ */
+async function accepted(host: PeerHost, tradeId: string, by: string): Promise<void> {
+  const trade = host.find(tradeId);
+  if (trade === undefined || trade.state !== "proposed") {
+    host.log(`trade: ${by} accepted ${tradeId}, which is no longer a proposal of mine`);
+    if (trade?.state === "cancelled") host.tellEnd(trade, "cancelled");
+    return;
+  }
+  const short = host.whyUnpayable(trade);
+  if (short !== null) {
+    const ended = cancelTrade(trade, host.wallNow(), short);
+    await host.record(ended, "cancelled");
+    host.tellEnd(ended, "cancelled");
+    return;
+  }
+  const agreed = agreeTrade(trade, { self: host.self, partner: trade.partner, give: trade.give, get: trade.get, first: trade.first, now: host.wallNow() });
+  await host.record(agreed, "agreed");
+  await host.startAgreed(agreed, trade.partner);
+}
+
 /** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, cannot reach me, waits for my side or comes to me. */
 export function boardPeerHandlers(host: PeerHost): BoardPeer {
   return {
-    offerAccepted: (tradeId, by) => host.tracked(async () => {
-      const trade = host.find(tradeId);
-      if (trade === undefined || trade.state !== "proposed") return void host.log(`trade: ${by} accepted ${tradeId}, which is no longer a proposal of mine`);
-      const agreed = agreeTrade(trade, { self: host.self, partner: trade.partner, give: trade.give, get: trade.get, first: trade.first, now: host.wallNow() });
-      await host.record(agreed, "agreed");
-      await host.startAgreed(agreed, trade.partner);
-    }),
+    offerAccepted: (tradeId, by) => host.tracked(() => accepted(host, tradeId, by)),
     offerDeclined: (tradeId, by, why) => host.tracked(async () => {
       const trade = host.find(tradeId);
       if (trade === undefined || trade.state !== "proposed") return;
@@ -70,6 +93,11 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
     onItsWay: (tradeId, by) => host.tracked(async () => {
       const trade = tradeWith(host, tradeId, by, "comes to me for");
       if (trade !== undefined && isOpen(trade)) host.holdWait(tradeId);
+    }),
+    payBackPaused: (tradeId, by, why) => host.tracked(async () => {
+      const trade = tradeWith(host, tradeId, by, why === null ? "is back for" : "pauses");
+      // An end comes to a trade that may be over here already: its pause is closed all the same.
+      if (trade !== undefined && (why === null || isOpen(trade))) await host.partnerPause(trade, why);
     }),
   };
 }

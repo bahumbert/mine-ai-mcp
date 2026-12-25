@@ -196,6 +196,17 @@ function doorwayText(passages: readonly UnrestoredPassage[]): string {
   return passages.map(({ position, observation }) => `Doorway at ${position.x},${position.y},${position.z}: ${observation}`).join(" ");
 }
 
+/** The result of a run that reached its goal. */
+function completedResult(
+  outcome: NavigationOutcome,
+  elapsedMs: number,
+  escapeEvidence: Pick<NavigationOutcome["evidence"], "escapeRelaxed" | "hurtingDrops" | "farmlandLanding">,
+): NavigationResult {
+  // A doorway whose cell another block took is never shut by a later run, so it is not one the arrival leaves to shut.
+  const openDoorways = doorwayText(outcome.evidence.unrestoredPassages.filter((passage) => !passage.gone));
+  return { status: "completed", elapsedMs, ...escapeEvidence, ...(openDoorways && { openDoorways }), ...(outcome.evidence.steppedOut && { steppedOut: true as const }) };
+}
+
 /** Plan, execute, and settle one route through the package-local navigator. */
 export async function runNavigation(navigator: Navigator, options: NavigateOptions): Promise<NavigationResult> {
   options.signal?.throwIfAborted();
@@ -252,11 +263,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(outcome.evidence.hurtingDrops?.length && { hurtingDrops: outcome.evidence.hurtingDrops }),
     ...(outcome.evidence.farmlandLanding && { farmlandLanding: outcome.evidence.farmlandLanding }),
   };
-  if (outcome.kind === "completed") {
-    // A doorway whose cell another block took is never shut by a later run, so it is not one the arrival leaves to shut.
-    const openDoorways = doorwayText(outcome.evidence.unrestoredPassages.filter((passage) => !passage.gone));
-    return { status: "completed", elapsedMs, ...escapeEvidence, ...(openDoorways && { openDoorways }), ...(outcome.evidence.steppedOut && { steppedOut: true as const }) };
-  }
+  if (outcome.kind === "completed") return completedResult(outcome, elapsedMs, escapeEvidence);
   const failedBreak = failedBreakOf(outcome);
   return {
     status: "stopped",

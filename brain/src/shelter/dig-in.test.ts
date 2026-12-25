@@ -5,7 +5,8 @@ import type { CarriedStack, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { navigateOutcomes } from "../../../src/actions/navigate/contract.ts";
-import { digShelterFlow, type ShelterContext, type ShelterHole, type ShelterTimings } from "./dig-in.ts";
+import { distanceBetween } from "../skills/positions.ts";
+import { digShelterFlow, outsideWords, type ShelterContext, type ShelterHole, type ShelterTimings } from "./dig-in.ts";
 
 /** Quick clocks for a night in the fake: the landing and the wait slices last milliseconds. */
 const FAST = { landingMs: 60, landingPollMs: 5, waitSliceMs: 5 };
@@ -457,7 +458,7 @@ test("a night roofs the hole with the next kind when the first is all owed, and 
     return calls("place").map((place) => place.block_name);
   };
   assert.deepEqual(await roofed(6), ["cobblestone"], "6 carried, 6 owed: no dirt spare");
-  assert.deepEqual(await roofed(2), ["dirt"], "6 carried, 2 owed: dirt has a spare (and is the largest stack)");
+  assert.deepEqual(await roofed(1), ["dirt"], "6 carried, 1 owed: dirt has a spare (and the most free blocks)");
 });
 
 test("a reflex interrupts the second dig two blocks away: return to the floor and dig it again", async () => {
@@ -1217,6 +1218,20 @@ test("a stay that did not heal ends with nothing healed and the food clause at f
   assert.match(detailOf(result), /; health 12 of 20 before and after: nothing healed; food is 17\/20 and health comes back only at 18 or more; you carry food: eat$/u);
 });
 
+test("a stay with no food that did not heal ends with the get_items step, then the night and the hostile", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); setHealth(r, 8, 12);
+  const zombie = { name: "zombie", position: { x: SURFACE.x + 6, y: SURFACE.y, z: SURFACE.z } };
+  r.onPlace(() => {
+    r.runtime.snapshot = { ...r.runtime.snapshot, foods: [], clock: { phase: "night", minutesUntilChange: 5 }, hostiles: [zombie] };
+    r.dayIn(20);
+  });
+  const result = await clock.settle(digShelterFlow(r.context), 200, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  const blocks = Math.round(distanceBetween(zombie.position, r.runtime.snapshot.position));
+  assert.match(detailOf(result), new RegExp(`; you carry no food: get_items food; it is still night outside; hostile mobs near: zombie ${blocks} blocks$`, "u"));
+});
+
 test("a closed cell held to day ends with the health line too, the cell and the hole named as before", async () => {
   const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
   const r = rig(); openColumn(r, 2); setHealth(r, 12);
@@ -1343,4 +1358,15 @@ test("a roof refused on the full-depth hole, then hidden under it: no walk back 
   assert.equal(places, 1, "no roof try from under the hole");
   assert.deepEqual(r.walks(), [CLIMB_WALK], "only the climb out at day");
   assert.equal(result.status, "done", detailOf(result));
+});
+
+test("outside words name the night and the three nearest hostiles, and nothing else", () => {
+  const position = { x: 0, y: 64, z: 0 };
+  const at = (name: string, x: number, y: number, z: number) => ({ name, position: { x, y, z } });
+  const night = { phase: "night" as const, minutesUntilChange: 5 };
+  const mobs = [at("skeleton", 9, 64, 0), at("creeper", 2, 67, 6), at("spider", 0, 64, 2.6), at("zombie", 1.4, 64, 0)];
+  assert.equal(outsideWords({ position, clock: night, hostiles: mobs }), "it is still night outside; hostile mobs near: zombie 1 blocks, spider 3 blocks, creeper 7 blocks");
+  assert.equal(outsideWords({ position, clock: night, hostiles: [] }), "it is still night outside");
+  assert.equal(outsideWords({ position, clock: { phase: "day", minutesUntilChange: 5 }, hostiles: [at("zombie", 6, 64, 0)] }), "hostile mobs near: zombie 6 blocks");
+  assert.equal(outsideWords({ position, clock: { phase: "day", minutesUntilChange: 5 }, hostiles: [] }), "");
 });

@@ -2,14 +2,13 @@
  * A gravel column three blocks high over a standing body's head: case (a) with no action running, then a walk; case (b)
  * the column put while a walk back runs, once the body is in the end cell's column. Every gravel block update in the trace
  * is kept with its world age, read from `bot.time.age`, which the server sends in 20-tick packets: the intervals are coarse
- * (to about 20 ticks), not the exact landing count Task 2 needs (see the report's landing line).
+ * (to about 20 ticks).
  */
 import { Vec3 } from "vec3";
 import { z } from "zod";
 import { arenaActionInput } from "../arena/frame.ts";
 import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
-import { createGameTimeQueries } from "../contract/subject.ts";
 import { observeDeaths } from "./deaths.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
@@ -31,8 +30,6 @@ export function buriedCoordinates({ arena, scenario }: Pick<ScenarioContext, "ar
     dropAtX: z.number(),
     walk: destinationSchema,
     back: destinationSchema,
-    // A measuring run only: the head cell is cleared after each landing and the server's game time read at each one.
-    measureLandings: z.number().int().positive().optional(),
   }).parse(scenario.params);
   return { ...params, walk: arenaActionInput(params.walk, arena), back: arenaActionInput(params.back, arena) };
 }
@@ -91,43 +88,10 @@ function intervalsByCell(updates: readonly { cell: string; age: number }[]) {
   return Object.fromEntries([...ages].map(([cell, list]) => [cell, list.slice(1).map((age, index) => age - list[index]!)]));
 }
 
-/**
- * The measuring run (`measureLandings` in the scene's params): the bot is made unkillable, the column is put over the head, and
- * after each gravel update of the head cell the server's game time is read and the head cleared, so the column falls in again.
- * The intervals between the reads are the landing interval the reflex's free count is taken from (Task 2, the constant's comment).
- */
-async function measureHeadLandings(context: ScenarioContext, headCell: Vec3, column: number, count: number): ReturnType<ScenarioRun> {
-  const { bot } = context;
-  const signal = context.signal ?? new AbortController().signal;
-  const gameTime = createGameTimeQueries(bot);
-  const reads: Promise<number>[] = [];
-  const onUpdate = (_previous: unknown, next: { position: Vec3; name: string } | null) => {
-    if (next?.name === "gravel" && next.position.equals(headCell) && reads.length < count) reads.push(gameTime.ask());
-  };
-  bot.on("blockUpdate", onUpdate);
-  try {
-    bot.chat("/effect give @s minecraft:resistance 300 255 true");
-    bot.chat(`/fill ${headCell.x} ${headCell.y} ${headCell.z} ${headCell.x} ${headCell.y + column - 1} ${headCell.z} minecraft:gravel`);
-    for (let landing = 0; landing < count; landing++) {
-      await waitServerTicks(bot, 20, { signal, until: () => reads.length > landing });
-      await reads[landing];
-      bot.chat(`/setblock ${headCell.x} ${headCell.y} ${headCell.z} minecraft:air`);
-    }
-    const ticks = await Promise.all(reads);
-    const intervals = ticks.slice(1).map((tick, index) => tick - ticks[index]!);
-    const detail = JSON.stringify({ measure: "landings", gameTime: ticks, intervals, head: headCell.toString() });
-    context.log?.(`BURIED_IN_GRAVEL ${detail}`);
-    return { status: "succeeded" as const, detail };
-  } finally {
-    bot.off("blockUpdate", onUpdate);
-  }
-}
-
 export const run: ScenarioRun = async context => {
   const { bot } = context;
-  const { head, column, settleTicks, dropAtX, walk, back, measureLandings } = buriedCoordinates(context);
+  const { head, column, settleTicks, dropAtX, walk, back } = buriedCoordinates(context);
   const headCell = new Vec3(...head);
-  if (measureLandings !== undefined) return measureHeadLandings(context, headCell, column, measureLandings);
   const death = new AbortController();
   const onDeath = () => death.abort(new Error("the bot died"));
   bot.on("death", onDeath);

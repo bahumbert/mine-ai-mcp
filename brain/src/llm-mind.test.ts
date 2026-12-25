@@ -1028,13 +1028,15 @@ test("\"act\" whose own line does not start now goes back; later and talk are no
 const COMPLAINT_ACT = { spoken_to: ["Ayla"], type: "complaint", say: "On it.", route: "act", request: "level 5 blocks around Steve", starts_now: true };
 const complaintLine = (): ChatInput => chatInput("Ayla, you're destroying someone else's house here");
 
-test("a complaint sent back from act answers as talk", async () => {
-  const { chat, mind } = scriptedMind();
-  chat.reply(COMPLAINT_ACT, { spoken_to: ["Ayla"], type: "complaint", say: "Sorry!", route: "talk", request: "" });
-  const decision = await mind.chat(complaintLine(), signal);
-  assert.deepEqual(decision, { to: ["Ayla"], say: "Sorry!", route: "talk", request: "", type: "complaint" });
-  assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /"type" is "complaint": a complaint is not a request, so "act" and "later" are not routes for it; answer it \("talk"\), or "stop" if they object to what you are doing/u);
+test("a complaint or a question sent back from act answers as talk", async () => {
+  for (const type of ["complaint", "question"]) {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...COMPLAINT_ACT, type }, { spoken_to: ["Ayla"], type, say: "Sorry!", route: "talk", request: "" });
+    const decision = await mind.chat(complaintLine(), signal);
+    assert.deepEqual(decision, { to: ["Ayla"], say: "Sorry!", route: "talk", request: "", type });
+    assert.equal(chat.requests.length, 2);
+    assert.ok((chat.requests[1]?.at(-1)?.content ?? "").includes(`"type" is "${type}": a ${type} is not a request, so "act" and "later" are not routes for it; answer it ("talk"), or "stop" if they object to what you are doing`), type);
+  }
 });
 
 test("a reply retyped request after a type send-back takes no order", async () => {
@@ -1045,12 +1047,37 @@ test("a reply retyped request after a type send-back takes no order", async () =
   assert.equal(chat.requests.length, 2);
 });
 
-test("later with type remark goes back", async () => {
+// Plan 2026-12-25-vg1-talk T6 (vg1 set: 37 second calls for "act" on a remark, all ending "talk"). One reply is scripted
+// in each case below, so a second model call fails the test.
+const REMARK_ACT = { spoken_to: ["Ayla"], type: "remark", say: "That wall leans a bit.", route: "act", request: "fix the wall", starts_now: true };
+const remarkLine = (): ChatInput => chatInput("Ayla, that wall looks crooked");
+
+test("act on a remark is said as talk with one model call", async () => {
+  // Also "later", offered or not, a line that does not start now, and a speaker at the order cap.
+  for (const [route, canWait, startsNow] of [["act", true, true], ["act", true, false], ["later", true, false], ["later", false, false]] as const) {
+    const label = `${route}, canWait ${canWait}, starts_now ${startsNow}`;
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...REMARK_ACT, route, starts_now: startsNow });
+    const decision = await mind.chat({ ...remarkLine(), canWait, speakerOrders: { open: 3, max: 3 } }, signal);
+    assert.deepEqual(decision, { to: ["Ayla"], say: "That wall leans a bit.", route: "talk", request: "", type: "remark" }, label);
+    assert.equal(chat.requests.length, 1, label);
+  }
+});
+
+test("a remark said as talk is held to the checks of a talk line", async () => {
   const { chat, mind } = scriptedMind();
-  chat.reply({ ...COMPLAINT_ACT, type: "remark", route: "later", starts_now: false }, { spoken_to: ["Ayla"], type: "remark", say: "Thanks.", route: "talk", request: "" });
-  const decision = await mind.chat(chatInput("Ayla, that wall looks crooked"), signal);
-  assert.deepEqual([decision.route, decision.type, decision.request], ["talk", "remark", ""]);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /"type" is "remark": a remark is not a request/u);
+  chat.reply(REMARK_ACT, { spoken_to: ["Opus"], type: "remark", say: "", route: "ignore", request: "" });
+  const decision = await mind.chat({ ...chatInput("Opus, I told you Ayla's wall is crooked"), knownNames: ["Opus"] }, signal);
+  assert.equal(decision.route, "ignore");
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /names you without calling you/u);
+});
+
+test("a remark after a type send-back takes no order and says nothing, with the first type", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply(COMPLAINT_ACT, REMARK_ACT);
+  const decision = await mind.chat(complaintLine(), signal);
+  assert.deepEqual(decision, { to: ["Ayla"], say: "", route: "talk", request: "", type: "complaint" });
+  assert.equal(chat.requests.length, 2);
 });
 
 test("an act without a type goes back; typed request it is taken", async () => {
@@ -1815,6 +1842,56 @@ test("at the cap a reply carrying a trade or a stop with a request is not sent b
   const stop = await mind.chat({ ...chatInput("Ayla, stop and get 5 sand"), ...atCap }, signal);
   assert.equal(chat.requests.length, 2, "a stop with a request frees the cap first");
   assert.equal(stop.route, "stop");
+});
+
+// Plan 2026-12-25-vg1-talk T7: the agent sets `orderRefusal` when the mood roll turned the speaker's orders down.
+const REFUSAL = "you do not follow Steve's orders now";
+const YES_TO_STEVE = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 sand", starts_now: true };
+const refusedLine = (): ChatInput => ({ ...chatInput("Ayla, 5 sand please"), orderRefusal: REFUSAL });
+const lastTurn = (request: readonly { readonly content: string }[] | undefined) => request?.at(-1)?.content ?? "";
+
+test("under an order refusal an act or later goes back once, then stands as written: no cap or starts_now send-back", async () => {
+  for (const route of ["act", "later"]) {
+    const { chat, mind } = scriptedMind();
+    const yes = { ...YES_TO_STEVE, route, starts_now: false };
+    chat.reply(yes, yes);
+    const decision = await mind.chat({ ...refusedLine(), speakerOrders: { open: 3, max: 3 } }, signal);
+    assert.ok(lastTurn(chat.requests[1]).startsWith(`That was not valid (${REFUSAL})`), lastTurn(chat.requests[1]));
+    assert.equal(chat.requests.length, 2, route);
+    assert.deepEqual([decision.route, decision.say], [route, "On it."]);
+  }
+});
+
+test("under an order refusal a remark, a talk, a stop and a trade take one call", async () => {
+  const oneCall = [
+    { ...YES_TO_STEVE, type: "remark" },
+    { spoken_to: ["Ayla"], say: "Hi.", route: "talk", request: "" },
+    { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" },
+    { ...TALK, route: "act", request: "give Steve 5 oak_log", starts_now: true, trade: TRADE },
+  ];
+  for (const reply of oneCall) {
+    const { chat, mind } = scriptedMind();
+    chat.reply(reply);
+    await mind.chat({ ...withRelations(true), orderRefusal: REFUSAL }, signal);
+    assert.equal(chat.requests.length, 1, JSON.stringify(reply));
+  }
+});
+
+test("under an order refusal a trade reply that does not start now still goes back", async () => {
+  const { chat, mind } = scriptedMind();
+  const deal = { ...TALK, route: "act", request: "give Steve 5 oak_log", starts_now: false, trade: TRADE };
+  chat.reply(deal, { ...deal, starts_now: true });
+  const decision = await mind.chat({ ...withRelations(true), orderRefusal: REFUSAL }, signal);
+  assert.match(lastTurn(chat.requests[1]), /"starts_now" is false/u);
+  assert.equal(decision.startsNow, true);
+});
+
+test("a complaint sent back under an order refusal keeps its type: retyped request, it takes no order", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply(COMPLAINT_ACT, { ...COMPLAINT_ACT, type: "request", say: "On it!" });
+  const decision = await mind.chat({ ...complaintLine(), orderRefusal: REFUSAL }, signal);
+  assert.deepEqual(decision, { to: ["Ayla"], say: "", route: "talk", request: "", type: "complaint" });
+  assert.equal(chat.requests.length, 2);
 });
 
 test("sumUpConversation returns the gist", async () => {

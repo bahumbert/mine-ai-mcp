@@ -494,17 +494,33 @@ function houseWithDoor(door: "open" | "shut"): Record<string, FakeCell> {
   return setDoor(closedHouse(), door);
 }
 
-/** A walk that brings the bot to the middle of the cell asked for; `walks` holds each cell asked. */
+/**
+ * A walk that brings the bot to the middle of the cell asked for; `walks` holds each cell asked. One to the cell the bot
+ * stands in moves it nowhere: `exactBlockGoal` is reached from anywhere in the cell.
+ */
 function walking(bot: Bot) {
   const walks: Vec3[] = [];
   return {
     walks,
     walk: async (spot: Vec3) => {
       walks.push(spot);
-      bot.entity.position = spot.offset(0.5, 0, 0.5);
+      if (!bot.entity.position.floored().equals(spot)) bot.entity.position = spot.offset(0.5, 0, 0.5);
     },
   };
 }
+
+test("a bot whose body reaches over into the only free cell at home steps to another cell and puts its table there", async () => {
+  const cells = closedHouse();
+  fill(cells, "stone", [-1, 62, 1], [1, 64, 3]);
+  for (const [x, z] of [[0, 1], [1, 1], [0, 2]] as const) fill(cells, "air", [x, 62, z], [x, 63, z]);
+  const { bot, clock } = homeBot(cells, new Vec3(0, 62, 1));
+  bot.entity.position = new Vec3(0.5, 62, 1.8);
+  using _timers = clock.install();
+  const { walk, walks } = walking(bot);
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table", { walk }), 50);
+  assert.equal(result.kind, "placed", `${JSON.stringify(result)}; walks ${walks}`);
+  if (result.kind === "placed") assert.deepEqual(result.position, new Vec3(0, 62, 2));
+});
 
 for (const door of ["open", "shut"] as const) {
   for (const item of ["crafting_table", "chest", "furnace"]) {

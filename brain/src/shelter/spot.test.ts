@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { areaKey, type BlockArea, type BlockKind, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { SEARCH_RADIUS, closedCell, coverOver, describeNoSpot, entryOf, feetCell, isInHole, isInShaft,pocketCells, roofBlock, shelterBox, shelterSpots, spotCells, type BedDirection, type ShelterSpot, type SpotReason } from "./spot.ts";
+import { SEARCH_RADIUS, closedCell, coverOver, describeNoSpot, entryOf, feetCell, isInHole, isInShaft, pocketCells, roofBlock, shelterBox, shelterSpots, spotCells, type BedDirection, type ShelterSpot, type SpotReason } from "./spot.ts";
 
 const solid = (hardness: number | null, extra: Partial<BlockKind> = {}): BlockKind =>
   ({ tool: null, solid: true, fullCube: true, harvest: null, hardness, fluid: false, known: true, tags: [], ...extra });

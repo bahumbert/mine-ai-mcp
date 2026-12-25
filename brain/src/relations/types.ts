@@ -38,6 +38,10 @@ export interface Trade {
   readonly handedBack: readonly ItemCount[];
   /** What of my side I had handed over when the trade ended (or since, late), while `gaveAt` is null. */
   readonly gaveSome: readonly ItemCount[];
+  /** How long its pay-back clock has waited for a situation of either side (`pay-back-pause.ts`); absent: never. */
+  readonly pausedMs?: number;
+  /** When the pause running now began, null or absent with none. */
+  readonly pausedSince?: number | null;
 }
 
 export interface RelationFacts {
@@ -131,6 +135,8 @@ export interface GiveProgress {
   readonly waits: "partner_away" | "retake" | null;
   /** The opening distance a failed give waits for (`persona.settings.conversation.openingDistance`); null: the give walks to them, so seeing them is enough. */
   readonly nearWithin: number | null;
+  /** The situation that holds my give back, as the partner told it (`is sheltering until day`). */
+  readonly busy?: string;
 }
 
 /** Trade times are set in minutes. */

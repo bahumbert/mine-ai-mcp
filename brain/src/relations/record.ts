@@ -107,6 +107,7 @@ function agreedHandOver(t: Trade, partner: string, progress: GiveProgress | unde
 
 /** Why my due give waits, in brackets; "it is handed over for you" when nothing holds it back. */
 function giveWait(partner: string, progress: GiveProgress | undefined): string {
+  if (progress?.busy !== undefined) return ` (${partner} ${progress.busy}; it is handed over once they are free: go on with your work)`;
   if (progress?.waits === "retake") return " (the hand-over was interrupted; it is tried again shortly)";
   if (progress?.waits === "partner_away") {
     const when = progress.nearWithin === null ? `once you see ${partner}` : `when ${partner} is within ${progress.nearWithin} blocks`;
@@ -132,19 +133,21 @@ function describeHeld(t: Trade, held: readonly ItemCount[], partner: string, now
   return `${partner} handed over ${sideText(held)} for a trade that ended ${agoText(t.endedAt ?? now, now)} (${end}); you handed over ${gave} of your ${sideText(t.give)}, and you have not given their ${sideText(held)} back.`;
 }
 
+/** The items a partner said, each with the count when one was said: `bread x3, coal`. */
+export const saidList = (items: readonly SaidItem[]): string => items.map((s) => (s.count === null ? s.item : `${s.item} x${s.count}`)).join(", ");
+
 function describeSaid(partner: string, has: readonly SaidItem[], needs: readonly SaidItem[], now: number): string[] {
   const out: string[] = [];
-  const list = (items: readonly SaidItem[]) => items.map((s) => (s.count === null ? s.item : `${s.item} x${s.count}`)).join(", ");
   const newest = (items: readonly SaidItem[]) => Math.max(...items.map((s) => s.at));
-  if (has.length > 0) out.push(`${partner} said ${minutesAgo(newest(has), now)} min ago they have ${list(has)}.`);
-  if (needs.length > 0) out.push(`${partner} said ${minutesAgo(newest(needs), now)} min ago they need ${list(needs)}.`);
+  if (has.length > 0) out.push(`${partner} said ${minutesAgo(newest(has), now)} min ago they have ${saidList(has)}.`);
+  if (needs.length > 0) out.push(`${partner} said ${minutesAgo(newest(needs), now)} min ago they need ${saidList(needs)}.`);
   return out;
 }
 
 const LATELY_SHOWN = 3;
 
 /** What a band means for the prompt: the model reads it, no code decides by it. */
-function bandWords(b: Band, partner: string): string {
+export function bandWords(b: Band, partner: string): string {
   switch (b) {
     case "enemy": return `you count ${partner} an enemy`;
     case "dislike": return `you dislike ${partner}`;
@@ -189,6 +192,7 @@ const tradeSchema = z.object({
   createdAt: z.number(), agreedAt: z.number().nullable(), receivedAt: z.number().nullable().default(null), gaveAt: z.number().nullable(), received: z.array(itemCount),
   endedAt: z.number().nullable(), brokenBy: z.enum(["me", "them"]).nullable(), late: z.boolean(), note: z.string(),
   handedBack: z.array(itemCount).default([]), gaveSome: z.array(itemCount).default([]),
+  pausedMs: z.number().optional(), pausedSince: z.number().nullable().optional(),
 });
 const said = z.object({ item: z.string(), count: z.number().nullable(), at: z.number() });
 const scoreEvent = z.object({

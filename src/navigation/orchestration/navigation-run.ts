@@ -14,12 +14,11 @@ import { RouteExecutor, type StepDecision } from "../execution/route-executor.js
 import type { PlanningNode } from "../goals/goal.js";
 import {
   type PlannedStep,
-  type PredictedWorldEffect,
   type RoutePlan,
 } from "../movements/movement.js";
 import { ESCAPE_RELAXED_RULES, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
 
-import type { MovementPolicy, PolicyDecision, ScaffoldSelection } from "../movements/policy.js";
+import type { MovementPolicy, PolicyDecision } from "../movements/policy.js";
 import { EMPTY_OVERLAY_IDENTITY, OverlayInterner, PlanningOverlay } from "../search/planning-overlay.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { IncrementalSearch } from "../search/search.js";
@@ -74,40 +73,9 @@ import type { NavigationRunDependencies, RunContext } from "./navigation-run-con
 import { describeError } from "./describe-error.js";
 import { createTurnYield } from "../../utils/turn-yield.js";
 import { goalRevisesRoute, putCarried, takeCarried } from "./route-carry.js";
+import type { ExecutionResult, PendingContinuation, PlanAhead, PlanningResult } from "./planning-results.js";
 export type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 
-type PlanningResult =
-  | {
-      readonly kind: "plan";
-      /** The immutable goal this plan actually answers. */
-      readonly plannedGoal: ActiveGoal;
-      /** The newest goal observed when the plan was ready, used by plan-ahead. */
-      readonly latestGoal: ActiveGoal;
-      readonly plan: RoutePlan;
-    }
-  | { readonly kind: "retry"; readonly reason: SearchReason }
-  | { readonly kind: "outcome"; readonly outcome: NavigationOutcome };
-/**
- * A search run while the current route is walked. It starts where that route
- * ends, in the world the route leaves behind: the segment's own digs and
- * placements are applied before the search reads a cell, or a segment that
- * ends inside rock it is about to dig would be searched from inside that rock
- * and find nothing, leaving the next segment to be searched standing still.
- */
-interface PlanAhead {
-  readonly effects: readonly PredictedWorldEffect[];
-}
-/** The plan-ahead search: started from the end of a partial segment while that segment is walked. */
-interface PendingContinuation {
-  readonly from: PlanningNode;
-  /** The block the continuation places; `from.remainingScaffolds` counts this one. */
-  readonly scaffold: ScaffoldSelection | null;
-  readonly result: Promise<PlanningResult>;
-  /** Stop the search now; `result` then settles within one slice. */
-  readonly abandon: () => void;
-}
-/** What walking a plan reports: the same as planning, minus a plan. */
-type ExecutionResult = Exclude<PlanningResult, { readonly kind: "plan" }>;
 /** Releases one run will attempt before a ceiling that keeps coming back is reported instead. */
 const PIN_RELEASE_LIMIT = 3;
 
@@ -446,7 +414,11 @@ export class NavigationRun {
       }
       const stalled = this.#progress.judge(goal, node);
       if (stalled) return this.#failed(stalled);
-      if (this.#stepOut.active) { const stepped = await this.#walkStepOut(goal, node, searchReason); if (stepped) return stepped; continue; }
+      if (this.#stepOut.active) {
+        const stepped = await this.#walkStepOut(goal, node, searchReason);
+        if (stepped) return stepped;
+        continue;
+      }
       // Plan: walk on what an earlier run left in the caller's holder, else reuse the segment searched
       // while walking, if the bot ended where that search assumed; otherwise search from here.
       const carried = takeCarried(this.request.routeCarry, goal, node, this.context.world, this.#policy);
@@ -1006,7 +978,15 @@ export class NavigationRun {
     if (result.kind !== "continue") {
       const fresh = this.context.bot.observe();
       const resolved = this.#resolveGoal(fresh);
-      if (resolved.kind === "active" && this.#stepOut.start({ passages: this.#passages, closes: this.request.closeLeftOpen !== false, goal: resolved.goal, node: resolved.node, observation: fresh, world: this.context.world })) return { kind: "retry", reason: "arrival_continuation" };
+      const stepsOut = resolved.kind === "active" && this.#stepOut.start({
+        passages: this.#passages,
+        closes: this.request.closeLeftOpen !== false,
+        goal: resolved.goal,
+        node: resolved.node,
+        observation: fresh,
+        world: this.context.world,
+      });
+      if (stepsOut) return { kind: "retry", reason: "arrival_continuation" };
       return { kind: "outcome", outcome: { kind: "completed", evidence: this.#evidence() } };
     }
     const repeated = this.#arrivalRepeat.note({ goalRevision: this.#goalRevision, feet: node.feet, observation });

@@ -256,6 +256,67 @@ test("a drop through a vine lets the climbable lower the bot before pushing on",
   assert.equal(controller.advance(at({ x: 98.5, y: -3, z: 90.5 }, true)).kind, "arrived");
 });
 
+// A walk that hangs on a vine carries forward speed into the column; the recentring strafe it holds there can be `back`.
+const VINE_WALK = movementStep("walk", { x: 10, y: 64, z: 10 }, { x: 11, y: 64, z: 10 });
+const hungOnVine = snap({
+  position: { x: 10.9, y: 64.4, z: 10.5 },
+  velocity: { x: 0.3, y: -0.1, z: 0 },
+  onGround: false,
+  climbing: true,
+});
+
+// The vine landing: `leftInAir` is a body that left the vine in the air (not climbing) before it landed.
+function landAfterVine(landingY: number, landingClimbing: boolean, leftInAir: boolean) {
+  const controller = control(VINE_WALK, snap({ position: { x: 10.5, y: 64, z: 10.5 } }), CONTINUOUS);
+  running(controller.advance(hungOnVine));
+  if (leftInAir) {
+    running(controller.advance({ ...hungOnVine, position: { x: 10.9, y: 64.2, z: 10.5 }, climbing: false }));
+  }
+  const landed = snap({
+    position: { x: 10.9, y: landingY, z: 10.5 },
+    velocity: { x: 0.3, y: 0, z: 0 },
+    climbing: landingClimbing,
+  });
+  return controller.advance(landed);
+}
+
+test("a walk that hung on a vine walks on with its own keys when it lands within half a block of its level", () => {
+  for (const leftInAir of [false, true]) {
+    for (const [landingY, landingClimbing] of [
+      [64, false],
+      [64, true],
+      [63.5, false],
+    ] as const) {
+      const landing = running(landAfterVine(landingY, landingClimbing, leftInAir)).controls;
+      assert.equal(landing.back, false, `y ${landingY} climbing ${landingClimbing} leftInAir ${leftInAir}`);
+      assert.equal(landing.forward, true, `y ${landingY} climbing ${landingClimbing} leftInAir ${leftInAir}`);
+    }
+  }
+});
+
+test("a walk that hung on a vine and lands more than half a block below its target has fallen out", () => {
+  for (const leftInAir of [false, true]) {
+    for (const landingY of [63.4, 62]) {
+      assert.equal(landAfterVine(landingY, false, leftInAir).kind, "failed", `y ${landingY} leftInAir ${leftInAir}`);
+    }
+  }
+});
+
+test("a settled walk that braked before a vine lands with the released keys, not its start keys", () => {
+  const controller = control(VINE_WALK, snap({ position: { x: 10.5, y: 64, z: 10.5 } }), SETTLED);
+  // On the ground past the braking point: the approach is released before the vine.
+  const braking = running(
+    controller.advance(snap({ position: { x: 11.3, y: 64, z: 10.5 }, velocity: { x: 0.3, y: 0, z: 0 } })),
+  );
+  assert.equal(braking.controls.forward, false, "precondition: the approach is released");
+  running(controller.advance({ ...hungOnVine, position: { x: 11.3, y: 64.4, z: 10.5 }, velocity: { x: 0.3, y: -0.1, z: 0 } }));
+  const landing = running(
+    controller.advance(snap({ position: { x: 11.3, y: 64, z: 10.5 }, velocity: { x: 0.3, y: 0, z: 0 } })),
+  ).controls;
+  assert.equal(landing.forward, false);
+  assert.equal(landing.back, false);
+});
+
 test("stopping distance is the coast the bot actually has to cancel", () => {
   assert.equal(stoppingDistance({ x: 0, y: 0, z: 0 }), 0);
   // Vertical speed is not part of a horizontal approach.

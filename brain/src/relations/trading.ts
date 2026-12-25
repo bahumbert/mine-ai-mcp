@@ -1,6 +1,7 @@
 // The `trading` activity's code routine: go to a partner, ask for what the bot lacks, and judge the talk by what the
 // trade controller recorded (spec 2026-10-21-trading-activity-design).
 import type { Activity } from "../activities.ts";
+import { ANSWERED_BY } from "../caring.ts";
 import { monotonicClock, pickPartner, positionOf, socialise, type SocialiseDeps } from "../conversation/socialise.ts";
 import { isListed, manhattan } from "../conversation/state.ts";
 import { reachedBy } from "./checks.ts";
@@ -11,7 +12,7 @@ import type { SkillResult } from "../skills.ts";
 import type { TradeController } from "./controller.ts";
 import { minutesByPurpose, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
 import { stackSizeOf } from "./item-ids.ts";
-import { carriedOf, sideText } from "./items.ts";
+import { carriedOf, freeInventory, type OwedItem, sideText } from "./items.ts";
 import { AGREED_STATES } from "./trade.ts";
 import { type ItemCount, MINUTE_MS, type Relation, type SaidItem, type Trade } from "./types.ts";
 
@@ -57,33 +58,106 @@ export function wantedItems(objective: string, needs: readonly string[]): string
   return found.length > 0 ? found : [...needs];
 }
 
+/** The families she keeps one of: her weapons, her bow's supplies and her armour. */
+const KEPT_FAMILIES: ReadonlySet<string> = new Set([...ANSWERED_BY.weapon, ...ANSWERED_BY.ranged, ...ANSWERED_BY.armour_unworn]);
+
+/** The bag without one item of each family she keeps: what she can give away and stay armed. */
+function spare(inventory: Inventory): Inventory {
+  const kept = new Set<string>();
+  return inventory.map((stack) => {
+    const keeps = (stack.families ?? []).filter((family) => KEPT_FAMILIES.has(family) && !kept.has(family));
+    if (keeps.length === 0 || stack.count === 0) return stack;
+    for (const family of keeps) kept.add(family);
+    return { ...stack, count: stack.count - 1 };
+  });
+}
+
+/** What any offer may hold: the free bag (not what agreed or held trades keep back, `owed`) without what {@link spare} keeps. */
+const givable = (inventory: Inventory, owed: readonly OwedItem[]): Inventory => spare(freeInventory(inventory, owed));
+
 /**
- * Up to five of the biggest carried stacks that are neither what the bot asks for (`wanted`) nor in a house's bill: the
- * bill's items stay in the bags for the house. The needs' counts and the bill are the bot's own state, the same with any
- * partner, a player too (only the chat mod's bot, `localizedChat`, keeps none).
+ * Up to five of the biggest free stacks that are neither what the bot asks for (`wanted`) nor in a house's bill: the
+ * bill's items stay in the bags for the house. The needs' counts, the bill and what is `owed` are the bot's own state,
+ * the same with any partner, a player too (only the chat mod's bot, `localizedChat`, keeps no bill). Her last weapon
+ * and armour of each family are in no offer.
  */
-export function offerFor(inventory: Inventory, wanted: readonly string[], bill: readonly string[] = []): ItemCount[] {
-  return inventory
+export function offerFor(inventory: Inventory, wanted: readonly string[], bill: readonly string[] = [], owed: readonly OwedItem[] = []): ItemCount[] {
+  return givable(inventory, owed)
     .filter((stack) => stack.count > 0 && !wanted.includes(stack.name) && !bill.includes(stack.name))
     .sort((a, b) => b.count - a.count)
     .slice(0, MAX_OFFER_STACKS)
     .map((stack) => ({ item: stack.name, count: stack.count }));
 }
 
-/** The items the bot could not get, each with the count it wants to carry, for a few minutes. */
+/** A material of the bot's house that trading is worth it for (`trade-worth.ts`): the count it wants to carry, and why. */
+export interface HouseNeed extends ItemCount {
+  readonly reason: string;
+}
+
+/** An item the bot wants from another bot: how many are still missing, and why it would rather trade for it. */
+export interface TradeWant extends ItemCount {
+  readonly reason: string;
+}
+
+/** A need as kept: since when (monotonic), and, while only a step hint has named it, why it is worth a trade. */
+interface KeptNeed extends ItemCount {
+  readonly at: number;
+  readonly reason?: string;
+}
+
+/** The items the bot could not get, or a step hint named, each with the count it wants to carry, for a few minutes; and its house's. */
 class Needs {
-  private items: readonly ItemCount[] = [];
-  private at = 0;
+  private items: readonly KeptNeed[] = [];
+  private house: readonly HouseNeed[] = [];
+
+  /** The house's materials worth a trade, replaced at each goal draw (none with the chat mod or with nobody to name). */
+  setHouse(needs: readonly HouseNeed[]): void {
+    this.house = [...needs];
+  }
+
+  /**
+   * What it wants from another bot, at most {@link MAX_NEEDS}: the failed needs, then the house's. A failed item the house
+   * wants more of takes the larger count.
+   */
+  wanted(now: number, inventory: Inventory): TradeWant[] {
+    const failed = this.current(now, inventory);
+    const wantOf = (item: string, count: number, reason: string): TradeWant => ({ item, count: count - carriedOf(inventory, item), reason });
+    const own = failed.map((item) => wantOf(item, Math.max(...[...this.items, ...this.house].filter((need) => need.item === item).map((need) => need.count)), this.hintOf(item) ?? "you could not get it"));
+    const house = this.house.filter((need) => !failed.includes(need.item) && carriedOf(inventory, need.item) < need.count).map((need) => wantOf(need.item, need.count, need.reason));
+    return [...own, ...house].slice(0, MAX_NEEDS);
+  }
+
+  /** Why a step hint named `item`, or undefined: it could not be got, or is not wanted. */
+  hintOf(item: string): string | undefined {
+    return this.items.find((need) => need.item === item)?.reason;
+  }
 
   set(items: readonly ItemCount[], now: number): void {
-    this.items = [...items];
-    this.at = now;
+    this.items = items.map(({ item, count }) => {
+      const reason = this.hintOf(item);
+      return { item, count, at: now, ...(reason !== undefined && { reason }) };
+    });
+  }
+
+  /**
+   * A hinted item is wanted, named first; a larger count already wanted of it stays, one that could not be got stays so,
+   * and the other needs keep their counts and their time.
+   */
+  join(need: HouseNeed, now: number): void {
+    const kept = this.items.find((other) => other.item === need.item);
+    const untried = kept === undefined || kept.reason !== undefined;
+    const joined = { item: need.item, count: Math.max(need.count, kept?.count ?? 0), at: now, ...(untried && { reason: need.reason }) };
+    this.items = [joined, ...this.items.filter((other) => other !== kept)];
+  }
+
+  /** The bot sets out to get these: from here, one still missing is one it could not get. */
+  tried(items: readonly string[]): void {
+    this.items = this.items.map(({ item, count, at, reason }) => ({ item, count, at, ...(reason !== undefined && !items.includes(item) && { reason }) }));
   }
 
   /** The items still wanted: fewer carried than the count needed. */
   current(now: number, inventory: Inventory): string[] {
-    if (now - this.at > ASK_MEMORY_MS) this.items = [];
-    this.items = this.items.filter((need) => carriedOf(inventory, need.item) < need.count);
+    this.items = this.items.filter((need) => now - need.at <= ASK_MEMORY_MS && carriedOf(inventory, need.item) < need.count);
     return this.items.slice(0, MAX_NEEDS).map((need) => need.item);
   }
 
@@ -128,10 +202,30 @@ class Refusals {
   }
 }
 
-/** One bot's trade asks: what it needs and who said no. In memory only, never shared between bots. */
+/** The items an ask to anyone got no yes for, each for a few minutes. */
+class UnansweredAsks {
+  private readonly at = new Map<string, number>();
+
+  add(items: readonly string[], now: number): void {
+    for (const item of items) this.at.set(item, now);
+  }
+
+  /** The items not asked in vain lately: those left to ask anyone for. */
+  unasked(items: readonly string[], now: number): string[] {
+    return items.filter((item) => now - (this.at.get(item) ?? -Infinity) > ASK_MEMORY_MS);
+  }
+
+  /** Every one of the items was asked in vain lately. */
+  has(items: readonly string[], now: number): boolean {
+    return this.unasked(items, now).length === 0;
+  }
+}
+
+/** One bot's trade asks: what it needs, who said no and what nobody wanted to trade. In memory only, never shared between bots. */
 export class TradeAsks {
   readonly needs = new Needs();
   readonly refused = new Refusals();
+  readonly toAnyone = new UnansweredAsks();
   /** When the trading objectives that failed before any ask failed, within the window only. */
   private fastFailures: number[] = [];
   private pausedUntil = -Infinity;
@@ -145,6 +239,12 @@ export class TradeAsks {
     if (missing.length === 0) return;
     if (!this.needs.sameAs(missing)) this.resume();
     this.needs.set(missing, now);
+  }
+
+  /** An item a step hint named joins the needs, beside those still open; a new one ends the pause. */
+  hinted(need: HouseNeed, inventory: Inventory, now: number): void {
+    if (!this.needs.current(now, inventory).includes(need.item)) this.resume();
+    this.needs.join(need, now);
   }
 
   /** A trading objective ended failed before any talk ("already carry", "nothing to trade for", "no one to trade with"): two within a few minutes pause trading. */
@@ -219,12 +319,13 @@ const metSince = (record: Relation, said: SaidItem): boolean => record.trades.so
  * lately; `only.partners` (omitted: every record) the records of anyone not in that list. `clocks.wallNow` ages a said
  * item (a wall time of the record), `clocks.now` (monotonic) the refusals; the two are never compared.
  */
-export function heardNeeds(relations: readonly Relation[], inventory: Inventory, clocks: { readonly now: number; readonly wallNow: number }, forgetMinutes: number, only: { readonly asks?: TradeAsks; readonly partners?: readonly string[] } = {}): HeardNeed[] {
+export function heardNeeds(relations: readonly Relation[], inventory: Inventory, clocks: { readonly now: number; readonly wallNow: number }, forgetMinutes: number, only: { readonly asks?: TradeAsks; readonly partners?: readonly string[]; readonly owed?: readonly OwedItem[] } = {}): HeardNeed[] {
   const wanted = only.partners?.map((partner) => partner.toLowerCase());
+  const free = givable(inventory, only.owed ?? []);
   return relations
     .filter((record) => wanted === undefined || wanted.includes(record.partner.toLowerCase()))
     .flatMap((record) => record.saidNeeds
-      .filter((said) => clocks.wallNow - said.at <= forgetMinutes * MINUTE_MS && carriedOf(inventory, said.item) >= 1 && !metSince(record, said) && only.asks?.refused.isRefused(record.partner, [said.item], clocks.now) !== true)
+      .filter((said) => clocks.wallNow - said.at <= forgetMinutes * MINUTE_MS && carriedOf(free, said.item) >= 1 && !metSince(record, said) && only.asks?.refused.isRefused(record.partner, [said.item], clocks.now) !== true)
       .map((said) => ({ partner: record.partner, item: said.item, carried: carriedOf(inventory, said.item), saidAt: said.at })))
     .sort((a, b) => b.saidAt - a.saidAt);
 }
@@ -281,31 +382,49 @@ export function withoutRefusedTrading(available: readonly Activity[], partners: 
 }
 
 /** The goal tier's trade-needs fact: what is needed, the partners not yet refused for it, and what can be offered (not the house's `bill`). */
-export function tradeNeedsFacts(needs: readonly string[], partners: readonly string[], asks: TradeAsks, inventory: Inventory, now: number, bill: readonly string[] = []): { items: string[]; partners: string[]; offer: ItemCount[] } {
-  return { items: [...needs], partners: partners.filter((partner) => !asks.refused.isRefused(partner, needs, now)), offer: offerFor(inventory, needs, bill) };
+export function tradeNeedsFacts(needs: readonly string[], partners: readonly string[], asks: TradeAsks, inventory: Inventory, now: number, bill: readonly string[] = [], owed: readonly OwedItem[] = []): { items: string[]; partners: string[]; offer: ItemCount[] } {
+  return { items: [...needs], partners: partners.filter((partner) => !asks.refused.isRefused(partner, needs, now)), offer: offerFor(inventory, needs, bill, owed) };
 }
 
 const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
-/** The partners in reach, the needs partners said, and a house under construction's bill. */
+/** The partners in reach, the needs partners said, a house under construction's bill, and what trades keep back. */
 export interface TradeReach {
   readonly inReach: readonly string[];
   readonly heard: readonly HeardNeed[];
   readonly bill?: readonly string[];
+  readonly owed?: readonly OwedItem[];
 }
 
 /**
  * An offer of what a partner in reach said it needs: to the partner the objective names, else to the newest heard need's
  * partner; null when none applies. An item in the house's `bill` is kept for the house, unless the objective names it.
  */
-function offerPlan(objective: string, partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, { inReach, heard, bill = [] }: TradeReach): { readonly want: never[]; readonly partner: string; readonly offer: string[] } | { readonly failed: string } | null {
+function offerPlan(objective: string, partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, { inReach, heard, bill = [], owed = [] }: TradeReach): { readonly want: never[]; readonly partner: string; readonly offer: string[] } | { readonly failed: string } | null {
   const asked = wantedItems(objective, []);
-  const offers = heard.filter((need) => carriedOf(snapshot.inventory, need.item) >= 1 && !asks.refused.isRefused(need.partner, [need.item], now) && (!bill.includes(need.item) || asked.includes(need.item)));
+  const offers = heard.filter((need) => carriedOf(givable(snapshot.inventory, owed), need.item) >= 1 && !asks.refused.isRefused(need.partner, [need.item], now) && (!bill.includes(need.item) || asked.includes(need.item)));
   const named = partners.find((partner) => namesWord(objective, partner));
   const pick = named === undefined ? offers.find((need) => inReach.some((partner) => sameName(partner, need.partner))) : offers.find((need) => sameName(need.partner, named));
   if (pick === undefined) return null;
   if (named !== undefined && !inReach.includes(named)) return { failed: `${named} is too far away to trade with` };
   return { want: [], partner: inReach.find((partner) => sameName(partner, pick.partner)) ?? pick.partner, offer: [pick.item] };
+}
+
+/** The items an objective names to ask for: those still short of their need, and those it carries none of. An item it carries is what it offers. */
+function askedFor(mentioned: readonly string[], needs: readonly string[], inventory: Inventory): string[] {
+  return mentioned.filter((item) => needs.includes(item) || carriedOf(inventory, item) === 0);
+}
+
+/** The items an objective names when it carries every one of them and nothing is needed: there is nothing to ask for. Empty otherwise. */
+export function carriedNames(objective: string, needs: readonly string[], inventory: Inventory): string[] {
+  const mentioned = wantedItems(objective, []);
+  return needs.length === 0 && mentioned.length > 0 && askedFor(mentioned, needs, inventory).length === 0 ? mentioned : [];
+}
+
+/** What a trading objective asks anyone for: the items it names to ask for, else all it wants (`Needs.wanted`); empty with neither. */
+export function anyoneWant(objective: string, wanted: readonly string[], inventory: Inventory): string[] {
+  const named = askedFor(wantedItems(objective, []), wanted, inventory);
+  return named.length > 0 ? named : [...wanted];
 }
 
 /**
@@ -319,14 +438,15 @@ export function tradePlan(objective: string, needs: readonly string[], partners:
   const { inReach } = around;
   // An item the objective names that it carries is what it offers, not what it asks for; a need still short of its count is asked for even when carried.
   const mentioned = wantedItems(objective, []);
-  const named = mentioned.filter((item) => needs.includes(item) || carriedOf(snapshot.inventory, item) === 0);
+  const named = askedFor(mentioned, needs, snapshot.inventory);
   // Nothing to ask for: a partner who said it needs what the bot carries is offered it (even when the objective names that item).
   if (needs.length === 0 && named.length === 0) {
     const offer = offerPlan(objective, partners, asks, snapshot, now, around);
     if (offer !== null) return offer;
   }
   // Every item it names is already in the bags: what it carries is the offer, and it asks for the needs.
-  if (mentioned.length > 0 && named.length === 0 && needs.length === 0) return { failed: `already carry ${mentioned.join(", ")}` };
+  const carried = carriedNames(objective, needs, snapshot.inventory);
+  if (carried.length > 0) return { failed: `already carry ${carried.join(", ")}` };
   const want = named.length > 0 ? named : [...needs];
   if (want.length === 0) return { failed: "nothing to trade for" };
   const tooFar = partners.find((partner) => namesWord(objective, partner) && !inReach.includes(partner));
@@ -335,6 +455,32 @@ export function tradePlan(objective: string, needs: readonly string[], partners:
   const eligible = inReach.filter((partner) => !asks.refused.isRefused(partner, want, now));
   const partner = eligible.length === 0 ? null : pickPartner(objective, eligible, snapshot);
   return partner === null ? { failed: `no one to trade ${want.join(", ")} with` } : { want, partner };
+}
+
+/** {@link TradeReach} with what it wants once its house's materials are counted (`Needs.wanted`), and who is a bot of this brain. */
+export interface HouseReach extends TradeReach {
+  readonly wanted: readonly string[];
+  readonly isBot: (name: string) => boolean;
+}
+
+/**
+ * {@link tradePlan} with the house's materials beside the failed needs, for a bot of this brain only. A player gets the
+ * plain plan, and so does an offer, unless the objective names a house material the offer would not hand over.
+ */
+export function houseTradePlan(objective: string, needs: readonly string[], partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, reach: HouseReach): ReturnType<typeof tradePlan> {
+  const { wanted, isBot } = reach;
+  const plain = tradePlan(objective, needs, partners, asks, snapshot, now, reach);
+  const house = wanted.filter((item) => !needs.includes(item));
+  // An objective that names a player is a player's trade, whatever it asks for.
+  if (house.length === 0 || partners.some((partner) => namesWord(objective, partner) && !isBot(partner))) return plain;
+  if (!("failed" in plain)) {
+    const { offer } = plain;
+    if (offer === undefined ? !isBot(plain.partner) : wantedItems(objective, []).every((item) => !house.includes(item) || offer.includes(item))) return plain;
+  }
+  const inReach = reach.inReach.filter(isBot);
+  if (inReach.length === 0) return plain;
+  const asked = tradePlan(objective, wanted, partners, asks, snapshot, now, { ...reach, inReach, heard: [] });
+  return "failed" in asked && !("failed" in plain) ? plain : asked;
 }
 
 export interface TradeRoutineDeps extends Omit<SocialiseDeps, "openFacts"> {
@@ -348,12 +494,23 @@ export interface TradeRoutineDeps extends Omit<SocialiseDeps, "openFacts"> {
   /** The items the offer leaves out (`offerFor`): a house under construction's bill, and the needs still open. */
   readonly bill?: readonly string[];
   readonly asks: TradeAsks;
-  readonly trades: Pick<TradeController, "latestWith">;
+  readonly trades: Pick<TradeController, "tradeOfAskWith" | "owed">;
   readonly openFacts: Omit<OpenFacts, "snapshot" | "intent">;
+  /** After the partner said no or did not answer: what comes of asking others. Absent: the partner's end stands. */
+  readonly afterNo?: (no: TurnedDown) => Promise<SkillResult>;
+}
+
+/** The end of an ask its partner turned down or did not answer. */
+export type TurnedDown = Extract<SkillResult, { readonly status: "failed" }>;
+
+/** One ask's end; `no` is that end again when the partner turned it down or did not answer. */
+interface Asked {
+  readonly result: SkillResult;
+  readonly no?: TurnedDown;
 }
 
 /** A trade the partner turned down or let fall apart: a no, whether or not the ask was heard by the code. */
-const DECLINED = new Set(["cancelled", "broken"]);
+export const DECLINED = new Set(["cancelled", "broken"]);
 
 /** What a trading objective reports when a trade was agreed: who with and the terms. */
 export const agreedDetail = (partner: string, trade: Pick<Trade, "give" | "get">): string => `agreed with ${partner}: ${sideText(trade.give)} for ${sideText(trade.get)}`;
@@ -365,54 +522,74 @@ export const agreedDetail = (partner: string, trade: Pick<Trade, "give" | "get">
  * bot's too, is tried once more; then it only counts as a refusal the second time within those minutes
  * ({@link Refusals.missed}); a
  * talk that never took place counts as neither, except a partner who did not come or, one words carry to, never
- * answered (a miss too).
+ * answered (a miss too). After a no or no answer, `afterNo` has the last word.
  */
 export async function tradeRoutine(deps: TradeRoutineDeps): Promise<SkillResult> {
+  const { result, no } = await askPartner(deps);
+  return no !== undefined && deps.afterNo !== undefined ? deps.afterNo(no) : result;
+}
+
+const ended = (result: SkillResult): Asked => ({ result });
+const turnedDown = (no: TurnedDown): Asked => ({ result: no, no });
+
+/** The ask to one partner; the carried intent is released when it is over. */
+async function askPartner(deps: TradeRoutineDeps): Promise<Asked> {
   const { runtime, signal, partner, asks, trades, talks, since, sinceMonotonic } = deps;
   // A declined or missed offer is kept under the offered item: the ask memory is keyed by items.
   const want = deps.want.length > 0 ? deps.want : deps.offer ?? [];
   const now = (): number => (deps.clock ?? monotonicClock).now();
   const wallNow = (): number => (deps.wallNow ?? Date.now)();
   const snapshot = await runtime.status();
-  const offer = deps.want.length === 0 && deps.offer !== undefined ? deps.offer.map((item) => ({ item, count: carriedOf(snapshot.inventory, item) })) : offerFor(snapshot.inventory, want, deps.bill ?? []);
+  const owed = trades.owed();
+  const offer = deps.want.length === 0 && deps.offer !== undefined
+    // What was promised since the offer was planned is left out, the whole stack too.
+    ? deps.offer.map((item) => ({ item, count: carriedOf(givable(snapshot.inventory, owed), item) })).filter((side) => side.count > 0)
+    : offerFor(snapshot.inventory, want, deps.bill ?? [], owed);
   const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer };
   // The intent reaches a line whichever way the talk starts: in the opening, or in her reply to a talk already open.
   talks.carryIntent(partner, intent);
   try {
-    const talk = (from: number) => socialise({ ...deps, since: from, openWaitMs: OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
-    // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come or answer is a miss like one who never let the bot ask; a model with nothing to say is neither.
-    const noTalk = (talked: SkillResult & { status: "failed" }): SkillResult => {
-      if (talked.reason === "did_not_come") asks.refused.missed(partner, want, now());
-      return talked;
+    // Why the latest talk that failed did: what an ask never said reports.
+    let failure = "";
+    const talk = async (from: number): Promise<SkillResult> => {
+      const result = await socialise({ ...deps, since: from, openWaitMs: OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
+      if (result.status === "failed") failure = result.detail;
+      return result;
     };
-    const unfinished = (talked: SkillResult): SkillResult | null => {
-      if (talked.status === "stopped" || signal.aborted) return { status: "stopped" };
+    // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come or answer is a miss like one who never let the bot ask; a model with nothing to say is neither.
+    const noTalk = (talked: TurnedDown): Asked => {
+      if (talked.reason !== "did_not_come") return ended(talked);
+      asks.refused.missed(partner, want, now());
+      return turnedDown(talked);
+    };
+    const unfinished = (talked: SkillResult): Asked | null => {
+      if (talked.status === "stopped" || signal.aborted) return ended({ status: "stopped" });
       if (talked.status === "failed" && (talked.reason === "no_talk" || talked.reason === "did_not_come")) return noTalk(talked);
       return null;
     };
     const first = await talk(since);
     // A bot that did not answer a talk the ask was never said in (one already on) has not been asked: once more.
     const unasked = first.status === "failed" && first.reason === "did_not_come" && talks.wordsCarryTo(partner) && !talks.askedSince(partner, sinceMonotonic);
-    let ended = unasked && !signal.aborted ? null : unfinished(first);
-    if (ended !== null) return ended;
+    let over = unasked && !signal.aborted ? null : unfinished(first);
+    if (over !== null) return over;
     asks.resume();
-    let trade = trades.latestWith(partner, since);
+    let trade = trades.tradeOfAskWith(partner, since);
     if (!(trade !== null && AGREED_STATES.has(trade.state)) && !talks.askedSince(partner, sinceMonotonic)) {
       // The talk was already open (or over) and nothing asked: once more, so a fresh opening carries the ask.
       // One past now: a talk that ended in this very millisecond is the one before, not this one.
-      ended = unfinished(await talk(wallNow() + 1));
-      if (ended !== null) return ended;
-      trade = trades.latestWith(partner, since);
+      over = unfinished(await talk(wallNow() + 1));
+      if (over !== null) return over;
+      trade = trades.tradeOfAskWith(partner, since);
     }
     if (trade !== null && AGREED_STATES.has(trade.state)) {
-      return { status: "done", detail: agreedDetail(partner, trade) };
+      return ended({ status: "done", detail: agreedDetail(partner, trade) });
     }
     if (talks.askedSince(partner, sinceMonotonic) || (trade !== null && DECLINED.has(trade.state))) {
       asks.refused.add(partner, want, now());
-      return { status: "failed", detail: `${partner} did not trade ${want.join(", ")}` };
+      return turnedDown({ status: "failed", detail: `${partner} did not trade ${want.join(", ")}` });
     }
     asks.refused.missed(partner, want, now());
-    return { status: "failed", detail: `did not get to ask ${partner}` };
+    return ended({ status: "failed", detail: `did not get to ask ${partner}${failure === "" ? "" : `: ${failure}`}` });
   } finally {
     talks.releaseIntent();
   }

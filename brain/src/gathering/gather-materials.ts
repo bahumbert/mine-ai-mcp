@@ -10,10 +10,11 @@ import { errorCode, type BotRuntime, type ItemCount, type Position, type SignCla
 import type { SkillContext } from "../skills.ts";
 import { mergedKeep, NO_KEEP, type WalkKeep } from "../walk-keep.ts";
 import { act, SURVIVAL_SETBACKS, wornOutTool } from "./gather-action.ts";
+import { withMaterialsKept } from "./materials-kept.ts";
 import { collectAll } from "./fetch-farther.ts";
 import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
-import { howToGet, huntSources, newKnowledge, RARE_DROP_BREAKS, rareNote, type Knowledge } from "./how-to-get.ts";
+import { howToGet, huntSources, newKnowledge, rareFruitless, type Knowledge } from "./how-to-get.ts";
 import { bagCounts, freeBag, heldWithReserve, keptWithOwed } from "./held-items.ts";
 import { keepInputRefusal, setback } from "./input-refusal.ts";
 import { itemsNeeding } from "./made-from.ts";
@@ -123,37 +124,6 @@ export async function gatherMaterials(
   const walking = { ...context, wear: knowledge, toolRemakes: new Map<string, number>(), reserve, walkKeep: mergedKeep(context.walkKeep ?? NO_KEEP, { items, reserve: [], scaffold: [] }), walkCounts: bagCounts(inventory) };
   const rounds = () => gatherRounds(walking, bill, purpose, home, kept, knowledge);
   return withMaterialsKept(context.runtime, items, async () => namingRefusedFurnace(context.runtime, await rounds(), knowledge.furnaceRefusal));
-}
-
-/** Relists the kept blocks that are spare (`spareFrom` does not name one, or that many are carried); answers the list's first block when that one stays off, undefined otherwise, when nothing was taken off or the status cannot be read. */
-export type Release = (spareFrom: ReadonlyMap<string, number>) => Promise<string | undefined>;
-
-/**
- * Materials being fetched are not scaffolding (live 2026-10-04: walking out of a cave, Tom's routes used 16 of the 36
- * cobblestone fetched for his house, and the build was short again): while `run` runs, those of `items` on the
- * runtime's scaffold list are taken off it, and the list is put back after (owner, 2026-10-07).
- */
-export async function withMaterialsKept<T>(runtime: BotRuntime, items: readonly string[], run: (release: Release) => Promise<T>): Promise<T> {
-  if (items.length === 0) return run(async () => undefined);
-  const policy = (await runtime.status()).policy;
-  const scaffold = policy?.scaffoldBlocks ?? [];
-  const kept = scaffold.filter((block) => items.includes(block));
-  if (policy === null || kept.length === 0) return run(async () => undefined);
-  if (!(await runtime.setScaffoldBlocks(scaffold.filter((block) => !kept.includes(block)), policy.revision).catch(() => false))) return run(async () => undefined);
-  const release: Release = async (spareFrom) => {
-    const status = await runtime.status().catch(() => null);
-    const held = status?.policy == null ? [] : kept.filter((block) => carried(status.inventory, block) < (spareFrom.get(block) ?? 0));
-    const listed = scaffold.filter((block) => !held.includes(block));
-    if (status?.policy != null && listed.join() !== (status.policy.scaffoldBlocks ?? []).join()) await runtime.setScaffoldBlocks(listed, status.policy.revision).catch(() => false);
-    return held.find((block) => block === scaffold[0]);
-  };
-  try {
-    return await run(release);
-  } finally {
-    // A death wipes policies (the list is back to its defaults then): putting the old one back is harmless.
-    const now = (await runtime.status().catch(() => null))?.policy;
-    if (now != null) await runtime.setScaffoldBlocks(scaffold, now.revision).catch(() => false);
-  }
 }
 
 // Raw materials she carries are what crafting uses, as a player's would (except what an open trade owes: keptWithOwed, and
@@ -525,6 +495,11 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
     const detail = `stopped: ${hostile.name}#${hostile.id} at ${hostile.cell} interrupted gathering ${hostile.count} times in ${minutes} min and ${hostile.moved ? "keeps coming back" : "has not moved"}`;
     return failedWithProgress(context, state, bill, { status: "failed", detail }, knowledge);
   }
+  // A fire that stops a collect ends the gathering while the bill is unmet: the next round would go back to the same fire
+  // (live, rvg1 Kenji's data: the next collect started at the same spot as the one the fire stopped).
+  if (step.status === "failed" && errorCode(step.detail) === "FIRE" && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
+    return failedWithProgress(context, state, bill, step, knowledge);
+  }
   const worn = wornOutTool(knowledge, context.toolRemakes);
   if (worn !== null && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
     return { status: "failed", detail: `${worn}: stopping here; ${step.detail}` };
@@ -654,20 +629,4 @@ export function units(items: readonly ItemCount[]): number {
  */
 function bucketLiquid(item: string, liquids: readonly string[]): string | null {
   return liquids.find((liquid) => item === `${liquid}_bucket`) ?? null;
-}
-
-/**
- * Says so once a rare drop has cost {@link RARE_DROP_BREAKS} blocks without being gained; null while it is still worth
- * trying. A gain starts the count again.
- */
-function rareFruitless(knowledge: Knowledge, inventory: Stacks): string | null {
-  for (const fetch of knowledge.rare.values()) {
-    const now = carried(inventory, fetch.item);
-    if (now > fetch.had && fetch.had >= 0) fetch.broken = 0;
-    fetch.had = now;
-    if (fetch.broken >= RARE_DROP_BREAKS) {
-      return `broke ${fetch.broken} ${fetch.block} without gaining ${fetch.item}: it drops from ${fetch.blocks.join(", ")} but the drop is ${rareNote(fetch.chance)}, so this fetch stops here; decide whether more of it is worth the time, or do something else`;
-    }
-  }
-  return null;
 }

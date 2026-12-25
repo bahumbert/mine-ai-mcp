@@ -3,15 +3,14 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../../test-support/fake-bot/index.js";
 import { WELL_FED, observation, planningStart } from "../../../test-support/navigation.js";
-import { DIG_REACH } from "../../movements/excavation.js";
-import { blockClass, observeMineflayerBlock } from "../../mineflayer/world.js";
+import { productionPhysics } from "../../../actions/build-structure/build-structure.js";
+import type { BuildStructureRequest } from "../../../actions/build-structure/contract.js";
+import { blockClass, MineflayerWorldView, observeMineflayerBlock } from "../../mineflayer/world.js";
 import { createMovementCatalogue } from "../../movements/catalogue.js";
-import { createMovements } from "../../runtime.js";
+import { createMovements, type NavigationRuntime } from "../../runtime.js";
 import { IncrementalSearch } from "../../search/search.js";
 import { MemoryWorld } from "../../world/memory-world.js";
-import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../../world/block-visibility.js";
 import type { Goal } from "../../goals/goal.js";
-import { asVec3 } from "../../../utils/index.js";
 import { build, type BuildCell } from "./build-process.js";
 
 /**
@@ -23,7 +22,7 @@ const SITE = { x0: 2737, x1: 2745, z0: -380, z1: -372, y: 62 };
 const AREA = { x0: 2728, x1: 2756, z0: -392, z1: -362 };
 const FEET = { x: 2743, y: 61, z: -375 };
 // The 3x3x3 neighbourhood has 26 other cells; visibility can try six faces per cell.
-// Measured 2026-11-10: at most 8 reads and 8 rays across the four starting positions.
+// Measured 2026-11-10: at most 8 reads and 8 rays; 2026-12-24, with the build's two sight checks: 79 reads and 8 rays.
 const NEIGHBOURS_PER_CELL = 26;
 const FACES_PER_NEIGHBOUR = 6;
 
@@ -54,8 +53,8 @@ function fixture() {
   return { bot, world, cells };
 }
 
-/** The goal the build hands its route, captured from the first leg. */
-async function capturedGoal(bot: ReturnType<typeof fixture>["bot"], cells: BuildCell[]): Promise<Goal> {
+/** The goal the build hands its route, captured from the first leg, judging digs as `build_structure` does over `view`. */
+async function capturedGoal(bot: ReturnType<typeof fixture>["bot"], view: MineflayerWorldView, cells: BuildCell[]): Promise<Goal> {
   let goal: Goal | null = null;
   await build(bot, {
     movements: () => ({}) as never,
@@ -65,12 +64,7 @@ async function capturedGoal(bot: ReturnType<typeof fixture>["bot"], cells: Build
     },
     breakInPlace: async () => ({ status: "refused", reason: "no" }) as never,
     place: async () => ({ kind: "refused" }) as never,
-    canSeeDig: (target, standing) => {
-      const block = bot.blockAt(asVec3(target));
-      if (block === null) return false;
-      const eye = { x: standing.x, y: standing.y + STANDING_EYE_HEIGHT, z: standing.z };
-      return visibleBlockAim(bot.world, eye, target, DIG_REACH, observeMineflayerBlock(block as never).collisionShapes) !== null;
-    },
+    canSeeDig: productionPhysics(bot, { world: view } as unknown as NavigationRuntime, { cells: [], removeWrongBlocks: false } as unknown as BuildStructureRequest).canSeeDig,
     cells,
     removeWrongBlocks: false,
   });
@@ -81,12 +75,15 @@ async function capturedGoal(bot: ReturnType<typeof fixture>["bot"], cells: Build
 for (const away of [0, 8, 16, 24]) {
   test(`the levelling goal from a swim cell ${away} blocks east of the site bounds world reads`, async () => {
     const { bot, world, cells } = fixture();
-    const goal = await capturedGoal(bot, cells);
+    const sight = new MineflayerWorldView(bot);
+    const goal = await capturedGoal(bot, sight, cells);
     let reads = 0;
     let rays = 0;
     const blockAt = bot.blockAt.bind(bot);
+    const sightAt = sight.blockAt.bind(sight);
     const raycast = bot.world.raycast.bind(bot.world);
     bot.blockAt = (...args) => { reads++; return blockAt(...args); };
+    sight.blockAt = (...args) => { reads++; return sightAt(...args); };
     bot.world.raycast = (...args) => { rays++; return raycast(...args); };
     const feet = { x: FEET.x + away, y: FEET.y, z: FEET.z };
     bot.entity.position = new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5);
@@ -107,5 +104,6 @@ for (const away of [0, 8, 16, 24]) {
     }
     assert.ok(reads <= cells.length * NEIGHBOURS_PER_CELL, `block reads: ${reads}`);
     assert.ok(rays <= cells.length * NEIGHBOURS_PER_CELL * FACES_PER_NEIGHBOUR, `raycasts: ${rays}`);
+    sight.close();
   });
 }

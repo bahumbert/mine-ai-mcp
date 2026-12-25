@@ -234,8 +234,8 @@ table is needed and none is carried. Slots are planned independently and may req
 sky and block light at the feet and, when the feet are below full sky light, `openSkyAbove`, the blocks up to the first cell of
 full sky light; each is null where the client holds no light data (never 0 for unknown). `combat` is the fight
 reflex's gear: `melee` (null: bare hands), the best `bow` with or without arrows, the `arrows` carried and the
-`shield`, and `exposure`, the share of fight risk left by its gear (0.15–1; 1 means no gear). `rangedItems` names the first registry bow and arrow with a recipe consuming no item of its own family; either is null when none exists. `respawn` is the bed slept in this session, else where the bot last woke after a death, else the world spawn,
-with its distance (null in another dimension). The last wake is an observation, not a promise of the next respawn.
+`shield`, and `exposure`, the share of fight risk left by its gear (0.15–1; 1 means no gear). `rangedItems` names the first registry bow and arrow with a recipe consuming no item of its own family; either is null when none exists. `respawn` is the bed slept in this session, else where the bot last respawned after a death, else the world spawn,
+with its distance (null in another dimension). The last respawn after a death is an observation, not a promise of the next respawn.
 The text carries the other condition facts as one `Condition facts:` line under the best tools; exposure is in the structured result.
 
 The `mobility` section answers what the carried inventory unlocks, which the
@@ -539,8 +539,18 @@ names no carried block changes nothing. `reserve_items` lists up to 64
 carries more than `count` of that item: blocks kept for later work by count, so
 a spare above the need may still bridge. The fallback scaffold honours it too,
 and an item named in `keep_items` is never placed whatever its count here.
+A held walk (`navigation.held`) with no common block to bridge with may place one
+carried log as its last step; a log named in `keep_items` or reserved by count is
+spared as usual.
 Success proves the bot's
-feet arrived within the specified range of the destination.
+feet arrived within the specified range of the destination. A walk that leaves a
+doorway or gate open still succeeds: `navigation.openDoorways` names each one and
+why it could not be shut yet (absent when none). `navigation.steppedOut` is set
+when the walk stepped on beyond a doorway it opened, from clear footing; then
+`openDoorways` says whether the close is still owed. `navigation.held` is set when
+the route was held: its search stayed within five blocks of its start, so the bot
+stood where it was. `navigation.afloat` is set when the bot ended on the water by
+the target's x and z, in its boat or swimming, where there is no ground to stand on.
 `open_own_plots` (default false) lets the route dig and place inside the bot's own plots from its first search, as the
 climb out of its own shelter needs; boxes built on those plots stay shut as on any route (opened only when no way out is
 found), and other owners' regions stay shut.
@@ -1297,11 +1307,17 @@ and whether pickup was observed. Failed crafting also attempts pickup. If
 pickup fails, the result reports `WORKSTATION_NOT_RECOVERED`.
 Cancellation releases control promptly and can leave the table behind.
 
+A table or furnace set down for the call is placed only against a face the bot
+can see, never through a wall or a shut door, at home and away from it, after a
+few steps to a spot that sees one when needed. Away from home, a bot walled in with no
+such cell is refused `[WORKSTATION_PLACEMENT_FAILED]` with `closed_in`, saying to
+dig a block beside it to open one, or to walk to open ground first: when its tools
+can collect no block beside it, or those they could collect are in a protected
+area.
+
 A table or furnace set down inside the bot's own home plot is the exception: it
 goes under the roof first, never by the door, is not picked up, and stays there
-for later use. It is set down only against a face the bot can see, never through
-a wall or a shut door, after a few steps to a spot that sees it when needed. The
-receipt then carries `keptAtHome: true`.
+for later use. The receipt then carries `keptAtHome: true`.
 
 A furnace placed for the call away from the home plot also requires a carried harvest tool; otherwise
 `WORKSTATION_NO_HARVEST_TOOL` refuses before placement. At home the furnace stays where it is set down, so no tool is needed.

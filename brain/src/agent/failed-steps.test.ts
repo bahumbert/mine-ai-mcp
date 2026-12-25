@@ -448,6 +448,20 @@ test("other steps keep the bed window: 12 100 and 12 541 are no change, 12 542 i
   assert.deepEqual([at12542?.count, at12542?.changed], [0, true]);
 });
 
+test("the small home's shut-in counts as failed in the night it failed in, and not once it succeeded", () => {
+  // The night menu offers the plain dig beside the shut-in after it failed (review 2026-12-24 level6-fixes s6 F1).
+  const failed = new FailedSteps();
+  const night = snapshotAt(13_000);
+  const home = stepKey({ skill: "dig_shelter", home: true });
+  failed.remember(objective, "plain", stepKey({ skill: "dig_shelter" }), "no ground", null, HERE, { inWindow: true, nightRule: true });
+  assert.equal(failed.homeShutInFailed(night), false, "the plain dig's failure is not the shut-in's");
+  failed.remember(objective, "home", home, "could not walk in", null, HERE, { inWindow: true, nightRule: true });
+  assert.equal(failed.homeShutInFailed(night), true);
+  assert.equal(failed.homeShutInFailed(day), false, "by day it is not this night's");
+  failed.succeeded(home);
+  assert.equal(failed.homeShutInFailed(night), false);
+});
+
 // A success of a step takes its remembered failure back (plan 2026-12-20-ranching-r1-fixes-a3 Task a3-5).
 test("a succeeded step leaves the failure list, the others stay; its next failure counts from one", () => {
   const failed = new FailedSteps();

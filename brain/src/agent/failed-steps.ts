@@ -9,7 +9,8 @@ import type { SkillResult } from "../skills.ts";
 import { itemsLostAtDeath, PILE_SCAN_RADIUS } from "../../../src/bot-data/death-loss.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { respawnPile } from "./situation-options.ts";
-import { bedtimeActive, coordinates, shelterNightOf } from "./situations.ts";
+import type { Step } from "../actions.ts";
+import { bedtimeActive, coordinates, isHomeShutIn, shelterNightOf } from "./situations.ts";
 import { carriedOf } from "./work.ts";
 
 /** How many failed steps are kept (live 2026-10-10). */
@@ -231,6 +232,14 @@ export class FailedSteps {
     const sameWindow = before.filter((failure) => failure.inWindow === null || inWindow === null || failure.inWindow === inWindow);
     kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, inWindow }], carried, position, nightRule });
     this.failedSteps.splice(0, this.failedSteps.length, ...kept.slice(-FAILED_STEP_MEMORY));
+  }
+
+  /**
+   * Whether a shut-in of the small home failed within the window `snapshot` is in (the shelter night): the night menu then
+   * offers the plain dig beside it. Forgotten after {@link FAILED_STEP_MINUTES} minutes and when a shut-in succeeds.
+   */
+  homeShutInFailed(snapshot: BotSnapshot): boolean {
+    return this.earlier(snapshot).some(({ key, count }) => count > 0 && isHomeShutIn(JSON.parse(key) as Step));
   }
 
   /** A step with `key` succeeded: its remembered failure is taken back (the pile trips are not touched). */

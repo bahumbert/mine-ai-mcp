@@ -7,7 +7,7 @@ import type { Materials } from "../building/plan.ts";
 import { templateFor } from "../building/templates.ts";
 import { buildStepIn } from "../carried-now-note.ts";
 import { runStep, type UnfinishedHouse } from "../skills.ts";
-import { FakeRuntime } from "../testing.ts";
+import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { contextFor, refusedBuild } from "./skill-fixtures.test.ts";
 import { abortAtBuild, BUILD, brain, BUMP, builder, detailOf, firstThenRefusedSecond, fresh, noted, recalledUnfinished, refill, TOM } from "./unfinished-note-fixtures.test.ts";
 import { resumedClause } from "./unfinished-note.ts";
@@ -149,22 +149,20 @@ test("a new house taking the slot of a note whose size it does not know keeps th
   assert.deepEqual(await recalledUnfinished(runtime), context.building!.unfinished);
 });
 
-// The step a list house's stop prints carries the list, and a listed block that fills no part is in no saved role.
-for (const materials of [["dirt", "cobblestone"], ["oak_planks", "cobblestone"]]) {
-  test(`a house from ${materials.join(" and ")}, resumed by the printed repeat, is not told it names other materials`, async () => {
-    const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
-    const runtime = new FakeRuntime();
-    const blocks = materials.map((name) => ({ name, count: 140 }));
-    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: blocks };
-    const context = contextFor(runtime, { style: "medieval", self: "Ayla", building });
-    const first = await runStep({ skill: "build", structure: "house", size: "small", own: true, materials }, context);
-    assert.equal(first.status, "done", detailOf(first));
-    runtime.snapshot = { ...runtime.snapshot, inventory: [...blocks, { name: "oak_door", count: 1 }] };
-    const second = await runStep(stepSchema.parse(JSON.parse(buildStepIn(detailOf(first))!)), context);
-    assert.equal(second.status, "done", detailOf(second));
-    assert.match(detailOf(second), /resumed your unfinished small medieval house with its saved materials \([^)]*\)$/u);
-  });
-}
+// The step a stop prints carries the role map, and a role it names with the style's own block is in no saved role.
+test("a house with the style's own floor named and cobblestone walls, resumed by the printed repeat, is not told it names other materials", async () => {
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const runtime = new FakeRuntime();
+  // The style's door is carried (the first stage hangs it); the first call is cut by a failed part, which leaves the note.
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "cobblestone", count: 140 }] };
+  const context = contextFor(runtime, { style: "medieval", self: "Ayla", building });
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  const first = await runStep({ skill: "build", structure: "house", size: "small", materials: { floor: "oak_planks", wall: "cobblestone" } }, context);
+  assert.equal(first.status, "failed", detailOf(first));
+  const second = await runStep(stepSchema.parse(JSON.parse(buildStepIn(detailOf(first))!)), context);
+  assert.equal(second.status, "done", detailOf(second));
+  assert.match(detailOf(second), /resumed your unfinished small medieval house with its saved materials \([^)]*\)$/u);
+});
 
 test("a resumed house says the step's materials were not used only when the step names materials it is not built with", () => {
   const small = templateFor("medieval-small")!;
@@ -172,22 +170,17 @@ test("a resumed house says the step's materials were not used only when the step
   const dirt: Materials = Object.fromEntries(STRUCTURAL_ROLES.map((role) => [role, "dirt"]));
   // A note drops a part built with the style's own block: the floor and the walls here are its oak planks.
   const oakFloor: Materials = { foundation: "dirt", pillar: "dirt", trim: "dirt", roof: "dirt" };
-  const rows: { why: string; template?: typeof small; saved: Materials; plain?: boolean; step: Extract<Step, { skill: "build" }>["materials"]; other: boolean }[] = [
-    { why: "listed blocks that fill no part", saved: dirt, step: ["dirt", "cobblestone", "oak_log"], other: false },
-    { why: "a list without the block of a saved part", saved: dirt, step: ["cobblestone"], other: true },
-    { why: "a list without the style's own block of a part", saved: oakFloor, step: ["dirt"], other: true },
-    { why: "a list with it", saved: oakFloor, step: ["dirt", "oak_planks"], other: false },
-    { why: "a wall, which lacks most parts", template: wall, saved: { foundation: "dirt", wall: "dirt" }, step: ["dirt"], other: false },
+  // Each note has plain roles, as one of a house a list of blocks made before (plan 2026-12-24-small-homes Task 7).
+  const rows: { why: string; template?: typeof small; saved: Materials; step: Extract<Step, { skill: "build" }>["materials"]; other: boolean }[] = [
     { why: "a role map naming a saved block", saved: dirt, step: { wall: "dirt" }, other: false },
     { why: "a role map naming another block", saved: dirt, step: { wall: "cobblestone" }, other: true },
     // A block that is the template's own is dropped from the note (`planTemplate`), so it is compared with the palette.
     { why: "a role map naming the template's own door, which the note does not save", saved: dirt, step: { door: "oak_door" }, other: false },
     { why: "a role map naming another block for a part the note does not save", saved: oakFloor, step: { wall: "cobblestone" }, other: true },
     { why: "a role map naming a part the template does not have and the note does not save", template: wall, saved: { wall: "dirt" }, step: { door: "oak_door" }, other: true },
-    { why: "a list on a house not built from a list", saved: { wall: "oak_log" }, plain: false, step: ["oak_log", "cobblestone"], other: true },
   ];
-  for (const { why, template = small, saved, plain = true, step, other } of rows) {
-    const note: UnfinishedHouse = { ...noted(0), materials: saved, ...(plain && { plainRoles: STRUCTURAL_ROLES }) };
+  for (const { why, template = small, saved, step, other } of rows) {
+    const note: UnfinishedHouse = { ...noted(0), materials: saved, plainRoles: STRUCTURAL_ROLES };
     const clause = resumedClause(note, template, { skill: "build", structure: "house", materials: step });
     assert.equal(clause.endsWith(", not the step's materials"), other, `${why}: ${clause}`);
   }

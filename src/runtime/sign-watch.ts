@@ -100,8 +100,9 @@ const rowNewerThanClaim = (stored: StoredSign, held: StoredClaim) => Date.parse(
 /**
  * What to write for a sign read now: its claim (or null, the claim's removal), or undefined when the row stands. A new,
  * changed, long-unseen or pending one is written with its claim computed again; an unchanged one gains a claim a door
- * added since gives, and an unchanged held structure loses its claim when the door beside it is gone. A held area is judged at every sighting: it
- * stands while it is still an area, and is written once a closed room makes it a structure (or its door's going drops it).
+ * added since gives, and an unchanged held structure loses its claim when the door beside it is gone. A held area is
+ * judged at every sighting: it stands while it is still an area, and is written once a closed room makes it a structure
+ * (or its door's going drops it).
  */
 function claimToWrite(scan: Scan, reading: SignReading, stored: StoredSign | null, held: StoredClaim | undefined): SignClaim | null | undefined {
   const compute = () => claimOfSign(scan.bot, reading, scan.settings.claim);

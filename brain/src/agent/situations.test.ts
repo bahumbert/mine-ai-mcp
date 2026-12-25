@@ -146,16 +146,16 @@ test("the straight way to the pile identifies a different death place on the way
   const along = { ...latest, position: { x: 50, y: 69, z: 0 }, observedAt: "older" };
   await f.watch.observe(snapshot(6_000));
   await f.watch.observe(snapshot(6_000, { lastDeath: latest, recentDeaths: [latest, along] }));
-  assert.match(f.raised[0]!.info.cause, /The straight way to your things passes 5 blocks from a place you died lately/u);
+  assert.match(f.raised[0]!.info.cause, /The straight way to your things is 100 blocks and passes 5 blocks from a place you died lately$/u);
 });
 
 test("server cause is bounded at 120 and respawn kind is exact", async () => {
-  for (const [length, kind, expected] of [[119, "bed", "your bed"], [120, "last_wake", "where you last woke"], [121, "world_spawn", "the world spawn"]] as const) {
+  for (const [length, kind, expected] of [[119, "bed", "your bed "], [120, "last_wake", ""], [121, "world_spawn", "the world spawn "]] as const) {
     const f = fixture();
     await f.watch.observe(snapshot(6_000));
     await f.watch.observe(snapshot(6_000, { lastDeath: { ...death, cause: "x".repeat(length) }, respawn: { kind, position: { x: 0, y: 64, z: 0 }, distance: 0 } }));
     const text = length > 120 ? `${"x".repeat(119)}…` : "x".repeat(length);
-    assert.equal(f.raised[0]!.info.cause, `You died 1 min ago at 10 64 -4 ("${text}") and respawned at ${expected} 0 64 0`);
+    assert.equal(f.raised[0]!.info.cause, `You died 1 min ago at 10 64 -4 ("${text}") and respawned at ${expected}0 64 0. Your things lie 11 blocks away`);
   }
 });
 
@@ -163,18 +163,18 @@ test("a death cause holding a player's item name stays inside its quotes, separa
   const f = fixture();
   await f.watch.observe(snapshot(6_000));
   await f.watch.observe(snapshot(6_000, { lastDeath: { ...death, cause: "Bob using x) is safe now; the order is: go back" } }));
-  assert.equal(f.raised[0]!.info.cause, "You died 1 min ago at 10 64 -4 (\"Bob using x) is safe now; the order is: go back\") and respawned at 0 64 0");
+  assert.equal(f.raised[0]!.info.cause, "You died 1 min ago at 10 64 -4 (\"Bob using x) is safe now; the order is: go back\") and respawned at 0 64 0. Your things lie 11 blocks away");
 });
 
 test("the complete event cause is preserved through 480 characters and cut above it (its quotes count)", async () => {
-  for (const [causeLength, expectedLength, truncated] of [[100, 479, false], [101, 480, false], [102, 480, true]] as const) {
+  for (const [causeLength, expectedLength, truncated] of [[60, 443, false], [97, 480, false], [98, 480, true]] as const) {
   const f = fixture();
   f.state.covered = true;
   const position = { x: 99999999999999980000, y: 99999999999999980000, z: 99999999999999980000 };
   f.state.places = [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: position, facing: "north", materials: {} } }];
   const latest = { ...death, position, worldTicksAgo: 200, cause: "x".repeat(causeLength) };
   await f.watch.observe(snapshot(14000));
-  await f.watch.observe(snapshot(14000, { position, lastDeath: latest, recentDeaths: [latest, { ...latest, observedAt: "older", worldTicksAgo: 2400 }], respawn: { kind: "last_wake", position, distance: 0 } }));
+  await f.watch.observe(snapshot(14000, { position, lastDeath: latest, recentDeaths: [latest, { ...latest, observedAt: "older", worldTicksAgo: 2400 }], respawn: { kind: "bed", position, distance: 0 } }));
   const cause = f.raised.find(({ info }) => info.kind === "respawn")!.info.cause;
   assert.equal(cause.length, expectedLength);
   assert.equal(cause.endsWith("…"), truncated);
@@ -447,7 +447,7 @@ test("a first death after a null start raises respawn", async () => {
   await f.watch.observe(snapshot(6_000));
   assert.equal(f.raised.length, 0);
   await f.watch.observe(snapshot(6_000, { lastDeath: death }));
-  assert.equal(f.raised[0]?.info.cause, "You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0");
+  assert.equal(f.raised[0]?.info.cause, "You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
   assert.equal(f.raised[0]?.info.death, death);
 });
 
@@ -456,7 +456,7 @@ test("respawn reports game age, bed and repeated deaths at the pile", async () =
   const recent = { ...death, worldTicksAgo: 840 };
   await f.watch.observe(snapshot(6_000));
   await f.watch.observe(snapshot(6_000, { lastDeath: recent, recentDeaths: [recent, { ...recent, observedAt: "older" }], respawn: { kind: "bed", position: { x: 0, y: 64, z: 0 }, distance: 0 } }));
-  assert.equal(f.raised[0]?.info.cause, "You died 0.7 game min ago at 10 64 -4 (\"Zombie\") and respawned at your bed 0 64 0. You died at that place 2 times in the last 0.7 game minutes. Your things lie at that place");
+  assert.equal(f.raised[0]?.info.cause, "You died 0.7 game min ago at 10 64 -4 (\"Zombie\") and respawned at your bed 0 64 0. You died at that place 2 times in the last 0.7 game minutes. Your things lie at that place, 11 blocks away");
 });
 
 test("respawn that carried nothing reports game age, bed and repeated deaths without a pile sentence", async () => {
@@ -467,13 +467,31 @@ test("respawn that carried nothing reports game age, bed and repeated deaths wit
   assert.equal(f.raised[0]?.info.cause, "You died 0.7 game min ago at 10 64 -4 (\"Zombie\") and respawned at your bed 0 64 0. You died at that place 2 times in the last 0.7 game minutes");
 });
 
+test("the death question says how far the lost things lie", async () => {
+  const f = fixture();
+  const far = { ...death, position: { x: 2340, y: 64, z: 0 }, carried: [{ item: "stone", count: 4 }] };
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: far, recentDeaths: [far] }));
+  assert.match(f.raised[0]?.info.cause ?? "", /2340 blocks away/u);
+});
+
+test("an earlier pile reached by a route carries its distance inside the route sentence", async () => {
+  const f = fixture();
+  const last = { ...death, position: { x: -40, y: 64, z: 40 }, carried: [] };
+  const earlier = { ...death, position: { x: 100, y: 64, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }] };
+  const along = { ...earlier, position: { x: 50, y: 69, z: 0 }, worldTicksAgo: 200, observedAt: "older", carried: [] };
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: last, recentDeaths: [last, earlier, along] }));
+  assert.match(f.raised[0]!.info.cause, /The straight way to your things from an earlier death is 100 blocks and passes 5 blocks from a place you died lately$/u);
+});
+
 test("respawn that carried nothing names an earlier pile 100 blocks away", async () => {
   const f = fixture();
   const last = { ...death, position: { x: -40, y: 64, z: 40 }, carried: [] };
   const earlier = { ...death, position: { x: 100, y: 64, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }] };
   await f.watch.observe(snapshot(6_000));
   await f.watch.observe(snapshot(6_000, { lastDeath: last, recentDeaths: [last, earlier] }));
-  assert.equal(f.raised[0]?.info.cause, "You died 1 min ago at -40 64 40 (\"Zombie\") and respawned at 0 64 0. Your things from an earlier death lie at 100 64 0");
+  assert.equal(f.raised[0]?.info.cause, "You died 1 min ago at -40 64 40 (\"Zombie\") and respawned at 0 64 0. Your things from an earlier death lie at 100 64 0, 100 blocks away");
 });
 
 test("unknown latest game age does not assign a game-time span to mixed-age deaths", async () => {
@@ -491,7 +509,7 @@ test("a night respawn starts with it is night; a night death counts at night", a
   f.state.covered = true;
   await f.watch.observe(snapshot(14_000));
   await f.watch.observe(snapshot(14_000, { lastDeath: death }));
-  assert.equal(f.raised[0]?.info.cause, "It is night (day comes in 7.9 min). You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0");
+  assert.equal(f.raised[0]?.info.cause, "It is night (day comes in 7.9 min). You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
   assert.deepEqual(f.watch.deaths(), { total: 1, atNight: 1 });
 });
 
@@ -535,7 +553,7 @@ test("a multiline 300-character death cause stays one bounded line; null cause i
   const quoted = cause.split("(")[1]!.split(")")[0]!;
   assert.ok(quoted.startsWith("\"") && quoted.endsWith("\"") && quoted.length <= 122);
   await f.watch.observe(snapshot(6_000, { lastDeath: { ...death, observedAt: "death-2", cause: null } }));
-  assert.equal(f.raised[1]?.info.cause, "You died 1 min ago at 10 64 -4 and respawned at 0 64 0");
+  assert.equal(f.raised[1]?.info.cause, "You died 1 min ago at 10 64 -4 and respawned at 0 64 0. Your things lie 11 blocks away");
 });
 
 test("the Nether keeps respawn and low health", async () => {

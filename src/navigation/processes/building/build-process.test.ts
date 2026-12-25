@@ -6,9 +6,10 @@ import { Vec3 } from "vec3";
 import { packKey } from "../../index.js";
 import { structureWorld } from "../../../test-support/structure-world.js";
 import { setCarriedCount } from "../../../test-support/carried-counts.js";
-import { createFakeClock, itemOf } from "../../../test-support/fake-bot/index.js";
+import { createFakeClock } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
 import { flatWorld, observation } from "../../../test-support/navigation.js";
+import { dirtDrops } from "../../../test-support/dirt-drops.js";
 import { routeDigWorld } from "../../../test-support/route-dig-world.js";
 import { cells } from "../../../test-support/build-cells.js";
 import { cellIntersectsPlayerBody } from "../../../utils/index.js";
@@ -1213,11 +1214,11 @@ test("route digs are remembered: a cell a route dug outside the request counts o
   assert.deepEqual(progress.routeDigs.get(packKey(9, 64, 2))?.position, { x: 9, y: 64, z: 2 }, "the dug cell is kept with its position");
 });
 
-test("the scaffold take-down records no dig: a break its route reports is not a route dig of the build", async () => {
+test("the loop in scaffold mode records no dig", async () => {
   const world = routeDigWorld([{ at: [9, 63, 2], stateId: 1 }]);
   const progress = new BuildProgress();
   const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, true, progress);
-  assert.equal(world.routed(), true, "the take-down's route ran and broke the cell, so the recording is what keeps it out");
+  assert.equal(world.routed(), true, "the route must have run and broken the cell");
   assert.equal(result.holes.dug, 0);
   assert.equal(progress.routeDigs.size, 0);
 });
@@ -1233,6 +1234,8 @@ function droppingScaffold(scaffold: [number, number, number][], pickup: "reaches
   const clock = createFakeClock({ mode: "mocked" });
   const world = scaffoldedWorld(scaffold, [], [], { clock });
   const { harness, bot } = world;
+  const items = dirtDrops(harness);
+  const { collect } = items;
   const drops: number[] = [];
   const walkedTo: number[] = [];
   const breakInPlace = world.physics.breakInPlace;
@@ -1242,26 +1245,19 @@ function droppingScaffold(scaffold: [number, number, number][], pickup: "reaches
     breakInPlace: async (options: Parameters<typeof breakInPlace>[0]) => {
       const result = await breakInPlace(options);
       const { x, y, z } = options.position;
-      if (scaffold.some(([sx, sy, sz]) => sx === x && sy === y && sz === z)) drops.push(harness.entities.spawn({ name: "item", position: new Vec3(x + 0.5, y + 0.3, z + 0.5), item: { name: "dirt", count: 1 } }).id);
+      if (scaffold.some(([sx, sy, sz]) => sx === x && sy === y && sz === z)) drops.push(items.spawn(options.position));
       return result;
     },
     route: async (options: Parameters<typeof route>[0]) => {
-      const goal = options.goal.resolve(observation());
-      const item = goal.kind === "invalid" ? /Entity (\d+) is not currently observed/u.exec(goal.observation) : null;
-      if (item === null) return route(options);
-      walkedTo.push(Number(item[1]));
+      const id = items.walkTarget(options.goal);
+      if (id === null) return route(options);
+      walkedTo.push(id);
       if (pickup === "stops") return { status: "stopped" as const, reason: "no path to the item", elapsedMs: 0 };
-      await onWalk?.({ id: Number(item[1]), options, collect });
-      // What the server does when the walk arrives (`fake-bot-entities.ts` `pickUp`): `playerCollect`, the stack in the bag, the entity gone.
+      await onWalk?.({ id, options, collect });
       if (options.stopSignal?.aborted === true) return { status: "stopped" as const, reason: "the pickup was observed", elapsedMs: 0 };
-      if (bot.entities[Number(item[1])] !== undefined) collect(Number(item[1]));
+      if (bot.entities[id] !== undefined) collect(id);
       return { status: "completed" as const, elapsedMs: 0 };
     },
-  };
-  const collect = (id: number) => {
-    bot.emit("playerCollect", bot.entity, bot.entities[id]!);
-    harness.entities.remove(id);
-    harness.inventory.updateSlot(harness.inventory.firstEmptySlotRange(9, 45)!, itemOf(bot.registry, "dirt", 1));
   };
   return { ...world, physics, clock, drops, walkedTo };
 }

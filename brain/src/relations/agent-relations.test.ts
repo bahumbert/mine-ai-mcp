@@ -33,7 +33,7 @@ function relationsWithClock(timers: FakeClock, over: Partial<AgentRelationsDeps>
   const time = { at: 1_000_000 };
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {},
-    isAgent: () => false, lacks: () => [], journal: (event) => { if (event.kind === "relation") rows.push(event); }, log: () => {}, clock, monotonic: () => time.at,
+    isAgent: () => false, lacks: () => [], shortOfObjective: () => [], journal: (event) => { if (event.kind === "relation") rows.push(event); }, log: () => {}, clock, monotonic: () => time.at,
     hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, ...over,
   });
   const look = async () => { relations.look(new Set(), new Set(), new AbortController().signal); await timers.advance(5); };
@@ -53,7 +53,7 @@ function relationsOverTime(t: TestContext) {
   const journal = { failOnReceived: false };
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {},
-    isAgent: () => false, lacks: () => [], log: (line) => logs.push(line), hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
+    isAgent: () => false, lacks: () => [], shortOfObjective: () => [], log: (line) => logs.push(line), hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
     journal: (event) => {
       if (journal.failOnReceived && event.kind === "trade" && event.event === "received") {
         journal.failOnReceived = false;

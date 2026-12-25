@@ -11,6 +11,7 @@ import { heldCounts, spareCounter } from "../relations/items.ts";
 import { areaKey, errorCode, type BotRuntime, type ItemCount, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
+import { afterGoalOf } from "./step-outcome.ts";
 import { releaseArea } from "./protect-area.ts";
 import { describeOverlaps, LEVELING_LABEL, noteArea, overlapsOf } from "./protected-areas.ts";
 import { claimsOver, describeClaimBlocker, everyArea, ignoreClaimsClause, ownLevelingOver } from "../protected-areas.ts";
@@ -299,6 +300,28 @@ async function levelingToolLoss(context: SkillContext, toolLosses: ToolLosses, e
   });
 }
 
+/** A tool worn out after the goal of a layer that succeeded (N7: the loss is in the answer's afterGoal) is made again before the next layer. Null: go on. */
+async function afterGoalToolLoss(levelRun: LevelRun, batches: Batches, index: number, result: Parameters<typeof afterGoalOf>[0]): Promise<SkillResult | null> {
+  const { context, area, reserved, toolLosses, plan, counts, remadeNotes } = levelRun;
+  const after = afterGoalOf(result);
+  const toolClass = after === null ? null : lostToolClass(after);
+  if (after === null || toolClass === null) return null;
+  const digging = toolsDug(area, batches.slice(index + 1));
+  if (!digging.has(toolClass)) {
+    context.toolsLost?.add(toolClass);
+    return null;
+  }
+  const lost = await levelingToolLoss(context, toolLosses, after, { what: levelRun.progressName, reserved, digging });
+  if (lost.status === "stopped" || context.signal.aborted) return { status: "stopped" };
+  if (lost.status === "remade") {
+    context.toolsLost?.delete(toolClass);
+    if (lost.note !== undefined) remadeNotes.push({ item: lost.item, note: lost.note });
+    return null;
+  }
+  if (lost.status === "unneeded" || lost.status === "none") return null;
+  return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${after}; ${lost.note}${remadeClause(remadeNotes)}` };
+}
+
 /** Sends the batches to the runtime one by one; null when all went through, else the result that ends the leveling. */
 async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<SkillResult | null> {
   const { context, what, plan, area, reserved, toolLosses, counts, remadeNotes } = levelRun;
@@ -308,7 +331,11 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
     const blocks = batch.map(({ x, y, z, block }: TerrainCell) => ({ x, y, z, block_name: block }));
     const outcome = await context.body.act("build_structure", { blocks, remove_wrong_blocks: true }, `Level ${what}, ${counts.done}/${plan.batches.length}.`, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
-    if (outcome.status === "succeeded") continue;
+    if (outcome.status === "succeeded") {
+      const ended = await afterGoalToolLoss(levelRun, batches, index, outcome.result);
+      if (ended !== null) return ended;
+      continue;
+    }
     // A tool worn out on the way is replaced and the batch done again, as a player crafts another shovel (live
     // 2026-10-02: a worn stone axe, then the shovel, each ended the whole job).
     // Only for the digging still to do (this batch is done again): a tool that breaks with none left is not made again.

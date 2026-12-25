@@ -44,6 +44,8 @@ export const viewStatusSchema = z.object({
       foes: z.array(z.string()).optional(),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
+        /** Every hostile the combat policy counts within its range, one entry each; unset from an older runtime. */
+        hostiles: z.array(z.object({ name: z.string(), position: positionSchema })).optional(),
         mobs: z.array(z.object({
           name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(),
           /** The group's observed age; unset from an older runtime. */

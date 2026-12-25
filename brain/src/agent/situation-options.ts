@@ -3,11 +3,16 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { decimal, homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
+import { templateOfHouse } from "../building/templates.ts";
+import { homeLayout, type HomeLayout } from "../shelter/home-shelter.ts";
+import { homeOccupant } from "../shelter/home-shut.ts";
+import { goHomeCell, homeShelterOption, shutsNightOut } from "./shut-in-menu.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
 import { riskScore, type Boldness, type CautionDraw } from "../../../src/world/risk-score.ts";
 export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
+import { matchesOfferedForm } from "./offered-form.ts";
 import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type HitFact, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { sameCell } from "../skills/structure-audit.ts";
@@ -69,7 +74,29 @@ export interface SituationView {
   readonly notRecoverShort?: string;
   /** A dig runs now (only when true): the ground where it would stand is not readable. */
   readonly sheltering?: boolean;
+  /** The close small home the ground read checks: the menu lists its shut-in or its stay, or hides the dig because its door hangs. */
+  readonly homeCheck?: HomeCheck;
 }
+
+export interface HomeCheck {
+  readonly layout: HomeLayout;
+  /** The menu lists the shut-in: the read says whether the home can be shut. A hung home is read for its walls and for its door. */
+  readonly shutIn: boolean;
+  /** The menu lists the stay behind the door of a hung home. */
+  readonly stay?: true;
+  /** Why the plain dig stays hidden when the home does not shut the night out (a wall open, blocks short, unread); null: offered. */
+  readonly plainHidden: string | null;
+  /** Why it is hidden when the home is found hung with its walls whole. */
+  readonly hungHidden: string | null;
+  /** The go home option the shut-in hid, with its place; null: it hid none. */
+  readonly walk: HiddenWalk | null;
+  /** Where the plain dig stands among the options. */
+  readonly at: number;
+  /** A home recorded hung with no stay listed, should the read find its door gone: the go home option the shut-in then hides, and why the plain dig is hidden beside it. */
+  readonly gone?: { readonly goHome: SituationOption | undefined; readonly dig: string | null };
+}
+
+interface HiddenWalk { readonly at: number; readonly option: SituationOption }
 
 export type SituationCaution = CautionDraw & { readonly boldness: Boldness; readonly exposure: number | null };
 
@@ -95,6 +122,10 @@ export interface SituationViewInput {
   readonly sheltering?: boolean;
   /** The shelter is a `sleep` step's (not a dig's): the shelter phase of the sleep step. */
   readonly bedShelter?: boolean;
+  /** The running step is the shut-in of her small home: no dig of either kind is offered. */
+  readonly shutInRunning?: boolean;
+  /** The shut-in failed earlier this night (`FailedSteps.homeShutInFailed`): the plain dig is offered beside it. */
+  readonly shutInFailed?: boolean;
   /** The running step is `recover_items` (its trip to the pile is on its way): the menu says so when it offers go back. */
   readonly recovering?: boolean;
   /** The step an earlier event chose that has not started: option 1 lets it run. */
@@ -113,13 +144,22 @@ export function carriedBed(snapshot: BotSnapshot): boolean {
 }
 
 /** The step object as the model writes it: one key, its JSON text. */
-function step(value: Record<string, string | number>): string {
+function step(value: Record<string, string | number | boolean>): string {
   return JSON.stringify(value);
 }
 
 /** The dig option's form and its label (also the start of every reason it is withheld). */
 export const SHELTER_FORM = step({ skill: "dig_shelter" });
 export const SHELTER_OPTION_LABEL = "dig an emergency shelter here";
+/** The shut-in of her own small home: its form and its label (spec 2026-12-24-small-homes D2a). */
+export const HOME_SHELTER_FORM = step({ skill: "dig_shelter", home: true });
+export const HOME_SHELTER_LABEL = "go home and shut yourself in until day (blocks close the doorway; you sleep there when a bed is in the room or carried; it is opened again when day comes)";
+/** The same offer when a carried bed finds no pair of the room and none stands there (`shut-in-menu.ts`). */
+export const HOME_SHELTER_NO_PAIR_LABEL = "go home and shut yourself in until day (blocks close the doorway; you sleep there when a bed is in the room; it is opened again when day comes)";
+/** Why the plain dig is hidden beside the shut-in. */
+const SHUT_IN_DIG_REASON = `your small home is close: shut yourself in it instead (${HOME_SHELTER_FORM})`;
+/** Why go home is hidden beside the shut-in. */
+export const SHUT_IN_WALK_REASON = `shutting yourself in walks home by itself (${HOME_SHELTER_FORM})`;
 const RECOVER_FORM = step({ skill: "recover_items" });
 export const RECOVER_OPTION_LABEL = "go back for your things";
 const NO_TRIP_OUTCOMES = { trips: 0, died: 0 };
@@ -130,13 +170,76 @@ const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it."
 /** The trip to the pile runs (its death, if any, is not shown yet): the menu's go back is that trip, and a pick of it keeps it (`apply`). */
 const RECOVER_RUNNING_FACT = "recover_items is running, on its way to your things; carry on keeps it.";
 /** The facts of a running dig. It names the dig as a choice only where the menu lists it: a hidden one is refused when picked. */
-const digShelterFact = (digListed: boolean): string => `dig_shelter is running; any step you choose${digListed ? ", dig_shelter included," : ""} first ends this shelter (climbing out of a dug hole); carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
+export const digShelterFact = (digListed: boolean): string => `dig_shelter is running; any step you choose${digListed ? ", dig_shelter included," : ""} first ends this shelter (climbing out of a dug hole); carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
+
+/**
+ * The entry of the menu's hidden steps that a pick matches, by the one rule for "on the menu". The offered forms are
+ * tested first: the shut-in of the small home is not the hidden plain dig, though it has that dig's one key.
+ */
+export function withheldMatch(view: SituationView, pick: unknown): WithheldStep | undefined {
+  if (view.options.some(({ form }) => matchesOfferedForm(JSON.parse(form), pick))) return undefined;
+  return view.withheld?.find(({ form }) => matchesOfferedForm(JSON.parse(form), pick));
+}
 
 /** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
 export function withoutShelter(view: SituationView, noGround: string): SituationView {
   if (!view.options.some(({ form }) => form === SHELTER_FORM)) return view;
   const text = `${SHELTER_OPTION_LABEL}: ${noGround}`;
   return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, text], withheld: [...(view.withheld ?? []), { form: SHELTER_FORM, text }], noGround };
+}
+
+/**
+ * The menu without the small home's shut-in and with the plain dig as `plainHidden` leaves it (null: offered), go home
+ * offered again: for a home the ground read found it cannot shut, or that shuts nothing out. A view with no home to check
+ * is returned as it is.
+ */
+export function withPlainDig(view: SituationView, plainHidden: string | null = view.homeCheck?.plainHidden ?? null): SituationView {
+  const { homeCheck, withheld: before = [], ...rest } = view;
+  if (homeCheck === undefined) return view;
+  const { walk, at } = homeCheck;
+  // What the home had hidden: the plain dig, given or hidden afresh below, and go home, offered again.
+  const freed = before.filter(({ form }) => form === SHELTER_FORM || form === walk?.option.form);
+  const text = plainHidden === null ? null : `${SHELTER_OPTION_LABEL}: ${plainHidden}`;
+  const withheld = [...before.filter((entry) => !freed.includes(entry)), ...(text === null ? [] : [{ form: SHELTER_FORM, text }])];
+  const options = rest.options.filter(({ form }) => form !== HOME_SHELTER_FORM && form !== SHELTER_FORM);
+  if (text === null) options.splice(at, 0, { label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
+  if (walk !== null) options.splice(walk.at, 0, walk.option);
+  const hidden = [...rest.hidden.filter((line) => !freed.some((entry) => entry.text === line)), ...(text === null ? [] : [text])];
+  const facts = rest.facts.map((fact) => fact === digShelterFact(true) || fact === digShelterFact(false) ? digShelterFact(text === null) : fact);
+  return { ...rest, facts, options, hidden, ...(withheld.length === 0 ? {} : { withheld }) };
+}
+
+/** Whether a home at this straight distance is close at the night score: the one test of the menu and the goal prompt's door line. */
+const homeIsClose = (distance: number, boldness: Boldness, snapshot: BotSnapshot): boolean => Math.round(distance) <= homeCloseBlocks(nightScore(boldness, snapshot));
+
+/** The room and doorway of a small home with no door hung that stands in this dimension, from its template; else null. */
+export function openHomeLayout(house: NonNullable<KnownPlace["house"]>, dimension: string): HomeLayout | null {
+  if (house.starter !== true || house.hung === true) return null;
+  if (house.dimension !== undefined && !sameDimension(house.dimension, dimension)) return null;
+  const template = templateOfHouse(house);
+  return template === undefined ? null : homeLayout({ template, house });
+}
+
+/**
+ * The small home the shelter step can mean tonight, hung or not: the home record's house (the only one the step reads)
+ * when it is a small home, the nearest own house and close; else null.
+ */
+function closeSmallHome(places: readonly KnownPlace[], snapshot: BotSnapshot, boldness: Boldness): { readonly layout: HomeLayout; readonly hung: boolean } | null {
+  const record = places.find((place) => place.home === true && place.house !== undefined)?.house;
+  const layout = record === undefined ? null : openHomeLayout({ ...record, hung: false }, snapshot.dimension);
+  const nearest = nearestOwnHome(places, snapshot);
+  if (layout === null || nearest === null || !sameCell(nearest.door, record!.door) || !homeIsClose(nearest.distance, boldness, snapshot)) return null;
+  return { layout, hung: record!.hung === true };
+}
+
+/**
+ * The close small home the goal prompt's door line can name a shut-in of, or null: no player or hostile mob in its room or
+ * doorway (spec 2026-12-24-small-homes D2a "The offer"). The caller has read the door cell and found no door, so the
+ * record's `hung` is not asked; its walls and doorway are `shutRefusal`'s to check, as for the night menu.
+ */
+export function shutInLayout(places: readonly KnownPlace[], snapshot: BotSnapshot, boldness: Boldness): HomeLayout | null {
+  const home = closeSmallHome(places, snapshot, boldness);
+  return home === null || homeOccupant(home.layout, snapshot) !== null ? null : home.layout;
 }
 
 /** A walk to a block, rounded down as the runtime's block convention reads it. */
@@ -329,13 +432,12 @@ function triedReason(pile: LastDeath, snapshot: BotSnapshot, outcomes: { readonl
   return trips === null ? { notRecover: reason(null) } : { notRecover: reason(trips), notRecoverShort: reason(null) };
 }
 
-function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; withheld: WithheldStep[]; home: SituationView["home"]; tried?: ReturnType<typeof triedReason> } {
+function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; withheld: WithheldStep[]; home: SituationView["home"]; tried?: ReturnType<typeof triedReason>; homeCheck?: HomeCheck } {
   const { info, snapshot, places, skills, night, timeOfDay } = input;
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
   const withheld: WithheldStep[] = [];
   const hide = (form: string, label: string, reason: string): void => { withheld.push({ form, text: `${label}: ${reason}` }); };
-  const hideDig = (reason: string): void => hide(SHELTER_FORM, SHELTER_OPTION_LABEL, reason);
   // A hit offers carry on and, with the skill, fight back: the same for every persona and relation (spec D7); the model's answer is its own full step.
   if (info.kind === "hit") {
     if (info.hit !== undefined && has("fight_player")) result.push({ label: "fight back", form: step({ skill: "fight_player", player: info.hit.attacker }) });
@@ -348,29 +450,24 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const distance = availableHome === null ? null : Math.round(availableHome.distance);
   const score = nightScore(input.boldness, snapshot);
   const limit = homeCloseBlocks(score);
-  const close = distance !== null && distance <= limit;
-  // A starter whose door does not hang yet is no shelter, so its close place does not withhold the dig (task 2c; Task 2e
-  // replaces this rule with the door's own check). The notes read are those at the close home's door.
-  const homeNotes = home === null ? [] : places.flatMap((place) => place.house?.starter === true && sameCell(place.house.door, home.door) ? [place.house] : []);
-  const unhungStarter = homeNotes.length > 0 && !homeNotes.some((house) => house.hung === true);
+  const close = availableHome !== null && homeIsClose(availableHome.distance, input.boldness, snapshot);
+  const shutsOut = home !== null && shutsNightOut(places, home.door);
   // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
   const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
   const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
   if (info.kind === "hungry") result.push(...hungryOptions(input, has));
+  let goHome: SituationOption | undefined;
   if (availableHome !== null) {
-    if (nightEvent && !close && !playSafe) hide(goTo(availableHome.door), "go home", drawReason);
-    else result.push({ label: "go home", form: goTo(availableHome.door) });
+    if (nightEvent && !close && !playSafe) hide(goTo(goHomeCell(places, availableHome, snapshot)), "go home", drawReason);
+    else result.push(goHome = { label: "go home", form: goTo(goHomeCell(places, availableHome, snapshot)) });
   }
   // A carried bed is placed at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2 T6); a respawn bed waits for the bedtime tick.
   const bedSleep = nightEvent && has("sleep") && carriedBed(snapshot);
   if (bedSleep || (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep"))) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
-  if ((nightEvent || lowHealthNight) && has("dig_shelter")) {
-    if (lowHealthNight && input.sheltering === true) hideDig(`${input.bedShelter === true ? "sleep" : "dig_shelter"} is running`);
-    else if (bedSleep) hideDig(BED_DIG_REASON);
-    else if (close && !unhungStarter) hideDig(`home ${distance} blocks away (close: ${limit} or less)`);
-    else if (!playSafe) hideDig(drawReason);
-    else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
-  }
+  const closeWords = close ? `home ${distance} blocks away (close: ${limit} or less)` : null;
+  const homeCheck = (nightEvent || lowHealthNight) && has("dig_shelter")
+    ? addShelter(input, { result, hide }, { closeHome: shutsOut ? closeWords : null, closeIfHung: closeWords, drawReason: playSafe ? null : drawReason, bedSleep, goHome })
+    : undefined;
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   let tried: ReturnType<typeof triedReason> | undefined;
   if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
@@ -383,7 +480,51 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
-  return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" }, ...(tried === undefined ? {} : { tried }) };
+  return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" }, ...(tried === undefined ? {} : { tried }), ...(homeCheck === undefined ? {} : { homeCheck }) };
+}
+
+/** What the night's shelter options weigh besides the small home; a reason is null when it does not hide the plain dig. */
+interface ShelterWeights {
+  /** A close home that shuts the night out. */
+  readonly closeHome: string | null;
+  /** The same words for a home the record calls doorless, once a door is found in its doorway. */
+  readonly closeIfHung: string | null;
+  readonly drawReason: string | null;
+  readonly bedSleep: boolean;
+  /** The go home option listed, if any. */
+  readonly goHome: SituationOption | undefined;
+}
+
+/**
+ * The night's shelter options, appended to `menu`: the close small home's shut-in, or the stay behind its door when hung
+ * (go home hidden beside it, and the plain dig unless it failed tonight), else the plain dig or why it is hidden. Returns
+ * what the ground read checks of that home: whether it can be shut, or, hung, its walls and its door.
+ */
+function addShelter(input: SituationViewInput, menu: { readonly result: SituationOption[]; hide(form: string, label: string, reason: string): void }, { closeHome, closeIfHung, drawReason, bedSleep, goHome }: ShelterWeights): HomeCheck | undefined {
+  const { info, snapshot, places, night } = input;
+  const { result, hide } = menu;
+  const digging = input.shutInRunning === true || (info.kind === "low_health" && night && input.sheltering === true);
+  const running = digging ? `${input.bedShelter === true ? "sleep" : "dig_shelter"} is running` : null;
+  // Why the plain dig is hidden when no home shuts the night out, and when the close one does.
+  const open = running ?? (bedSleep ? BED_DIG_REASON : drawReason);
+  const shutOut = running ?? (bedSleep ? BED_DIG_REASON : closeHome ?? drawReason);
+  const home = digging ? null : closeSmallHome(places, snapshot, input.boldness);
+  const offered = home !== null && homeOccupant(home.layout, snapshot) === null;
+  let walk: HiddenWalk | null = null;
+  // The shut-in and the stay walk home first, so a walk there is no choice beside them.
+  if (offered && goHome !== undefined) {
+    walk = { at: result.indexOf(goHome), option: goHome };
+    result.splice(walk.at, 1);
+    hide(goHome.form, goHome.label, SHUT_IN_WALK_REASON);
+  }
+  const at = result.length;
+  if (offered) result.push(homeShelterOption(home.hung));
+  const hidden = offered && input.shutInFailed !== true ? SHUT_IN_DIG_REASON : offered ? open : shutOut;
+  if (hidden === null) result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
+  else hide(SHELTER_FORM, SHELTER_OPTION_LABEL, hidden);
+  if (home === null || !(offered || (home.hung && closeHome !== null))) return undefined;
+  const gone = home.hung && !offered ? { gone: { goHome, dig: input.shutInFailed === true ? open : SHUT_IN_DIG_REASON } } : {};
+  return { layout: home.layout, shutIn: offered && !home.hung, ...(offered && home.hung && { stay: true as const }), plainHidden: open, hungHidden: running ?? (bedSleep ? BED_DIG_REASON : closeIfHung ?? drawReason), walk, at, ...gone };
 }
 
 /** "a zombie and a skeleton": the hostiles that stood beside a hit, in the words the runtime sends. */
@@ -411,7 +552,7 @@ function eventFacts(input: SituationViewInput, menu: ReturnType<typeof options>)
   const { info, snapshot, deaths, night, timeOfDay } = input;
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   return [
-    ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [digShelterFact(menu.options.some(({ form }) => form === SHELTER_FORM))] : []),
+    ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [digShelterFact(menu.options.some(({ form }) => form === SHELTER_FORM || form === HOME_SHELTER_FORM))] : []),
     ...(input.bedShelter === true && input.chosen === undefined ? [SLEEP_SHELTER_FACT] : []),
     ...(input.recovering === true && menu.options.some(({ form }) => form === RECOVER_FORM) ? [RECOVER_RUNNING_FACT] : []),
     ...homeFacts(input.places, snapshot),
@@ -431,7 +572,7 @@ export function situationView(input: SituationViewInput): SituationView {
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const reflex = fightReflexOption(input);
   const hidden = menu.withheld.map(({ text }) => text);
-  return { facts, kept, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), ...menu.tried, home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
+  return { facts, kept, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), ...menu.tried, ...(menu.homeCheck === undefined ? {} : { homeCheck: menu.homeCheck }), home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
 }
 
 /** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */

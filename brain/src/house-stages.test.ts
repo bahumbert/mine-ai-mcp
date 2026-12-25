@@ -62,7 +62,8 @@ function standingWith(runtime: FakeRuntime, inventory: BotSnapshot["inventory"])
 }
 
 const carried = (runtime: FakeRuntime, item: string) => runtime.snapshot.inventory.find((stack) => stack.name === item)?.count ?? 0;
-const FLOOR_BILL = [{ name: "cobblestone", count: 15 }, { name: "oak_planks", count: 9 }];
+// The floor's bill (stage 1 of the rondavel): its cobblestone, its planks and the door it hangs (the door goes in with stage 1, after the call of the two wall blocks beside it).
+const FLOOR_BILL = [{ name: "cobblestone", count: 16 }, { name: "oak_planks", count: 11 }, { name: "oak_door", count: 1 }];
 
 test("a build by template builds that template and remembers it by id and family (a classic file keeps its size and style: skills.test.ts)", async () => {
   const places: KnownPlace[] = [];
@@ -82,12 +83,15 @@ test("a build stops between stages for materials and goes on at the next stage w
   assert.equal(first.status, "done");
   assert.match(detailOf(first), /^stages 1-1 of \d+ of the rondavel are built .*: the walls \(stage 2\) needs .*: fetch exactly the missing items with get_items, then \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2,"own":true\} again to go on; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u);
   assert.doesNotMatch(detailOf(first), /the build is complete/u, "a stage stop is not a finished build");
-  assert.equal(builds(runtime).length, 1, "the floor is one call");
+  assert.equal(builds(runtime).length, 3, "the floor's call, the side walls' and the door's");
   assert.deepEqual({ template: building.unfinished?.template, family: building.unfinished?.family, stage: building.unfinished?.stage, stages: building.unfinished?.stages, stageName: building.unfinished?.stageName, part: building.unfinished?.part, prepared: building.unfinished?.prepared },
-    { template: "rondavel", family: "africa", stage: 1, stages: 4, stageName: "walls", part: 1, prepared: true });
+    { template: "rondavel", family: "africa", stage: 1, stages: 4, stageName: "walls", part: 3, prepared: true });
   const { x, y, z } = building.unfinished!.site.door;
   const site = `${x},${y},${z}`;
   assert.deepEqual(partOf(first), { goesOn: "stage 1", site });
+  // The door stands after stage 1: the next build calls must not ask air at its two cells (checked below).
+  const doorCells = [`${x},${y},${z}`, `${x},${y + 1},${z}`];
+  assert.equal(runtime.world.get(`${x},${y},${z}`)?.endsWith("_door"), true, "the lower door cell stands after stage 1");
   // The same step before its blocks are fetched: stage 2 fails for want of them, at the same site.
   const early = await runStep(rondavel(), context);
   assert.equal(early.status, "failed");
@@ -100,8 +104,13 @@ test("a build stops between stages for materials and goes on at the next stage w
   assert.match(detailOf(second), /^built a rondavel/u);
   assert.deepEqual(partOf(second), { goesOn: undefined, site }, "a finished house goes on no further");
   const calls = builds(runtime);
-  assert.notDeepEqual(calls[1]!.blocks, calls[0]!.blocks, "the floor is not built again before the walls");
-  assert.ok(calls.length > 4, "walls, roof and finish followed");
+  for (const floor of calls.slice(0, 2)) assert.notDeepEqual(calls[2]!.blocks, floor.blocks, "neither the floor nor the door is built again before the walls");
+  for (const call of calls) {
+    for (const cell of call.blocks) {
+      if (doorCells.includes(`${cell.x},${cell.y},${cell.z}`)) assert.notEqual(cell.block_name, "air", `a build call asks air at the door at ${cell.x},${cell.y},${cell.z}`);
+    }
+  }
+  assert.ok(calls.length > 5, "walls, roof and finish followed");
   assert.equal(building.unfinished, null);
 });
 
@@ -121,7 +130,7 @@ test("a new house's stage-1 refusal names the other ways (materials, another hou
   const next = await runStep(stepSchema.parse(JSON.parse(given)), context);
   assert.equal(next.status, "done", detailOf(next));
   assert.match(detailOf(next), /^stages 1-1 of 4 of the rondavel are built .*: the walls \(stage 2\) needs/u);
-  assert.equal(builds(runtime).length, 1, "the floor is one call");
+  assert.equal(builds(runtime).length, 3, "the floor's call, the side walls' and the door's");
 });
 
 /** A rondavel whose floor stands (the first step, floor blocks only), and the cells of its walls stage, in call order. */
@@ -233,6 +242,7 @@ async function unfinishedFar(runtime: FakeRuntime, extra: Partial<SkillContext> 
   const stopped = await runStep(stepSchema.parse({ skill: "build", template: "japanese-medium" }), context);
   assert.equal(stopped.status, "done", detailOf(stopped));
   const record = building.unfinished!;
+  runtime.world.set(`${FAR_DOOR.x},${FAR_DOOR.y},${FAR_DOOR.z}`, "oak_door"); // stage 1 hung the door: in the game it stands
   runtime.snapshot = { ...runtime.snapshot, inventory, position: FAR_AWAY };
   runtime.walkOnNavigate = true;
   /** The x of the min corner of every protection box asked so far (of the centre, for a home plot: level 6 reserves one first). */
@@ -252,7 +262,7 @@ test("the step a stop gives carries the door: copied 380 blocks away it still re
   const before = protections().length;
   const result = await runStep(firstStep(text), context);
   const stand = builderStand(plan.site);
-  assert.deepEqual(navigations(runtime)[0], { x: stand.x, y: stand.y, z: stand.z, range: 1, keep_items: itemsFrom(plan, 1) }, `she walks to the old site herself, keeping the bill: ${detailOf(result)}`);
+  assert.deepEqual(navigations(runtime)[0], { x: stand.x, y: stand.y, z: stand.z, range: 1, keep_items: itemsFrom(plan, 0) }, `she walks to the old site herself, keeping the whole bill: ${detailOf(result)}`);
   assert.deepEqual(building.unfinished?.site.door ?? FAR_DOOR, FAR_DOOR, "the same house: its door unchanged");
   const boxes = protections().slice(before);
   assert.ok(boxes.length > 0 && boxes.every((x) => x < 0), "no protection box at the far place: the old house's box again");
@@ -274,7 +284,7 @@ test("a far build without coordinates names the unfinished house and its step be
   runtime.snapshot = { ...runtime.snapshot, inventory: asInventory(plan.stageBill(plan.stages[1]!)) };
   await runStep(firstStep(text), context);
   const stand = builderStand(plan.site);
-  assert.deepEqual(navigations(runtime)[0], { x: stand.x, y: stand.y, z: stand.z, range: 1, keep_items: itemsFrom(plan, 1) });
+  assert.deepEqual(navigations(runtime)[0], { x: stand.x, y: stand.y, z: stand.z, range: 1, keep_items: itemsFrom(plan, 0) });
   assert.equal(building.unfinished?.site.door.x ?? FAR_DOOR.x, FAR_DOOR.x, "still the old door");
 });
 
@@ -379,6 +389,8 @@ function standingWithPolicy(runtime: FakeRuntime, inventory: BotSnapshot["invent
 /** The raised roof's stand columns (`MEDIEVAL_SMALL_HIGH_ROOF`): 3 blocks, the busiest roof call's (planned a call at a time, the earlier calls standing: Task 2d), its highest cell 8 above the door. */
 const ROOF_DIRT = 3;
 const PLANTED = /about 3 blocks to stand on for its cells 8 above the ground \(scaffold the build lays and takes back: one of dirt, cobbled_deepslate, netherrack, basalt, end_stone\)/u;
+/** The same stop when the roof is checked with the roof's own bill kept (a resumed roof): cobblestone is then one of the blocks to stand on. */
+const PLANTED_ROOF_KEPT = /about 3 blocks to stand on for its cells 8 above the ground \(scaffold the build lays and takes back: one of dirt, cobblestone, cobbled_deepslate, netherrack, basalt, end_stone\)/u;
 const medievalStep = () => stepSchema.parse({ skill: "build", template: "medieval-small" });
 
 test("a roof with no block to stand on stops before the roof, not halfway, and names an item short as well", async () => {
@@ -389,7 +401,7 @@ test("a roof with no block to stand on stops before the roof, not halfway, and n
   assert.match(detailOf(result), /^stages 1-2 of 4 of the small medieval house are built .*: the roof \(stage 3\) needs about 3 blocks to stand on/u);
   assert.match(detailOf(result), PLANTED);
   assert.match(detailOf(result), /fetch 3 or more blocks to stand on with get_items, then \{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2,"own":true\} again to go on/u);
-  assert.equal(builds(stopped).length, 4, "the floor and the walls are sent, no call of the roof");
+  assert.equal(builds(stopped).length, 6, "the floor, the door and the walls are sent, no call of the roof");
   // An item short as well: both are named, in one list.
   const short = new FakeRuntime();
   standingWithPolicy(short, SMALL_MEDIEVAL.filter((stack) => stack.name !== "spruce_slab"));
@@ -409,7 +421,7 @@ test("the stop before the roof, the scaffold fetched, the step it gave sends the
   runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "dirt", count: ROOF_DIRT }] };
   const next = await runStep(firstStep(detailOf(stop)), context);
   assert.match(detailOf(next), /^built a small medieval house/u);
-  assert.ok(builds(runtime).length > 4, "the roof calls were sent");
+  assert.ok(builds(runtime).length > 5, "the roof calls were sent");
 });
 
 test("a resumed house whose next stage is the roof fails before it for want of blocks to stand on", async () => {
@@ -477,15 +489,21 @@ async function roofStoppedFar(runtime: FakeRuntime, dirt: number) {
   const context = contextFor(runtime, { building: { unfinished: null } });
   const stop = await runStep(medievalStep(), context);
   assert.match(detailOf(stop), PLANTED);
+  runtime.world.set("0,64,2", "oak_door"); // stage 1 hung the door: in the game it stands
   runtime.snapshot = { ...runtime.snapshot, position: { x: 30.5, y: 64, z: 0.5 } };
   if (dirt > 0) runtime.addItem("dirt", dirt);
   return { context, step: firstStep(detailOf(stop)), stand: builderStand(roofOf().plan.site) };
 }
-/** What the bill holds from the roof stage on (the roof and the finish): what a walk resumed at the roof keeps. */
+/** What the bill holds from the roof stage on (the roof and the finish): what a means fetch's reserve leaves out. */
 const ROOF_BILL = itemsFrom(roofOf().plan, roofOf().roof);
+/** The whole house's bill: what a resumed house's walk to its site keeps (the stage it goes on at is read once it is there). */
+const HOUSE_BILL = itemsFrom(roofOf().plan, 0);
 
 /** Every admitted kind at the count of the roof's stand columns (`ROOF_DIRT`): what a walk resumed at the roof reserves. */
 const ROOF_RESERVE = DEFAULT_POLICY.scaffoldBlocks!.filter((kind) => !ROOF_BILL.includes(kind)).map((item) => ({ item, count: ROOF_DIRT }));
+/** The reserve of a walk that keeps the whole house's bill (a new house, resumed from its first stage): cobblestone is not reserved there,
+ * since the floor's cobblestone is still named in that bill (stage 1 is built, its blocks stay on the kept list). */
+const HOUSE_RESERVE = ROOF_RESERVE.filter(({ item }) => item !== "cobblestone");
 
 test("a resumed roof walked to with the counted dirt keeps it by count: the roof is sent, and a spare dirt may bridge but never the 3 the roof needs", async () => {
   for (const { dirt, left } of [{ dirt: ROOF_DIRT, left: ROOF_DIRT }, { dirt: ROOF_DIRT + 1, left: ROOF_DIRT }, { dirt: 64, left: 62 }]) {
@@ -494,8 +512,8 @@ test("a resumed roof walked to with the counted dirt keeps it by count: the roof
     const walks = walkingOverADrop(runtime, stand, { spend: 2 });
     const result = await runStep(step, context);
     assert.match(detailOf(result), /^built a small medieval house/u, `${dirt} dirt`);
-    assert.deepEqual(new Set(walks[0]!.keep), new Set(ROOF_BILL), `${dirt} dirt: the bill kept by name, never a scaffold kind`);
-    assert.deepEqual(walks[0]!.reserve, ROOF_RESERVE, `${dirt} dirt: every admitted kind reserved at the roof's count`);
+    assert.deepEqual(new Set(walks[0]!.keep), new Set(HOUSE_BILL), `${dirt} dirt: the bill kept by name, never a scaffold kind`);
+    assert.deepEqual(walks[0]!.reserve, HOUSE_RESERVE, `${dirt} dirt: every admitted kind reserved at the roof's count`);
     assert.equal(carried(runtime, "dirt"), left, `${dirt} dirt: what reached the roof (4 dirt for a need of 3: the walk spends 1, never 2)`);
   }
 });
@@ -529,10 +547,10 @@ test("the walk falls back when the reserve leaves no way: the second walk keeps 
   const walks = walkingOverADrop(runtime, stand, { spend: 2, noPathWhileKept: true });
   const stopped = await runStep(step, context);
   assert.equal(walks.length, 2, "two walks");
-  assert.deepEqual(walks[0]!.reserve, ROOF_RESERVE, "the first walk reserves the roof's dirt");
+  assert.deepEqual(walks[0]!.reserve, HOUSE_RESERVE, "the first walk reserves the roof's dirt");
   assert.deepEqual(walks[1]!.keep, [], "the second walk keeps no name");
-  assert.deepEqual(walks[1]!.reserve, billFrom(roofOf().plan, roofOf().plan.stages[roofOf().roof]!.first).map(({ item, count }) => ({ item, count })), "only the bill at its need: no dirt");
-  assert.match(detailOf(stopped), PLANTED, "the walk spent 2 of the 3: the stop names the count again (about 3 blocks to stand on)");
+  assert.deepEqual(walks[1]!.reserve, billFrom(roofOf().plan, 0).map(({ item, count }) => ({ item, count })), "only the bill at its need: no dirt");
+  assert.match(detailOf(stopped), PLANTED_ROOF_KEPT, "the walk spent 2 of the 3: the stop names the count again (about 3 blocks to stand on)");
   // The next action from it: 4 more dirt, the step it gave builds the roof (5 carried: a spare of 2 over the reserve of 3, the walk's spend).
   runtime.addItem("dirt", ROOF_DIRT + 1);
   const next = await runStep(firstStep(detailOf(stopped)), context);
@@ -657,7 +675,7 @@ test("a tool lost in the floor stage is remade with the roof's scaffold kept by 
   assert.match(detailOf(result), /^built a small medieval house/u);
   const walks = walksToTable(runtime);
   assert.ok(walks.length > 0, "the refetch walked to the table");
-  for (const walk of walks) assert.deepEqual(walk.reserve_items, ROOF_RESERVE, "the roof's dirt by count, though the floor needs none");
+  for (const walk of walks) assert.deepEqual(walk.reserve_items, HOUSE_RESERVE, "the roof's dirt by count, though the floor needs none");
 });
 
 test("a tool lost in the roof stage keeps the roof's own remaining count", async () => {
@@ -666,7 +684,7 @@ test("a tool lost in the roof stage keeps the roof's own remaining count", async
   assert.match(detailOf(result), /^built a small medieval house/u);
   const walks = walksToTable(runtime);
   assert.ok(walks.length > 0, "the refetch walked to the table");
-  for (const walk of walks) assert.deepEqual(walk.reserve_items, ROOF_RESERVE, "the roof's dirt by count (unchanged)");
+  for (const walk of walks) assert.deepEqual(walk.reserve_items, HOUSE_RESERVE, "the roof's dirt by count (a fresh house keeps its whole bill: no cobblestone)");
 });
 
 /** The log fetch of a means fetch with nothing to make it from carried: out 150 blocks to a seen place and back (`gravelFetchedFar`'s walks). `house`: an unfinished house at its roof, else none. */
@@ -757,7 +775,7 @@ test("a resumed roof already standing keeps no scaffold: only the bill", async (
   const walks = walkingOverADrop(runtime, stand, { spend: 2 });
   const result = await runStep(step, context);
   assert.match(detailOf(result), /^built a small medieval house/u);
-  assert.deepEqual(new Set(walks[0]!.keep), new Set(ROOF_BILL), "the roof's bill, and no scaffold kind");
+  assert.deepEqual(new Set(walks[0]!.keep), new Set(HOUSE_BILL), "the house's bill, and no scaffold kind");
   assert.deepEqual(walks[0]!.reserve, [], "no scaffold reserve");
 });
 
@@ -768,7 +786,7 @@ test("a new house's walk keeps its bill by name, and reserves the admitted kinds
   const walks = walkingOverADrop(runtime, stand, { spend: 2 });
   await runStep(stepSchema.parse({ skill: "build", template: "medieval-small", x: 0, y: 64, z: 2 }), contextFor(runtime, { building: { unfinished: null } }));
   assert.deepEqual(new Set(walks[0]!.keep), new Set(roofOf().plan.bill.map(({ item }) => item)));
-  assert.deepEqual(walks[0]!.reserve, ROOF_RESERVE);
+  assert.deepEqual(walks[0]!.reserve, HOUSE_RESERVE);
 });
 
 type BuildCall = { blocks: { x: number; y: number; z: number; block_name: string }[]; reserve_items?: { item: string; count: number }[] };
@@ -788,7 +806,7 @@ test("the walls' calls reserve the roof's scaffold; the roof's own calls reserve
   const calls = buildCalls(runtime);
   const walls = callsHolding(calls, stageCellsOf(plan, "walls")).filter((call) => call.reserve_items !== undefined);
   assert.ok(walls.length > 0, "a walls call carries the reserve");
-  for (const call of calls.filter((entry) => entry.reserve_items !== undefined)) assert.deepEqual(call.reserve_items, ROOF_RESERVE, "every kind the roof stands on, at its count (dirt 5)");
+  for (const call of calls.filter((entry) => entry.reserve_items !== undefined)) assert.deepEqual(call.reserve_items, HOUSE_RESERVE, "every kind the roof stands on, at its count (dirt 3; cobblestone not reserved: see HOUSE_RESERVE)");
   assert.deepEqual(callsHolding(calls, roofCells).filter((call) => call.reserve_items !== undefined), [], "no roof call, no call of the final check");
 });
 
@@ -831,10 +849,10 @@ test("a call refused or stopped for want of a route with the reserve is sent aga
     runtime.failNext.build_structure = failure;
     const result = await runStep(medievalStep(), contextFor(runtime, { building: { unfinished: null } }));
     const [first, second, third] = buildCalls(runtime);
-    assert.deepEqual(first!.reserve_items, ROOF_RESERVE, `${name}: the first call carries the reserve`);
+    assert.deepEqual(first!.reserve_items, HOUSE_RESERVE, `${name}: the first call carries the reserve`);
     assert.equal(second!.reserve_items, undefined, `${name}: sent again without it`);
     assert.deepEqual(second!.blocks, first!.blocks, `${name}: the same cells`);
-    assert.deepEqual(third!.reserve_items, ROOF_RESERVE, `${name}: the next call reserves again (once per call)`);
+    assert.deepEqual(third!.reserve_items, HOUSE_RESERVE,`${name}: the next call reserves again (once per call)`);
     assert.match(detailOf(result), PLANTED, `${name}: the stage went on, and the roof's check says the count`);
   }
 });
@@ -919,7 +937,9 @@ test("a house built from exactly its bill reaches its door: the cell under the d
   const result = await runStep(stepSchema.parse({ skill: "build", template: "medieval-small" }), contextFor(runtime));
   assert.equal(result.status, "done", detailOf(result));
   assert.match(detailOf(result), /^built a small medieval house/u);
-  const last = builds(runtime).at(-1)!.blocks;
-  assert.equal(last.at(-1)!.block_name, "oak_door", "the door is placed");
+  // The door is hung after the floor's call and the side walls' (stage 1, with the cell under it); the last call is the air-only finish, which bills nothing.
+  const doorCall = builds(runtime)[2]!.blocks;
+  assert.ok(doorCall.some((block) => block.block_name === "oak_door"), "the door is placed right after the floor and the side walls");
+  assert.equal(builds(runtime).at(-1)!.blocks.at(-1)!.block_name, "air", "the last call is the air-only finish");
   assert.equal(carried(runtime, "cobblestone"), 0, "all 16 cobblestone were used, none short");
 });

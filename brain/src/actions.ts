@@ -2,6 +2,7 @@ import { z } from "zod";
 import { BUILD_ROLES, describeMaterials, FACINGS, turnFacing } from "./building/blueprint.ts";
 import { PEN_SIZES, planPen } from "./building/pen.ts";
 import { wallLine } from "./building/plan.ts";
+import { starterUsage } from "./building/small-home.ts";
 import { STRUCTURE_IDS, STRUCTURE_NOUNS } from "./building/structures.ts";
 import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
@@ -23,8 +24,6 @@ const ignoreClaims = z.boolean().optional();
 
 /** The runtime's `collect_block` limit (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
 const MAX_COLLECT = 32;
-/** Blocks one `build` step lists as the materials of a house made of what is carried (the six structural parts). */
-export const MAX_LISTED_BLOCKS = 6;
 /** Kinds of items one `get_items` step fetches: a house needs six. */
 const MAX_GET_ITEMS = 8;
 /** Kinds of items one `drop_item` step drops (src/actions/drop-item/contract.ts). */
@@ -123,7 +122,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("equip"), item: minecraftId.optional(), best: z.literal(true).optional() })
     .refine((step) => (step.item === undefined) !== (step.best === undefined), { message: "equip takes item or best: true" }),
   z.strictObject({ skill: z.literal("sleep") }),
-  z.strictObject({ skill: z.literal("dig_shelter"), minutes: z.number().int().min(1).max(15).optional() }),
+  z.strictObject({ skill: z.literal("dig_shelter"), minutes: z.number().int().min(1).max(15).optional(), home: z.literal(true).optional() }),
   z.strictObject({ skill: z.literal("combat_stance"), stance: z.string().trim().min(1).max(40) }),
   z.strictObject({ skill: z.literal("hunt"), mob: minecraftId, drop: minecraftId, count: z.number().int().min(1).max(16).default(1) }),
   z.strictObject({
@@ -167,11 +166,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
     z: coordinate.optional(),
     /** The side the structure faces (a house's door looks out of it, a wall's start side), whatever side the player is on; a repeat step carries it. */
     facing: z.enum(FACINGS).optional(),
-    /**
-     * Other blocks than the template's for some roles (a full block for each but window, door, accent and railing; a door block for the door; window, accent and railing may be "air"): the house is temporary.
-     * Or a list of full blocks: code fills every structural part with them as full blocks (a house from what is carried).
-     */
-    materials: z.union([z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1)), z.array(z.string().min(1)).min(1).max(MAX_LISTED_BLOCKS)]).optional(),
+    /** Other blocks than the template's for some roles (a full block for each but window, door, accent and railing; a door block for the door; window, accent and railing may be "air"): the house is temporary. */
+    materials: z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1), { error: (issue) => (Array.isArray(issue.input) ? `materials is a map from a role to a block id, {"<role>":"<block id>"}, not a list` : undefined) }).optional(),
     /** The house is the bot's own (it was asked to build itself one, or it is for its own goal), not the asker's. */
     own: z.boolean().optional(),
     /** The player the house is for when it is not the one asking (a step a result gives keeps it). */
@@ -291,6 +287,9 @@ export const SKILL_NAMES = [
 /** The two fight skills of the default menu, named apart for the pvp-choices bench's arms. */
 export const FIGHT_SKILL_NAMES = ["fight_player", "call_off_fight"] as const satisfies readonly SkillName[];
 
+/** The reason a situation stops a step with: a hand-off's drop goes on under it to its answer; every other reason cuts it. */
+export const SITUATION_STOP = new DOMException("stopped for a situation", "AbortError");
+
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
 export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
   follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
@@ -302,7 +301,6 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
 
 /** The gates a new pen takes: the plan's own count (plan 2026-12-19-l6-review-b-fixes Task 13), never typed here. */
 const NEW_PEN_GATES = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).gates.length;
-
 /** The wall clause of the build line, present only when the registry holds a wall (plan 2026-11-29-build-engine-stages-order-registry-a1 T10). */
 function wallsUsage(templates: ReadonlyMap<string, Template>): string {
   const walls = [...templates.values()].filter((template) => template.structure === "wall");
@@ -324,7 +322,7 @@ function buildUsage(family: string, templates: ReadonlyMap<string, Template>): s
   const houses = own.length > 0
     ? `Your ${family} houses: ${own.map((template) => template.id).join(", ")}; ${details}${others.length > 0 ? ` ${lookup("Other")}` : ""}`
     : `You know no ${family} houses${others.length > 0 ? `; ${lookup("other")}` : "."}`;
-  return `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. ${houses} {"skill":"build","size":"<${CLASSIC_SIZES.join("|")}>"} is short for your own ${CLASSIC_SIZES.join(" or ")} house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: ${BUILD_ROLES.join(", ")}) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`;
+  return `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. ${houses} {"skill":"build","size":"<${CLASSIC_SIZES.join("|")}>"} is short for your own ${CLASSIC_SIZES.join(" or ")} house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: ${BUILD_ROLES.join(", ")}) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`;
 }
 
 /**
@@ -354,8 +352,8 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "protect_area": return `{"skill":"protect_area","player":"<username>","label":"<short name>"}  keep your own digging and placing out of another player's home: a 21 x 21 plot around where they stand; you can still walk there`;
     case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting another player's area, a box of yours that is no part of your land, or your home plot with no house, so you may dig and place blocks there again: what it protects can then be dug up; your other plots and boxes stay with their builds (a pen: pen do:"release"); another player's area is released only when they say so`;
     case "farm": return `{"skill":"farm","crop":"<item to plant>"}  make a crop farm like a player on a plot touching your land: leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; farming one of your farms again harvests what is ripe and replants it, then grows it with the crop item left, then, on an objective of your own, makes a new one close by (add "grow":false to only tend it): within ${FARM_RANGE} blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2"); a new farm somewhere else also takes "beside" and "side" of a place of the room line`;
-    case "build": return buildUsage(family, templates) + wallsUsage(templates);
-    case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for the house's own blocks, in place; every block needed must be carried first`;
+    case "build": return buildUsage(family, templates) + wallsUsage(templates) + starterUsage(family, templates);
+    case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap your home's swappable temporary parts (else your latest temporary house's) for the house's own blocks, in place: the roles listed, or all but a small home's door; carry every block first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;
     case "wait": return `{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)`;
@@ -426,7 +424,7 @@ export function describeStep(step: Step): string {
     case "eat": return `eat ${step.food}`;
     case "equip": return `equip ${step.best ? "best" : step.item}`;
     case "sleep": return "sleep";
-    case "dig_shelter": return step.minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${step.minutes} min if begun by day)`;
+    case "dig_shelter": return step.home === true ? (step.minutes === undefined ? "shut yourself in your small home until day" : `shut yourself in your small home (${step.minutes} min)`) : step.minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${step.minutes} min if begun by day)`;
     case "combat_stance": return `combat stance ${step.stance}`;
     case "hunt": return `hunt ${step.mob} for ${step.count} ${step.drop}`;
     case "level_area": return `level ${step.markers !== undefined ? `the zone between the ${step.markers} markers` : step.around !== undefined ? `${step.radius} blocks around ${step.around}` : `${step.x1} ${step.z1} to ${step.x2} ${step.z2}`}${step.y === undefined ? "" : ` at y ${step.y}`}${step.fill === undefined ? "" : `, filled with ${step.fill}`}`;
@@ -463,8 +461,7 @@ function describeStops(stops: z.infer<typeof stopWhen> | undefined): string {
 }
 
 /** ` with wall dirt, roof dirt` for the roles a build step gives other blocks; nothing without. */
-function describeMaterialChoice(materials: Partial<Record<(typeof BUILD_ROLES)[number], string>> | readonly string[] | undefined): string {
-  if (Array.isArray(materials)) return ` with ${materials.join(", ")}`;
+function describeMaterialChoice(materials: Partial<Record<(typeof BUILD_ROLES)[number], string>> | undefined): string {
   const entries = Object.entries(materials ?? {});
   return entries.length === 0 ? "" : ` with ${entries.map(([role, block]) => `${role} ${block}`).join(", ")}`;
 }

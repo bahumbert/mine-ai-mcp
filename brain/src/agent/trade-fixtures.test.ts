@@ -1,21 +1,79 @@
 // Helpers shared by the trade tests of this folder: a trading runtime, Theo's offer, an agent whose order rolls are scripted.
 import type { Agent, AgentOptions } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import { recall } from "../memory.ts";
+import { memoryNote, recall } from "../memory.ts";
 import type { Persona, Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
+import { newRelation } from "../relations/record.ts";
+import { standsAsTemporary } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
-import { agentFor, noChanceTalkSettings, others, say, talkOptions } from "./agent-fixtures.test.ts";
+import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { agentFor, clockUntil, noChanceTalkSettings, others, say, talkOptions } from "./agent-fixtures.test.ts";
 
 export const MIN = 60_000;
+
+type ShareInside = { startedAt: number; memory: { times: { activity: string; purpose: string; ended: string; minutes: number }[] } };
+/** The agent has been up `sinceStart` minutes and spent `minutes` of them on trading steps that ended `endedAgo` minutes ago. */
+export function tradedFor(agent: Agent, sinceStart: number, minutes: number, endedAgo = 0): void {
+  const inside = agent as unknown as ShareInside;
+  inside.startedAt = Date.now() - sinceStart * MIN;
+  inside.memory.times.push({ activity: "trading", purpose: "trading", ended: new Date(Date.now() - endedAgo * MIN).toISOString(), minutes });
+}
 export const ACCEPT = { spoken_to: ["Ayla"], asks: "", language: "English", say: "Deal.", route: "talk", request: "", trade: { action: "accept", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" } };
 
-/** A runtime with Theo two blocks away and 10 bread carried, for the trade tests. */
+/**
+ * A runtime with Theo two blocks away and 10 bread carried, for the trade tests. It is armed: with no weapon no trade is
+ * put beside the need for one.
+ */
 export function tradingRuntime(): FakeRuntime {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }], combat: ARMED };
   return runtime;
+}
+
+export const ARMED = { melee: "stone_sword", bow: null, arrows: 0, shield: null };
+
+/** Where the small home of {@link smallHomeNote} has its door. */
+export const HOME_DOOR = { x: 0, y: 64, z: 2 };
+
+/**
+ * The memory note of a small home of the bot's own at {@link HOME_DOOR}, recalled at start: with no door hung, or
+ * (`signed`) with its door hung and its sign claimed.
+ */
+export function smallHomeNote({ signed = false } = {}) {
+  const claim = { position: { x: 0, y: 64, z: 1 }, facing: "north" as const, attach: "ground" as const, placed: true };
+  const house = { ...UNHUNG_HOME, ...(signed && { materials: {}, hung: true, claim }) };
+  return memoryNote({ kind: "home", home: { name: "home", door: HOME_DOOR, facing: "north", dimension: "overworld", min: { x: -2, y: 64, z: 2 }, max: { x: 2, y: 67, z: 6 }, house } });
+}
+
+const UNHUNG_HOME = { template: "small-home-europe", family: "europe", door: HOME_DOOR, facing: "north" as const, materials: { wall: "dirt", roof: "dirt" }, starter: true };
+
+/** The home of {@link smallHomeNote} as it stands with no door: walls and roof full, the doorway open. */
+export function standingSmallHome(runtime: FakeRuntime): void {
+  standsAsTemporary(runtime, UNHUNG_HOME);
+  for (const y of [HOME_DOOR.y, HOME_DOOR.y + 1]) runtime.world.set(`${HOME_DOOR.x},${y},${HOME_DOOR.z}`, "air");
+}
+
+/**
+ * Shuts the bot in the small home of {@link smallHomeNote}: it stands inside, both doorway cells filled, and a dig
+ * clears its cell. The answer fills the doorway again.
+ */
+export function shutInSmallHome(runtime: FakeRuntime): () => void {
+  const close = () => { for (const y of [64, 65]) runtime.world.set(`0,${y},${HOME_DOOR.z}`, "dirt"); };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: HOME_DOOR.z + 1.5 } };
+  runtime.succeedEffects.raw_action = (input) => { if (input.operation === "dig") runtime.world.set(`${Number(input.x)},${Number(input.y)},${Number(input.z)}`, "air"); };
+  close();
+  return close;
+}
+
+/** A relation note of each `name` as a bot it has talked with, for `runtime.notes`: recalled at start. */
+export const acquaintanceNotes = (...names: string[]) => names.map((name) => memoryNote({ kind: "relation", relation: { ...newRelation(name, Date.now(), 0), talkedAt: Date.now() } }));
+
+/** The `call`th goal input, once it is asked. */
+export async function goalCall(clock: FakeClock, planner: { readonly requests: readonly unknown[] }, call = 1): Promise<string> {
+  await clockUntil(clock, () => planner.requests.length >= call, 90_000);
+  return JSON.stringify(planner.requests[call - 1]);
 }
 
 /** The relation notes of the runtime, newest first, read back the way a restart does. */
@@ -25,6 +83,9 @@ export function savedRelations(runtime: FakeRuntime) {
 
 /** The objectives the agent took on, as `<requester or own>: <text>`, from its journal. */
 export const takenObjectives = (events: BrainEvent[]): string[] => events.flatMap((event) => (event.kind === "objective" && event.event === "taken" ? [`${event.requester ?? "own"}: ${event.text}`] : []));
+
+/** How each objective whose text starts "ask " ended, as `<outcome>: <detail>`, from the agent's journal. */
+export const tradeFinished = (events: BrainEvent[]): string[] => events.flatMap((event) => (event.kind === "objective" && event.event === "finished" && event.text.startsWith("ask ") ? [`${event.outcome}: ${event.detail}`] : []));
 
 /** An agent whose first impression of everyone is `rated` and whose rolls on an order come out as `rolls` in turn (the last one repeats); `rolled.count` is how often it was asked. */
 export function moodyAgent(t: Parameters<typeof agentFor>[0], runtime: FakeRuntime, rated: number, rolls: number | number[], persona: Partial<Persona> = {}, options: Partial<AgentOptions> = {}) {

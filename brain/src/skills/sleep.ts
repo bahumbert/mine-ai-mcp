@@ -116,6 +116,7 @@ async function shelterWithBed(context: SkillContext): Promise<SkillResult> {
     signal: context.signal,
     areas: withoutOwnPlots(context.areas ?? [], context.self),
     needed: context.needed?.(snapshot),
+    owed: context.owed,
     alive: context.alive,
     dayCame: async () => !(await shelterNight(context.runtime)),
     onHole: context.rememberShelter,

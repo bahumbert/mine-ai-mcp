@@ -11,6 +11,11 @@ export function describeLacks(wanted: Iterable<string>, inventory: BotSnapshot["
   return [...wanted].filter((item) => carriedOf(inventory, item) === 0);
 }
 
+/** The wanted items carried short of their count: what giving away would only have to be got again. */
+export function describeShort(wanted: ReadonlyMap<string, number>, inventory: BotSnapshot["inventory"]): string[] {
+  return [...wanted].filter(([item, count]) => carriedOf(inventory, item) < count).map(([item]) => item);
+}
+
 export interface RefusedTrade {
   readonly mind: Pick<Mind, "chat">;
   /** The chat input the first reply answered, with the relations block it was given. */
@@ -52,9 +57,14 @@ export function restatedLine(t: Trade, d: TradeDecision): string {
 }
 
 /** The reply without its trade: the rest of the line stands. */
-export function withoutTrade(decision: ChatDecision): ChatDecision {
+function withoutTrade(decision: ChatDecision): ChatDecision {
   const { trade: _removed, ...rest } = decision;
   return rest;
+}
+
+/** The reply without a trade that restates `t`; a done `t` is named on it, so its request is not taken as an order. */
+export function withoutRestatedTrade(decision: ChatDecision, t: Trade): ChatDecision {
+  return { ...withoutTrade(decision), ...(t.state === "done" && { restatesDone: t.id }) };
 }
 
 /**
@@ -71,7 +81,7 @@ export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade>
   const restated = o.trades.restatement(o.first.trade, o.speaker, { afterRefusal: true, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
   if (restated !== undefined) {
     o.log(restatedLine(restated, o.first.trade));
-    return { decision: withoutTrade(o.first), snapshot: world };
+    return { decision: withoutRestatedTrade(o.first, restated), snapshot: world };
   }
   o.log(`  trade refused: ${reason}; sent back once`);
   const block = `${o.input.relations?.block ?? ""}
@@ -86,7 +96,8 @@ The trade in your last reply was refused: ${reason}. Answer again; leave "trade"
   // A re-answer that re-states a trade is dropped without the refusal text; the first reply's trade still came to nothing.
   const restatedAgain = o.trades.restatement(second.trade, o.speaker, { afterRefusal: true, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
   o.log(restatedAgain === undefined ? `  trade refused again: ${again}; dropped` : `  trade refused again: the re-answer's ${second.trade.action} restates ${restatedAgain.id} (${restatedAgain.state}) with ${restatedAgain.partner}; dropped`);
-  return { decision: { ...withoutTrade(second), tradeDropped: true }, snapshot: later };
+  const bare = restatedAgain === undefined ? withoutTrade(second) : withoutRestatedTrade(second, restatedAgain);
+  return { decision: { ...bare, tradeDropped: true }, snapshot: later };
 }
 
 /** The items a running step is out to get (or the block it mines): its gains are its own work, never a partner's payment. */

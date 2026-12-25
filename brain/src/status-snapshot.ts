@@ -166,6 +166,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     foods: situation.inventory.foods,
     ...(situation.inventory.rawFood === undefined ? {} : { rawFood: situation.inventory.rawFood }),
     mobs: mobSpecies(situation.nearby.mobs),
+    ...(situation.nearby.hostiles === undefined ? {} : { hostiles: situation.nearby.hostiles }),
     players: situation.nearby.players,
     ...(situation.foes === undefined ? {} : { foes: situation.foes }),
     ...(situation.clock === undefined ? {} : { clock: situation.clock }),

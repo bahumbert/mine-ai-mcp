@@ -111,6 +111,36 @@ test("a collect that fails reports it", async () => {
   assert.equal(ended.outcome, "failed");
 });
 
+test("a collect the reflex cuts before anything came in is dropped as cut, no failure", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.pick_up_items = { status: "cancelled", error: "[HOSTILE_CONTACT] fight response for skeleton#9487 at 1,64,0 (6 blocks)." };
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), { kind: "collect", tradeId: "t", items: [{ item: "iron_ingot", count: 5 }] }));
+  assert.equal(ended.outcome, "dropped");
+  assert.equal(ended.cut, true);
+  assert.match(ended.detail, /^the pick-up of iron_ingot was cut: \[HOSTILE_CONTACT\]/u);
+});
+
+test("a collect the reflex refuses through its whole wait is dropped as cut, no failure", async () => {
+  // The body waits REFLEX_WAIT_MS on ACTION_BUSY before it returns the refusal: the refusal lasts, so the wait runs out.
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.refuseNext = { state: "refused", code: "ACTION_BUSY", error: "[ACTION_BUSY] body owner: hostile_reflex", activeActionId: null, unretrievedActionId: null, lasting: true };
+  const ended = handoffOutcome(await clock.settle(runHandoff(contextFor(runtime), { kind: "collect", tradeId: "t", items: [{ item: "iron_ingot", count: 5 }] }), 60_000));
+  assert.equal(ended.outcome, "dropped", ended.detail);
+  assert.equal(ended.cut, true);
+  assert.match(ended.detail, /^the pick-up of iron_ingot was cut: ACTION_BUSY/u);
+});
+
+test("a collect the reflex cuts after part of an item came in is done with what it picked", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.pick_up_items = { status: "cancelled", error: "[HOSTILE_CONTACT] fight response for skeleton#9487 at 1,64,0 (6 blocks).", effect: () => runtime.addItem("iron_ingot", 3) };
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), { kind: "collect", tradeId: "t", items: [{ item: "iron_ingot", count: 5 }] }));
+  assert.equal(ended.outcome, "done", ended.detail);
+  assert.equal(ended.cut, undefined);
+  assert.match(ended.detail, /picked up 3 iron_ingot/u);
+});
+
 const MIN = 60_000;
 const awaitTheo = { kind: "await", tradeId: "t", partner: "Theo" } as const;
 
@@ -681,7 +711,7 @@ function tossNobodySawTaken() {
   board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [] });
   board.post({ id: "t1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 1 }], get: table, first: "them", postedAt: 0 });
   const relations = new AgentRelations({
-    persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [],
+    persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
     journal: () => undefined, log: () => undefined, board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
   });
   return { relations, runtime, table, give: { kind: "give", tradeId: "t1", partner: "Theo", items: table } as const };
@@ -759,7 +789,7 @@ async function agreedPair(clock: FakeClock, o: { readonly told?: number | null; 
     const journal: (TradeEvent | RelationEvent)[] = [];
     const relations = new AgentRelations({
       persona: testPersona({ username: name }), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => handoffs.push(h),
-      isAgent: () => true, lacks: () => [], journal: (e) => journal.push(e), log: () => undefined, board, hearingRange: 32,
+      isAgent: () => true, lacks: () => [], shortOfObjective: () => [], journal: (e) => journal.push(e), log: () => undefined, board, hearingRange: 32,
       localized: o.localized === true, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, told: toldOf,
     });
     return { name, runtime, relations, handoffs, journal };
@@ -1077,6 +1107,29 @@ test("T9: a wait that tells its spot walks nowhere on its own, and tells the new
   assert.equal((await w.run()).status, "done");
   assert.equal(navigates(runtime), 1, "the one walk it was asked for");
   assert.deepEqual(spots, [0, 40]);
+});
+
+test("T9 B3: a waiter moved 3 blocks from the spot it told tells the new one, looking at most once per retake wait", async () => {
+  const runtime = new FakeRuntime();
+  let reads = 0;
+  const status = runtime.status.bind(runtime);
+  runtime.status = () => { reads += 1; return status(); };
+  // Where it stands from each second on: 2 blocks off, then 3, then 10.
+  const moves = new Map([[5, 2], [40, 3], [61, 10]]);
+  const spots: [number, number][] = [];
+  const fake = createFakeClock({ mode: "manual" });
+  const clock: Clock = {
+    now: fake.now,
+    sleep: async (ms, signal) => {
+      await fake.sleep(ms, signal);
+      const x = moves.get(fake.now() / 1_000);
+      if (x !== undefined) runtime.snapshot = { ...runtime.snapshot, position: spotAt(x) };
+    },
+  };
+  const w = waiting(runtime, null, { clock, maxMs: 2 * MIN, tellSpot: (at) => spots.push([fake.now() / 1_000, at.x]) });
+  assert.equal((await fake.settle(w.run(), 3 * MIN, 1_000)).status, "failed");
+  assert.deepEqual(spots, [[0, 0], [60, 3], [90, 10]]);
+  assert.equal(reads, 4, "one read for the first tell, then one each 30 s");
 });
 
 test("T9: a giver on its way moves the end of the wait to the pay-back time left", async () => {

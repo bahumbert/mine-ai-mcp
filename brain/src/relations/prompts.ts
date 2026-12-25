@@ -1,6 +1,6 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
-import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
+import type { AskAnswer, AskAnswerInput, ChatDecision, ChatInput, GistPartner, PickOfferInput, TradeDecision } from "../mind.ts";
 import type { BoardOffer } from "./board.ts";
 import { sideText } from "./items.ts";
 import type { Giver } from "./places.ts";
@@ -59,10 +59,22 @@ function youCarry(hold: OfferHold, count: number): string {
  * says how far the speaker is by the place it told, when it told one: it goes after the last sentence.
  */
 export function offerLine(speaker: string, offer: BoardOffer, hold: (item: string) => OfferHold, away?: string): string {
+  const { terms, short } = offerTerms(offer, hold);
+  const last = short ? 'You cannot pay this now. Put your answer in "trade": decline, or propose your own.' : 'Put your answer in "trade": accept, decline, or propose your own.';
+  return `${speaker} has offered you a trade that waits for your answer: ${terms}. ${last}${away === undefined ? "" : ` ${away}`}`;
+}
+
+/** The line of one yes to my ask, for the pick: an offer's terms, with no "trade" field to answer in. */
+export function pickLine(speaker: string, offer: BoardOffer, hold: (item: string) => OfferHold): string {
+  const { terms, short } = offerTerms(offer, hold);
+  return `${speaker}: ${terms}.${short ? " You cannot pay this now." : ""}`;
+}
+
+/** Each side of an offer made to me and who gives first; `short`: I cannot pay my side now. */
+function offerTerms(offer: BoardOffer, hold: (item: string) => OfferHold): { readonly terms: string; readonly short: boolean } {
   const youGive = offer.get.length === 0 ? "nothing" : offer.get.map(({ item, count }) => `${count} ${item} (${youCarry(hold(item), count)})`).join(", ");
   const short = offer.get.some(({ item, count }) => hold(item).free < count);
-  const last = short ? 'You cannot pay this now. Put your answer in "trade": decline, or propose your own.' : 'Put your answer in "trade": accept, decline, or propose your own.';
-  return `${speaker} has offered you a trade that waits for your answer: they give ${sideText(offer.give) || "nothing"}, you give ${youGive}, ${offerGiver(offer)} first. ${last}${away === undefined ? "" : ` ${away}`}`;
+  return { terms: `they give ${sideText(offer.give) || "nothing"}, you give ${youGive}, ${offerGiver(offer)} first`, short };
 }
 
 /** Who gives first in an offer on the board: its `first` is from the proposer's view, so `me` is the speaker. */
@@ -94,6 +106,52 @@ export function parseTrade(raw: unknown): TradeDecision | null {
   if (swaps && (first === undefined || (give.length === 0 && get.length === 0))) return null;
   return { action, give, get, first: first ?? "me" };
 }
+
+/** The system prompt of an answer to an ask to anyone: the character's own prompt (`persona`), then the call's own few lines. */
+export function askAnswerPrompt(persona: string): string {
+  return `${persona}
+
+Someone asks everyone for a trade, and you are asked whether you want it. Answer yes only if you want this trade; otherwise you say nothing.
+Reply with only a JSON object {"yes": true, "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them"}, or {"yes": false}.
+"give" is what you hand over and "get" what you receive, from your side: item ids (as in "Inventory") with counts of 1 to ${MAX_COUNT}, at most ${MAX_SIDE_ENTRIES} entries each. You cannot hand over what you do not carry. "first" says who hands over first, you or them.`;
+}
+
+/** The request of that call: the ask, how far the asker is, the record of them, the bag and what the objective lacks. */
+export function describeAsk(input: Pick<AskAnswerInput, "asker" | "want" | "offer" | "bag" | "lacks" | "opinion" | "where">): string {
+  const totals = new Map<string, number>();
+  for (const stack of input.bag) totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
+  const offer = input.offer.length === 0 ? "" : `; I can give ${sideText(input.offer)}`;
+  return [
+    `${input.asker} asks everyone: I need ${input.want.join(", ")}${offer}.`,
+    input.where,
+    input.opinion,
+    `Inventory: ${totals.size === 0 ? "empty" : sideText([...totals].map(([item, count]) => ({ item, count })))}.`,
+    ...(input.lacks.length === 0 ? [] : [`Your current objective lacks: ${input.lacks.join(", ")}.`]),
+  ].join("\n");
+}
+
+const askAnswerSchema = z.object({ yes: z.boolean(), give: side.default([]), get: side.default([]), first: z.enum(["me", "them"]).default("me") });
+
+/** Reads the answer to an ask; anything else is sent back by the caller. */
+export const readAskAnswer = (json: unknown): AskAnswer => askAnswerSchema.parse(json);
+
+/** The system prompt of the asker's pick among the yeses: the character's own prompt, then the call's own few lines. */
+export function pickOfferPrompt(persona: string): string {
+  return `${persona}
+
+You asked everyone for a trade, and those below said yes. Pick the one offer you want to accept, or none of them.
+Reply with only a JSON object {"pick": "<name>"}, or {"pick": ""} to accept none.`;
+}
+
+/** The request of that call: what was asked for, then each yes with its terms, the record of its bot and how far it is. */
+export function describeOffers({ want, offers }: Pick<PickOfferInput, "want" | "offers">): string {
+  return [`You asked for: ${want.join(", ")}.`, ...offers.map(({ line, opinion, where }) => `${line}\n${opinion}\n${where}`)].join("\n\n");
+}
+
+const pickSchema = z.object({ pick: z.string() });
+
+/** Reads the pick's reply: the name it wrote, "" for none. */
+export const readPick = (json: unknown): string => pickSchema.parse(json).pick.trim();
 
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
 const words = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : []);

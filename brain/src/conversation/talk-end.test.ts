@@ -1,7 +1,13 @@
 // A talk that is over stays over (spec 2026-12-23-talk-ends): a closed partner's next line opens no record until the window passes.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { agentFor, clockUntil, onClock, others, say, type Scope, talkOptions, toAyla } from "../agent/agent-fixtures.test.ts";
+import { ACCEPT, ACCEPT_THEO, THEO_OFFER, tradingRuntime } from "../agent/trade-fixtures.test.ts";
 import type { GistInput, GistPartner, OpeningDecision, OpeningInput } from "../mind.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
+import { type BoardPeer, TradeBoard } from "../relations/board.ts";
+import type { Trade } from "../relations/types.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { ConversationBudget, ConversationController, type ControllerDeps, type ConversationEvent, type ConversationMemory, type OpenFacts } from "./controller.ts";
@@ -51,6 +57,8 @@ class Bot {
       speak: async (text, to) => { world.outbox.push({ from: name, to, text }); },
       journal: (event) => this.journal.push(event), memorize: (memory) => this.memories.push(memory), log: (line) => this.logs.push(line),
       history: () => [], isAgent: (other) => world.isAgent(other), ...(options.localized !== undefined && { localized: options.localized }),
+      offerWaitsFrom: (other) => world.offers.has(`${other}>${name}`),
+      tradeOver: (partner, sinceWallMs) => (world.tradesEnded.get(partner) ?? -Infinity) >= sinceWallMs,
       ...(options.relations === true && { relations: { blocksFor: () => [], openingLines: () => [], asked: () => {}, talked: () => {}, ended: (partners) => this.judged.push([...partners]) } }),
     };
     this.controller = new ConversationController(deps);
@@ -69,6 +77,10 @@ class World {
   readonly budget = new ConversationBudget(9);
   readonly outbox: Outgoing[] = [];
   readonly bots = new Map<string, Bot>();
+  /** `from>to` pairs with a proposal open on the trade board. */
+  readonly offers = new Set<string>();
+  /** Partner name to the wall time its trade ended, with nothing left to do between the two (the conversation's `tradeOver`). */
+  readonly tradesEnded = new Map<string, number>();
 
   constructor(names: readonly string[], private readonly agents: readonly string[] = names, options: WorldOptions = {}) {
     for (const name of names) this.bots.set(name, new Bot(name, this, options));
@@ -302,7 +314,7 @@ test("the carried ask is heard after the partner's goodbye", async () => {
   assert.equal(ayla.isMember("Theo"), true, "Ayla is still in the talk");
   ayla.carryIntent("Theo", TRADE_INTENT);
   assert.deepEqual(ayla.facts()?.intent, { ...TRADE_INTENT, partner: "Theo" }, "the carried ask is shown");
-  ayla.said(false, null);
+  ayla.said(false, null, undefined, () => true); // her reply asks Theo
   w.outbox.push({ from: "Ayla", to: ["Theo"], text: "Theo, 32 oak logs for iron?" });
   w.deliver(w.outbox.shift()!);
   assert.notEqual(theo.current, null, "the ask opens a talk at Theo");
@@ -391,3 +403,265 @@ test("a restarted bot opens as before: the partner's line opens a talk after a r
   ayla.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
   assert.notEqual(ayla.current, null, "a recalled talk blocks nothing");
 });
+
+/** Theo says goodbye to Ayla's line, so his talk with her is closed; then her offer to him is on the board. */
+async function offerAfterGoodbye(options: WorldOptions = {}): Promise<{ readonly w: World; readonly theo: ConversationController }> {
+  const w = new World(["Ayla", "Theo"], undefined, options);
+  const theo = w.bot("Theo").controller;
+  theo.heard("Ayla", "Theo, iron?", ["Theo"], "chat");
+  theo.said(true);
+  await w.settle();
+  w.offers.add("Ayla>Theo");
+  return { w, theo };
+}
+
+test("an offer after a goodbye gets one line through: five counter-offers end", async () => {
+  const { w, theo } = await offerAfterGoodbye();
+  theo.heard("Ayla", "Theo, 10 bread for 3 iron?", ["Theo"], "chat");
+  assert.notEqual(theo.current, null, "the offer line opens a talk");
+  theo.said(true);
+  await w.settle();
+  for (let i = 1; i <= 5; i += 1) {
+    w.clock.now += 5_000;
+    theo.heard("Ayla", `Theo, then ${10 - i} bread for 3 iron?`, ["Theo"], "chat");
+    assert.equal(theo.current, null, `counter-offer ${i} refused`);
+  }
+  assert.equal(w.refusals(), 5);
+});
+
+test("two bots that each say goodbye to each offer stop after one line each", async () => {
+  const w = new World(["Ayla", "Theo"]);
+  await goodbyeTalk(w);
+  w.offers.add("Ayla>Theo").add("Theo>Ayla");
+  w.outbox.push({ from: "Ayla", to: ["Theo"], text: "Theo, 10 bread for 3 iron?" });
+  const { decisions } = await w.pump(true, 10);
+  await w.settle();
+  assert.equal(decisions, 2, "one line let through at each");
+  assert.equal(w.outbox.length, 0);
+});
+
+test("the talk the offer line opened ends by silence, not a goodbye: the partner still gets no second offer line", async () => {
+  const { w, theo } = await offerAfterGoodbye();
+  theo.heard("Ayla", "Theo, 10 bread for 3 iron?", ["Theo"], "chat");
+  theo.said(false, "Ayla");
+  w.clock.now += 60_000;
+  await w.tickAll(5);
+  await w.settle();
+  assert.equal(theo.current, null, "ended by silence");
+  w.clock.now += 1;
+  theo.heard("Ayla", "Theo, 9 bread then?", ["Theo"], "chat");
+  assert.equal(theo.current, null, "refused: the offer line of this closed talk was used");
+});
+
+test("after the pair was quiet for the window, or after a deliberate opening, a later goodbye lets one offer line through again", async () => {
+  const resets = [
+    { name: "quiet for the window", reset: (w: World) => { w.clock.now += 60_000; } },
+    { name: "a deliberate opening", reset: (w: World) => { w.budget.noteOpening("Ayla", ["Theo"]); } },
+  ];
+  for (const { name, reset } of resets) {
+    const { w, theo } = await offerAfterGoodbye();
+    theo.heard("Ayla", "Theo, 10 bread for 3 iron?", ["Theo"], "chat");
+    theo.said(true);
+    await w.settle();
+    reset(w);
+    theo.heard("Ayla", "Theo, got a minute?", ["Theo"], "chat");
+    assert.notEqual(theo.current, null, `${name}: a new talk`);
+    theo.said(true);
+    await w.settle();
+    w.clock.now += 5_000;
+    theo.heard("Ayla", "Theo, 8 bread for 3 iron?", ["Theo"], "chat");
+    assert.notEqual(theo.current, null, `${name}: its goodbye lets one offer line through`);
+  }
+});
+
+test("with a chat distance an offer on the board lets no line through: no talk shows it", async () => {
+  const { theo } = await offerAfterGoodbye({ localized: true });
+  theo.heard("Ayla", "Theo, 10 bread for 3 iron?", ["Theo"], "chat");
+  assert.equal(theo.current, null);
+});
+
+/** Ayla in a talk with Theo that both have spoken in: her opening and his answer. */
+async function talkWithTheo(): Promise<{ readonly w: World; readonly ayla: ConversationController }> {
+  const w = new World(["Ayla", "Theo"]);
+  const ayla = w.bot("Ayla").controller;
+  assert.equal(await ayla.openSocial("Theo", at(10), facts([["Theo", 10]]), signal), true);
+  ayla.heard("Theo", "Ayla, here you are", ["Ayla"], "chat");
+  return { w, ayla };
+}
+
+/** One more line each way: hers, then Theo's. */
+function lineEachWay(ayla: ConversationController): void {
+  ayla.said(false, "Theo");
+  ayla.heard("Theo", "Ayla, thanks", ["Ayla"], "chat");
+}
+
+test("a talk whose trade is done says goodbye two lines later, unless an ask is not yet said", async () => {
+  const { w, ayla } = await talkWithTheo();
+  w.clock.now += 1_000;
+  w.tradesEnded.set("Theo", w.clock.now);
+  assert.equal(ayla.facts()?.sayGoodbye, false, "no line since the trade ended");
+  ayla.said(false, "Theo");
+  assert.equal(ayla.facts()?.sayGoodbye, false, "one line since");
+  ayla.heard("Theo", "Ayla, thanks", ["Ayla"], "chat");
+  assert.equal(ayla.facts()?.sayGoodbye, true, "two lines since");
+  ayla.carryIntent("Theo", TRADE_INTENT);
+  assert.equal(ayla.facts()?.sayGoodbye, false, "the carried ask is not yet said");
+  ayla.releaseIntent();
+  assert.equal(ayla.facts()?.sayGoodbye, true);
+});
+
+test("the look of a tick notes the trade's end, so the two lines count from there", async () => {
+  const { w, ayla } = await talkWithTheo();
+  w.tradesEnded.set("Theo", w.clock.now);
+  await ayla.tick(facts([["Theo", 10]]).snapshot, signal);
+  lineEachWay(ayla);
+  assert.equal(ayla.facts()?.sayGoodbye, true);
+});
+
+test("a trade that is no longer over clears the note: the two lines count again from the next end", async () => {
+  const { w, ayla } = await talkWithTheo();
+  w.tradesEnded.set("Theo", w.clock.now);
+  ayla.facts();
+  lineEachWay(ayla);
+  w.tradesEnded.delete("Theo");
+  assert.equal(ayla.facts()?.sayGoodbye, false, "a new offer or order is between them");
+  w.tradesEnded.set("Theo", w.clock.now);
+  assert.equal(ayla.facts()?.sayGoodbye, false, "counted anew");
+  lineEachWay(ayla);
+  assert.equal(ayla.facts()?.sayGoodbye, true);
+});
+
+interface AfterTrade {
+  readonly theoIsBot?: boolean;
+  /** What still stands between them after the trade ended. */
+  readonly left?: "offer" | "order";
+  readonly trade?: boolean;
+  /** How long before the talk began the trade ended; absent: it ends during the talk. */
+  readonly endedMsBeforeTalk?: number;
+  /** How the trade ended; absent: done. */
+  readonly ended?: Partial<Trade>;
+  /** A second, later-created trade of the partner, ended before the talk began. */
+  readonly laterTradeEndedBefore?: boolean;
+  /** A second proposal of hers that was declined after the first trade ended: it never was agreed. */
+  readonly declinedAfter?: boolean;
+}
+
+/** The second trade of the partner that {@link AfterTrade} asks for, over the ended one; null for none. */
+function secondTrade(o: AfterTrade, endedAt: number, startedWall: number): Partial<Trade> | null {
+  if (o.laterTradeEndedBefore === true) return { state: "cancelled", endedAt: startedWall - 1 };
+  return o.declinedAfter === true ? { state: "cancelled", agreedAt: null, endedAt: endedAt + 1 } : null;
+}
+
+/** A running Ayla whose talk with Theo began with their trade, which is then ended: two lines later, what her talk facts say. */
+async function sayGoodbyeAfterTrade(clock: FakeClock, scope: Scope, o: AfterTrade = {}): Promise<boolean | undefined> {
+  const board = new TradeBoard();
+  const { agent, chat, action } = agentFor(scope, tradingRuntime(), {}, talkOptions({ tradeBoard: board, otherAgents: o.theoIsBot === false ? others() : others("Theo") }));
+  const { relations, talks } = agent as unknown as { relations: AgentRelations; talks: ConversationController };
+  chat.reply(o.trade === false ? { ...toAyla, say: "Hi." } : ACCEPT_THEO);
+  await clock.settle(agent.handle(say("Theo", "Ayla, take the deal")), 60_000);
+  if (o.trade !== false) {
+    await clockUntil(clock, () => relations.book.trades()[0]?.state === "agreed");
+    const endedAt = o.endedMsBeforeTalk === undefined ? Date.now() : talks.current!.startedWall - o.endedMsBeforeTalk;
+    const second = secondTrade(o, endedAt, talks.current!.startedWall);
+    await relations.book.update("Theo", (r) => {
+      const ended = r.trades.map((trade) => ({ ...trade, state: "done" as const, endedAt, ...o.ended }));
+      const later = second === null ? [] : ended.map((trade) => ({ ...trade, id: `${trade.id}-later`, createdAt: trade.createdAt + 1, ...second }));
+      return { ...r, trades: [...ended, ...later] };
+    });
+  }
+  if (o.left === "offer") board.post(THEO_OFFER);
+  // The order's step is held back in the model, so the order stands on the stack while the talk is read.
+  const releaseStep = o.left === "order" ? action.hold() : undefined;
+  if (o.left === "order") {
+    chat.reply({ ...toAyla, say: "On it.", route: "act", request: "chop some oak logs" });
+    await clock.settle(agent.handle(say("Theo", "Ayla, chop some oak logs")), 60_000);
+  }
+  talks.facts();
+  lineEachWay(talks);
+  const asksGoodbye = talks.facts()?.sayGoodbye;
+  releaseStep?.();
+  return asksGoodbye;
+}
+
+const AFTER_TRADE: readonly (readonly [string, AfterTrade, boolean])[] = [
+  ["the trade with a bot ended during the talk", {}, true],
+  ["an offer of the partner waits", { left: "offer" }, false],
+  ["she works on an order of the partner", { left: "order" }, false],
+  ["the partner is a player", { theoIsBot: false }, false],
+  ["there was no trade", { trade: false }, false],
+  ["the trade ended before the talk", { endedMsBeforeTalk: 1 }, false],
+  ["the trade ended as the talk began", { endedMsBeforeTalk: 0 }, true],
+  ["the trade that ended last is an older one", { laterTradeEndedBefore: true }, true],
+  ["the partner broke the trade and still owes", { ended: { state: "broken", brokenBy: "them", received: [] } }, false],
+  ["I hold their payment for a trade that was cancelled", { ended: { state: "cancelled", received: [{ item: "iron_ingot", count: 5 }] } }, false],
+  ["a declined proposal came after the done trade", { declinedAfter: true }, false],
+];
+
+for (const [name, options, asked] of AFTER_TRADE) {
+  test(`the agent ${asked ? "asks" : "does not ask"} for a goodbye when ${name}`, onClock(async (clock, scope) => {
+    assert.equal(await sayGoodbyeAfterTrade(clock, scope, options), asked);
+  }));
+}
+
+/** A board partner that only listens: it holds no record, so the board just posts and answers its offers. */
+const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {} };
+
+test("a haggle in words after a declined proposal is told no goodbye", onClock(async (clock, scope) => {
+  const board = new TradeBoard();
+  board.join("Theo", LISTENING);
+  const { agent, chat } = agentFor(scope, tradingRuntime(), {}, talkOptions({ tradeBoard: board, otherAgents: others("Theo") }));
+  const { relations, talks } = agent as unknown as { relations: AgentRelations; talks: ConversationController };
+  chat.reply({ ...ACCEPT, say: "Theo, 5 bread for 5 iron?", trade: { ...ACCEPT.trade, action: "propose" } });
+  await clock.settle(agent.handle(say("Theo", "Ayla, what do you offer?")), 60_000);
+  await clockUntil(clock, () => relations.book.trades()[0]?.state === "proposed");
+  board.decline(relations.book.trades()[0]!.id, "Theo", "declined");
+  await clockUntil(clock, () => relations.book.trades()[0]?.state === "cancelled");
+  assert.equal(relations.book.trades()[0]!.agreedAt, null, "no trade was made");
+  talks.heard("Theo", "Ayla, five is too much for me", ["Ayla"], "chat");
+  assert.equal(talks.facts()?.sayGoodbye, false, "after his no");
+  talks.said(false, "Theo");
+  talks.heard("Theo", "Ayla, would you take 3 iron?", ["Ayla"], "chat");
+  assert.equal(talks.facts()?.sayGoodbye, false, "his counter in words is answered, not waved off");
+}));
+
+/**
+ * A group talk of Ayla with Theo and Cleo: the trade with Theo is done, then Cleo opens something with her (`open`). Two
+ * lines later, what her talk facts say, and what they say two lines after that of Cleo's is gone.
+ */
+async function goodbyeWithCleo(clock: FakeClock, scope: Scope, open: "offer" | "order"): Promise<{ readonly whileOpen: boolean | undefined; readonly afterIt: boolean | undefined }> {
+  const board = new TradeBoard();
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [...runtime.snapshot.players, { username: "Cleo", position: at(3) }] };
+  const { agent, chat, action } = agentFor(scope, runtime, {}, talkOptions({ tradeBoard: board, otherAgents: others("Theo", "Cleo") }));
+  const { relations, talks } = agent as unknown as { relations: AgentRelations; talks: ConversationController };
+  chat.reply(ACCEPT_THEO);
+  await clock.settle(agent.handle(say("Theo", "Ayla, take the deal")), 60_000);
+  await clockUntil(clock, () => relations.book.trades()[0]?.state === "agreed");
+  await relations.book.update("Theo", (r) => ({ ...r, trades: r.trades.map((trade) => ({ ...trade, state: "done" as const, endedAt: Date.now() })) }));
+  talks.heard("Cleo", "Ayla, I have 5 iron for your other bread", ["Ayla"], "chat");
+  // The order's step is held back in the model, so the order stands on the stack while the talk is read.
+  const releaseStep = open === "order" ? action.hold() : undefined;
+  if (open === "offer") board.post({ ...THEO_OFFER, id: "Cleo-Ayla-1", proposer: "Cleo" });
+  else {
+    chat.reply({ ...toAyla, say: "On it.", route: "act", request: "chop some oak logs" });
+    await clock.settle(agent.handle(say("Cleo", "Ayla, chop some oak logs")), 60_000);
+  }
+  talks.facts();
+  talks.said(false, "Cleo");
+  talks.heard("Cleo", "Ayla, so, deal?", ["Ayla"], "chat");
+  const whileOpen = talks.facts()?.sayGoodbye;
+  if (open === "offer") board.accept("Cleo-Ayla-1", "Ayla");
+  releaseStep?.();
+  const orders = agent as unknown as { openOrdersOf(name: string): number };
+  await clockUntil(clock, () => relations.tradeOpenWith("Cleo") === null && orders.openOrdersOf("Cleo") === 0);
+  talks.facts();
+  talks.said(false, "Cleo");
+  talks.heard("Cleo", "Ayla, bye then", ["Ayla"], "chat");
+  return { whileOpen, afterIt: talks.facts()?.sayGoodbye };
+}
+
+for (const open of ["offer", "order"] as const) {
+  test(`a group: Theo's trade is done, no goodbye while Cleo's ${open} is open, then one`, onClock(async (clock, scope) => {
+    assert.deepEqual(await goodbyeWithCleo(clock, scope, open), { whileOpen: false, afterIt: true });
+  }));
+}

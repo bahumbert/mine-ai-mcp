@@ -360,6 +360,24 @@ test("a levelling that fails for want of a tool holds no place and names no othe
   assert.deepEqual(rigged.runtime.areas.map((area) => area.plot?.kind), ["home"]);
 });
 
+test("a levelling that fails after ignore_claims names the see-to-that build with ignore_claims too", async () => {
+  const rigged = rig();
+  rigged.runtime.snapshot = { ...rigged.runtime.snapshot, inventory: [{ name: "oak_fence", count: 80 }, { name: "oak_fence_gate", count: 4 }] };
+  raise(rigged, -30, -20);
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, animal: "cow", side: "west", ignore_claims: true });
+  const result = await rigged.run(step, { claims: [EVERYWHERE] });
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /: see to that, then send pen do:"build","size":5,"animal":"cow","ignore_claims":true again$/u, detailOf(result));
+});
+
+test("a note that cannot be saved after ignore_claims with no animal names the build with ignore_claims too", async () => {
+  const rigged = rig();
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, ignore_claims: true });
+  const refused = await rigged.run(step, { claims: [EVERYWHERE], rememberPen: async () => false });
+  assert.equal(refused.status, "failed");
+  assert.match(detailOf(refused), /: nothing was built; send pen do:"build","size":5,"ignore_claims":true again$/u, detailOf(refused));
+});
+
 test("a stop while a place no survey judged turns uneven judges nothing: stopped, not held", async () => {
   const rigged = rig();
   rigged.survey.judged = () => false;
@@ -479,4 +497,20 @@ test("an unfinished pen under a claim is finished, with no second plot", async (
   assert.equal((await rigged.run(build(), { claims: [EVERYWHERE] })).status, "done");
   assert.equal(fenced(rigged, WEST_PEN), true);
   assert.equal(rigged.runtime.plotRequests.filter((request) => request.kind === "pen").length, 0, "no pen plot asked for");
+});
+
+test("a place that cannot be levelled after ignore_claims names the build with ignore_claims too", async () => {
+  const rigged = rig();
+  raise(rigged, -30, -20);
+  rigged.runtime.failNext.build_structure = { error: "[BUILD_STOPPED] The build stopped: no way there." };
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, animal: "cow", side: "west", ignore_claims: true });
+  const refused = await rigged.run(step, { claims: [EVERYWHERE] });
+  assert.match(detailOf(refused), /: send pen do:"build","size":5,"animal":"cow","ignore_claims":true again for another place$/u, detailOf(refused));
+});
+
+test("a note that cannot be saved after ignore_claims names the build with ignore_claims too", async () => {
+  const rigged = rig();
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, animal: "cow", side: "west", ignore_claims: true });
+  const refused = await rigged.run(step, { claims: [EVERYWHERE], rememberPen: async () => false });
+  assert.match(detailOf(refused), /: nothing was built; send pen do:"build","size":5,"animal":"cow","ignore_claims":true again$/u, detailOf(refused));
 });

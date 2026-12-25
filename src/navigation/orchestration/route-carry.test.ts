@@ -205,7 +205,7 @@ function pluggedPassage(rate = 20) {
   harness.server.onPacket("block_dig", (data) => { if (startsDig(data)) digs++; });
   const added = listenersAddedSince(harness.bot);
   const clientAdded = listenersAddedSince(harness.bot._client);
-  const go =(options: Partial<NavigateOptions> = {}) => runNavigation(navigator,
+  const go = (options: Partial<NavigateOptions> = {}) => runNavigation(navigator,
     { movements: WALKING, goal: exactBlockGoal({ x: 3, y: 63, z: 0 }), routeCarry: carry, searchLimits: { maximumRadius: 6 }, ...options });
   const run = (options: Partial<NavigateOptions> = {}) => clock.settle(go(options), 20_000);
   /** A route stopped as a knock stops it, at the dig's start packet. */

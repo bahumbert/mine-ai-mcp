@@ -16,6 +16,7 @@ import { parseStopWords } from "./stop-line.ts";
 import { loadPersona, type Persona, type Tier } from "./persona.ts";
 import { McpBotRuntime } from "./runtime-client.ts";
 import { TillFacts } from "./farming/site.ts";
+import { FixedGameData } from "./gathering/fixed-game-data.ts";
 
 const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
 
@@ -212,8 +213,9 @@ async function main(): Promise<void> {
   const localizedChat = readLocalizedChat(env);
   if (localizedChat !== undefined) console.log(`localized chat: talk carries ${localizedChat.range} blocks`);
   const minds = createMinds(bots.map((bot) => bot.persona), brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);
-  // What a till failed on is learned once for every character of the process.
+  // What a till failed on is learned once for every character of the process; the game's recipes and drops are read once.
   const soil = new TillFacts();
+  const gameData = new FixedGameData();
 
   const shutdown = new AbortController();
   process.once("SIGINT", () => shutdown.abort());
@@ -233,6 +235,7 @@ async function main(): Promise<void> {
         otherAgents,
         knownNames,
         soil,
+        gameData,
         everyone,
         speakerBudget,
         stopWords,

@@ -142,6 +142,7 @@ export class ModelQueue {
     let waitMs = 0;
     for (;;) {
       if (held !== null) {
+        options?.queued?.();
         try {
           await held;
         } catch (error) {
@@ -152,6 +153,10 @@ export class ModelQueue {
       const loan: Loan | null = mayBeTaken ? { agentId, lane: call.lane, back: new AbortController() } : null;
       if (loan !== null) this.loans.add(loan);
       try {
+        if (options?.granted !== undefined) {
+          options.granted();
+          signal.throwIfAborted();
+        }
         const reply = await model.complete(turns, loan === null ? signal : AbortSignal.any([signal, loan.back.signal]), options);
         return this.slots === null ? reply : { ...reply, waitMs };
       } catch (error) {

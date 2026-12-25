@@ -933,7 +933,7 @@ export function createMovementCatalogue(): MovementCatalogue {
         const { x: dx, z: dz } = direction;
         const column = approach.aim(context, dx, dz);
         // A panel on the side this move crosses bars it: no step up, no walk, no drop, no gap jump off that side.
-        if (!cells.openPanelNear ||!panelBars(cells, feet, dx, dz, 1)) ascend(context, column, movements);
+        if (!cells.openPanelNear || !panelBars(cells, feet, dx, dz, 1)) ascend(context, column, movements);
         const barred = cells.openPanelNear && panelBars(cells, feet, dx, dz, 0);
         if (!barred && !traverse(context, column, movements)) {
           const floating = swim(context, column, movements);
@@ -944,15 +944,15 @@ export function createMovementCatalogue(): MovementCatalogue {
             fall(context, column, movements);
           }
         }
-        if (!barred && (!cells.openPanelNear ||!panelBars(cells, feet, dx, dz, -1))) descend(context, dx, dz, movements);
-        if (!cells.openPanelNear ||!takeoffBars(cells, feet, dx, dz)) gapJumps(context, dx, dz, movements);
+        if (!barred && (!cells.openPanelNear || !panelBars(cells, feet, dx, dz, -1))) descend(context, dx, dz, movements);
+        if (!cells.openPanelNear || !takeoffBars(cells, feet, dx, dz)) gapJumps(context, dx, dz, movements);
       }
       for (const direction of DIAGONALS) {
         if (generation.policy.dive && waterOccupancy(view.blockAt, feet.x, feet.y, feet.z) === "submerged") continue;
         if (!diagonalClear(context, direction.x, direction.z)) continue;
         if (cells.openPanelNear && panelBars(cells, feet, direction.x, direction.z, 0)) continue;
         const column = approach.aim(context, direction.x, direction.z);
-        if (!cells.openPanelNear ||!panelBars(cells, feet, direction.x, direction.z, 1)) ascend(context, column, movements);
+        if (!cells.openPanelNear || !panelBars(cells, feet, direction.x, direction.z, 1)) ascend(context, column, movements);
         if (!traverse(context, column, movements) && !swim(context, column, movements)) {
           bridge(context, column, movements);
         }

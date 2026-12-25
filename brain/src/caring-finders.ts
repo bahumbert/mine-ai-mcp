@@ -1,19 +1,23 @@
 // Raw caring needs derived from the bot's observed condition.
 import { describePlaces } from "#src/world/sighting-words.js";
+import { HOME_SHELTER_FORM, SHELTER_FORM } from "./agent/situation-options.ts";
 import { animalsNearby } from "./animals-nearby.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import { hereClause, sitesClause, type HomeSite, type Surroundings } from "./building/site-survey.ts";
+import { moveInLine, noHouseLine, offerLine, type NormalHouseRead, type OldBed } from "./agent/normal-house-offer.ts";
 import { ENOUGH_FOOD_POINTS } from "./engine-settings.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { nearlyWorn } from "./carried-stack.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { STORAGE_FAMILY, carriesFamily } from "./inventory-room.ts";
+import { bedNeedFires } from "./bed-recipe.ts";
 import { fewerSince, type KnownPen, type PenCensus } from "./memory.ts";
-import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot, ItemCount, Position } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
 
-export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest" | "home_light";
+export { bedNeedFires };
+
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "home_door" | "home_sign" | "home_grow" | "home_move" | "home_bed" | "bed"| "chest" | "home_light";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
 /** One mob-sourced ingredient of a bed's recipe: its count, the first source (`from`) and the first source the bot can hunt now (`hunt`, or null). */
@@ -51,14 +55,41 @@ export interface HomeLightFacts {
   readonly lightBlock: string;
   readonly craft: string;
 }
+/**
+ * The small home a bot with no house of its own would start (a starter template): its full blocks, the carried ones it may
+ * use, and the site its step builds at (null: where the bot stands). Absent or null: the no-house hint names no step.
+ */
+export interface StarterFacts { readonly template: string; readonly blocks: number; readonly carried: number; readonly at: Position | null; readonly dig?: SiteDig | null }
+/**
+ * What a build at the bot's own ground digs first (`siteDig`): the blocks dug, over how many layers, and whether liquid
+ * there is filled first. Read at the bot's position, as the home line's step builds where it stands.
+ */
+export interface SiteDig { readonly blocks: number; readonly layers: number; readonly liquid: boolean }
+/**
+ * The bot's own small home (its record is a starter): the door and the sign it still needs, each as the item to get (null:
+ * nothing to get). The step builds at the home's door (`at`; null: where the bot stands).
+ */
+export interface SmallHomeFacts {
+  readonly template: string; readonly at: Position | null; readonly door: string | null; readonly sign: string | null;
+  /** The blocks still missing to shut its doorway tonight (0: enough carried); null or absent: the door line says nothing of tonight. */
+  readonly tonightShort?: number | null;
+  /** A wall or roof cell open tonight, with the build that fills it (`breachWords`): the shut-in is not offered. */
+  readonly openWall?: string;
+  /** A shut-in of it failed earlier tonight (`FailedSteps.homeShutInFailed`). */
+  readonly shutInFailed?: boolean;
+  /** The bag less what trades are owed, from which a part is hung; absent: the whole bag. */
+  readonly free?: BotSnapshot["inventory"];
+}
 export interface CaringFacts {
   readonly snapshot: BotSnapshot;
   readonly ownHome: boolean;
   readonly unfinished: boolean;
-  readonly smallHouse: OpportunityFacts["smallHouse"];
-  readonly carriedBlocks: OpportunityFacts["carriedBlocks"];
-  /** The cheap house from carried blocks, for the home hint (absent: the hint keeps its old text). */
-  readonly cheapHouse?: OpportunityFacts["cheapHouse"];
+  /** The small home a bot with no house would start (absent or null: the no-house hint has no step). */
+  readonly starter?: StarterFacts | null;
+  /** The step that finishes its own small home standing half built; with it the no-house hint offers no new one. */
+  readonly halfBuiltStep?: string | null;
+  /** The bot's own small home, when its record is a starter (absent or null: no door or sign hint). */
+  readonly smallHome?: SmallHomeFacts | null;
   readonly ranged: RangedSources | null;
   readonly prefersRanged?: boolean;
   readonly foodReserve?: number;
@@ -72,6 +103,12 @@ export interface CaringFacts {
   readonly chest?: ChestFacts | null;
   /** The home's light read (null or absent: no home or no read yet, no need). */
   readonly homeLight?: HomeLightFacts | null;
+  /** The normal house offer of a small home with its door and sign (null or absent: no offer line; spec D4). */
+  readonly normalHouse?: NormalHouseRead | null;
+  /** The finished house of her own to move into (null or absent: no move-in line; spec D4). */
+  readonly moveIn?: { readonly kind: string; readonly at: Position } | null;
+  /** Her respawn point is still the bed in the small home she moved out of (null or absent: no line; spec D4). */
+  readonly oldBed?: OldBed | null;
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
@@ -84,7 +121,7 @@ export function homeLightUrgency(interiorUncovered: number, areaUncovered: numbe
   if (interiorUncovered > 0) return HOME_LIGHT_URGENCY.inside;
   return areaUncovered > 0 ? HOME_LIGHT_URGENCY.area : 0;
 }
-const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, noWeapon: 0.77 /* estimate: a bot with no weapon by day, over the home, its door and the bed, under unworn armour (spec 2026-12-24-small-homes D5) */, bowBesideBlade: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, homeDoor: 0.75, homeSign: 0.65, homeGrow: 0.45 /* estimate: over the show line, under weapon and armour (spec D4) */, homeMove: 0.45, homeBed: 0.45 /* estimate, spec D4: as moving in */, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
 /** The armour slots of the status contract (`ARMOUR_SLOT_NAMES`, `src/actions/view-status/armour-next.ts`; the `armourNext` enum of `status-schema.ts`). */
 const ARMOUR_SLOTS: readonly string[] = ["head", "torso", "legs", "feet"];
 
@@ -101,13 +138,17 @@ const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap((st
     ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : [];
 });
 
+/** Whether it has a melee weapon to fight with: the combat read's, else a carried sword or axe. */
+function hasMelee({ combat, inventory }: BotSnapshot): boolean {
+  return combat ? combat.melee !== null : WEAPON_FAMILIES.some((family) => carriesFamily(inventory, family));
+}
+
 /** The reflex's melee weapon and the danger around it. */
 const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {
-  if (prefersRanged) return [];
-  const { combat, inventory } = snapshot;
-  if (combat ? combat.melee !== null : WEAPON_FAMILIES.some((family) => carriesFamily(inventory, family))) return [];
+  if (prefersRanged || hasMelee(snapshot)) return [];
+  const { combat } = snapshot;
   const bow = combat?.bow && combat.arrows === 0 ? `; your ${combat.bow} has no arrows` : "";
-  return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
+  return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.noWeapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
 };
 
 /** Whether a ranged stance (`preferred`) needs its supplies now: the snapshot has combat and the bow is missing or has fewer than ARROWS_LOW arrows. */
@@ -126,7 +167,8 @@ const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
   const arrowItem = sources?.arrow ? `get_items ${sources.arrow.item}${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "get more arrows";
   const bowItem = sources?.bow ? `; get_items ${sources.bow.item}${sources.bow.ingredients.length ? ` (from ${sources.bow.ingredients.join(", ")})` : ""}` : "";
   const text = bow === null ? `no bow: your stance prefers ranged${bowItem}; arrows (you carry ${arrows})${ingredients}${drops}` : `your ${bow} has ${arrows} arrows; ${arrowItem}${drops}`;
-  return [{ kind: "ranged", urgency: bow === null ? (nightDanger(snapshot) ? URGENCY.rangedNight : URGENCY.weapon) : URGENCY.lowArrows, basic: bow === null, text }];
+  const bowless = nightDanger(snapshot) ? URGENCY.rangedNight : hasMelee(snapshot) ? URGENCY.bowBesideBlade : URGENCY.noWeapon;
+  return [{ kind: "ranged", urgency: bow === null ? bowless : URGENCY.lowArrows, basic: bow === null, text }];
 };
 
 /** Missing first tools, using the runtime's families. */
@@ -179,6 +221,9 @@ export function smeltedPiece(snapshot: BotSnapshot): { readonly item: string; re
   return { item: piece.item, table: piece.table, smelt: piece.smelt };
 }
 
+/** Whether the gear it can craft, now or once smelted, has an armour piece. */
+export const craftsArmour = (snapshot: BotSnapshot): boolean => smeltedPiece(snapshot) !== null || (snapshot.gearCraftable ?? []).some((entry) => ARMOUR_SLOTS.includes(entry.slot));
+
 /** Ready-to-craft gear that beats what the bot wears or holds, and the first armour piece once smelted; the hand entry is the weapon need's while that need is found. Before a home an armour piece shows (spec armour-and-flight D2); other gear stays at 0.3. */
 const gearCraftable: CaringFinder = (facts) => {
   const weaponNeeded = weapon(facts).length > 0;
@@ -186,8 +231,7 @@ const gearCraftable: CaringFinder = (facts) => {
   const piece = smeltedPiece(facts.snapshot);
   if (!items.length && piece === null) return [];
   const list = items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
-  const armourPiece = piece !== null || items.some((entry) => ARMOUR_SLOTS.includes(entry.slot));
-  const beforeHome = armourPiece ? CARING_SHOW_AT : URGENCY.upgradeBeforeHome;
+  const beforeHome = craftsArmour(facts.snapshot) ? CARING_SHOW_AT : URGENCY.upgradeBeforeHome;
   const urgency = !facts.ownHome ? beforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable;
   if (piece === null) return [{ kind: "gear_craftable", urgency, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
   const smelted = `your ${piece.smelt.map(({ item, count }) => `${count} ${item}`).join(" and ")} are smelted: ${piece.item}${piece.table ? " (needs a crafting table)" : ""}`;
@@ -197,33 +241,94 @@ const gearCraftable: CaringFinder = (facts) => {
   return [{ kind: "gear_craftable", urgency, basic: false, text }];
 };
 
-/** A missing home and its available building materials. */
+/** The build step of a small home: its template, at the site's door when one is known (`at`), else where the bot stands. */
+function starterStep(template: string, at: Position | null): string {
+  return JSON.stringify({ skill: "build", template, own: true, ...(at === null ? {} : { x: at.x, y: at.y, z: at.z }) });
+}
+
+/** The small home's offer: with its full blocks carried, that and the step that builds it; short, the count, the fetch, then the step. */
+function starterClause({ template, at, blocks, carried, dig }: NonNullable<CaringFacts["starter"]>): string {
+  const step = starterStep(template, at);
+  const offer = carried >= blocks
+    ? `, and you carry the ${blocks} full blocks a small home takes (${carried} usable): ${step} builds it, for safe nights on land of your own`
+    : `: a small home takes ${blocks} full blocks of any kind, you carry ${carried}: fetch ${blocks - carried} more (soil or stone), then ${step}`;
+  return `${offer}${digClause(dig)}`;
+}
+
+/** What the build digs first, said after the offer when there is any (`SiteDig`); none for no dig, or none to dig. */
+function digClause(dig: SiteDig | null | undefined): string {
+  if (dig === undefined || dig === null || dig.blocks <= 0) return "";
+  return `; with no x y z it is built where you stand: ${dig.blocks} blocks are dug first over ${dig.layers} layers${dig.liquid ? ", and liquid there is filled first" : ""}`;
+}
+
+/**
+ * The no-house hint (spec 2026-12-24-small-homes D2): with no own house, finished or not, the small home's offer
+ * (`starterClause`). A small home already half built names only the step that finishes it. The head stays as it always
+ * was. A survey's best sites and the room around the bot follow.
+ */
 const home: CaringFinder = (facts) => {
-  if (facts.ownHome || facts.unfinished) return [];
-  const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
-  const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
+  if (facts.ownHome) return [];
   const sites = facts.homeSites ?? [];
-  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0])}${sitesClause(sites, facts.snapshot.position)}${hereClause(facts.homeHere ?? null)}` }];
+  const starter = facts.starter;
+  const offer = facts.halfBuiltStep ? `: your small home is half built, finish it with ${facts.halfBuiltStep}`
+    : starter === undefined || starter === null ? "" : starterClause(starter);
+  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${offer}${sitesClause(sites, facts.snapshot.position)}${hereClause(facts.homeHere ?? null)}` }];
 };
 
-/** The home hint's offer of a house from carried blocks: the ready step when they cover it, else the part they cannot. */
-function cheapHouseClause(cheap: OpportunityFacts["cheapHouse"], site: HomeSite | undefined): string {
-  if (cheap === undefined) return "";
-  if ("blocks" in cheap) {
-    // The step builds at the first known site's door when there is one (the survey), else where the bot stands.
-    const at = site === undefined ? {} : { x: site.door.x, y: site.door.y, z: site.door.z };
-    const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: cheap.blocks, ...at });
-    const door = cheap.door ? "" : `; it also takes 1 ${cheap.styleDoor} (you carry no door)`;
-    return `; a temporary house from what you carry: ${step} (improve_house swaps in your style's blocks later)${door}`;
-  }
-  const most = cheap.most === null ? "you carry no full block" : `your most: ${cheap.most.count} ${cheap.most.name}`;
-  return `; a temporary house takes one kind of full block per part: the ${cheap.role} alone takes ${cheap.need} (${most})`;
+/** How a small home gets a part: hung from what the bot carries, else fetched first. */
+function partStep({ snapshot }: CaringFacts, item: string, home: SmallHomeFacts): string {
+  const step = starterStep(home.template, home.at);
+  return carriedCount(home.free ?? snapshot.inventory, item) > 0 ? `you carry ${item}, hang it with ${step}` : `get_items ${item}, then ${step}`;
 }
 
-/** Whether the bed need is wanted: no bed carried and no bed respawn point. */
-export function bedNeedFires(snapshot: BotSnapshot): boolean {
-  return !carriesFamily(snapshot.inventory, "bed") && snapshot.respawn?.kind !== "bed";
+/**
+ * How the door line ends at night for a close small home: the shut-in step (with the plain dig when that step failed
+ * tonight), or the blocks it still lacks (spec D2a).
+ */
+function tonightClause({ tonightShort: short, openWall, shutInFailed }: SmallHomeFacts): string {
+  if (openWall !== undefined) return `; tonight ${openWall}`;
+  if (short === null || short === undefined) return "";
+  if (short > 0) return `; tonight you need ${short} more ${short === 1 ? "block" : "blocks"} to close it`;
+  return `; tonight ${HOME_SHELTER_FORM} closes it${shutInFailed === true ? ` (it failed earlier tonight: ${SHELTER_FORM} digs in instead)` : ""}`;
 }
+
+/** A small home with no door hung: the door (the one the bot can have), then the step (spec D2). */
+const homeDoor: CaringFinder = (facts) => {
+  const { smallHome } = facts;
+  if (!smallHome || smallHome.door === null) return [];
+  return [{ kind: "home_door", urgency: URGENCY.homeDoor, basic: false, text: `your small home has no door: ${partStep(facts, smallHome.door, smallHome)}${tonightClause(smallHome)}` }];
+};
+
+/** A small home with its door hung and no sign: the sign, then the step; nobody else knows the home is hers without one (spec D2). */
+const homeSign: CaringFinder = (facts) => {
+  const { smallHome } = facts;
+  if (!smallHome || smallHome.door !== null || smallHome.sign === null) return [];
+  return [{ kind: "home_sign", urgency: URGENCY.homeSign, basic: false, text: `your small home has no sign, so nobody else knows it is yours: ${partStep(facts, smallHome.sign, smallHome)}` }];
+};
+
+/** A small home's normal house: the houses it can build beside its land, or the best one's missing items (spec D4). */
+const homeGrow: CaringFinder = (facts) => {
+  const read = facts.normalHouse;
+  if (!read) return [];
+  const text = read.qualifying.length > 0 ? offerLine(read.qualifying, read.beside) : read.best ? noHouseLine(read.best) : null;
+  return text === null ? [] : [{ kind: "home_grow", urgency: URGENCY.homeGrow, basic: false, text }];
+};
+
+/** A finished house of her own: the move-in line, with the step that makes it her home (spec D4). */
+const homeMove: CaringFinder = (facts) => {
+  const move = facts.moveIn;
+  return move ? [{ kind: "home_move", urgency: URGENCY.homeMove, basic: false, text: moveInLine(move.kind, move.at) }] : [];
+};
+
+/** The bed left in the small home after the move: where she still respawns, and the steps that move the point (spec D4). */
+const homeBed: CaringFinder = (facts) => {
+  const old = facts.oldBed;
+  if (!old) return [];
+  const sleep = `{"skill":"sleep"} in your ${old.kind}`;
+  const fetch = old.item === null ? "get a bed of any colour with get_items" : JSON.stringify({ skill: "get_items", items: [{ item: old.item, count: 1 }] });
+  const step = old.carried ? `you carry a bed, ${sleep}` : `${fetch}, then ${sleep}`;
+  return [{ kind: "home_bed", urgency: URGENCY.homeBed, basic: false, text: `your bed is still in your small home at ${old.at.x} ${old.at.y} ${old.at.z}, so you still respawn there: ${step}` }];
+};
 
 /** One mob-sourced ingredient's clause: what is carried, what is loaded or was seen, and the hunt when it is worth it. */
 function bedMobClause({ item, count, from, hunt }: BedMobSource, carried: number): string {
@@ -239,7 +344,7 @@ const bed: CaringFinder = (facts) => {
   const { snapshot } = facts;
   if (!bedNeedFires(snapshot)) return [];
   const respawn = snapshot.respawn;
-  const location = respawn ? `; your respawn point is ${respawn.kind === "world_spawn" ? "world spawn" : "last wake"}${respawn.distance === null ? "" : ` ${respawn.distance} blocks away`}` : "";
+  const location = respawn ? `; your respawn point is ${respawn.kind === "world_spawn" ? "world spawn" : "where you last respawned"}${respawn.distance === null ? "" : ` ${respawn.distance} blocks away`}` : "";
   const recipe = facts.bed ? `; a ${facts.bed.item} takes ${facts.bed.ingredients.map(({ item, count }) => `${count} ${item}`).join(", ")}` : "";
   const mobs = facts.bed ? facts.bed.mobs.map((source) => `; ${bedMobClause(source, carriedCount(snapshot.inventory, source.item))}`).join("") : "";
   return [{ kind: "bed", urgency: URGENCY.home, basic: false, text: `you carry no bed${location}${recipe}${mobs}` }];
@@ -374,8 +479,13 @@ export function pensLine(pens: readonly KnownPen[], position: Position, now: num
   return `${pensHead(pens)}: ${parts.join(" | ")}${unshown > 0 ? ` | ${unshown} more pen${unshown === 1 ? "" : "s"}` : ""}`;
 }
 
-/** Finders in tie-break order. The bed comes before the home: where they tie, the bed text leads the shared house line (bench arm `bed-first`, plan 2026-12-13-l6fix-home-texts Task 2). */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, bed, home, chest, homeLight];
+/**
+ * Finders in tie-break order. The small home's door and sign come first, then the home line, then the bed: the home text
+ * leads the shared house line (plan 2026-12-24-small-homes Task 5, spec D5). The bed-first order was measured on the old
+ * house text (bench arm `bed-first`, plan 2026-12-13-l6fix-home-texts Task 2); the new order is for the trial of
+ * plan 2026-12-24-small-homes Task 13, with a bed bar and a house bar.
+ */
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, homeDoor, homeSign, home, homeGrow, homeMove, homeBed, bed, chest, homeLight];
 
 /** Find all needs in tie-break order. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {

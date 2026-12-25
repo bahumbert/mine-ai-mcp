@@ -12,7 +12,7 @@ const GIVE_ORDER = { say: "Fine.", route: "act", request: "give Theo 5 bread" };
 test("an order the roll turns down is not taken: the model is told before it answers, the log has the chance and the request", async (t) => {
   const runtime = tradingRuntime();
   const { agent, chat, logs, events } = moodyAgent(t, runtime, -8, 0.5);
-  chat.reply(GIVE_ORDER);
+  chat.reply(GIVE_ORDER, GIVE_ORDER); // a yes under the roll's refusal goes back once; the second stands
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You don't feel like doing what Theo asks right now \(you rate them -8\)\./u);
   assert.deepEqual(takenObjectives(events), []);
@@ -30,7 +30,8 @@ test("an order from a name the persona lists in authority is taken with no roll,
   assert.deepEqual(takenObjectives(events), ["Server: collect 16 oak_log"]);
   assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
   assert.equal(rolled.count, 0, "the listed name is not rolled");
-  chat.reply({ say: "No.", route: "later", request: "give Theo 5 bread" });
+  const no = { say: "No.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(no, no);
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
   assert.equal(rolled.count, 1, "a stranger is rolled");
   assert.ok(logs.includes("not taken: Theo rated -8, chance 27 %, rolled no (\"give Theo 5 bread\")"), logs.join("\n"));
@@ -71,7 +72,7 @@ test("three identical orders from a refused speaker: one roll, three 'not taken'
   planner.reply({ objective: "collect 16 oak_log" });
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
   await until(() => runtime.submitted.some((call) => call.tool === "collect_block"));
-  chat.reply(GIVE_ORDER, GIVE_ORDER, GIVE_ORDER);
+  chat.reply(...Array.from({ length: 6 }, () => GIVE_ORDER)); // each line's yes goes back once
   for (let i = 0; i < 3; i++) await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.equal(logs.filter((line) => line.startsWith("not taken: Theo rated -8")).length, 3);
   assert.equal(rolled.count, 1, "repeating the request does not roll again");
@@ -89,8 +90,10 @@ test("a later order refused by the roll is not queued behind the order being wor
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
   await agent.handle(say("Steve", "Ayla, collect 16 oak_log"));
   await until(() => runtime.submitted.some((call) => call.tool === "collect_block"));
-  chat.reply({ say: "Later.", route: "later", request: "give Theo 5 bread" });
+  const later = { say: "Later.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(later, later);
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
+  assert.equal(chat.requests.length, 3, "Theo's line was answered");
   assert.deepEqual(takenObjectives(events), ["Steve: collect 16 oak_log"]);
   assert.ok(!events.some((event) => event.kind === "objective" && event.event === "queued"), "not queued either");
 });

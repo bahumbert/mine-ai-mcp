@@ -32,9 +32,6 @@ const settled = (overrides: Partial<OpportunityFacts> = {}): OpportunityFacts =>
   farms: [farm({ tendedAt: minutesAgo(5) })],
   unfinished: null,
   ownHome: true,
-  houseShortfall: [],
-  smallHouse: [],
-  carriedBlocks: [],
   temporaryHouse: null,
   ...overrides,
 });
@@ -129,8 +126,6 @@ test("the drawn activities keep their seats: a farming lover's no-farm line is n
     ownHome: true,
     unfinished: { kind: "stone wall", structure: "wall", site: { door: { x: 30, y: 64, z: 2 }, facing: "north" }, part: 1 },
     snapshot: snapshot({ food: 10 }),
-    houseShortfall: [{ item: "oak_log", count: 22, activity: "woodcutting" }],
-    smallHouse: [{ role: "wall", count: 34 }],
     temporaryHouse: { door: { x: 4, y: 64, z: 2 }, roles: [{ role: "wall", block: "dirt", own: "oak_planks" }], shortfall: [{ item: "oak_planks", count: 34, activity: "woodcutting" }] },
     tradeNeeds: { items: ["iron_ingot"], partners: ["Theo"], offer: [{ item: "bread", count: 3 }] },
   });
@@ -156,10 +151,12 @@ test("caring lines come first, then the drawn activity's lines, at most six", ()
     assert.equal(found.filter((hint) => hint.activities.includes("farming")).length, 3);
   }
   const homeless = settled({ ownHome: false, farms: Array.from({ length: 8 }, (_, index) => farm({ centre: { x: index * 30, y: 63, z: 0 } })), snapshot: snapshot() });
-  const homeNeeds = caringNeeds({ snapshot: homeless.snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }, 1);
+  const homeNeeds = caringNeeds({ snapshot: homeless.snapshot, ownHome: false, unfinished: false, ranged: null }, 1);
   const found = findOpportunities(homeless, ["farming"], homeNeeds);
   assert.equal(found.length, 6);
-  assert.equal(found[0]?.text, homeNeeds.filter((need) => need.kind === "home" || need.kind === "bed").map((need) => need.text).join("; "));
+  // With no weapon the weapon line leads, then the house line (spec 2026-12-24-small-homes D5).
+  const lineOf = (...kinds: string[]) => homeNeeds.filter((need) => kinds.includes(need.kind)).map((need) => need.text).join("; ");
+  assert.deepEqual(found.slice(0, 2).map((hint) => hint.text), [lineOf("weapon"), lineOf("home", "bed")]);
   assert.equal(found[0]?.pressing, true);
 });
 
@@ -188,15 +185,6 @@ test("an unfinished house comes before having no home; a home's materials are on
   assert.deepEqual(texts(settled({ ownHome: false, unfinished })), ['(building) your unfinished small medieval house, door at 4 64 2: {"skill":"build","template":"medieval-small","x":4,"y":64,"z":2}'], "an old note without a template resumes the classic house of its kind");
   const staged = { kind: "rondavel", template: "rondavel", site: { door: { x: 1, y: 64, z: 2 }, facing: "north" as const }, part: 3, stage: 1, stages: 4, stageName: "walls" };
   assert.deepEqual(texts(settled({ ownHome: false, unfinished: staged })), ['(building) your unfinished rondavel (stage 2 of 4, walls), door at 1 64 2: {"skill":"build","template":"rondavel","x":1,"y":64,"z":2}']);
-  const shortfall = [
-    { item: "oak_log", count: 22, activity: "woodcutting" as const },
-    { item: "cobblestone", count: 16, activity: "mining" as const },
-    { item: "spruce_stairs", count: 42, activity: "crafting" as const },
-    { item: "glass_pane", count: 3, activity: "crafting" as const },
-  ];
-  assert.deepEqual(texts(settled({ ownHome: false, houseShortfall: shortfall })), [
-    "(building) a house of your own needs 22 more oak_log (cutting wood); 16 more cobblestone (mining); 42 more spruce_stairs, 3 more glass_pane (crafting)",
-  ]);
 });
 
 test("the gear hint names tools only and omits empty gear", () => {
@@ -217,18 +205,6 @@ test("opportunities read as one line each for the goal tier", () => {
   assert.equal(describeOpportunities([{ activities: ["crafting"], text: "you carry no bed" }, { activities: ["farming", "hunting"], text: "x" }]), "\n- (crafting) you carry no bed\n- (farming, hunting) x");
 });
 
-test("house shortfall stays guarded by own and unfinished houses", () => {
-  const smallHouse = [{ role: "foundation" as const, count: 16 }, { role: "floor" as const, count: 25 }, { role: "wall" as const, count: 34 }];
-  const carriedBlocks = [{ name: "dirt", count: 150 }, { name: "cobblestone", count: 64 }];
-  const houseShortfall = [{ item: "oak_planks", count: 34, activity: "woodcutting" as const }];
-  assert.deepEqual(texts(settled({ ownHome: false, smallHouse, carriedBlocks, houseShortfall })), [
-    "(building) a house of your own needs 34 more oak_planks (cutting wood)",
-  ]);
-  assert.deepEqual(texts(settled({ ownHome: false, smallHouse })), []);
-  assert.deepEqual(texts(settled({ ownHome: true, houseShortfall })), []);
-  assert.deepEqual(texts(settled({ ownHome: false, houseShortfall, unfinished: { kind: "small house", site: { door: { x: 0, y: 64, z: 0 }, facing: "north" }, part: 1 } })), ['(building) your unfinished small house, door at 0 64 0: {"skill":"abandon_house"}']); // no shipped template builds a "small house": the record can only be given up
-});
-
 test("a temporary house is a home: its temporary parts and what improving it needs are said, by work", () => {
   const temporaryHouse = {
     door: { x: 4, y: 64, z: 2 },
@@ -242,12 +218,26 @@ test("a temporary house is a home: its temporary parts and what improving it nee
   assert.deepEqual(texts(settled({ temporaryHouse: { ...temporaryHouse, roles: [] } })), []);
 });
 
+test("a temporary house's shortfall with no source seen near is said as not seen near, never as cannot be had (plan 2026-12-24-small-homes Task 6, note i)", () => {
+  const temporaryHouse = {
+    door: { x: 4, y: 64, z: 2 },
+    roles: [{ role: "wall" as const, block: "dirt", own: "oak_planks" }],
+    shortfall: [{ item: "oak_planks", count: 34, activity: "woodcutting" as const }],
+    notSeen: ["oak_planks"],
+  };
+  assert.deepEqual(texts(settled({ temporaryHouse })), [
+    "(building) your house at door 4 64 2 is temporary: wall dirt (the house's own: oak_planks)",
+    "(building) improving your house needs 34 more oak_planks (cutting wood)",
+    "(building) improving your house: not seen near: oak_planks; explore",
+  ]);
+});
+
 const NO_PEN = "you have no pen";
 
 const SIZE_BILL = `size ${PEN_SIZES.min} takes 22 fences and 2 fence gates`;
 const NO_HOUSE_PEN = `you have no pen yet, and a pen goes only by a house of your own, which you have not finished: build a house first, then pen (${SIZE_BILL})`;
 const NO_HOME_PEN = `you have no pen yet, and a pen goes only by a house of your own: set_home at your house first, then pen (${SIZE_BILL})`;
-const SHORT_PEN = `you have no pen yet: ${SIZE_BILL}, and you carry 3 fences and 1 fence gates (each of one kind); get_items fetches or makes the rest, then pen build size ${PEN_SIZES.min}; a pen keeps animals by your house to breed and cull for food`;
+const SHORT_PEN = `you have no pen yet: ${SIZE_BILL}, and you carry 3 fences and 1 fence gate (each of one kind); get_items fetches or makes the rest, then pen build size ${PEN_SIZES.min}; a pen keeps animals by your house to breed and cull for food`;
 const CARRIED_PEN = `you have no pen yet: you carry the 22 fences and 2 fence gates (each of one kind) size ${PEN_SIZES.min} takes; pen build size ${PEN_SIZES.min}; a pen keeps animals by your house to breed and cull for food`;
 
 test("no pen says what is missing when she has no house, no home record, parts short, or parts carried, with an animal near (plan 2026-12-23 r62-fixes T4, spec D4)", () => {
@@ -258,8 +248,10 @@ test("no pen says what is missing when she has no house, no home record, parts s
   assert.deepEqual(lineOf(settled({ pen: { made: false, animalNear: true, home: true, fences: 22, gates: 2 } })), [`(ranching) ${CARRIED_PEN}`]);
   // The carried bound needs both counts: one short of either is still short (adjacent cases, test-writing T10).
   const pen = (fences: number, gates: number) => settled({ pen: { made: false, animalNear: true, home: true, fences, gates } });
-  assert.deepEqual(lineOf(pen(22, 1)), [`(ranching) ${SHORT_PEN.replace("3 fences and 1 fence gates", "22 fences and 1 fence gates")}`]);
-  assert.deepEqual(lineOf(pen(21, 2)), [`(ranching) ${SHORT_PEN.replace("3 fences and 1 fence gates", "21 fences and 2 fence gates")}`]);
+  assert.deepEqual(lineOf(pen(22, 1)), [`(ranching) ${SHORT_PEN.replace("3 fences and 1 fence gate", "22 fences and 1 fence gate")}`]);
+  assert.deepEqual(lineOf(pen(21, 2)), [`(ranching) ${SHORT_PEN.replace("3 fences and 1 fence gate", "21 fences and 2 fence gates")}`]);
+  // A count of one takes the singular: "1 fence", "1 fence gate" (the carried counts read the same way as the bill's).
+  assert.deepEqual(lineOf(pen(1, 2)), [`(ranching) ${SHORT_PEN.replace("3 fences and 1 fence gate", "1 fence and 2 fence gates")}`]);
 });
 
 test("no pen offers nothing once a pen is made, or with no animal near, or with no pen fact (plan 2026-12-23 r62-fixes T4, spec D4)", () => {
@@ -411,6 +403,53 @@ test("a trade need with nothing to offer says nothing of what is carried; with o
     "trade for oak_log you could not get: ask Theo what they would want for it",
     "trade for oak_log you could not get: ask Theo what they would want for it (you carry 1 bread)",
   ]);
+});
+
+const HINT = {
+  wants: [
+    { item: "iron_ingot", count: 3, reason: "you could not get it" },
+    { item: "oak_log", count: 20, reason: "you hate cutting wood" },
+    { item: "coal", count: 2, reason: "you could not get it" },
+  ],
+  ask: [
+    { name: "Cleo", opinion: "you like Cleo", away: 42, talkedMinutes: 3, has: "bread x3, coal", said: ["bread", "coal"] },
+    { name: "Theo", opinion: "you dislike Theo", away: null, talkedMinutes: 12, has: "", said: [] },
+  ],
+  offer: [{ item: "bread", count: 10 }],
+};
+const tradeText = (tradeHint: NonNullable<OpportunityFacts["tradeHint"]>) => findOpportunities(settled({ tradeHint })).map((found) => found.text);
+
+test("the trade hint says what is missing and why, whom to ask with each opinion and place, and what could be given", () => {
+  assert.deepEqual(tradeText(HINT), ["trade for 3 iron_ingot, 2 coal (you could not get it), 20 oak_log (you hate cutting wood): ask Cleo (you like Cleo; 42 blocks away, talked 3 min ago; they said they have bread x3, coal; not known whether they have iron_ingot, oak_log), Theo (you dislike Theo; out of sight, talked 12 min ago; not known whether they have iron_ingot, oak_log, coal); you could give 10 bread"]);
+  const [found] = findOpportunities(settled({ tradeHint: HINT }));
+  assert.deepEqual([found?.activities, found?.pressing], [["trading"], true]);
+});
+
+test("an acquaintance that said nothing of the wanted item says so; four things said with the wanted one the oldest is not called unknown", () => {
+  const wants = [{ item: "oak_log", count: 20, reason: "you hate cutting wood" }];
+  const cleo = { name: "Cleo", opinion: "you like Cleo", away: 42, talkedMinutes: 3, has: "", said: [] };
+  const [unknown] = tradeText({ wants, ask: [cleo], offer: [] });
+  assert.match(unknown!, /talked 3 min ago; not known whether they have oak_log\)/u);
+  const [known] = tradeText({ wants, ask: [{ ...cleo, has: "oak_log", said: ["oak_log"] }], offer: [] });
+  assert.doesNotMatch(known!, /not known/u);
+  const [four] = tradeText({ wants, ask: [{ ...cleo, has: "bread x3, coal, dirt", said: ["oak_log", "bread", "coal", "dirt"] }], offer: [] });
+  assert.doesNotMatch(four!, /not known/u);
+  assert.match(four!, /they said they have bread x3, coal, dirt\)/u);
+});
+
+test("the trade hint with nothing to offer says nothing of giving; with nothing wanted or nobody to ask there is none", () => {
+  assert.match(tradeText({ ...HINT, offer: [] })[0]!, /out of sight, talked 12 min ago; not known whether they have iron_ingot, oak_log, coal\)$/u);
+  assert.deepEqual(tradeText({ ...HINT, wants: [] }), []);
+  assert.deepEqual(tradeText({ ...HINT, ask: [] }), []);
+});
+
+test("the trade hint leaves the house, weapon, armour, tool and food lines byte-equal", () => {
+  const needs: WeightedNeed[] = (["weapon", "food", "armour_unworn", "tools"] as const).map((kind) => ({ kind, urgency: 1, weighted: 1, basic: true, shown: true, text: `need ${kind}` }));
+  const facts = settled({ temporaryHouse: { door: { x: 0, y: 64, z: 2 }, roles: [{ role: "wall", block: "dirt", own: "oak_planks" }], shortfall: [] } });
+  const without = findOpportunities(facts, ["building"], needs);
+  const withHint = findOpportunities({ ...facts, tradeHint: HINT }, ["building"], needs);
+  assert.deepEqual(withHint.filter((found) => !found.activities.includes("trading")), without);
+  assert.equal(without.length, 5);
 });
 
 test("without trade needs the opportunities are as before", () => {

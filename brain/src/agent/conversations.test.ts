@@ -1,15 +1,18 @@
 // Tests of agent conversations: opening, groups, closing, orders ending them, status reads, requests from members.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import { LlmMind } from "../llm-mind.ts";
+import { ModelQueue } from "../model-queue.ts";
 import { ConversationBudget, type ConversationController } from "../conversation/controller.ts";
 import type { ControllerDeps } from "../conversation/types.ts";
 import type { Inbox } from "../inbox.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { acquaintance, newRelation, parseRelationNote, relationNote } from "../relations/record.ts";
-import { FakeRuntime, testPersona, until } from "../testing.ts";
-import { agentFor, clockedAgentFor, clockUntil, heardOnce, noChanceTalkSettings, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
+import { controlledModel, FakeRuntime, ScriptedModel, testPersona, until } from "../testing.ts";
+import { agentFor, clockedAgentFor, clockUntil, heardOnce, noChanceTalkSettings, onClock, others, say, talkOptions, toAyla, type Scope } from "./agent-fixtures.test.ts";
+import { tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("another agent's line is still ignored outside a conversation, and always without conversations", async (t) => {
   const runtime = new FakeRuntime();
@@ -253,6 +256,56 @@ test("an order ends a social conversation: its follow step is aborted, the order
   assert.match(action.requests[0]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u);
 });
 
+/**
+ * Ayla about to chat with Vex, next to her, while a reply to another bot holds the model queue's one bot chat slot until
+ * `free()`. Her chat and goal calls go through the queue.
+ */
+function chatSlotHeld(clock: FakeClock, scope: Scope) {
+  const queue = new ModelQueue({ slots: 3, chatSlots: 1, file: null });
+  const holder = controlledModel("holder");
+  void queue.track(holder.model, "Theo").complete([{ role: "system", content: "a reply" }], new AbortController().signal, { lane: "chat", priority: 2 });
+  const chat = new ScriptedModel("chat");
+  const planner = new ScriptedModel("planner");
+  const action = new ScriptedModel("action");
+  const mind = new LlmMind({ chat: queue.track(chat, "Ayla"), planner: queue.track(planner, "Ayla"), action: queue.track(action, "Ayla") });
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 3, y: 64, z: 0 } }] };
+  const { agent, stop } = clockedAgentFor(clock, runtime, { goal: "Live well and be friendly.", settings: noChanceTalkSettings() },
+    talkOptions({ mind, otherAgents: others("Vex"), conversations: { budget: new ConversationBudget(2), modelFree: () => queue.freeFor("Ayla") } }));
+  scope.after(async () => { await stop(); });
+  planner.reply({ objective: "go and chat with Vex", for: "socialising" });
+  return { agent, runtime, queue, chat, action, free: () => holder.settle(0) };
+}
+
+const WALK_WITH_ME = { open: true, to: ["Vex"], topic: "the village", length: "short", say: "Vex! Walk with me?" };
+
+test("a social opening that finds the model busy is said when a slot frees", onClock(async (clock, scope) => {
+  const t = chatSlotHeld(clock, scope);
+  t.chat.reply(WALK_WITH_ME);
+  await clockUntil(clock, () => t.queue.waiting() === 1);
+  await clock.advance(20_000);
+  assert.deepEqual(t.runtime.said, [], "still waiting for its slot");
+  t.free();
+  await clockUntil(clock, () => t.runtime.said.length > 0);
+  assert.deepEqual(t.runtime.said, ["Vex! Walk with me?"]);
+}));
+
+test("an order given while the social opening waits for a slot runs at once, the queued call dropped, the chat said after it", onClock(async (clock, scope) => {
+  const t = chatSlotHeld(clock, scope);
+  // The order's own reply is a person's line: it takes an idle slot, past the held bot chat slot.
+  t.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { say: "Got your dirt." }, WALK_WITH_ME);
+  t.action.reply({ done: "got the dirt" });
+  const release = t.action.hold();
+  await clockUntil(clock, () => t.queue.waiting() === 1);
+  await t.agent.handle(say("Steve", "Ayla, collect 5 dirt"));
+  await clockUntil(clock, () => t.action.requests.length >= 1);
+  assert.match(t.action.requests[0]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u);
+  assert.equal(t.queue.waiting(), 0, "the opening left the queue");
+  release();
+  t.free();
+  await clockUntil(clock, () => t.runtime.said.includes("Vex! Walk with me?"));
+}));
+
 test("socialising is never offered to a character without conversations", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, planner } = agentFor(t, runtime, { goal: "Live well." });
@@ -351,7 +404,7 @@ test("in a group talk her reply to the carried partner's line is the trade ask, 
   const { agent, chat } = agentFor(t, runtime, {}, talkOptions());
   const talks = (agent as unknown as { talks: { carryIntent(partner: string, intent: { kind: "trade"; want: string[]; offer: { item: string; count: number }[] }): void; facts(): unknown; askedSince(partner: string, since: number): boolean } }).talks;
   talks.carryIntent("Vex", { kind: "trade", want: ["iron_ingot"], offer: [{ item: "oak_log", count: 32 }] });
-  chat.reply({ ...toAyla, say: "Hi Bruno." }, { to: ["Bruno"], say: "", route: "ignore", request: "" }, { ...toAyla, say: "Fine, Bruno." }, { ...toAyla, say: "Vex, iron for oak?" });
+  chat.reply({ ...toAyla, say: "Hi Bruno." }, { to: ["Bruno"], say: "", route: "ignore", request: "" }, { ...toAyla, say: "Fine, Bruno." }, { ...toAyla, say: "Vex, iron for oak?", asks_of: ["Vex"], asks_what: "iron" });
   await agent.handle(say("Bruno", "Ayla, hi"));
   await agent.handle(say("Vex", "Ayla, hey"));
   assert.equal(agent.conversation?.members.length, 3, "Bruno's talk, Vex joined");
@@ -361,6 +414,27 @@ test("in a group talk her reply to the carried partner's line is the trade ask, 
   talks.facts();
   await agent.handle(say("Vex", "Ayla, so?"));
   assert.equal(talks.askedSince("Vex", 0), true, "her reply to Vex is");
+});
+
+test("only a reply that proposes to the carried partner, or names them among those it asks, is the trade ask", async (t) => {
+  const reply = { spoken_to: ["Ayla"], route: "talk", asks: "", request: "", say: "Busy day, Theo, but I am fine." };
+  const propose = { action: "propose", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" };
+  const rows = [
+    { name: "a plain answer (vg1c Dara)", reply, asked: false },
+    { name: "a proposed trade", reply: { ...reply, trade: propose }, asked: true },
+    { name: "the partner among those asked", reply: { ...reply, say: "Theo, any iron for my bread?", asks_of: ["theo"], asks_what: "iron" }, asked: true },
+    { name: "another among those asked", reply: { ...reply, say: "Bruno, any iron?", asks_of: ["Bruno"], asks_what: "iron" }, asked: false },
+  ];
+  for (const row of rows) {
+    const { agent, chat } = agentFor(t, tradingRuntime(), {}, talkOptions({ otherAgents: others("Theo", "Bruno") }));
+    const talks = (agent as unknown as { talks: ConversationController }).talks;
+    talks.carryIntent("Theo", { kind: "trade", want: ["iron_ingot"], offer: [{ item: "bread", count: 5 }] });
+    chat.reply(row.reply);
+    await agent.handle(say("Theo", "Ayla, how is your day?"));
+    assert.match(chat.requests[0]?.[1]?.content ?? "", /You came to trade/u, `${row.name}: the intent was shown`);
+    assert.equal(talks.askedSince("Theo", 0), row.asked, row.name);
+    assert.equal(talks.facts()?.intent === undefined, row.asked, `${row.name}: an unasked intent stays in the prompt`);
+  }
 });
 
 test("a player's nameless line from within talk range joins the conversation; from farther away it does not", async (t) => {

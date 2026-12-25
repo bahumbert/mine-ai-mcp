@@ -374,6 +374,12 @@ test("notNear words a failure as a near miss when its tool is out of reach", asy
     `no oak_log within 64 blocks, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${refusal})`);
 });
 
+test("a far walk whose collect ends in a fire keeps the FIRE code, so the gathering ends at it", async () => {
+  // The gathering loop ends a failed step on its code (gather-materials.ts afterFailedRound); a worded detail would hide it.
+  const fire = "[FIRE] advancing_lava: the bot stood in lava at 1,64,1. Fire escape did not establish safe footing.";
+  assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", fire, true), fire);
+});
+
 test("notNear refuses a crop-crafted item with its crop's words when none is seen, and keeps the old words for an item with no crop ingredient", async () => {
   // Spec D3 second refusal (`notNear`, seen === null): plan 2026-12-21-ranching-food-and-gates Task 4; the refusal comes from collect_block, which has no earlier planner read.
   const runtime = new FakeRuntime();

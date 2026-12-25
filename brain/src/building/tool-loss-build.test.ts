@@ -34,6 +34,9 @@ const calls = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.
 
 test("a pickaxe worn out in the middle of a house is made again and the part done again", async () => {
   const runtime = builder();
+  // The blocks placed stand in the world and leave the bag, so the final check finds the house; the 2 planks the sticks are made from are carried too.
+  runtime.placesBuiltBlocks();
+  runtime.addItem("oak_planks", 2);
   runtime.failNext.build_structure = wear(runtime);
   const building = { unfinished: null as UnfinishedHouse | null };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { building }));
@@ -48,7 +51,7 @@ test("a pickaxe worn out in the middle of a house is made again and the part don
 
 /**
  * `builder()` with 5 spare planks and no sticks (a wooden pickaxe takes 3 planks and 2 sticks, which take 2 planks: all 5),
- * planks made from logs, as the game does. The pickaxe is lost on the first call of the final check (the 10th: nine parts
+ * planks made from logs, as the game does. The pickaxe is lost on the first call of the final check (the 11th: ten parts
  * before it); `logsUsed`: the walls' logs are used by then (the fake's `build_structure` places nothing out of the bag), so
  * none is carried and the planks cannot be made again.
  */
@@ -60,7 +63,7 @@ function builderWithSparePlanks(logsUsed: boolean, then?: { readonly error: stri
   let sent = 0;
   const submit = runtime.submit.bind(runtime);
   runtime.submit = async (tool, input, ...rest) => {
-    if (tool === "build_structure" && (sent += 1) === 10) {
+    if (tool === "build_structure" && (sent += 1) === 11) {
       runtime.failNext.build_structure = { error: LOST, effect: () => {
         runtime.addItem("stone_pickaxe", -1);
         if (logsUsed) runtime.addItem("oak_log", -24);

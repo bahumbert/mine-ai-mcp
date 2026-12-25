@@ -30,6 +30,17 @@ export function answered(outcome: ActOutcome): boolean {
   return outcome.status === "succeeded" || outcome.status === "partial";
 }
 
+/** What a walk refused while a mob in sight holds the bot in cover carries (`src/survival/state/cover-obligation.ts`); it ends `failed`, inside `[NAVIGATION_STOPPED]`. */
+const COVER_ROUTE_REFUSED = "[COVER_ROUTE_REFUSED]";
+
+/**
+ * The survival reflex had the body: the action was refused, or cancelled, or its route out of cover was refused. The action
+ * did not fail by its own fault. A caller reads its own stop first: that cancel is the agent's.
+ */
+export function bodyTaken(outcome: ActOutcome): boolean {
+  return outcome.status === "refused" || outcome.status === "cancelled" || outcome.error?.includes(COVER_ROUTE_REFUSED) === true;
+}
+
 /**
  * The step result of one settled action: `doneDetail` (a fixed text, or a function of the action's result) and `extra` parts for a
  * succeeded answer, then `after it: <afterGoal>`; `part done: <error>` and the parts for a partial one (done, `partly`); the error

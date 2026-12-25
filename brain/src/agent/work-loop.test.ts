@@ -17,6 +17,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { GoalInput, NarrateInput, WorkInput } from "../mind.ts";
 import { narrateText } from "../prompt-parts.ts";
 import { pickOwnObjective } from "./own-objective.ts";
+import { prepareGoalInput } from "./goal-input.ts";
 import { newWork } from "./work.ts";
 import { madeSoFar } from "./made-so-far.ts";
 import { say, agentFor, bodyCalls, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent, stepRunnerFor } from "./agent-fixtures.test.ts";
@@ -438,28 +439,38 @@ for (const home of ["first house", "temporary home", "completed home"] as const)
       invocations.push({ distinct, reads: reads.slice(start) });
       return result;
     };
-    for (const warm of [false, true]) {
+    // The second pass runs on the warm caches of the first.
+    for (let pass = 1; pass <= 2; pass++) {
       agent["stack"].length = 0;
       reads.length = 0;
       invocations.length = 0;
       await pickOwnObjective(agent["ownObjective"]);
       assert.ok(input, "the direct call prepared a new goal prompt");
       const methods: GoalLookup[] = ["craftingNeeds", "smeltingRecipes", "blockSources", "mobSources", "blockKinds", "status", "findBlocks"];
-      const expected = home === "first house" ? [7, 2, 2, 7, warm ? 0 : 2, 1, 0]
-        : home === "temporary home" ? [1, 0, 0, 1, 0, 2, 0] : [0, 0, 0, 0, 0, 1, 0];
+      // A first house names its small home's blocks as one count (the starter fact, spec 2026-12-24-small-homes D2): no
+      // material is looked up, because only a house to improve has a bill of named materials to refresh.
+      // A temporary house's shortfall also gets its supply read (plan 2026-12-24-small-homes Task 6, `not seen near`): the
+      // first goal prompt asks smelting and block sources twice each (activities, supply), a later one not at all (both are
+      // kept). The supply reads the recipes from the recipe data, so its crafting lookup is the activities' one alone.
+      const fixed = pass === 1 ? 2 : 0;
+      // With no house of its own the hint also reads the ground under the new home's door (review 2026-12-24 level6-fixes
+      // s5 S5): that block's kind is one lookup on the first goal prompt, then kept.
+      // The dig read (T10, `siteDig`) plans the zone under the bot, which reads its block kinds once more on that first prompt.
+      const ground = pass === 1 && home === "first house" ? 2 : 0;
+      const expected = home === "temporary home" ? [1, fixed, fixed, 1, 0, 2, 0] : [0, 0, 0, 0, ground, 1, 0];
       assert.deepEqual(methods.map((method) => reads.filter((read) => read.method === method).length), expected);
-      assert.equal(invocations.length, home === "completed home" ? 0 : 1);
-      assert.equal(invocations.flatMap(({ distinct }) => distinct).length, home === "first house" ? 7 : home === "temporary home" ? 1 : 0);
+      assert.equal(invocations.length, home === "temporary home" ? 1 : 0);
+      assert.equal(invocations.flatMap(({ distinct }) => distinct).length, home === "temporary home" ? 1 : 0);
       for (const { distinct, reads: classification } of invocations) {
         assert.deepEqual(classification.filter(({ method }) => method === "craftingNeeds").flatMap(({ items }) => items), distinct);
         for (const item of distinct) assert.ok(classification.filter((read) => read.method === "mobSources" && read.items.includes(item)).length <= 2);
       }
       if (home === "first house") {
-        const hint = input.opportunities.find(({ text }) => text.includes("oak_log"));
-        assert.ok(hint, JSON.stringify(input.opportunities));
-        assert.match(hint.text, /oak_log \(cutting wood\)/u);
-        assert.match(hint.text, /cobblestone \(mining\)/u);
-        assert.match(hint.text, /oak_planks[^;]* \(crafting\)/u);
+        // The caring needs are not in the goal input (own-objective.ts keeps them apart): read them as goal-budget.test.ts does.
+        const { caring } = await prepareGoalInput({ memory: agent["memory"], facts: agent["facts"], runtime, style: undefined, self: persona.username, log: () => {} }, await runtime.status(), persona, () => 0.5);
+        const hint = caring.find(({ text }) => text.startsWith("you have no house of your own yet"));
+        assert.ok(hint, JSON.stringify(caring));
+        assert.match(hint.text, /a small home takes \d+ full blocks of any kind, you carry \d+/u);
       } else if (home === "temporary home") {
         const hint = input.opportunities.find(({ text }) => text.includes("improving your house needs"));
         assert.ok(hint, JSON.stringify(input.opportunities));
@@ -573,8 +584,10 @@ for (const interruption of ["goal order", "goal stop", "goal preparation stop", 
     const preparing = new Promise<void>((resolve) => { prepared = resolve; });
     const proceed = new Promise<void>((resolve) => { resume = resolve; });
     if (interruption === "goal preparation stop") {
-      const activities = agent["facts"].withActivities.bind(agent["facts"]);
-      agent["facts"].withActivities = async (items) => { prepared(); await proceed; return activities(items); };
+      // The hold is the first step of the goal preparation (caringFor reads the home first): a house-less bot makes no material lookup to hold on.
+      const memory = agent["memory"];
+      const refreshHome = memory.refreshHome.bind(memory);
+      memory.refreshHome = async (runtime, snapshot, now) => { prepared(); await proceed; return refreshHome(runtime, snapshot, now); };
     }
     const edit = runtime.holdNextCombat();
     const pending = ownGoal ? pickOwnObjective(agent["ownObjective"]) : agent["advance"](work);
@@ -718,8 +731,8 @@ test("a bare-handed bot can draw caring and journals its needs", async () => {
   assert.ok(own.caring?.some((need) => need.kind === "weapon" && need.shown));
   assert.ok(own.caring?.some((need) => need.kind === "home" && need.shown));
   assert.ok(!own.caring?.some((need) => need.kind === "tools"));
-  // The bed text leads the shared house line (bed-first, plan 2026-12-13-l6fix-home-texts Task 3): the home text follows it.
-  assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) you carry no bed[^\n]*; you have no house of your own yet/u);
+  // The home text leads the shared house line (spec 2026-12-24-small-homes D5): the bed text follows it.
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) you have no house of your own yet[^\n]*; you carry no bed/u);
   assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) no weapon/u);
   } finally { await stop(); }
 });
@@ -749,7 +762,7 @@ test("night weapon safety reaches a hater's goal prompt and journal", async () =
       assert.ok(own?.kind === "objective");
       const weapon = own.caring?.find((need) => need.kind === "weapon");
       const prompt = planner.requests[0]?.[1]?.content ?? "";
-      assert.equal(weapon?.weighted, phase === "night" ? 0.3 : 0.21);
+      assert.equal(weapon?.weighted, phase === "night" ? 0.3 : 0.23);
       assert.equal(weapon?.shown, phase === "night");
       assert.equal(prompt.includes("- (caring) no weapon"), phase === "night");
       assert.equal(prompt.includes("a weapon"), phase === "night");
@@ -774,7 +787,7 @@ test("the objective journal keeps finite, rounded and hidden caring needs", asyn
     const own = events.find((event) => event.kind === "objective" && event.event === "own");
     assert.ok(own?.kind === "objective" && own.caring && own.caring.length > 0);
     assert.ok(own.caring.every((need) => Number.isFinite(need.weighted)));
-    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "bed", weighted: 2.36, shown: true }, { kind: "home", weighted: 2.36, shown: true }, { kind: "weapon", weighted: 2.2, shown: true }, { kind: "food", weighted: 1.1, shown: true }]);
+    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "weapon", weighted: 2.42, shown: true }, { kind: "home", weighted: 2.36, shown: true }, { kind: "bed", weighted: 2.36, shown: true }, { kind: "food", weighted: 1.1, shown: true }]);
     // Food (starving-free but hungry, 1.1) takes the second non-house place after the weapon; home and bed take none.
     } finally { await stop(); }
   }
@@ -918,7 +931,7 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
     if (scenario === "archer arrow") runtime.snapshot = { ...runtime.snapshot, combat: { melee: null, bow: null, arrows: 0, shield: null } };
     if (scenario === "split stacks") {
       runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "bread", count: 2, families: ["food"] }, { name: "bread", count: 1, families: ["food"] }], foods: [{ name: "bread", count: 3, points: 5, saturation: 6 }, ...runtime.snapshot.foods] };
-      assert.ok(findCaringNeeds({ snapshot: runtime.snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }).some((need) => need.kind === "food"), "the unchanged food stacks answer an existing need only if they actually grow");
+      assert.ok(findCaringNeeds({ snapshot: runtime.snapshot, ownHome: false, unfinished: false, ranged: null }).some((need) => need.kind === "food"), "the unchanged food stacks answer an existing need only if they actually grow");
     }
     let unreadable = false;
     const events: BrainEvent[] = [];

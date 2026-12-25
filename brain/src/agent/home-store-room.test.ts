@@ -53,7 +53,7 @@ test("homeStoreRoom: the distance is horizontal from the door to the bot, rounde
   ];
   for (const [name, containers, expected] of cases) {
     const memory = await readHome(containers, 40.4);
-    assert.deepEqual(memory.homeStoreRoom(), { distance: 40, held: new Set<string>(), ...expected }, name);
+    assert.deepEqual(memory.homeStoreRoom(), { distance: 40, held: new Set<string>(), stored: new Map<string, number>(), ...expected }, name);
   }
 });
 

@@ -194,7 +194,7 @@ function spawnedNear(bot: Bot, name: string, position: Vec3, what: string): Prom
  * the order sent, so each printed line belongs to the oldest question. A question nothing
  * answers rejects at the wall bound; a late answer after that goes to the next question, but the check that got the rejection has failed.
  */
-export function createGameTimeQueries(bot: Bot) {
+function createGameTimeQueries(bot: Bot) {
   const waiting: { resolve(ticks: number): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }[] = [];
   const key = `gametime_${bot.username}`;
   const onMessage = (text: string) => {

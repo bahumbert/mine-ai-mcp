@@ -1,40 +1,24 @@
-// What a new house is made of (build): the step's role map, or its list of full blocks filled into the structural roles, and its door.
+// What a new house is made of (build): the step's role map and its door.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import type { Step } from "../actions.ts";
-import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
-import { carriedDoor, checkMaterials, roleCells, rolesFromBlocks, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
+import { type MaterialCount, STRUCTURAL_ROLES } from "../building/blueprint.ts";
+import { checkMaterials, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
 import { planTemplate, type HousePlan, type Materials } from "../building/plan.ts";
-import { stageCells } from "../building/stage-progress.ts";
-import type { Stage, Template } from "../building/templates.ts";
-import { doorHadNow, houseDoor } from "../building/temporary-door.ts";
-import { areaKey, BodyDown, type BotRuntime, type BotSnapshot, type Position } from "../runtime-client.ts";
-import type { SkillContext, UnfinishedHouse } from "../skills.ts";
-import { DOORS_TAG } from "./house-parts.ts";
+import { buildAgain, doorMayStand, stageCells, type StageShortfall } from "../building/stage-progress.ts";
+import type { FirstStepChoices, Stage, Template } from "../building/templates.ts";
+import { doorHadNow, houseDoor, otherDoor } from "../building/temporary-door.ts";
+import { type BotRuntime, type BotSnapshot } from "../runtime-client.ts";
+import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 
 /**
- * What a new house is made of: the step's role map or its list of full blocks filled into the structural roles; else the
- * sentence that refuses them. A temporary house of the bot's `own` takes the door the bot can have ({@link houseDoor}).
+ * What a new house is made of: the step's role map; else the sentence that refuses it. A temporary house of the bot's
+ * `own` takes the door the bot can have ({@link houseDoor}).
  */
 export async function newHouseMaterials(context: SkillContext, template: Template, step: Extract<Step, { skill: "build" }>, snapshot: Pick<BotSnapshot, "inventory" | "position">, own: boolean): Promise<Pick<HousePlan, "materials" | "shapes" | "plainRoles"> | string> {
-  const listed = step.materials;
-  const { inventory } = snapshot;
-  if (!Array.isArray(listed)) {
-    const materials = own ? await withTemporaryDoor(context.runtime, template, listed ?? {}, snapshot) : listed ?? {};
-    const refusal = Object.keys(materials).length === 0 ? null : checkMaterials(materials, template, await context.runtime.blockKinds(Object.values(materials).filter((block) => block !== DIG_CLEAR_BLOCK)));
-    return refusal ?? { materials, shapes: shapesForMaterials(template, materials), plainRoles: [] };
-  }
-  const door = own ? await houseDoor(context.runtime, template.palette.door, snapshot) : undefined;
-  const kinds = await context.runtime.blockKinds([...new Set([...listed, ...inventory.map((stack) => stack.name), ...(door === undefined ? [] : [door])])]);
-  const falling = listed.find((block) => kinds[block]?.falls === true);
-  if (falling !== undefined) return `${falling} falls when nothing holds it up: list full blocks that stay in place`;
-  const unknown = listed.find((block) => kinds[block] === undefined);
-  if (unknown !== undefined) return `${unknown} is no block id: list full blocks you carry`;
-  const notFull = listed.find((block) => kinds[block]?.fullCube !== true);
-  if (notFull !== undefined) return `${notFull} is not a full block: list full blocks you carry`;
-  const carried = new Map<string, number>();
-  for (const stack of inventory) carried.set(stack.name, (carried.get(stack.name) ?? 0) + stack.count);
-  const { materials } = rolesFromBlocks(listed, roleCells(template), carried, own ? door : carriedDoor(inventory, (name) => kinds[name]));
-  return checkMaterials(materials, template, kinds) ?? { materials, shapes: {}, plainRoles: STRUCTURAL_ROLES };
+  const named = step.materials ?? {};
+  const materials = own ? await withTemporaryDoor(context.runtime, template, named, snapshot) : named;
+  const refusal = Object.keys(materials).length === 0 ? null : checkMaterials(materials, template, await context.runtime.blockKinds(Object.values(materials).filter((block) => block !== DIG_CLEAR_BLOCK)));
+  return refusal ?? { materials, shapes: shapesForMaterials(template, materials), plainRoles: [] };
 }
 
 /**
@@ -63,18 +47,6 @@ export async function chooseDoorAgain(context: SkillContext, plan: HousePlan, ow
   return door === undefined || door === current ? plan : planTemplate(template, site, { ...materials, door }, shapes, plainRoles);
 }
 
-/** Whether a door stands at the cell `at`, or may: an unloaded cell and a failed read say yes, so no standing door is swapped. */
-async function doorMayStand(runtime: BotRuntime, at: Position): Promise<boolean> {
-  try {
-    const { blocks, kinds } = await runtime.blocksIn(at, at);
-    const kind = kinds[blocks.get(areaKey(at.x, at.y, at.z)) ?? ""];
-    return kind === undefined || kind.known === false || (kind.tags ?? []).includes(DOORS_TAG);
-  } catch (error) {
-    if (error instanceof BodyDown) throw error;
-    return true;
-  }
-}
-
 /**
  * `plan` made again with the door its resumed step names, `asked` (spec D3, part 1): for the same site, when that is a door
  * block other than the house's, the house's door is not carried, no door stands (or may stand) in the doorway, and `asked`
@@ -97,6 +69,10 @@ export interface DoorChoice {
   readonly namedDoor: string | undefined;
   /** Chooses the door again when `stage` hangs it ({@link chooseDoorAgain}); false when the call was cancelled meanwhile. */
   readonly redoorFor: (stage: Stage) => Promise<boolean>;
+  /** A small home's refusal of the blocks chosen now (null when they cover it); absent for a house whose blocks are chosen once. */
+  readonly shortNow?: () => SkillResult | null;
+  /** A small home's blocks still to place, as chosen now; absent for a house whose bill is fixed (its `remaining`). */
+  readonly billNow?: () => readonly MaterialCount[];
 }
 
 /** What {@link houseDoorChoice} is told of the house: its step, whose it is, the note it is resumed from and how a note is saved. */
@@ -112,7 +88,7 @@ export async function houseDoorChoice(context: SkillContext, { step, own, resume
   let plan = planned;
   // The door the step names. A resumed house keeps the door its first step named (in its note), unless the step names
   // another one that can be had now in its place (spec D3).
-  const asked = Array.isArray(step.materials) ? undefined : step.materials?.door;
+  const asked = step.materials?.door;
   let namedDoor = resumed !== null ? resumed.namedDoor : asked;
   const saveDoor = (): void => {
     const record = context.building?.unfinished;
@@ -144,12 +120,44 @@ export async function houseDoorChoice(context: SkillContext, { step, own, resume
   };
 }
 
-/**
- * The materials a new house's repeated step names: a list of blocks as the step gave it (as a role map its parts would
- * ask for stairs and slabs), else the house's roles, without a door the step did not name: code chooses one again.
- */
-export function repeatedMaterials(named: Extract<Step, { skill: "build" }>["materials"], chosen: Materials): Materials | readonly string[] {
-  if (Array.isArray(named)) return named;
+/** The materials a new house's repeated step names: the house's roles, without a door the step did not name: code chooses one again. */
+export function repeatedMaterials(named: Extract<Step, { skill: "build" }>["materials"], chosen: Materials): Materials {
   const { door: _door, ...others } = chosen;
   return named?.door === undefined ? others : chosen;
+}
+
+/**
+ * The two sentences of spec D3, part 2: the `door` the bot has instead of the `named` one that cannot be had now, carried
+ * (`had: "carried"`) or craftable from what it carries (`had: "craftable"`), and `step`, the build step with that door.
+ * With `others` (more than the door is lacking, spec D6) they say those items are fetched too: the step hangs no door before.
+ */
+export function doorWords({ had, door, named, step, others = false }: { readonly had: "carried" | "craftable"; readonly door: string; readonly named: string; readonly step: string; readonly others?: boolean }): string {
+  return had === "craftable"
+    ? `; or a ${door} can be crafted from what you carry: craft it, ${others ? "fetch the other missing items too, " : ""}then ${step} hangs it instead of the ${named}`
+    : `; or hang the ${door} you carry instead of the ${named}${others ? " once the other missing items are fetched" : ""}: ${step}`;
+}
+
+/**
+ * The words a refusal or stage stop ends with (spec D3, part 2, widened by spec D6): when the door its step named, `namedDoor`,
+ * is among what is lacking (other items may be lacking too; no blocks to stand on) and cannot be had now, no door stands (or may stand) in the doorway, and
+ * another door can be had. Else `""`. The step quoted is
+ * `again`, the first step's choices, with the other door in place of the named one.
+ */
+export async function doorOffer(context: SkillContext, { plan, namedDoor }: { readonly plan: HousePlan; readonly namedDoor: string | undefined }, shortfall: Pick<StageShortfall, "missing" | "scaffold">, again: FirstStepChoices, inventory: BotSnapshot["inventory"]): Promise<string> {
+  if (namedDoor === undefined || shortfall.scaffold !== null || !shortfall.missing.some((entry) => entry.item === namedDoor)) return "";
+  if (await doorMayStand(context.runtime, plan.site.door)) return ""; // the step naming another door would not be taken then
+  const other = await otherDoor(context.runtime, namedDoor, inventory);
+  if (other === undefined) return "";
+  const step = buildAgain(plan, { ...again, materials: { ...again.materials, door: other.door } });
+  return doorWords({ had: other.had, door: other.door, named: namedDoor, step, others: shortfall.missing.some((entry) => entry.item !== namedDoor) });
+}
+
+/**
+ * A refusal or stage stop with the door words (`doorOffer`) at the end of its detail. `stopped` when the run was cancelled
+ * while the words were worked out: a cancelled step is no refusal to keep.
+ */
+export async function withDoorWords(context: SkillContext, result: SkillResult, house: { readonly plan: HousePlan; readonly namedDoor: string | undefined }, shortfall: Pick<StageShortfall, "missing" | "scaffold">, again: FirstStepChoices, inventory: BotSnapshot["inventory"]): Promise<SkillResult> {
+  const words = await doorOffer(context, house, shortfall, again, inventory);
+  if (context.signal.aborted) return { status: "stopped" };
+  return words === "" || result.status === "stopped" ? result : { ...result, detail: `${result.detail}${words}` };
 }

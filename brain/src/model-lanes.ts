@@ -34,10 +34,11 @@ export interface CallPlace {
 /**
  * The lane, the order and the urgency of a model call (spec 2026-12-23-chat-lane D1; lower priority goes first). A
  * person's line to the bot is urgent at 0, to everyone at 1 (every bot in range asks): it takes any idle slot. The bot's
- * own chat shares the bot chat cap: 1 narration (a person waits for "done"), 2 another agent's line, 3 a conversation
- * line (read at leisure). A sign is part of an action (3), goals, work and the order check the bots' own pace (4).
+ * own chat shares the bot chat cap: 1 narration (a person waits for "done"), 1.5 a conversation opening the bot needs (a
+ * trade ask: its work waits for it), 2 another agent's line, 3 a conversation line (read at leisure). A sign is part of an
+ * action (3), goals, work and the order check the bots' own pace (4).
  */
-export function tierCall(tier: MindTier, line?: LineFacts): CallPlace {
+export function tierCall(tier: MindTier, line?: LineFacts, opening?: { readonly need: boolean }): CallPlace {
   switch (tier) {
     case "chat":
       if (line === undefined) return { lane: "chat", priority: 0 };
@@ -46,7 +47,7 @@ export function tierCall(tier: MindTier, line?: LineFacts): CallPlace {
     case "narrate":
       return { lane: "chat", priority: 1 };
     case "conversation":
-      return { lane: "chat", priority: 3 };
+      return { lane: "chat", priority: opening?.need === true ? 1.5 : 3 };
     case "sign":
       return { lane: "shared", priority: 3 };
     case "goal":

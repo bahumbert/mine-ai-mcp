@@ -6,6 +6,7 @@ import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
+import { keptPlaces, noteSelects, OWN_PLACE_SQL, placeNoteKey } from "./memory-places.ts";
 import type { HomeRecord, KnownPlace } from "./mind.ts";
 import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
@@ -449,18 +450,16 @@ function describePen(pen: KnownPen): string {
 }
 
 /**
- * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind, newest first.
+ * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind (`newestFirst` puts
+ * them in order). Its home and each house of its own are read past newer places, and are the last a cut answer leaves out.
  * `username` is a validated Minecraft username (letters, digits, underscore), so it is safe inside the literal.
  */
 export function recallQuery(username: string, limits: RecallLimits): string {
-  const latest = (kind: (typeof KINDS)[number], limit: number) => {
-    // "relation:" is followed by the partner's name, the other kinds by a space.
-    const prefix = `${PREFIX}: ${kind}${kind === "relation:" ? "" : " "}`;
-    return `SELECT * FROM (SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' ` +
-      `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
-  };
+  const { starts, latest, ownHouses } = noteSelects<(typeof KINDS)[number]>(username, PREFIX);
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  const kinds = [latest("place", limits.places), ownHouses, latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])];
+  // The order is what a cut answer keeps (rows and bytes): the home, its own houses, then the newest (`newestFirst`).
+  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY ${starts("home")} DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
 }
 
 /**
@@ -494,7 +493,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "pen" && pens === undefined) pens = memory.pen === null ? [] : [memory.pen];
     if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "home" && home === undefined) home = memory.home;
-    if (memory.kind === "place" && !places.has(memory.place.name) && places.size < limits.places) places.set(memory.place.name, memory.place);
+    if (memory.kind === "place" && !places.has(placeNoteKey(memory.place))) places.set(placeNoteKey(memory.place), memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
       const { house } = memory;
@@ -522,7 +521,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 function parse(context: string): Memory | null {

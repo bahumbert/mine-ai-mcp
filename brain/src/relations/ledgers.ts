@@ -64,11 +64,20 @@ export class TradeLedgers {
   /** A tick with no baseline: the bag it saw is the new baseline of every agreed trade. */
   rebase(trades: readonly Trade[], carried: BotSnapshot["inventory"]): void { this.collects.arrivals.rebase(trades, carried); }
 
+  /** Gains are counted from this bag on: what it already holds of my doorway's drops will be no gain. */
+  countingFrom(carried: BotSnapshot["inventory"]): void { this.collects.arrivals.foundBack(carried); }
+
   /** The collect fallback's turn of a tick: a watch that ran out reads the bag, and a collect that came due is handed to the agent. */
   startCollects(view: CollectView, now: number, take: (h: Handoff) => void): void { this.collects.start(view, now, take); }
 
+  /** My doorway was dug: what it gives back is no payment. `carried`: the bag before the dig. */
+  dugBack(items: readonly ItemCount[], carried: BotSnapshot["inventory"], now: number): void { this.collects.arrivals.dugBack(items, carried, now); }
+
   /** A wait or collect ended: it reads the bag once and what reached it unseen is credited. */
   collectEnded(tradeId: string): void { this.collects.collectEnded(tradeId); }
+
+  /** A collect the survival reflex cut is tried again (`now`: monotonic). */
+  collectCut(tradeId: string, now: number): void { this.collects.cut(tradeId, now); }
 
   /** Whether a player's window is open (the agent keeps ticking for it). */
   watching(now: number): boolean { return this.earlier.watching(now); }

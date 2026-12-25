@@ -61,6 +61,9 @@ params:
 # Measured 2026-12-24 (plan door-first-a2 Task 9), 15 trials a rate on the code with no panel-side rule: the longest trial took
 # 36.0 s at 20 tps (720 server ticks) and 37.8 s at 10 tps (378). timeout (game seconds; the budget is timeout x 20 server
 # ticks) is 2 x 720 ticks. The scene does not wait on purpose, so the joined 520-tick still guard stays (S1).
+# The bounds above were measured on the code with no panel-side rule. The committed panel rule was measured on the same
+# scene, 15 runs each at 20 and 10 tps: not-ok 0 at every rate (`.agent/knowledge/facts/navigation-open-floor-and-dark-price.md`,
+# "Measured"). Those runs' trial durations are not recorded, so the bounds stay sized on the old code.
 goal:
   kind: all
   stillTicks: 520

@@ -1,13 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { billOfMaterials, blueprintSchema, describeMaterials, placeBlueprint, placeSign, type Facing } from "./blueprint.ts";
+import { billOfMaterials, blueprintSchema, describeMaterials, placeBlueprint, placeSign, type Facing, type Position, type WorldCell } from "./blueprint.ts";
 import { houseBox } from "./house-site.ts";
 import { catalogueLine, chooseSite, planTemplate, siteAt } from "./plan.ts";
 import minecraftData from "minecraft-data";
-import { TEMPLATES, templateFor, type Template } from "./templates.ts";
+import { housesOf, TEMPLATES, templateFor, type Template } from "./templates.ts";
 
 const site = chooseSite({ x: 0, y: 64, z: 0 }, null);
 const medieval = templateFor("medieval-small")!;
+/** The door of every house sits at this site: one site for each house, so its calls can be read cell by cell. */
+const DOOR_SITE = { door: { x: 0, y: 64, z: 0 }, facing: "north" } as const;
+/** The stage names of each house as its calls fall (spec D1: the finish stage stays where a house has air, not in hanok and minka). */
+const STAGE_NAMES: Readonly<Record<string, string>> = {
+  "adobe-pueblo": "floor,walls,terrace,upper level",
+  hanok: "floor,walls,roof",
+  "japanese-medium": "floor,walls,roof,finish",
+  "japanese-small": "floor,walls,roof,finish",
+  "log-cabin": "floor,walls,roof,finish",
+  "medieval-medium": "floor,walls,roof,finish",
+  "medieval-small": "floor,walls,roof,finish",
+  minka: "floor,walls,roof",
+  "ndebele-house": "floor,walls,roof,finish",
+  "pagoda-house": "terrace,lower storey,upper storey,roof",
+  rondavel: "floor,walls,roof",
+  "rustic-medium": "floor,walls,roof,finish",
+  "rustic-small": "floor,walls,roof,finish",
+  "sahel-mud-house": "floor,walls,roof,finish",
+  saltbox: "floor,walls,roof,finish",
+};
 
 test("sign spot rotates with the door and stays outside the build", () => {
   const expected = {
@@ -127,7 +147,8 @@ test("a catalogue line names id, size, floors, blocks, the three main blocks wit
   const first = plan.stages[0]!;
   const mostly = bill.slice(0, 3).map(({ item }) => item).join(", ");
   assert.equal(catalogueLine(medieval), `medieval-small (7x7, 1 floor, ${blocks} blocks, mostly ${mostly}; its first stage, the ${first.name}, takes ${describeMaterials(plan.stageBill(first))}) ${medieval.description}`);
-  assert.match(catalogueLine(medieval), /its first stage, the floor, takes 15 cobblestone, 9 oak_planks\)/u);
+  // The door, its footing (cobblestone) and the two wall blocks beside it go in with the first stage: all billed there.
+  assert.match(catalogueLine(medieval), /its first stage, the floor, takes 16 cobblestone, 11 oak_planks, 1 oak_door\)/u);
   assert.doesNotMatch(catalogueLine(medieval).split("; its first stage")[0]!, /mostly [^;]*\d/u, "no count of the main blocks to paste into get_items");
 });
 
@@ -184,4 +205,57 @@ test("plain roles get full blocks even with the template's own block", () => {
   const roofOnly = planTemplate(rustic, site, {}, {}, ["roof"]);
   assert.ok(roofOnly.cells.filter((cell) => cell.role === "roof").every((cell) => cell.axis === undefined && cell.block === "oak_planks"));
   assert.ok(roofOnly.cells.some((cell) => cell.role === "pillar" && cell.axis === "y"));
+});
+
+test("a house's first stage bills its door, one, for each house", () => {
+  for (const template of housesOf(TEMPLATES)) {
+    const plan = planTemplate(template, DOOR_SITE);
+    const door = template.palette.door!;
+    assert.deepEqual(plan.stageBill(plan.stages[0]!).filter((entry) => entry.item === door), [{ item: door, count: 1 }], template.id);
+  }
+});
+
+test("a hand's door sits in one call, with the block under it, and no call holds air at the door or above it", () => {
+  for (const template of housesOf(TEMPLATES)) {
+    const plan = planTemplate(template, DOOR_SITE);
+    const door = plan.cells.find((cell) => cell.role === "door")!;
+    const at = (cell: WorldCell, spot: Position) => cell.x === spot.x && cell.y === spot.y && cell.z === spot.z;
+    const under = { x: door.x, y: door.y - 1, z: door.z };
+    const above = { x: door.x, y: door.y + 1, z: door.z };
+    const holding = plan.batches.filter((batch) => batch.some((cell) => at(cell, door)));
+    assert.equal(holding.length, 1, `${template.id}: the door is in ${holding.length} calls`);
+    assert.ok(holding[0]!.some((cell) => at(cell, under)), `${template.id}: the block under the door is in another call`);
+    for (const batch of plan.batches) assert.ok(!batch.some((cell) => cell.role === "air" && (at(cell, door) || at(cell, above))), `${template.id}: air at the door`);
+  }
+});
+
+test("the stage names of each house are pinned: hanok and minka lose their finish stage, the others keep theirs", () => {
+  for (const template of housesOf(TEMPLATES)) {
+    const plan = planTemplate(template, DOOR_SITE);
+    assert.equal(plan.stages.map((stage) => stage.name).join(","), STAGE_NAMES[template.id], template.id);
+  }
+});
+
+test("a door no hand opens (iron) keeps its place last: the last call holds the door and the block under it", () => {
+  const plan = planTemplate(medieval, DOOR_SITE, { door: "iron_door" });
+  const last = plan.batches.at(-1)!;
+  const door = plan.cells.find((cell) => cell.role === "door")!;
+  assert.ok(last.some((cell) => cell.role === "door" && cell.block === "iron_door"));
+  assert.ok(last.some((cell) => cell.x === door.x && cell.y === door.y - 1 && cell.z === door.z));
+  assert.deepEqual(plan.stages.map((stage) => stage.name), ["floor", "walls", "roof", "finish"]);
+});
+
+test("a door of another wood keeps the facing of the template's own door at every side; no other role built with another block keeps a state", () => {
+  for (const template of housesOf(TEMPLATES)) {
+    for (const facing of ["north", "south", "east", "west"] as const) {
+      const at = { ...DOOR_SITE, facing };
+      const doorOf = (cells: readonly WorldCell[]) => cells.find((cell) => cell.role === "door")!;
+      const own = doorOf(planTemplate(template, at).cells);
+      assert.ok(own.facing !== undefined, `${template.id} ${facing}`);
+      const other = planTemplate(template, at, { door: "cherry_door", wall: "cherry_planks", pillar: "cherry_planks", trim: "cherry_planks", roof: "cherry_planks" });
+      const door = doorOf(other.cells);
+      assert.deepEqual([door.block, door.facing, door.half, door.axis], ["cherry_door", own.facing, undefined, undefined], `${template.id} ${facing}`);
+      assert.ok(other.cells.filter((cell) => cell.block === "cherry_planks").every((cell) => cell.facing === undefined && cell.half === undefined && cell.axis === undefined), `${template.id} ${facing}`);
+    }
+  }
 });

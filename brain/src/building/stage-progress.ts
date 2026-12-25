@@ -1,7 +1,8 @@
 // A house is built stage by stage: what a stage asks the bot to carry now, and what the step tells the model when it stops
-// between two stages (spec 2026-11-09-house-templates section 4). Pure over a `HousePlan`, besides the one box read.
+// between two stages (spec 2026-11-09-house-templates section 4). Pure over a `HousePlan`, besides the box reads of the world.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
-import { areaKey, BodyDown, type BotRuntime, type ItemCount } from "../runtime-client.ts";
+import { areaKey, BodyDown, type BotRuntime, type ItemCount, type Position } from "../runtime-client.ts";
+import { DOORS_TAG } from "../skills/house-parts.ts";
 import { billOfMaterials, cellsCountedOnce, describeMaterials, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import type { HousePlan } from "./plan.ts";
 import { columnsForCells, outOfReachFromGround } from "./stand-columns.ts";
@@ -22,6 +23,29 @@ export function stageAt(plan: HousePlan, part: number): number {
   return found === -1 ? plan.stages.length - 1 : found;
 }
 
+/** Whether a door stands at the cell `at`, or may: an unloaded cell and a failed read say yes, so no standing door is swapped or billed again. */
+export async function doorMayStand(runtime: Pick<BotRuntime, "blocksIn">, at: Position): Promise<boolean> {
+  try {
+    const { blocks, kinds } = await runtime.blocksIn(at, at);
+    const kind = kinds[blocks.get(areaKey(at.x, at.y, at.z)) ?? ""];
+    return kind === undefined || kind.known === false || (kind.tags ?? []).includes(DOORS_TAG);
+  } catch (error) {
+    if (error instanceof BodyDown) throw error;
+    return true;
+  }
+}
+
+/**
+ * The stage a resumed house goes on at (spec 2026-12-24-door-first D2): the one holding call `part`, or the earlier one that
+ * hangs the door when no door stands in the doorway (the note is from before the door went in with the floor, or the door
+ * was broken since). One read of the door's cell, taken where the bot stands: call it at the site.
+ */
+export async function resumeStage(plan: HousePlan, part: number, runtime: Pick<BotRuntime, "blocksIn">): Promise<number> {
+  const reached = stageAt(plan, part);
+  const hung = plan.stages.findIndex((stage) => stageCells(plan, stage).some((cell) => cell.role === "door"));
+  return hung === -1 || hung >= reached || (await doorMayStand(runtime, plan.site.door)) ? reached : hung;
+}
+
 /** The blocks still to place from call `first` on, each cell counted once: what the rest of the house takes. */
 export function billFrom(plan: HousePlan, first: number): MaterialCount[] {
   return billOfMaterials(cellsCountedOnce(plan.batches).slice(first).flat());
@@ -38,7 +62,7 @@ export function stageCells(plan: HousePlan, stage: Pick<Stage, "first" | "last">
  * as right and `build_structure`'s audit still turns it. A read that fails gives the whole stage; a body that is down is
  * not a failed read.
  */
-export async function stageCellsNow(plan: HousePlan, stage: Stage, runtime: Pick<BotRuntime, "blocksIn"> | null): Promise<WorldCell[]> {
+export async function stageCellsNow(plan: HousePlan, stage: Pick<Stage, "first" | "last">, runtime: Pick<BotRuntime, "blocksIn"> | null): Promise<WorldCell[]> {
   const cells = stageCells(plan, stage);
   if (runtime === null || cells.length === 0) return cells;
   const axis = (pick: (cell: WorldCell) => number) => [Math.min(...cells.map(pick)), Math.max(...cells.map(pick))] as const;
@@ -50,6 +74,15 @@ export async function stageCellsNow(plan: HousePlan, stage: Stage, runtime: Pick
     if (error instanceof BodyDown) throw error;
     return cells;
   }
+}
+
+/**
+ * What the final check of a house may place, so what it bills: every cell of all its parts not read as standing
+ * (`stageCellsNow`: air, a wrong block, an unloaded cell, and every cell when the read fails). A door broken after its
+ * stage is one, as is the door of a house begun before it hung with the floor.
+ */
+export async function finalCheckCells(plan: HousePlan, runtime: Pick<BotRuntime, "blocksIn">): Promise<WorldCell[]> {
+  return await stageCellsNow(plan, { first: 0, last: plan.batches.length - 1 }, runtime);
 }
 
 /** One `build_structure` call's work: the cells it still places and the cells standing around them, which its stand columns cannot pass through. */

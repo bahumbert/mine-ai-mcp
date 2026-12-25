@@ -18,6 +18,7 @@ import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
+import type { ItemCount } from "./relations/types.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
@@ -47,6 +48,7 @@ import { setHome } from "./skills/set-home.ts";
 import { sleep } from "./skills/sleep.ts";
 import { storeItems } from "./skills/store-items.ts";
 import { waitFor } from "./skills/wait.ts";
+import { openHomeDoorway } from "./shelter/doorway.ts";
 import { houseReserve } from "./walks.ts";
 
 export interface SkillContext {
@@ -86,7 +88,7 @@ export interface SkillContext {
   readonly templates?: ReadonlyMap<string, Template>;
   /** The places it knows (the houses it built among them): an own area around one of their doors is named as that house. */
   readonly places?: () => readonly KnownPlace[];
-  /** Its own house that still has temporary parts, as last remembered (a place with a `house` whose materials are not empty). */
+  /** The own house `improve_house` works on now, as last remembered (`AgentMemory.houseToImprove`); null when none can be improved. */
   readonly ownHouse?: () => KnownPlace | null;
   /** Every own house it knows, the home's included under its house name, one per door: what `set_home` chooses among. */
   readonly ownHouses?: () => readonly KnownPlace[];
@@ -150,6 +152,8 @@ export interface SkillContext {
   readonly billed?: ReadonlySet<string>;
   /** My side not yet given of the agreed trades (every objective, orders too): `give_item` and `drop_item` keep it, the hand-off gives only what other trades do not owe. */
   readonly owed?: () => readonly OwedItem[];
+  /** Told what her own dug doorway gives back and the bag before the dig: no trade counts its return as paid. */
+  readonly dugBack?: (items: readonly ItemCount[], carried: BotSnapshot["inventory"]) => void;
   /**
    * The place a `level_area` around a player was first aimed at in this objective, by the player's lower-case name: later
    * steps around the same player level the same place, wherever the player has gone since (run 13: Brea's second level
@@ -229,9 +233,9 @@ export interface UnfinishedHouse {
 /**
  * Why a skill failed, for the code that must tell failures apart (the detail is for the model and the journal only).
  * `player_in_cell`: a build refused only because players stand in its cells, kept out of the failed-step memory (owner
- * 2026-12-11).
+ * 2026-12-11). `body_taken`: the survival reflex had the body (`bodyTaken`), so a trade's give counts no try.
  */
-export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come" | "recipient_busy" | "recipient_unreachable" | "player_in_cell";
+export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come" | "recipient_busy" | "recipient_unreachable" | "player_in_cell" | "body_taken";
 
 /** What a `light_zone` step found after its call: the cells now holding the block and the spots still without light (spec 2026-12-11-l6-light-at-home D4); the journal keeps it. */
 export interface LightOutcome {
@@ -295,52 +299,62 @@ const BUILDERS: Readonly<Record<StructureId, (context: SkillContext, step: Build
  * `follow_entity` action (backlog).
  */
 export async function runStep(step: Step, context: SkillContext): Promise<SkillResult> {
-  const why = `I chose to ${describeStep(step)}.`;
   try {
-    switch (step.skill) {
-      case "follow_player": return await follow(context, step.player, step.distance, step.minutes);
-      case "go_to_player": return await come(context, step.player);
-      case "go_to": return await goTo(context, step, why);
-      case "recover_items": return await recoverItems(context, why);
-      case "explore": return await explore(context, step, why);
-      case "collect_block": return await collectBlock(context, step, why);
-      case "give_item": return await giveItem(context, step.player, step.item, step.count);
-      case "drop_item": return await dropItems(context, step, why);
-      case "store_items": return await storeItems(context, step, why);
-      case "craft_item": return await craftItem(context, step, why);
-      case "get_items": {
-        const told = await toldCarriedAnswer(context, step.items);
-        if (told !== null) return told;
-        // An unfinished house's bill is kept from the crafts as well as from the walks: the logs of its walls are not planks' stock. It first takes what the chests it knows hold.
-        const house = await houseReserve(context);
-        const fetched = await getItems(context, step.items, { walkKeep: house.keep, reserve: house.bill, fromChests: true, ...(step.ignore_claims === true && { ignoreClaims: true }) });
-        return await withUseOnClause(context, step.items.map(({ item }) => item), fetched);
-      }
-      case "eat": return await eat(context, step, why);
-      case "equip": return await equip(context, step, why);
-      case "sleep": return await sleep(context, step, why);
-      case "dig_shelter": return await digShelter(context, step);
-      case "combat_stance": return await combatStance(context, step.stance);
-      case "hunt": return await withUseOnClause(context, [step.drop], await hunt(context, step, why));
-      case "level_area": return await levelArea(context, step);
-      case "protect_area": return await protectArea(context, step);
-      case "release_area": return await releaseAreaStep(context, step.area);
-      case "build": return await BUILDERS[step.structure](context, step);
-      case "list_houses": return listHouses(step);
-      case "improve_house": return await improveHouse(context, step);
-      case "abandon_house": return await abandonHouse(context);
-      case "set_home": return await setHome(context);
-      case "light_zone": return await lightZone(context, step);
-      case "use_on": return await useOn(context, step, why);
-      case "farm": return await farm(context, step);
-      case "pen": return await pen(context, step);
-      case "breed": return await breed(context, step, why);
-      case "wait": return await waitFor(context, step);
-      case "fight_player": return await fightPlayer(context, step, why);
-      case "call_off_fight": return await callOffFight(context, step);
-    }
+    // Never shut in: the step's first move may be to open her own small home's doorway.
+    const opening = openHomeDoorway(context, step);
+    const doorway = opening === null ? null : await opening;
+    if (doorway === "stopped") return { status: "stopped" };
+    const result = await runSkill(step, context);
+    return doorway === "opened" && result.status !== "stopped" ? { ...result, detail: `${result.detail}; I opened my small home's doorway first` } : result;
   } catch (error) {
     if (context.signal.aborted) return { status: "stopped" };
     throw error;
+  }
+}
+
+/** The step's own skill. */
+async function runSkill(step: Step, context: SkillContext): Promise<SkillResult> {
+  const why = `I chose to ${describeStep(step)}.`;
+  switch (step.skill) {
+    case "follow_player": return await follow(context, step.player, step.distance, step.minutes);
+    case "go_to_player": return await come(context, step.player);
+    case "go_to": return await goTo(context, step, why);
+    case "recover_items": return await recoverItems(context, why);
+    case "explore": return await explore(context, step, why);
+    case "collect_block": return await collectBlock(context, step, why);
+    case "give_item": return await giveItem(context, step.player, step.item, step.count);
+    case "drop_item": return await dropItems(context, step, why);
+    case "store_items": return await storeItems(context, step, why);
+    case "craft_item": return await craftItem(context, step, why);
+    case "get_items": {
+      const told = await toldCarriedAnswer(context, step.items);
+      if (told !== null) return told;
+      // An unfinished house's bill is kept from the crafts as well as from the walks: the logs of its walls are not planks' stock. It first takes what the chests it knows hold.
+      const house = await houseReserve(context);
+      const fetched = await getItems(context, step.items, { walkKeep: house.keep, reserve: house.bill, fromChests: true, ...(step.ignore_claims === true && { ignoreClaims: true }) });
+      return await withUseOnClause(context, step.items.map(({ item }) => item), fetched);
+    }
+    case "eat": return await eat(context, step, why);
+    case "equip": return await equip(context, step, why);
+    case "sleep": return await sleep(context, step, why);
+    case "dig_shelter": return await digShelter(context, step);
+    case "combat_stance": return await combatStance(context, step.stance);
+    case "hunt": return await withUseOnClause(context, [step.drop], await hunt(context, step, why));
+    case "level_area": return await levelArea(context, step);
+    case "protect_area": return await protectArea(context, step);
+    case "release_area": return await releaseAreaStep(context, step.area);
+    case "build": return await BUILDERS[step.structure](context, step);
+    case "list_houses": return listHouses(step);
+    case "improve_house": return await improveHouse(context, step);
+    case "abandon_house": return await abandonHouse(context);
+    case "set_home": return await setHome(context);
+    case "light_zone": return await lightZone(context, step);
+    case "use_on": return await useOn(context, step, why);
+    case "farm": return await farm(context, step);
+    case "pen": return await pen(context, step);
+    case "breed": return await breed(context, step, why);
+    case "wait": return await waitFor(context, step);
+    case "fight_player": return await fightPlayer(context, step, why);
+    case "call_off_fight": return await callOffFight(context, step);
   }
 }

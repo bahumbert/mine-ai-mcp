@@ -80,6 +80,15 @@ function measuresOf(from: ReadonlyMap<string, Measure>, place: PlotPlace, standi
   return place.spots.map((spot) => from.get(spotKey(spot))).filter((measure): measure is Measure => measure !== undefined).sort(byWork(standing));
 }
 
+/**
+ * Every spot of the record that was judged and no count dropped, the least work first (a count where one was made, else
+ * the estimate); ties the nearer to `standing`, then x, z. Each at its judged centre.
+ */
+export function spotsByWorkOf(record: KindRecord, standing: Position): Position[] {
+  const measures = [...record.estimates].filter(([key]) => !record.dropped.has(key)).map(([key, estimate]) => record.counts.get(key) ?? estimate);
+  return measures.sort(byWork(standing)).map((measure) => measure.centre);
+}
+
 /** The place's counted measure: the least work among its counted spots, or undefined when none is counted. */
 export function countedOf(record: KindRecord, place: PlotPlace): Measure | undefined {
   return measuresOf(record.counts, place, record.standing)[0];

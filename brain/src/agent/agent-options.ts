@@ -4,6 +4,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { ConversationBudget } from "../conversation/controller.ts";
 import type { EveryoneLines } from "../everyone-lines.ts";
 import type { TillFacts } from "../farming/site.ts";
+import type { FixedGameData } from "../gathering/fixed-game-data.ts";
 import type { LocalizedChat } from "../llm-mind.ts";
 import type { Mind } from "../mind.ts";
 import type { Persona } from "../persona.ts";
@@ -40,6 +41,8 @@ export interface AgentOptions {
   readonly log: (line: string) => void;
   /** The block names a till failed on, shared by the agents of one process (each agent has its own when none is given). */
   readonly soil?: TillFacts;
+  /** The game's recipes and drops, read once and shared by the agents of one process (each agent has its own when none is given). */
+  readonly gameData?: FixedGameData;
   readonly pollMs?: number;
   /** How often a conversation reads the status (default 2 s); tests that watch it fail and recover use a short one. */
   readonly talkLookMs?: number;

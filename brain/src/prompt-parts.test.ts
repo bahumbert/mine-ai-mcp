@@ -8,9 +8,9 @@ import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, per
 import { ACTIVITIES } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
-import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
-import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import type { ChatInput, GoalInput, KnownPlace, Objective, StepRecord, WorkInput } from "./mind.ts";
+import { cut, HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
+import { describeStepLines, goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
@@ -23,6 +23,7 @@ import { StayWatch } from "./agent/stay.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
+import { opportunityLine, type Opportunity } from "./opportunities.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -230,7 +231,7 @@ test("the chest hint enters the goal prompt only when it fires", () => {
   // A carried bed takes the bed need off, so the chest (0.7) is one of the two shown with the weapon (0.7, earlier in the order).
   const snapshot = { ...goalP50().snapshot, inventory: [...goalP50().snapshot.inventory, { name: "white_bed", count: 1, families: ["bed"] }] };
   const promptWith = (chest: CaringFacts["chest"]) => {
-    const needs = caringNeeds({ snapshot, ownHome: true, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, chest }, 1);
+    const needs = caringNeeds({ snapshot, ownHome: true, unfinished: false, ranged: null, chest }, 1);
     return unlimited(goalParts({ ...goalP50(), opportunities: caringHints(needs) }), "goal").text;
   };
   const chest = { item: "chest", homeChests: 0, craft: { status: "ready" as const } };
@@ -246,15 +247,15 @@ test("reachable caring combinations fit the goal room with and without a stance"
   const cases = [
     ["bed upgrade", { ...equipped, toolUpgrade }, true, 1, ["bed", "tool_upgrade"]],
     ["armour upgrade", { ...equipped, ...armour, toolUpgrade, inventory: [...equipped.inventory, { name: "bed", count: 1, families: ["bed"] }] }, true, 1, ["armour_unworn", "tool_upgrade"]],
-    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "bed", "home"]],
-    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["bed", "home", "gear_craftable"]],
-    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "bed", "home"]],
+    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "home", "bed"]],
+    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["home", "bed", "gear_craftable"]],
+    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "home", "bed"]],
     // The bed is a house kind: it shows beside the two places (food, armour) without taking one.
     ["starving armour", { ...equipped, ...armour, food: 5, foods: [] }, true, 1, ["food", "armour_unworn", "bed"]],
   ] as const;
   const room = PROMPT_BUDGET.goal - reservedTokens("goal");
   for (const [name, snapshot, ownHome, weight, expected] of cases) {
-    const needs = caringNeeds({ snapshot, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }, weight);
+    const needs = caringNeeds({ snapshot, ownHome, unfinished: false, ranged: null }, weight);
     assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), expected, name);
     for (const stance of [false, true]) {
       const input = { ...goalWorst(), opportunities: [...caringHints(needs), ...goalWorst().opportunities.filter((opportunity) => opportunity.pressing !== true)], ...(stance ? { combatStance: stanceWorst() } : {}) };
@@ -554,6 +555,36 @@ test("the hint part keeps pressing lines when it shrinks: level 0 keeps 6 lines 
   // Past 1600 characters a hint goes at level 0 too: 3 lines of 400 characters fit, the fourth does not.
   const long: GoalInput = { ...input, opportunities: hints(6, 0, 400) };
   assert.equal(part(goalParts(long), "hints").render(0).split("\n").filter((line) => line.startsWith("- ")).length, 3);
+});
+
+/** The house line at its longest with no own house (three sites, the room here, the bed) and with a small home that has no door (the bed, the chest, the light). */
+function worstSmallHomeLines(): Opportunity[] {
+  const at = { x: -12_345, y: 100, z: -12_345 };
+  const template = "small-home-north-america";
+  const base: CaringFacts = { snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null };
+  const site = { door: at, spread: 1, wet: 100, trees: 100, room: 8, known: 0 };
+  const noHouse: CaringFacts = { ...base, starter: { template, blocks: 25, carried: 0, at }, homeSites: [site, site, site], homeHere: site };
+  const three = ["dark_oak_planks", "cobbled_deepslate", "smooth_sandstone"].map((item) => ({ item, count: 8 }));
+  const noDoor: CaringFacts = {
+    ...base, ownHome: true, smallHome: { template, at, door: "dark_oak_door", sign: null },
+    chest: { item: "chest", homeChests: 0, craft: { status: "missing_materials", missing: three } },
+    homeLight: { interiorUncovered: 3, areaUncovered: null, block: null, lightBlock: "torch", craft: `{"skill":"get_items","items":[{"item":"torch","count":8}]} gets the 8 coal, 8 dark_oak_planks and makes them` },
+  };
+  return [noHouse, noDoor].map((facts) => caringHints(caringNeeds(facts, 2).filter((need) => need.kind.startsWith("home") || need.kind === "bed" || need.kind === "chest"))[0]!);
+}
+
+test("the worst house line and the two worst gear lines stay under the hint cap, and every level holds them whole (plan 2026-12-24-small-homes Task 5, plan test 9)", () => {
+  const [, armour, craftable] = goalWorst().opportunities;
+  for (const house of worstSmallHomeLines()) {
+    const pressing = [house, armour!, craftable!];
+    assert.ok(pressing.every((hint) => hint.pressing), "three pressing hints");
+    const characters = pressing.reduce((sum, hint) => sum + opportunityLine(hint).length, 0);
+    assert.ok(characters <= HINTS.chars, `${characters} of ${HINTS.chars} characters`);
+    const hintPart = part(goalParts({ ...goalP50(), opportunities: [...pressing, ...hints(3, 0, 300)] }), "hints");
+    for (let level = 0; level <= hintPart.maxLevel!; level += 1) {
+      for (const hint of pressing) assert.ok(hintPart.render(level).includes(opportunityLine(hint)), `level ${level}: ${hint.text.slice(0, 40)}`);
+    }
+  }
 });
 
 test("the worst house line takes one place, and a drawn farm line still survives at level 0", () => {
@@ -961,4 +992,14 @@ test("the room part follows the places and is shed first; no room line, no part 
   assert.equal(withRoom[withRoom.findIndex((candidate) => candidate.key === "places") + 1]?.key, "room");
   assert.equal(part(withRoom, "room").render(0), `- Room: ${ROOM}.`);
   assert.equal(workParts(workP50()).some((candidate) => candidate.key === "room"), false, "no room line: no part");
+});
+
+test("a step's trade hint reads after its detail in the step lines, and is cut with it", () => {
+  const failed: StepRecord = { step: "get 3 oak_log", outcome: "failed", detail: "[NAVIGATION_FAILED] no way to the oak logs" };
+  const hinted: StepRecord = { ...failed, hint: "trading may get oak_log instead" };
+  const whole = "[NAVIGATION_FAILED] no way to the oak logs; trading may get oak_log instead";
+  assert.deepEqual(describeStepLines([failed], Infinity), ["1. get 3 oak_log -> failed: [NAVIGATION_FAILED] no way to the oak logs"]);
+  assert.deepEqual(describeStepLines([hinted], Infinity), [`1. get 3 oak_log -> failed: ${whole}`]);
+  // Three steps: the oldest is cut to 20 characters with its hint, the last two are whole.
+  assert.deepEqual(describeStepLines([hinted, failed, failed], 20)[0], `1. get 3 oak_log -> failed: ${cut(whole, 20)}`);
 });

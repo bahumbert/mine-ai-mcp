@@ -1,4 +1,6 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
+import { orderCapSendBack } from "./chat-limit-notes.ts";
+import { carriesTrade, type ChatReply } from "./chat-reply.ts";
 import type { ChatInput, MessageType, Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
 
@@ -39,6 +41,46 @@ export class MessageTypeHold {
   /** Holds that type without throwing: the reply goes back for another reason, and {@link check} never saw it. */
   note(route: Route, type: MessageType | undefined): void {
     if ((route === "act" || route === "later") && typeSendBack(route, type) !== null) this.held = type ?? null;
+  }
+}
+
+/**
+ * The reply as it is read: an "act" or "later" on a remark is the same line said as talk, with no second call (plan
+ * 2026-12-25-vg1-talk T6, vg1 set: 37 second calls, all ending "talk"). A reply carrying a trade is the trade path's,
+ * and one whose type is held goes on to {@link MessageTypeHold.check}.
+ */
+export function remarkSaidAsTalk(input: ChatInput, reply: ChatReply, held: MessageType | null): ChatReply {
+  if (held !== null || reply.type !== "remark" || (reply.route !== "act" && reply.route !== "later") || carriesTrade(input, reply)) return reply;
+  return { ...reply, route: "talk", request: "" };
+}
+
+/** What a yes to the speaker's order goes back with when the mood roll turned their orders down (plan 2026-12-25-vg1-talk T7). */
+export const orderRefusalNote = (speaker: string): string => `you do not follow ${speaker}'s orders now, so "act" and "later" would start nothing: say so in your own way, or offer something else, with "route" "talk"`;
+
+/** The send-backs a reply that takes on an order gets, each once per line: the reply after one stands as written. */
+export class OrderSendBacks {
+  private refusalSentBack = false;
+  private capSentBack = false;
+
+  constructor(private readonly input: ChatInput, private readonly typeHold: MessageTypeHold) {}
+
+  /**
+   * Throws {@link SendBack} the first time this reply may not take the order on: the roll refused it (T7), else the
+   * speaker's open orders are at the cap (spec 2026-11-18-chat-flood-bounds D4).
+   */
+  check(route: Route, type: MessageType | undefined, trade: boolean): void {
+    const refusal = this.input.orderRefusal;
+    // A refused order is not held to the cap: it is refused whatever its count.
+    if (refusal !== undefined) {
+      if (this.refusalSentBack || trade || (route !== "act" && route !== "later")) return;
+      this.refusalSentBack = true;
+      this.typeHold.note(route, type); // retyped "request" after this, it takes no order, as after a type send-back
+      throw new SendBack(refusal, "order-refusal");
+    }
+    const atCap = this.capSentBack ? null : orderCapSendBack(route, trade, this.input.speakerOrders, this.input.message.username);
+    if (atCap === null) return;
+    this.capSentBack = true;
+    throw new SendBack(atCap, "order-cap");
   }
 }
 

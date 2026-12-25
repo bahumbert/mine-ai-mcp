@@ -114,18 +114,24 @@ async function digPocket(context: ShelterContext, act: ShelterAct, spot: Shelter
  */
 const REFUSALS: ReadonlySet<string> = new Set(["BED_HOSTILES_NEARBY", "BED_SLEEP_REJECTED", "BED_NO_SAFE_ZONE", "BED_PLACEMENT_FAILED"]);
 
-const isAnswer = ({ status, code }: ActOutcome) =>
+export const isAnswer = ({ status, code }: ActOutcome) =>
   status === "succeeded" || status === "partial" || (status === "failed" && REFUSALS.has(code ?? ""));
 
-/** Records what a `sleep` call told of the bed; the morning only when the runtime's result says so. */
-function noteSleep(state: BedProgress, outcome: ActOutcome): BedNight {
+/** What a `sleep` call told of the night: the morning only when the runtime's result says so, and its words. */
+export function nightOf(outcome: ActOutcome) {
   const sleep = sleepResultSchema.safeParse(outcome.result).data?.sleep;
+  const morning = outcome.status === "succeeded" && sleep?.morning === true;
+  return { sleep, morning, words: outcome.error ?? sleep?.observation ?? `sleep ${outcome.status}` };
+}
+
+/** Records what a `sleep` call told of the bed. */
+function noteSleep(state: BedProgress, outcome: ActOutcome): BedNight {
+  const { sleep, morning, words } = nightOf(outcome);
   state.sleepSent = true;
   state.bed = sleep?.bedPosition ?? state.bed;
   const takeBack = sleep?.bedTakeBack?.outcome;
   state.bedGone ||= takeBack === "taken" || takeBack === "gone";
-  const morning = outcome.status === "succeeded" && sleep?.morning === true;
-  return { morning, words: outcome.error ?? sleep?.observation ?? `sleep ${outcome.status}` };
+  return { morning, words };
 }
 
 /** A bed a `sleep` from this hole left. `seen` false: the call was cut and the pocket cannot be read, so it may stand. */

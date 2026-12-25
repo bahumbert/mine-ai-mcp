@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FakeRuntime } from "../testing.ts";
-import { houseDoor } from "./temporary-door.ts";
+import { houseDoor, houseSign } from "./temporary-door.ts";
 
 const at = { x: 0, y: 64, z: 0 };
 
@@ -181,4 +181,19 @@ test("a changed plank count, chunk or own door asks the planner again, and an un
   assert.equal(await askedAt("oak_door", 11, 15), true, "a changed count");
   assert.equal(await askedAt("oak_door", 11, 16), true, "a changed chunk");
   assert.equal(await askedAt("birch_door", 11, 16), true, "a changed own door");
+});
+
+// Spec 2026-12-24-small-homes D2: the sign is chosen as the door is; the hints ask for both at every goal call.
+test("a sign's answer is remembered apart from the door's: asked once, and never given for a door with no own", async () => {
+  const runtime = fakeRuntime();
+  runtime.recipes = { ...RECIPES, oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }, { item: "stick", count: 1 }] } };
+  runtime.itemFamilies = { ...runtime.itemFamilies, sign: ["oak_sign"] };
+  runtime.world.set("2,64,0", "oak_log");
+  const snapshot = { inventory: [TABLE, { name: "stick", count: 1 }], position: at };
+  runtime.snapshot = { ...runtime.snapshot, inventory: snapshot.inventory };
+  assert.equal(await houseSign(runtime, snapshot), "oak_sign");
+  const asked = runtime.preferences.length;
+  assert.equal(await houseSign(runtime, snapshot), "oak_sign");
+  assert.equal(runtime.preferences.length, asked, "no planner call on the second answer");
+  assert.equal(await houseDoor(runtime, undefined, snapshot), undefined, "no door is carried: the remembered sign is no door");
 });

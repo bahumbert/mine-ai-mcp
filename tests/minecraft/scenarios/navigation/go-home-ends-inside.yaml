@@ -1,0 +1,56 @@
+template: ../../templates/flat-single-action.yaml
+
+name: go-home-ends-inside
+tags: [regression]
+description: >-
+  Plan 2026-12-25-vg1-homes T2 (the go home walk of a small home recorded hung): a walk with range 0 to the inner cell of
+  the home ends in that cell, and the door of the home reads shut afterwards. The Actor starts 10 blocks west of the door
+  10,-60,2 (in the west wall of the room), so the walk crosses the doorway it opens and stops in the room cell 11,-60,2.
+  The end is a `reach` goal on the feet: within 0.5 of the centre of 11,-60,2, read at each poll (not latched, so the Actor
+  must stand there at the end). The door's shut state is read by a second goal. This scene does NOT tell range 0 from
+  range 1: the planted mutant `range: 1` also passes 3 of 3 (the walk runs on to the cell, end x 11.44). The range is
+  proved by the unit tests of `skills/single-action.test.ts`; this scene proves the walk in and the door shut after it.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # The walls and the door of a previous run, at y -60 (the band above clears y -59).
+  - "fill -16 -60 -16 20 -60 16 air"
+
+geometry:
+  # The approach from 10 blocks out, then the room. Grass under the approach and the room, so the walk has a floor to stand on.
+  - fill: { block: grass_block, from: [-2, -61, -3], to: [18, -61, 7] }
+  # A room of two-high walls: x 10..16, z -1..5, with a 5 by 5 interior and the door in its west wall at z 2.
+  - fill: { block: oak_planks, from: [10, -60, -1], to: [16, -59, 5] }
+  - fill: { block: air, from: [11, -60, 0], to: [15, -59, 4] }
+  - setblock: { block: "oak_door[facing=east,half=lower]", at: [10, -60, 2] }
+  - setblock: { block: "oak_door[facing=east,half=upper]", at: [10, -59, 2] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 2.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  actions:
+    # The go home walk: range 0 to the inner cell. The walk opens the doorway on the way in; the door must read shut at the end.
+    - { action: navigate, expect: succeeded, input: { x: 11, y: -60, z: 2, range: 0, dig: false, scaffold: false } }
+
+# Bounds: copied from walk-ends-past-own-door (measured 2026-12-23: 21 passing runs, timeout 17 s, stillTicks 120). This scene's
+# own runs (2026-12-25, end-cell goal): 3 of 3 at 20 tps (6.6-6.8 s), 3 of 3 at 10 tps (7.2-7.8 s); the test-times.tsv row is the master's.
+goal:
+  kind: all
+  stillTicks: 120
+  timeout: 17
+  goals:
+    - { kind: reach, who: Actor, pos: [11.5, -60, 2.5], radius: 0.5 }
+    - { kind: blockAt, who: Actor, pos: [10, -60, 2], block: "oak_door[open=false]" }
+    - { kind: completion, who: Actor }

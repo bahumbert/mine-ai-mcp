@@ -41,6 +41,16 @@ export interface CompleteOptions {
   readonly urgent?: boolean;
   /** Never taken back for a person's line (the work call that decides a situation). Present only when true. */
   readonly keep?: boolean;
+  /**
+   * Told each time the model queue puts the call in line for a slot: at first, after its slot was taken back, and for a
+   * repair or send-back round that finds none free.
+   */
+  readonly queued?: () => void;
+  /**
+   * Told each time the model queue gives the call its slot, before the model is asked; a caller that limits only the
+   * waits for a slot stops its clock here. An abort made here ends the call unasked.
+   */
+  readonly granted?: () => void;
 }
 
 /**

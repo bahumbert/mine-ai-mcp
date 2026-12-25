@@ -8,6 +8,8 @@ import { setHomePlot } from "../../test-support/home-plot.js";
 import { observation } from "../../test-support/navigation.js";
 import type { WorldBlock } from "../../world/placement.js";
 import { placeCarriedBlockNearby } from "../../world/index.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { craftItemOutcomes } from "./contract.js";
 import { placedTableAt, prepareCraftingStation, reachCraftingTable, startTableHold } from "./crafting-station.js";
 import { recordPlacementSent } from "../../world/own-placement.js";
@@ -448,6 +450,32 @@ test("a carried table with no free cell in sight says how to open one, and stays
   );
   assert.equal(f.counts.get(f.bot.registry.itemsByName.crafting_table!.id), 1, "the table is still in the inventory");
 });
+
+/** A carried table with no cell in sight, the bot at (0.5, 64, 0.5) with `walls` on its four sides at feet and head height. */
+async function refusedBesideWalls(walls: string | null, arrange: (bot: ReturnType<typeof stationFixture>["bot"]) => void) {
+  const cells: Record<string, string> = { "0,64,0": "air", "0,65,0": "air" };
+  for (const cell of ["1,64,0", "-1,64,0", "0,64,1", "0,64,-1", "1,65,0", "-1,65,0", "0,65,1", "0,65,-1"]) cells[cell] = walls ?? "air";
+  const f = stationFixture({ crafting_table: 1 }, undefined, cells);
+  f.bot.entity.position = new Vec3(0.5, 64, 0.5);
+  arrange(f.bot);
+  const place: typeof placeCarriedBlockNearby = async () => ({ kind: "no_cell" });
+  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place });
+  return station.kind === "failed" ? station.error.slice(craftItemOutcomes.craftingTableRequired.length) : station.kind;
+}
+
+test("protected blocks beside that the hand would collect: the refusal names the protection, not the tools (final review s2 S1)", async () => {
+  const words = await refusedBesideWalls("dirt", (bot) => setProtectedRegionsProvider(bot, () => [protectedRegion({
+    regionId: 3, dimension: "overworld", owner: "Finn", label: "Finn_Perimeter", min: new Vec3(-1, 64, -1), max: new Vec3(1, 65, 1),
+  })]));
+  assert.equal(words, " The blocks beside you that your tools could collect are in a protected area: walk to open ground first (go_to or explore), then craft again. A carried table stays carried.");
+});
+
+for (const [walls, what] of [[null, "with no solid block beside"], ["oak_planks", "walled by its own planks"]] as const) {
+  test(`at home ${what}, the refusal never says to dig: open ground or inside (final review s2 S1)`, async () => {
+    const words = await refusedBesideWalls(walls, (bot) => void setHomePlot(bot, new Vec3(0, 64, 0)));
+    assert.equal(words, " No free cell beside the bot is in its sight: move to open ground or step inside, then craft again. A carried table stays carried.");
+  });
+}
 
 test("a carried table walled in by stone: the refusal says which blocks the carried tools do not open, and keeps the dig words when a pickaxe opens them (plan 2026-12-24-r64-words D5)", async () => {
   const cases: { carried: Record<string, number>; words: string }[] = [

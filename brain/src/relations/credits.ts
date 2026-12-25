@@ -3,7 +3,7 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { CollectFallback, CollectView } from "./collects.ts";
 import { EARLIER_GIVE_MS, type EarlierLedger, type NearLedger } from "./earlier.ts";
 import { sideText } from "./items.ts";
-import { attributeGains, creditTrade, inventoryGains, isOpen, ownGains, settleTrade } from "./trade.ts";
+import { attributeGains, creditTrade, inventoryGains, isOpen, owedItems, ownGains, settleTrade } from "./trade.ts";
 import { type Clocks, MINUTE_MS, type Trade, type TradeSettings } from "./types.ts";
 
 /** What the controller holds that crediting reads and writes. */
@@ -18,14 +18,15 @@ export interface CreditHost {
   readonly log: (line: string) => void;
   recordReceived(trade: Trade): Promise<void>;
   giveRunning(tradeId: string): boolean;
+  pausedMs(trade: Trade): number;
   collectView(): CollectView;
 }
 
 /** What the bag gained since the last tick goes to the trades it pays (or to the earlier ledger, or to nobody). `at`: the ledgers' windows read `now`, a credit is written on `wallNow`. */
 export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previous: { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null> }, ownStepYields: ReadonlySet<string>, at: Clocks, ownWork: boolean): Promise<void> {
-  const gains = inventoryGains(previous.inventory, snapshot.inventory);
-  if (gains.length === 0) return;
   const { trades, earlier, collects } = host;
+  const gains = collects.arrivals.withoutOwn(inventoryGains(previous.inventory, snapshot.inventory), previous.inventory, at.now);
+  if (gains.length === 0) return;
   // A collect picks up the partner's items from the ground wherever they have walked off to, and its own step yields them.
   const collecting = trades.filter((t) => host.pending.get(t.id) === "collect");
   const partners = new Map(host.partners);
@@ -40,7 +41,7 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
     // A payment kept for this partner before this tick (a tick that had no baseline) must not stay kept for their next trade (review 2026-10-29 S1).
     earlier.consume(trade.partner, used, at.now);
     collects.arrivals.explain(used);
-    collects.paid(id);
+    collects.paid(id, owedItems(next).length > 0);
     await host.recordReceived(next);
   }
   collects.arrivals.explain(gains.filter((g) => mined.has(g.item)));
@@ -54,7 +55,7 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
 /** Credits what reached the bag unseen (walked over after the agreement) to the trades whose collect ended, is about to start, or which the clock ends. */
 export async function creditArrived(host: CreditHost, inventory: BotSnapshot["inventory"], ownStepYields: ReadonlySet<string>, at: Clocks): Promise<void> {
   const due = host.collects.readNow(host.collectView(), at.now);
-  const ends = (t: Trade): boolean => !isOpen(settleTrade(t, at.wallNow, host.settings, { givePending: host.giveRunning(t.id) }).trade);
+  const ends = (t: Trade): boolean => !isOpen(settleTrade(t, at.wallNow, host.settings, { pausedMs: host.pausedMs(t), givePending: host.giveRunning(t.id) }).trade);
   for (const { trade, next, used } of host.collects.arrivals.credits(host.trades, { inventory, ownStepYields, wallNow: at.wallNow, wanted: (t) => due.has(t.id) || ends(t) })) {
     host.log(`trade: ${sideText(used)} from ${trade.partner} found in the bag, walked over after the agreement`);
     host.earlier.consume(trade.partner, used, at.now);

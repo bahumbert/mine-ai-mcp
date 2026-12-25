@@ -8,6 +8,7 @@ import { AgentMemory } from "./agent/agent-memory.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { FENCED, cowsRead, fencedRuntime, shape, type PenReadRuntime } from "./agent/pen-census-fixtures.test.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
+import { overlapsBox } from "./protected-areas.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 
 /** The goal tier's source over a runtime, its memory holding the fenced pen; the bot stands by the pen's gate. */
@@ -72,12 +73,13 @@ test("a failing pen read leaves the census unchanged and caringFor still returns
   assert.ok(needs.some((need) => need.kind === "bed"), "the needs are still worked out");
 });
 
-test("a runtime with no viewAnimals reads nothing and logs nothing: no blocksIn or cellsAt call, the note unchanged (plan 2026-12-14-animal-farm-herd e3)", async () => {
+test("a runtime with no viewAnimals reads nothing of the pen and logs nothing: no blocksIn or cellsAt call on the pen's box, the note unchanged (plan 2026-12-14-animal-farm-herd e3)", async () => {
   const runtime = new FakeRuntime();
   const calls: string[] = [];
   const { blocksIn, cellsAt } = runtime;
-  runtime.blocksIn = async (...args) => { calls.push("blocksIn"); return blocksIn.apply(runtime, args); };
-  runtime.cellsAt = async (...args) => { calls.push("cellsAt"); return cellsAt.apply(runtime, args); };
+  // Reads of the pen's box only: the no-house hint reads the ground under a new home's door, outside it.
+  runtime.blocksIn = async (min, max) => { if (overlapsBox(FENCED.box, { min, max })) calls.push("blocksIn"); return blocksIn.call(runtime, min, max); };
+  runtime.cellsAt = async (positions) => { if (positions.some((at) => overlapsBox(FENCED.box, { min: at, max: at }))) calls.push("cellsAt"); return cellsAt.call(runtime, positions); };
   const logs: string[] = [];
   const { source, snapshot } = await penSource(runtime, (line) => { logs.push(line); });
   const before = source.memory.pens[0];

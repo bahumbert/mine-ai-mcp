@@ -374,14 +374,21 @@ export function describeNoSpot(search: SpotSearch, call: "dig_shelter" | "sleep"
  * runtime's block kinds of the carried names.
  */
 export function roofBlock(inventory: readonly CarriedStack[], kinds: Readonly<Record<string, BlockKind>>, needed: ReadonlySet<string> = new Set()): string | null {
+  return roofKinds(inventory, kinds, needed)[0]?.name ?? null;
+}
+
+/**
+ * Every carried kind that can roof or plug a hole, most carried first (ties by name): `roofBlock` is its first. A small home's
+ * doorway may take two kinds, so it reads the whole list.
+ */
+export function roofKinds(inventory: readonly CarriedStack[], kinds: Readonly<Record<string, BlockKind>>, needed: ReadonlySet<string> = new Set(), unused: ReadonlySet<string> = new Set()): readonly { readonly name: string; readonly count: number }[] {
   const counts = new Map<string, number>();
   for (const stack of inventory) {
     const kind = kinds[stack.name];
     const roofs = kind?.solid === true && kind.fullCube === true && stack.families?.includes(FALLING_BLOCK_FAMILY) !== true;
-    if (roofs && !needed.has(stack.name)) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
+    if (roofs && !needed.has(stack.name) && !unused.has(stack.name)) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
   }
-  const ranked = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  return ranked[0]?.[0] ?? null;
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => ({ name, count }));
 }
 
 /**

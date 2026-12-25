@@ -1,8 +1,49 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { biomesSeenSql, chestStockSql, containerRow, homeHereSql, homeSitesSql } from "./bot-data-sql.ts";
+import { biomesSeenSql, chestStockSql, containerRow, homeHereSql, homeSitesSql, seenMaterialsSql } from "./bot-data-sql.ts";
 
 const NEAR = { x: 0, y: 64, z: 0 };
+
+test("seenMaterialsSql: the distinct names of the blocks seen within the range in this dimension, either spelling, by name; a bad id, no block or a bad dimension gives no statement", (t) => {
+  // The real schema, the same three files the runtime installs: the chunks are the world's, the sightings the bot's.
+  const schema = (name: string) => readFileSync(new URL(`../../src/bot-data/${name}`, import.meta.url), "utf8");
+  const worldDirectory = mkdtempSync(path.join(tmpdir(), "brain-seen-materials-"));
+  const worldFile = path.join(worldDirectory, "world-data.sqlite");
+  const world = new DatabaseSync(worldFile);
+  const database = new DatabaseSync(":memory:");
+  t.after(() => { database.close(); world.close(); rmSync(worldDirectory, { recursive: true, force: true }); });
+  world.exec(schema("world-data.sql"));
+  database.exec(schema("bot-data.sql"));
+  // Chunk X, middles at 16 x + 8 (chunk Z 0, middle 8). From x 264 the middle of chunk 0 is 256 away (in), of chunk -1 272 (out).
+  const chunks: readonly [dimension: string, x: number, materials: readonly string[]][] = [
+    ["overworld", -1, ["clay"]],
+    ["overworld", 0, ["sand"]],
+    ["overworld", 1, ["oak_log", "melon"]],
+    ["overworld", 2, ["oak_log"]],
+    ["the_nether", 1, ["glowstone"]],
+  ];
+  for (const [dimension, x, materials] of chunks) {
+    const key = `${dimension}|${x}|0`;
+    world.prepare("INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction) VALUES (?, ?, ?, 0, '2026-08-20T00:00:00.000Z', '2026-08-20T00:00:01.000Z', 0)").run(key, dimension, x);
+    for (const material of materials) world.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material, sky) VALUES (?, ?, 'roofed')").run(key, material);
+    database.prepare("INSERT INTO frontier_seen VALUES ('Ayla', ?, ?, ?, 0, 'now')").run(key, dimension, x);
+  }
+  database.prepare("ATTACH DATABASE ? AS world").run(worldFile);
+  database.exec(schema("frontier-views.sql"));
+  const blocks = ["sand", "oak_log", "clay", "glowstone"];
+  for (const dimension of ["overworld", "minecraft:overworld"]) {
+    const sql = seenMaterialsSql(blocks, { x: 264, y: 64, z: 8 }, 256, dimension);
+    assert.ok(sql !== null);
+    assert.deepEqual(database.prepare(sql).all().map((row) => row.material), ["oak_log", "sand"]);
+  }
+  assert.equal(seenMaterialsSql(["oak'log"], NEAR, 256, "overworld"), null);
+  assert.equal(seenMaterialsSql([], NEAR, 256, "overworld"), null);
+  assert.equal(seenMaterialsSql(["sand"], NEAR, 256, "over'world"), null);
+});
 
 test("containerRow sums a container's contents per item, in first-seen order", () => {
   const contents = JSON.stringify([

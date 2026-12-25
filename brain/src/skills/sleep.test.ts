@@ -147,6 +147,21 @@ for (const timeOfDay of [11_999, 12_000]) {
   });
 }
 
+test("the bed shelter roofs with no block a trade is owed", async () => {
+  const runtime = bedRuntime(12_100);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 4 }, { name: "cobblestone", count: 4 }, { name: "white_bed", count: 1 }] };
+  const holes: ShelterHole[] = [];
+  let asked = false;
+  await runSleep(runtime, {
+    owed: () => [{ item: "cobblestone", count: 4, partner: "Tom", tradeId: "t1" }],
+    rememberShelter: (hole) => holes.push(hole),
+    shelterExitRequested: () => asked,
+    // Asked to leave once the hole is remembered: the roof stands by then.
+    alive: () => { if (holes.length > 0) asked = true; },
+  });
+  assert.deepEqual(raw(runtime, "place").map((input) => input.block_name), ["dirt"]);
+});
+
 // A refusal that starts no shelter: only the skill's own look at the signal turns it into `stopped`.
 test("a stop during a refused sleep answers stopped, not the refusal", async () => {
   const runtime = bedRuntime(13_000);

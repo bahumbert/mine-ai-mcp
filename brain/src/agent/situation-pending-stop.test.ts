@@ -14,7 +14,6 @@ const decidedNight = (h: ReturnType<typeof setup>) => newWork({ text: "night", r
 const orderPushes: { readonly how: string; readonly withGoal: boolean; readonly push: (h: ReturnType<typeof setup>) => void }[] = [
   { how: "taken", withGoal: true, push: (h) => h.agent["take"]({ text: "walk for Alice", requester: "Alice", purpose: null }) },
   { how: "queued", withGoal: false, push: (h) => h.agent["queue"]({ text: "walk for Alice", requester: "Alice", purpose: null }) },
-  { how: "handed off", withGoal: true, push: (h) => h.agent["takeHandoff"]({ kind: "give", tradeId: "t1", partner: "Steve", items: [{ item: "bread", count: 5 }] }) },
 ];
 
 for (const row of orderPushes) test(`an order ${row.how} above a planned situation drops that plan`, () => {
@@ -27,6 +26,19 @@ for (const row of orderPushes) test(`an order ${row.how} above a planned situati
   row.push(h);
   assert.equal(night.planned, null);
   assert.equal(h.stack.at(-1)?.situation ?? null, null, "the order is the work on top, not a situation");
+});
+
+// A hand-off is no order: it waits below the situation, which keeps its plan (plan 2026-12-24-level6-f-fixes T2, B2).
+test("a hand-off goes below a planned situation and keeps its plan", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  const night = decidedNight(h);
+  h.stack.push(night);
+  h.agent["takeHandoff"]({ kind: "give", tradeId: "t1", partner: "Steve", items: [{ item: "bread", count: 5 }] });
+  assert.equal(h.stack.at(-1), night);
+  assert.notEqual(night.planned, null);
 });
 
 // Plan w2-a3 T2 (F2): a pending stop is re-read on every agent tick, not only when an observation drains. The live

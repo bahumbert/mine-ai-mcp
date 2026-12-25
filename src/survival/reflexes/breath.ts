@@ -14,7 +14,7 @@ import {
 } from "../policy/environment.js";
 import { swimmingRoof } from "../positioning/swim-escape.js";
 import { surface, type RoofDig } from "../responses/breath.js";
-import { suffocatingCell, unbury, unburyDigTicks, unburyRefusal, type UnburyOutcome } from "../responses/unbury.js";
+import { suffocatingCell, unbury, unburyDigTicks, unburyPlan, type UnburyOutcome } from "../responses/unbury.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 
@@ -41,10 +41,10 @@ const UNBURY_CEILING_TICKS = 1200;
 const UNBURY_NO_PROGRESS_SLACK_TICKS = 40;
 const UNBURY_MINIMUM_NO_PROGRESS_TICKS = 100;
 
-/** What the reflex senses: a head under a block it can dig, a covered head it may not dig, or a body that needs air. */
+/** What the reflex senses: a covered head it can free, a covered head it may not, or a body that needs air. */
 type BreathDanger =
   | { readonly kind: "submerged"; readonly air: number; readonly ownedDive: boolean }
-  | { readonly kind: "buried"; readonly cell: Vec3; readonly block: string }
+  | { readonly kind: "buried"; readonly cell: Vec3; readonly block: string; readonly aside: boolean }
   | { readonly kind: "buried_blocked"; readonly cell: Vec3; readonly block: string; readonly reason: string };
 
 type SurfaceResponse = { readonly kind: "surface"; readonly airBefore: number; readonly maximumTicks: number; readonly ownedDive: boolean };
@@ -92,14 +92,21 @@ function surfacingProgress(bot: Bot, mark: (reason: string) => void): () => void
 
 /** What the reflex senses, first the head: the body breathes nothing while the eye box sits in a full cube, whatever the air says. */
 function senseBreathDanger(bot: Bot, diveBackstop: () => number | null): DangerObservation<BreathDanger> {
-  // A block this body may not dig falls through to the submerged danger, or stands the reflex down.
   const buried = suffocatingCell(bot);
-  if (buried !== null) {
-    const block = bot.blockAt(buried)?.name ?? "block";
-    const refusal = unburyRefusal(bot, buried);
-    if (refusal === null) return { kind: "observed", danger: { kind: "buried", cell: buried, block }, evidence: { cell: buried.toString(), block } };
-    if (!isInWater(bot)) return { kind: "observed", danger: { kind: "buried_blocked", cell: buried, block, reason: refusal }, evidence: { cell: buried.toString(), block, refusal } };
-  }
+  if (buried === null) return senseSubmerged(bot, diveBackstop);
+  const block = bot.blockAt(buried)?.name ?? "block";
+  const evidence = { cell: buried.toString(), block };
+  const plan = unburyPlan(bot, buried);
+  if (plan.kind !== "none") return { kind: "observed", danger: { kind: "buried", cell: buried, block, aside: plan.kind === "aside" }, evidence };
+  // A head this body cannot free leaves the surfacing to answer when that is sensed; else the reflex says why it stands
+  // down, in water too (eyes inside a block lose no air there).
+  const swim = senseSubmerged(bot, diveBackstop);
+  if (swim?.kind === "observed") return swim;
+  return { kind: "observed", danger: { kind: "buried_blocked", cell: buried, block, reason: plan.why }, evidence: { ...evidence, refusal: plan.why } };
+}
+
+/** Under water with the air short, or past the dive's floor; `unknown` without the bot's own air. */
+function senseSubmerged(bot: Bot, diveBackstop: () => number | null): DangerObservation<BreathDanger> {
   const air = airSupplyPoints(bot);
   if (air === null) return { kind: "unknown", missing: "own_air_metadata" };
   if (!isInWater(bot)) return null;
@@ -113,7 +120,7 @@ function senseBreathDanger(bot: Bot, diveBackstop: () => number | null): DangerO
 }
 
 function decideBreathDanger(danger: BreathDanger): ResponseDecision<BreathResponse> {
-  if (danger.kind === "buried") return decideUnburyResponse(danger.cell, danger.block);
+  if (danger.kind === "buried") return decideUnburyResponse(danger.cell, danger.block, danger.aside);
   if (danger.kind === "buried_blocked") return decideBuriedBlockedResponse(danger.cell, danger.block, danger.reason);
   const decision = decideBreathResponse(danger.air);
   return decision.kind === "respond"

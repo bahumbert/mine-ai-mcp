@@ -203,7 +203,7 @@ test("a bed in another dimension says so and night says it is night now and when
 test("the last wake is named with its distance or another dimension", () => {
   for (const [distance, expected] of [[12.4, "12 blocks away"], [null, "in another dimension"]] as const) {
     const line = conditionLine(snapshot({ respawn: { kind: "last_wake", position: { x: 1, y: 2, z: 3 }, distance } }), []);
-    assert.ok(line.includes(`respawn: where you last woke ${expected}`));
+    assert.ok(line.includes(`respawn: where you last respawned ${expected}`));
   }
 });
 

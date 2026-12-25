@@ -54,10 +54,6 @@ test("both growing and terminal Nether vine blocks are climbable", () => {
 
 /**
  * Plan 2026-12-24-door-first-a2 Task 10, the bed-in-next-room regression: a planned door opening took the closed door's
- * boxes, so a panel that is not there barred the walk out of the door. The opened form is the registry's own open state.
- */
-/**
- * Plan 2026-12-24-door-first-a2 Task 10, the bed-in-next-room regression: a planned door opening took the closed door's
  * boxes, so a panel that is not there barred the walk out of the door. The opened form is the registry's own open state,
  * and each way runtime code reads a closed door carries it: by state id, through the navigator's view, or live.
  */

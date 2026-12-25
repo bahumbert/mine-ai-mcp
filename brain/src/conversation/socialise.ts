@@ -5,7 +5,7 @@ import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { sleepMs } from "../wall-timers.ts";
 import type { ConversationController, OpenFacts } from "./controller.ts";
-import { isListed, manhattan } from "./state.ts";
+import { manhattan } from "./state.ts";
 
 /** A partner out of earshot is waited for this long after the call (spec 2026-10-18-conversations-design). */
 const CALL_WAIT_MS = 60_000;
@@ -74,25 +74,6 @@ export function positionOf(snapshot: BotSnapshot, partner: string): Position | n
 }
 
 /**
- * Whether the partner is spoken to from where the bot stands: words carry to it and it is online, but farther than the
- * talk range or out of sight.
- */
-function spokenToFromAfar(talks: ConversationController, snapshot: BotSnapshot, partner: string, talkRange: number): boolean {
-  if (!talks.wordsCarryTo(partner) || !isListed(snapshot, partner)) return false;
-  const position = positionOf(snapshot, partner);
-  return position === null || manhattan(snapshot.position, position) > talkRange;
-}
-
-/**
- * Whether the talk is held from where the bot stands, with no walk, call wait or follow: the partner is far (see
- * {@link spokenToFromAfar}), or she came to trade with an online partner words carry to (nobody walks before a deal).
- */
-function heldFromHere(talks: ConversationController, snapshot: BotSnapshot, partner: string, talkRange: number, trading: boolean): boolean {
-  if (spokenToFromAfar(talks, snapshot, partner, talkRange)) return true;
-  return trading && talks.wordsCarryTo(partner) && isListed(snapshot, partner);
-}
-
-/**
  * What to report when words carry to `partner` and they said no line since `since`, neither in the talk still on with
  * them nor in one that ended; null otherwise. A talk an order took over before they answered stops the routine: run
  * again, it opens anew. `did_not_come` is trading's miss: no answer counts as one, and as a refusal only the second time.
@@ -112,11 +93,11 @@ async function untilTalkOver(talks: ConversationController, clock: Clock, signal
 }
 
 /** Resolves when following is to end: no conversation is on, the signal aborts, or a partner words carry to got too far to stand with. */
-async function untilFollowEnds({ runtime, talks, partner, limits }: SocialiseDeps, clock: Clock, signal: AbortSignal): Promise<void> {
+async function untilFollowEnds({ runtime, talks, partner }: SocialiseDeps, clock: Clock, signal: AbortSignal): Promise<void> {
   while (!signal.aborted && talks.current !== null) {
     // A status that cannot be read ends nothing here: the follow step reports what is wrong with the body.
     const snapshot = talks.wordsCarryTo(partner) ? await runtime.status().catch(() => null) : null;
-    if (snapshot !== null && spokenToFromAfar(talks, snapshot, partner, limits.talkRange)) return;
+    if (snapshot !== null && talks.heldFromHere(snapshot, partner, false)) return;
     await clock.sleep(FOLLOW_POLL_MS, signal);
   }
 }
@@ -156,7 +137,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   }
   let snapshot = await runtime.status();
   let position = positionOf(snapshot, partner);
-  const fromHere = heldFromHere(talks, snapshot, partner, limits.talkRange, openFacts.intent !== undefined);
+  const fromHere = talks.heldFromHere(snapshot, partner, openFacts.intent !== undefined);
   if (fromHere) {
     // Nothing to do first: the opening below reaches it from here.
   } else if (position === null || manhattan(snapshot.position, position) > limits.talkRange) {
@@ -214,8 +195,11 @@ function talked(talk: { readonly topic: string; readonly gist: string } | null, 
   return { status: "done", detail: `talked with ${partner}${gist === "" ? "" : `: ${gist}`}` };
 }
 
-/** The routine could not open (reason `no_talk`, which trading reads), then why the controller held back (when it was not the model that had nothing to say). */
+/**
+ * The routine could not open (reason `no_talk`, which trading reads): why the controller held back when it did, else
+ * "had nothing to say" (the model declined, its call failed, or a talk began while it wrote).
+ */
 function noOpening(talks: ConversationController, partner: string): SkillResult {
   const why = talks.openRefusal;
-  return { status: "failed", detail: `had nothing to say to ${partner}${why === null ? "" : ` (${why})`}`, reason: "no_talk" };
+  return { status: "failed", detail: why === null ? `had nothing to say to ${partner}` : `could not open a talk with ${partner} (${why})`, reason: "no_talk" };
 }

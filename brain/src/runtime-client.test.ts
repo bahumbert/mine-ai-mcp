@@ -99,6 +99,24 @@ test("the seen-places query reads each material's sky from the real schema", (t)
   assert.deepEqual(rows, [[8, 8, 0.1, "roofed"]]);
 });
 
+test("seen materials lists the names the query returns, null for a failed query or a bad id, with no query for a bad id", async () => {
+  let answer: unknown;
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const runtime = runtimeOver({ close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: answer } } } };
+  } });
+  const from = { x: 0, y: 64, z: 0 };
+  answer = { status: "succeeded", query: botDataQueryResultSchema.parse({ columns: ["material"], rows: [["oak_log"], ["sand"]], returnedRows: 2, truncated: false }) };
+  assert.deepEqual(await runtime.seenMaterials(["oak_log", "sand", "stone"], from, 256, "minecraft:overworld"), ["oak_log", "sand"]);
+  assert.match(String(requests.at(-1)?.arguments?.sql), /WHERE m\.material IN \('oak_log', 'sand', 'stone'\) AND replace\(c\.dimension, 'minecraft:', ''\) = 'overworld'/u);
+  answer = { status: "failed", error: "query unavailable" };
+  assert.equal(await runtime.seenMaterials(["oak_log"], from, 256, "overworld"), null);
+  requests.length = 0;
+  assert.equal(await runtime.seenMaterials(["bad'block"], from, 256, "overworld"), null);
+  assert.equal(requests.length, 0, "a bad id is never sent");
+});
+
 test("crafting needs forwards optional avoided materials", async () => {
   let request: Parameters<ToolClient["callTool"]>[0] | undefined;
   const ingredients = [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }];
