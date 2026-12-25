@@ -648,6 +648,45 @@ test("an open vote with one yes and the rest silent closes at its deadline throu
   await until(() => hana.calls.includes("closed passed"));
 });
 
+test("a claim's result is told on the next work call only (collaboration S4)", async (t) => {
+  const board = newBoard();
+  board.join("Dirk", {});
+  board.join("Finn", {});
+  const rows = [plotRow(930, "home", { x: 21, y: 64, z: 0 }, "Dirk", { village: true }), plotRow(931, "home", { x: -21, y: 64, z: 0 }, "Finn", { village: true })];
+  const ayla = await resident(t, board, "Ayla", ["Ayla", "Dirk", "Finn"], { door: AYLA_DOOR, rows });
+  const vote = voteOf(board.votes.openVote({ kind: "claim", asker: "Ayla", candidate: "Ayla", host: null, door: { x: 0, y: 64, z: 21 } }, monotonicNow()));
+  // Of two asked, one no already leaves no majority: the vote closes on it.
+  board.votes.answerVote(vote.id, "Dirk", false);
+  const work = (call: number) => ayla.action.requests[call]?.[1]?.content ?? "";
+  for (const [call, order] of ["Ayla, rest", "Ayla, rest again"].entries()) {
+    ayla.chat.reply({ spoken_to: ["Ayla"], say: "ok", route: "act", request: order });
+    ayla.action.reply({ done: "rested" });
+    ayla.runtime.inbox.push(say("Steve", order));
+    await until(() => ayla.action.requests.length === call + 1);
+  }
+  assert.match(work(0), /^- the members said no \(0 yes, 1 no\) to your claim of the house at 0 64 21\.$/mu);
+  assert.doesNotMatch(work(1), /members said/u);
+});
+
+test("a claim sent without its words twice is no failed step: sent with them, the members are asked (collaboration S4)", async (t) => {
+  const board = newBoard();
+  const members = ["Dirk", "Finn", "Mo"];
+  for (const member of members) board.join(member, {});
+  const rows = [{ x: 21, y: 64, z: 0 }, { x: -21, y: 64, z: 0 }, { x: 0, y: 64, z: -21 }].map((centre, index) => plotRow(930 + index, "home", centre, members[index]!, { village: true }));
+  const ayla = await resident(t, board, "Ayla", ["Ayla", ...members], { rows });
+  // A free house a player's sign offers on the village land, beside Dirk's plot, its sign a block beside the door.
+  const door = { x: 21, y: 64, z: 21 };
+  for (const up of [0, 1]) ayla.runtime.world.set(`${door.x},${door.y + up},${door.z}`, "oak_door");
+  ayla.runtime.freeSignRows = [[door.x + 1, door.y, door.z + 1, JSON.stringify(["", "come in", "", ""])]];
+  const claim = { skill: "claim_house", ...door };
+  ayla.chat.reply({ spoken_to: ["Ayla"], say: "ok", route: "act", request: "Ayla, claim that house" });
+  ayla.action.reply({ step: claim }, { step: claim }, { step: { ...claim, say: "May I take it?" } }, { done: "asked" });
+  ayla.runtime.inbox.push(say("Steve", "Ayla, claim that house"));
+  await until(() => ayla.action.requests.length === 4);
+  const whispered = ayla.runtime.submitted.flatMap((call) => call.tool === "send_message" && call.input.message === "May I take it?" ? [call.input.to] : []);
+  assert.deepEqual(whispered, members);
+});
+
 const helpScores = (bot: Resident) => bot.events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "request_helped" ? [event.partner] : []));
 
 test("a need nobody answers ends with no step and no chat: one line in the poster's journal", async (t) => {

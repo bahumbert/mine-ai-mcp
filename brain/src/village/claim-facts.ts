@@ -9,7 +9,7 @@ import { namingDoorsQuery } from "../runtime-signs.ts";
 import { readFreeSigns } from "./free-signs.ts";
 import { memoryClaimFacts } from "./knowledge.ts";
 import { isVillagePlot, isWarehouseDoor, landRows, meetsPlot, warehousePlots } from "./land.ts";
-import { mayClaim, type ClaimFacts } from "./offer.ts";
+import type { ClaimFacts, ClaimVotes } from "./offer.ts";
 
 export interface ClaimSources {
   readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "building" | "villageFree" | "villageClaim">;
@@ -22,6 +22,8 @@ export interface ClaimSources {
   /** The doors beside the signs are read from the world (`free-signs.ts`). */
   readonly world: Pick<BotRuntime, "blocksIn" | "status">;
   readonly log: (line: string) => void;
+  /** The village's votes as this claim reads them (collaboration S4); absent: none. */
+  readonly votes?: ClaimVotes;
 }
 
 /** The village plots it can see in `dimension`. */
@@ -31,12 +33,12 @@ const villagePlots = (areas: ClaimSources["memory"]["areas"], self: string, dime
 /** Whether the ground of a home plot at `door` meets one of those plots: the land a sign naming the bot is offered on. */
 const meetsVillageLand = (door: Position, plots: ReturnType<typeof villagePlots>) => plots.some((plot) => meetsPlot(plotBox("home", door), plot));
 
-/** The facts `claimOffered` and `mayClaim` judge. The signs are read only when they can add an offer. Never rejects. */
+/** The facts `claimOffered` and `claimRule` judge. The signs are read only when they can add an offer. Never rejects. */
 export async function readClaimFacts(sources: ClaimSources): Promise<ClaimFacts> {
-  const { memory, self, dimension, pendingMover } = sources;
+  const { memory, self, dimension, pendingMover, votes } = sources;
   const kept = memoryClaimFacts(memory, self, dimension, pendingMover);
-  const facts: ClaimFacts = { ...kept, namedDoors: kept.claimDoor === null ? await namedDoors(sources) : [] };
-  const signsAdd = facts.claimDoor === null && !facts.realHouseOnLand && mayClaim(facts) === null;
+  const facts: ClaimFacts = { ...kept, namedDoors: kept.claimDoor === null ? await namedDoors(sources) : [], ...(votes !== undefined && { votes }) };
+  const signsAdd = facts.claimDoor === null && !facts.realHouseOnLand && (facts.pendingMover || facts.member);
   return signsAdd ? { ...facts, freeSigns: await readFreeSigns(sources) } : facts;
 }
 

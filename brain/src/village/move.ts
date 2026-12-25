@@ -41,6 +41,8 @@ export interface VillageMoveState {
   readonly warehouse?: VillageWarehouse;
   /** Its free houses (S3 D4); absent with no village. */
   readonly freeHouses?: VillageFreeHouses;
+  /** Its claims its village votes on (S4); absent with no village. */
+  readonly claimVotes?: import("./claim-vote.ts").VillageClaimVotes;
   /** The haul note: the old house's door, what `move_things` carries and what it released (S2b D8); absent: none kept. */
   haulNote?(): HaulNote | null;
   saveHaul?(note: HaulNote): void;

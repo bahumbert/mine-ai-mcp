@@ -505,22 +505,22 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
  * `offeredLines`, what the `build` line says of the pending village move and the offered warehouse, the doors of the
  * `claim_house` line, and `sharedStore`: a shared warehouse the bot may store in, beside its `home` or as its only store.
  */
-type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "wallTakeDown" | "claimHouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "wallTakeDown" | "claimHouse" | "claimVote"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
 
 function usageLines(input: WorkInput): UsageLines {
-  return { ...offeredLines(input), wallTakeDown: input.wallTakeDown, villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, villageFree: input.villageFree, claimHouse: input.claimHouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
+  return { ...offeredLines(input), wallTakeDown: input.wallTakeDown, villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, villageFree: input.villageFree, claimHouse: input.claimHouse, claimVote: input.claimVote, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
 }
 
 /** The work input the work call reads: the village's places are in its room line, and a situation event leaves S3's lines out (S3 D11). */
 function workInput(input: WorkInput): WorkInput {
-  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, villageFree: undefined, freeSign: undefined, sharedWarehouse: undefined, claimHouse: undefined });
+  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, villageFree: undefined, freeSign: undefined, sharedWarehouse: undefined, claimHouse: undefined, claimNews: undefined });
 }
 
 /** Whether there is somewhere to store: a home, or a shared warehouse in the call's input. */
 const hasStorage = (shown: WorkInput): boolean => shown.hasHome === true || shown.sharedWarehouse !== undefined;
 
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
-  if (skill === "claim_house") return claimUsage(lines.claimHouse ?? []);
+  if (skill === "claim_house") return claimUsage(lines.claimHouse ?? [], lines.claimVote === true);
   const { family } = styleOrDefault(persona.style);
   const asHouse = skill === "build" ? `${warehouseUsage(lines.villageWarehouse, family, TEMPLATES)}${freeUsage(lines.villageFree)}` : "";
   const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);

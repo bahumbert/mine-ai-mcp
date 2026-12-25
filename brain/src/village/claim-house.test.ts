@@ -5,105 +5,17 @@ import test, { type TestContext } from "node:test";
 import { temporaryBotData } from "../../../src/test-support/bot-data.js";
 import { placeSignOutcomes } from "../../../src/actions/place-sign/contract.ts";
 import { stepSchema } from "../actions.ts";
-import { houseBox } from "../building/house-site.ts";
-import { planTemplate } from "../building/plan.ts";
-import { classicTemplate } from "../building/templates.ts";
 import { claimOn, runtimeOver, type Box } from "../chest-claims-testing.ts";
-import { FREE_PLOT_LABEL } from "../land/plots.ts";
-import type { HomeRecord } from "../mind.ts";
-import type { Position, ProtectedArea, SignReading } from "../runtime-client.ts";
-import { runStep, type SkillContext, type SkillResult, type UnfinishedHouse } from "../skills.ts";
+import type { Position } from "../runtime-client.ts";
+import { runStep, type UnfinishedHouse } from "../skills.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import type { LandCard } from "./card.ts";
-import { readClaimFacts } from "./claim-facts.ts";
-import { claimOffered } from "./offer.ts";
-import { describeClaimNote, type FreeHouseNote } from "./places-note.ts";
-import { agreed, cardOf, DIM, homeAt, plotRow, villager, World } from "./village-fixtures.test.ts";
+import { assertHome, at, changes, claimNotes, CUTS, detailOf, FREE_DOOR, freeHouse, HOST_DOOR, HOUSE, OLD_DOOR, scene, SECOND_DOOR, SELF, SIGN, signAt, FREE_SIGN, TEMPLATE, type ClaimScene } from "./claim-fixtures.test.ts";
+import { describeClaimNote } from "./places-note.ts";
+import { cardOf, DIM, homeAt, plotRow } from "./village-fixtures.test.ts";
 
-const SELF = "Ayla";
-const at = (x: number, z: number): Position => ({ x, y: 64, z });
-/** The host's home; home plots are 21 wide, so a door 21 blocks south or east stands beside it. */
-const HOST_DOOR = at(100, 0);
-const FREE_DOOR = at(100, 21);
-const SECOND_DOOR = at(121, 0);
-/** A mover's old home, far from the host's land. */
-const OLD_DOOR = at(0, 0);
-const SIGN: Position = { x: FREE_DOOR.x + 1, y: 65, z: FREE_DOOR.z + 1 };
-const TEMPLATE = classicTemplate("medieval", "small")!;
-const HOUSE = houseBox(planTemplate(TEMPLATE, { door: FREE_DOOR, facing: "south" }).batches.flat());
-
-function freeHouse(fields: Partial<FreeHouseNote> = {}): FreeHouseNote {
-  return { builder: "Dirk", door: FREE_DOOR, facing: "south", ...HOUSE, template: TEMPLATE.id, size: "small", style: "medieval", materials: {}, dimension: DIM, ...fields };
-}
-
-const signAt = (front: readonly [string, string, string, string], fields: Partial<SignReading> = {}): SignReading =>
-  ({ position: SIGN, block: "oak_sign", known: true, front: [...front], back: ["", "", "", ""], ...fields });
-const FREE_SIGN = signAt(["", "free for a newcomer", "", ""]);
-
-/** A village row of Dirk: the host's home, or the plot of a free house it built. */
-const dirkRow = (regionId: number, door: Position, label = "home"): ProtectedArea => ({ ...plotRow(regionId, "home", door, "Dirk", { village: true }), label, landId: 51 });
-
-interface Scene {
-  /** Ayla agreed to move beside Dirk and has its old home; else it is a member with no house. */
-  readonly mover?: boolean;
-  /** Ayla's home, with an own row at its door. */
-  readonly home?: HomeRecord;
-  /** The house behind the door is a player's: no bot built it, none holds a row there and none told of it. */
-  readonly player?: boolean;
-}
-
-/** Ayla on Dirk's village land with the free house Dirk built, its sign by the door, and the context its step runs in. */
-async function scene({ mover = false, home, player = false }: Scene = {}) {
-  const world = new World([SELF, "Dirk"]);
-  const ownDoor = mover ? OLD_DOOR : home?.door;
-  const ayla = villager(world, SELF, { rates: { Dirk: 70 }, ...(ownDoor !== undefined && { door: ownDoor }), ...(home !== undefined && { home }) });
-  const dirk = villager(world, "Dirk", { door: HOST_DOOR, rates: { Ayla: 70 } });
-  if (mover) await agreed(world, ayla, dirk, "me");
-  const rows = [dirkRow(51, HOST_DOOR), ...(player ? [] : [dirkRow(52, FREE_DOOR, FREE_PLOT_LABEL)])];
-  ayla.memory.areas.push(...rows);
-  ayla.runtime.areas.push(...rows);
-  const memory = Object.assign(ayla.memory, {
-    building: { unfinished: null as UnfinishedHouse | null },
-    villageClaim: null as FreeHouseNote | null,
-    villageFree: { houses: player ? [] : [freeHouse()], ended: [] } as typeof ayla.memory.villageFree,
-  });
-  const runtime = ayla.runtime;
-  runtime.walkOnNavigate = true;
-  runtime.signs = [FREE_SIGN];
-  runtime.blockTags = { ...runtime.blockTags, oak_sign: ["standing_signs"] };
-  /** The server writes the lines on the sign. */
-  const write = (input: Readonly<Record<string, unknown>>) => {
-    const lines = input.lines as string[];
-    runtime.signs = runtime.signs.map((sign) => sign.position.x === input.x && sign.position.z === input.z
-      ? { ...sign, front: [lines[0] ?? "", lines[1] ?? "", lines[2] ?? "", lines[3] ?? ""] } : sign);
-  };
-  runtime.succeedEffects.place_sign = write;
-  const logs: string[] = [];
-  const run = (door: Position = FREE_DOOR, extra: Partial<SkillContext> = {}): Promise<SkillResult> =>
-    runStep(stepSchema.parse({ skill: "claim_house", ...door }), contextFor(runtime, {
-      self: SELF, areas: memory.areas, claims: memory.claims, building: memory.building, villageMove: ayla.controller,
-      home: () => memory.home, setHome: (next) => { memory.home = next; }, remember: (place) => { memory.places.push(place); },
-      signLines: async () => ["my house"], houseClaim: { memory, log: (line) => logs.push(line) }, ...extra,
-    }));
-  const offered = async () => claimOffered(await readClaimFacts({ memory, self: SELF, dimension: DIM, pendingMover: ayla.controller.pendingMove() !== null, query: (sql) => runtime.queryBotData(sql), world: runtime, log: () => undefined }));
-  return { world, ayla, dirk, memory, runtime, run, write, offered, logs };
-}
-
-type ClaimScene = Awaited<ReturnType<typeof scene>>;
-
-const detailOf = (result: SkillResult) => (result.status === "stopped" ? "" : result.detail);
-/** The calls that change the world or the store, in order. */
-const changes = (s: ClaimScene) => s.runtime.submitted.map((call) => call.tool).filter((tool) => tool === "place_sign" || tool === "protect_region" || tool === "unprotect_region");
-const claimNotes = (s: ClaimScene) => s.ayla.notes.flatMap((note) => note.kind === "claim" ? [note.claim?.door ?? null] : []);
 const rowsAt = (s: ClaimScene, door: Position) => s.runtime.areas.filter((area) => area.plot !== undefined && area.plot.centre.x === door.x && area.plot.centre.z === door.z).map((area) => [area.owner, area.label, area.village === true]);
 const toldTo = (s: ClaimScene) => s.world.board.cardOf("Dirk", SELF);
-
-function assertHome(s: ClaimScene, door: Position = FREE_DOOR): HomeRecord {
-  const home = s.memory.home;
-  assert.ok(home !== null, "it has a home");
-  assert.deepEqual([home.door, home.moved, home.house.owner, home.house.claim?.placed], [door, true, SELF, true]);
-  return home;
-}
 
 test("a member with no house claims the free house: the sign names it, the plot is its own, the house is its home, the builder is told", async () => {
   const s = await scene();
@@ -183,20 +95,6 @@ function restart(s: ClaimScene): void {
   const claim = s.ayla.notes.filter((note) => note.kind === "claim").at(-1);
   s.memory.villageClaim = claim?.claim ?? null;
 }
-
-/** Each place a claim can be cut at, armed to stop the step there. */
-const CUTS: Readonly<Record<string, (s: ClaimScene, stop: AbortController) => void>> = {
-  walk: (s, stop) => { s.runtime.succeedEffects.navigate = () => stop.abort(); },
-  sign: (s, stop) => { s.runtime.succeedEffects.place_sign = (input) => { s.write(input); stop.abort(); }; },
-  release: (s, stop) => {
-    const release = s.runtime.unprotectRegion.bind(s.runtime);
-    s.runtime.unprotectRegion = async (regionId) => { const answer = await release(regionId); stop.abort(); return answer; };
-  },
-  plot: (s, stop) => {
-    const protect = s.runtime.protectPlot.bind(s.runtime);
-    s.runtime.protectPlot = async (request) => { const answer = await protect(request); stop.abort(); return answer; };
-  },
-};
 
 for (const [cut, arm] of Object.entries(CUTS)) {
   test(`a claim cut after the ${cut} is offered again and finished, also after a restart`, async () => {

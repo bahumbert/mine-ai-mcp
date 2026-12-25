@@ -15,6 +15,7 @@ import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50,
 import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { freeSignLine } from "./village/free-signs.ts";
+import { claimLostFact } from "./village/prompts.ts";
 import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
 import type { WallRun } from "./village/wall-read.ts";
@@ -137,6 +138,17 @@ test("the worst work call with no event fits with the free house's usage, its ro
   const fitted = fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, room("work"), 3.4);
   assert.ok(system.includes('"as":"free"') && system.includes("claim_house"));
   assert.ok(fitted.text.includes(freeSign!));
+  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
+});
+
+test("the worst work call with no event fits with a claim vote's say in the usage and its result at its longest, the line whole (plan 2026-12-23-collab-s4-votes Task 6)", () => {
+  const door = { x: -29_999_999, y: -64, z: -29_999_999 };
+  const claimNews = claimLostFact(door, { yes: 16, no: 16 });
+  const input = { ...workWorst(), situation: undefined, claimHouse: [door, door, door], claimVote: true, claimNews };
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), claimHouse: input.claimHouse, claimVote: true });
+  const fitted = fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(system.includes('"say":"<ask the members>"'));
+  assert.ok(fitted.text.includes(`- ${claimNews}`));
   assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
 });
 

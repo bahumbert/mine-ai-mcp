@@ -2229,6 +2229,32 @@ test("an offered claim adds one claim_house line with the door to the work promp
   assert.doesNotMatch(deciding, /claim_house/u);
 });
 
+test("a claim its village votes on adds the say to the claim_house line, only then, and nothing else (plan 2026-12-23-collab-s4-votes Task 6)", async () => {
+  const plain = await workSystemSent({ claimHouse: [FREE_DOOR] });
+  const voted = await workSystemSent({ claimHouse: [FREE_DOOR], claimVote: true });
+  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"}  make the house with that door your home; the members vote first';
+  assert.equal(voted.split("\n").filter((each) => each.includes("claim_house")).join(), line);
+  assert.equal(voted, plain.replace(/^- \{"skill":"claim_house".*$/mu, line));
+  assert.equal(await workSystemSent({ claimVote: true }), await workSystemSent({}), "no offered door, no line");
+});
+
+test("the result of a claim vote is one work fact, left out while a situation event decides", async () => {
+  const news = "the members said yes: claim_house for the house at 40 64 9.";
+  const user = async (work: Partial<WorkInput>): Promise<string> => {
+    const models = scriptedMind();
+    models.action.reply({ done: "rested" });
+    await models.mind.next(workInput("build a house", work), signal);
+    return models.action.requests[0]?.at(-1)?.content ?? "";
+  };
+  const plain = await user({});
+  const told = await user({ claimNews: news });
+  assert.equal(told.split("\n").filter((each) => each === `- ${news}`).length, 1, told);
+  assert.equal(told.replace(`- ${news}\n`, ""), plain, "nothing else changes");
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  assert.doesNotMatch(await user({ claimNews: news, situation: { info, view, objective: null, running: null, deciding: true } }), /members said/u);
+});
+
 test("a refused field naming claim_house is told its line while it is offered, else that it is not", async () => {
   for (const [work, told] of [[{}, /claim_house is a skill that is not offered now/u], [{ claimHouse: [FREE_DOOR] }, /claim_house is a skill: \{"skill":"claim_house","x":40,"y":64,"z":9\}/u]] as const) {
     const { action, mind } = scriptedMind();

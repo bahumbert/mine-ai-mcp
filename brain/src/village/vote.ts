@@ -75,6 +75,14 @@ export function countAnswers(vote: Pick<Vote, "answers">): { readonly yes: numbe
   return { yes, no };
 }
 
+/** A claim of a house whose door another claim holds or asks for (spec S4 D4). */
+export const DOOR_CLAIMED_TEXT = "another claim of that house is being decided.";
+
+/** The claim step's answer after a refusal. */
+export function claimRefusedText(counts: { readonly yes: number; readonly no: number }): string {
+  return `the members said no (${counts.yes} yes, ${counts.no} no).`;
+}
+
 /** A door as a map key: the three coordinates of the house's door block. */
 export function doorKey(door: Position): string {
   return `${door.x},${door.y},${door.z}`;

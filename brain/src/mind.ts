@@ -343,6 +343,10 @@ export interface WorkInput {
   readonly wallTakeDown?: true;
   /** The doors `claim_house` is offered for (collaboration S3 D6, `claimOffered`): its line names them; absent or empty: not offered. */
   readonly claimHouse?: readonly Position[];
+  /** A claim of one of those doors waits on its village's vote (S4): the line asks for the words. */
+  readonly claimVote?: boolean;
+  /** The result of a claim vote, told once (S4 D5). */
+  readonly claimNews?: string;
   /** A shared warehouse it may store in (collaboration S3 D3): `store_items` is offered with no home, and its fact line shown. */
   readonly sharedWarehouse?: import("./village/warehouse.ts").SharedWarehouse;
   /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */

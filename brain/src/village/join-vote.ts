@@ -1,11 +1,9 @@
 // A join put to the vote (collaboration S4, spec D1-D6, D9): from three members on, the proposer opens the vote and
 // whispers the voters, the host casts its answer and acts on the result, and both are told what the vote changes in the
 // move. The controller (controller.ts) holds the note and answers the offers; this file holds what a vote adds to them.
-// The count, the deadline and what a closed vote keeps are the board's (vote-board.ts). An invitation's vote
-// (invite-vote.ts) asks its voters through this file too.
-import { MAX_WHISPER_LENGTH } from "../../../src/actions/send-message/contract.ts";
+// The count, the deadline and what a closed vote keeps are the board's (vote-board.ts); asking the voters and the own
+// answer are every asker's (vote-asker.ts).
 import { sameOwner } from "../../../src/world/plots.ts";
-import { toChatLines } from "../body.ts";
 import type { ChatInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { VillageDeps } from "./controller.ts";
@@ -13,26 +11,21 @@ import type { VillageKnowledge } from "./knowledge.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
 import { acceptRefusal, joinRefusal, proposalRefusal, type VillageFacts, type VillageOffer } from "./offer.ts";
 import { MEMBERS_VOTING_TEXT, NOBODY_TO_ASK_TEXT, refusedFact, villageSizeFact, voteClashText, votingFact } from "./prompts.ts";
+import type { ProposedToVote, VoteAsker } from "./vote-asker.ts";
 import { countAnswers, needsVote, type Vote } from "./vote.ts";
 
 const MINUTE_MS = 60_000;
 
-/** What the votes of one bot read of its controller, and do through it. */
+/** What the join votes of one bot read of its controller, and do through it. */
 export interface JoinVoteOwner {
   readonly deps: VillageDeps;
+  readonly asker: VoteAsker;
   readonly knows: VillageKnowledge;
-  /** The players the last status listed (lower case). */
-  online(): ReadonlySet<string>;
   note(): VillageNote;
   /** Agrees to an offer this bot hosts: notes the move and tells the proposer. */
   agree(offer: VillageOffer): void;
-  /** Tells these bots this bot's card, as a line said to them does. */
-  told(names: readonly string[]): void;
   journal(event: "proposed" | "refused" | "lapsed", partner: string, detail?: string): void;
 }
-
-/** What a proposal under a vote gave: the reason no vote was opened, or the whispering of its voters. */
-export type ProposedToVote = { readonly no: string } | { readonly asking: Promise<void> };
 
 export class JoinVotes {
   /** The words of each open proposal, by the offer's id: what the voters are whispered. */
@@ -53,10 +46,20 @@ export class JoinVotes {
     this.words.delete(offerId);
   }
 
-  /** Whether a vote of `host`'s village refused this bot lately: it is put to none of those members again (spec S4 D4). */
+  /** The words of the proposal a join vote of this asker is on; undefined when no offer carries them. */
+  wordsOf(vote: Vote): string | undefined {
+    const { board, self } = this.owner.deps;
+    const offer = vote.kind === "join" && vote.host !== null ? board.offerBetween(self, vote.host) : null;
+    return offer === null ? undefined : this.words.get(offer.id);
+  }
+
+  /**
+   * Whether a vote of `host`'s village refused this bot's own asking lately: it is put to none of those members again
+   * (spec S4 D4). An invitation of this bot voted down was never its asking.
+   */
   refusedBy(host: string): boolean {
     const { board, self } = this.owner.deps;
-    return [host, ...board.membersOf(host)].some((member) => board.votes.refusedLately(self, member, this.now()));
+    return [host, ...board.membersOf(host)].some((member) => board.votes.refusalOf(self, member, this.now()) !== undefined);
   }
 
   /** A proposal to a village of three or more: its checks, then the vote, then the offer the host reads. */
@@ -73,40 +76,10 @@ export class JoinVotes {
     return { asking: board.askVoters(opened.vote) };
   }
 
-  /**
-   * Journals the opened vote of this asker, then whispers the proposal's line to each voter in the game but the host,
-   * which gets it with the proposal (an invitation's host is the asker itself). The vote's clock starts at the end, over
-   * those whose whisper was not refused; never rejects. `invitation`: the words of an invitation, which has no offer yet.
-   */
-  async ask(vote: Vote, invitation?: string): Promise<void> {
-    const { board, self, journal } = this.owner.deps;
-    const isHost = (name: string) => vote.host !== null && sameOwner(name, vote.host);
-    const voters = vote.asked.filter((name) => isHost(name) || this.owner.online().has(name.toLowerCase()));
-    journal({ kind: "village", event: "vote_opened", id: vote.id, voteKind: vote.kind, candidate: vote.candidate, voters, size: vote.size });
-    const offer = vote.host === null ? null : board.offerBetween(self, vote.host);
-    const words = invitation ?? (offer === null ? undefined : this.words.get(offer.id));
-    const told = vote.asked.filter(isHost);
-    try {
-      for (const name of voters) {
-        if (words === undefined || isHost(name)) continue;
-        if (board.votes.openVoteOf(self)?.id !== vote.id) return; // closed or cancelled meanwhile: nobody else is asked
-        if (!await this.whisper(words, name)) continue;
-        told.push(name);
-        this.owner.told([name]);
-      }
-    } finally {
-      board.votes.whisperedVote(vote.id, told, this.now());
-    }
-  }
-
-  answered(vote: Vote, by: string, yes: boolean): void {
-    this.owner.deps.journal({ kind: "village", event: "vote_answered", id: vote.id, voter: by, answer: yes ? "yes" : "no" });
-  }
-
-  closed(vote: Vote): void {
-    const { yes, no } = countAnswers(vote);
-    this.owner.deps.journal({ kind: "village", event: "vote_closed", id: vote.id, result: vote.result!, yes, no, silent: vote.asked.length - yes - no });
-    if (vote.kind === "join" && vote.result === "refused" && vote.host !== null) this.refused = { host: vote.host, yes, no };
+  /** Keeps the numbers of a refused join vote of this asker, for the note of its refusal. */
+  keepRefusal(vote: Vote): void {
+    if (vote.kind !== "join" || vote.result !== "refused" || vote.host === null) return;
+    this.refused = { host: vote.host, ...countAnswers(vote) };
   }
 
   /** The numbers of the refusing vote of `host`'s village, once; undefined when the host refused without a vote. */
@@ -123,13 +96,6 @@ export class JoinVotes {
   openOn(newcomer: string, host: string): Vote | undefined {
     const vote = this.owner.deps.board.votes.openVoteOf(newcomer);
     return vote?.kind === "join" && vote.host !== null && sameOwner(vote.host, host) ? vote : undefined;
-  }
-
-  /** The host's answer as its vote, one among the others (spec S4 D2). */
-  cast(vote: Vote, yes: boolean): void {
-    const { board, self, log } = this.owner.deps;
-    const cast = board.votes.answerVote(vote.id, self, yes, this.now());
-    if (cast !== "taken") log(`village: the ${yes ? "yes" : "no"} on ${vote.candidate} is not counted: ${cast === "closed" ? "the vote is over" : "already answered"}`);
   }
 
   /** Whether this offer to host, sound otherwise, needs a vote that none has passed: the village grew since it was made. */
@@ -152,7 +118,7 @@ export class JoinVotes {
       return;
     }
     await board.askVoters(opened.vote);
-    this.cast(opened.vote, true);
+    this.owner.asker.cast(opened.vote, true);
   }
 
   /** The vote this bot acts on is closed: as the host of a join it accepts, refuses or lapses the offer. */
@@ -172,20 +138,12 @@ export class JoinVotes {
     const { board } = this.owner.deps;
     const newcomer = offer.proposer;
     const passed = board.passOffer(offer.id, voteId);
-    const theirs = this.factsInGame(newcomer);
+    const theirs = this.owner.asker.factsInGame(newcomer);
     if (passed === null || theirs === null) return this.lapse(offer, `${newcomer} and its host are not both in the game`);
     const current: VillageOffer = { ...passed, proposerFacts: theirs };
     const refusal = acceptRefusal(current, this.owner.knows.facts(newcomer));
     if (refusal !== null) return this.lapse(offer, refusal);
     this.owner.agree(current);
-  }
-
-  /** `name`'s own facts about a move with this bot, while both are in the game; null otherwise. */
-  factsInGame(name: string): VillageFacts | null {
-    const { board, self } = this.owner.deps;
-    // A bot's own list of players holds the others only: each side is asked whether it sees the other in the game.
-    const together = this.owner.online().has(name.toLowerCase()) && board.sees(name, self);
-    return together ? board.factsOf(name, self) : null;
   }
 
   private lapse(offer: VillageOffer, why: string): void {
@@ -259,25 +217,5 @@ export class JoinVotes {
 
   private now(): number {
     return (this.owner.deps.now ?? monotonicNow)();
-  }
-
-  /** Whispers `words` to `to` (a voter, or the friend of a passed invitation): false, and logged, when a line did not go. */
-  async whisper(words: string, to: string): Promise<boolean> {
-    const { runtime, log, recordOwnWhisper } = this.owner.deps;
-    try {
-      for (const line of toChatLines(words, MAX_WHISPER_LENGTH)) {
-        const said = await runtime.say(line, to);
-        if (said.status === "succeeded") {
-          recordOwnWhisper?.(line, to);
-          continue;
-        }
-        log(`village: ${to} is not told: the whisper ${said.status} (${said.error ?? "no reason"})`);
-        return false;
-      }
-      return true;
-    } catch (error) {
-      log(`village: ${to} is not told: ${error instanceof Error ? error.message : String(error)}`);
-      return false;
-    }
   }
 }

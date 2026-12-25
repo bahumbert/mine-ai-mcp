@@ -302,7 +302,8 @@ export type SkillResult =
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
   /** `bill`: a refused build or improve gives its whole bill (and sign), which the step's record keeps; its work keeps the items' names until a build is done (`Work.billed`). `stageBill`: the bill of the stage a staged build was refused for (and its sign): the build starts once this is carried. */
-  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[] }
+  /** `mend`: the step lacked words to send and says so (a claim under a vote without `say`): it is no failed step, as the mended one has the same key (`stepKey`). */
+  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly mend?: true; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true;readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[] }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
   | { readonly status: "stopped"; readonly light?: LightOutcome };
 
@@ -355,7 +356,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "improve_house": return await improveHouse(context, step);
       case "abandon_house": return await abandonHouse(context);
       case "set_home": return await setHome(context);
-      case "claim_house": return await claimFreeHouse(context, { x: step.x, y: step.y, z: step.z });
+      case "claim_house": return await claimFreeHouse(context, { x: step.x, y: step.y, z: step.z }, step.say);
       case "light_zone": return await lightZone(context, step);
       case "use_on": return await useOn(context, step, why);
       case "farm": return await farm(context, step);

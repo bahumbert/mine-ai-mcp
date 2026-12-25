@@ -19,6 +19,7 @@ import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-cl
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
 import { BuilderFreeHouses, BuilderWarehouse, type VillageFreeHouses, type VillageWarehouse } from "./build-as.ts";
+import { ClaimVoting } from "./claim-vote.ts";
 import { NeedPart } from "./errand.ts";
 import { InviteVotes } from "./invite-vote.ts";
 import { JoinVotes } from "./join-vote.ts";
@@ -32,6 +33,7 @@ import { moveHouse } from "./move.ts";
 import { MoveTalk } from "./move-talk.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { VillageRows } from "./rows.ts";
+import { VoteAsker } from "./vote-asker.ts";
 import { needsVote, type Vote } from "./vote.ts";
 
 /** What the controller reads from the bot it belongs to; it reads no other bot's store or memory (ADR-035 point 6). */
@@ -96,6 +98,8 @@ export class VillageController implements VillagePeer {
   private readonly needs: NeedPart;
   private readonly knows: VillageKnowledge;
   private readonly rows: VillageRows;
+  private readonly asker: VoteAsker;
+  readonly claimVotes: ClaimVoting; // Its claims of free houses that its village votes on (S4): the step asks, the work tier hears the result.
   private readonly joins: JoinVotes;
   private readonly invites: InviteVotes;
   readonly talk: MoveTalk; // What a chat is shown about a move and what its decision does.
@@ -103,23 +107,25 @@ export class VillageController implements VillagePeer {
   readonly freeHouses: VillageFreeHouses;
 
   constructor(private readonly deps: VillageDeps) {
-    this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state, needs: this.toldCaring }));
+    this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state, needs: this.toldCaring, claimVotes: this.claimVotes }));
     this.rows = new VillageRows(deps, () => this.tellMembers());
+    this.asker = new VoteAsker({ deps, online: () => this.online, told: (names) => this.told(names) });
+    this.claimVotes = new ClaimVoting(deps);
     this.joins = new JoinVotes({
-      deps, knows: this.knows, online: () => this.online, note: () => this.state,
-      agree: (offer) => this.agree(offer), told: (names) => this.told(names), journal: (event, partner, detail) => this.journal(event, partner, detail),
+      deps, asker: this.asker, knows: this.knows, note: () => this.state,
+      agree: (offer) => this.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.invites = new InviteVotes({
-      deps, knows: this.knows, joins: this.joins, told: (names) => this.told(names),
+      deps, knows: this.knows, asker: this.asker, told: (names) => this.told(names),
       journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.talk = new MoveTalk({
-      deps, knows: this.knows, joins: this.joins, invites: this.invites, note: () => this.state, save: (note) => this.save(note),
+      deps, knows: this.knows, asker: this.asker, joins: this.joins, invites: this.invites, note: () => this.state, save: (note) => this.save(note),
       position: () => this.lastPosition, saw: (snapshot) => this.saw(snapshot), atStatus: (snapshot) => this.atStatus(snapshot),
       agree: (offer) => this.agree(offer), endPending: (why) => this.endPending(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
-    this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), (door, builder) => { this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); });
+    this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
   }
@@ -206,19 +212,21 @@ export class VillageController implements VillagePeer {
   }
 
   voteOpened(vote: Vote): Promise<void> {
-    return this.joins.ask(vote, this.invites.wordsOf(vote.id));
+    return this.asker.ask(vote, this.invites.wordsOf(vote.id) ?? this.claimVotes.wordsOf(vote.id) ?? this.joins.wordsOf(vote));
   }
 
   voteAnswered(vote: Vote, by: string, yes: boolean): void {
-    this.joins.answered(vote, by, yes);
+    this.asker.answered(vote, by, yes);
   }
 
   voteLogged(vote: Vote): void {
-    this.joins.closed(vote);
+    this.asker.closed(vote);
+    this.joins.keepRefusal(vote);
   }
 
   voteClosed(vote: Vote): void {
     if (vote.kind === "invite") this.invites.act(vote);
+    else if (vote.kind === "claim") this.claimVotes.act(vote);
     else this.joins.act(vote);
   }
 

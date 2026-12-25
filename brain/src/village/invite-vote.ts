@@ -1,22 +1,21 @@
 // An invitation put to the vote (collaboration S4, spec D1-D6): a member of a village of three or more that proposes to a
 // friend asks its members first, its own yes counted, and the friend hears nothing until the vote passes. The passed vote
-// posts the offer and whispers the friend the line. The voters are asked as for a join (join-vote.ts); the count and the
-// deadline are the board's (vote-board.ts).
+// posts the offer and whispers the friend the line. The voters are asked as for every vote (vote-asker.ts); the count and
+// the deadline are the board's (vote-board.ts).
 import { sameOwner } from "../../../src/world/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { VillageDeps } from "./controller.ts";
-import type { JoinVotes, ProposedToVote } from "./join-vote.ts";
 import type { VillageKnowledge } from "./knowledge.ts";
 import { invitationRefusal, type VillageFacts, type VillageOffer } from "./offer.ts";
 import { inviteCancelledText, inviteLapsedText, inviteUnfriendedText, inviteUntoldText, inviteVotedNoText, OWN_VILLAGE_VOTING_TEXT, voteClashText, votesFirstFact } from "./prompts.ts";
+import type { ProposedToVote, VoteAsker } from "./vote-asker.ts";
 import { countAnswers, needsVote, type OpenVote, type Vote } from "./vote.ts";
 
 /** What the invitations of one bot read of its controller, and do through it. */
 export interface InviteVoteOwner {
   readonly deps: VillageDeps;
   readonly knows: VillageKnowledge;
-  /** The asker's side of a vote, shared with a join's: asking the voters, the own answer and the whisper. */
-  readonly joins: JoinVotes;
+  readonly asker: VoteAsker;
   /** Tells these bots this bot's card, as a line said to them does. */
   told(names: readonly string[]): void;
   journal(event: "invited" | "refused" | "lapsed" | "cancelled", partner: string, detail?: string): void;
@@ -66,7 +65,7 @@ export class InviteVotes {
     this.words.set(opened.vote.id, words);
     if (this.hasVoters(offer.partner)) memory.rememberOwnOutcome(votesFirstFact(offer.partner));
     const asking = board.askVoters(opened.vote); // journals the opening before anything can close the vote
-    this.owner.joins.cast(opened.vote, true);
+    this.owner.asker.cast(opened.vote, true);
     return { asking };
   }
 
@@ -114,7 +113,7 @@ export class InviteVotes {
     const { board, self } = this.owner.deps;
     const partner = vote.candidate;
     if (this.owner.knows.bandOf(partner) !== "friend") return this.unfriended(partner);
-    const invited = this.owner.joins.factsInGame(partner);
+    const invited = this.owner.asker.factsInGame(partner);
     if (invited === null) return this.lapse(partner, `${partner} is not in the game`);
     const offer: VillageOffer = {
       id: `${self}-${partner}-${Math.round(this.owner.knows.wall())}`, proposer: self, partner, mover: "partner",
@@ -132,7 +131,7 @@ export class InviteVotes {
   /** Whispers the friend the line that proposed it, once the offer is posted; a friend that cannot be told has no offer. */
   private async tellFriend(offer: VillageOffer, words: string): Promise<void> {
     const { board, self, memory } = this.owner.deps;
-    if (await this.owner.joins.whisper(words, offer.partner)) return;
+    if (await this.owner.asker.whisper(words, offer.partner)) return;
     if (board.offerBetween(self, offer.partner)?.id !== offer.id) return; // answered or ended meanwhile
     board.end(offer.id, self, "lapsed");
     memory.rememberOwnOutcome(inviteUntoldText(offer.partner));

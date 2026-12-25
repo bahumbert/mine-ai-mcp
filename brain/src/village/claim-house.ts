@@ -21,7 +21,7 @@ import { walkKeeping } from "../walks.ts";
 import { readClaimFacts } from "./claim-facts.ts";
 import { isDoorRow, releaseRow } from "./land.ts";
 import { moveHome } from "./move.ts";
-import { claimOffered, mayClaim, type ClaimFacts } from "./offer.ts";
+import { claimOffered, doorRule, type ClaimFacts } from "./offer.ts";
 import type { FreeHouseNote } from "./places-note.ts";
 
 /** What the run reads and keeps of the bot's memory, beside the step's context. */
@@ -60,29 +60,42 @@ interface Room {
   readonly max: Position;
 }
 
-/** Makes the free house behind `door` the bot's home, or says why not and what to do. */
-export async function claimFreeHouse(context: SkillContext, door: Position): Promise<SkillResult> {
+/**
+ * Makes the free house behind `door` the bot's home, or says why not and what to do. A claim its village votes on asks
+ * the members with `say` instead, and the body is not taken.
+ */
+export async function claimFreeHouse(context: SkillContext, door: Position, say?: string): Promise<SkillResult> {
   const keep = context.houseClaim;
   if (keep === undefined) return failed("claim_house cannot run here: choose other work.");
   const self = context.self ?? "";
   const { dimension } = await context.runtime.status();
   const pendingMover = (context.villageMove?.pendingMove() ?? null) !== null;
+  const votes = context.villageMove?.claimVotes;
   // Read again here: a door offered when the step was chosen may be gone.
-  const facts = await readClaimFacts({ memory: keep.memory, self, dimension, pendingMover, query: (sql) => context.runtime.queryBotData(sql), world: context.runtime, log: keep.log });
+  const facts = await readClaimFacts({ memory: keep.memory, self, dimension, pendingMover, query: (sql) => context.runtime.queryBotData(sql), world: context.runtime, log: keep.log, ...(votes !== undefined && { votes: votes.facts() }) });
   if (context.signal.aborted) return STOPPED;
-  const why = doorRefusal(facts, door);
-  if (why !== null) return failed(why);
-  return atDoor({ context, keep, self, dimension, door });
+  const refusal = doorRefusal(facts, door);
+  if (refusal !== null) return refusal;
+  if (votes === undefined || doorRule(facts, door) !== "vote") return atDoor({ context, keep, self, dimension, door });
+  const answer = await votes.ask(door, say);
+  // A stopped step tells nothing: a result that came meanwhile stays to be told.
+  if (context.signal.aborted) return STOPPED;
+  if ("refused" in answer) return { status: "failed", detail: answer.refused, mend: true };
+  votes.told(answer.told);
+  return { status: "done", detail: answer.told, told: true };
 }
 
-/** Why the door is not one to claim now, else null. A claim begun comes before every other door. */
-function doorRefusal(facts: ClaimFacts, door: Position): string | null {
+/** The answer of a door that is not one to claim now, else null. A claim begun comes before every other door. */
+function doorRefusal(facts: ClaimFacts, door: Position): SkillResult | null {
   if (claimOffered(facts).some((offered) => sameCentre(offered, door))) return null;
   if (facts.claimDoor !== null) {
     const { x, y, z } = facts.claimDoor;
-    return `your claim of the house at ${placeText(facts.claimDoor)} is unfinished: claim_house with "x":${x},"y":${y},"z":${z} finishes it`;
+    return failed(`your claim of the house at ${placeText(facts.claimDoor)} is unfinished: claim_house with "x":${x},"y":${y},"z":${z} finishes it`);
   }
-  return mayClaim(facts) ?? (facts.realHouseOnLand
+  const rule = doorRule(facts, door);
+  // The members' no is the answer of the claim (spec S4 D5): told, no failed step.
+  if (typeof rule !== "string") return rule.voted === true ? { status: "done", detail: rule.no, told: true } : failed(rule.no);
+  return failed(facts.realHouseOnLand
     ? "you have a house of your own on the village land already: do something else"
     : `no house is offered to you at ${placeText(door)}: send a door the claim_house line names, or choose other work`);
 }

@@ -13,6 +13,7 @@ import type { JoinVotes } from "./join-vote.ts";
 import type { VillageKnowledge } from "./knowledge.ts";
 import { villageMembers } from "./land.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
+import type { VoteAsker } from "./vote-asker.ts";
 import { acceptRefusal, defaultMover, type VillageFacts, type VillageOffer } from "./offer.ts";
 import { acceptHint, inviteRefusedText, PROPOSABLE_LINE, villageFactsText, voteClashText, votesFirstFact } from "./prompts.ts";
 import { needsVote } from "./vote.ts";
@@ -29,6 +30,8 @@ export interface VillageLine {
 export interface MoveTalkHost {
   readonly deps: VillageDeps;
   readonly knows: VillageKnowledge;
+  /** Casts this bot's answer on a vote it is asked in (a host's yes or no). */
+  readonly asker: VoteAsker;
   readonly joins: JoinVotes;
   readonly invites: InviteVotes;
   readonly note: () => VillageNote;
@@ -167,7 +170,7 @@ export class MoveTalk {
     } else {
       const vote = joins.openOn(offer.proposer, deps.self);
       if (vote !== undefined) {
-        joins.cast(vote, action === "accept");
+        this.host.asker.cast(vote, action === "accept");
       } else if (action === "refuse") {
         deps.board.end(offer.id, deps.self, "refused");
         this.host.journal("refused", offer.proposer);
@@ -200,11 +203,22 @@ export class MoveTalk {
     this.host.journal("refused", offer.proposer, why);
   }
 
+  /** The bot among `names` this one's village still votes on inviting: nothing of this bot's is said to it meanwhile. */
+  underVote(names: readonly string[]): string | undefined {
+    return names.find((name) => this.host.invites.openOn(name) !== undefined);
+  }
+
   /** A propose or a cancel, applied when the line is sent: an empty line was told to nobody, so neither applies. */
   speaking(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): VillageLine {
     const action = decision.village?.action;
     const plain: VillageLine = { say: decision.say, whisper: false };
-    if (action === undefined || decision.say.trim() === "" || !this.host.knows.isBot(speaker)) return plain;
+    if (decision.say.trim() === "" || !this.host.knows.isBot(speaker)) return plain;
+    // Under its invitation's vote its words go to the members, not to the friend (spec S4 D3): a cancel ends the vote.
+    if (action !== "cancel" && action !== "propose" && this.underVote([speaker]) !== undefined) {
+      this.host.deps.log(`village: ${speaker} is not told ${JSON.stringify(decision.say)}: your village still votes on inviting it`);
+      return { say: "", whisper: false };
+    }
+    if (action === undefined) return plain;
     this.host.saw(snapshot);
     if (action === "cancel") {
       // An invitation still voted on was never told to them: its cancel is not said either (spec S4 D4).
@@ -225,6 +239,8 @@ export class MoveTalk {
       return { say, whisper: true };
     }
     if (knows.votedOut(partner)) return this.unsent(inviteRefusedText(partner));
+    // A friend invited and voted down was told nothing: its proposal opens no vote and names no refusal (spec S4 D4).
+    if (knows.invitationVotedDown(partner)) return this.unsent(voteClashText("candidate", partner));
     // Under their invitation's vote a proposal is not a plain line: they are told nothing before it passes.
     if (this.host.invites.openOn(partner) !== undefined) return this.unsent(voteClashText("asker", partner));
     if (!same(knows.offerPartner(), partner)) {

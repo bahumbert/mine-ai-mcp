@@ -142,7 +142,7 @@ test("members that do not answer leave the inviter's yes to decide at the deadli
 });
 
 test("a refused vote sends the friend nothing: the inviter is told the numbers, and no member asked invites it for a while", async () => {
-  const { world, hana, tom, tomRates, bots, rows } = village();
+  const { world, hana, tom, bots, rows } = village();
   await invite(hana);
   answers(world, openVoteOf(world, "Hana").id, { Finn: false, Mo: false });
   assert.equal(offerToTom(world), null);
@@ -157,13 +157,49 @@ test("a refused vote sends the friend nothing: the inviter is told the numbers, 
     assert.deepEqual(says(member, "propose", "Tom"), { say: "", whisper: false });
     assert.equal(member.told.at(-1), `Your village voted against "Tom" living with you lately: you cannot invite them again yet.`);
   }
-  tomRates.Finn = 90;
-  finn.controller.told(["Tom"]);
-  says(tom, "propose", "Finn");
-  assert.equal(tom.told.at(-1), "Finn's village refused you lately: you cannot ask them again yet.");
   world.time += 61 * MINUTE;
   world.wall += 61 * MINUTE;
   assert.deepEqual(hana.controller.opportunityFacts(hana.snapshot())?.invite, { partner: "Tom" });
+});
+
+test("after a refused invitation the friend's proposal to the inviter or an asked member is not taken: no vote opens, no member is whispered, the answer is the neutral line, no move is offered; after offersForgetMinutes it goes to its own vote", async () => {
+  const { world, hana, tom } = village();
+  await invite(hana);
+  answers(world, openVoteOf(world, "Hana").id, { Finn: false, Mo: false });
+  // Spec S4 D4: the refusal holds for the whole village, the inviter and each member that was asked; the friend is told nothing of it.
+  assert.deepEqual(says(tom, "propose", "Hana"), { say: "", whisper: false });
+  assert.deepEqual(tom.told.at(-1), `"Hana" cannot answer that now: try again in a few minutes.`);
+  assert.equal(world.board.votes.openVoteOf("Tom"), undefined, "no vote opens on the friend's proposal");
+  assert.equal(world.board.offerBetween("Tom", "Hana"), null);
+  assert.notEqual(tom.controller.talk.chatInput("Hana", tom.snapshot())?.proposable, true, "the chat tier offers no move to Hana");
+  assert.equal(tom.controller.opportunityFacts(tom.snapshot())?.offered, undefined, "the goal tier offers no move to Hana");
+  assert.deepEqual(says(tom, "propose", "Finn"), { say: "", whisper: false }, "an asked member's refusal holds too");
+  assert.equal(tom.told.at(-1), `"Finn" cannot answer that now: try again in a few minutes.`);
+  assert.deepEqual(whispers(tom), [], "no member is whispered");
+  world.time += 61 * MINUTE;
+  world.wall += 61 * MINUTE;
+  const line = says(tom, "propose", "Hana");
+  await line.asking;
+  assert.deepEqual({ say: line.say, whisper: line.whisper }, { say: SAID, whisper: true }, "after offersForgetMinutes the proposal goes its normal way");
+  assert.deepEqual(tom.told.at(-1), "the members are voting");
+  const vote = openVoteOf(world, "Tom");
+  assert.deepEqual([vote.kind, vote.host, [...vote.asked]], ["join", "Hana", ["Hana", "Finn", "Mo"]]);
+  answers(world, vote.id, { Hana: true, Finn: true });
+  assert.equal(tom.note().pending?.partner, "Hana", "the members' second vote decides");
+});
+
+test("while its village votes, the inviter's line to the friend is not sent: its facts say its words go to the members", async () => {
+  const { world, hana } = village();
+  await invite(hana);
+  const answer = (to: string) => hana.controller.talk.speaking(talk(undefined, "Hello there."), to, undefined, hana.snapshot());
+  assert.equal(hana.controller.talk.chatInput("Tom", hana.snapshot())!.facts.includes(VOTES_FIRST), true);
+  assert.deepEqual(answer("Tom"), { say: "", whisper: false });
+  assert.deepEqual(answer("Finn"), { say: "Hello there.", whisper: false }, "a voter is answered as before");
+  assert.equal(hana.controller.talk.underVote(["Finn", "Tom"]), "Tom");
+  assert.equal(hana.controller.talk.underVote(["Finn"]), undefined);
+  answers(world, openVoteOf(world, "Hana").id, { Finn: false, Mo: false });
+  assert.deepEqual(answer("Tom"), { say: "Hello there.", whisper: false }, "the vote over, it talks to the friend again");
+  assert.equal(hana.controller.talk.underVote(["Tom"]), undefined);
 });
 
 test("the inviter's cancel ends the vote: nothing is said to the friend and it may invite it again", async () => {

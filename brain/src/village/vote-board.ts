@@ -27,12 +27,21 @@ export interface VoteBookOptions {
   readonly board: VoteBoardSeats;
 }
 
+/** A refusal kept: when, and how the voters said. */
+interface Refusal {
+  readonly at: number;
+  readonly yes: number;
+  readonly no: number;
+}
+
 export class VoteBook {
   /** The open votes by id; a closed vote is removed at once (its result is passed to its acting bot). */
   private readonly open = new Map<string, Vote>();
   private voteSeq = 0;
-  /** When each candidate was refused by each member asked, and by the host (`refusedLately`), keyed by `refusalKey`. */
-  private readonly refusals = new Map<string, number>();
+  /** Each refusal of a candidate that asked (to join, to claim), by each member asked and by the host, keyed by `refusalKey`. */
+  private readonly refusals = new Map<string, Refusal>();
+  /** The same for an invitation voted down, keyed alike: its candidate asked nothing and was told nothing. */
+  private readonly turnedDown = new Map<string, Refusal>();
   /** The passed claim holding each door: its claimant and when it passed (`passedClaim`, `doorHeld`). */
   private readonly holds = new Map<string, { readonly by: string; readonly at: number }>();
   /**
@@ -121,6 +130,12 @@ export class VoteBook {
     return this.askedBy(asker);
   }
 
+  /** The open claim vote of the house at `door`, if any. */
+  openVoteOfDoor(door: Position): Vote | undefined {
+    this.board.lapse(this.board.now());
+    return [...this.open.values()].find((vote) => vote.door !== null && doorKey(vote.door) === doorKey(door));
+  }
+
   /** Ends an open vote its asker no longer wants: its journal line says `cancelled`, nobody acts, nothing is kept. */
   cancelVote(id: string): void {
     const now = this.board.now();
@@ -130,12 +145,13 @@ export class VoteBook {
   }
 
   /**
-   * Cancels the invitation or claim vote of a bot that leaves, before anything is lapsed: an overdue one must not pass for
-   * it. A join vote goes with its offer (`JoinVotes.withdraw`).
+   * Cancels each vote that a bot leaving the board asks or would act on (a join's host), before anything is lapsed: an
+   * overdue one must not pass for it or by its hand.
    */
-  cancelLeaver(asker: string): void {
-    const vote = this.askedBy(asker);
-    if (vote !== undefined && vote.kind !== "join") this.close(vote, "cancelled", this.board.now());
+  cancelLeaver(name: string): void {
+    for (const vote of [...this.open.values()]) {
+      if (sameOwner(vote.asker, name) || sameOwner(actingBot(vote), name)) this.close(vote, "cancelled", this.board.now());
+    }
   }
 
   /** Closes each vote past its deadline, by the answers it has, and drops what is kept longer than `offersForgetMinutes`. */
@@ -144,8 +160,10 @@ export class VoteBook {
       const current = this.open.get(vote.id);
       if (current !== undefined && now > current.deadline) this.settle(current, now, true);
     }
-    for (const [refused, at] of this.refusals) {
-      if (!this.stillKept(at, now)) this.refusals.delete(refused);
+    for (const kept of [this.refusals, this.turnedDown]) {
+      for (const [refused, { at }] of kept) {
+        if (!this.stillKept(at, now)) kept.delete(refused);
+      }
     }
     for (const [door, hold] of this.holds) {
       if (!this.stillKept(hold.at, now)) this.holds.delete(door);
@@ -187,8 +205,27 @@ export class VoteBook {
    * or an asked member), or a refused claim of `door` (asked members only; pass the door it was claimed for).
    */
   refusedLately(candidate: string, member: string, now: number, door: Position | null = null): boolean {
-    const at = this.refusals.get(refusalKey(candidate, member, door));
-    return at !== undefined && this.stillKept(at, now);
+    const key = refusalKey(candidate, member, door);
+    return [this.refusals.get(key), this.turnedDown.get(key)].some((refused) => refused !== undefined && this.stillKept(refused.at, now));
+  }
+
+  /**
+   * Whether `member` (asked, or the inviter) voted down an invitation of `candidate` lately, within `offersForgetMinutes`:
+   * the candidate was told nothing of it, so while it is kept the candidate's own proposal to that member is not taken
+   * either (spec S4 D4).
+   */
+  invitationRefused(candidate: string, member: string, now: number): boolean {
+    const refused = this.turnedDown.get(refusalKey(candidate, member));
+    return refused !== undefined && this.stillKept(refused.at, now);
+  }
+
+  /**
+   * The vote by which `member` refused what `candidate` asked for itself (a join, or with `door` a claim), while it is
+   * remembered: its numbers. An invitation voted down, which the candidate never heard of, is none of these.
+   */
+  refusalOf(candidate: string, member: string, now: number, door: Position | null = null): { readonly yes: number; readonly no: number } | undefined {
+    const refused = this.refusals.get(refusalKey(candidate, member, door));
+    return refused !== undefined && this.stillKept(refused.at, now) ? { yes: refused.yes, no: refused.no } : undefined;
   }
 
   /** Whether `name` holds the door by a passed claim, within `offersForgetMinutes` of the pass. */
@@ -260,8 +297,9 @@ export class VoteBook {
   private remember(vote: Vote, now: number): void {
     if (vote.result === "refused") {
       const door = vote.kind === "claim" ? vote.door : null;
+      const kept = vote.kind === "invite" ? this.turnedDown : this.refusals;
       for (const member of [...vote.asked, ...(vote.host === null ? [] : [vote.host])]) {
-        this.refusals.set(refusalKey(vote.candidate, member, door), now);
+        kept.set(refusalKey(vote.candidate, member, door), { at: now, ...countAnswers(vote) });
       }
     }
     if (vote.result === "passed" && vote.kind === "claim" && vote.door !== null) {

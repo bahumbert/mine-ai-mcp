@@ -39,13 +39,14 @@ test("the get_items line names the word food and is no longer than it was before
   assert.ok(usage.length <= 638, `${usage.length} characters, 638 before the food clause: ${usage}`);
 });
 
-test("claim_house takes the door's x, y and z and nothing else (plan 2026-12-23-collab-s3-warehouse Task 11)", () => {
+test("claim_house takes the door's x, y and z, a say to the members, and nothing else (plan 2026-12-23-collab-s3-warehouse Task 11, s4-votes Task 6)", () => {
   const step = { skill: "claim_house", x: 40, y: 64, z: -9 };
   assert.deepEqual(stepSchema.parse(step), step);
   for (const missing of ["x", "y", "z"] as const) assert.equal(stepSchema.safeParse({ ...step, [missing]: undefined }).success, false, `${missing} is required`);
   for (const [y, fits] of [[-65, false], [-64, true], [320, true], [321, false], [64.5, false]] as const) assert.equal(stepSchema.safeParse({ ...step, y }).success, fits, `y ${y}`);
-  const extra = { ...step, say: "may I?" };
-  assert.match(describeStepError(extra, stepSchema.safeParse(extra).error!), /claim_house takes only: "x", "y", "z"/u);
+  for (const [say, fits] of [["may I?", true], ["x".repeat(100), true], ["x".repeat(101), false], ["", false], ["  ", false]] as const) assert.equal(stepSchema.safeParse({ ...step, say }).success, fits, `say of ${say.length}`);
+  const extra = { ...step, words: "may I?" };
+  assert.match(describeStepError(extra, stepSchema.safeParse(extra).error!), /claim_house takes only: "x", "y", "z", "say"/u);
   assert.equal(describeStep(stepSchema.parse(step)), "claim the free house at 40 64 -9");
   assert.equal(skillUsage("claim_house", "europe", fixture), '{"skill":"claim_house","x":<x>,"y":<y>,"z":<z>}  make the house with that door your home');
 });

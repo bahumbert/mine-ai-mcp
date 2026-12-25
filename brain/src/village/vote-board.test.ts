@@ -317,6 +317,20 @@ test("an invitation refused by the host and a member is remembered for each aske
   assert.equal(b.votes.refusedLately("Sam", "Mo", clock.now()), true, "a member who did not answer is remembered too");
 });
 
+test("the open claim vote of a house is found by its door: none once it closed, none past its deadline", async () => {
+  const door = { x: 1, y: 64, z: 2 };
+  const closed = claimOf(door);
+  assert.equal(closed.b.votes.openVoteOfDoor({ ...door })?.id, closed.vote.id);
+  assert.equal(closed.b.votes.openVoteOfDoor({ x: 9, y: 64, z: 2 }), undefined, "another door");
+  closed.b.votes.answerVote(closed.vote.id, "Hana", false, closed.clock.now());
+  assert.equal(closed.b.votes.openVoteOfDoor(door), undefined, "closed");
+  const overdue = claimOf(door);
+  await overdue.clock.advance(3 * 60_000);
+  assert.equal(overdue.b.votes.openVoteOfDoor(door)?.id, overdue.vote.id, "at its deadline it still waits");
+  await overdue.clock.advance(1);
+  assert.equal(overdue.b.votes.openVoteOfDoor(door), undefined, "past it");
+});
+
 test("a claim refused is remembered for its door only, and the memory ends offersForgetMinutes after the refusal", async () => {
   const door = { x: 1, y: 64, z: 2 };
   const { b, clock, vote } = claimOf(door);

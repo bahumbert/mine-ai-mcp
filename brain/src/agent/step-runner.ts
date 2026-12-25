@@ -527,7 +527,7 @@ export class StepRunner {
     // A player in a build's cell leaves on their own, which changes nothing the memory watches (owner 2026-12-11).
     const playerInCell = stalled === null && result.status === "failed" && result.reason === "player_in_cell";
     // A refusal of consent or of a give outside a trade is no failed step either: nothing about the world would change it.
-    if (record.outcome === "failed" && !restarted && !playerInCell && !record.detail.startsWith(GIVE_OUTSIDE_TRADE) && !record.detail.startsWith(NOT_TRUSTED)) {
+    if (record.outcome === "failed" && !restarted && !playerInCell && !(result.status === "failed" && result.mend === true) && !record.detail.startsWith(GIVE_OUTSIDE_TRADE) && !record.detail.startsWith(NOT_TRUSTED)) {
       const nightRule = SKILL_TRAITS[decision.step.skill].answersNight === true;
       this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, { inWindow: failureWindowOf(run.after, nightRule), nightRule });
     }

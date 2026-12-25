@@ -482,6 +482,19 @@ test("the proposer's cancel ends the vote: it is journaled cancelled and nobody 
   assert.equal(world.board.votes.answerVote(id, "Finn", true, world.time), "closed");
 });
 
+for (const [who, leaver] of [["newcomer", "Ayla"], ["host", "Hana"]] as const) {
+  test(`an overdue join vote does not pass for a ${who} that leaves: nothing is agreed and the vote is cancelled`, async () => {
+    const { world, hana, ayla } = land();
+    await propose(ayla);
+    const { id } = voteOf(world, "Ayla");
+    answers(world, id, { Finn: true }); // one yes of three: it would pass at the deadline
+    world.time += 3 * MINUTE + 1;
+    world.board.leave(leaver);
+    assert.deepEqual([ayla.note().pending, hana.note().pending, offerBetween(world)], [null, null, null]);
+    assert.deepEqual(closedLine(ayla), { kind: "village", event: "vote_closed", id, result: "cancelled", yes: 1, no: 0, silent: 2 });
+  });
+}
+
 test("the host cannot cancel the offer while its village votes on it", async () => {
   const { world, hana, ayla } = land();
   await propose(ayla);

@@ -10,7 +10,9 @@ import { sideText } from "../relations/items.ts";
 import { bandWords } from "../relations/record.ts";
 import type { Band } from "../relations/types.ts";
 import type { Position } from "../runtime-client.ts";
-import { needsVote, type countAnswers, type VoteClash } from "./vote.ts";
+import { DOOR_CLAIMED_TEXT, needsVote, type countAnswers, type VoteClash } from "./vote.ts";
+
+export { claimRefusedText } from "./vote.ts";
 
 /** The feeling line under the open offer: whether the one asked feels like accepting its proposer, in its record's words (spec D4 "Feeling"); none when neutral. */
 export function acceptHint(b: Band, partner: string): string | null {
@@ -234,6 +236,8 @@ export const MEMBERS_VOTING_TEXT = "the members are voting";
 export const NOBODY_TO_ASK_TEXT = "no other member is in the game to ask: try later.";
 /** A claim sent again while its vote is open. */
 export const CLAIM_STILL_OPEN_TEXT = "the members have not all answered yet: do something else.";
+/** A claim whose words reached no member: the vote ends with nobody asked. */
+export const CLAIM_UNASKED_TEXT = "no member could be asked: try later.";
 
 /** A second attempt that clashes with an open vote; `host` is the one whose village it was asked of. */
 export function voteClashText(why: VoteClash, host: string): string {
@@ -241,18 +245,13 @@ export function voteClashText(why: VoteClash, host: string): string {
     case "asker": return "a vote about you is already open: wait for it.";
     case "host": return `${quotedSignText(host)}'s village is voting on another newcomer: try again later.`;
     case "candidate": return `${quotedSignText(host)} cannot answer that now: try again in a few minutes.`;
-    case "door": return "another claim of that house is being decided.";
+    case "door": return DOOR_CLAIMED_TEXT;
   }
 }
 
 /** The claim step's answer once it has asked `asked` members. */
 export function claimAskedText(asked: number): string {
   return `asked the ${asked} member${asked === 1 ? "" : "s"}: no answer yet. Go on with something else.`;
-}
-
-/** The claim step's answer after a refusal. */
-export function claimRefusedText(counts: VoteCounts): string {
-  return `the members said no (${counts.yes} yes, ${counts.no} no).`;
 }
 
 /** The work fact of a passed claim, told once. */

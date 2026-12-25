@@ -2,13 +2,14 @@
 // side refuses on accept, and who moves by default. Each side judges only the facts it owns: a bot's own state, its own
 // score, the signs and cards it has read. No relation band refuses an accept (a model answers that, spec D4). A village
 // of three or more takes a newcomer only through an offer its members' vote passed (collaboration S4). And when a bot is
-// offered a free house to claim (collaboration S3 D6), or a member that knows one may invite a friend to it (S3 D5).
+// offered a free house to claim (collaboration S3 D6), whether a claim waits on the members' vote (S4), or a member that
+// knows one may invite a friend to it (S3 D5).
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { Band } from "../relations/types.ts";
 import type { Position } from "../runtime-client.ts";
 import type { FreeSign } from "./free-signs.ts";
-import { needsVote } from "./vote.ts";
+import { claimRefusedText, DOOR_CLAIMED_TEXT, needsVote } from "./vote.ts";
 
 /** One side's facts as a move is judged: its signed home, its village, its own pending agreement, its plots, its home. */
 export interface VillageFacts {
@@ -157,34 +158,104 @@ export interface ClaimFacts {
   readonly namedDoors: readonly Position[];
   /** The free houses a sign offers on the village land (`free-signs.ts`); absent: none read. */
   readonly freeSigns?: readonly FreeSign[];
+  /** What the village's votes say of a claim (collaboration S4); absent with no village board: no vote. */
+  readonly votes?: ClaimVotes;
 }
 
+/** What the village's votes say of a claim of the house at one door by this bot (collaboration S4, spec D1-D6). */
+export interface DoorVote {
+  /** Another bot holds the door: a claim its village passed, or its open vote. */
+  readonly held: boolean;
+  /** A claim of this bot's passed its vote. */
+  readonly passed: boolean;
+  /** A member refused this bot's claim of this door lately, with the numbers of that vote. */
+  readonly refused?: { readonly yes: number; readonly no: number };
+}
+
+/** The village as a claim of this bot reads it: who decides, and what each door's vote says. */
+export interface ClaimVotes {
+  /** The members of its village, this bot not counted. */
+  readonly size: number;
+  /** One of them is a bot of this process: there is someone to ask. */
+  readonly askable: boolean;
+  of(door: Position): DoorVote;
+}
+
+/** The facts that decide a claim of the house at one door. */
+export interface ClaimRuleFacts extends DoorVote {
+  /** The claim note stands for this door: it was decided before the note was written. */
+  readonly begun: boolean;
+  readonly pendingMover: boolean;
+  /** A sign names this bot at this door, which is not its home. */
+  readonly named: boolean;
+  readonly member: boolean;
+  readonly size: number;
+  readonly askable: boolean;
+}
+
+/** `voted`: the no is the members' vote. */
+export type ClaimRule = "allowed" | "vote" | { readonly no: string; readonly voted?: true };
+
 /**
- * Why this bot may not claim a free house, else null: the acceptance is the move's agreement or the membership itself
- * (S3 D6). The members' vote of collaboration S4 replaces this rule.
+ * Whether this bot may claim the free house at a door (spec S3 D6, S4 D1): allowed, only by a vote of its village, or
+ * not, with why. A newcomer whose move was agreed was accepted by that agreement, and a village of two has none to ask.
  */
-export function mayClaim({ pendingMover, member }: Pick<ClaimFacts, "pendingMover" | "member">): string | null {
-  return pendingMover || member ? null : "you are no member of a village and agreed no move: a free house is for its newcomer; do something else";
+export function claimRule(facts: ClaimRuleFacts): ClaimRule {
+  if (facts.begun) return "allowed";
+  if (facts.held) return { no: DOOR_CLAIMED_TEXT };
+  if (facts.pendingMover || facts.named) return "allowed";
+  if (!facts.member) return { no: "you are no member of a village and agreed no move: a free house is for its newcomer; do something else" };
+  if (!needsVote(facts.size) || !facts.askable || facts.passed) return "allowed";
+  return facts.refused === undefined ? "vote" : { no: claimRefusedText(facts.refused), voted: true };
+}
+
+/** {@link claimRule} of the house at `door`, from what the bot knows of a claim. */
+export function doorRule(facts: ClaimFacts, door: Position): ClaimRule {
+  const vote = facts.votes?.of(door) ?? { held: false, passed: false };
+  return claimRule({
+    ...vote,
+    begun: facts.claimDoor !== null && sameCentre(facts.claimDoor, door),
+    pendingMover: facts.pendingMover,
+    named: facts.namedDoors.some((named) => sameCentre(named, door)),
+    member: facts.member,
+    size: facts.votes?.size ?? 0,
+    askable: facts.votes?.askable === true,
+  });
 }
 
 /**
  * The doors `claim_house` is offered for, none when it is not offered: a claim begun, to be finished; else the doors a
- * sign names it at; else the free houses, to one that may claim and has no real house on the village land.
+ * sign names it at; else the free houses, to one that may claim and has no real house on the village land. A door held by
+ * another or refused is left out ({@link claimRule}); one a vote decides stays, to ask for it.
  */
 export function claimOffered(facts: ClaimFacts): readonly Position[] {
   if (facts.claimDoor !== null) return [facts.claimDoor];
   const signed = (facts.freeSigns ?? []).map((sign) => sign.door);
-  const free = mayClaim(facts) === null && !facts.realHouseOnLand ? [...facts.freeDoors, ...signed] : [];
+  const free = facts.realHouseOnLand ? [] : [...facts.freeDoors, ...signed];
   // An old sign with the bot's name must hide no free house: both are offered.
-  return [...facts.namedDoors, ...free.filter((door) => !facts.namedDoors.some((named) => sameCentre(named, door)))];
+  const doors = [...facts.namedDoors, ...free.filter((door) => !facts.namedDoors.some((named) => sameCentre(named, door)))];
+  return doors.filter((door) => typeof doorRule(facts, door) === "string");
 }
 
-/** The `claim_house` usage line: the first of the doors offered to send, the others beside it; with none, the form. */
-export function claimUsage(doors: readonly Position[]): string {
+/**
+ * Whether a claim of the first of `doors`, the one the `claim_house` line shows, waits on a vote of the village: the line
+ * then asks for the words. Another such door says it needs them when it is sent.
+ */
+export function claimNeedsVote(facts: ClaimFacts, doors: readonly Position[]): boolean {
+  const [first] = doors;
+  return first !== undefined && doorRule(facts, first) === "vote";
+}
+
+/**
+ * The `claim_house` usage line: the first of the doors offered to send, the others beside it; with none, the form.
+ * `vote`: the members decide first, and the step carries the words that ask them.
+ */
+export function claimUsage(doors: readonly Position[], vote = false): string {
   const [first, ...others] = doors;
   const step = first === undefined ? `"x":<x>,"y":<y>,"z":<z>` : `"x":${first.x},"y":${first.y},"z":${first.z}`;
+  const say = vote ? `,"say":"<ask the members>"` : "";
   const more = others.length === 0 ? "" : ` (other such doors: ${others.map(placeText).join("; ")})`;
-  return `{"skill":"claim_house",${step}}  make the house with that door your home${more}`;
+  return `{"skill":"claim_house",${step}${say}}  make the house with that door your home${vote ? "; the members vote first" : ""}${more}`;
 }
 
 /** A side of a move as `defaultMover` reads it; `member`: it is a member of a village. */

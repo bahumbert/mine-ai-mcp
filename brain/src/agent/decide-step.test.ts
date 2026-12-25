@@ -5,7 +5,9 @@ import { plotBox } from "../../../src/world/plots.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
-import { AYLA_DOOR, plotRow, villager, World } from "../village/village-fixtures.test.ts";
+import { SKILL_NAMES } from "../actions.ts";
+import { situationView } from "./situation-options.ts";
+import { answers, AYLA_DOOR, openVoteOf, plotRow, villager, World } from "../village/village-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { decideStep, villageInput, type DecideStepHost } from "./decide-step.ts";
 import { FailedSteps } from "./failed-steps.ts";
@@ -72,6 +74,54 @@ test("a member with no house is offered claim_house for the free house it knows;
   runtime.areas = [plotRow(1, "home", { x: 19, y: 64, z: 9 }, "Dirk", { village: true })];
   await decideStep(host, work, status);
   assert.match(prompt(1), /\{"skill":"claim_house","x":40,"y":64,"z":9\}/u);
+});
+
+test("a claim its village votes on asks for the words in the usage line; the vote's result waits out a situation event and is told once", async () => {
+  const runtime = new FakeRuntime();
+  const { mind, action } = scriptedMind();
+  const persona = testPersona();
+  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  const signal = new AbortController().signal;
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  // A village of three beside the free house: the bot's own village controller counts it and keeps the votes.
+  const names = ["Dirk", "Finn", "Mo"];
+  const world = new World([persona.username, ...names]);
+  for (const name of names) villager(world, name);
+  const bot = villager(world, persona.username);
+  const rows = [{ x: 19, y: 64, z: 9 }, { x: -2, y: 64, z: 9 }, { x: -23, y: 64, z: 9 }].map((centre, index) => plotRow(1 + index, "home", centre, names[index]!, { village: true }));
+  bot.memory.areas.push(...rows);
+  bot.controller.saw(bot.snapshot());
+  runtime.areas = rows;
+  const door = { x: 40, y: 64, z: 9 };
+  const box = plotBox("home", door);
+  memory.villageFree = { houses: [{ builder: "Dirk", door, facing: "south", min: box.min, max: box.max, materials: {} }], ended: [] };
+  let situation: Awaited<ReturnType<DecideStepHost["laterInput"]>>;
+  const host: DecideStepHost = {
+    options, stack: [work], memory, failedSteps: new FailedSteps(), villageMove: bot.controller,
+    settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => situation, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
+  };
+  const prompt = (index: number) => (action.requests[index] ?? []).map((turn) => turn.content).join("\n");
+  const step = { step: { skill: "collect_block", block: "oak_log", count: 16 } };
+  action.reply(step, step, step, step);
+  const status = await runtime.status();
+
+  await decideStep(host, work, status);
+  assert.match(prompt(0), /\{"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"\}/u);
+
+  await bot.controller.claimVotes.ask(door, "May I take it?");
+  answers(world, openVoteOf(world, persona.username).id, { Dirk: false, Finn: false });
+  const info = { kind: "bedtime", cause: "night has come", raisedAt: 0 } as const;
+  const view = situationView({ info, snapshot: status, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  situation = { info, view, objective: null, running: null, deciding: true };
+  await decideStep(host, work, status);
+  assert.doesNotMatch(prompt(1), /members said/u, "a situation event decides: the result waits");
+
+  situation = undefined;
+  await decideStep(host, work, status);
+  await decideStep(host, work, status);
+  assert.match(prompt(2), /^- the members said no \(0 yes, 2 no\) to your claim of the house at 40 64 9\.$/mu);
+  assert.doesNotMatch(prompt(3), /members said/u, "told once");
 });
 
 test("a free house a player's sign offers is a line with its words, and claim_house is offered its door", async () => {

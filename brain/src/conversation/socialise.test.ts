@@ -253,6 +253,7 @@ function villageOffering(whisper: boolean, proposable = true): ControllerDeps["v
   return {
     chatInput: () => ({ facts: "Theo's facts.", offered: false, proposable }),
     speaking: (decision) => ({ say: decision.say, whisper }),
+    underVote: () => undefined,
   };
 }
 
@@ -428,6 +429,7 @@ test("a move no longer proposable once the walk ends is not called for", async (
   const t = setup(true, theoAt(100), {
     chatInput: () => ({ facts: "Theo's facts.", offered: false, proposable: !walked() }),
     speaking: (decision) => ({ say: decision.say, whisper: true }),
+    underVote: () => undefined,
   });
   walked = () => t.runtime.submitted.some((call) => call.tool === "navigate");
   t.runtime.failNext.navigate = { error: "no path" };

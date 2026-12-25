@@ -250,6 +250,13 @@ export class ConversationController {
     if (shown !== undefined && village !== undefined && decision.village !== undefined && to.some((name) => same(name, shown.partner))) {
       return this.openProposal(decision, shown.partner, village, o.snapshot, kind, now, wallNow);
     }
+    // A friend the village votes on inviting hears nothing of this bot meanwhile, a plain line included (collaboration S4).
+    const held = village?.underVote(to);
+    if (held !== undefined) {
+      this.refusal = `the line was not sent: your village is still voting on inviting ${held}`;
+      this.deps.budget.give();
+      return false;
+    }
     const waitUntil = calling ? now + CALL_WAIT_MS : undefined;
     const c = openConversation({
       self: this.deps.self, opener: this.deps.self, kind, members: to, topic: decision.topic, planned: decision.length, whisper: false, now, wallNow,

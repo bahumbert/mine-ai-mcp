@@ -9,6 +9,7 @@ import { band } from "../relations/score.ts";
 import type { Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { LandCard } from "./card.ts";
+import type { VillageClaimVotes } from "./claim-vote.ts";
 import type { VillageDeps } from "./controller.ts";
 import type { DoorClaim } from "./handover.ts";
 import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, meetsPlot, onVillageLand, villageMembers, warehousePlots, workedPlots } from "./land.ts";
@@ -34,7 +35,7 @@ function hasRealHouseOnLand(memory: Pick<VillageDeps["memory"], "areas" | "home"
     (onVillageLand(memory.areas, self, dimension, house.door) || plots.some((plot) => meetsPlot(plotBox("home", house.door), plot))));
 }
 
-/** What a claim is judged on (`claimOffered`, `mayClaim`) from what the bot keeps; the store's signs add to it. */
+/** What a claim is judged on (`claimOffered`, `claimRule`) from what the bot keeps; the store's signs and the votes add to it. */
 export function memoryClaimFacts(memory: Pick<VillageDeps["memory"], "areas" | "home" | "places" | "villageFree" | "villageClaim">, self: string, dimension: string, pendingMover: boolean): Omit<ClaimFacts, "namedDoors" | "freeSigns"> {
   const begun = memory.villageClaim;
   return {
@@ -55,6 +56,8 @@ export interface KnowledgeView {
   readonly note: VillageNote;
   /** The caring needs last told (L3, `needs-told.ts`). */
   readonly needs: readonly NeedTold[];
+  /** The claim votes of this bot (collaboration S4). */
+  readonly claimVotes: VillageClaimVotes;
 }
 
 export class VillageKnowledge {
@@ -119,12 +122,24 @@ export class VillageKnowledge {
   }
 
   /**
-   * The door `claim_house` would be offered for, from what the bot keeps (`claimOffered`); undefined with none. The signs
-   * that only the store holds are left to the work tier, which reads them.
+   * Whether `host`'s village (the host, or a member it asked) voted down this bot's invitation lately: this bot was told
+   * nothing of it, and proposes to none of them until `offersForgetMinutes` (spec S4 D4).
+   */
+  invitationVotedDown(host: string): boolean {
+    const { board, self } = this.deps;
+    const now = (this.deps.now ?? monotonicNow)();
+    return [host, ...board.membersOf(host)].some((member) => board.votes.invitationRefused(self, member, now));
+  }
+
+  /**
+   * The door `claim_house` would be offered for as news, from what the bot keeps (`claimOffered`); undefined with none, or
+   * while a claim vote of its own is open (S4 D5). The signs that only the store holds are left to the work tier, which
+   * reads them.
    */
   claimDoor(): Position | undefined {
-    const { dimension, note } = this.view();
-    return claimOffered({ ...memoryClaimFacts(this.deps.memory, this.deps.self, dimension, note.pending?.role === "mover"), namedDoors: [] })[0];
+    if (this.deps.board.votes.openVoteOf(this.deps.self)?.kind === "claim") return undefined;
+    const { dimension, note, claimVotes } = this.view();
+    return claimOffered({ ...memoryClaimFacts(this.deps.memory, this.deps.self, dimension, note.pending?.role === "mover"), namedDoors: [], votes: claimVotes.facts() })[0];
   }
 
   private signedHome(): boolean {
@@ -254,7 +269,7 @@ export class VillageKnowledge {
         // The shown (rounded) score: two records drift apart by their ages, and a tie is broken by the nearer home.
         name, band: this.bandOf(name), score: Math.round(this.deps.rating(name)),
         homeDistance: home === null || mine === undefined ? null : Math.hypot(home.x - mine.x, home.z - mine.z),
-        reachable: this.view().online.has(name.toLowerCase()), refusedLately: this.refusedLately(name) || this.votedOut(name),
+        reachable: this.view().online.has(name.toLowerCase()), refusedLately: this.refusedLately(name) || this.votedOut(name) || this.invitationVotedDown(name),
         knowsHome: home !== null,
       };
     });

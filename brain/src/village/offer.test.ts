@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptRefusal, claimOffered, claimUsage, defaultMover, invitationRefusal, mayClaim, offerFor, proposalRefusal, type Candidate, type ClaimFacts, type VillageFacts, type VillageOffer } from "./offer.ts";
+import { acceptRefusal, claimNeedsVote, claimOffered, claimRule, claimUsage, defaultMover, invitationRefusal, offerFor, proposalRefusal, type Candidate, type ClaimFacts, type ClaimRuleFacts, type ClaimVotes, type DoorVote, type VillageFacts, type VillageOffer } from "./offer.ts";
 
 const friend = (name: string, over: Partial<Candidate> = {}): Candidate => ({
   name, band: "friend", score: 80, homeDistance: 10, reachable: true, refusedLately: false, knowsHome: true, ...over,
@@ -143,10 +143,47 @@ const claim = (over: Partial<ClaimFacts> = {}): ClaimFacts => ({
   pendingMover: false, member: true, freeDoors: [FREE], realHouseOnLand: false, claimDoor: null, namedDoors: [], ...over,
 });
 
-test("a member or a pending mover may claim (the agreement or the membership is the acceptance); another bot is told why not", () => {
-  assert.equal(mayClaim({ member: true, pendingMover: false }), null);
-  assert.equal(mayClaim({ member: false, pendingMover: true }), null);
-  assert.equal(mayClaim({ member: false, pendingMover: false }), "you are no member of a village and agreed no move: a free house is for its newcomer; do something else");
+/** The facts of a member of a village of three that can ask its members about one door, with the facts given changed. */
+const atDoor = (over: Partial<ClaimRuleFacts> = {}): ClaimRuleFacts => ({
+  begun: false, held: false, pendingMover: false, named: false, member: true, size: 3, askable: true, passed: false, ...over,
+});
+const NOT_A_MEMBER = "you are no member of a village and agreed no move: a free house is for its newcomer; do something else";
+
+for (const [when, over, rule] of [
+  ["a claim begun, whatever holds", { begun: true, held: true, member: false, refused: { yes: 0, no: 2 } }, "allowed"],
+  ["a door another bot passed or has open, a pending mover included", { held: true, pendingMover: true, named: true }, { no: "another claim of that house is being decided." }],
+  ["a pending mover, refused or not", { pendingMover: true, member: false, refused: { yes: 0, no: 2 } }, "allowed"],
+  ["a sign naming the bot at that door", { named: true, member: false }, "allowed"],
+  ["a bot neither member nor mover", { member: false, size: 0 }, { no: NOT_A_MEMBER }],
+  ["a village of two", { size: 2 }, "allowed"],
+  ["no other member is a bot of this brain", { askable: false }, "allowed"],
+  ["a claim its village passed", { passed: true, refused: { yes: 0, no: 2 } }, "allowed"],
+  ["a claim refused lately", { refused: { yes: 1, no: 2 } }, { no: "the members said no (1 yes, 2 no).", voted: true }],
+  ["a village of three with members to ask", {}, "vote"],
+] as const) {
+  test(`claimRule: ${when}`, () => {
+    assert.deepEqual(claimRule(atDoor(over)), rule);
+  });
+}
+
+/** What the village says of each door: `doors` keyed "x,y,z", the rest open and askable in a village of three. */
+const votes = (doors: Readonly<Record<string, DoorVote>> = {}): ClaimVotes => ({ size: 3, askable: true, of: (door) => doors[`${door.x},${door.y},${door.z}`] ?? { held: false, passed: false } });
+
+test("claimOffered keeps a door its vote may still give, and drops one held or refused; a village of two is offered as before", () => {
+  const both = claim({ namedDoors: [NAMED] });
+  assert.deepEqual(claimOffered({ ...both, votes: votes() }), [NAMED, FREE], "a door a vote decides stays listed");
+  assert.deepEqual(claimOffered({ ...both, votes: votes({ "40,64,9": { held: true, passed: false } }) }), [NAMED]);
+  assert.deepEqual(claimOffered({ ...both, votes: votes({ "40,64,9": { held: false, passed: false, refused: { yes: 0, no: 2 } } }) }), [NAMED]);
+  assert.deepEqual(claimOffered({ ...both, votes: votes({ "40,64,9": { held: false, passed: true } }) }), [NAMED, FREE]);
+});
+
+test("a claim needs a vote for a door only when the rule says so", () => {
+  assert.equal(claimNeedsVote({ ...claim(), votes: votes() }, [FREE]), true);
+  assert.equal(claimNeedsVote({ ...claim({ pendingMover: true }), votes: votes() }, [FREE]), false);
+  assert.equal(claimNeedsVote(claim(), [FREE]), false, "no village board: no vote");
+  assert.equal(claimNeedsVote({ ...claim({ namedDoors: [NAMED] }), votes: votes() }, [NAMED]), false, "a sign already names it");
+  // The line shows the first door: it asks for words only when that door's claim goes to the vote.
+  assert.equal(claimNeedsVote({ ...claim({ namedDoors: [NAMED] }), votes: votes() }, [NAMED, FREE]), false);
 });
 
 test("a free house is offered to a member or a pending mover with no real house on the village land", () => {
@@ -201,4 +238,5 @@ test("an invitation is refused for the inviter's own pending move and unsigned h
 
 test("the claim_house line names the first door to send, and the other doors beside it", () => {
   assert.equal(claimUsage([FREE, NAMED]), '{"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home (other such doors: x=-12 y=70 z=5)');
+  assert.equal(claimUsage([FREE], true), '{"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"}  make the house with that door your home; the members vote first');
 });

@@ -323,6 +323,7 @@ function villageOffering(answer: "whisper" | "plain") {
   const village = {
     chatInput: (name: string) => (name === "Dirk" ? { facts: DIRK_FACTS, offered: false, proposable: true } : undefined),
     speaking: (decision: { say: string; village?: { action: string } }, speaker: string) => { speaking.push(`${speaker}:${decision.village?.action ?? ""}`); return { say: decision.say, whisper: answer === "whisper" }; },
+    underVote: () => undefined,
   };
   return { village, speaking };
 }
@@ -358,6 +359,14 @@ test("an invitation the village votes on first is not said, and reads as put to 
   assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
   assert.deepEqual([t.spoken, t.controller.current, t.budget.active], [[], null, 0]);
   assert.deepEqual([t.controller.openPutToVote, t.controller.openRefusal], [true, null]);
+});
+
+test("a plain opening to a friend the village still votes on inviting is not said, and no talk opens", async () => {
+  const village = { ...villageOffering("whisper").village, underVote: (names: readonly string[]) => names.find((name) => name === "Dirk") };
+  const t = setup({ village, decision: { ...PROPOSE, village: undefined } });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  assert.deepEqual([t.spoken, t.controller.current, t.budget.active], [[], null, 0]);
+  assert.equal(t.controller.openRefusal, "the line was not sent: your village is still voting on inviting Dirk");
 });
 
 test("a proposal whose line does not name its partner is dropped: the line is said as today, the board is not asked", async () => {
@@ -442,7 +451,7 @@ test("simultaneous openings: the partner's line answering Ayla's call keeps Ayla
 });
 
 test("simultaneous openings: the partner's whisper answering Ayla's whispered proposal keeps Ayla as opener, topic and plan", async () => {
-  const village = { chatInput: (name: string) => (name === "Abe" ? { facts: "Abe's facts.", offered: false, proposable: true } : undefined), speaking: (decision: { say: string }) => ({ say: decision.say, whisper: true }) };
+  const village = { chatInput: (name: string) => (name === "Abe" ? { facts: "Abe's facts.", offered: false, proposable: true } : undefined), speaking: (decision: { say: string }) => ({ say: decision.say, whisper: true }), underVote: () => undefined };
   const t = setup({ village, decision: { ...PROPOSE, to: ["Abe"], topic: "living together", say: "Abe, shall we live together?" } });
   assert.equal(await t.controller.openSocial("Abe", { x: 40, y: 64, z: 0 }, t.facts(t.snapshotWith([{ username: "Abe", position: { x: 40, y: 64, z: 0 } }])), signal), true);
   assert.equal(t.controller.current?.whisper, true);

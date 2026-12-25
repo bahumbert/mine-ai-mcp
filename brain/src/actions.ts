@@ -226,7 +226,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("wait"), seconds: z.number().int().min(5).max(60), for: playerName }),
   z.strictObject({ skill: z.literal("set_home") }),
   // The door of a free house to make this bot's home (spec 2026-12-23-collab-s3-warehouse D6): offered only with a claim to make (`village/offer.ts`).
-  z.strictObject({ skill: z.literal("claim_house"), x: coordinate, y: z.number().int().min(-64).max(320), z: coordinate }),
+  // `say`: the words to the members, when its village votes on the claim (S4 D5).
+  z.strictObject({ skill: z.literal("claim_house"), x: coordinate, y: z.number().int().min(-64).max(320), z: coordinate, say: z.string().trim().min(1).max(100).optional() }),
   // No spacing key: the grid's spacing is code, from the light of the block placed (owner 2026-12-11, spec 2026-12-11-l6-light-at-home O2).
   z.strictObject({ skill: z.literal("light_zone"), zone: z.enum(["interior", "area"]), block: minecraftId.optional() }),
   // No count, no box: the runtime's own limits (4 animals, 16 blocks) apply; a pen's box joins with the pen (plan 2026-12-14-animal-farm-shearing f4 review).

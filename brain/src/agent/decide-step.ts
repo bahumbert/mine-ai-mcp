@@ -8,7 +8,7 @@ import { freeHouseRoom, warehouseRoom } from "../village/build-as.ts";
 import { freeSignLine } from "../village/free-signs.ts";
 import { readClaimFacts } from "../village/claim-facts.ts";
 import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
-import { claimOffered } from "../village/offer.ts";
+import { claimNeedsVote, claimOffered } from "../village/offer.ts";
 import { storeInput } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -67,17 +67,22 @@ export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims
   return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(villageFree !== undefined && { villageFree }), ...(sharedWarehouse !== undefined && { sharedWarehouse }) };
 }
 
-/** The work input's doors `claim_house` is offered for (`claimOffered`) and the free signs' line; no field with nothing. */
-async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse" | "freeSign">> {
+/**
+ * The work input's doors `claim_house` is offered for (`claimOffered`), whether one waits on a vote, the free signs' line
+ * and the result of a claim vote not told yet; no field with nothing.
+ */
+async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse" | "claimVote" | "claimNews" | "freeSign">> {
   const { memory, options: { persona, runtime, log } } = host;
+  const votes = host.villageMove?.claimVotes;
   const facts = await readClaimFacts({
     memory, self: persona.username, dimension: snapshot.dimension,
     pendingMover: (host.villageMove?.pendingMove() ?? null) !== null,
-    query: (sql) => runtime.queryBotData(sql), world: runtime, log,
+    query: (sql) => runtime.queryBotData(sql), world: runtime, log, ...(votes !== undefined && { votes: votes.facts() }),
   });
   const doors = claimOffered(facts);
   const freeSign = freeSignLine(facts.freeSigns ?? []);
-  return { ...(doors.length > 0 && { claimHouse: doors }), ...(freeSign !== undefined && { freeSign }) };
+  const claimNews = votes?.news();
+  return { ...(doors.length > 0 && { claimHouse: doors }), ...(claimNeedsVote(facts, doors) && { claimVote: true }), ...(claimNews !== undefined && { claimNews }), ...(freeSign !== undefined && { freeSign }) };
 }
 
 /**
@@ -102,10 +107,13 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
-    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
+    const input = { persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) };
+    const decision = await mind.next(input, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();
+    // Told once: a situation event leaves it out of the call, and it waits for the next one without.
+    if (input.claimNews !== undefined && input.situation === undefined) host.villageMove?.claimVotes?.told(input.claimNews);
     work.badReplies = 0;
     work.sentBacks = 0;
     host.resetModelFailures();
