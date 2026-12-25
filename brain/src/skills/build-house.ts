@@ -3,7 +3,7 @@ import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { Step } from "../actions.ts";
 import { billOfMaterials, STRUCTURAL_ROLES, type MaterialCount } from "../building/blueprint.ts";
-import { builtWith, unfinishedHousePlan } from "../building/house-facts.ts";
+import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox, siteBox } from "../building/house-site.ts";
 import { carriedDoor, checkMaterials, roleCells,rolesFromBlocks, shapesForMaterials } from "../building/materials.ts";
 import { STRUCTURE_WORDS } from "../building/structures.ts";
@@ -15,7 +15,6 @@ import { sameOwner } from "../../../src/world/plots.ts";
 import { FREE_PLOT_LABEL, type Plot } from "../land/plots.ts";
 import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
-import type { KnownPlace } from "../mind.ts";
 import { earlierProtections } from "../protected-areas.ts";
 import { billShortfall } from "../relations/items.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -29,6 +28,7 @@ import { checkNewHouseSite } from "./house-site-checks.ts";
 import { distanceBetween, findPlayer } from "./positions.ts";
 import { houseInPlot, releaseArea } from "./protect-area.ts";
 import { levelZone } from "./level-zone.ts";
+import { rememberHouse } from "./remember-house.ts";
 import type { Cell } from "./structure-audit.ts";
 import { noteAfterFinish, previousOfReplaced, resumedClause, type PreviousNote } from "./unfinished-note.ts";
 
@@ -194,7 +194,7 @@ async function newHouseMaterials(context: SkillContext, template: Template, step
 }
 
 /** What {@link build} worked out before the house is protected and built. */
-interface SitePlan {
+export interface SitePlan {
   readonly own: boolean;
   /** The house of a pending village move: it becomes the home, marked `moved`. */
   readonly moving: boolean;
@@ -449,28 +449,6 @@ async function finishBuild(context: SkillContext, sitePlan: SitePlan, held: Held
   await rememberHouse(context, sitePlan, name, { record: claimRecord, written: claimWritten(claim) });
   after();
   return { status: "done", built: true, detail: `built ${what}, door at ${placeText(door)} facing ${facing}${clauses}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}${complete}` };
-}
-
-/**
- * Remembers a finished house as a place; the first own house it knows (no home record, no own house learned before:
- * an older memory's nearest own house is already its home) is also its home, the choice of `set_home` coming later. The
- * house of a village move is the home whatever stood, marked `moved` and `forMove`, and its written claim ends the move.
- * A house built "as" (the warehouse, a free house) is no home and no own house: the place only keeps its claim.
- */
-async function rememberHouse(context: SkillContext, { own: built, moving, plan, identity, again }: Pick<SitePlan, "own" | "moving" | "plan" | "identity" | "again">, name: string, { record: claim, written }: { readonly record: NonNullable<ClaimResult["claim"]> | undefined; readonly written: boolean }): Promise<void> {
-  const own = built && again.as === undefined;
-  const { template } = plan;
-  const { door, facing } = plan.site;
-  const roof = plan.roofTop;
-  const memory = { ...builtWith(plan), ...identity, ...(claim !== undefined && { claim }), ...(moving && { forMove: true as const }), ...(again.as !== undefined && { as: again.as }) };
-  // A classic file is remembered by its size and style as before; any other template by its id and family.
-  const house: NonNullable<KnownPlace["house"]> = template.classic === undefined
-    ? { template: template.id, family: template.family, ...memory }
-    : { size: template.classic.size, style: template.classic.style, ...memory };
-  const firstOwn = own && context.setHome !== undefined && context.home?.() === null && (context.ownHouses?.().length ?? 0) === 0;
-  context.remember?.({ name, detail: `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`, ...(own && { own: true }), house });
-  if (firstOwn || moving) context.setHome?.({ name, door, facing, dimension: identity.dimension ?? (await context.runtime.status()).dimension, ...houseBox(plan.batches.flat()), house, ...(moving && { moved: true }) });
-  if (moving && written) context.villageMove?.moveDone(door);
 }
 
 /**

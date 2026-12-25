@@ -39,6 +39,7 @@ import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
 import type { LightZone } from "./skills/light-plan.ts";
 import { lightZone } from "./skills/light-zone.ts";
+import { moveThings } from "./skills/move-things.ts";
 import type { BreedAnimalsReceipt } from "#src/actions/breed-animals/contract.js";
 import { breed } from "./skills/breed.ts";
 import { pen } from "./skills/pen.ts";
@@ -325,6 +326,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "give_item": return await giveItem(context, step.player, step.item, step.count);
       case "ask_chest": return await askChest(context, step);
       case "ask_help": return await askHelp(context, step);
+      case "move_things": return await moveThings(context);
       case "drop_item": return await dropItems(context, step, why);
       case "store_items": return await storeItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);

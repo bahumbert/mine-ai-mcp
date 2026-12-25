@@ -127,13 +127,13 @@ export class VillageController implements VillagePeer {
   /** The note recalled at start (null: none was ever noted), and the "help" and "haul" notes recalled with it. */
   load(note: VillageNote | null, kept?: Pick<Recalled, "help" | "haul">): void {
     this.state = note ?? { pending: null, refusedBy: null };
-    this.needs.load(kept);
+    this.needs.notes.load(kept);
   }
 
-  // The "help" and "haul" notes (S2b D6, D8) are kept by the need part (`errand.ts`).
-  saveHelp(note: HelpNote): void { this.needs.saveHelp(note); }
-  saveHaul(note: HaulNote): void { this.needs.saveHaul(note); }
-  haulNote(): HaulNote | null { return this.needs.haulNote(); }
+  // The "help" and "haul" notes (S2b D6, D8) are kept by `kept-notes.ts`, which the need part holds.
+  saveHelp(note: HelpNote): void { this.needs.notes.saveHelp(note); }
+  saveHaul(note: HaulNote): void { this.needs.notes.saveHaul(note); }
+  haulNote(): HaulNote | null { return this.needs.notes.haulNote(); }
   coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity> { return this.needs.coveredWork(snapshot.players); }
 
   // --- what the chat and goal tiers are shown ---

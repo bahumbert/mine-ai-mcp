@@ -37,6 +37,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly inventory: readonly CarriedStack[];
   /** The item names in the bot's hands (the held stack and the off-hand); unset in a snapshot no `view_status` reply made. */
   readonly held?: readonly string[];
+  /** The off-hand stack, among `inventory` too (a deposit never takes it); null when empty, unset like `held`. */
+  readonly offHand?: { readonly name: string; readonly count: number } | null;
   /** Carried foods, most filling first; empty when it carries none. */
   readonly foods: readonly CarriedFood[];
   /** The raw-food rule in force; unset from an older runtime. */

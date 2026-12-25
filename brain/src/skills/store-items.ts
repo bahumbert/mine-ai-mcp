@@ -40,6 +40,8 @@ interface Ledger {
   lastError: string | null;
   /** An action ended `cancelled` with no abort of ours (a reflex or an event took the body): nothing more is sent. */
   interrupted: boolean;
+  /** The words a result names to try again, when another step stores through this one (`move_things`). */
+  readonly retry?: string | undefined;
 }
 
 /** Where a container was placed, or why none was. */
@@ -103,7 +105,7 @@ async function depositAt(context: SkillContext, ledger: Ledger, at: Position, wh
 function noteFailure(ledger: Ledger, outcome: ActOutcome, tool: string): void {
   ledger.interrupted ||= outcome.status === "cancelled";
   const cause = outcome.error ?? `${tool} ${outcome.status}`;
-  ledger.lastError = ledger.interrupted ? `${cause} (the body was taken: a reflex or an event cut it short; send store_items again when it is over)` : cause;
+  ledger.lastError = ledger.interrupted ? `${cause} (the body was taken: a reflex or an event cut it short; ${ledger.retry ?? "send store_items again"} when it is over)` : cause;
 }
 
 /** The bot's own home plot of this home: its door is the plot's centre. Undefined when the land keeps no such row. */
@@ -167,10 +169,10 @@ async function placeShared(context: SkillContext, note: WarehouseNote, container
 }
 
 /** Walks to `door`, `named` in the refusal; null when there, else the step's result. */
-async function walkToDoor(context: SkillContext, door: Position, named: string, why: string): Promise<SkillResult | null> {
+async function walkToDoor(context: SkillContext, door: Position, named: string, why: string, retry = "store again"): Promise<SkillResult | null> {
   const walk = await context.body.act("navigate", navigateInput(door, GO_TO_RANGE), why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  return walk.status === "succeeded" ? null : { status: "failed", detail: `could not walk to ${named} (door ${placeText(door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
+  return walk.status === "succeeded" ? null : { status: "failed", detail: `could not walk to ${named} (door ${placeText(door)}): ${walk.error ?? walk.status}; go_to it, then ${retry}` };
 }
 
 /** Deposits into each of `chests` in turn until all is in or the body is taken; "stopped" when the step was aborted. */
@@ -188,8 +190,8 @@ async function hasHomeHere(context: SkillContext): Promise<boolean> {
   return home !== null && sameDimension(home.dimension, (await context.runtime.status()).dimension);
 }
 
-const ledgerOf = async (context: SkillContext, target: ReadonlyMap<string, number>): Promise<Ledger> =>
-  ({ target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false });
+const ledgerOf = async (context: SkillContext, target: ReadonlyMap<string, number>, retry?: string): Promise<Ledger> =>
+  ({ target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false, retry });
 
 /**
  * Stores into the village's shared warehouse (collaboration S3 D3): walks to its door, reads its containers from the world,
@@ -247,9 +249,10 @@ function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly s
 /**
  * Walks home and puts the items into its chests, nearest the door first; a carried container is placed inside the home,
  * or beside it on the plot, when no chest has room. What can be known before the walk is checked before it: no home in this dimension, nothing to
- * store, no chest with room and no container carried.
+ * store, no chest with room and no container carried. `retry`: what a failed walk or a taken body says to send again,
+ * when another step stores through this one.
  */
-export async function storeItems(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string): Promise<SkillResult> {
+export async function storeItems(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string, retry?: string): Promise<SkillResult> {
   if (step.to === "warehouse") return storeShared(context, step, why);
   const home = context.home?.() ?? null;
   const before = await context.runtime.status();
@@ -264,9 +267,9 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
   if (chests.usable.length === 0 && container === undefined) {
     return { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
   }
-  const unreached = await walkToDoor(context, home.door, "your home", why);
+  const unreached = await walkToDoor(context, home.door, "your home", why, retry);
   if (unreached !== null) return unreached;
-  const ledger = await ledgerOf(context, target);
+  const ledger = await ledgerOf(context, target, retry);
   const taken = chests.all.map(({ x, y, z }) => ({ x, y, z }));
   const placement = await depositAndPlace(context, ledger, chests.usable, why, (container) => placeContainer(context, home, container, taken, ledger, why));
   return placement === "stopped" ? { status: "stopped" } : describeOutcome(ledger, placement, notes);

@@ -18,7 +18,8 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, SIGNED_TEMPLATES } from "../skills/skill-fixtures.test.ts";
 import { abortAtBuild, BUILD, builder, detailOf, fresh } from "../skills/unfinished-note-fixtures.test.ts";
-import { moveHouseLeft, moveOfHouse, moveSite, villageMoveLines, type VillageMoveState } from "./move.ts";
+import { moveHouseLeft, moveOfHouse, moveSite, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
+import type { HaulNote } from "./notes.ts";
 
 const DIM = "minecraft:overworld";
 /** The partner's home door: 60 blocks east of the mover, so its land's near edge is 50 blocks away. */
@@ -413,6 +414,21 @@ test("build: a wait aborted on the walk to the partner's land builds nothing", a
   assert.equal(result.status, "stopped");
   assert.equal(built(world), false);
   assert.equal(world.building.unfinished, null);
+});
+
+test("noteOldDoor keeps the replaced door with the haul so far; another dimension, the same door, no home or no note keeper change nothing", () => {
+  const saved: HaulNote[] = [];
+  const earlier: HaulNote = { kind: "haul", oldDoor: { x: -5, y: 64, z: 0 }, carried: [{ item: "bread", count: 2 }], released: { doors: [{ x: 1, y: 64, z: 1 }], centres: [] } };
+  const state: VillageMoveState = { ...moveState(), haulNote: () => earlier, saveHaul: (note) => void saved.push(note) };
+  const old = { door: { x: 0, y: 64, z: 0 }, dimension: "overworld" } as HomeRecord;
+  const next = { door: { x: 80, y: 64, z: 0 }, dimension: DIM };
+  noteOldDoor(state, { ...old, dimension: "minecraft:the_nether" }, next);
+  noteOldDoor(state, { ...old, door: next.door }, next);
+  noteOldDoor(state, null, next);
+  noteOldDoor(moveState(), old, next);
+  assert.deepEqual(saved, []);
+  noteOldDoor(state, old, next);
+  assert.deepEqual(saved, [{ ...earlier, oldDoor: old.door }]);
 });
 
 // ---- what the work prompt reads ---------------------------------------------------------------------------------------

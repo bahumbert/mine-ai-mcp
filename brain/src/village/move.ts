@@ -8,15 +8,16 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { groundedDoor, siteBox } from "../building/house-site.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { namesPlot, placesLine, plotName, plotPlaces, ROOM_PLACES, unreadWork } from "../land/places.ts";
-import { horizontal, landOutOfReach, nearestPlot, plotOf, sameDimension, spotKey, type Plot, type PlotPlace, type PlotSide } from "../land/plots.ts";
+import { horizontal, landOutOfReach, nearestPlot, plotOf, sameCentre, sameDimension, spotKey, type Plot, type PlotPlace, type PlotSide } from "../land/plots.ts";
 import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, overlapsOf, type Box } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
-import type { KnownPlace } from "../mind.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
 import { walkKeeping } from "../walks.ts";
 import type { VillageFreeHouses, VillageWarehouse, WarehouseLines } from "./build-as.ts";
 import { isWarehouseDoor, villageLand, warehousePlots } from "./land.ts";
+import type { HaulNote } from "./notes.ts";
 
 /** The move this bot agreed to make and has not ended. `door`: the partner's home door when known from the agreement. */
 export interface PendingVillageMove {
@@ -38,6 +39,19 @@ export interface VillageMoveState {
   readonly warehouse?: VillageWarehouse;
   /** Its free houses (S3 D4); absent with no village. */
   readonly freeHouses?: VillageFreeHouses;
+  /** The haul note: the old house's door, what `move_things` carries and what it released (S2b D8); absent: none kept. */
+  haulNote?(): HaulNote | null;
+  saveHaul?(note: HaulNote): void;
+}
+
+/**
+ * The move's house replaced the home `previous`: its door is noted as the old house `move_things` empties (S2b D8). A home
+ * in another dimension than the new one's, or on the same door, leaves the note as it was.
+ */
+export function noteOldDoor(state: VillageMoveState | undefined, previous: HomeRecord | null, home: Pick<HomeRecord, "door" | "dimension">): void {
+  if (state?.saveHaul === undefined || previous === null || !sameDimensionName(previous.dimension, home.dimension) || sameCentre(previous.door, home.door)) return;
+  const note = state.haulNote?.() ?? null;
+  state.saveHaul({ kind: "haul", oldDoor: previous.door, carried: note?.carried ?? [], released: note?.released ?? { doors: [], centres: [] } });
 }
 
 /** What the partner's land is read from. */

@@ -15,6 +15,7 @@ import { plotBox } from "../../../src/world/plots.ts";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../../src/survival/policy/contract.ts";
 import type { KnownContainer, ProtectedArea } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
+import type { HaulNote } from "../village/notes.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from "../testing.ts";
 import { contextFor, GLASS_RECIPES, MEDIEVAL_SMALL_RECORD, SIGNED_TEMPLATES, STEVE_IN_OVERWORLD, builds, refusedBuild } from "./skill-fixtures.test.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
@@ -1888,4 +1889,23 @@ test("a build \"as\" is no house of a village move: beside without a move is tak
   assert.equal(places.at(-1)?.house?.forMove, undefined);
   assert.deepEqual(homes.filter((home) => home.moved === true), []);
   assert.deepEqual(done, []);
+});
+
+test("the move's house takes the home's place and the old house's door goes to the haul note", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const oldDoor = { x: 200, y: 64, z: 0 };
+  let home: HomeRecord | null = { name: "old house", door: oldDoor, facing: "south", dimension: "minecraft:overworld", min: oldDoor, max: oldDoor, house: { size: "small", style: "medieval", door: oldDoor, facing: "south", materials: {} } };
+  const hauls: HaulNote[] = [];
+  const villageMove = {
+    pendingMove: () => ({ partner: "Bruno", door: { x: 21, y: 64, z: 2 }, partnerOnline: true, dimension: "minecraft:overworld" }),
+    moveDone: () => {}, warehouse: NO_WAREHOUSE, haulNote: () => hauls.at(-1) ?? null, saveHaul: (note: HaulNote) => void hauls.push(note),
+  };
+  const step = stepSchema.parse({ skill: "build", size: "small", x: 0, y: 64, z: 2 });
+  runtime.walkOnNavigate = true;
+  runtime.blockTags = { ...runtime.blockTags, oak_sign: ["standing_signs"], oak_wall_sign: ["wall_signs"] };
+  const result = await runStep(step, contextFor(runtime, { style: "medieval", self: "Ayla", body: new Body(runtime, () => undefined, INSTANT_TYPING), signLines: async () => ["Home"], villageMove, home: () => home, setHome: (next) => { home = next; } }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(home?.moved, true);
+  assert.deepEqual(hauls, [{ kind: "haul", oldDoor, carried: [], released: { doors: [], centres: [] } }]);
 });

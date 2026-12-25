@@ -2139,6 +2139,16 @@ test("no chat, goal or work system prompt names ask_help, and each is byte-equal
   }
 });
 
+test("no chat, goal or work system prompt names move_things, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s2b-needs Task 14)", () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("move_things"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "move_things") };
+  for (const [name, prompt] of [["chat", (p: typeof persona) => chatSystemPrompt(p)], ["goal", (p: typeof persona) => goalSystemPrompt(p, [])], ["work", (p: typeof persona) => workSystemPrompt(p, true, true)]] as const) {
+    assert.doesNotMatch(prompt(persona), /move_things|move things/u, name);
+    assert.equal(prompt(persona), prompt(without), name);
+  }
+});
+
 test("the work reply takes an ask_help step though no line offers it, and a refused field naming it is told it is not offered", async () => {
   const { action, mind } = scriptedMind();
   const step = { skill: "ask_help", items: [{ item: "spruce_log", count: 64 }], say: "Could you fetch me logs?" };

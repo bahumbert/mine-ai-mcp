@@ -1053,6 +1053,13 @@ test("status keeps cooksInto and rawFood, and an older runtime leaves both unset
   assert.equal(old.rawFood, undefined);
 });
 
+test("status names the off-hand stack on its own, and null with an empty off-hand", async () => {
+  const stacks = [{ name: "torch", count: 4, location: "hotbar", held: true }, { name: "shield", count: 1, location: "off-hand" }];
+  const current = await runtimeOver(statusClient({ inventory: { stacks, foods: [] } })).status();
+  assert.deepEqual(current.offHand, { name: "shield", count: 1 });
+  assert.equal((await runtimeOver(statusClient({ inventory: { stacks: [stacks[0]], foods: [] } })).status()).offHand, null);
+});
+
 test("status rejects malformed optional cover reports from a newer runtime", async () => {
   const at = { x: 4, y: 64, z: 0 };
   await assert.rejects(runtimeOver(statusClient({ navigation: { coverExit: { at, plannedAt: "now", reached: "yes" } } })).status());
