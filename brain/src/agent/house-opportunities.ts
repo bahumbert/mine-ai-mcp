@@ -16,6 +16,7 @@ import { farmMember, leftByMove } from "../land/farm-land.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
+import type { ChestAsks, ChestOffer } from "../relations/chest-asks.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { refreshPen } from "./pen-census.ts";
@@ -32,6 +33,10 @@ export interface OpportunitySource {
   /** The bot's own name: its home plots are its own (the survey drops a site whose home plot another's plot blocks). */
   readonly self: string;
   readonly log: (line: string) => void;
+  /** The chest board: the offer of a chest for a goal call that lacks something (spec D6); null or absent with the chest relation off. */
+  readonly chests?: ChestAsks | null;
+  /** The item names this bot lacks by its trade needs list (`trade-work.ts`): the lacking the chest offer is made of. */
+  readonly lacking?: (inventory: BotSnapshot["inventory"]) => readonly string[];
   /** Its part in a village move: the offer or the agreed move the goal tier is hinted of; absent without one. */
   readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] } | null;
 }
@@ -121,13 +126,13 @@ type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carr
  * Reuse the house and caring facts gathered before the activity draw, with what a trade could do (`trading`: items she
  * could not get and partners to ask, what partners said they need).
  */
-export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }, trading: Pick<OpportunityFacts, "tradeNeeds" | "heardNeeds"> = {}): Opportunity[] {
+export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }, trading: Pick<OpportunityFacts, "tradeNeeds" | "heardNeeds"> = {}, chestOffer?: ChestOffer): Opportunity[] {
   const { memory } = source;
   const pens = memory.pens;
   const village = source.village?.opportunityFacts(snapshot);
   // No hint names a farm a moved home left; another member's is told as theirs.
   const farms = memory.farms.filter((farm) => !leftByMove(farm, memory.areas, memory.username, memory.home));
-  return findOpportunities({ now: Date.now(), snapshot, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), ...caring.houseFacts, ...trading }, drawn, caring.needs);
+  return findOpportunities({ now: Date.now(), snapshot, chestOffer, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), ...caring.houseFacts, ...trading }, drawn, caring.needs);
 }
 
 /**

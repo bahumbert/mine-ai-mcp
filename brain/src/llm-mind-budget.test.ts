@@ -244,6 +244,19 @@ test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
 });
 
+test("the goal worst with the chest offer fits the goal room and the hint characters (plan 2026-12-23-collab-s2a-chests Task 12, spec D6)", () => {
+  const goal = goalWorst();
+  // The longest offer: a 16-character owner, four items of 18 to 21 characters lacked (three shown), the last ask refused.
+  const offer = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, chestOffer: { owner: "W".repeat(16), lacked: ["chiseled_stone_bricks", "chiseled_deepslate", "chiseled_quartz_block", "chiseled_sandstone"], ended: { minutesAgo: 9, state: "refused" } } }, [], []).filter((hint) => hint.text.startsWith("you lack"));
+  assert.equal(offer.length, 1, "the offer is found");
+  // The worst goal's three pressing hints and the offer fit the hint cap (1 600 characters): the offer is kept whole.
+  // A cap that cannot hold it drops a whole line: the several-pens test below and prompt-budget.test.ts:135 cover that.
+  const input = { ...goal, opportunities: [...goal.opportunities.slice(0, 3), ...offer] };
+  const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.match(fitted.text, /you lack chiseled_stone_bricks, chiseled_deepslate, chiseled_quartz_block and 1 more/u, "the fitted goal prompt keeps the offer");
+});
+
 test("the goal worst with the longest pen line fits the goal room (plan 2026-12-14-animal-farm-herd e4)", () => {
   const worst = goalWorst();
   // The real finder caps the goal prompt at six hints (MAX_OPPORTUNITIES) and puts a drawn activity's hint before the others:
