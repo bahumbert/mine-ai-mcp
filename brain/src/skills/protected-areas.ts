@@ -1,5 +1,6 @@
 // The protected areas a skill knows and checks: the nearest clear spot, how one is named, and the agent's list of them,
 // kept in place by the skills that protect or release one; the overlap tests live in `protected-areas.ts`.
+import { areaWords } from "../../../src/world/protected-regions.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { SITE_SEARCH } from "../building/house-site.ts";
 import { describeOverlaps as describeAreas, LEVELING_LABEL, overlapsOf } from "../protected-areas.ts";
@@ -19,8 +20,9 @@ export function isLevelingMargin(area: { readonly label: string }): boolean {
  * name). A village row's label and owner are a sign's text: quoted, as the prompt's area lines quote them.
  */
 export function areaNamed(area: ProtectedArea, self: string | undefined): string {
-  const label = area.village === true ? JSON.stringify(area.label) : `'${area.label}'`;
-  const owner = area.village === true ? JSON.stringify(area.owner) : area.owner;
+  const words = areaWords(area);
+  const label = area.village === true ? JSON.stringify(area.label) : words.label;
+  const owner = area.village === true ? JSON.stringify(area.owner) : words.owner;
   return `#${area.regionId} ${label} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${owner}`})`;
 }
 

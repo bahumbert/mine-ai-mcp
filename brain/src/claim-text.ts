@@ -1,7 +1,7 @@
 // The words of one sign claim as the prompts show it: where its box is, whose sign it is, and who else lives on its
 // land (collaboration S4 D7). Moved out of prompt-parts.ts, which keeps the claims part itself.
-import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
 import { sameOwner } from "#src/world/plots.ts";
+import { quotedSignText } from "#src/world/protected-regions.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";
 import type { BotSnapshot, SignClaimFact } from "./runtime-client.ts";
 
@@ -10,10 +10,7 @@ export function claimCentre(claim: SignClaimFact): { readonly x: number; readonl
   return { x: (claim.min.x + claim.max.x) / 2, z: (claim.min.z + claim.max.z) / 2 };
 }
 
-/** Sign text as the prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
-export function quotedSignText(text: string): string {
-  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
-}
+export { quotedSignText };
 
 /** Whether a name is in a list of names, as `sameOwner` compares them (without case). */
 export function sameNameIn(names: readonly string[], name: string): boolean {

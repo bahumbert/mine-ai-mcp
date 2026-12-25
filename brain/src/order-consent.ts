@@ -3,6 +3,7 @@
 import { dropEntries, type Step } from "./actions.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import { carried, type Stacks } from "./gathering/stacks.ts";
+import { areaWords } from "../../src/world/protected-regions.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
@@ -125,8 +126,9 @@ function houseRefusal(input: ConsentInput, requester: string, trusted: readonly 
 function areaRefusal(input: ConsentInput, requester: string, regionId: number): string | null {
   const area = input.areas.find((candidate) => candidate.regionId === regionId);
   if (area === undefined || area.owner.toLowerCase() === requester.toLowerCase()) return null;
-  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : area.owner;
-  return `only ${owner} or someone you trust may have you release area #${area.regionId} '${area.label}'`;
+  const words = areaWords(area);
+  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : words.owner;
+  return `only ${owner} or someone you trust may have you release area #${area.regionId} ${words.label}`;
 }
 
 /** How many of each item kind a give or drop takes out (a drop entry without a count: all carried of it), else null. */

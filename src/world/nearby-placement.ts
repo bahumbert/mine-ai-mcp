@@ -9,7 +9,7 @@ import { placeBlock, findPlacementSupport, type WorldBlock } from "./placement.j
 import { chestOpeningObstruction, coversChestOrBed } from "./chest-clearance.js";
 import { faceSight, type FaceSight } from "./face-sight.js";
 import { hasItemFamily } from "./item-families.js";
-import { anyRegionAt, foreignRegionAt, homePlotAt, protectedRegionAt, readProtectedRegions, regionHolds, type ProtectedRegion } from "./protected-regions.js";
+import { anyRegionAt, areaWords, foreignRegionAt, homePlotAt, protectedRegionAt, readProtectedRegions, regionHolds, type ProtectedRegion } from "./protected-regions.js";
 import { CRAFTING_STATION } from "./workstations.js";
 
 /** Vanilla block-interaction reach, measured from the bot's feet cell like every other placement here. */
@@ -544,7 +544,8 @@ function describeWayOut(bot: Bot, area: ProtectedRegion): string {
   const feet = bot.entity.position.floored();
   const standsIn =
     feet.x >= area.min.x && feet.x <= area.max.x && feet.z >= area.min.z && feet.z <= area.max.z && feet.y >= area.min.y && feet.y <= area.max.y;
-  if (!standsIn) return `inside ${area.owner}'s protected area '${area.label}' (you stand outside it): look for open ground elsewhere`;
+  const { label, owner } = areaWords(area);
+  if (!standsIn) return `inside ${owner}'s protected area ${label} (you stand outside it): look for open ground elsewhere`;
   const ways = [
     { blocks: feet.x - area.min.x + 1, direction: "west" },
     { blocks: area.max.x - feet.x + 1, direction: "east" },
@@ -552,5 +553,5 @@ function describeWayOut(bot: Bot, area: ProtectedRegion): string {
     { blocks: area.max.z - feet.z + 1, direction: "south" },
   ].sort((left, right) => left.blocks - right.blocks);
   const nearest = ways[0]!;
-  return `inside ${area.owner}'s protected area '${area.label}': go ${nearest.blocks} blocks ${nearest.direction} to its edge first`;
+  return `inside ${owner}'s protected area ${label}: go ${nearest.blocks} blocks ${nearest.direction} to its edge first`;
 }

@@ -1,5 +1,6 @@
 // Protected areas as the skills read them: which ones a box overlaps, whose they are, and what they are called to the
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
+import { areaWords } from "../../src/world/protected-regions.ts";
 import { sameOwner } from "../../src/world/plots.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
@@ -111,8 +112,9 @@ export function peerAreaWords(area: ProtectedArea): string | null {
 function describeArea(owner: Owner, area: ProtectedArea): string {
   const peer = peerAreaWords(area);
   if (peer !== null) return peer;
-  const whose = ownedBy(area, owner) ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
-  return `#${area.regionId} '${area.label}' (${whose})`;
+  const words = areaWords(area);
+  const whose = ownedBy(area, owner) ? "yours: leveling would dig it up" : `owned by ${words.owner}`;
+  return `#${area.regionId} ${words.label} (${whose})`;
 }
 
 /**

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import type { ChatInput } from "./mind.ts";
-import type { SignClaimFact } from "./runtime-client.ts";
+import type { ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
@@ -188,6 +188,23 @@ function assertLivesWithWhole(text: string): number {
   assert.equal(clauses.length, (text.match(/lives with /gu) ?? []).length, "every lives-with clause ends in its own ; or .");
   return clauses.length;
 }
+
+/** Ten seen rows, each owned by a 45-character sign text: the longest owners the zone watch stores, JSON-quoted in the areas line. */
+function seenRows(): ProtectedArea[] {
+  return Array.from({ length: 10 }, (_, index) => ({
+    regionId: index + 1, label: `zone ${index}`, owner: `O${index}`.padEnd(45, "W"), seen: true as const,
+    min: { x: 30 + index * 50, y: 60, z: 0 }, max: { x: 38 + index * 50, y: 80, z: 8 },
+  }));
+}
+
+test("the work worst with 10 seen rows of 45-character owners fits the work room, the owners quoted (plan 2026-12-23-collab-s1c-zone-known Task 4c)", () => {
+  const input = { ...workWorst(), situation: undefined, areas: seenRows() };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.ok(fitted.text.includes(JSON.stringify(seenRows()[0]!.owner)), "the nearest seen row's owner is JSON-quoted in the fitted prompt");
+  assert.equal([...fitted.text.matchAll(/\(owner "O\d/gu)].length, 5, "the seen rows keep the 5 lines the fitter keeps of the areas part, each owner quoted");
+  console.log(`work worst with 10 seen rows of 45-character owners: ${fitted.estimated}/${room("work")}`);
+});
 
 test("the work worst with 200 claims on one chain of shared land fits the work room, and every lives-with clause stays whole (plan 2026-12-23-collab-s4-votes Task 7)", () => {
   const input = { ...workWorst(), situation: undefined, claims: houseChain() };

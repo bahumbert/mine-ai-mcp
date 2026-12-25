@@ -7,6 +7,7 @@ import type { Bot } from "mineflayer";
 import { readSignClaims } from "./claim-provider.js";
 import { sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
+import { SIGN_LINE_MAX } from "../actions/place-sign/contract.js";
 
 export interface BlockCorner {
   readonly x: number;
@@ -291,14 +292,28 @@ export function regionsLeftShut(open: ReadonlySet<string>): (regions: readonly P
   };
 }
 
+/** Sign text as a prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
+export function quotedSignText(text: string): string {
+  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
+}
+
+/**
+ * A row's label and owner as a text quotes them (collaboration S1c). A `seen` row's owner is a sign's text, so it is
+ * `quotedSignText`; the label always comes back in single quotes, `'<label>'`, as the descriptions quote it.
+ */
+export function areaWords(region: Pick<ProtectedRegion, "label" | "owner" | "seen">): { label: string; owner: string } {
+  return { label: `'${region.label}'`, owner: region.seen === true ? quotedSignText(region.owner) : region.owner };
+}
+
 /** What a description needs; a tool result's region carries no `peer` or `heldBy` and is always this bot's own. */
-export type DescribedRegion = Pick<ProtectedRegion, "regionId" | "label" | "owner"> & Partial<Pick<ProtectedRegion, "peer" | "heldBy">>;
+export type DescribedRegion = Pick<ProtectedRegion, "regionId" | "label" | "owner"> & Partial<Pick<ProtectedRegion, "peer" | "heldBy" | "seen">>;
 
 /** An own region keeps its id (the model may release it); a peer's is named by its holder, never by an id of another file. */
 export function describeProtectedRegion(region: DescribedRegion): string {
+  const { label, owner } = areaWords(region);
   return region.peer === true
-    ? `${region.heldBy ?? "another bot"}'s protected area '${region.label}' (owner ${region.owner})`
-    : `protected region #${region.regionId} '${region.label}' (owner ${region.owner})`;
+    ? `${region.heldBy ?? "another bot"}'s protected area ${label} (owner ${owner})`
+    : `protected region #${region.regionId} ${label} (owner ${owner})`;
 }
 
 /**
