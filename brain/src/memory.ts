@@ -203,6 +203,9 @@ export interface Recalled {
   readonly villagePlaces: WarehouseNote | null;
   /** The warehouse that ended, kept to be passed on; null when none did (the same note). */
   readonly villageWarehouseEnded: EndedWarehouse | null;
+  /** The newest "help" and "haul" notes (`village/notes.ts`), or null when none was ever noted; the village keeps them. */
+  readonly help: HelpNote | null;
+  readonly haul: HaulNote | null;
   /** Oldest first. */
   readonly lately: readonly string[];
   readonly unfinished: UnfinishedHouse | null;
@@ -245,7 +248,7 @@ export interface RecallLimits {
 }
 
 export const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "village", "animal_use", "pen", "pens", "herd", "village_places"] as const; // not "shelter": the monitor reads those notes
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "village", "animal_use", "pen", "pens", "herd", "village_places", "help", "haul"] as const; // not "shelter": the monitor reads those notes
 
 const materials = z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1));
 const shapes = z.partialRecord(z.enum(BUILD_ROLES), z.partialRecord(z.enum(SHAPES), z.string().min(1)));
@@ -440,7 +443,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
       `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
   };
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("help", 1), latest("haul", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
 }
 
 /**
@@ -460,6 +463,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
   let skipped = 0;
   let combatStance: string | undefined;
   let home: HomeRecord | undefined, village: VillageNote | undefined, placesNote: PlacesNote | undefined;
+  let help: HelpNote | undefined, haul: HaulNote | undefined;
   const animalUses = new Map<string, AnimalUse>();
   const herds: KnownHerd[] = [];
   let pens: readonly KnownPen[] | undefined;
@@ -476,6 +480,8 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "home" && home === undefined) home = memory.home;
     if (memory.kind === "village" && village === undefined) village = { pending: memory.pending, refusedBy: memory.refusedBy };
     if (memory.kind === "village_places") placesNote ??= memory;
+    if (memory.kind === "help") help ??= memory;
+    if (memory.kind === "haul") haul ??= memory;
     if (memory.kind === "place" && !places.has(placeKey(memory.place)) && places.size < limits.places) places.set(placeKey(memory.place), memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
@@ -504,7 +510,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 /** The memory a note's context carries; null when it is not one of the brain's or does not parse. */

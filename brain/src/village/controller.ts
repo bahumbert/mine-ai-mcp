@@ -6,6 +6,8 @@ import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
+import type { Activity } from "../activities.ts";
+import type { Recalled } from "../memory.ts";
 import { acceptProblem, answerOnly, unsaid } from "./answer-line.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { EngineSettings } from "../engine-settings.ts";
@@ -23,7 +25,7 @@ import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
 import { villageMembers } from "./land.ts";
 import type { NeedEnd, Need } from "./need.ts";
-import type { NeedJournalEvent } from "./notes.ts";
+import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
 import { moveHouse } from "./move.ts";
 import { acceptRefusal, defaultMover, type VillageFacts, type VillageOffer } from "./offer.ts";
@@ -122,10 +124,17 @@ export class VillageController implements VillagePeer {
     return this.state;
   }
 
-  /** The note recalled at start (null: none was ever noted). */
-  load(note: VillageNote | null): void {
+  /** The note recalled at start (null: none was ever noted), and the "help" and "haul" notes recalled with it. */
+  load(note: VillageNote | null, kept?: Pick<Recalled, "help" | "haul">): void {
     this.state = note ?? { pending: null, refusedBy: null };
+    this.needs.load(kept);
   }
+
+  // The "help" and "haul" notes (S2b D6, D8) are kept by the need part (`errand.ts`).
+  saveHelp(note: HelpNote): void { this.needs.saveHelp(note); }
+  saveHaul(note: HaulNote): void { this.needs.saveHaul(note); }
+  haulNote(): HaulNote | null { return this.needs.haulNote(); }
+  coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity> { return this.needs.coveredWork(snapshot.players); }
 
   // --- what the chat and goal tiers are shown ---
 

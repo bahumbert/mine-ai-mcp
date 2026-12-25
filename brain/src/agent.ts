@@ -190,7 +190,7 @@ export class Agent {
       combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
     this.tradeHost = {
-      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, own: this.own, asks: this.asks,
+      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, village: this.village, own: this.own, asks: this.asks,
       startedAt: () => this.startedAt, lastHeard: this.lastHeard, state: this.state,
       lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal,
       journalState: (step) => this.journalState(step),
@@ -265,7 +265,7 @@ export class Agent {
     if (recalled !== null) {
       this.talks?.recalled(recalled.conversations);
       this.relations?.load(recalled);
-      this.village?.load(recalled.village);
+      this.village?.load(recalled.village, recalled);
     }
     if (this.memory.combatStance !== null && !this.stanceKeeper.setStart(this.memory.combatStance)) this.options.log(`remembered combat stance ${JSON.stringify(this.memory.combatStance)} is not one of its stances; starts with ${this.stanceKeeper.chosen}`);
     await this.memory.rotateActivityNotes();

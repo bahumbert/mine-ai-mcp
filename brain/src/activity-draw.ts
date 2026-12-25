@@ -95,11 +95,14 @@ function pick(chances: readonly ActivityChance[], random: number): ActivityChanc
 
 /**
  * Two different activities drawn by their chances (the second from the rest): what the character is told it feels like
- * doing now, "this, or else that". Fewer when fewer are available. `random` is injected, so tests are deterministic.
+ * doing now, "this, or else that". Fewer when fewer are available. `covered` activities (a member does that work for it,
+ * spec S2b D6) are never drawn; they stay in `chances`, so the character may still name one. `random` is injected, so
+ * tests are deterministic.
  */
-export function drawTwo(chances: readonly ActivityChance[], random: () => number): Activity[] {
-  if (chances.length === 0) return [];
-  const first = pick(chances, random());
-  const rest = chances.filter((entry) => entry !== first);
+export function drawTwo(chances: readonly ActivityChance[], random: () => number, covered: ReadonlySet<Activity> = new Set()): Activity[] {
+  const open = chances.filter((entry) => !covered.has(entry.activity));
+  if (open.length === 0) return [];
+  const first = pick(open, random());
+  const rest = open.filter((entry) => entry !== first);
   return rest.length === 0 ? [first.activity] : [first.activity, pick(rest, random()).activity];
 }

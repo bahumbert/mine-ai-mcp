@@ -1,6 +1,7 @@
 // Goal-budget waits admit orders without charging the character another goal call.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Activity } from "../activities.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, scriptedMind, steppedClocks, testPersona, until } from "../testing.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
@@ -34,6 +35,22 @@ test("minutes of exploring done for caring lower the draw's chance of exploring,
     return result.chances.find((entry) => entry.activity === "exploring")!.chance;
   };
   assert.ok(await exploringChance(12) < await exploringChance(0));
+});
+
+test("the goal's own draw leaves out the work a partner covers, and its chances keep it (spec S2b D6)", async () => {
+  const runtime = new FakeRuntime();
+  const persona = testPersona({ preferences: { loves: [], likes: [], dislikes: [], hates: ["woodcutting"] } });
+  const log = () => {};
+  const memory = new AgentMemory({ runtime, persona, log }, new Body(runtime, log, INSTANT_TYPING));
+  const source = { memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username };
+  // The highest number draws the least likely activity first: woodcutting, the only hated one.
+  const draw = (covered: readonly Activity[]) => prepareGoalInput(
+    { ...source, village: { opportunityFacts: () => undefined, coveredWork: () => new Set(covered) } }, snapshotWith([]), persona, () => 0.999999);
+  assert.equal((await draw([])).drawn[0], "woodcutting", "nothing covered: it is drawn");
+  const covered = await draw(["woodcutting"]);
+  assert.ok(!covered.drawn.includes("woodcutting"), covered.drawn.join());
+  assert.equal(covered.drawn.length, 2);
+  assert.ok(covered.chances.some((entry) => entry.activity === "woodcutting"), "the chances still hold it");
 });
 
 /** `condition` on the installed clock, checked every 1 ms of clock; fails once `maxMs` of clock pass (the bound of the `until` it replaces). */

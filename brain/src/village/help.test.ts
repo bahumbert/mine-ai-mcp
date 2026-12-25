@@ -11,7 +11,7 @@ import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { VillageBoard } from "./board.ts";
-import { answerNeed, asksMe, helpers, helpOnly, shownNeed, type HelpHost } from "./help.ts";
+import { answerNeed, asksMe, coveredWork, helpers, helpOnly, shownNeed, type HelpHost } from "./help.ts";
 import type { NeedEnd } from "./need.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 
@@ -322,6 +322,20 @@ test("a help answer is no order: act, later and request are dropped with the tra
   assert.deepEqual(helpOnly({ say: "", route: "stop", request: "stop", help: "no" }, "Finn", log), { say: "", route: "stop", request: "", help: "no" });
   const plain = { say: "Sure.", route: "act" as const, request: "come" };
   assert.equal(helpOnly(plain, "Finn", log), plain, "a reply with no help is left as it is");
+});
+
+test("the work a member covered is left out only while the bot would still ask that member for it (spec D6)", () => {
+  const covered = { woodcutting: "theo", mining: "Ayla" };
+  const inGame = ["Theo", "Ayla"];
+  const members = { Theo: tastes(["woodcutting"]), Ayla: tastes([], ["mining"]) };
+  const of = (setup: Setup, present: readonly string[] = inGame) => [...coveredWork(world({ members, ...setup }).host, covered, present)];
+  assert.deepEqual(of({}), ["mining", "woodcutting"], "the taker's name in any case");
+  assert.deepEqual([...coveredWork(world({ members }).host, {}, inGame)], [], "nothing noted");
+  assert.deepEqual(of({}, ["Ayla"]), ["mining"], "out of the game");
+  // Who else would not be asked is the helpers test's; this one shows the cover reads the told tastes.
+  assert.deepEqual(of({ members: { ...members, Theo: tastes([], [], ["woodcutting"]) } }), ["mining"], "no longer likes the work");
+  // By default Theo loves woodcutting and Ayla likes it: another member that would do the work does not keep the cover.
+  assert.deepEqual([...coveredWork(world().host, { woodcutting: "Theo" }, ["Ayla"])], [], "only the taker covers");
 });
 
 test("cancel ends every open need of the bot, told once each, and says so; with none open it says that", async () => {

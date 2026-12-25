@@ -76,6 +76,27 @@ test("the village note comes back through recallQuery, past nine newer place not
   assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).village, { pending, refusedBy: null });
 });
 
+test("the help and haul notes come back after a restart as data, the newest of each, past nine newer place notes; none: null (spec S2b D6, D8)", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const haul = { kind: "haul" as const, oldDoor: { x: 1, y: 64, z: 2 }, carried: [{ item: "bread", count: 3 }], released: { doors: [], centres: [] } };
+  const contexts = [
+    memoryNote({ kind: "help", covered: { mining: "Theo" } }).context,
+    memoryNote({ kind: "haul", oldDoor: null, carried: [], released: { doors: [], centres: [] } }).context,
+    memoryNote({ kind: "help", covered: { woodcutting: "Dirk" } }).context,
+    memoryNote(haul).context,
+    ...Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context),
+  ];
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-23T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  const recalled = recall(rows.map((row) => String(Object.values(row)[1])), LIMITS);
+  assert.deepEqual(recalled.help, { kind: "help", covered: { woodcutting: "Dirk" } });
+  assert.deepEqual(recalled.haul, haul);
+  assert.deepEqual([recall([], LIMITS).help, recall([], LIMITS).haul], [null, null]);
+});
+
 const WAREHOUSE = { builder: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 15, y: 63, z: -6 }, max: { x: 27, y: 70, z: 6 }, facing: "south" as const, ready: true, template: "store", stock: [{ item: "oak_planks", count: 3 }], source: "told" as const };
 
 test("village_places: the warehouse note comes back as data with its template and stock; a null one clears it", () => {

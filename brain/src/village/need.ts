@@ -127,3 +127,13 @@ export function covered(need: Need): boolean {
 export function partGiven(need: Need): boolean {
   return need.taken.some((entry) => entry.count > 0) || need.received.some((entry) => entry.count > 0);
 }
+
+/** A need that failed before any whisper was sent asked nobody: its end says nothing of the members or of the offer. */
+export function askedNobody(need: Need, why: NeedEnd): boolean {
+  return why === "failed" && need.postedAt === null && need.taker === null;
+}
+
+/** Whether the end left the poster's work undone: somebody was asked, and it was not delivered nor lapsed after a part. */
+export function endedUndone(need: Need, why: NeedEnd): boolean {
+  return !askedNobody(need, why) && why !== "delivered" && !(why === "lapsed" && partGiven(need));
+}

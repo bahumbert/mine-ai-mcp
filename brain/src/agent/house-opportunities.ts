@@ -32,8 +32,8 @@ export interface OpportunitySource {
   /** The bot's own name: its home plots are its own (the survey drops a site whose home plot another's plot blocks). */
   readonly self: string;
   readonly log: (line: string) => void;
-  /** Its part in a village move: the offer or the agreed move the goal tier is hinted of; absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] } | null;
+  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, and the work a member covers for it (never drawn); absent without one. */
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity> } | null;
 }
 
 /** One site survey per bot: its 60 s cache must not be shared between bots. */

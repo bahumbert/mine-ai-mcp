@@ -270,6 +270,22 @@ test("worn armour alone is nothing to trade", () => {
   assert.deepEqual(availableActivities(["give_item"], spare, ["Theo"]), ["trading"], "a second one is givable");
 });
 
+test("drawTwo never draws a covered activity, first or second, and draws as before with none covered (spec S2b D6)", () => {
+  const chances = activityChances(["building", "mining", "exploring"], PREFERENCES, MULTIPLIERS, noTime);
+  const before = [...chances];
+  for (const first of [0, 0.4, 0.7, 0.999]) {
+    for (const second of [0, 0.4, 0.7, 0.999]) {
+      const values = [first, second];
+      const drawn = drawTwo(chances, () => values.shift()!, new Set<Activity>(["building"]));
+      assert.deepEqual(drawn.toSorted(), ["exploring", "mining"], `${first} ${second}`);
+    }
+  }
+  assert.deepEqual(drawTwo(chances, () => 0.999, new Set<Activity>(["building", "mining"])), ["exploring"], "one left");
+  assert.deepEqual(drawTwo(chances, () => 0, new Set<Activity>(["building", "mining", "exploring"])), [], "none left");
+  assert.deepEqual(drawTwo(chances, () => 0, new Set()), ["building", "exploring"], "an empty set covers nothing");
+  assert.deepEqual(chances, before, "the chances still hold the covered activity");
+});
+
 test("a persona that loves trading draws it more often than one that hates it", () => {
   const loves = activityChances(["trading", "mining"], preferencesSchema.parse({ loves: "trading", likes: "mining", dislikes: "farming", hates: "building" }), MULTIPLIERS, noTime);
   const hates = activityChances(["trading", "mining"], preferencesSchema.parse({ loves: "building", likes: "mining", dislikes: "farming", hates: "trading" }), MULTIPLIERS, noTime);

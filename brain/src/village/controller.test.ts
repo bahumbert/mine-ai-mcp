@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import { GameFacts } from "../agent/game-facts.ts";
+import { memoryNote, recall } from "../memory.ts";
 import type { ChatDecision } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { answerOnly } from "./controller.ts";
 import { createHelpHost } from "./errand.ts";
-import type { NeedDraft } from "./need.ts";
+import type { NeedDraft, NeedEnd } from "./need.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 
 test("chatInput offers the village to the best friend only: not the second friend, not a player outside the board", () => {
@@ -450,6 +451,100 @@ test("a poster that leaves gets its need_over once and is told no end, and the t
   assert.deepEqual(ayla.needs.filter((event) => event.event === "need_over").map((event) => event.why), ["lapsed"]);
   assert.equal(ayla.controller.endedWhy("need-1"), null, "the leaver is not told its need ended");
   assert.equal(dirk.controller.endedWhy("need-1"), "lapsed");
+});
+
+/** Ayla, a member of Dirk's village who was told Dirk's card: Dirk loves cutting wood. */
+function coveringPair(rates: Record<string, number> = {}) {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR, tastes: TASTES });
+  ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true }));
+  dirk.controller.told(["Ayla"]);
+  return { world, ayla, dirk };
+}
+
+/** Ayla's need of 4 spruce logs as Dirk took it. */
+function takenByDirk(world: World, id = "need-1"): void {
+  world.board.postNeed({ ...needOf("Ayla", ["Dirk"]), id });
+  world.board.whispered(id, ["Dirk"]);
+  world.board.takeNeed(id, "Dirk");
+}
+
+const helpNotes = (bot: Villager) => bot.notes.filter((note) => note.kind === "help");
+const coveredBy = (bot: Villager) => [...bot.controller.coveredWork(bot.snapshot())];
+
+test("a full delivery notes the taker for the work, once per change, and the note holds after a restart (spec S2b D6)", () => {
+  const { world, ayla, dirk } = coveringPair();
+  takenByDirk(world);
+  world.board.givenNeed("need-1", "taker", "spruce_log", 2);
+  assert.deepEqual([helpNotes(ayla), coveredBy(ayla)], [[], []], "a part is not covered");
+  world.board.givenNeed("need-1", "taker", "spruce_log", 4);
+  assert.deepEqual(helpNotes(ayla), [{ kind: "help", covered: { woodcutting: "Dirk" } }]);
+  assert.deepEqual(coveredBy(ayla), ["woodcutting"]);
+  takenByDirk(world, "need-2");
+  world.board.givenNeed("need-2", "poster", "spruce_log", 4);
+  assert.equal(helpNotes(ayla).length, 1, "the same taker again changes nothing");
+  assert.deepEqual(helpNotes(dirk), [], "the taker notes nothing");
+
+  const after = coveringPair();
+  after.ayla.controller.load(null, recall([memoryNote(helpNotes(ayla)[0]!).context], { places: 8, lately: 5, farms: 4, times: 3 }));
+  assert.deepEqual(coveredBy(after.ayla), ["woodcutting"]);
+  after.ayla.controller.load(null);
+  assert.deepEqual(coveredBy(after.ayla), [], "a start with no note covers nothing");
+});
+
+test("a full delivery by another member replaces the taker the note named", () => {
+  const { world, ayla } = coveringPair();
+  ayla.controller.saveHelp({ kind: "help", covered: { woodcutting: "Tom" } });
+  takenByDirk(world);
+  world.board.givenNeed("need-1", "taker", "spruce_log", 4);
+  assert.deepEqual(helpNotes(ayla).at(-1), { kind: "help", covered: { woodcutting: "Dirk" } });
+});
+
+/** Ayla's need as Dirk took it, then ended for `why`. */
+const takenThenEnded = (why: NeedEnd) => (world: World) => { takenByDirk(world); world.board.endNeed("need-1", why); };
+
+for (const [name, end, kept] of [
+  ["lapsed with nothing given", takenThenEnded("lapsed"), false],
+  ["declined", takenThenEnded("declined"), false],
+  ["given up", takenThenEnded("failed"), false],
+  ["cancelled", takenThenEnded("cancelled"), false],
+  ["lapsed after a part", (world: World) => { takenByDirk(world); world.board.givenNeed("need-1", "taker", "spruce_log", 1); world.board.endNeed("need-1", "lapsed"); }, true],
+  // Failed with no whisper sent: nobody was asked.
+  ["failed before any whisper", (world: World) => { world.board.postNeed(needOf("Ayla", ["Dirk"])); world.board.whispered("need-1", []); }, true],
+] as const) {
+  test(`a need of the covered work that ends ${name} ${kept ? "keeps" : "removes"} the note's entry, the other work's stays`, () => {
+    const { world, ayla } = coveringPair();
+    ayla.controller.saveHelp({ kind: "help", covered: { woodcutting: "Dirk", mining: "Dirk" } });
+    end(world);
+    assert.notEqual(ayla.controller.endedWhy("need-1"), null, "the need ended");
+    const covered = kept ? { woodcutting: "Dirk", mining: "Dirk" } : { mining: "Dirk" };
+    assert.deepEqual(helpNotes(ayla).at(-1), { kind: "help", covered });
+    assert.equal(helpNotes(ayla).length, kept ? 1 : 2, "saved only when it changes");
+  });
+}
+
+test("covered work is drawn again while its taker is out of the game or disliked, and left out again when back", () => {
+  const rates: Record<string, number> = {};
+  const { ayla } = coveringPair(rates);
+  ayla.controller.saveHelp({ kind: "help", covered: { woodcutting: "Dirk" } });
+  assert.deepEqual([...ayla.controller.coveredWork({ ...ayla.snapshot(), players: [] })], []);
+  rates.Dirk = -30;
+  assert.deepEqual(coveredBy(ayla), []);
+  rates.Dirk = 0;
+  assert.deepEqual(coveredBy(ayla), ["woodcutting"]);
+});
+
+test("the haul note is saved and comes back after a restart; none: null", () => {
+  const { ayla } = coveringPair();
+  assert.equal(ayla.controller.haulNote(), null);
+  const haul = { kind: "haul" as const, oldDoor: AYLA_DOOR, carried: [{ item: "bread", count: 3 }], released: { doors: [], centres: [] } };
+  ayla.controller.saveHaul(haul);
+  assert.deepEqual([ayla.notes.at(-1), ayla.controller.haulNote()], [haul, haul]);
+  ayla.controller.load(null, { help: null, haul });
+  assert.deepEqual(ayla.controller.haulNote(), haul);
+  ayla.controller.load(null);
+  assert.equal(ayla.controller.haulNote(), null);
 });
 
 test("position gives the bot's last status position with its dimension, and null before any status", () => {

@@ -10,7 +10,7 @@ import { bareDimension } from "../land/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
-import { clockLapsed, countOf, covered, givenTotal, partGiven, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { askedNobody, clockLapsed, countOf, covered, endedUndone, givenTotal, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 import { columnKey, type Column } from "./wall-line.ts";
@@ -507,9 +507,8 @@ export class VillageBoard {
     const need = this.needs.get(id);
     if (need === undefined) return;
     this.needs.delete(id);
-    // A need that failed before any whisper was sent asked nobody: it holds back no later offer.
-    const askedNobody = why === "failed" && need.postedAt === null && need.taker === null;
-    if (!askedNobody) this.ends.set(endKey(need.poster, need.activity), { at, lately: why !== "delivered" && !(why === "lapsed" && partGiven(need)) });
+    // A need that asked nobody holds back no later offer.
+    if (!askedNobody(need, why)) this.ends.set(endKey(need.poster, need.activity), { at, lately: endedUndone(need, why) });
     for (const { item } of need.items) {
       const count = countOf(need.taken, item) - countOf(need.received, item);
       if (need.taker !== null && count > 0) this.unseen.push({ id, poster: need.poster, taker: need.taker, item, count, at });

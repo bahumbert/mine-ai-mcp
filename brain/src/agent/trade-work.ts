@@ -34,6 +34,8 @@ export interface TradeWorkHost {
   readonly stack: Work[];
   readonly talks: ConversationController | null;
   readonly relations: AgentRelations | null;
+  /** Its part in the village, for the work a member covers (the draw leaves it out); null without one. */
+  readonly village: { coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity> } | null;
   readonly own: OwnWork;
   readonly asks: TradeAsks;
   /** When this agent started (wall clock): the window of trading's share of the time begins here, so a restart starts it again. */
@@ -96,7 +98,7 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds
   const needs = host.asks.needs.current(monotonicNow(), snapshot.inventory);
   // A partner in reach said it needs something she carries: a trade to offer, trading takes the second place for it too.
   const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
-  const drawn = withTrading(drawTwo(chances, host.options.random ?? Math.random), available, needs, share, heard.length);
+  const drawn = withTrading(drawTwo(chances, host.options.random ?? Math.random, host.village?.coveredWork(snapshot)), available, needs, share, heard.length);
   const tradeNeeds = needs.length > 0 && drawn.includes("trading") ? tradeNeedsFacts(needs, inReach, host.asks, snapshot.inventory, monotonicNow()) : undefined;
   return { chances, drawn, time, trading: { ...(tradeNeeds !== undefined && { tradeNeeds }), ...(heard.length > 0 && drawn.includes("trading") && { heardNeeds: heard }) } };
 }

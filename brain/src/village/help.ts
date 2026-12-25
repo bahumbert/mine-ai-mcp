@@ -2,6 +2,7 @@
 // spec D4). It posts the need on the village board, then whispers each helper; the answer comes later, through their
 // chat: what the helper's chat call is shown of the need, and what its "help" answer does (spec D5).
 import { randomUUID } from "node:crypto";
+import { sameOwner } from "../../../src/world/plots.ts";
 import { ACTIVITIES, describeActivity, type Activity } from "../activities.ts";
 import { feelingOf } from "../activity-draw.ts";
 import { describeItemList, type Step } from "../actions.ts";
@@ -14,6 +15,7 @@ import { onceEach } from "../skills/ask-chest.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
 import { progressText, type NeedBounds } from "./need.ts";
+import type { HelpNote } from "./notes.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
 /** What asking for help reads of the bot it belongs to; it reads no other bot's store or memory (ADR-035 point 6). */
@@ -44,11 +46,14 @@ export function isPartner(members: readonly string[], felt: Band, name: string):
   return members.some((member) => member.toLowerCase() === name.toLowerCase()) && felt !== "dislike" && felt !== "enemy";
 }
 
+/** What choosing who to ask reads: the bot's members, how it rates them and what they told. */
+export type HelperView = Pick<HelpHost, "members" | "bandOf" | "tastesOf"> & { readonly board: Pick<VillageBoard, "isLocal"> };
+
 /**
  * The members to ask for work of `activity`: on this board, in the game, not in this bot's dislike or enemy band, and
  * loving or liking that work.
  */
-export function helpers(host: HelpHost, activity: Activity, inGame: readonly string[]): string[] {
+export function helpers(host: HelperView, activity: Activity, inGame: readonly string[]): string[] {
   const present = new Set(inGame.map((name) => name.toLowerCase()));
   return host.members().filter((name) => {
     if (!host.board.isLocal(name) || !present.has(name.toLowerCase())) return false;
@@ -56,6 +61,17 @@ export function helpers(host: HelpHost, activity: Activity, inGame: readonly str
     const feeling = feelingOf(activity, host.tastesOf(name));
     return feeling === "loves" || feeling === "likes";
   });
+}
+
+/**
+ * The activities of the "help" note whose taker the bot would still ask for them now (spec D6): a member that covered a
+ * work by fetching all of a need. The draw of what it feels like doing leaves them out.
+ */
+export function coveredWork(host: HelperView, covered: HelpNote["covered"], inGame: readonly string[]): ReadonlySet<Activity> {
+  return new Set(ACTIVITIES.filter((activity) => {
+    const taker = covered[activity];
+    return taker !== undefined && helpers(host, activity, inGame).some((name) => sameOwner(name, taker));
+  }));
 }
 
 /** Posts a need for the step's items and whispers each helper, or ends the open needs (`cancel`); refused outside an own goal. */

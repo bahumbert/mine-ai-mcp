@@ -456,6 +456,30 @@ for (const [note, hint] of [["offer", /live together with "Dirk", your best frie
   });
 }
 
+for (const noted of [false, true]) {
+  test(`after a restart the goal ${noted ? "never draws the work the help note says a partner covers" : "draws the hated work while no help note covers it"} (spec S2b D6)`, async (t) => {
+    const board = newBoard();
+    board.join("Theo", {});
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 3, y: 64, z: 3 } }] };
+    runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+    runtime.areas.push(plotRow(60, "home", { x: 21, y: 64, z: 0 }, "Theo", { village: true }));
+    runtime.notes.push(memoryNote({ kind: "home", home: homeAt(AYLA_DOOR) }));
+    if (noted) runtime.notes.push(memoryNote({ kind: "help", covered: { woodcutting: "Theo" } }));
+    board.tell("Theo", "Ayla", { owner: "Theo", dimension: runtime.snapshot.dimension, door: DIRK_DOOR, temporary: false, houses: [], plots: [], tastes: { loves: ["woodcutting"], likes: [], dislikes: [], hates: [] } });
+    const persona = { goal: "Make a good life here.", settings: testPersona().settings, preferences: { loves: [], likes: [], dislikes: [], hates: ["woodcutting" as const] } };
+    // The highest number draws the least likely activity first: woodcutting, the only hated one.
+    const { planner, events } = journaledAgent(t, runtime, persona, { villageBoard: board, otherAgents: others("Theo"), random: () => 0.999999 });
+    planner.reply({ objective: "rest a while" });
+    const own = () => events.find((event) => event.kind === "objective" && event.event === "own");
+    await until(() => own() !== undefined);
+    const objective = own();
+    assert.ok(objective?.kind === "objective" && objective.event === "own");
+    assert.equal(objective.drawn?.includes("woodcutting"), !noted, `drawn: ${objective.drawn?.join()}`);
+    assert.ok(objective.eligible?.includes("woodcutting"), "still an activity the goal may name");
+  });
+}
+
 // Needs and errands through real agents (collaboration S2b, spec D4, D5, D7): the errand's end, the poster's score, and the
 // board's clock read by the relations poll.
 

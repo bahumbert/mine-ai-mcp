@@ -1,8 +1,10 @@
 // One bot's side of the needs (collaboration S2b, spec D4-D7): what it reads to ask for help, why its needs ended and
-// whether it still asks a member (its board peer's part), and the taker's errand: what its steps report of the need, its
-// hand-over to the poster (no trade payment), what it is told when it cannot reach them or still owes some, and how it ends.
+// whether it still asks a member (its board peer's part), the work a member covered and the haul note it keeps (D6, D8),
+// and the taker's errand: what its steps report of the need, its hand-over to the poster (no trade payment), what it is
+// told when it cannot reach them or still owes some, and how it ends.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { describeItemList, type Step } from "../actions.ts";
+import type { Activity } from "../activities.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
 import { sameDimension } from "../bot-data-sql.ts";
@@ -16,11 +18,19 @@ import type { Band } from "../relations/types.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import { BESIDE_RANGE } from "../skills/give-item.ts";
 import type { SkillResult } from "../skills.ts";
-import { isPartner, quoted, type HelpHost } from "./help.ts";
+import type { Recalled } from "../memory.ts";
+import type { VillageBoard } from "./board.ts";
+import { coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { villageMembers } from "./land.ts";
-import { givenOf, helpedText, partGiven, stillOwed, type Need, type NeedEnd } from "./need.ts";
+import { endedUndone, givenOf, helpedText, partGiven, stillOwed, type Need, type NeedEnd } from "./need.ts";
+import type { HaulNote, HelpNote } from "./notes.ts";
 
 const MINUTE_MS = 60_000;
+
+/** What choosing who to ask reads of the bot's village (`help.ts`): its members and what each told on its card. */
+function villageReaders(board: Pick<VillageBoard, "cardOf">, memory: Pick<AgentMemory, "areas">, self: string): Pick<HelpHost, "members" | "tastesOf"> {
+  return { members: () => villageMembers(memory.areas, self), tastesOf: (name) => board.cardOf(self, name)?.tastes };
+}
 
 /** What an agent on a board reads to ask its village for help (`help.ts`); none without a board or with relations off. */
 export function createHelpHost(
@@ -35,9 +45,8 @@ export function createHelpHost(
   const { score, payBackMinutes, helpQuietMinutes } = persona.settings.relations;
   return {
     board, self, facts,
-    members: () => villageMembers(memory.areas, self),
+    ...villageReaders(board, memory, self),
     bandOf: (name) => band(Math.round(relations.rating(name)), score.bands),
-    tastesOf: (name) => board.cardOf(self, name)?.tastes,
     bounds: { answerMs: score.requestAnswerMinutes * MINUTE_MS, startMs: payBackMinutes * MINUTE_MS, quietMs: helpQuietMinutes * MINUTE_MS },
   };
 }
@@ -45,23 +54,71 @@ export function createHelpHost(
 /** What the need part reads of its bot. */
 export interface NeedPartDeps {
   readonly self: string;
-  readonly memory: Pick<AgentMemory, "areas">;
+  readonly board: Pick<VillageBoard, "isLocal" | "cardOf">;
+  readonly memory: Pick<AgentMemory, "areas" | "memorize">;
   /** Scores a member that fetched items of a need of this bot (its own relation record). */
   readonly helped?: (partner: string, why: string) => void;
 }
 
-/** One bot's side of the needs it posted or took, as the board tells its peer (`controller.ts` passes the calls on). */
+/**
+ * One bot's side of the needs it posted or took, as the board tells its peer (`controller.ts` passes the calls on), and
+ * the two notes kept of them: the work a member covered (D6) and the haul (D8).
+ */
 export class NeedPart {
   /** Why each need this bot posted or took ended, by the need's id (`endedWhy`). */
   private readonly endings = new Map<string, NeedEnd>();
+  private covered: HelpNote["covered"] = {};
+  private haul: HaulNote | null = null;
 
   constructor(private readonly deps: NeedPartDeps, private readonly bandOf: (name: string) => Band) {}
 
-  /** A need of this bot ended: the reason is kept by its id; its own, delivered in full or part, scores the taker once (D7). */
+  /** The notes recalled at start; none recalled leaves none. */
+  load(kept?: Pick<Recalled, "help" | "haul">): void {
+    this.covered = kept?.help?.covered ?? {};
+    this.haul = kept?.haul ?? null;
+  }
+
+  saveHelp(note: HelpNote): void {
+    this.covered = note.covered;
+    void this.deps.memory.memorize(note);
+  }
+
+  saveHaul(note: HaulNote): void {
+    this.haul = note;
+    void this.deps.memory.memorize(note);
+  }
+
+  haulNote(): HaulNote | null {
+    return this.haul;
+  }
+
+  /** The activities a member covered for this bot and would still be asked for (spec D6). */
+  coveredWork(players: readonly { readonly username: string }[]): ReadonlySet<Activity> {
+    const { board, memory, self } = this.deps;
+    return coveredWork({ board, bandOf: this.bandOf, ...villageReaders(board, memory, self) }, this.covered, players.map((player) => player.username));
+  }
+
+  /**
+   * A need of this bot ended: the reason is kept by its id; its own, delivered in full or part, scores the taker once
+   * (D7), and notes or drops the work it covered (D6).
+   */
   ended(need: Need, why: NeedEnd): void {
     this.endings.set(need.id, why);
-    if (!sameOwner(need.poster, this.deps.self) || need.taker === null || (why !== "delivered" && !partGiven(need))) return;
+    if (!sameOwner(need.poster, this.deps.self)) return;
+    this.noteCovered(need, why);
+    if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
     this.deps.helped?.(need.taker, helpedText(need));
+  }
+
+  /** A need delivered in full covers its work by its taker; one that left the work undone drops the cover (saved on a change). */
+  private noteCovered(need: Need, why: NeedEnd): void {
+    const was = this.covered[need.activity];
+    if (why === "delivered" && need.taker !== null) {
+      if (was !== need.taker) this.saveHelp({ kind: "help", covered: { ...this.covered, [need.activity]: need.taker } });
+    } else if (was !== undefined && endedUndone(need, why)) {
+      const { [need.activity]: _gone, ...rest } = this.covered;
+      this.saveHelp({ kind: "help", covered: rest });
+    }
   }
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */

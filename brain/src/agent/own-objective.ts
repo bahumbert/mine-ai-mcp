@@ -2,11 +2,11 @@
 import type { AgentOptions } from "../agent.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { GoalInput } from "../mind.ts";
-import type { OpportunityFacts } from "../opportunities.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
+import type { OpportunitySource } from "./house-opportunities.ts";
 import type { SituationDecisions } from "./situation-host.ts";
 import type { StepGuards } from "./step-guards.ts";
 import type { GoalDraw } from "./trade-work.ts";
@@ -20,8 +20,8 @@ export interface OwnObjectiveHost {
   readonly options: AgentOptions;
   readonly memory: AgentMemory;
   readonly facts: GameFacts;
-  /** Its part in a village move: the goal tier is hinted of an offer or an agreed move. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] } | null;
+  /** Its part in the village: the goal tier is hinted of an offer or an agreed move, and the draw leaves out covered work. */
+  readonly village?: OpportunitySource["village"];
   readonly stack: Work[];
   readonly guards: StepGuards;
   readonly situations: SituationDecisions;
