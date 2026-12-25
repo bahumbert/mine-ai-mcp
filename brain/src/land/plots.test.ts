@@ -9,7 +9,8 @@ import { FakeRuntime } from "../testing.ts";
 import { protectRegionOutcomes } from "../../../src/actions/protect-region/contract.ts";
 import { PLOT_CONTACT, plotBox, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
 import { buildLevel } from "./build-level.ts";
-import { findPlot, noRoomWhy, plotName, plotPlaces, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
+import type { LandPlot } from "./farm-land.ts";
+import { findPlot, noRoomWhy, plotName, plotPlaces, plotsNamed, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
 import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
 import { landNear, ownPlots, PLOT_SIDES, ruleRow, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
 import { noteArea } from "../skills/protected-areas.ts";
@@ -251,6 +252,30 @@ test("a named place without room is refused with the room line, and no other pla
   assert.ok(result.refused.startsWith("no room for a farm east of your home; room for a farm: "), result.refused);
   assert.ok(!result.refused.includes("east of your home ("), "the refused place is not offered in the line");
   assert.equal(chosenFrom, undefined, "choose is never asked");
+});
+
+// The model sends back the words it was shown (first warehouse bench, 25 Dec: "north of your home" answered by "your home").
+test("a beside in the words of the room line names that very plot and no other", () => {
+  const at = (regionId: number, kind: PlotKind, x: number, member?: string): LandPlot =>
+    ({ regionId, kind, centre: { x, y: 64, z: 0 }, ...plotBox(kind, { x, y: 64, z: 0 }), landId: 1, ...(member !== undefined && { member }) });
+  const land = [at(1, "home", 0), at(2, "farm", 20), at(3, "farm", 40), at(4, "pen", 60), at(5, "warehouse", 80), at(6, "home", 100, "Theo"), at(7, "farm", 120, "Theo"), at(8, "farm", 140, "Theo")];
+  const words = land.map((plot) => {
+    const line = roomLine("farm", land, [{ beside: plot, side: "north", unread: true }]) ?? "";
+    return line.slice(line.indexOf("north of ") + "north of ".length, -" (unread)".length);
+  });
+  assert.deepEqual(words, ["your home", "your farm 1", "your farm 2", "your pen", "your warehouse", `"Theo"'s home`, `"Theo"'s farm 1`, `"Theo"'s farm 2`]);
+  for (const [index, beside] of words.entries()) assert.deepEqual(plotsNamed(land, beside), [land[index]], beside);
+  assert.deepEqual(plotsNamed(land, " Your Home "), [land[0]], "case and spaces at the ends do not count");
+  assert.deepEqual(plotsNamed(land, "your farm"), [land[1], land[2]], "a bare kind is any of the bot's own");
+  assert.deepEqual(plotsNamed(land.slice(5), "your home"), [], "\"your\" never names a member's plot");
+});
+
+test("a refusal of a place named with \"your\" says \"your\" once", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  runtime.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: -40, y: 40, z: -40 }, max: { x: 40, y: 90, z: 40 } });
+  assert.deepEqual(await findPlot(contextFor(runtime), "farm", { beside: "your home" }, firstSpot), { refused: "no room for a farm beside your home" });
+  assert.deepEqual(await findPlot(contextFor(runtime), "farm", { beside: "your home", side: "east" }, firstSpot), { refused: "no room for a farm east of your home" });
 });
 
 test("side alone: that side of every plot; beside alone: any side of that plot; a bare kind means any plot of it", async () => {

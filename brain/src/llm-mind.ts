@@ -16,7 +16,7 @@ import { villageInstructions } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
 import { warehouseUsage } from "./village/build-as.ts";
-import { SHARED_STORE_USAGE } from "./village/warehouse.ts";
+import { storeUsage } from "./village/warehouse.ts";
 import { moveUsage, withVillageRooms } from "./village/move.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -496,11 +496,14 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
   return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && skill !== "wall");
 }
 
-/** `offeredLines`, the pending village move and the offered warehouse (they end the `build` line), and `storeShared`: only the shared warehouse to store in. */
-type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse"> & { readonly storeShared?: boolean };
+/**
+ * `offeredLines`, what the `build` line says of the pending village move and the offered warehouse, and `sharedStore`: a
+ * shared warehouse the bot may store in, beside its `home` or as its only store.
+ */
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
 
 function usageLines(input: WorkInput): UsageLines {
-  return { ...offeredLines(input), villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, storeShared: input.hasHome !== true && input.sharedWarehouse !== undefined };
+  return { ...offeredLines(input), villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
 }
 
 /** The work input the work call reads: the village's places are in its room line, and a situation event leaves the warehouse out (S3 D11). */
@@ -512,8 +515,11 @@ function workInput(input: WorkInput): WorkInput {
 const hasStorage = (shown: WorkInput): boolean => shown.hasHome === true || shown.sharedWarehouse !== undefined;
 
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
-  if (skill === "store_items" && lines.storeShared === true) return SHARED_STORE_USAGE;
-  return`${skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, BUILT_IN_STANCES)}${skill === "build" ? `${moveUsage(lines.villageMove)}${warehouseUsage(lines.villageWarehouse)}` : ""}`;
+  const { family } = styleOrDefault(persona.style);
+  const asHouse = skill === "build" ? warehouseUsage(lines.villageWarehouse, family, TEMPLATES) : "";
+  const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);
+  if (skill === "store_items" && lines.sharedStore !== undefined) return storeUsage(line, lines.sharedStore.home);
+  return skill === "build" ? `${line}${moveUsage(lines.villageMove)}` : line;
 }
 
 /** The usage line of each skill the work prompt offers, by skill name: a refused field that names one of them is told its line (`describeStepError`). */

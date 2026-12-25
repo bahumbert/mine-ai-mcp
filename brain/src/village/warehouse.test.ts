@@ -43,17 +43,17 @@ test("the stock is the four kinds most held in the chests this bot saw inside th
   assert.equal(await seenStock(ayla.runtime, note, DIM, "Ayla"), null, "a failed read says nothing of the stock");
 });
 
-test("the work fact names the stock, at most two open needs of the members, and how to store there", () => {
+test("the work fact names the stock and at most two open needs of the members; how to store there is the usage line's", () => {
   const { world, ayla } = warehouseMember();
   const theo = villager(world, "Theo");
   assert.ok(theo);
-  assert.equal(inputOf(ayla)?.fact, `shared warehouse (put in and take freely): nothing seen in it yet. To store there add "to":"warehouse" to store_items.`);
+  assert.equal(inputOf(ayla)?.fact, "shared warehouse (put in and take freely): nothing seen in it yet.");
   ayla.memory.villagePlaces = { ...ayla.memory.villagePlaces!, stock: [{ item: "oak_log", count: 12 }, { item: "bread", count: 4 }] };
   world.board.postNeed(needOf("need-1", [{ item: "oak_log", count: 5 }]));
   world.board.postNeed(needOf("need-2", [{ item: "bread", count: 3 }], "farming"));
   world.board.postNeed(needOf("need-3", [{ item: "coal", count: 8 }], "mining"));
   // Three are open: two are named, in the order of the activities they are for (farming, mining, woodcutting).
-  assert.equal(inputOf(ayla)?.fact, `shared warehouse (put in and take freely), as last seen: 12 oak_log, 4 bread; needs: Theo 3 bread, Theo 8 coal. To store there add "to":"warehouse" to store_items.`);
+  assert.equal(inputOf(ayla)?.fact, "shared warehouse (put in and take freely), as last seen: 12 oak_log, 4 bread; needs: Theo 3 bread, Theo 8 coal.");
 });
 
 test("the fact waits for something store_items would take, and no warehouse input stands without a ready one", () => {

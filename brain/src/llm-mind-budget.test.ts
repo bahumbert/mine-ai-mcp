@@ -79,8 +79,10 @@ test("the build line and the room line name a pending move, and neither does wit
   assert.doesNotMatch(noPlace?.user ?? "", /- Room: /u);
 });
 
-const WAREHOUSE_CLAUSE = ` "as":"warehouse" builds your village's shared warehouse, its chests open to every member.`;
-const WAREHOUSE_PLACE_CLAUSE = ' Place it with "beside" and "side" from the room for a warehouse, no x y z.';
+const WAREHOUSE_CLAUSE = ` {"skill":"build","template":"medieval-medium","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`;
+const WAREHOUSE_PLACE_CLAUSE = ' Place it at a place of the room for a warehouse ("beside" its plot, "side" its direction), no x y z.';
+/** Where the warehouse's step goes: at the end of the build line's house part, before the size form. */
+const inHousePart = (line: string, clause: string): string => line.replace(' {"skill":"build","size":', `${clause} {"skill":"build","size":`);
 
 test("the build line and the room line name the warehouse while it is offered, never with a situation event (plan 2026-12-23-collab-s3-warehouse Task 5)", async () => {
   const base = { ...workP50(), room: undefined };
@@ -91,11 +93,11 @@ test("the build line and the room line name the warehouse while it is offered, n
     { ...base, villageMove: move, villageWarehouse }, { ...base, villageWarehouse: { room: null } }, event, { ...event, villageWarehouse });
   const buildLine = /^(- \{"skill":"build".*)$/mu;
   assert.ok(!plain?.system.includes('"as":"warehouse"'), "not offered: no as usage");
-  assert.equal(offered?.system, plain?.system.replace(buildLine, (line) => `${line}${WAREHOUSE_CLAUSE}${WAREHOUSE_PLACE_CLAUSE}`), "the usage ends the build line, nothing else changes");
+  assert.equal(offered?.system, plain?.system.replace(buildLine, (line) => inHousePart(line, `${WAREHOUSE_CLAUSE}${WAREHOUSE_PLACE_CLAUSE}`)), "the step is in the build line's house part, nothing else changes");
   assert.ok(offered?.user.includes("- Room: room for a warehouse: south of your home."), offered?.user);
-  assert.equal(moving?.system, plain?.system.replace(buildLine, (line) => `${line}${MOVE_CLAUSE}${WAREHOUSE_CLAUSE}${WAREHOUSE_PLACE_CLAUSE}`));
+  assert.equal(moving?.system, plain?.system.replace(buildLine, (line) => `${inHousePart(line, `${WAREHOUSE_CLAUSE}${WAREHOUSE_PLACE_CLAUSE}`)}${MOVE_CLAUSE}`), "the move's clause still ends the line");
   assert.ok(moving?.user.includes("- Room: room for your house: south of Ayla's home; room for a warehouse: south of your home."), moving?.user);
-  assert.equal(noPlace?.system, plain?.system.replace(buildLine, (line) => `${line}${WAREHOUSE_CLAUSE}`), "with no room line, no clause that points at it");
+  assert.equal(noPlace?.system, plain?.system.replace(buildLine, (line) => inHousePart(line, WAREHOUSE_CLAUSE)), "with no room line, no clause that points at it");
   assert.doesNotMatch(noPlace?.user ?? "", /- Room: /u);
   assert.deepEqual(deciding, decided, "a situation event decides: both lines are left out");
 });
@@ -113,19 +115,25 @@ test("the worst work call with no event fits with the shared warehouse's fact at
   const item = "waxed_weathered_cut_copper_stairs";
   const stock = Array.from({ length: 4 }, () => `2304 ${item}`).join(", ");
   const needs = Array.from({ length: 2 }, () => `Abcdefghijklmnop 2304 ${item}`).join(", ");
-  const sharedWarehouse = { fact: `shared warehouse (put in and take freely), as last seen: ${stock}; needs: ${needs}. To store there add "to":"warehouse" to store_items.` };
-  const input = { ...workWorst(), situation: undefined, hasHome: false, sharedWarehouse };
-  const system = workSystemPrompt(input.persona, true, true, true, hasAnimalUses(input), offeredLines(input));
-  const fitted = fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, room("work"), 3.4);
-  assert.ok(fitted.text.includes(sharedWarehouse.fact));
-  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
+  const sharedWarehouse = { fact: `shared warehouse (put in and take freely), as last seen: ${stock}; needs: ${needs}.` };
+  // With no home the line is the warehouse's own, with one the home's line and the way to the warehouse: both are fitted.
+  for (const hasHome of [false, true]) {
+    const input = { ...workWorst(), situation: undefined, hasHome, sharedWarehouse };
+    const system = workSystemPrompt(input.persona, true, true, true, hasAnimalUses(input), { ...offeredLines(input), sharedStore: { home: hasHome } });
+    const fitted = fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, room("work"), 3.4);
+    assert.ok(system.includes("where every member takes freely"), system);
+    assert.ok(fitted.text.includes(sharedWarehouse.fact));
+    assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
+  }
   const base = { ...workP50(), room: undefined, hasHome: false };
   const event = { ...base, situation: situationWorst() };
   const [plain, offered, decided, deciding] = await workTexts(base, { ...base, sharedWarehouse }, event, { ...event, sharedWarehouse });
   assert.ok(!plain?.system.includes('"skill":"store_items"') && offered?.system.includes('"skill":"store_items"'), "store_items with no home while a warehouse is known");
-  const [homed] = await workTexts({ ...base, hasHome: true, sharedWarehouse });
-  assert.ok(offered?.system.includes('"to":"warehouse"}  walk to your village\'s shared warehouse') && !offered.system.includes("walk home and put"), "with no home, the usage line is the warehouse's");
-  assert.ok(homed?.system.includes("walk home and put") && !homed.system.includes('"to":"warehouse"}'), "with a home, the usage line is unchanged");
+  const [homeOnly, homed] = await workTexts({ ...base, hasHome: true }, { ...base, hasHome: true, sharedWarehouse });
+  assert.ok(offered?.system.includes('"to":"warehouse"}  walk to your village\'s shared warehouse, where every member takes freely, and put') && !offered.system.includes("walk home and put"), "with no home, the usage line is the warehouse's");
+  const storeLine = /^(- \{"skill":"store_items".*)$/mu;
+  assert.equal(homed?.system, homeOnly?.system.replace(storeLine, (line) => `${line}. Add "to":"warehouse" to put them in your village's shared warehouse, where every member takes freely`), "with a home, the line says both, nothing else changes");
+  assert.ok(!homeOnly?.system.includes("shared warehouse"), "without a warehouse the line is the home's");
   assert.ok(offered?.user.includes(sharedWarehouse.fact) && !plain?.user.includes("shared warehouse"), offered?.user);
   assert.deepEqual(deciding, decided, "a situation event decides: the fact and the step are left out");
 });

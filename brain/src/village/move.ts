@@ -108,9 +108,10 @@ function theirPlotName(land: PartnerLand, plot: Plot): string {
   return `${sameOwner(owner, land.partner) ? land.partner : JSON.stringify(owner)}'s ${plotName(plot, sameOwnerPlots(land, plot))}`;
 }
 
-/** Whether a `beside` names this plot, with its owner, quoted or not ("Ayla's farm 2"), or without ("farm 2"). */
+/** Whether a `beside` names this plot, with its owner, quoted or not ("Ayla's farm 2"), or without ("farm 2"); "your ..." is the mover's own, never one of theirs. */
 function namesTheirPlot(land: PartnerLand, plot: Plot, beside: string): boolean {
   const name = beside.trim();
+  if (/^your /iu.test(name)) return false;
   const owner = land.owners.get(plot.regionId) ?? land.partner;
   const lead = [`${owner}'s `, `${JSON.stringify(owner)}'s `].find((words) => name.toLowerCase().startsWith(words.toLowerCase()));
   return namesPlot(plot, sameOwnerPlots(land, plot), lead === undefined ? name : name.slice(lead.length));

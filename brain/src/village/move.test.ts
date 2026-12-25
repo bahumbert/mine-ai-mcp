@@ -211,6 +211,10 @@ test("moveSite: another member's name, a sign's text, is quoted, and beside take
   }
 });
 
+test("moveSite: \"your home\" is the mover's own, never a plot of the partner's land", async () => {
+  assert.match(refusalOf(await site(scene(), { beside: "your home" })), /"your home" is no plot of Ayla's land, only Ayla's home/u);
+});
+
 test("moveOfHouse: a house is the move's from 4 blocks of shared side, or lying over the partner's land", async () => {
   const world = scene();
   const of = (door: Position) => moveOfHouse(world.context, { owner: "Dirk", door, dimension: DIM });

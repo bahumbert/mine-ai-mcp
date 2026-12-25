@@ -60,11 +60,17 @@ export interface WarehouseLines {
   readonly room: string | null;
 }
 
-/** The warehouse's end of the `build` usage line, only while it is offered. */
-export function warehouseUsage(warehouse: WarehouseLines | undefined): string {
+/**
+ * The warehouse's step in the house part of the `build` usage line, only while it is offered: a whole step with a house that
+ * fits a warehouse plot, one of the character's own `family` where it has one. After the list of walls it read as one of them
+ * (warehouse bench, 25 Dec).
+ */
+export function warehouseUsage(warehouse: WarehouseLines | undefined, family: string, templates: ReadonlyMap<string, Template>): string {
   if (warehouse === undefined) return "";
-  const usage = ` "as":"warehouse" builds your village's shared warehouse, its chests open to every member.`;
-  return warehouse.room === null ? usage : `${usage} Place it with "beside" and "side" from the room for a warehouse, no x y z.`;
+  const fitting = housesOf(templates).filter(fitsWarehouse);
+  const house = fitting.find((template) => template.family === family) ?? fitting[0];
+  const usage = ` {"skill":"build","template":"${house?.id ?? "<id>"}","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`;
+  return warehouse.room === null ? usage : `${usage} Place it at a place of the room for a warehouse ("beside" its plot, "side" its direction), no x y z.`;
 }
 
 /** One bot's part in its village's warehouse: the controller's own, and the rows that keep the note and tell its change. */
@@ -148,10 +154,18 @@ export function warehouseWords(areas: readonly ProtectedArea[], self: string): s
   return `the shared warehouse of ${[self, ...villageMembers(areas, self).map((member) => JSON.stringify(member))].join(", ")}`;
 }
 
+/** {@link fitsWarehouse} of each template asked once: planning a house is slow, and the work prompt asks at every call. */
+const fitted = new WeakMap<Template, boolean>();
+
 /** Whether a house of `template` has its protected box in the columns of a warehouse plot around its door (the same for any facing and door). */
 function fitsWarehouse(template: Template): boolean {
-  const door = { x: 0, y: 64, z: 0 };
-  return insideColumns(houseBox(planTemplate(template, { door, facing: "north" }).batches.flat()), plotBox("warehouse", door));
+  let fits = fitted.get(template);
+  if (fits === undefined) {
+    const door = { x: 0, y: 64, z: 0 };
+    fits = insideColumns(houseBox(planTemplate(template, { door, facing: "north" }).batches.flat()), plotBox("warehouse", door));
+    fitted.set(template, fits);
+  }
+  return fits;
 }
 
 /**

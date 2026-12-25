@@ -43,17 +43,20 @@ export interface PlotWish {
 /** The places the room line names, least work first; a place left out of the line is still accepted when named. */
 export const ROOM_PLACES = 6;
 
+/** A `beside` without the "your" the room line puts before the bot's own plots. */
+const withoutYour = (beside: string): string => beside.trim().replace(/^your /iu, "");
+
 /**
  * Whether a `beside` names this plot: its name, its first word (a bare "farm" names any farm plot), or `<kind> 1` for the
- * only plot of a kind; a member's plot with or without its owner in front, quoted or not ("Theo's farm"). Case and spaces
- * at the ends do not count.
+ * only plot of a kind; the bot's own with or without "your" in front, a member's with or without its owner in front, quoted
+ * or not ("Theo's farm"). Case and spaces at the ends do not count.
  */
 export function namesPlot(plot: LandPlot, land: readonly LandPlot[], beside: string): boolean {
   let name = beside.trim().toLowerCase();
   if (plot.member !== undefined) {
     const lead = [`${plot.member}'s `, `${JSON.stringify(plot.member)}'s `].find((words) => name.startsWith(words.toLowerCase()));
     if (lead !== undefined) name = name.slice(lead.length);
-  }
+  } else name = withoutYour(name);
   const own = kindName(plot, land);
   return own === name || own.split(" ")[0] === name || (own === plot.kind && name === `${plot.kind} 1`);
 }
@@ -308,7 +311,7 @@ function spotsOf(
   if ("memberHome" in wanted) return withLine(`${wanted.memberHome} is theirs: a new ${kind} goes beside a farm or pen plot, or your own home, named as "beside"`);
   if (wanted.length > 0) return { spots: order(wanted, wish.beside === undefined && wish.side !== undefined) };
   const named = wish.beside === undefined ? undefined : plotsNamed(land, wish.beside)[0];
-  const at = named?.member === undefined ? `your ${wish.beside}` : plotName(named, land);
+  const at = named?.member === undefined ? `your ${withoutYour(wish.beside ?? "")}` : plotName(named, land);
   if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of ${at}`);
   if (wish.side !== undefined) return withLine(`no room for a ${kind} on the ${wish.side} side of your land`);
   if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside ${at}`);

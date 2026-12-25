@@ -17,7 +17,12 @@ const STOCK_KINDS = 4;
 const FACT_NEEDS = 2;
 
 /** The `store_items` usage line of a bot with no home: the warehouse is where it stores. */
-export const SHARED_STORE_USAGE = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...],"to":"warehouse"}  walk to your village's shared warehouse and put items you carry into a chest there (no "count": all of that item); with no chest there with room, it places a chest you carry in it`;
+export const SHARED_STORE_USAGE = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...],"to":"warehouse"}  walk to your village's shared warehouse, where every member takes freely, and put items you carry into a chest there (no "count": all of that item); with no chest there with room, it places a chest you carry in it`;
+
+/** The `store_items` usage line while the bot knows a warehouse it may use: with a home, `homeLine` and the way to the warehouse; with none, the warehouse's line. */
+export function storeUsage(homeLine: string, hasHome: boolean): string {
+  return hasHome ? `${homeLine}. Add "to":"warehouse" to put them in your village's shared warehouse, where every member takes freely` : SHARED_STORE_USAGE;
+}
 
 /** What the work prompt says of the warehouse, while the bot knows one it may use: the fact line, null with nothing to store. */
 export interface SharedWarehouse {
@@ -68,11 +73,11 @@ export async function tellStock({ runtime, self, villageMove }: Pick<SkillContex
   villageMove?.warehouse?.stocked(stock ?? note.stock ?? [], stored);
 }
 
-/** The work prompt's line: the stock last seen, the members' open needs and how to store there. */
+/** The work prompt's line: the stock last seen and the members' open needs ({@link storeUsage} says how to store there). */
 function factLine(stock: readonly ItemCount[], needs: readonly Need[]): string {
   const seen = stock.length === 0 ? ": nothing seen in it yet" : `, as last seen: ${describeMaterials(stock)}`;
   const wanted = needs.slice(0, FACT_NEEDS).flatMap(({ poster, items }) => (items[0] === undefined ? [] : [`${poster} ${describeMaterials([items[0]])}`]));
-  return `shared warehouse (put in and take freely)${seen}${wanted.length === 0 ? "" : `; needs: ${wanted.join(", ")}`}. To store there add "to":"warehouse" to store_items.`;
+  return `shared warehouse (put in and take freely)${seen}${wanted.length === 0 ? "" : `; needs: ${wanted.join(", ")}`}.`;
 }
 
 /** The work input's warehouse: undefined with none usable; its fact only while the bot carries something `store_items` takes. */

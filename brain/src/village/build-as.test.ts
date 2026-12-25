@@ -7,14 +7,14 @@ import { stepSchema, type Step } from "../actions.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { planTemplate, type Site } from "../building/plan.ts";
-import { templateFor } from "../building/templates.ts";
+import { templateFor, TEMPLATES } from "../building/templates.ts";
 import { memoryNote, recall, type Memory, type RecallLimits } from "../memory.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, refusedBuild } from "../skills/skill-fixtures.test.ts";
 import { SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
-import { warehouseRoom, warehouseSite, warehouseWords } from "./build-as.ts";
+import { warehouseRoom, warehouseSite, warehouseUsage, warehouseWords } from "./build-as.ts";
 import { ClaimVisits, visitHouses } from "../agent/claim-visit.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { AYLA_DOOR, plotRow, villager, World, type Villager } from "./village-fixtures.test.ts";
@@ -440,6 +440,33 @@ test("a warehouse named beside the host's home touches it", async () => {
   const [plot] = warehousePlotsOf(ayla);
   const host = plotBox("home", THEO_DOOR);
   assert.ok(sharedSide(plot!, host) >= 4 && plot!.min.z > host.max.z, `south of the host's home: ${JSON.stringify(plot!.min)}`);
+});
+
+test("a warehouse named beside \"your home\", the room line's words, touches the bot's own home", async () => {
+  const { ayla } = pair();
+  const step = stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse", beside: "your home", side: "south" });
+  const result = await runStep(step, builder(ayla).context);
+  assert.equal(result.status, "done", detail(result));
+  const [plot] = warehousePlotsOf(ayla);
+  const home = plotBox("home", AYLA_DOOR);
+  assert.ok(sharedSide(plot!, home) >= 4 && plot!.min.z > home.max.z, `south of its own home: ${JSON.stringify(plot!.min)}`);
+});
+
+// First bench (25 Dec): a sentence after the list of walls read as one of the walls; the step is now shown whole. Its probe
+// then had 7 answers of 10 send the line's name ("room for a warehouse", "room") as "beside", so the clause says what each
+// field takes.
+test("the warehouse usage is a whole step with a house that fits the warehouse plot: the family's own first, else another family's, else none is named", () => {
+  const usage = warehouseUsage({ room: null }, "europe", TEMPLATES);
+  assert.equal(usage, ` {"skill":"build","template":"medieval-medium","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`);
+  assert.equal(warehouseUsage({ room: "room for a warehouse: south of your home" }, "europe", TEMPLATES), `${usage} Place it at a place of the room for a warehouse ("beside" its plot, "side" its direction), no x y z.`);
+  assert.equal(warehouseUsage(undefined, "europe", TEMPLATES), "");
+  assert.equal(stepSchema.safeParse(JSON.parse(usage.slice(1, usage.indexOf("  builds")))).success, true);
+  const only = (...ids: string[]) => new Map(ids.map((id) => [id, TEMPLATES.get(id)!]));
+  const named = (family: string, ...ids: string[]) => /"template":"([^"]+)"/u.exec(warehouseUsage({ room: null }, family, only(...ids)))?.[1];
+  // saltbox is too long for the plot. The own family's house is taken though another family's fits and stands before it.
+  assert.equal(named("europe", "log-cabin", "medieval-small"), "medieval-small");
+  assert.equal(named("north-america", "saltbox", "medieval-small"), "medieval-small");
+  assert.equal(named("north-america", "saltbox"), "<id>");
 });
 
 /** The warehouse both members of {@link sameDoorRebuilt} build, one after the other, beside Theo's home. */
