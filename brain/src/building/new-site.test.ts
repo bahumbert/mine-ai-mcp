@@ -278,6 +278,28 @@ test("a site given far from the bot reads the other bots' areas around its door,
   assert.deepEqual(runtime.peerReads[0], { center: { x: 300, y: 64, z: 0 }, radius: PEER_AREA_RADIUS });
 });
 
+test("a claim or a stored area of the nether at the same columns blocks no house in the overworld; a stored area of the overworld still refuses it (plan 2026-12-23-collab-s3-warehouse Task 6b)", async () => {
+  const box = await defaultHouseBox();
+  const netherClaim = { ...claimOver(box), dimension: "minecraft:the_nether" };
+  const netherClaimed = botAtOrigin();
+  const claimedHere = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(netherClaimed, { style: "medieval", self: "Ayla", claims: [netherClaim] })));
+  assert.doesNotMatch(claimedHere, /^the site of/u, claimedHere);
+
+  // A stored area of the nether (this bot's own store, its row carrying the dimension) at the same columns.
+  const netherArea = botAtOrigin();
+  netherArea.areas.push({ regionId: 9, owner: "Tom", label: "tom's nether house", dimension: "minecraft:the_nether", ...box });
+  const areaHere = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(netherArea, { style: "medieval", self: "Ayla" })));
+  assert.doesNotMatch(areaHere, /^the site of/u, areaHere);
+
+  // Controls: the same claim in this dimension, and the same stored area with no dimension (this dimension), still refuse the house with their words.
+  const overworldClaimed = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claimOver(box)] })));
+  assert.match(overworldClaimed, /^the site of a small medieval house .* overlaps a place claimed by a sign \("Tom"/u);
+  const overworldArea = botAtOrigin();
+  overworldArea.areas.push({ regionId: 9, owner: "Tom", label: "tom's nether house", ...box });
+  const areaOverworld = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(overworldArea, { style: "medieval", self: "Ayla" })));
+  assert.match(areaOverworld, /^the site of a small medieval house .* overlaps protected area #9 'tom's nether house' \(owned by Tom\)/u);
+});
+
 test("a failed peer read leaves the site check as before", async () => {
   // Guard (mutant: the .catch of everyArea removed).
   const claim = claimOver(await defaultHouseBox());

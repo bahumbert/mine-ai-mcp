@@ -86,6 +86,18 @@ test("a site whose north-facing box overlaps a protected area is dropped; one ov
   assert.equal((await homeSites(runtime, runtime.snapshot, [area(cell!, cell!)], style, "self")).length, 1);
 });
 
+test("a nether area over the same columns as a site drops no overworld site; an overworld one and an area with no dimension still drop it (plan 2026-12-23-collab-s3-warehouse Task 6b)", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 0, z: 0 });
+  const runtime = surveyRuntime(data);
+  const door = { x: 8, y: 64, z: 5 };
+  const north = smallBoxAt(door, null);
+  const area = (dimension?: string): ProtectedArea => ({ regionId: 1, label: "house", owner: "self", min: north.min, max: north.max, ...(dimension === undefined ? {} : { dimension }) });
+  assert.equal((await homeSites(runtime, runtime.snapshot, [area("minecraft:the_nether")], style, "self")).length, 1);
+  assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area("minecraft:overworld")], style, "self"), []);
+  assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area()], style, "self"), []);
+});
+
 test("a home site whose 21 x 21 home plot overlaps another home plot is dropped", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   seedChunk(data, { x: 0, z: 0 });

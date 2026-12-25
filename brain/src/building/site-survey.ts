@@ -53,7 +53,9 @@ export interface HomeSurveyRead {
  * overlap a plot, or come too close to another's land, is dropped. Reads the bot data only, no block and no walk.
  */
 export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, self: string, limit = 3): Promise<HomeSite[]> {
-  const bases = knownBases(areas.filter((area) => sameDimension(area, snapshot.dimension)), self);
+  // Those of this dimension only, filtered once here where they enter: the same columns of another dimension stand in no way.
+  const here = areas.filter((area) => sameDimension(area, snapshot.dimension));
+  const bases = knownBases(here, self);
   // The statement leaves those doors out, so its row limit counts doors still open; each row is checked again below.
   const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS, bases);
   if (sql === null) return [];
@@ -63,8 +65,8 @@ export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, area
   for (const row of await runtime.queryBotData(sql)) {
     const site = siteFromRow(row);
     if (site === null) continue;
-    if (template !== undefined && overlapsOf(areas, siteBox(planTemplate(template, siteAt(site.door, null)))).length > 0) continue;
-    if (homePlotClash(areas, self, snapshot.dimension, site.door) !== undefined) continue;
+    if (template !== undefined && overlapsOf(here, siteBox(planTemplate(template, siteAt(site.door, null)))).length > 0) continue;
+    if (homePlotClash(here, self, snapshot.dimension, site.door) !== undefined) continue;
     if (nearOthersZone(bases, plotBox("home", site.door)).length > 0) continue;
     sites.push(site);
     if (sites.length === limit) break;

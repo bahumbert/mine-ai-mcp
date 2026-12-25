@@ -18,6 +18,7 @@ import { firstOfOwnSeed } from "../gathering/how-to-get.ts";
 import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, withPeerAreas } from "../protected-areas.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone, planLevelFor } from "../skills/level-zone.ts";
+import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { houseReserve, walkKeeping } from "../walks.ts";
 import { growFarm, growthNote, whenFull } from "./farm-growth.ts";
@@ -119,7 +120,8 @@ async function placeFarm(context: SkillContext, snapshot: BotSnapshot, crop: str
   if (crop === undefined) return { status: "failed", detail: NEEDS_CROP };
   // A new farm starts at the smallest size unless the step gives one (spec D2; growing it is a later step).
   const size = asked ?? FARM_SIZES[0];
-  const claims = claimsToKeepOff(context, ignoreClaims);
+  // The claims of this dimension only, filtered once here where they enter (the same columns of another dimension stand in no way).
+  const claims = claimsToKeepOff(context, ignoreClaims).filter((claim) => sameDimensionName(claim.dimension, snapshot.dimension));
   const found = await findPlot(context, "farm", wish, (spots, land) => chooseSpot(context, spots, size, snapshot.dimension, land, claims), short, (inTheWay) => noRoomWhy(context.self, inTheWay, claims));
   if (context.signal.aborted) return { status: "stopped" };
   if ("refused" in found) return { status: "failed", detail: found.refused };
@@ -154,6 +156,7 @@ async function chooseSpot(context: SkillContext, spots: readonly Position[], siz
   const areas = await context.runtime.protectedRegions();
   // The other bots' areas near the spot are kept clear of as her own store's rows are (plan 2026-11-25-sign-claims-a3
   // T14); none is read while the runtime's setting for sibling files is off, and a failed read leaves the check to her own.
+  // The live read lists only this dimension's peer areas (view_protected_regions filters on the bot's dimension).
   const peers = await withPeerAreas([], context.runtime, first);
   // A counted spot another's sign claims, or another bot's area holds, is judged again, by the ground check below.
   const firstBox = farmBox(farmPlot(first, size));
@@ -213,7 +216,7 @@ export async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plo
     if (there.status !== "succeeded") return { status: "failed", detail: `could not reach the site of ${what}: ${there.error ?? there.status}` };
   }
   // A new farm keeps off others' claims before anything is protected or dug; one that stood before is made again.
-  const claimed = standing ? [] : claimsOver(claimsToKeepOff(context, ignoreClaims), farmBox(plot));
+  const claimed = standing ? [] : claimsOver(claimsToKeepOff(context, ignoreClaims).filter((claim) => sameDimensionName(claim.dimension, snapshot.dimension)), farmBox(plot));
   if (claimed.length > 0) return { status: "failed", detail: `the site of ${what} (middle at ${water.x} ${water.y + 1} ${water.z}) overlaps ${claimed.map(describeClaimBlocker).join("; ")}; name another place with "beside" and "side"${ignoreClaimsClause("farm here")}` };
   return withNote(await reserveAndMake(context, plot, crop, what, land, standing), planting.note);
 }
@@ -259,7 +262,9 @@ async function levelFarm(context: SkillContext, plot: MadePlot, what: string, he
   if (leveled.status === "done") return null;
   if (leveled.status === "stopped" || context.signal.aborted) return { status: "stopped" };
   // Read again rather than told from the text: a missing tool or fill is no refusal of the ground.
-  const covered = overlapsOf(await context.runtime.protectedRegions(), levelBox(zone, level), ownRegions).length > 0;
+  // Those of this dimension only: the same columns of another dimension stand in no way.
+  const { dimension } = await context.runtime.status();
+  const covered = overlapsOf((await context.runtime.protectedRegions()).filter((area) => inDimension(area, dimension)), levelBox(zone, level), ownRegions).length > 0;
   const refused = covered || (await planLevelFor(context.runtime, zone, level, options)).floating;
   if (refused) context.landSurvey?.hold("farm", land, plot.water);
   // The leveling's own advice names a height or a zone, which a farm step does not take.
