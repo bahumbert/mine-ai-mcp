@@ -21,7 +21,8 @@ import type { CombatStanceView } from "../combat-stances.ts";
 import { pensLine } from "../caring-finders.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { refreshPen } from "./pen-census.ts";
-import { answerOnly, type VillageController } from "../village/controller.ts";
+import { answerOnly } from "../village/answer-line.ts";
+import type { VillageController } from "../village/controller.ts";
 import { asksMe, helpOnly, shownNeed, type HelpHost, type ShownNeed } from "../village/help.ts";
 import { asksMyVote, shownVote, voteOnly } from "../village/voter.ts";
 
@@ -202,7 +203,7 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly st
   // The answer to an offer comes by whisper, naming nobody: it is heard, and joins no conversation (collaboration S1). A
   // proposing whisper that names me opens a talk with its speaker when I am in none (plan 2026-12-23-collab-s1-move-in
   // Task 5g); in a talk with another bot it stays as it was.
-  const proposal = message.channel === "whisper" && host.talks?.isMember(message.username) !== true && host.village?.proposedToMe(message.username) === true;
+  const proposal = message.channel === "whisper" && host.talks?.isMember(message.username) !== true && host.village?.talk.proposedToMe(message.username) === true;
   const idle = host.talks?.current === null;
   const namesMe = named.some((name) => name.toLowerCase() === host.options.persona.username.toLowerCase());
   if (proposal && !(idle && namesMe)) return true;
@@ -292,7 +293,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
       await host.village?.atStatus(snapshot);
-      const village = host.village?.chatInput(message.username, snapshot);
+      const village = host.village?.talk.chatInput(message.username, snapshot);
       const chest = await host.relations?.chests?.shown(message.username, snapshot);
       const need = shownNeed(host.help, message.username, persona.preferences);
       const vote = shownVote(host.help, host.relations, message.username);

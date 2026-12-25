@@ -3,7 +3,7 @@ import { namesWord } from "../llm-mind.ts";
 import type { ChatLine, ConversationFacts, Nearby, OpeningDecision, OpeningInput } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { openingFacts } from "../village/opening.ts";
-import type { VillageController } from "../village/controller.ts";
+import type { MoveTalk } from "../village/move-talk.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { ConversationBudget, fallbackGist, maxConversations } from "./budget.ts";
 import { addressed, nearby, pastTalk, playersNear } from "./nearby.ts";
@@ -254,7 +254,7 @@ export class ConversationController {
    * An opening that proposes a move to its partner: the board decides the line. Refused (not said, or not whispered), the
    * opening is not made and its budget slot is given back; said, it is a whisper to the partner, and the record is opened.
    */
-  private openProposal(decision: OpeningDecision, partner: string, village: Pick<VillageController, "speaking">, snapshot: BotSnapshot, kind: ConversationKind, now: number, wallNow: number): boolean {
+  private openProposal(decision: OpeningDecision, partner: string, village: Pick<MoveTalk, "speaking">, snapshot: BotSnapshot, kind: ConversationKind, now: number, wallNow: number): boolean {
     const line = village.speaking({ say: decision.say, route: "talk", request: "", village: decision.village }, partner, undefined, snapshot);
     if (!line.whisper) {
       this.refusal = "the proposal to live together was not sent";

@@ -4,7 +4,7 @@ import type { Memory } from "../memory.ts";
 import type { ChatLine, GistPartner, Mind, OpeningInput } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import type { VillageController } from "../village/controller.ts";
+import type { MoveTalk } from "../village/move-talk.ts";
 import type { ConversationBudget } from "./budget.ts";
 
 export type ConversationEvent = Extract<BrainEvent, { kind: "conversation" }>;
@@ -52,7 +52,7 @@ export interface ControllerDeps {
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;
   /** Absent: no village move is proposed in an opening (move-in plan Task 5f). */
-  readonly village?: Pick<VillageController, "chatInput" | "speaking">;
+  readonly village?: Pick<MoveTalk, "chatInput" | "speaking">;
 }
 
 export interface OpenFacts {

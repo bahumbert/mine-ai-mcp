@@ -39,7 +39,7 @@ function land({ members = ["Finn", "Mo"], players = [], newcomers = ["Ayla"] }: 
 
 /** The newcomer says it wants to live with `host`: its line is sent, and the voters it asks have their whisper. */
 async function propose(newcomer: Villager, host = "Hana", mover?: "me" | "them") {
-  const line = newcomer.controller.speaking(talk({ action: "propose", ...(mover !== undefined && { mover }) }), host, undefined, newcomer.snapshot());
+  const line = newcomer.controller.talk.speaking(talk({ action: "propose", ...(mover !== undefined && { mover }) }), host, undefined, newcomer.snapshot());
   await line.asking;
   newcomer.controller.told([host]);
   return line;
@@ -47,8 +47,8 @@ async function propose(newcomer: Villager, host = "Hana", mover?: "me" | "them")
 
 /** The host reads the newcomer's line and answers it. */
 async function hostSays(host: Villager, newcomer: string, action: "accept" | "refuse") {
-  const seen = host.controller.chatInput(newcomer, host.snapshot());
-  await host.controller.answer(talk({ action }), newcomer, seen?.seenOfferId, host.snapshot());
+  const seen = host.controller.talk.chatInput(newcomer, host.snapshot());
+  await host.controller.talk.answer(talk({ action }), newcomer, seen?.seenOfferId, host.snapshot());
   return seen;
 }
 
@@ -78,8 +78,8 @@ test("a proposal to a village of three opens the vote, whispers the members but 
   assert.equal(offerBetween(world)?.mover, "proposer", "a member is never the mover");
   assert.deepEqual(ayla.told, ["the members are voting"]);
   assert.deepEqual(ayla.votes, [{ kind: "village", event: "vote_opened", id: vote.id, voteKind: "join", candidate: "Ayla", voters: ["Hana", "Finn", "Mo"], size: 3 }]);
-  assert.match(ayla.controller.chatInput("Hana", ayla.snapshot())!.facts, /Their village has 3 members, who vote\. The members of "Hana"'s village are voting on your proposal\./u);
-  const seen = hana.controller.chatInput("Ayla", hana.snapshot());
+  assert.match(ayla.controller.talk.chatInput("Hana", ayla.snapshot())!.facts, /Their village has 3 members, who vote\. The members of "Hana"'s village are voting on your proposal\./u);
+  const seen = hana.controller.talk.chatInput("Ayla", hana.snapshot());
   assert.equal(seen?.offered, true, "the host has not voted yet");
 });
 
@@ -98,7 +98,7 @@ test("a host's yes is its vote: no refusal is read into it while the vote is ope
   const { hana, ayla } = land();
   await propose(ayla);
   hana.controller.load({ pending: { partner: "Tom", role: "host", door: null, at: "2026-12-24T12:00:00.000Z" }, refusedBy: null });
-  assert.equal(hana.controller.chatInput("Ayla", hana.snapshot())?.acceptProblem?.(false), null);
+  assert.equal(hana.controller.talk.chatInput("Ayla", hana.snapshot())?.acceptProblem?.(false), null);
 });
 
 test("a passed vote runs the accept: both note the move, and every line of the vote is in the asker's journal", async () => {
@@ -107,7 +107,7 @@ test("a passed vote runs the accept: both note the move, and every line of the v
   const { id } = voteOf(world, "Ayla");
   await hostSays(hana, "Ayla", "accept");
   assert.equal(hana.note().pending, null, "the host's accept is one vote of three");
-  assert.equal(hana.controller.chatInput("Ayla", hana.snapshot())?.offered, false, "it voted: the accept or refuse line is gone");
+  assert.equal(hana.controller.talk.chatInput("Ayla", hana.snapshot())?.offered, false, "it voted: the accept or refuse line is gone");
   assert.notEqual(offerBetween(world), null);
   answers(world, id, { Finn: true });
   assert.deepEqual([ayla.note().pending?.role, ayla.note().pending?.partner], ["mover", "Hana"]);
@@ -131,9 +131,9 @@ test("a refused vote refuses the offer: the asker keeps the two numbers, is told
   const refused = ayla.note().refusedBy;
   assert.deepEqual([refused?.partner, refused?.yes, refused?.no], ["Hana", 0, 2]);
   assert.deepEqual(journaled(ayla), ["proposed", "refused"]);
-  assert.equal(ayla.controller.chatInput("Hana", ayla.snapshot())?.facts, `"Hana"'s village refused you 0 minutes ago (0 yes, 2 no).`);
+  assert.equal(ayla.controller.talk.chatInput("Hana", ayla.snapshot())?.facts, `"Hana"'s village refused you 0 minutes ago (0 yes, 2 no).`);
   world.wall += 61 * MINUTE;
-  assert.doesNotMatch(ayla.controller.chatInput("Hana", ayla.snapshot())!.facts, /refused you/u);
+  assert.doesNotMatch(ayla.controller.talk.chatInput("Hana", ayla.snapshot())!.facts, /refused you/u);
 });
 
 test("a silent vote ends the offer as a lapse: nothing is kept and the newcomer may ask again", async () => {
@@ -163,7 +163,7 @@ test("a host that voted and proposes back is told its answer is counted", async 
   const { world, hana, ayla } = land();
   await propose(ayla);
   await hostSays(hana, "Ayla", "accept");
-  hana.controller.speaking(talk({ action: "propose" }), "Ayla", undefined, hana.snapshot());
+  hana.controller.talk.speaking(talk({ action: "propose" }), "Ayla", undefined, hana.snapshot());
   assert.equal(hana.told.at(-1), "Your answer on Ayla is counted: the members are still voting.");
   assert.notEqual(world.board.votes.openVoteOf("Ayla"), undefined);
 });
@@ -175,8 +175,8 @@ test("a second newcomer accepted while the village votes on the first: the host 
   await propose(ivo);
   hana.memory.areas.push(plotRow(950, "home", { x: 200, y: 64, z: 0 }, "Mo", { village: true }));
   await hostSays(hana, "Ayla", "accept");
-  const seen = hana.controller.chatInput("Ivo", hana.snapshot());
-  const yes = await hana.controller.answer(talk({ action: "accept" }, "Yes, come."), "Ivo", seen?.seenOfferId, hana.snapshot());
+  const seen = hana.controller.talk.chatInput("Ivo", hana.snapshot());
+  const yes = await hana.controller.talk.answer(talk({ action: "accept" }, "Yes, come."), "Ivo", seen?.seenOfferId, hana.snapshot());
   assert.equal(yes.say, "", "a yes the other vote postpones is not said");
   assert.equal(hana.told.at(-1), "Your village is voting on another newcomer: answer Ivo again when that vote is over, if the offer still stands.");
   assert.deepEqual([world.board.votes.openVoteOf("Ivo"), offerBetween(world, "Ivo") !== null], [undefined, true]);
@@ -189,7 +189,7 @@ test("a cancel after a vote opened late is journaled cancelled, never lapsed fir
   hana.memory.areas.push(plotRow(950, "home", { x: 200, y: 64, z: 0 }, "Mo", { village: true }));
   await hostSays(hana, "Ayla", "accept");
   world.time += 2 * MINUTE;
-  ayla.controller.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
+  ayla.controller.talk.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
   assert.deepEqual([journaled(ayla), journaled(hana)], [["proposed", "cancelled"], ["cancelled"]]);
   assert.equal(world.board.votes.openVoteOf("Ayla"), undefined);
 });
@@ -199,7 +199,7 @@ test("a cancel while the voters are whispered stops the whispers", async () => {
   const say = ayla.runtime.say.bind(ayla.runtime);
   ayla.runtime.say = async (message, to, shout) => {
     const said = await say(message, to, shout);
-    if (to === "Finn") ayla.controller.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
+    if (to === "Finn") ayla.controller.talk.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
     return said;
   };
   await propose(ayla);
@@ -219,15 +219,15 @@ test("each whisper to a voter enters the newcomer's history as its own line, as 
     { rating: (name) => name === "Hana" ? 70 : 0, recordOwnWhisper: (text, to) => recorded.push({ text, to }), helped: async () => {} },
   )!;
   wired.saw(ayla.snapshot());
-  await wired.speaking(talk({ action: "propose" }), "Hana", undefined, ayla.snapshot()).asking;
+  await wired.talk.speaking(talk({ action: "propose" }), "Hana", undefined, ayla.snapshot()).asking;
   assert.deepEqual(recorded, [{ text: SAID, to: "Finn" }, { text: SAID, to: "Mo" }]);
 });
 
 test("a voted agreement whose mover no longer holds it: the host is offered cancel and can cancel it", () => {
   const { hana } = land();
   hana.controller.load({ pending: { partner: "Ayla", role: "host", door: null, at: "2026-12-24T12:00:00.000Z", voted: true }, refusedBy: null });
-  assert.match(hana.controller.chatInput("Ayla", hana.snapshot())!.facts, /"village" "cancel" ends it\./u);
-  hana.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, hana.snapshot());
+  assert.match(hana.controller.talk.chatInput("Ayla", hana.snapshot())!.facts, /"village" "cancel" ends it\./u);
+  hana.controller.talk.speaking(talk({ action: "cancel" }), "Ayla", undefined, hana.snapshot());
   assert.equal(hana.note().pending, null);
 });
 
@@ -259,7 +259,7 @@ test("a village of two is as before: no vote, and the host's accept agrees", asy
   const line = await propose(ayla);
   assert.equal(line.whisper, true);
   assert.deepEqual([whispers(ayla), world.board.votes.openVoteOf("Ayla"), ayla.told], [[], undefined, []]);
-  assert.doesNotMatch(ayla.controller.chatInput("Hana", ayla.snapshot())!.facts, /who vote|voting/u);
+  assert.doesNotMatch(ayla.controller.talk.chatInput("Hana", ayla.snapshot())!.facts, /who vote|voting/u);
   await hostSays(hana, "Ayla", "accept");
   assert.deepEqual([ayla.note().pending?.role, hana.note().pending?.role], ["mover", "host"]);
   assert.deepEqual(voteEvents(ayla), []);
@@ -278,7 +278,7 @@ test("two members at the proposal and three at the accept: the host's accept ope
   assert.deepEqual([[...vote.asked], [...vote.answers]], [["Hana", "Finn", "Mo"], [["Hana", true]]]);
   assert.deepEqual(whispers(ayla), [{ message: SAID, to: "Finn" }, { message: SAID, to: "Mo" }]);
   assert.deepEqual(voteEvents(ayla), ["vote_opened", "vote_answered"]);
-  assert.equal(hana.controller.chatInput("Ayla", hana.snapshot())?.offered, false);
+  assert.equal(hana.controller.talk.chatInput("Ayla", hana.snapshot())?.offered, false);
   answers(world, vote.id, { Finn: true });
   assert.deepEqual([ayla.note().pending?.role, hana.note().pending?.role], ["mover", "host"]);
   assert.equal(mo.events.length, 0);
@@ -338,7 +338,7 @@ test("an agreed newcomer not yet signed counts in the size, until its agreement 
   delete ayla.rates.Hana;
   ayla.rates.Finn = 70;
   finn.controller.told(["Ayla"]);
-  finn.controller.chatInput("Ayla", finn.snapshot());
+  finn.controller.talk.chatInput("Ayla", finn.snapshot());
   await propose(ayla.bot, "Finn");
   await hostSays(finn, "Ayla", "accept");
   assert.equal(ayla.bot.note().pending?.partner, "Finn");
@@ -346,7 +346,7 @@ test("an agreed newcomer not yet signed counts in the size, until its agreement 
   await propose(ivo);
   assert.equal(voteOf(world, "Ivo").size, 3, "Hana, Finn and Ayla");
   world.board.votes.cancelVote(voteOf(world, "Ivo").id);
-  ayla.bot.controller.speaking(talk({ action: "cancel" }), "Finn", undefined, ayla.bot.snapshot());
+  ayla.bot.controller.talk.speaking(talk({ action: "cancel" }), "Finn", undefined, ayla.bot.snapshot());
   assert.equal(world.board.votes.voteSize(["Hana", "Finn"]), 2);
 });
 
@@ -370,7 +370,7 @@ test("a named mover that is the member is refused: nothing is posted", async () 
 test("a newcomer with more plots than the member still moves", async () => {
   const { world, ayla } = land();
   ayla.memory.areas.push(plotRow(970, "farm", { x: 0, y: 64, z: 17 }, "Ayla"), plotRow(971, "farm", { x: 0, y: 64, z: 34 }, "Ayla"));
-  assert.match(ayla.controller.chatInput("Hana", ayla.snapshot())!.facts, /By default the one with less moves: you\./u);
+  assert.match(ayla.controller.talk.chatInput("Hana", ayla.snapshot())!.facts, /By default the one with less moves: you\./u);
   await propose(ayla);
   assert.equal(offerBetween(world)?.mover, "proposer");
 });
@@ -486,7 +486,7 @@ test("the proposer's cancel ends the vote: it is journaled cancelled and nobody 
   const { world, ayla } = land();
   await propose(ayla);
   const { id } = voteOf(world, "Ayla");
-  ayla.controller.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
+  ayla.controller.talk.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
   assert.deepEqual([offerBetween(world), world.board.votes.openVoteOf("Ayla")], [null, undefined]);
   assert.deepEqual(closedLine(ayla), { kind: "village", event: "vote_closed", id, result: "cancelled", yes: 0, no: 0, silent: 3 });
   assert.deepEqual(journaled(ayla), ["proposed", "cancelled"]);
@@ -496,7 +496,7 @@ test("the proposer's cancel ends the vote: it is journaled cancelled and nobody 
 test("the host cannot cancel the offer while its village votes on it", async () => {
   const { world, hana, ayla } = land();
   await propose(ayla);
-  hana.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, hana.snapshot());
+  hana.controller.talk.speaking(talk({ action: "cancel" }), "Ayla", undefined, hana.snapshot());
   assert.notEqual(offerBetween(world), null);
   assert.notEqual(world.board.votes.openVoteOf("Ayla"), undefined);
   assert.equal(hana.told.at(-1), "Ayla's proposal is being voted on: you cannot cancel it, your accept or refuse is your vote.");
@@ -506,20 +506,20 @@ test("an agreement the members voted: the host is not offered cancel and cannot 
   const { world, hana, ayla } = land();
   await propose(ayla);
   answers(world, voteOf(world, "Ayla").id, { Finn: true, Mo: true });
-  const facts = hana.controller.chatInput("Ayla", hana.snapshot())!.facts;
+  const facts = hana.controller.talk.chatInput("Ayla", hana.snapshot())!.facts;
   assert.match(facts, /they move beside your land\. The members voted it\./u);
   assert.doesNotMatch(facts, /cancel/u);
-  hana.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, hana.snapshot());
+  hana.controller.talk.speaking(talk({ action: "cancel" }), "Ayla", undefined, hana.snapshot());
   assert.deepEqual([hana.note().pending?.partner, ayla.note().pending?.partner], ["Ayla", "Hana"]);
-  assert.match(ayla.controller.chatInput("Hana", ayla.snapshot())!.facts, /"village" "cancel" ends it\./u);
-  ayla.controller.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
+  assert.match(ayla.controller.talk.chatInput("Hana", ayla.snapshot())!.facts, /"village" "cancel" ends it\./u);
+  ayla.controller.talk.speaking(talk({ action: "cancel" }), "Hana", undefined, ayla.snapshot());
   assert.deepEqual([hana.note().pending, ayla.note().pending], [null, null]);
 });
 
 test("an agreement of two with no vote: either side cancels it", async () => {
   const { world, ayla, dirk } = friends();
   await agreed(world, ayla, dirk);
-  assert.match(ayla.controller.chatInput("Dirk", ayla.snapshot())!.facts, /"village" "cancel" ends it\./u);
-  ayla.controller.speaking(talk({ action: "cancel" }), "Dirk", undefined, ayla.snapshot());
+  assert.match(ayla.controller.talk.chatInput("Dirk", ayla.snapshot())!.facts, /"village" "cancel" ends it\./u);
+  ayla.controller.talk.speaking(talk({ action: "cancel" }), "Dirk", undefined, ayla.snapshot());
   assert.deepEqual([ayla.note().pending, dirk.note().pending], [null, null]);
 });

@@ -12,6 +12,7 @@ import { protectPlot } from "../land/reserve.ts";
 import type { Preferences } from "../persona.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import { isDoorRow, releaseRow, type LandWriter } from "./land.ts";
+import type { NeedTold } from "./needs-told.ts";
 import type { EndedPlace, EndedWarehouse } from "./places-note.ts";
 
 export interface CardHouse {
@@ -78,6 +79,8 @@ export interface LandCard {
   readonly claimed?: { readonly door: Position };
   /** Told once after the owner stored in the warehouse or took from it (`[]` for a take): what it put in (L3 keeps a tally of it). */
   readonly stored?: readonly ItemCount[];
+  /** The caring needs the owner shows and a member can answer, each with the families still missing (L3, `needs-told.ts`). */
+  readonly needs?: readonly NeedTold[];
   /** The owner's own persona lists (spec D1: not stored; absent when its persona has none). */
   readonly tastes?: Preferences;
 }

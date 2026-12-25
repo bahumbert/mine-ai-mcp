@@ -130,15 +130,15 @@ export function warehouseMember(options: { readonly ready?: boolean; readonly di
 
 /** Ayla proposes to Dirk (her line is told with its card, as the agent does), Dirk sees the offer. */
 export function proposed(world: World, ayla: Villager, dirk: Villager, mover: "me" | "them" = "them") {
-  const said = ayla.controller.speaking(talk({ action: "propose", mover }), "Dirk", undefined, ayla.snapshot());
+  const said = ayla.controller.talk.speaking(talk({ action: "propose", mover }), "Dirk", undefined, ayla.snapshot());
   ayla.controller.told(["Dirk"]);
   const offer = world.board.offerBetween("Ayla", "Dirk");
-  const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
+  const seen = dirk.controller.talk.chatInput("Ayla", dirk.snapshot());
   return { said, offer, seen };
 }
 
 /** Ayla proposes, Dirk accepts: with `mover: "them"` Dirk moves beside Ayla. */
 export async function agreed(world: World, ayla: Villager, dirk: Villager, mover: "me" | "them" = "them") {
   const { seen } = proposed(world, ayla, dirk, mover);
-  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  await dirk.controller.talk.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
 }

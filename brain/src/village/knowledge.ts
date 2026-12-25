@@ -9,6 +9,7 @@ import type { LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { homeSigned, isWarehouseDoor, villageMembers, warehousePlots, workedPlots } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
+import type { NeedTold } from "./needs-told.ts";
 import { freeTold, warehouseTold } from "./places-note.ts";
 import { offerFor, type Candidate, type VillageFacts } from "./offer.ts";
 import type { VillageLand } from "./prompts.ts";
@@ -21,6 +22,8 @@ export interface KnowledgeView {
   readonly online: ReadonlySet<string>;
   readonly dimension: string;
   readonly note: VillageNote;
+  /** The caring needs last told (L3, `needs-told.ts`). */
+  readonly needs: readonly NeedTold[];
 }
 
 export class VillageKnowledge {
@@ -110,7 +113,7 @@ export class VillageKnowledge {
     });
   }
 
-  /** This bot's card: its home, the member houses it holds and the farms and pens of its home's land, each with its owner; the warehouse and free houses it knows. */
+  /** This bot's card: its home, the member houses it holds and the farms and pens of its home's land, each with its owner; the warehouse and free houses it knows, and the needs it last told. */
   card(): LandCard {
     const { memory, self } = this.deps;
     const home = memory.home;
@@ -125,11 +128,12 @@ export class VillageKnowledge {
     const tastes = this.deps.tastes;
     // The warehouse this bot built or was told of goes on in its card (a note with no facing tells none), else one's end.
     const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : memory.villageWarehouseEnded;
+    const { needs } = this.view();
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
       ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
-      ...(this.claimed !== undefined && { claimed: this.claimed }),
+      ...(this.claimed !== undefined && { claimed: this.claimed }), ...(needs.length > 0 && { needs }),
     };
   }
 

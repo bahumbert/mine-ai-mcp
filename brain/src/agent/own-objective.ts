@@ -3,6 +3,7 @@ import type { AgentOptions } from "../agent.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { GoalInput } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
+import type { VillageController } from "../village/controller.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -20,8 +21,8 @@ export interface OwnObjectiveHost {
   readonly options: AgentOptions;
   readonly memory: AgentMemory;
   readonly facts: GameFacts;
-  /** Its part in the village: the goal tier is hinted of an offer or an agreed move, and the draw leaves out covered work. */
-  readonly village?: OpportunitySource["village"];
+  /** Its part in the village: the goal tier is hinted of an offer or an agreed move, the draw leaves out covered work, and its members are told the caring needs. */
+  readonly village?: (NonNullable<OpportunitySource["village"]> & Pick<VillageController, "needsChanged">) | null;
   readonly stack: Work[];
   readonly guards: StepGuards;
   readonly situations: SituationDecisions;
@@ -52,6 +53,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   // The rows are read again before the hints: a site a new row covers is not named in this goal prompt.
   const claims = await host.memory.refreshClaims(snapshot);
   const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log, village: host.village }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
+  host.village?.needsChanged(caring, snapshot.inventory);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {

@@ -17,7 +17,7 @@ for (const who of ["mover", "host"] as const) {
     await agreed(world, ayla, dirk);
     assert.equal(dirk.villageRows().length, 1);
     const [from, to] = who === "mover" ? [dirk, ayla] : [ayla, dirk];
-    from.controller.speaking(talk({ action: "cancel" }), to.name, undefined, from.snapshot());
+    from.controller.talk.speaking(talk({ action: "cancel" }), to.name, undefined, from.snapshot());
     await dirk.controller.atStatus(dirk.snapshot());
     assert.equal(ayla.note().pending, null);
     assert.equal(dirk.note().pending, null);
@@ -40,7 +40,7 @@ test("a dropped mover keeps no word of the host's warehouse: after a recall and 
   await dirk.controller.atStatus(dirk.snapshot());
   assert.equal(dirk.memory.villagePlaces?.builder, "Ayla", "the mover was told the host's warehouse");
   assert.ok(dirk.villageRows().some((area) => area.plot?.kind === "warehouse"), "and wrote its row");
-  dirk.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
+  dirk.controller.talk.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
   dirk.controller.told(["Ayla"]); // the cancel line is said at once, with the card
   assert.equal(world.board.cardOf("Ayla", "Dirk")?.warehouse, undefined, "the card of the cancel line passes no warehouse on");
   await dirk.controller.atStatus(dirk.snapshot());
@@ -64,7 +64,7 @@ test("a cancel keeps a row a claim keeps: a house touching the mover's own land"
   const row = plotRow(901, "home", BESIDE_DIRK, "Tom", { village: true });
   dirk.memory.areas.push(row);
   dirk.memory.claims.push({ owner: "Tom", kind: "structure", pending: false, dimension: DIM, min: row.min, max: row.max, sign: BESIDE_DIRK, lines: [], door: BESIDE_DIRK });
-  dirk.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
+  dirk.controller.talk.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
   await dirk.controller.atStatus(dirk.snapshot());
   assert.deepEqual(dirk.villageRows().map((area) => area.owner), ["Tom"]);
 });
@@ -73,7 +73,7 @@ test("a cancel after the home plot is reserved clears the note and keeps the row
   const { world, ayla, dirk } = friends();
   await agreed(world, ayla, dirk);
   dirk.memory.areas.push(plotRow(902, "home", BESIDE_AYLA, "Dirk"));
-  dirk.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
+  dirk.controller.talk.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
   await dirk.controller.atStatus(dirk.snapshot());
   assert.equal(dirk.note().pending, null);
   assert.deepEqual(dirk.villageRows().map((area) => area.owner), ["Ayla"]);
@@ -205,7 +205,7 @@ for (const end of ["band drop", "cancel"] as const) {
     await agreed(world, ayla, dirk);
     dirk.memory.areas.push(plotRow(902, "home", BESIDE_AYLA, "Dirk"));
     dirk.memory.home = homeAt(BESIDE_AYLA);
-    if (end === "cancel") dirk.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
+    if (end === "cancel") dirk.controller.talk.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
     else rates.Ayla = 0;
     await dirk.controller.atStatus(dirk.snapshot());
     assert.deepEqual(dirk.villageRows().map((area) => area.owner), ["Ayla"]);
@@ -221,10 +221,10 @@ test("a mover beside a village of two takes the member's house and both owners' 
   const tomFarm = { x: 21, y: 64, z: 17 };
   ayla.memory.areas.push(plotRow(911, "home", { x: 21, y: 64, z: 0 }, "Tom", { village: true }), plotRow(912, "farm", tomFarm, "Tom", { village: true }));
   // A host with a member offers nothing itself: the newcomer proposes, and the host accepts.
-  dirk.controller.speaking(talk({ action: "propose", mover: "me" }), "Ayla", undefined, dirk.snapshot());
+  dirk.controller.talk.speaking(talk({ action: "propose", mover: "me" }), "Ayla", undefined, dirk.snapshot());
   dirk.controller.told(["Ayla"]);
-  const seen = ayla.controller.chatInput("Dirk", ayla.snapshot());
-  await ayla.controller.answer(talk({ action: "accept" }), "Dirk", seen?.seenOfferId, ayla.snapshot());
+  const seen = ayla.controller.talk.chatInput("Dirk", ayla.snapshot());
+  await ayla.controller.talk.answer(talk({ action: "accept" }), "Dirk", seen?.seenOfferId, ayla.snapshot());
   await dirk.controller.atStatus(dirk.snapshot());
   assert.deepEqual(dirk.villageRows().map((area) => [area.owner, area.plot?.kind]).sort(), [["Ayla", "farm"], ["Ayla", "home"], ["Tom", "farm"], ["Tom", "home"]]);
 });

@@ -1763,7 +1763,7 @@ test("a village of three bots where all answer yes: the newcomer notes its pendi
   hana.runtime.areas.push(...rows);
   hana.agent["memory"].areas.push(...rows);
   hana.agent["memory"].home = homeAt(DIRK_DOOR);
-  const line = ayla.controller.speaking(villageTalk({ action: "propose" }), "Hana", undefined, ayla.snapshot());
+  const line = ayla.controller.talk.speaking(villageTalk({ action: "propose" }), "Hana", undefined, ayla.snapshot());
   await line.asking;
   for (const [name, bot] of [["Hana", hana], ["Finn", finn], ["Mo", mo]] as const) {
     bot.chat.reply(voteReply("yes", { spoken_to: [name] }));

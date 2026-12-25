@@ -58,7 +58,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer, chest ask, need or vote.
   await host.relations?.answered(read, message.username);
   // As it goes on from here: an accept the village code does not agree is said as nothing.
-  const decision = await host.village?.answer(read, message.username, villageSeenOfferId, snapshot) ?? read;
+  const decision = await host.village?.talk.answer(read, message.username, villageSeenOfferId, snapshot) ?? read;
   const errand = answerNeed(host.help, decision.help, need, log);
   if (errand !== null) takeErrand(host, errand);
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
@@ -94,7 +94,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const routed = carriesRequest ? "act" : decision.route;
   if (routed === "ignore") return;
   // A proposal to live together goes by whisper to the partner; one that may not be made is not said (collaboration S1).
-  const village = host.village?.speaking(decision, message.username, villageSeenOfferId, snapshot) ?? { say: decision.say, whisper: false };
+  const village = host.village?.talk.speaking(decision, message.username, villageSeenOfferId, snapshot) ?? { say: decision.say, whisper: false };
   const going = village.say === decision.say ? decision : heldBack(host, decision, message.username, seenOfferId);
   const spoken = { ...going, say: village.say };
   // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.

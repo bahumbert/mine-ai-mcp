@@ -61,7 +61,7 @@ export function createTalks(host: TalkSetupHost, relations: AgentRelations | nul
     budget: conversations.budget,
     modelFree: conversations.modelFree,
     ...(conversations.waitForModel !== undefined && { waitForModel: conversations.waitForModel }),
-    ...(village !== null && { village }),
+    ...(village !== null && { village: village.talk }),
     talkRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     localized: localizedChat !== undefined,
     random: options.random ?? Math.random,

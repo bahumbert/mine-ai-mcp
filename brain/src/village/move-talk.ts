@@ -1,0 +1,273 @@
+// What a chat says about a village move (collaboration S1, spec D3-D4): what a call is shown about its speaker, and what its
+// decision does (accept, refuse, propose, cancel). The model chooses; this code states facts and checks the conditions. The
+// note of an agreed move is the controller's (controller.ts), a vote is join-vote.ts, what the bot knows is knowledge.ts.
+import { sameOwner } from "../../../src/world/plots.ts";
+import type { ChatDecision, ChatInput } from "../mind.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import type { BrainEvent } from "../brain-log.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
+import { acceptProblem, unsaid } from "./answer-line.ts";
+import type { VillageDeps } from "./controller.ts";
+import type { JoinVotes } from "./join-vote.ts";
+import type { VillageKnowledge } from "./knowledge.ts";
+import { villageMembers } from "./land.ts";
+import type { VillageMove, VillageNote } from "./memory-note.ts";
+import { acceptRefusal, defaultMover, type VillageOffer } from "./offer.ts";
+import { acceptHint, PROPOSABLE_LINE, villageFactsText, voteClashText } from "./prompts.ts";
+import { needsVote } from "./vote.ts";
+
+/** What a line being sent says about the move: the words to say (none when it is not sent) and whether it goes by whisper. */
+export interface VillageLine {
+  readonly say: string;
+  readonly whisper: boolean;
+  /** Set when the line opened a vote: resolves once the voters it asks were whispered. */
+  readonly asking?: Promise<void>;
+}
+
+/** What the talk reads of the village part it belongs to, and what it asks it to do. */
+export interface MoveTalkHost {
+  readonly deps: VillageDeps;
+  readonly knows: VillageKnowledge;
+  readonly joins: JoinVotes;
+  readonly note: () => VillageNote;
+  readonly save: (note: VillageNote) => void;
+  /** Where the bot stood at its last status; null before the first. */
+  readonly position: () => Position | null;
+  readonly saw: (snapshot: BotSnapshot) => void;
+  readonly atStatus: (snapshot: BotSnapshot) => Promise<void>;
+  /** Notes the move of an accepted offer and tells both sides. */
+  readonly agree: (offer: VillageOffer) => void;
+  readonly endPending: (why: string) => void;
+  readonly journal: (event: Extract<BrainEvent, { kind: "village"; partner: string }>["event"], partner: string, detail?: string) => void;
+}
+
+/** One bot's talk about a move: what each chat call is shown and what its answer does. */
+export class MoveTalk {
+  constructor(private readonly host: MoveTalkHost) {}
+
+  // --- what the chat tier is shown ---
+
+  /** The village field of a chat call answering `speaker`: absent when nothing about a move is to be said to them. */
+  chatInput(speaker: string, snapshot: BotSnapshot): ChatInput["village"] {
+    const { deps, knows, joins } = this.host;
+    const move = this.moveInput(speaker, snapshot);
+    const shown = knows.isBot(speaker) ? joins.facts(speaker, move) : move;
+    const view = { self: deps.self, board: deps.board, joins, facts: (partner: string) => knows.facts(partner), stands: (partner: string) => this.stands(partner) };
+    return shown && { ...shown, acceptProblem: (aboutElse) => acceptProblem(view, speaker, shown.seenOfferId, aboutElse) };
+  }
+
+  /** Whether a move with `speaker` stands: agreed and pending, or its house already on the land. */
+  private stands(speaker: string): boolean {
+    const { memory, self } = this.host.deps;
+    const pending = this.host.note().pending;
+    return (pending !== null && sameOwner(pending.partner, speaker)) || villageMembers(memory.areas, self).some((member) => sameOwner(member, speaker));
+  }
+
+  /** The move itself, as `speaker` is answered about it: the offer, the agreement or what may be proposed. */
+  private moveInput(speaker: string, snapshot: BotSnapshot): ChatInput["village"] {
+    const { deps, knows } = this.host;
+    this.host.saw(snapshot);
+    if (!knows.isBot(speaker)) return undefined;
+    const offer = deps.board.offerBetween(deps.self, speaker);
+    if (offer !== null && sameOwner(offer.partner, deps.self)) return this.offeredInput(offer, snapshot);
+    const pending = this.host.note().pending;
+    if (pending !== null && sameOwner(pending.partner, speaker)) return { facts: this.pendingLine(pending), offered: false };
+    if (offer === null && !same(knows.offerPartner(), speaker)) return undefined;
+    return { facts: [this.factsLine(speaker, this.partnerPosition(speaker, snapshot)), ...(offer === null ? [PROPOSABLE_LINE] : [])].join(" "), offered: false, proposable: offer === null };
+  }
+
+  private offeredInput(offer: VillageOffer, snapshot: BotSnapshot): NonNullable<ChatInput["village"]> {
+    const hint = acceptHint(this.host.knows.bandOf(offer.proposer), offer.proposer);
+    return {
+      facts: this.factsLine(offer.proposer, this.partnerPosition(offer.proposer, snapshot), true),
+      offered: true,
+      proposer: offer.proposer,
+      mover: offer.mover === "partner" ? "me" : "them",
+      seenOfferId: offer.id,
+      ...(hint !== null && { hint }),
+    };
+  }
+
+  private pendingLine(pending: VillageMove): string {
+    const who = pending.role === "mover" ? "you move beside their land" : "they move beside your land";
+    const end = this.heldByVote(pending) ? "The members voted it." : `"village" "cancel" ends it.`;
+    return `You and ${pending.partner} agreed to live together: ${who}. ${end}`;
+  }
+
+  /**
+   * Whether this host is held to an agreement the members voted (spec S4 D4): while the mover still holds it. A mover
+   * that dropped it while this host was away leaves nothing to hold to.
+   */
+  private heldByVote(pending: VillageMove): boolean {
+    const { board, self } = this.host.deps;
+    return pending.role === "host" && pending.voted === true && board.movesTo(pending.partner, self);
+  }
+
+  /**
+   * The facts line of spec D5 about `partner`, from its told card (else what a sign tells) and this bot's own land. With an
+   * offer of its own open (`proposed`), who moves by default is read from its side ("equal again: the proposer").
+   */
+  private factsLine(partner: string, fallback: Position | null, proposed = false): string {
+    const { deps, knows } = this.host;
+    const theirs = knows.landOf(partner);
+    const mine = knows.ownLand();
+    const their = knows.homeOf(partner) ?? fallback;
+    const from = deps.memory.home?.door ?? this.host.position();
+    const blocks = their === null || from === null ? null : Math.round(Math.hypot(their.x - from.x, their.z - from.z));
+    const side = (land: typeof theirs, member: boolean) => ({ home: land.home, plots: land.farms + land.pens, member });
+    const me = side(mine, villageMembers(deps.memory.areas, deps.self).length > 0);
+    const them = side(theirs, deps.board.factsOf(partner, deps.self)?.member === true);
+    const mover = !proposed ? defaultMover(me, them) : defaultMover(them, me) === "me" ? "them" : "me";
+    return villageFactsText(partner, theirs, mine, blocks, mover);
+  }
+
+  private partnerPosition(partner: string, snapshot: BotSnapshot): Position | null {
+    return snapshot.players.find((player) => sameOwner(player.username, partner))?.position ?? null;
+  }
+
+  /** Whether a whisper of `speaker` may be read as part of an offer it made to this bot (it is heard though it names nobody). */
+  proposedToMe(speaker: string): boolean {
+    const offer = this.host.deps.board.offerBetween(this.host.deps.self, speaker);
+    return offer !== null && sameOwner(offer.partner, this.host.deps.self);
+  }
+
+  // --- the answers of the chat tier ---
+
+  /**
+   * An accept or a refuse of the offer the call was shown (`seenOfferId`); anything else is left alone. Resolves the
+   * decision as it goes on: an accept that the code refuses, or that leaves no move with the speaker, is not said.
+   */
+  async answer(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): Promise<ChatDecision> {
+    const { deps, joins } = this.host;
+    const action = decision.village?.action;
+    if ((action !== "accept" && action !== "refuse") || seenOfferId === undefined) return decision;
+    this.host.saw(snapshot);
+    const offer = deps.board.offerBetween(deps.self, speaker);
+    let refused = false;
+    if (offer === null || offer.id !== seenOfferId || !sameOwner(offer.partner, deps.self)) {
+      deps.log(`village: ${speaker}'s offer changed since it was read: the ${action} is not applied`);
+    } else if (decision.acceptRefused !== undefined) {
+      this.refuseAccept(offer, decision.acceptRefused); // the call was told why, and wrote this line knowing it
+    } else {
+      const vote = joins.openOn(offer.proposer, deps.self);
+      if (vote !== undefined) {
+        joins.cast(vote, action === "accept");
+      } else if (action === "refuse") {
+        deps.board.end(offer.id, deps.self, "refused");
+        this.host.journal("refused", offer.proposer);
+        return decision;
+      } else if (joins.votesNow(offer)) {
+        await joins.openForHost(offer);
+      } else {
+        refused = !this.accept(offer);
+      }
+      await this.host.atStatus(snapshot);
+    }
+    if (action !== "accept" || (!refused && this.stands(speaker))) return decision;
+    deps.log(`village: no move with ${speaker} is agreed: the line ${JSON.stringify(decision.say)} is not said`);
+    return unsaid(decision);
+  }
+
+  /** Accepts the offer when the facts allow it (true), else refuses it and says why. */
+  private accept(offer: VillageOffer): boolean {
+    const refusal = acceptRefusal(offer, this.host.knows.facts(offer.proposer));
+    if (refusal === null) this.host.agree(offer);
+    else this.refuseAccept(offer, refusal);
+    return refusal === null;
+  }
+
+  private refuseAccept(offer: VillageOffer, why: string): void {
+    const { deps } = this.host;
+    deps.memory.rememberOwnOutcome(`I did not agree to live together with ${offer.proposer}: ${why}.`);
+    deps.log(`village: ${offer.proposer}'s offer is refused: ${why}`);
+    deps.board.end(offer.id, deps.self, "refused");
+    this.host.journal("refused", offer.proposer, why);
+  }
+
+  /** A propose or a cancel, applied when the line is sent: an empty line was told to nobody, so neither applies. */
+  speaking(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): VillageLine {
+    const action = decision.village?.action;
+    const plain: VillageLine = { say: decision.say, whisper: false };
+    if (action === undefined || decision.say.trim() === "" || !this.host.knows.isBot(speaker)) return plain;
+    this.host.saw(snapshot);
+    if (action === "cancel") {
+      this.cancel(speaker);
+      return plain;
+    }
+    if (action === "propose") return this.propose(speaker, decision.village?.mover, decision.say);
+    // While their join is voted on, an accept or a refuse is this host's vote: its words would tell them (spec S4 D3).
+    if (this.host.joins.openOn(speaker, this.host.deps.self) !== undefined) return { say: "", whisper: false };
+    return seenOfferId === undefined ? plain : { say: decision.say, whisper: true };
+  }
+
+  private propose(partner: string, named: "me" | "them" | undefined, say: string): VillageLine {
+    const { deps, knows, joins } = this.host;
+    if (same(deps.board.offerBetween(deps.self, partner)?.proposer ?? null, partner)) {
+      deps.memory.rememberOwnOutcome(joins.counted(partner) ? `Your answer on ${partner} is counted: the members are still voting.` : `${partner} already proposed living together: answer with "village" "accept" or "refuse".`);
+      return { say, whisper: true };
+    }
+    if (!same(knows.offerPartner(), partner)) {
+      deps.log(`village: no move can be offered to ${partner} now: the line is a plain one`);
+      return { say, whisper: false };
+    }
+    if (deps.board.votes.openVoteOf(deps.self) !== undefined) return this.unsent(voteClashText("asker", partner));
+    const mine = knows.facts(partner);
+    const theirs = knows.landOf(partner);
+    const host = deps.board.factsOf(partner, deps.self);
+    const member = host?.member === true;
+    if (member && named === "them") return this.unsent(`${partner} is a member of a village and does not move: propose that you move beside its land.`);
+    if (joins.refusedBy(partner)) return this.unsent(`${partner}'s village refused you lately: you cannot ask them again yet.`);
+    const mover = named ?? defaultMover(mine, { home: theirs.home, plots: theirs.farms + theirs.pens, member });
+    const offer: VillageOffer = {
+      id: `${deps.self}-${partner}-${Math.round(knows.wall())}`, proposer: deps.self, partner,
+      mover: mover === "me" ? "proposer" : "partner", postedAt: (deps.now ?? monotonicNow)(), proposerFacts: mine,
+    };
+    // An offer already open between the two is answered below: a village grown meanwhile votes at its host's accept.
+    if (host !== null && mover === "me" && needsVote(host.members) && deps.board.offerBetween(deps.self, partner) === null) {
+      const opened = joins.propose(offer, host, say);
+      return "no" in opened ? this.unsent(opened.no) : { say, whisper: true, asking: opened.asking };
+    }
+    const posted = deps.board.propose(offer);
+    if (posted === "not_best_friend") {
+      deps.memory.rememberOwnOutcome(`${partner} does not count you as its closest friend, so it cannot move beside you.`);
+      this.host.save({ ...this.host.note(), refusedBy: { partner, at: new Date(knows.wall()).toISOString() } });
+      return { say: "", whisper: false };
+    }
+    if (posted === "posted") {
+      joins.proposed(offer.id, say);
+      this.host.journal("proposed", partner);
+    }
+    return { say, whisper: true };
+  }
+
+  /** A line that is not sent: nothing was posted, and the bot is told why. */
+  private unsent(why: string): VillageLine {
+    this.host.deps.memory.rememberOwnOutcome(why);
+    return { say: "", whisper: false };
+  }
+
+  /** Ends the open offer between the two, else the agreed move, telling the other side. */
+  private cancel(partner: string): void {
+    const { deps, joins } = this.host;
+    const offer = deps.board.offerBetween(deps.self, partner);
+    if (offer !== null) {
+      if (!joins.mayCancel(offer)) return;
+      deps.board.end(offer.id, deps.self, "cancelled");
+      joins.withdraw(offer);
+      this.host.journal("cancelled", partner);
+      return;
+    }
+    const pending = this.host.note().pending;
+    if (pending === null || !sameOwner(pending.partner, partner)) return;
+    if (this.heldByVote(pending)) {
+      deps.memory.rememberOwnOutcome(`The members voted that ${partner} moves beside your land: you cannot cancel it.`);
+      return;
+    }
+    this.host.endPending("cancelled by me");
+    deps.board.endMove(deps.self, partner);
+  }
+}
+
+function same(found: string | null, name: string): boolean {
+  return found !== null && sameOwner(found, name);
+}

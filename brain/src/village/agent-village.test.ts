@@ -464,6 +464,22 @@ for (const [note, hint] of [["offer", /"Dirk", your best friend, does not live w
   });
 }
 
+test("the goal pick puts the bot's caring needs on the card its member is told", async (t) => {
+  const board = newBoard();
+  board.join("Dirk", {});
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Dirk", position: { x: 3, y: 64, z: 3 } }] };
+  runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+  runtime.areas.push(plotRow(60, "home", { x: 21, y: 64, z: 0 }, "Dirk", { village: true }));
+  runtime.notes.push(memoryNote({ kind: "home", home: homeAt(AYLA_DOOR) }));
+  const persona = { goal: "Make a good life here.", settings: testPersona().settings };
+  const { planner } = journaledAgent(t, runtime, persona, { villageBoard: board, otherAgents: others("Dirk") });
+  planner.reply({ objective: "rest a while" });
+  await until(() => board.cardOf("Dirk", "Ayla")?.needs !== undefined);
+  const needs = board.cardOf("Dirk", "Ayla")!.needs!;
+  assert.ok(needs.length > 0 && needs.every((need) => need.families.length > 0), JSON.stringify(needs));
+});
+
 for (const noted of [false, true]) {
   test(`after a restart the goal ${noted ? "never draws the work the help note says a partner covers" : "draws the hated work while no help note covers it"} (spec S2b D6)`, async (t) => {
     const board = newBoard();

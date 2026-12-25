@@ -22,7 +22,7 @@ function hanaWithMembers() {
 
 test("the opening's partner is the first name a move can be proposed to, and its facts say no proposal is open yet", () => {
   const { ayla } = friends();
-  const shown = openingFacts(["Dirk"], ayla.snapshot(), ayla.controller);
+  const shown = openingFacts(["Dirk"], ayla.snapshot(), ayla.controller.talk);
   assert.equal(shown?.partner, "Dirk");
   assert.ok(shown?.facts.includes("No proposal between you is open"), "the facts offer the proposal");
 });
@@ -32,39 +32,39 @@ test("a name no move can be proposed to is passed over: Tom alone gives none, an
   const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70 } });
   villager(world, "Dirk", { door: DIRK_DOOR, rates: { Ayla: 70 } });
   villager(world, "Tom", { door: TOM_DOOR });
-  assert.equal(openingFacts(["Tom"], ayla.snapshot(), ayla.controller), undefined, "Tom alone");
-  assert.equal(openingFacts(["Tom", "Dirk"], ayla.snapshot(), ayla.controller)?.partner, "Dirk", "Tom before Dirk");
+  assert.equal(openingFacts(["Tom"], ayla.snapshot(), ayla.controller.talk), undefined, "Tom alone");
+  assert.equal(openingFacts(["Tom", "Dirk"], ayla.snapshot(), ayla.controller.talk)?.partner, "Dirk", "Tom before Dirk");
 });
 
 test("a pending move with the partner leaves no proposal to make", () => {
   const { ayla } = friends();
   ayla.controller.load({ pending: PENDING, refusedBy: null });
-  assert.equal(openingFacts(["Dirk"], ayla.snapshot(), ayla.controller), undefined);
+  assert.equal(openingFacts(["Dirk"], ayla.snapshot(), ayla.controller.talk), undefined);
 });
 
 test("an offer open between the two, either way, leaves no proposal to make", () => {
   const { world, ayla, dirk } = friends();
   proposed(world, ayla, dirk);
-  assert.equal(openingFacts(["Dirk"], ayla.snapshot(), ayla.controller), undefined, "Ayla made the offer");
-  assert.equal(openingFacts(["Ayla"], dirk.snapshot(), dirk.controller), undefined, "Dirk is offered it");
+  assert.equal(openingFacts(["Dirk"], ayla.snapshot(), ayla.controller.talk), undefined, "Ayla made the offer");
+  assert.equal(openingFacts(["Ayla"], dirk.snapshot(), dirk.controller.talk), undefined, "Dirk is offered it");
 });
 
 test("a member of the host's village is no partner for a proposal", () => {
   const { hana, finn } = hanaWithMembers();
-  assert.equal(openingFacts(["Finn"], finn.snapshot(), finn.controller), undefined, "Finn is a member of Hana's village");
-  assert.equal(openingFacts(["Finn"], hana.snapshot(), hana.controller), undefined, "Hana sees its member Finn");
+  assert.equal(openingFacts(["Finn"], finn.snapshot(), finn.controller.talk), undefined, "Finn is a member of Hana's village");
+  assert.equal(openingFacts(["Finn"], hana.snapshot(), hana.controller.talk), undefined, "Hana sees its member Finn");
 });
 
 test("a village of three members shows the chat call's facts, the vote line included, to the opening", () => {
   const { ayla } = hanaWithMembers();
-  const shown = openingFacts(["Hana"], ayla.snapshot(), ayla.controller);
+  const shown = openingFacts(["Hana"], ayla.snapshot(), ayla.controller.talk);
   assert.equal(shown?.partner, "Hana");
-  assert.equal(shown?.facts, ayla.controller.chatInput("Hana", ayla.snapshot())?.facts, "the facts the chat call of Hana is shown");
+  assert.equal(shown?.facts, ayla.controller.talk.chatInput("Hana", ayla.snapshot())?.facts, "the facts the chat call of Hana is shown");
   assert.ok(shown?.facts.includes("vote"), "the members' vote is in the facts");
 });
 
 test("the proposal line the opening is shown is the chat call's, so the two agree", () => {
   const { ayla } = friends();
-  const shown = openingFacts(["Dirk"], ayla.snapshot(), ayla.controller);
-  assert.equal(shown?.facts, ayla.controller.chatInput("Dirk", ayla.snapshot())?.facts);
+  const shown = openingFacts(["Dirk"], ayla.snapshot(), ayla.controller.talk);
+  assert.equal(shown?.facts, ayla.controller.talk.chatInput("Dirk", ayla.snapshot())?.facts);
 });
