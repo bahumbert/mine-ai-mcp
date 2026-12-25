@@ -339,6 +339,8 @@ export interface WorkInput {
   readonly freeSign?: string;
   /** The village wall's stretches and gates this member may build, gates first, at most 4, as the work prompt's "- Wall:" line says them (plan 2026-12-23-collab-s5-walls Task 16); absent: none, and wall is not offered. */
   readonly wall?: string;
+  /** The old house's door while a moved home still leaves land of it (collaboration S2b D8): `move_things` is offered, with no situation event. */
+  readonly oldHouseDoor?: Position;
   /** An old wall stretch is due to be taken down: the wall usage line shows that form of the step too. */
   readonly wallTakeDown?: true;
   /** The doors `claim_house` is offered for (collaboration S3 D6, `claimOffered`): its line names them; absent or empty: not offered. */

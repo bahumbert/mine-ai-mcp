@@ -142,6 +142,15 @@ test("another member's farm is told as that member's in every farm hint (move-in
   assert.deepEqual(ripe, [`(farming) "Theo"'s wheat_seeds farm 11 blocks away was tended 5 min ago (10 ripe then)`]);
 });
 
+test("with no farm of its own noted, a village farm replaces the no-farm line: whose, where and how far, the nearest (plan 2026-12-23-collab-s2b-needs Task 17a)", () => {
+  const far = { centre: { x: 40, y: 63, z: 0 }, member: "Ayla" };
+  const near = { centre: { x: 17, y: 63, z: 0 }, member: "Theo" };
+  assert.deepEqual(texts(settled({ farms: [], villageFarms: [far, near] })), [`(farming) your village has a farm: "Theo"'s, around 17 63 0, 17 blocks away`]);
+  // A farm it noted is told as before, and nothing is added for the village's.
+  assert.deepEqual(texts(settled({ villageFarms: [near] })), []);
+  assert.match(texts(settled({ farms: [], villageFarms: [] }))[0]!, /^\(farming\) you have no farm yet/u);
+});
+
 test("a farm tended a while ago, or left with ripe crops, could be harvested; one tended just now not yet", () => {
   assert.deepEqual(texts(settled({ farms: [farm()] })), ["(farming) your wheat_seeds farm around 10 63 -5, 11 blocks away, was tended 40 min ago (0 ripe then)"]);
   assert.deepEqual(texts(settled({ farms: [farm({ tendedAt: minutesAgo(5), state: { planted: 70, ripe: 10, empty: 0 } })] })), ["(farming) your wheat_seeds farm 11 blocks away was tended 5 min ago (10 ripe then)"]);

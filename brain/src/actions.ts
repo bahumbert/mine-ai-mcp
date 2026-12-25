@@ -7,6 +7,7 @@ import { BUILD_AS, CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type BuildAs,
 import { FARM_SIZES } from "./farming/plot.ts";
 import { CHEST_FETCH_RANGE, FAR_TRIES, FETCH_RANGE } from "./gathering/limits.ts";
 import { PLOT_SIDES, type PlotSide } from "./land/plots.ts";
+import type { Position } from "./runtime-client.ts";
 import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
 import { CHEST_REACH, INVENTORY_SLOTS } from "./inventory-room.ts";
 import { LEVEL_LIMITS } from "./building/terrain.ts";
@@ -376,6 +377,15 @@ function buildUsage(family: string, templates: ReadonlyMap<string, Template>, as
 }
 
 /**
+ * The `move_things` line: what the step does by itself, so no walk is sent before it, and the old house's door when known
+ * (spec 2026-12-23-collab-s2b-needs D8; measured 2026-12-25: without it every answer sent `go_to`).
+ */
+export function moveThingsUsage(oldDoor?: Position): string {
+  const door = oldDoor === undefined ? "" : ` (door ${oldDoor.x} ${oldDoor.y} ${oldDoor.z})`;
+  return `{"skill":"move_things"}  get your things from your old house${door}: no need to walk there first, it walks to your chests there by itself, takes a load, walks home and stores it; once they are empty, a trip gives the old land up`;
+}
+
+/**
  * One line per skill for the prompts: exact JSON shape, then what it does. `family` is the character's own family of
  * houses: the `build` line lists the ids of its houses, and names the families of `templates` besides it. `asHouse` is a
  * house step for a use besides a home (the village warehouse's): it ends that line's house part.
@@ -392,8 +402,8 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "ask_chest": return `{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<whisper>"}  ask them for items from their chest`;
     // No usage line: no prompt offers ask_help; the result that offers it gives its form (spec 2026-12-23-collab-s2b-needs D3).
     case "ask_help": return "";
-    // No usage line yet: no prompt offers move_things until the hauling offer (spec 2026-12-23-collab-s2b-needs D8).
-    case "move_things": return "";
+    // Shown only while a moved home leaves old land and no situation event decides (spec 2026-12-23-collab-s2b-needs D8).
+    case "move_things": return moveThingsUsage();
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry: into your own chest within ${CHEST_REACH} blocks when one has room and does not hold a full stack of that item yet, else buried in a small hole beside you (lost, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all ${INVENTORY_SLOTS} inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once`;
     case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory: at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it); intermediate items (planks, sticks) are crafted automatically; it never gathers the item's other materials`;

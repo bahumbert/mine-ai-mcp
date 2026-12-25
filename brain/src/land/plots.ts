@@ -114,8 +114,8 @@ function homeDecision(areas: readonly ProtectedArea[], owner: string, dimension:
 }
 
 /** The plot of `plots` nearest to `at` horizontally (the first one on a tie), or undefined when there is none. */
-export function nearestPlot(plots: readonly Plot[], at: Position): Plot | undefined {
-  let nearest: Plot | undefined;
+export function nearestPlot<Near extends Pick<Plot, "centre">>(plots: readonly Near[], at: Position): Near | undefined {
+  let nearest: Near | undefined;
   let best = Infinity;
   for (const plot of plots) {
     const distance = horizontal(plot.centre, at);

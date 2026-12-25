@@ -5,6 +5,7 @@ import type { ChatInput, OpeningInput } from "./mind.ts";
 import { describeOpening, openingSystemPrompt } from "./conversation/prompts.ts";
 import type { ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
+import { findCaringNeeds } from "./caring-finders.ts";
 import { answersAsked } from "./chat-reply.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
@@ -414,6 +415,71 @@ test("the goal prompt with the longest several-pens line fits the goal room and 
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
   assert.equal(fitted.text.includes(line), false, "the cap drops the long line whole");
   assert.equal(fitted.text.includes("your 4 pens hold"), false, "no part of it is left");
+});
+
+/** A far old house: the longest coordinates the line names. */
+const OLD_DOOR = { x: -29_999_999, y: -64, z: -29_999_999 };
+const MOVE_THINGS_LINE = '- {"skill":"move_things"}  get your things from your old house (door -29999999 -64 -29999999): no need to walk there first, it walks to your chests there by itself, takes a load, walks home and stores it; once they are empty, a trip gives the old land up';
+
+test("move_things is listed only while old land is left and no situation event decides; else the work prompt is unchanged (plan 2026-12-23-collab-s2b-needs Task 16)", async () => {
+  const base = workP50();
+  const event = { ...base, situation: situationWorst() };
+  const without = { ...base, persona: { ...base.persona, skills: ["go_to" as const] } };
+  const [plain, offered, decided, deciding, unskilled] = await workTexts(base, { ...base, oldHouseDoor: OLD_DOOR }, event, { ...event, oldHouseDoor: OLD_DOOR }, { ...without, oldHouseDoor: OLD_DOOR });
+  assert.ok(!plain?.system.includes("move_things"));
+  assert.equal(offered?.system.replace(`\n${MOVE_THINGS_LINE}`, ""), plain?.system, "one line more, nothing else changes");
+  assert.ok(offered?.system.includes(MOVE_THINGS_LINE));
+  assert.equal(offered?.user, plain?.user);
+  assert.deepEqual(deciding, decided, "a situation event decides: no line");
+  assert.ok(!unskilled?.system.includes("move_things"), "a persona without the skill never sees it");
+});
+
+test("the worst goal prompt with the old house's need and the worst ordinary work prompt with the move_things line stay within budget (plan 2026-12-23-collab-s2b-needs Task 16)", () => {
+  const goal = goalWorst();
+  const [house, ...rest] = goal.opportunities;
+  // The longest form: three of the longest item names in full stacks, and more.
+  const oldThings = ["waxed_weathered_cut_copper_stairs", "waxed_oxidized_cut_copper_stairs", "waxed_exposed_cut_copper_stairs", "waxed_weathered_cut_copper_slab"].map((item) => ({ item, count: 1728 }));
+  const oldHome = findCaringNeeds({ snapshot: workP50().snapshot, ownHome: true, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, oldLandLeft: true, oldThings }).find((need) => need.kind === "old_home")!.text;
+  assert.match(oldHome, /and more of yours/u);
+  const moved = { ...goal, opportunities: [{ ...house!, text: `${house!.text}; ${oldHome}` }, ...rest] };
+  const fittedGoal = fitPrompt(goalSystemPrompt(moved.persona, DRAWABLE_ACTIVITIES), goalParts(moved), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fittedGoal.estimated <= room("goal"), `${fittedGoal.estimated} tokens against ${room("goal")}`);
+  assert.ok(fittedGoal.text.includes(oldHome), "the house line with the old house is kept whole");
+  console.log(`goal worst with the old house's need: ${fittedGoal.estimated}/${room("goal")}`);
+  const system = (input: ReturnType<typeof workWorst>) => workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), oldHouseDoor: input.oldHouseDoor });
+  const ordinary = { ...workWorst(), situation: undefined, oldHouseDoor: OLD_DOOR };
+  const fitted = fitPrompt(system(ordinary), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(system(ordinary).includes(MOVE_THINGS_LINE));
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  console.log(`work worst (ordinary) with the move_things line: ${fitted.estimated}/${room("work")}`);
+});
+
+test("the worst ordinary work call with the free house's lines, the move_things line, the whole wall list, a pending move and the warehouse (offered, or known with its fact) fits the work budget (plans 2026-12-23-collab-s3-warehouse Task 14, collab-s2b-needs Task 16)", async () => {
+  const places = Array.from({ length: ROOM_PLACES }, () => `north of "Abcdefghijklmnop"'s farm 10`).join(", ");
+  const freeSign = freeSignLine(Array.from({ length: 2 }, () => ({ door: OLD_DOOR, words: Array.from({ length: 3 }, () => "W".repeat(45)) })));
+  const item = "waxed_weathered_cut_copper_stairs";
+  const stock = Array.from({ length: 4 }, () => `2304 ${item}`).join(", ");
+  const needs = Array.from({ length: 2 }, () => `Abcdefghijklmnop 2304 ${item}`).join(", ");
+  const fact = `shared warehouse (put in and take freely), as last seen: ${stock}; needs: ${needs}.`;
+  const common = { ...workWorst(), situation: undefined, villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const };
+  // One call never has both: building the warehouse is offered only while none is known.
+  const sides = [
+    { name: "offered", input: { ...common, villageWarehouse: { room: `room for a warehouse: ${places}` } }, usage: '"as":"warehouse"', told: "" },
+    { name: "known", input: { ...common, sharedWarehouse: { fact } }, usage: 'Add "to":"warehouse"', told: fact },
+  ];
+  for (const { name, input, usage, told } of sides) {
+    // Through the mind, so the lines are the ones it picks from the input, not a list this test hands the prompt.
+    const { action, calls, mind } = mindOver();
+    action.reply(done);
+    await mind.next(input, signal);
+    const [system = "", user = ""] = action.requests[0]?.map((message) => message.content) ?? [];
+    assert.ok([usage, '"as":"free"', "claim_house", MOVE_THINGS_LINE, MOVE_CLAUSE.replace("Ayla", "Abcdefghijklmnop")].every((part) => system.includes(part)), system);
+    assert.ok([told, freeSign!, `- Wall: ${input.wall}.`].every((part) => user.includes(part)), user);
+    const estimated = calls[0]?.budget?.estimated ?? Number.POSITIVE_INFINITY;
+    assert.equal(calls[0]?.budget?.overBudget, false, `${name}: ${estimated} tokens against ${room("work")}`);
+    assert.ok(estimated <= room("work"), `${name}: ${estimated} tokens against ${room("work")}`);
+    console.log(`work worst (ordinary) with the free house's and the move_things lines, warehouse ${name}: ${estimated}/${room("work")}`);
+  }
 });
 
 test("characters per token are learnt from the model's own first replies, clamped to 2.5..4", async () => {

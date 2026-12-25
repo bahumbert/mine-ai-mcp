@@ -13,6 +13,7 @@ import { storeInput } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
+import { oldHouseToEmpty } from "./house-opportunities.ts";
 import { madeSoFar } from "./made-so-far.ts";
 import { askOrderCheck, orderCheckDue } from "./order-end.ts";
 import type { WorkCall } from "./work-call.ts";
@@ -48,9 +49,10 @@ export interface DecideStepHost {
 
 /**
  * The work input's village: the places for the house while a move is to be made, for the warehouse and for a free house
- * while building each is offered, and the warehouse it may store in; no field with nothing to show.
+ * while building each is offered, the warehouse it may store in, and whether the old house's land is left to empty; no
+ * field with nothing to show.
  */
-export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "sharedWarehouse"> {
+export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "sharedWarehouse" | "oldHouseDoor"> {
   const { memory, options } = host;
   const self = options.persona.username;
   const villageMove = villageMoveLines(host.villageMove ?? undefined, {
@@ -64,7 +66,8 @@ export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims
   const freeOffered = (host.villageMove?.freeHouses?.offered() ?? null) !== null && memory.building.unfinished?.as !== "free";
   const villageFree = freeOffered ? { room: freeHouseRoom(room) } : undefined;
   const sharedWarehouse = storeInput(host.villageMove?.warehouse, { areas: memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory });
-  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(villageFree !== undefined && { villageFree }), ...(sharedWarehouse !== undefined && { sharedWarehouse }) };
+  const oldHouseDoor = oldHouseToEmpty(memory, self, snapshot.dimension, host.villageMove?.haulNote?.());
+  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(villageFree !== undefined && { villageFree }), ...(sharedWarehouse !== undefined && { sharedWarehouse }), ...(oldHouseDoor !== undefined && { oldHouseDoor }) };
 }
 
 /**

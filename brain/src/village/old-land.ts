@@ -1,11 +1,34 @@
 // The old land of a bot that moved (collaboration S2b, spec D8): the own plots joined to the replaced home's door, outside
 // the land it works now, and the boxes it built on them. `move_things` carries what their chests hold to the new home.
+import { holds } from "../../../src/world/chest-owner.ts";
 import { insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
+import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { type Plot, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotRuntime, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import { joinedPlots, workedPlots } from "./land.ts";
+
+/**
+ * The old chests: the containers it knows near each old plot that lie in an old row and are not another owner's, each
+ * once. Read from the bot's store. Every read must succeed and be complete (it throws otherwise): a cut-short list would
+ * miss a chest.
+ */
+export async function readOldChests(runtime: Pick<BotRuntime, "readKnownContainers" | "queryBotData">, old: readonly ProtectedArea[], areas: readonly ProtectedArea[], self: string, dimension: string): Promise<KnownContainer[]> {
+  const found = new Map<string, KnownContainer>();
+  for (const area of old) {
+    if (area.plot === undefined) continue;
+    const within = Math.ceil(Math.hypot(area.max.x - area.min.x, area.max.z - area.min.z));
+    const read = await runtime.readKnownContainers(self, area.plot.centre, within, dimension);
+    if (!read.complete) throw new Error("the chests on your land could not be read in full");
+    for (const chest of read.values) {
+      if (old.some((box) => holds(box, chest))) found.set(`${chest.x},${chest.y},${chest.z}`, chest);
+    }
+  }
+  const facts = await readChestFacts((sql) => runtime.queryBotData(sql), self, dimension);
+  if (facts === null) throw new Error("the claims on your land could not be read");
+  return [...ownChests([...found.values()], facts, plotBoxesIn(areas, dimension))];
+}
 
 /**
  * The old rows in `dimension`: the own non-village plots joined to the plot holding `oldDoor`, those the bot works left

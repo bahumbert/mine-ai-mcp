@@ -2,13 +2,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
-import { caringNeeds } from "./caring.ts";
+import { caringHints, caringNeeds } from "./caring.ts";
+import type { HomeRecord } from "./mind.ts";
+import type { HaulNote } from "./village/notes.ts";
+import { homeAt, plotRow } from "./village/village-fixtures.test.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { vanillaItemFamilies } from "./testing.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
-import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, KnownContainer, Position, ProtectedArea } from "./runtime-client.ts";
 import { caringFor } from "./agent/house-opportunities.ts";
+import { prepareGoalInput } from "./agent/goal-input.ts";
+import type { SkillName } from "./actions.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
@@ -300,6 +305,118 @@ test("caringFor hands the home hint the shortest list of carried full blocks tha
   // A falling block is no full block for a house.
   const falling = await homeHint([{ name: "sand", count: 200 }]);
   assert.ok(falling?.endsWith("the roof alone takes 49 (you carry no full block)"), String(falling));
+});
+
+/** The words when the old chests are known to hold things: `named` of them. */
+const oldHomeText = (named: string) => `${named} of yours are still in the chests of your old house: move_things carries a load home`;
+/** The words when no chest of the old land is known to hold anything: chests known empty, none known, or never opened. */
+const OLD_LAND_TEXT = "your old house's land is still yours: move_things brings home anything in chests there, then gives the land up";
+const COBBLE = { item: "cobblestone", count: 64 };
+const IRON = { item: "iron_ingot", count: 12 };
+
+test("the old house's need carries the spec's words and is shown beside two safety needs, in the house line (plan 2026-12-23-collab-s2b-needs Task 16)", () => {
+  const text = oldHomeText("64 cobblestone, 12 iron_ingot");
+  const moved = { ownHome: true, oldLandLeft: true, oldThings: [IRON, COBBLE] };
+  assert.deepEqual(need({ ...facts(), ...moved }, "old_home"), [{ kind: "old_home", urgency: 0.7, basic: false, text }]);
+  // A night with no weapon and no food left: two urgent needs fill the cap of two, and the house needs stand outside it.
+  const starving = { ...snapshotWith([]), food: 0, foods: [], clock: { phase: "night" as const, minutesUntilChange: 8 } };
+  const needs = caringNeeds({ ...facts(starving), ...moved }, 1);
+  assert.equal(needs.find((entry) => entry.kind === "old_home")?.shown, true);
+  assert.ok(caringHints(needs).some((hint) => hint.text.includes(text)));
+});
+
+test("the old house's need names at most three kinds of its things, the most first, and says when there are more (Task 17)", () => {
+  const three = [{ item: "bread", count: 3 }, IRON, COBBLE];
+  const textOf = (oldThings: readonly { readonly item: string; readonly count: number }[]) => need({ ...facts(), ownHome: true, oldLandLeft: true, oldThings }, "old_home")[0]?.text;
+  assert.equal(textOf(three), oldHomeText("64 cobblestone, 12 iron_ingot, 3 bread"));
+  assert.equal(textOf([{ item: "torch", count: 2 }, ...three]), oldHomeText("64 cobblestone, 12 iron_ingot, 3 bread and more"));
+});
+
+const OLD_DOOR = { x: 0, y: 64, z: 0 };
+const NEW_DOOR = { x: 200, y: 64, z: 0 };
+
+test("caringFor finds the old house's need only with a moved home, a noted old door and old land in this dimension (plan 2026-12-23-collab-s2b-needs Task 16)", async () => {
+  const oldNeed = async (home: HomeRecord, oldDoor: Position | null | undefined, dimension = "overworld") => {
+    const runtime = new FakeRuntime();
+    const persona = testPersona();
+    const memory = new AgentMemory({ runtime, log: () => undefined, persona }, new Body(runtime, () => undefined, INSTANT_TYPING));
+    memory.home = home;
+    memory.areas.push(plotRow(1, "home", OLD_DOOR, persona.username), { ...plotRow(2, "home", NEW_DOOR, persona.username), landId: 2 });
+    const note: HaulNote | null = oldDoor === undefined ? null : { kind: "haul", oldDoor, carried: [], released: { doors: [], centres: [] } };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), haulNote: () => note };
+    const snapshot = { ...snapshotWith([]), dimension };
+    const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: persona.username, village }, snapshot, 1);
+    return needs.some((entry) => entry.kind === "old_home");
+  };
+  const moved: HomeRecord = { ...homeAt(NEW_DOOR), moved: true };
+  assert.equal(await oldNeed(moved, OLD_DOOR), true);
+  assert.equal(await oldNeed(homeAt(NEW_DOOR), OLD_DOOR), false, "the home did not move");
+  assert.equal(await oldNeed(moved, undefined), false, "no haul note");
+  assert.equal(await oldNeed(moved, null), false, "no old door noted");
+  assert.equal(await oldNeed(moved, OLD_DOOR, "the_nether"), false, "another dimension");
+});
+
+test("caringFor names what the known chests of the old land held, each chest once and none of another's, and else says the land is still yours, a cut or failed read logged (plan 2026-12-23-collab-s2b-needs Task 17)", async () => {
+  const chestAt = (door: Position, items?: readonly { readonly item: string; readonly count: number }[]): KnownContainer =>
+    ({ x: door.x, y: door.y, z: door.z, blockName: "chest", slotCount: items === undefined ? null : 27, usedSlots: items?.length ?? 0, ...(items !== undefined && { items }) });
+  const told = async (containers: readonly KnownContainer[], broken = false, prepare: (runtime: FakeRuntime) => void = () => undefined) => {
+    const runtime = new FakeRuntime();
+    const persona = testPersona();
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    const memory = new AgentMemory({ runtime, log, persona }, new Body(runtime, log, INSTANT_TYPING));
+    memory.home = { ...homeAt(NEW_DOOR), moved: true };
+    // Two old plots: the old house's and a farm touching it, so one chest is read for each of them.
+    memory.areas.push(plotRow(1, "home", OLD_DOOR, persona.username), plotRow(3, "farm", { x: 0, y: 64, z: 17 }, persona.username), { ...plotRow(2, "home", NEW_DOOR, persona.username), landId: 2 });
+    runtime.containers = [...containers];
+    if (broken) runtime.knownContainers = async () => { throw new Error("database is locked"); };
+    prepare(runtime);
+    const note: HaulNote = { kind: "haul", oldDoor: OLD_DOOR, carried: [], released: { doors: [], centres: [] } };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), haulNote: () => note };
+    const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username, village }, snapshotWith([]), 1);
+    return { text: needs.find((entry) => entry.kind === "old_home")?.text, lines };
+  };
+  const cobble = [COBBLE];
+  const OLD_HOME_TEXT = oldHomeText("64 cobblestone");
+  assert.equal((await told([chestAt(OLD_DOOR, cobble)])).text, OLD_HOME_TEXT, "a chest both plots' reads list is counted once");
+  const two = await told([chestAt(OLD_DOOR, [{ item: "cobblestone", count: 40 }]), chestAt({ ...OLD_DOOR, x: 1 }, [{ item: "cobblestone", count: 24 }, IRON])]);
+  assert.equal(two.text, oldHomeText("64 cobblestone, 12 iron_ingot"), "the chests' counts add up");
+  // A chest inside another's claim is theirs, by the rule move_things takes by.
+  const theirs = await told([chestAt(OLD_DOOR, cobble)], false, (runtime) => {
+    const query = runtime.queryBotData.bind(runtime);
+    const { x, y, z } = OLD_DOOR;
+    runtime.queryBotData = async (sql) => (sql.includes("FROM observed_claims") ? [["Theo", "structure", x, y, z, x, y, z, null, null, null, "2026-01-01T00:00:00Z"]] : query(sql));
+  });
+  assert.equal(theirs.text, OLD_LAND_TEXT, "another's chest holds none of its things");
+  const cut = await told([chestAt(OLD_DOOR, cobble)], false, (runtime) => {
+    const read = runtime.readKnownContainers.bind(runtime);
+    runtime.readKnownContainers = async (...asked) => ({ ...await read(...asked), complete: false });
+  });
+  assert.equal(cut.text, OLD_LAND_TEXT, "a read cut short names nothing");
+  assert.equal((await told([chestAt(OLD_DOOR, [])])).text, OLD_LAND_TEXT, "known empty");
+  assert.equal((await told([])).text, OLD_LAND_TEXT, "no chest known");
+  assert.equal((await told([chestAt(OLD_DOOR)])).text, OLD_LAND_TEXT, "never opened: contents unknown");
+  assert.equal((await told([chestAt(NEW_DOOR, cobble)])).text, OLD_LAND_TEXT, "a chest at the new home is not on the old land");
+  const failed = await told([chestAt(OLD_DOOR, cobble)], true);
+  assert.equal(failed.text, OLD_LAND_TEXT, "a failed read claims nothing about things");
+  assert.ok(failed.lines.some((line) => line.includes("could not read the chests of your old house: Error: database is locked")), failed.lines.join("\n"));
+});
+
+test("a persona without move_things is not told of the old house's need (plan 2026-12-23-collab-s2b-needs Task 16)", async () => {
+  const told = async (skills?: readonly SkillName[]) => {
+    const runtime = new FakeRuntime();
+    const persona = testPersona(skills === undefined ? {} : { skills: [...skills] });
+    const log = () => undefined;
+    const memory = new AgentMemory({ runtime, log, persona }, new Body(runtime, log, INSTANT_TYPING));
+    memory.home = { ...homeAt(NEW_DOOR), moved: true };
+    memory.areas.push(plotRow(1, "home", OLD_DOOR, persona.username), { ...plotRow(2, "home", NEW_DOOR, persona.username), landId: 2 });
+    const note: HaulNote = { kind: "haul", oldDoor: OLD_DOOR, carried: [], released: { doors: [], centres: [] } };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), haulNote: () => note };
+    const { caring } = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username, village }, snapshotWith([]), persona, () => 0.5);
+    return caring.some((entry) => entry.kind === "old_home");
+  };
+  assert.equal(await told(), true);
+  assert.equal(await told(["go_to"]), false);
 });
 
 /** A shared fake runtime whose bot-data reads answer the survey's two shapes and count the survey reads: the sites (`homeSitesSql`: x, z, ground y, spread, wet, trees, room, known) and the here row (`homeHereSql`: room, known). */

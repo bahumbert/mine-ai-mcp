@@ -27,12 +27,12 @@ export async function rangedSources(runtime: BotRuntime, snapshot: BotSnapshot):
 export interface WeightedNeed extends CaringNeed { readonly weighted: number; readonly shown: boolean }
 export const CARING_SHOWN = 2;
 /** The needs of one's own house: they form one line with its own place, outside the cap of two of the other needs. */
-const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "bed", "chest", "home_light"]);
+const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "bed", "chest", "old_home", "home_light"]);
 const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", ranged: "a bow and arrows", tools: "tools", food: "food" };
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
   weapon: WEAPON_FAMILIES, ranged: ["bow", "arrow"], tools: FIRST_TOOL_FAMILIES, food: ["food"],
-  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: [STORAGE_FAMILY], home_light: [], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: [STORAGE_FAMILY], old_home: [], home_light: [], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
 };
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */

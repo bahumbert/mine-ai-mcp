@@ -10,12 +10,14 @@ import { styleOrDefault } from "../building/plan.ts";
 import { HomeSurvey, type HomeSurveyRead } from "../building/site-survey.ts";
 import { classicTemplate } from "../building/templates.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
-import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources, type ChestFacts, type CraftOffer } from "../caring-finders.ts";
+import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources, type CaringFacts, type ChestFacts, type CraftOffer } from "../caring-finders.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
-import { farmMember, leftByMove } from "../land/farm-land.ts";
+import { farmMember, leftByMove, villageFarms } from "../land/farm-land.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
-import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import type { HaulNote } from "../village/notes.ts";
+import { oldLand, readOldChests } from "../village/old-land.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { refreshPen } from "./pen-census.ts";
@@ -32,8 +34,33 @@ export interface OpportunitySource {
   /** The bot's own name: its home plots are its own (the survey drops a site whose home plot another's plot blocks). */
   readonly self: string;
   readonly log: (line: string) => void;
-  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, and the work a member covers for it (never drawn); absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity> } | null;
+  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), and the haul note; absent without one. */
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; haulNote?(): HaulNote | null } | null;
+}
+
+/** The door of the old house while a moved home still leaves land of it in this dimension, so that `move_things` has something to do; else undefined. */
+export function oldHouseToEmpty(memory: AgentMemory, self: string, dimension: string, haul: HaulNote | null | undefined): Position | undefined {
+  const door = haul?.oldDoor ?? null;
+  return door !== null && oldLand(memory.areas, self, dimension, memory.home, door).length > 0 ? door : undefined;
+}
+
+/**
+ * The old house's facts for its need: whether land is left, and what the old chests (`readOldChests`) held when last
+ * opened, summed. Read from its store, never the world; a failed read names no things.
+ */
+async function oldHomeFacts(source: OpportunitySource, dimension: string): Promise<Pick<CaringFacts, "oldLandLeft" | "oldThings">> {
+  const old = oldLand(source.memory.areas, source.self, dimension, source.memory.home, source.village?.haulNote?.()?.oldDoor ?? null);
+  if (old.length === 0) return {};
+  try {
+    const things = new Map<string, number>();
+    for (const chest of await readOldChests(source.runtime, old, source.memory.areas, source.self, dimension)) {
+      for (const { item, count } of chest.items ?? []) things.set(item, (things.get(item) ?? 0) + count);
+    }
+    return { oldLandLeft: true, oldThings: [...things].map(([item, count]) => ({ item, count })) };
+  } catch (error) {
+    source.log(`could not read the chests of your old house: ${String(error)}`);
+    return { oldLandLeft: true };
+  }
 }
 
 /** One site survey per bot: its 60 s cache must not be shared between bots. */
@@ -52,8 +79,8 @@ export function dropHomeSurvey(runtime: BotRuntime): void {
   surveys.delete(runtime);
 }
 
-/** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
-export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
+/** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints; `movesThings`: the persona may take the `move_things` step. */
+export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number, movesThings = true): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   await memory.refreshHome(source.runtime, snapshot, monotonicNow());
   await refreshPen(memory, source.runtime, snapshot, source.log);
@@ -85,7 +112,8 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const chest = await chestFor(source, snapshot);
   // With no known site the hint's step builds where the bot stands, which may be too close to another's land.
   const noHouseHere = homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight() }, weight), houseFacts };
+  const oldHouse = movesThings ? await oldHomeFacts(source, snapshot.dimension) : {};
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), ...oldHouse }, weight), houseFacts };
 }
 
 /** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no storage container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */
@@ -127,7 +155,7 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
   const village = source.village?.opportunityFacts(snapshot);
   // No hint names a farm a moved home left; another member's is told as theirs.
   const farms = memory.farms.filter((farm) => !leftByMove(farm, memory.areas, memory.username, memory.home));
-  return findOpportunities({ now: Date.now(), snapshot, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), wall: { member: memory.wall.member, skill: wallSkill, wall: memory.wall.facts },...caring.houseFacts, ...trading }, drawn, caring.needs);
+  return findOpportunities({ now: Date.now(), snapshot, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), villageFarms: villageFarms(memory.areas, memory.username, snapshot.dimension, memory.home), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), wall: { member: memory.wall.member, skill: wallSkill, wall: memory.wall.facts },...caring.houseFacts, ...trading }, drawn, caring.needs);
 }
 
 /**

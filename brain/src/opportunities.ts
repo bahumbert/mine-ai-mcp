@@ -11,6 +11,7 @@ import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import { carriesFamily } from "./inventory-room.ts";
 import { ownerWords } from "./land/farm-land.ts";
+import { nearestPlot } from "./land/plots.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
@@ -47,6 +48,8 @@ export interface OpportunityFacts {
   readonly farms: readonly KnownFarm[];
   /** The member whose plot a known farm stands on; absent or undefined: her own. */
   readonly farmMember?: (farm: KnownFarm) => string | undefined;
+  /** The village's farm plots on her home's land, by their rows (`villageFarms`); absent: none, or not looked up. */
+  readonly villageFarms?: readonly { readonly centre: Position; readonly member?: string }[];
   readonly nearMinutes?: (farm: KnownFarm) => Near | null;
   readonly unfinished: UnfinishedHouse | null;
   /** The persona's own username: an unfinished house built for another player is named with him (absent: no owner is compared). */
@@ -233,10 +236,16 @@ function farmsToSow(facts: OpportunityFacts): Opportunity[] {
 /**
  * No farm yet, and what a new one takes that she does not carry (the `farm` skill's own needs: a hoe, a bucket for its
  * water, something to plant). Run 11 (2026-10-14): the farming lovers never learnt what a farm needs until a `farm` step
- * was refused, and some never tried one.
+ * was refused, and some never tried one. A member of a village with a farm has one to share: it is told of the nearest instead.
  */
 function noFarm(facts: OpportunityFacts): Opportunity[] {
   if (!facts.ownHome || facts.farms.length > 0) return [];
+  const shared = nearestPlot(facts.villageFarms ?? [], facts.snapshot.position);
+  if (shared !== undefined) {
+    const { x, y, z } = shared.centre;
+    const away = Math.round(Math.hypot(x - facts.snapshot.position.x, z - facts.snapshot.position.z));
+    return [{ activities: ["farming"], text: `your village has a farm: ${ownerWords(shared.member)}, around ${x} ${y} ${z}, ${away} blocks away` }];
+  }
   const inventory = facts.snapshot.inventory;
   const missing = [
     ...(carriesFamily(inventory, "hoe") ? [] : ["no hoe"]),

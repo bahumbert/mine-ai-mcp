@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema, WALL_TAKE_DOWN_USAGE } from "./actions.ts";
+import { describeStep, describeStepError, endOfWorkReply, moveThingsUsage, type SkillName, skillUsage, stepKey, stepSchema, WALL_TAKE_DOWN_USAGE } from "./actions.ts";
 import { bareStepAnswer } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
@@ -498,17 +498,17 @@ export function signLinesSystemPrompt(persona: Persona): string {
 
 /** The skills the work prompt offers: the one filter behind its skill lines and behind the refusals that name a skill (plan 2026-12-19-animal-farm-pen-a4 f3). */
 function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: UsageLines = {}): SkillName[] {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && skill !== "move_things" && (lines.wall === true || skill !== "wall") && ((lines.claimHouse?.length ?? 0) > 0 || skill !== "claim_house"));
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && (lines.moveThings === true || skill !== "move_things") && (lines.wall === true || skill !== "wall") && ((lines.claimHouse?.length ?? 0) > 0 || skill !== "claim_house"));
 }
 
 /**
  * `offeredLines`, what the `build` line says of the pending village move and the offered warehouse, the doors of the
  * `claim_house` line, and `sharedStore`: a shared warehouse the bot may store in, beside its `home` or as its only store.
  */
-type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "wallTakeDown" | "claimHouse" | "claimVote"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "wallTakeDown" | "claimHouse" | "claimVote" | "oldHouseDoor"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
 
 function usageLines(input: WorkInput): UsageLines {
-  return { ...offeredLines(input), wallTakeDown: input.wallTakeDown, villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, villageFree: input.villageFree, claimHouse: input.claimHouse, claimVote: input.claimVote, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
+  return { ...offeredLines(input), wallTakeDown: input.wallTakeDown, villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, villageFree: input.villageFree, claimHouse: input.claimHouse, claimVote: input.claimVote, oldHouseDoor: input.oldHouseDoor, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
 }
 
 /** The work input the work call reads: the village's places are in its room line, and a situation event leaves S3's lines out (S3 D11). */
@@ -521,6 +521,7 @@ const hasStorage = (shown: WorkInput): boolean => shown.hasHome === true || show
 
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
   if (skill === "claim_house") return claimUsage(lines.claimHouse ?? [], lines.claimVote === true);
+  if (skill === "move_things") return moveThingsUsage(lines.oldHouseDoor);
   const { family } = styleOrDefault(persona.style);
   const asHouse = skill === "build" ? `${warehouseUsage(lines.villageWarehouse, family, TEMPLATES)}${freeUsage(lines.villageFree)}` : "";
   const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);

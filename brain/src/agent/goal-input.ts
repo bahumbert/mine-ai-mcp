@@ -14,7 +14,7 @@ import type { GoalDraw } from "./trade-work.ts";
  * needs is told to it. Without it the draw is the plain one, with no trading facts.
  */
 export async function prepareGoalInput(source: OpportunitySource, snapshot: BotSnapshot, persona: Persona, random: () => number, draw?: (caringNeeds: number) => GoalDraw): Promise<Pick<GoalInput, "opportunities" | "time" | "drawn" | "chances" | "basics" | "farmOffered"> & { readonly caring: readonly WeightedNeed[] }> {
-  const caring = await caringFor(source, snapshot, caringWeight(persona), persona.foodReserve);
+  const caring = await caringFor(source, snapshot, caringWeight(persona), persona.foodReserve, personaSkills(persona).includes("move_things"));
   const own = draw?.(caring.needs.length);
   const hour = lastOfPlay(source.memory.times);
   const time = own?.time ?? minutesByActivity(hour);

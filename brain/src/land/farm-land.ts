@@ -5,7 +5,7 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import type { KnownFarm } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { joinedPlots, landRows, workedPlots } from "../village/land.ts";
+import { isVillagePlot, joinedPlots, landRows, villageLand, workedPlots } from "../village/land.ts";
 import { nearestPlot, ownPlots, sameCentre, sameDimension, type Plot } from "./plots.ts";
 
 /** A plot of the land a farm is worked on; `member`: the owner of another member's plot (absent: the bot's own). */
@@ -30,6 +30,17 @@ export function workedFarmPlots(areas: readonly ProtectedArea[], self: string, d
     const owner = areas.find((area) => area.regionId === plot.regionId)?.owner;
     return owner === undefined || sameOwner(owner, self) ? plot : { ...plot, member: owner };
   });
+}
+
+/**
+ * The village farm plots on the land of the home's door (`villageLand`), each with its member: the shared farms the bot
+ * may tend, by their rows alone. None with no home of this dimension; a mover that has not moved holds the host's rows
+ * off its land.
+ */
+export function villageFarms(areas: readonly ProtectedArea[], self: string, dimension: string, home: FarmHome): LandPlot[] {
+  if (home === null || !sameDimensionName(home.dimension, dimension)) return [];
+  const land = villageLand(areas, self, dimension, home.door).filter((plot) => plot.kind === "farm" && isVillagePlot(areas, plot));
+  return land.map((plot) => ({ ...plot, member: areas.find((area) => area.regionId === plot.regionId)!.owner }));
 }
 
 /** The land a farm step works from `at`: the worked plots joined (`joinedPlots`) to the one nearest `at`, by region id. */

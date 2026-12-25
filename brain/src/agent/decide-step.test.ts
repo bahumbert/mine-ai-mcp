@@ -5,9 +5,10 @@ import { plotBox } from "../../../src/world/plots.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import type { HaulNote } from "../village/notes.ts";
 import { SKILL_NAMES } from "../actions.ts";
 import { situationView } from "./situation-options.ts";
-import { answers, AYLA_DOOR, openVoteOf, plotRow, villager, World } from "../village/village-fixtures.test.ts";
+import { answers, AYLA_DOOR, homeAt, openVoteOf, plotRow, villager, World } from "../village/village-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { decideStep, villageInput, type DecideStepHost } from "./decide-step.ts";
 import { FailedSteps } from "./failed-steps.ts";
@@ -46,6 +47,33 @@ test("a claim seen since the last step is in the next decision's input", async (
   assert.match(prompt(1), /house claimed by "Tom" 29 blocks east/u);
   assert.deepEqual(reads.map((entry) => entry.self), [persona.username, persona.username]);
   assert.deepEqual(reads[1]?.at, { position: second.position, dimension: second.dimension });
+});
+
+test("move_things is in the work prompt only while a moved home leaves old land (plan 2026-12-23-collab-s2b-needs Task 16)", async () => {
+  const oldDoor = { x: 0, y: 64, z: 0 };
+  const newDoor = { x: 200, y: 64, z: 0 };
+  const listed = async (note: HaulNote | null) => {
+    const runtime = new FakeRuntime();
+    const { mind, action } = scriptedMind();
+    const persona = testPersona();
+    const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+    const work = newWork({ text: "gather wood", requester: null, purpose: null });
+    const signal = new AbortController().signal;
+    const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+    memory.home = { ...homeAt(newDoor), moved: true };
+    // Stored rows: the brain re-reads the store before each decision.
+    runtime.areas = [plotRow(1, "home", oldDoor, persona.username), { ...plotRow(2, "home", newDoor, persona.username), landId: 2 }];
+    const host: DecideStepHost = {
+      options, stack: [work], memory, failedSteps: new FailedSteps(), villageMove: { pendingMove: () => null, moveDone: () => {}, haulNote: () => note, saveHaul: () => {} },
+      settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined,runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
+    };
+    action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } });
+    await decideStep(host, work, await runtime.status());
+    return (action.requests[0] ?? []).map((turn) => turn.content).join("\n").split("\n").find((line) => line.includes('{"skill":"move_things"}'));
+  };
+  const note: HaulNote = { kind: "haul", oldDoor, carried: [], released: { doors: [], centres: [] } };
+  assert.match(await listed(note) ?? "", /your old house \(door 0 64 0\)/u, "the line names the noted old door");
+  assert.equal(await listed(null), undefined, "no old door noted");
 });
 
 test("a member with no house is offered claim_house for the free house it knows; with no village row it is not", async () => {

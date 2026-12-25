@@ -447,16 +447,16 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
   return input.canBreed === true && input.situation === undefined;
 }
 
-/** The skill lines of the animal skills the work system prompt shows: `use_on`, `pen` and `breed`, each only when its flag is true. */
+/** The skill lines the work system prompt shows only when this input's facts call for them (`use_on`, `pen`, `breed`, `wall`, `move_things`), each only when its flag is true. */
 export interface OfferedLines {
   readonly useOn?: boolean;
-  readonly pen?: boolean;
+  readonly pen?: boolean; readonly moveThings?: boolean; // moveThings: the old house's land is left to empty and no situation event decides
   readonly breed?: boolean; readonly askChest?: boolean; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: offered once its chat tier answers (plan 2026-12-23-collab-s2a-chests Task 12)
 }
 
-/** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "wall">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), wall: input.wall !== undefined };
+/** The fact-called skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`, the wall list, the old land). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "wall" | "oldHouseDoor">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined };
 }
 
 /**

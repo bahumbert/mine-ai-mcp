@@ -13,7 +13,7 @@ import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot, ItemCount, Position } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
 
-export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest" | "home_light";
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest" | "old_home" | "home_light";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
 /** One mob-sourced ingredient of a bed's recipe: its count, the first source (`from`) and the first source the bot can hunt now (`hunt`, or null). */
@@ -76,6 +76,10 @@ export interface CaringFacts {
   readonly chest?: ChestFacts | null;
   /** The home's light read (null or absent: no home or no read yet, no need). */
   readonly homeLight?: HomeLightFacts | null;
+  /** A moved home still leaves land of the old house (`oldLand`): the old house's need (absent or false: none). */
+  readonly oldLandLeft?: boolean;
+  /** What the chests known on that land held when last opened, per item (absent or empty: nothing known to be there). */
+  readonly oldThings?: readonly ItemCount[];
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
@@ -88,7 +92,7 @@ export function homeLightUrgency(interiorUncovered: number, areaUncovered: numbe
   if (interiorUncovered > 0) return HOME_LIGHT_URGENCY.inside;
   return areaUncovered > 0 ? HOME_LIGHT_URGENCY.area : 0;
 }
-const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, oldHome: 0.7 /* spec 2026-12-23-collab-s2b-needs D8 */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
 /** The armour slots of the status contract (`ARMOUR_SLOT_NAMES`, `src/actions/view-status/armour-next.ts`; the `armourNext` enum of `status-schema.ts`). */
 const ARMOUR_SLOTS: readonly string[] = ["head", "torso", "legs", "feet"];
 
@@ -263,6 +267,21 @@ const chest: CaringFinder = ({ ownHome, chest: fact, snapshot }) => {
   return [{ kind: "chest", urgency: URGENCY.chest, basic: false, text: `you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; ${chestCraftWords(fact.item, fact.craft)}` }];
 };
 
+/** How many kinds of the old chests' things the need names: the hint's length stays bounded. */
+const OLD_THINGS_NAMED = 3;
+
+/** The old house's words: its things by name, the most first, when a chest there is known to hold some. */
+function oldHomeWords(things: readonly ItemCount[]): string {
+  if (things.length === 0) return "your old house's land is still yours: move_things brings home anything in chests there, then gives the land up";
+  const named = [...things].sort((a, b) => b.count - a.count).slice(0, OLD_THINGS_NAMED).map(({ count, item }) => `${count} ${item}`).join(", ");
+  return `${named}${things.length > OLD_THINGS_NAMED ? " and more" : ""} of yours are still in the chests of your old house: move_things carries a load home`;
+}
+
+/** A moved home whose old house's land is not given up yet. */
+const oldHome: CaringFinder = ({ oldLandLeft, oldThings = [] }) => (oldLandLeft === true
+  ? [{ kind: "old_home", urgency: URGENCY.oldHome, basic: false, text: oldHomeWords(oldThings) }]
+  : []);
+
 /** What the light line offers: the step with the carried light block, or the craft clause when none is carried. The model is never told a spacing. */
 function lightOffer(zone: "interior" | "area", { block, craft }: HomeLightFacts): string {
   return block === null ? craft : `{"skill":"light_zone","zone":"${zone}"} places your ${block.name} (you carry ${block.count})`;
@@ -381,7 +400,7 @@ export function pensLine(pens: readonly KnownPen[], position: Position, now: num
 }
 
 /** Finders in tie-break order. The bed comes before the home: where they tie, the bed text leads the shared house line (bench arm `bed-first`, plan 2026-12-13-l6fix-home-texts Task 2). */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, bed, home, chest, homeLight];
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, bed, home, chest, oldHome, homeLight];
 
 /** Find all needs in tie-break order. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {

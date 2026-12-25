@@ -4,14 +4,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PLOT_CONTACT, plotBox, sharedSide } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
-import { Body } from "../body.ts";
+import { AgentMemory } from "../agent/agent-memory.ts";
+import { GameFacts } from "../agent/game-facts.ts";
+import { prepareGoalInput } from "../agent/goal-input.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
 import { plotStepNotice } from "../land/plot-step-notice.ts";
 import { ownPlots } from "../land/plots.ts";
 import type { KnownFarm } from "../memory.ts";
 import type { HomeRecord, WorkInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
-import { FakeRuntime } from "../testing.ts";
+import { FakeRuntime, testPersona } from "../testing.ts";
+import { homeAt } from "../village/village-fixtures.test.ts";
 import { whenFull } from "./farm-growth.ts";
 import { keptFarmsText } from "./farm-take-up.ts";
 import type { FarmSize } from "./plot.ts";
@@ -338,4 +342,39 @@ test("after a move, beside names no farm of the land left behind: the refusal is
   const result = await farmAs(runtime, { skill: "farm", crop: "wheat_seeds", beside: "17 63 0", side: "east" }, [note(FARM)], { home: () => MOVED });
   assert.equal(detail(result).includes("17 63 0"), false, `no clause names the old farm: ${detail(result)}`);
   assert.deepEqual(writes(runtime, "tend_crops"), [], "the old farm is not tended");
+});
+
+test("a member whose village has a farm it never tended is told of that farm; a mover not moved, a bot in no village and a village with no farm read as before (plan 2026-12-23-collab-s2b-needs Task 17a)", async () => {
+  const persona = testPersona();
+  /** The goal hints of a bot at its house on DOOR, its home plot stored, with the other rows `rows`. */
+  const hints = async (rows: (runtime: FakeRuntime) => readonly ProtectedArea[], home: HomeRecord = homeAt(DOOR)) => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: DOOR };
+    runtime.seedLand({ home: DOOR, owner: persona.username });
+    runtime.areas.push(...rows(runtime));
+    const memory = new AgentMemory({ runtime, log: () => undefined, persona }, new Body(runtime, () => undefined, INSTANT_TYPING));
+    memory.home = home;
+    memory.areas.push(...runtime.areas);
+    const source = { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: persona.username };
+    return (await prepareGoalInput(source, runtime.snapshot, persona, () => 0.5)).opportunities.map((found) => found.text);
+  };
+  const none = await hints(() => []);
+  assert.ok(none.some((text) => text.startsWith("you have no farm yet")), none.join("\n"));
+
+  const member = await hints((runtime) => [theoFarm(runtime, FARM)]);
+  assert.ok(member.includes(`your village has a farm: "Theo"'s, around 17 63 0, 17 blocks away`), member.join("\n"));
+  assert.ok(!member.some((text) => text.startsWith("you have no farm yet")), member.join("\n"));
+
+  // Agreed and not moved: the host's farm row is stored, far off the land of the home it still has.
+  // A village with no farm: the member's home plot, on the same land, is no farm to tell of (its wall line is another).
+  const farmLines = (texts: readonly string[]): string[] => texts.filter((text) => /farm/u.test(text));
+  const noFarm = await hints((runtime) => [{ ...theoFarm(runtime, FARM), label: "Theo's home", plot: { kind: "home", centre: FARM } }]);
+  assert.deepEqual(farmLines(noFarm), farmLines(none), "a village with no farm");
+  // The bot's own farm plot it has no note of is not the village's.
+  assert.deepEqual(await hints((runtime) => { const { village: _village, ...row } = theoFarm(runtime, FARM); return [{ ...row, owner: persona.username }]; }), none, "its own plot, no village");
+  assert.deepEqual(await hints((runtime) => [{ ...theoFarm(runtime, { x: 317, y: 63, z: 0 }), landId: 99 }]), none, "a mover not moved");
+  // Another's farm with no village flag is no village farm, however near.
+  assert.deepEqual(await hints((runtime) => { const { village: _village, ...row } = theoFarm(runtime, FARM); return [row]; }), none, "no village");
+  const away: HomeRecord = { ...homeAt(DOOR), dimension: "the_nether" };
+  assert.deepEqual(await hints((runtime) => [theoFarm(runtime, FARM)], away), await hints(() => [], away), "a home in another dimension");
 });

@@ -4,21 +4,19 @@
 // and empty, the old land is given back (step 4) and the journal gets a `hauled` line and an `old_land_released` line.
 import { z } from "zod";
 import { containerContentSchema } from "#src/actions/use-container/contract.ts";
-import { holds } from "#src/world/chest-owner.js";
 import { placeText } from "#src/world/place-text.js";
 import { insideColumns } from "../../../src/world/plots.ts";
 import { sameDimension as inDimension } from "../land/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
-import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { carried } from "../gathering/stacks.ts";
 import { INVENTORY_SLOTS } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 import type { BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { HaulNote } from "../village/notes.ts";
-import { atDoor, oldLand, releaseOrder } from "../village/old-land.ts";
+import { atDoor, oldLand, readOldChests, releaseOrder } from "../village/old-land.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { releaseArea } from "./protect-area.ts";
 import { storeItems } from "./store-items.ts";
@@ -98,25 +96,10 @@ function haulOf(context: SkillContext): { readonly haul: Haul; readonly oldDoor:
   return { haul, oldDoor: first.oldDoor };
 }
 
-/**
- * The old chests: the containers it knows near each old plot that lie in an old row and are not another owner's, nearest
- * first. Every read must succeed and be complete (it throws otherwise): a cut-short list would miss a chest.
- */
+/** The old chests ({@link readOldChests}), nearest first. */
 async function oldChests(context: SkillContext, old: readonly ProtectedArea[], areas: readonly ProtectedArea[], self: string, from: Position, dimension: string): Promise<KnownContainer[]> {
-  const found = new Map<string, KnownContainer>();
-  for (const area of old) {
-    if (area.plot === undefined) continue;
-    const within = Math.ceil(Math.hypot(area.max.x - area.min.x, area.max.z - area.min.z));
-    const read = await context.runtime.readKnownContainers(self, area.plot.centre, within, dimension);
-    if (!read.complete) throw new Error("the chests on your land could not be read in full");
-    for (const chest of read.values) {
-      if (old.some((box) => holds(box, chest))) found.set(`${chest.x},${chest.y},${chest.z}`, chest);
-    }
-  }
-  const facts = await readChestFacts((sql) => context.runtime.queryBotData(sql), self, dimension);
-  if (facts === null) throw new Error("the claims on your land could not be read");
   const distance = (chest: Position) => Math.hypot(chest.x - from.x, chest.z - from.z);
-  return [...ownChests([...found.values()], facts, plotBoxesIn(areas, dimension))].sort((a, b) => distance(a) - distance(b));
+  return (await readOldChests(context.runtime, old, areas, self, dimension)).sort((a, b) => distance(a) - distance(b));
 }
 
 /** The reads of the trip, before anything is moved: the old chests, or the step's end. */
