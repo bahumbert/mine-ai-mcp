@@ -12,9 +12,11 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { band } from "../relations/score.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
+import type { HelpHost } from "./help.ts";
 import { VillageKnowledge } from "./knowledge.ts";
 import { villageMembers } from "./land.ts";
 import type { NeedEnd, Need } from "./need.ts";
@@ -60,8 +62,29 @@ export function createVillage(
   });
 }
 
+/** What an agent on a board reads to ask its village for help (`help.ts`); none without a board or with relations off. */
+export function createHelpHost(
+  options: Pick<AgentOptions, "villageBoard" | "persona">,
+  memory: Pick<AgentMemory, "areas">,
+  relations: Pick<AgentRelations, "rating"> | null,
+  facts: HelpHost["facts"],
+): HelpHost | undefined {
+  const { villageBoard: board, persona } = options;
+  if (board === undefined || relations === null) return undefined;
+  const self = persona.username;
+  const { score, payBackMinutes, helpQuietMinutes } = persona.settings.relations;
+  return {
+    board, self, facts,
+    members: () => villageMembers(memory.areas, self),
+    bandOf: (name) => band(Math.round(relations.rating(name)), score.bands),
+    tastesOf: (name) => board.cardOf(self, name)?.tastes,
+    bounds: { answerMs: score.requestAnswerMinutes * MINUTE_MS, startMs: payBackMinutes * MINUTE_MS, quietMs: helpQuietMinutes * MINUTE_MS },
+  };
+}
+
 /** The dimension before any status was read: the one a bot with no home is taken to be in. */
 const FIRST_DIMENSION = "minecraft:overworld";
+const MINUTE_MS = 60_000;
 
 /** What a line being sent says about the move: the words to say (none when it is not sent) and whether it goes by whisper. */
 export interface VillageLine {

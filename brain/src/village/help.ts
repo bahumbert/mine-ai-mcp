@@ -34,7 +34,8 @@ const MINUTE_MS = 60_000;
 const NOT_OWN_GOAL = "ask_help is only for a goal of your own: go on without it.";
 
 const failed = (detail: string): SkillResult => ({ status: "failed", detail });
-const quoted = (names: readonly string[]): string => names.map((name) => JSON.stringify(name)).join(" and ");
+/** Names as a result reads them: each quoted, joined with "and". */
+export const quoted = (names: readonly string[]): string => names.map((name) => JSON.stringify(name)).join(" and ");
 
 /**
  * The members to ask for work of `activity`: on this board, in the game, not in this bot's dislike or enemy band, and

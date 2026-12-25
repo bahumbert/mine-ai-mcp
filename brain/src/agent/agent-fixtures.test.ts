@@ -8,6 +8,7 @@ import type { Heard } from "../inbox.ts";
 import { BodyDown } from "../runtime-client.ts";
 import type { PersonaOverrides } from "../testing-model.ts";
 import { OtherAgents } from "../other-agents.ts";
+import type { HelpHost } from "../village/help.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -93,7 +94,7 @@ export const TRADE_STEP_HOOKS = {
  * controller is the work's while it runs. `events` collects the brain's journal; `journal` is also called with each event when given.
  * `host` adds to what it reads of its agent (the village, say).
  */
-export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void, host: { readonly village?: { tellIfPlotsChanged(): void } } = {}) {
+export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void, host: { readonly village?: { tellIfPlotsChanged(): void }; readonly help?: HelpHost } = {}) {
   const events: BrainEvent[] = [];
   const options: AgentOptions = { runtime, persona: testPersona(persona), mind,
     otherAgents: others(), log: () => {}, journal: (event) => { events.push(event); journal?.(event); } };

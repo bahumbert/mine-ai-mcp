@@ -23,6 +23,8 @@ import { herdsOf, learnHerd } from "./herd-store.ts";
 import { StepRunner } from "./step-runner.ts";
 import { stepRunnerFor, TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
 import type { ExploreOutcome, SkillContext } from "../skills.ts";
+import { VillageBoard } from "../village/board.ts";
+import type { HelpHost } from "../village/help.ts";
 import { neededWork, pushSituation } from "./stack.ts";
 import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
@@ -1206,4 +1208,31 @@ test("after a restart the lead's age comes from the stored time", async () => {
   const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
   const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
   assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 12 -16, 20 blocks away, 44 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+});
+
+test("ask_help through the step runner posts a need for an own goal, and is refused for an order, an errand, a hand-off and a situation", async () => {
+  const runtime = new FakeRuntime();
+  runtime.blockTags = { spruce_log: ["logs"] };
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 3, y: 64, z: 0 } }] };
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => {} });
+  board.join("Ayla", {});
+  board.join("Theo", {});
+  const help: HelpHost = {
+    board, self: "Ayla", facts: new GameFacts(runtime, () => undefined), bounds: { answerMs: 60_000, startMs: 60_000, quietMs: 60_000 },
+    members: () => ["Theo"], bandOf: () => "neutral", tastesOf: () => ({ loves: ["woodcutting"], likes: [], dislikes: [], hates: [] }),
+  };
+  const { runner } = stepRunnerFor(runtime, testPersona(), undefined, undefined, { help });
+  const ask: Step = { skill: "ask_help", items: [{ item: "spruce_log", count: 8 }], say: "Logs, please?" };
+  const send = async (work: Work) => (await runner.runChosenStep(work, decision(ask), await runtime.status())).result;
+  const own = { text: "get logs", requester: null, purpose: null };
+  const refused = { status: "failed", detail: "ask_help is only for a goal of your own: go on without it." };
+  const handoff = { tradeId: "t1", partner: "Theo", kind: "give" } as unknown as NonNullable<Work["objective"]["handoff"]>;
+  assert.deepEqual(await send(newWork({ ...own, requester: "Steve" })), refused, "order");
+  assert.deepEqual(await send(newWork({ ...own, errand: { needId: "n9", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } })), refused, "errand");
+  assert.deepEqual(await send(newWork({ ...own, handoff })), refused, "hand-off");
+  const situation = { info: { kind: "night" }, order: null, told: false } as unknown as SituationState;
+  assert.deepEqual(await send(pushSituation([newWork(own)], situation, "night", decision(ask))), refused, "situation");
+  assert.equal(board.openNeed("Ayla", "woodcutting"), null);
+  assert.equal((await send(newWork(own))).status, "done");
+  assert.deepEqual(board.openNeed("Ayla", "woodcutting")?.to, ["Theo"]);
 });

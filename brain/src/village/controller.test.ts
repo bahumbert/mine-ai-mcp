@@ -3,10 +3,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
+import { GameFacts } from "../agent/game-facts.ts";
 import type { ChatDecision } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
-import type { Position } from "../runtime-client.ts";
-import { answerOnly } from "./controller.ts";
+import type { Position, ProtectedArea } from "../runtime-client.ts";
+import { FakeRuntime, testPersona } from "../testing.ts";
+import { answerOnly, createHelpHost } from "./controller.ts";
 import type { NeedDraft } from "./need.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 
@@ -456,4 +458,29 @@ test("position gives the bot's last status position with its dimension, and null
   assert.equal(ayla.controller.position(), null);
   ayla.controller.saw({ ...ayla.snapshot(), position: { x: 5, y: 70, z: -2 }, dimension: "minecraft:the_nether" });
   assert.deepEqual(ayla.controller.position(), { x: 5, y: 70, z: -2, dimension: "minecraft:the_nether" });
+});
+
+test("the help host of an agent reads the members, bands and told tastes as they are now, with its bounds; none without a board or relations", () => {
+  const world = new World(["Ayla", "Dirk"]);
+  const persona = testPersona();
+  const memory = { areas: [] as ProtectedArea[] };
+  const runtime = new FakeRuntime();
+  const facts = new GameFacts(runtime, () => undefined);
+  const relations = { rating: (name: string) => (name === "Dirk" ? -30 : 0) };
+  const options = { persona, villageBoard: world.board };
+  assert.equal(createHelpHost({ persona }, memory, relations, facts), undefined, "no board");
+  assert.equal(createHelpHost(options, memory, null, facts), undefined, "relations off");
+  const host = createHelpHost(options, memory, relations, facts)!;
+  assert.deepEqual([host.self, host.board === world.board, host.facts === facts], [persona.username, true, true]);
+  assert.deepEqual(host.members(), []);
+  runtime.seedLand({ home: DIRK_DOOR, owner: "Dirk" });
+  memory.areas = runtime.areas.map((area) => ({ ...area, village: true }));
+  assert.deepEqual(host.members(), ["Dirk"], "a member written after the host was made");
+  assert.deepEqual([host.bandOf("Dirk"), host.bandOf("Tom")], ["dislike", "neutral"]);
+  assert.equal(host.tastesOf("Dirk"), undefined, "none told");
+  const tastes: Preferences = { loves: ["woodcutting"], likes: [], dislikes: [], hates: [] };
+  world.board.tell("Dirk", persona.username, { owner: "Dirk", dimension: DIM, door: DIRK_DOOR, temporary: false, houses: [], plots: [], tastes });
+  assert.deepEqual(host.tastesOf("Dirk"), tastes);
+  const { score, payBackMinutes, helpQuietMinutes } = persona.settings.relations;
+  assert.deepEqual(host.bounds, { answerMs: score.requestAnswerMinutes * MINUTE, startMs: payBackMinutes * MINUTE, quietMs: helpQuietMinutes * MINUTE });
 });

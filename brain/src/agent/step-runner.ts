@@ -31,6 +31,8 @@ import { censusNow } from "./pen-census.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import { LandSurvey } from "../land/survey.ts";
 import { penForStep } from "../skills/pen-choice.ts";
+import { helpNotice, isOwnGoal } from "../village/help-notice.ts";
+import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
@@ -64,6 +66,8 @@ interface StepRunnerHost {
   readonly lastHeard: ReadonlyMap<string, number>;
   /** Its relations and trades; null when `settings.relations.enabled` is false. */
   readonly relations: AgentRelations | null;
+  /** The village it asks for help (`village/help.ts`); absent: none. */
+  readonly help?: HelpHost;
   /** Its part in a village move: after a farm step the members are told a farm or pen it added or released. */
   readonly village?: { tellIfPlotsChanged(): void } | null;
   /** Its village agreement, whose pending move a build and a claim read (`village/move.ts`); null or absent: none. */
@@ -100,6 +104,11 @@ function chestContext(host: StepRunnerHost): Pick<SkillContext, "chestBoard" | "
   if (chestBoard === undefined || host.relations === null) return {};
   const { recordOwnWhisper } = host.relations;
   return { chestBoard, ...(recordOwnWhisper !== undefined && { recordOwnWhisper }) };
+}
+
+/** What `ask_help` needs: the village to ask, and whether the goal is the bot's own. Left out with no village. */
+function helpContext(host: StepRunnerHost, work: Work): Pick<SkillContext, "help" | "ownObjective"> {
+  return host.help === undefined ? {} : { help: host.help, ownObjective: isOwnGoal(work) };
 }
 
 /**
@@ -203,9 +212,7 @@ export class StepRunner {
     try {
       const canStart = work.situation?.canStart;
       if (work.situation !== null) delete work.situation.canStart;
-      // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
-      const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await withMaterialsKept(options.runtime, held, () => runStep(decision.step, context));
+      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await this.answerOrRun(work, decision.step, context, snapshot);
       after = await options.runtime.status().then((current) => this.recordReading(current), () => null);
       // A step that sent no action (a wait) has no cancelled action to betray a death: only its last read can.
       if (after !== null && actions.length === 0) death.sample(after);
@@ -244,6 +251,16 @@ export class StepRunner {
       ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }) };
     this.lives.set(run, life);
     return run;
+  }
+
+  /** Runs the step, unless the help offer answers it instead (`village/help-notice.ts`): then nothing runs. */
+  private async answerOrRun(work: Work, step: Step, context: SkillContext, snapshot: BotSnapshot): Promise<SkillResult> {
+    // Asked here, with the step on the body, so that a stop or an order during its reads ends the step.
+    const notice = await helpNotice(this.host, work, step, snapshot, context);
+    if (notice !== null) return { status: "done", detail: notice, told: true };
+    // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
+    const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
+    return withMaterialsKept(this.host.options.runtime, held, () => runStep(step, context));
   }
 
   /**
@@ -345,7 +362,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...chestContext(this.host), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
+      ...chestContext(this.host), ...helpContext(this.host, work), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       homeLightStale: () => memory.markHomeLightStale(),

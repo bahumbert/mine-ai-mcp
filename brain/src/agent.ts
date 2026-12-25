@@ -52,7 +52,7 @@ import { newWork, type Work } from "./agent/work.ts";
 import { DEFAULT_POLL_MS, STARTUP_RETRY_MS } from "./agent/loop-limits.ts";
 import { annotateLine, rememberLine, rememberOwnLine } from "./agent/chat-history.ts";
 import { endTalkNow } from "./agent/end-talk.ts";
-import { createVillage, type VillageController } from "./village/controller.ts";
+import { createHelpHost, createVillage, type VillageController } from "./village/controller.ts";
 
 export type { AgentOptions };
 
@@ -214,7 +214,7 @@ export class Agent {
       startStep: (work, controller, step) => this.startStep(work, controller, step),
       endStep: (work, controller) => this.endStep(work, controller),
       combatStance: this.stanceKeeper,
-      village: this.village, villageMove: this.village,
+      village: this.village, villageMove: this.village, help: createHelpHost(options, this.memory, this.relations, this.facts),
     });
     this.rooms = new RoomSurvey({ survey: this.runner.landSurvey, runtime: options.runtime, self: options.persona.username, soil: this.soil, signal: () => this.runSignal, log: (line) => options.log(line) });
     this.ownObjective = {

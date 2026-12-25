@@ -46,6 +46,16 @@ export async function chestsHolding(runtime: BotRuntime, self: string | null, it
   return usable.slice(0, CHEST_STOCK_ROWS);
 }
 
+/**
+ * What `self` may take of `items` from chests: its own known chests ({@link chestsHolding}), and what `loans` lend it up to
+ * their grants. A chest's item is one row, the bot's own when it is both.
+ */
+export async function takeableStock(runtime: BotRuntime, self: string | null, loans: ReadonlyMap<string, ChestLoan>, items: readonly string[], near: Position, dimension: string): Promise<readonly HeldStock[]> {
+  const own = await chestsHolding(runtime, self, items, near, dimension, lentChestKeys(loans));
+  const lent = self === null || loans.size === 0 ? [] : lentStock(loans, items, near, await grantsLeft(runtime, self, [...loans.keys()]));
+  return [...own, ...lent.filter((row) => !own.some((mine) => chestKey(mine) === chestKey(row) && mine.item === row.item))];
+}
+
 /** One row of the stock read (`x, y, z, block name, item, count`) as a {@link HeldStock}, its distance from `near`. */
 function stockRow(row: readonly (string | number | null)[], near: Position): HeldStock {
   const [x, y, z] = [Number(row[0]), Number(row[1]), Number(row[2])];

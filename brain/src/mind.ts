@@ -247,6 +247,8 @@ export interface Objective {
   readonly handoff?: Handoff;
   /** Taken from a line whose propose or accept was refused: its gives to the requester are refused (spec 2026-11-08-trading-p2-fixes D2). */
   readonly tradeCameToNothing?: true;
+  /** A village need this bot said yes to (collaboration S2b, spec D5): what to get and whom to give it. */
+  readonly errand?: { readonly needId: string; readonly poster: string; readonly items: readonly ItemCount[] };
 }
 
 /** One step already taken for the current objective, as the work tier sees it. */

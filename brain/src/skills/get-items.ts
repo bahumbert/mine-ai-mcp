@@ -1,6 +1,6 @@
 // Getting items like a player (get_items): the known chests first, then the gathering engine, then the walk back to where it started.
 import { describeMaterials } from "../building/blueprint.ts";
-import { chestKey, chestNote, chestsHolding, fartherChests, grantsLeft, lentChestKeys, lentStock, loansIn, nextChestStop, takeFromChests, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
+import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { recordLentTake } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units, withMaterialsKept } from "../gathering/gather-materials.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
@@ -67,11 +67,9 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
   const names = items.map(({ item }) => item);
   const board = context.chestBoard;
   const loans = options.fromChests === true && self !== null && board !== undefined ? loansIn(board, self, before.dimension) : new Map<string, ChestLoan>();
-  const own = options.fromChests === true ? await chestsHolding(context.runtime, self, names, before.position, before.dimension, lentChestKeys(loans)) : [];
-  // The chests the loans lend, each count capped at what the grant rows still allow (spec D1, D6).
-  const lent = self === null || loans.size === 0 ? [] : lentStock(loans, names, before.position, await grantsLeft(context.runtime, self, [...loans.keys()]));
-  const stock = [...own, ...lent.filter((row) => !own.some((mine) => chestKey(mine) === chestKey(row) && mine.item === row.item))];
-  const lenders = [...new Set(lent.flatMap((row) => row.owner === undefined ? [] : [row.owner]))];
+  // The bot's own chests, and the lent ones capped at what the grant rows still allow (spec D1, D6).
+  const stock = options.fromChests === true ? await takeableStock(context.runtime, self, loans, names, before.position, before.dimension) : [];
+  const lenders = [...new Set(stock.flatMap((row) => row.owner === undefined ? [] : [row.owner]))];
   // The grants read now: each stop and the note are planned from what the grant rows allow at that moment.
   const grantsNow = async (): Promise<Map<string, number>> => self === null || lenders.length === 0 ? new Map<string, number>() : grantsLeft(context.runtime, self, lenders);
   // One stop per call, planned from what is still short and the grants left now: a chest that gave less than its stock said leaves the rest to the next (takeFromChests asks again).

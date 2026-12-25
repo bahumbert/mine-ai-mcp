@@ -15,6 +15,8 @@ import { ROOM_PLACES } from "./land/places.ts";
 import { withMoveRoom } from "./village/move.ts";
 import { acceptHint, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
 import { findOpportunities } from "./opportunities.ts";
+import { offerText, openNeedText } from "./village/help-notice.ts";
+import type { Need } from "./village/need.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
 
@@ -433,6 +435,24 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
   assert.match(fitted.text, /You lent "Ayla_the_builder" 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from your chests, not yet taken/u, "the grant line's wording");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
   console.log(`chat worst with village, both chest lines and a need: ${fitted.estimated}/${room("chat")}, shrunk ${fitted.shrunk.join(", ") || "nothing"}`);
+});
+
+test("the worst answer of a fetch that is not run, the ask_help offer and the open need, reaches the next work prompt whole (16-character names, 21-character items)", () => {
+  const names = ["Ayla_the_builder", "Theo_the_builder"];
+  const wanted = [{ item: "stripped_dark_oak_log", count: 1_024 }, { item: "stripped_pale_oak_log", count: 1_024 }];
+  const offered = offerText({ activity: "woodcutting", feeling: "dislikes", helpers: [{ name: names[0]!, feeling: "loves" }, { name: names[1]!, feeling: "likes" }], wanted });
+  const need: Need = {
+    id: "n1", poster: "Player4", items: wanted.map(({ item }) => ({ item, count: 64 })), activity: "woodcutting", to: names, bounds: { answerMs: 1, startMs: 1, quietMs: 1 },
+    postedAt: 0, taker: names[0]!, takenAt: 0, startedAt: null, progressAt: null, high: 0, taken: [], received: [], holding: false, heldSince: null,
+  };
+  for (const detail of [offered, openNeedText(need, 999 * 60_000)]) {
+    assert.match(detail, /^not started: .*stripped_dark_oak_log/u);
+    const worst = workWorst();
+    const input = { ...worst, steps: [...worst.steps, { step: "get_items 1024 stripped_dark_oak_log, 1024 stripped_pale_oak_log", outcome: "done" as const, detail, told: true as const }] };
+    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+    assert.ok(fitted.text.includes(detail), detail);
+    assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  }
 });
 
 /** The worst chat input of a village: 16-character names, both chest lines and a need of two long items (spec S4 "Prompt cost"). */
