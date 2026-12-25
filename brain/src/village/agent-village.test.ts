@@ -83,6 +83,10 @@ async function pair(t: Context, dirkFeels: number, dirk: ResidentSpec = {}) {
 /** Dirk's model answering the offer: on an `ignore` route it reads the line as another's and says nothing. */
 const reply = (action: Action, route: "ignore" | "talk" | "act") => ({ ...(route === "ignore" ? { spoken_to: ["Vex"], say: "" } : { spoken_to: ["Dirk"], say: "Alright then." }), route, request: route === "act" ? "give me bread" : "", village: { action } });
 const SILENT = { spoken_to: ["Vex"], say: "", route: "ignore", request: "" };
+const whisperedTo = (bot: Resident, to: string) => bot.runtime.submitted.flatMap((sent) => sent.tool === "send_message" && sent.input.to === to ? [sent.input.message] : []);
+/** The bot is done with a line it says nothing to. */
+const saidNothing = (bot: Resident) => until(() => bot.logs.some((line) => line.endsWith(`say ""`)));
+const notedPending = (bot: Resident) => bot.runtime.notes.some((note) => note.context.includes(`"pending":{`));
 
 /** Both sides ended the offer as `action` says, and no order was taken from the line. */
 async function ends(action: Action, ayla: Resident, dirk: Resident) {
@@ -271,6 +275,76 @@ for (const feels of [-40, 0]) {
   });
 }
 
+// A yes the code refuses (plan 2026-12-23-collab-s1-move-in Task 5d): Dirk has no signed home, so it cannot host Ayla.
+test("a yes said twice to an offer the code refuses is never said, and the offer ends refused", async (t) => {
+  const { ayla, dirk } = await pair(t, 70, { door: undefined });
+  const offer = await proposes(ayla, "Dirk", "me");
+  dirk.chat.reply(reply("accept", "talk"), reply("accept", "talk"));
+  dirk.runtime.inbox.push(offer);
+  await ends("refuse", ayla, dirk);
+  await saidNothing(dirk);
+  assert.deepEqual(dirk.runtime.said, []);
+  assert.equal(dirk.chat.requests.length, 2);
+  assert.deepEqual([notedPending(ayla), notedPending(dirk)], [false, false]);
+});
+
+test("a yes to an offer the code refuses, then a reply that cannot be read: nothing is said and the offer stays open", async (t) => {
+  const { board, ayla, dirk } = await pair(t, 70, { door: undefined });
+  const offer = await proposes(ayla, "Dirk", "me");
+  dirk.chat.reply(reply("accept", "talk"), "no", "no", "no");
+  dirk.runtime.inbox.push(offer);
+  await until(() => dirk.logs.some((line) => line.startsWith("chat tier failed")));
+  assert.deepEqual(dirk.runtime.said, []);
+  assert.deepEqual(villageEvents(ayla), ["proposed"]);
+  assert.notEqual(board.offerBetween("Ayla", "Dirk"), null);
+});
+
+test("a yes to an offer cancelled while the model thinks is never said", async (t) => {
+  const { board, ayla, dirk } = await pair(t, 70);
+  const offer = await proposes(ayla, "Dirk");
+  const release = dirk.chat.hold();
+  dirk.chat.reply(reply("accept", "talk"), reply("accept", "talk"));
+  dirk.runtime.inbox.push(offer);
+  await until(() => dirk.chat.requests.length === 1);
+  board.end(board.offerBetween("Ayla", "Dirk")!.id, "Ayla", "cancelled");
+  release();
+  await saidNothing(dirk);
+  assert.deepEqual(dirk.runtime.said, []);
+  assert.deepEqual(villageEvents(dirk), ["cancelled"]);
+  assert.deepEqual([notedPending(ayla), notedPending(dirk)], [false, false]);
+});
+
+test("a yes the code refuses on a superseded line ends the offer refused and says nothing", async (t) => {
+  const { ayla, dirk } = await pair(t, 70, { door: undefined });
+  const offer = await proposes(ayla, "Dirk", "me");
+  const release = dirk.chat.hold();
+  dirk.chat.reply(reply("accept", "talk"), reply("accept", "talk"), SILENT);
+  dirk.runtime.inbox.push(offer);
+  await until(() => dirk.chat.requests.length === 1);
+  dirk.runtime.inbox.push(whisper("Ayla", "and bring your things"));
+  await until(() => dirk.runtime.inbox.length === 0);
+  release();
+  await ends("refuse", ayla, dirk);
+  assert.ok(dirk.events.some((event) => event.kind === "chat" && event.superseded), "the first line was superseded");
+  assert.match(dirk.chat.requests[1]?.at(-1)?.content ?? "", /"accept" cannot be done: /u, "the superseded line's yes was sent back");
+  assert.deepEqual(dirk.runtime.said, []);
+});
+
+test("a yes whose move lapses after the reply is read is never said", async (t) => {
+  const { ayla, dirk } = await pair(t, 70);
+  const offer = await proposes(ayla, "Dirk", "me");
+  // Ayla, the mover, is a member of a village by the time Dirk answers: the proposer lapses its own offer.
+  const tomsHome = plotRow(900, "home", { x: 21, y: 64, z: 0 }, "Tom", { village: true });
+  ayla.runtime.areas.push(tomsHome);
+  ayla.agent["memory"].areas.push(tomsHome);
+  dirk.chat.reply(reply("accept", "talk"));
+  dirk.runtime.inbox.push(offer);
+  await saidNothing(dirk);
+  assert.deepEqual(dirk.runtime.said, []);
+  assert.deepEqual(villageEvents(ayla), ["proposed", "lapsed"]);
+  assert.equal(dirk.chat.requests.length, 1, "the read found nothing wrong");
+});
+
 test("after an agreement and the house sign, no second move of either side is offered or accepted", async (t) => {
   const board = newBoard();
   const names = ["Ayla", "Dirk", "Tom"];
@@ -285,9 +359,13 @@ test("after an agreement and the house sign, no second move of either side is of
   await until(() => villageEvents(dirk).includes("accepted"));
   // Before the house is signed, Ayla waits on it: a third bot's proposal to move beside it is refused.
   const early = await proposes(tom, "Ayla", "me");
-  ayla.chat.reply({ spoken_to: ["Tom"], say: "Sure.", route: "talk", request: "", village: { action: "accept" } });
+  ayla.chat.reply(
+    { spoken_to: ["Tom"], say: "Sure.", route: "talk", request: "", village: { action: "accept" } },
+    { spoken_to: ["Tom"], say: "Not while I wait for Dirk, Tom.", route: "talk", request: "", village: { action: "refuse" } },
+  );
   ayla.runtime.inbox.push(early);
-  await until(() => villageEvents(ayla).includes("refused"));
+  await until(() => villageEvents(ayla).includes("refused") && whisperedTo(ayla, "Tom").length > 0);
+  assert.deepEqual(whisperedTo(ayla, "Tom"), ["Not while I wait for Dirk, Tom."]);
   assert.ok(ayla.events.some((event) => event.kind === "village" && "partner" in event && event.detail === "you are waiting on another move: answer or end it first"));
   // Dirk's house is built and signed beside Ayla's: Ayla sees the sign, and neither side is offered a move again.
   const door = { x: 21, y: 64, z: 0 };

@@ -53,11 +53,12 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const chat = await decideHeard(host, message, heard, heardAt, talkedTo, named);
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
-  const { decision, snapshot, checked, conversation, seenOfferId, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const { decision: read, snapshot, checked, conversation, seenOfferId, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
   // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer, chest ask, need or vote.
-  await host.relations?.answered(decision, message.username);
-  await host.village?.answer(decision, message.username, villageSeenOfferId, snapshot);
+  await host.relations?.answered(read, message.username);
+  // As it goes on from here: an accept the village code does not agree is said as nothing.
+  const decision = await host.village?.answer(read, message.username, villageSeenOfferId, snapshot) ?? read;
   const errand = answerNeed(host.help, decision.help, need, log);
   if (errand !== null) takeErrand(host, errand);
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.

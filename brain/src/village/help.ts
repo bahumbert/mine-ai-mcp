@@ -116,6 +116,7 @@ async function whisperEach(context: SkillContext, host: HelpHost, need: { id: st
       if (said.status !== "succeeded") continue;
       sent.push(name);
       context.recordOwnWhisper?.(say, name);
+      context.tellCard?.(name);
     }
   } finally {
     host.board.whispered(need.id, sent);

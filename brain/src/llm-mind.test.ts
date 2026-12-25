@@ -2462,3 +2462,102 @@ test("a vote answer on a reply held as for someone else comes back on the held r
   const decision = await mind.chat({ ...input, message: { ...input.message, message: "Ayla, can I live by your village?", addressed: true } }, signal);
   assert.deepEqual([decision.route, decision.to, decision.vote], ["ignore", ["Player3"], "no"]);
 });
+
+// A yes the code would not agree (plan 2026-12-23-collab-s1-move-in Task 5d): sent back once with the reason, and never said.
+const NO_SIGN = "the host has no signed home: it needs a sign first";
+const refusedOffer = (village: Partial<NonNullable<ChatInput["village"]>> = {}): ChatInput => ({
+  ...chatInput("Ayla, shall we live together?"),
+  village: { facts: "Living together.", offered: true, proposer: "Steve", mover: "me", seenOfferId: "o1", acceptProblem: () => NO_SIGN, ...village },
+});
+const noOfferShown = (village: Partial<NonNullable<ChatInput["village"]>> = {}): ChatInput => refusedOffer({ offered: false, seenOfferId: undefined, ...village });
+const YES = { say: "Yes, let us.", route: "talk", request: "", village: { action: "accept" } };
+const NOT_YET = { say: "I cannot yet, Steve.", route: "talk", request: "", village: { action: "refuse" } };
+
+async function answered(input: ChatInput, ...replies: (string | object)[]) {
+  const { chat, mind } = scriptedMind();
+  chat.reply(...replies);
+  const decision = await mind.chat(input, signal);
+  return { decision, requests: chat.requests };
+}
+
+test("a yes the code refuses is sent back once with the reason, and the model's refusal is said", async () => {
+  const { decision, requests } = await answered(refusedOffer(), YES, NOT_YET);
+  assert.equal(requests.length, 2);
+  const back = requests[1]?.at(-1)?.content ?? "";
+  assert.ok(back.includes(NO_SIGN) && back.includes(`"refuse"`), back);
+  // True on every path: an older move with the speaker may stand, so it never says that nothing is agreed.
+  assert.match(back, /That accept agrees nothing, so do not say yes\./u);
+  assert.deepEqual([decision.say, decision.village, decision.acceptRefused], ["I cannot yet, Steve.", { action: "refuse" }, NO_SIGN]);
+});
+
+test("a refused yes on a line that also answers a need or a vote is sent back before that answer returns", async () => {
+  const need = { from: "Steve", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "neutral", mine: "neutral", held: 0 } as const;
+  for (const [name, shown, answer] of [["help", { need }, { help: "yes" }], ["vote", { vote: askedVote }, { vote: "yes" }]] as const) {
+    const { decision, requests } = await answered({ ...refusedOffer(), ...shown }, { ...YES, ...answer }, { ...NOT_YET, ...answer });
+    assert.equal(requests.length, 2, name);
+    assert.equal(decision.say, NOT_YET.say, name);
+  }
+});
+
+for (const [name, second] of [["the yes again", YES], ["a yes in words with no village field", { say: "Yes!", route: "talk", request: "" }]] as const) {
+  test(`a second reply with ${name} is said as nothing and refuses the offer, with no third call`, async () => {
+    const { decision, requests } = await answered(refusedOffer(), YES, second, second);
+    assert.equal(requests.length, 2);
+    assert.deepEqual([decision.say, decision.village, decision.acceptRefused], ["", { action: "refuse" }, NO_SIGN]);
+  });
+}
+
+test("a line said as nothing loses its ask, its goodbye and its trade with it", async () => {
+  const input: ChatInput = {
+    ...refusedOffer(),
+    relations: { block: "", tradeOn: true },
+    conversation: { kind: "chance", others: ["Steve"], opener: "Steve", topic: "", planned: null, lines: 3, minutes: 1, iAmOpener: false, sayGoodbye: false, lastGists: [] },
+  };
+  const all = { ...YES, asks_of: ["Steve"], asks_what: "bread", trade: { action: "propose", give: [{ item: "bread", count: 1 }], first: "me" }, close: true };
+  const { decision } = await answered(input, all, all);
+  assert.deepEqual([decision.say, decision.asksOf, decision.asksWhat, decision.close, decision.trade], ["", undefined, undefined, undefined, undefined]);
+});
+
+test("with no offer shown a yes is sent back naming propose: a proposal is said, a second yes is not", async () => {
+  const proposing = { say: "Shall we?", route: "talk", request: "", village: { action: "propose" } };
+  const asked = await answered(noOfferShown(), YES, proposing);
+  const back = asked.requests[1]?.at(-1)?.content ?? "";
+  assert.ok(back.includes(`"propose"`), back);
+  assert.deepEqual([asked.decision.say, asked.decision.village, asked.decision.acceptRefused], ["Shall we?", { action: "propose" }, undefined]);
+  const insisted = await answered(noOfferShown(), YES, YES);
+  assert.deepEqual([insisted.decision.say, insisted.decision.acceptRefused, insisted.requests.length], ["", undefined, 2]);
+  const refused = await answered(noOfferShown(), YES, NOT_YET);
+  assert.deepEqual([refused.decision.say, refused.decision.village], ["I cannot yet, Steve.", { action: "refuse" }]);
+});
+
+test("a second reply that cannot be read drops the line, as any unreadable reply does", async () => {
+  await assert.rejects(answered(refusedOffer(), YES, "no", "no", "no"), /LLM_BAD_REPLY/u);
+});
+
+test("the code is told whether the yes is about something else: a trade or an order", async () => {
+  for (const [name, reply, expected] of [
+    ["plain", {}, false],
+    ["act", { route: "act", request: "fetch wood", starts_now: true }, true],
+    ["later", { route: "later", request: "fetch wood" }, true],
+    ["trade", { trade: { action: "propose", give: [{ item: "bread", count: 1 }], first: "me" } }, true],
+  ] as const) {
+    const seen: boolean[] = [];
+    const input = { ...refusedOffer({ acceptProblem: (aboutElse) => { seen.push(aboutElse); return null; } }), relations: { block: "", tradeOn: true } };
+    await answered(input, { ...YES, ...reply });
+    assert.deepEqual(seen, [expected], name);
+  }
+});
+
+// Guards. Mutants each must catch: every accept is sent back; the non-blank "say" condition dropped; any village action checked.
+for (const [name, input, reply] of [
+  ["the code finds no problem", refusedOffer({ acceptProblem: () => null }), YES],
+  ["the input carries no check", refusedOffer({ acceptProblem: undefined }), YES],
+  ["the yes has nothing to say", refusedOffer(), { ...YES, say: "" }],
+  ["the reply refuses", refusedOffer(), NOT_YET],
+] as const) {
+  test(`one call, and the reply stands, when ${name}`, async () => {
+    const { decision, requests } = await answered(input, reply, reply);
+    assert.equal(requests.length, 1);
+    assert.deepEqual([decision.say, decision.village, decision.acceptRefused], [reply.say, reply.village, undefined]);
+  });
+}

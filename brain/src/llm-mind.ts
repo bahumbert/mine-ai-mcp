@@ -11,6 +11,7 @@ import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { describeGist, describeOpening,gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { askFieldsInstructions, parseAsks, parseGistPartners, tradeInstructions } from "./relations/prompts.ts";
+import { AcceptHold } from "./village/answer-line.ts";
 import { villageInstructions } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
@@ -135,13 +136,14 @@ export class LlmMind implements Mind {
     const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
     let capSentBack = false;
     const typeHold = new MessageTypeHold();
+    const acceptHold = new AcceptHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
     // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
     // (review 2026-10-19: the greeting the nearest bot claimed went unanswered by all after one send-back).
     let claimed: boolean | undefined;
     const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
-    return this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true, input.village !== undefined), parts, signal, (json) => {
+    const decision = await this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true, input.village !== undefined), parts, signal, (json): ChatDecision => {
       const reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
       // Not addressed and no conversation going on: hers only when read as spoken to everyone around, and not when the
@@ -165,6 +167,8 @@ export class LlmMind implements Mind {
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
       const notHers = !speaksToHer && answersShownQuestion(input, reply) ? to : listenerHold.check(reply.route, to, speaksToHer); // an answer to a shown question is held as it reads, never sent back for that
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
+      const refusedYes = acceptHold.check(input, reply);
+      if (refusedYes !== null) throw new SendBack(refusedYes, "accept-refused");
       // A "help" or "vote" answer is no order (specs 2026-12-23-collab-s2b-needs D5, -s4-votes D3): no order check sends it back or drops it; the agent drops what else it says to do.
       if (answerFields(input, reply).help !== undefined || answerFields(input, reply).vote !== undefined) return chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
@@ -187,6 +191,7 @@ export class LlmMind implements Mind {
       if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
       return withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
     }, { line: { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" } });
+    return acceptHold.apply(decision);
   }
 
   /** Send-back keys already used per objective: a repeat step's label, "done after part" (work-send-backs.ts), a notice. */

@@ -6,6 +6,7 @@ import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
+import { acceptProblem, answerOnly, unsaid } from "./answer-line.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { EngineSettings } from "../engine-settings.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
@@ -81,19 +82,7 @@ export interface VillageLine {
   readonly asking?: Promise<void>;
 }
 
-/**
- * The reply to an open offer is an answer, not an order: its `act`/`later` route, the request and the trade are dropped
- * (logged); its words are sent as any line's. Any other reply is returned as it is.
- */
-export function answerOnly(decision: ChatDecision, village: ChatInput["village"], log: (line: string) => void): ChatDecision {
-  const action = decision.village?.action;
-  if (village?.offered !== true || village.seenOfferId === undefined || (action !== "accept" && action !== "refuse")) return decision;
-  const order = decision.route === "act" || decision.route === "later";
-  if (!order && decision.trade === undefined && decision.request === "") return decision;
-  log(`the line answers the village offer (${action}): its ${order ? "request" : "trade"} is not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, ...rest } = decision;
-  return { ...rest, route: order ? "talk" : decision.route, request: "" };
-}
+export { answerOnly };
 
 /** One bot's village part: it joins the board as its peer (see the file's note). */
 export class VillageController implements VillagePeer {
@@ -121,7 +110,7 @@ export class VillageController implements VillagePeer {
     this.rows = new VillageRows(deps, () => this.tellMembers());
     this.joins = new JoinVotes({
       deps, knows: this.knows, online: () => this.online, note: () => this.state,
-      agree: (offer) => this.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
+      agree: (offer) => this.agree(offer), told: (names) => this.told(names), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
@@ -143,7 +132,15 @@ export class VillageController implements VillagePeer {
   /** The village field of a chat call answering `speaker`: absent when nothing about a move is to be said to them. */
   chatInput(speaker: string, snapshot: BotSnapshot): ChatInput["village"] {
     const move = this.moveInput(speaker, snapshot);
-    return this.knows.isBot(speaker) ? this.joins.facts(speaker, move) : move;
+    const shown = this.knows.isBot(speaker) ? this.joins.facts(speaker, move) : move;
+    const view = { self: this.deps.self, board: this.deps.board, joins: this.joins, facts: (partner: string) => this.knows.facts(partner), stands: (partner: string) => this.stands(partner) };
+    return shown && { ...shown, acceptProblem: (aboutElse) => acceptProblem(view, speaker, shown.seenOfferId, aboutElse) };
+  }
+
+  /** Whether a move with `speaker` stands: agreed and pending, or its house already on the land. */
+  private stands(speaker: string): boolean {
+    const pending = this.state.pending;
+    return (pending !== null && sameOwner(pending.partner, speaker)) || villageMembers(this.deps.memory.areas, this.deps.self).some((member) => sameOwner(member, speaker));
   }
 
   /** The move itself, as `speaker` is answered about it: the offer, the agreement or what may be proposed. */
@@ -235,42 +232,53 @@ export class VillageController implements VillagePeer {
 
   // --- the answers of the chat tier ---
 
-  /** An accept or a refuse of the offer the call was shown (`seenOfferId`); anything else is left alone. */
-  async answer(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): Promise<void> {
+  /**
+   * An accept or a refuse of the offer the call was shown (`seenOfferId`); anything else is left alone. Resolves the
+   * decision as it goes on: an accept that the code refuses, or that leaves no move with the speaker, is not said.
+   */
+  async answer(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): Promise<ChatDecision> {
     const action = decision.village?.action;
-    if ((action !== "accept" && action !== "refuse") || seenOfferId === undefined) return;
+    if ((action !== "accept" && action !== "refuse") || seenOfferId === undefined) return decision;
     this.saw(snapshot);
     const offer = this.deps.board.offerBetween(this.deps.self, speaker);
+    let refused = false;
     if (offer === null || offer.id !== seenOfferId || !sameOwner(offer.partner, this.deps.self)) {
       this.deps.log(`village: ${speaker}'s offer changed since it was read: the ${action} is not applied`);
-      return;
-    }
-    const vote = this.joins.openOn(offer.proposer, this.deps.self);
-    if (vote !== undefined) {
-      this.joins.cast(vote, action === "accept");
-    } else if (action === "refuse") {
-      this.deps.board.end(offer.id, this.deps.self, "refused");
-      this.journal("refused", offer.proposer);
-      return;
-    } else if (this.joins.votesNow(offer)) {
-      await this.joins.openForHost(offer);
+    } else if (decision.acceptRefused !== undefined) {
+      this.refuseAccept(offer, decision.acceptRefused); // the call was told why, and wrote this line knowing it
     } else {
-      this.accept(offer);
+      const vote = this.joins.openOn(offer.proposer, this.deps.self);
+      if (vote !== undefined) {
+        this.joins.cast(vote, action === "accept");
+      } else if (action === "refuse") {
+        this.deps.board.end(offer.id, this.deps.self, "refused");
+        this.journal("refused", offer.proposer);
+        return decision;
+      } else if (this.joins.votesNow(offer)) {
+        await this.joins.openForHost(offer);
+      } else {
+        refused = !this.accept(offer);
+      }
+      await this.atStatus(snapshot);
     }
-    await this.atStatus(snapshot);
+    if (action !== "accept" || (!refused && this.stands(speaker))) return decision;
+    this.deps.log(`village: no move with ${speaker} is agreed: the line ${JSON.stringify(decision.say)} is not said`);
+    return unsaid(decision);
   }
 
-  /** Accepts the offer when the facts allow it, else refuses it and says why. */
-  private accept(offer: VillageOffer): void {
+  /** Accepts the offer when the facts allow it (true), else refuses it and says why. */
+  private accept(offer: VillageOffer): boolean {
     const refusal = acceptRefusal(offer, this.knows.facts(offer.proposer));
-    if (refusal !== null) {
-      this.deps.memory.rememberOwnOutcome(`I did not agree to live together with ${offer.proposer}: ${refusal}.`);
-      this.deps.log(`village: ${offer.proposer}'s offer is refused: ${refusal}`);
-      this.deps.board.end(offer.id, this.deps.self, "refused");
-      this.journal("refused", offer.proposer, refusal);
-      return;
-    }
-    this.agree(offer);
+    if (refusal === null) this.agree(offer);
+    else this.refuseAccept(offer, refusal);
+    return refusal === null;
+  }
+
+  private refuseAccept(offer: VillageOffer, why: string): void {
+    this.deps.memory.rememberOwnOutcome(`I did not agree to live together with ${offer.proposer}: ${why}.`);
+    this.deps.log(`village: ${offer.proposer}'s offer is refused: ${why}`);
+    this.deps.board.end(offer.id, this.deps.self, "refused");
+    this.journal("refused", offer.proposer, why);
   }
 
   /** The offer is agreed: its card is told first and the move noted before the proposer is told. */

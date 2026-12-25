@@ -124,21 +124,21 @@ for (const mover of ["them", "me"] as const) {
   });
 }
 
-test("an accept of another offer than the one shown is not applied", async () => {
+test("an accept of another offer than the one shown is not applied, nor said", async () => {
   const { world, ayla, dirk } = friends();
   proposed(world, ayla, dirk);
-  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", "an-older-offer", dirk.snapshot());
+  assert.equal((await dirk.controller.answer(talk({ action: "accept" }), "Ayla", "an-older-offer", dirk.snapshot())).say, "");
   assert.equal(dirk.note().pending, null);
   assert.equal(ayla.note().pending, null);
   assert.notEqual(world.board.offerBetween("Ayla", "Dirk"), null);
 });
 
-test("an accept the facts refuse leaves no note: the host has no signed home", async () => {
+test("an accept the facts refuse leaves no note and is not said: the host has no signed home", async () => {
   const { world, ayla, dirk } = friends({ ayla: { home: undefined, door: undefined } });
   dirk.controller.told(["Ayla"]); // Ayla has no home: it knows of Dirk's from the card Dirk told with a line
   proposed(world, ayla, dirk);
   const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
-  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  assert.equal((await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot())).say, "");
   assert.equal(dirk.note().pending, null);
   assert.equal(ayla.note().pending, null);
   assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
@@ -175,7 +175,7 @@ test("the proposer checks its own facts again when its offer is accepted: a memb
   proposed(world, ayla, dirk, "me");
   ayla.memory.areas.push(plotRow(900, "home", { x: 21, y: 64, z: 0 }, "Tom", { village: true }));
   const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
-  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  assert.equal((await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot())).say, "", "a yes that lapses is not said");
   assert.equal(ayla.note().pending, null);
   assert.equal(dirk.note().pending, null, "the accepter's note is cleared");
   assert.deepEqual(journaled(ayla), ["proposed", "lapsed"]);
@@ -497,4 +497,123 @@ test("while a host's village votes on a newcomer, its accept or refuse is not sa
   for (const action of ["accept", "refuse"] as const) assert.deepEqual(says(action), { say: "", whisper: false }, action);
   world.board.votes.cancelVote(opened.vote.id);
   assert.deepEqual(says("refuse"), { say: "No, sorry.", whisper: false });
+});
+
+// A yes the code refuses (plan 2026-12-23-collab-s1-move-in Task 5d): the chat call is given the code's reason, and the line
+// of an accept that leaves no move is not said.
+const NO_SIGN = "the host has no signed home: it needs a sign first";
+const problem = (bot: Villager, speaker: string, aboutElse = false) => bot.controller.chatInput(speaker, bot.snapshot())?.acceptProblem?.(aboutElse);
+const yes = () => talk({ action: "accept" }, "Yes, let us.");
+const answerShown = (bot: Villager, speaker: string, decision: ChatDecision, seenOfferId: string | undefined) => bot.controller.answer(decision, speaker, seenOfferId, bot.snapshot());
+
+/** Ayla and Dirk, friends; Dirk proposes to Ayla and moves, so Ayla answers. */
+function dirkProposes() {
+  const made = friends();
+  made.dirk.controller.speaking(talk({ action: "propose", mover: "me" }), "Ayla", undefined, made.dirk.snapshot());
+  made.dirk.controller.told(["Ayla"]);
+  return made;
+}
+
+/** The host Ayla holds an older agreement with Dirk, which a restart kept, while Dirk's new offer is open to it. */
+function olderNote() {
+  const made = dirkProposes();
+  made.ayla.controller.load({ pending: { partner: "Dirk", role: "host", door: null, at: "2026-12-24T12:00:00.000Z" }, refusedBy: null });
+  return made;
+}
+
+test("the check of a shown offer gives the reason its accept would be refused, and null for a sound one", () => {
+  const { world, ayla, dirk } = friends({ ayla: { home: undefined, door: undefined } });
+  dirk.controller.told(["Ayla"]);
+  proposed(world, ayla, dirk);
+  assert.equal(problem(dirk, "Ayla"), NO_SIGN);
+  assert.equal(problem(dirkProposes().ayla, "Dirk"), null);
+});
+
+test("a pending move with the speaker does not hide the refusal of the shown offer", () => {
+  assert.equal(problem(olderNote().ayla, "Dirk"), "you are waiting on another move: answer or end it first");
+});
+
+test("an offer that ended since the check was read is told as no longer open", () => {
+  const { world, ayla, dirk } = friends();
+  const { offer } = proposed(world, ayla, dirk);
+  const check = dirk.controller.chatInput("Ayla", dirk.snapshot())!.acceptProblem!;
+  world.board.end(offer!.id, "Ayla", "cancelled");
+  assert.equal(check(false), "Ayla's proposal is no longer open");
+});
+
+test("with no offer shown, a yes has none to accept unless the line is about something else", () => {
+  const { dirk } = friends();
+  dirk.controller.saw(dirk.snapshot());
+  assert.equal(problem(dirk, "Ayla"), "Ayla has no proposal to live together open to you");
+  assert.equal(problem(dirk, "Ayla", true), null);
+});
+
+test("no problem with the bot's own open offer, or once the two have agreed", async () => {
+  const own = friends();
+  proposed(own.world, own.ayla, own.dirk);
+  assert.equal(problem(own.ayla, "Dirk"), null);
+  const done = friends();
+  await agreed(done.world, done.ayla, done.dirk);
+  assert.deepEqual([problem(done.ayla, "Dirk"), problem(done.dirk, "Ayla")], [null, null]);
+});
+
+test("an offer gone because the move is agreed is no problem, and a yes of it is said", async () => {
+  const { world, ayla, dirk } = friends();
+  const { seen } = proposed(world, ayla, dirk);
+  const check = dirk.controller.chatInput("Ayla", dirk.snapshot())!.acceptProblem!;
+  await answerShown(dirk, "Ayla", yes(), seen?.seenOfferId);
+  assert.equal(check(false), null);
+  assert.equal((await answerShown(dirk, "Ayla", yes(), seen?.seenOfferId)).say, "Yes, let us.");
+});
+
+test("an offer gone while the speaker's house is already on the land is no problem", () => {
+  const { world, ayla, dirk } = friends();
+  const { offer } = proposed(world, ayla, dirk);
+  const check = dirk.controller.chatInput("Ayla", dirk.snapshot())!.acceptProblem!;
+  dirk.memory.areas.push(plotRow(900, "home", { x: 79, y: 64, z: 0 }, "Ayla", { village: true }));
+  world.board.end(offer!.id, "Ayla", "cancelled");
+  assert.equal(check(false), null);
+});
+
+test("an accept refused under an older move with the speaker is not said", async () => {
+  const { ayla } = olderNote();
+  const seen = ayla.controller.chatInput("Dirk", ayla.snapshot());
+  assert.equal((await answerShown(ayla, "Dirk", yes(), seen?.seenOfferId)).say, "");
+});
+
+test("a yes the read sent back refuses the offer with its reason, even if the facts now allow it, and the model's refusal is said", async () => {
+  const { world, ayla, dirk } = friends();
+  const { seen } = proposed(world, ayla, dirk);
+  const decision = await answerShown(dirk, "Ayla", { ...talk({ action: "refuse" }, "I cannot yet, Ayla."), acceptRefused: NO_SIGN }, seen?.seenOfferId);
+  assert.equal(decision.say, "I cannot yet, Ayla.");
+  assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+  assert.match(dirk.told.at(-1)!, /^I did not agree to live together with Ayla: the host has no signed home/u);
+  assert.deepEqual(dirk.events.map((event) => [event.event, event.detail]), [["refused", NO_SIGN]]);
+  assert.deepEqual([dirk.note().pending, ayla.note().pending], [null, null]);
+});
+
+// Guards. Mutants each must catch: every accept unsaid; the no-offer-shown accept unsaid; a refuse unsaid too.
+for (const mover of ["me", "them"] as const) {
+  test(`an accept that goes through is said as written ("${mover}" moves)`, async () => {
+    const { world, ayla, dirk } = friends();
+    const { seen } = proposed(world, ayla, dirk, mover);
+    assert.equal((await answerShown(dirk, "Ayla", yes(), seen?.seenOfferId)).say, "Yes, let us.");
+    assert.notEqual(dirk.note().pending, null);
+  });
+}
+
+test("with no offer shown the accept line is returned as it is, with no offer and with the bot's own open", async () => {
+  const none = friends();
+  assert.equal((await answerShown(none.dirk, "Ayla", yes(), undefined)).say, "Yes, let us.");
+  const own = friends();
+  proposed(own.world, own.ayla, own.dirk);
+  assert.equal((await answerShown(own.ayla, "Dirk", yes(), undefined)).say, "Yes, let us.");
+});
+
+test("a refuse is said, applied or stale", async () => {
+  const { world, ayla, dirk } = friends();
+  const { seen } = proposed(world, ayla, dirk);
+  const no = talk({ action: "refuse" }, "No, thank you.");
+  assert.equal((await answerShown(dirk, "Ayla", no, "an-older-offer")).say, "No, thank you.");
+  assert.equal((await answerShown(dirk, "Ayla", no, seen?.seenOfferId)).say, "No, thank you.");
 });

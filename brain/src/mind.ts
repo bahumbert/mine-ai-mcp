@@ -157,7 +157,7 @@ export interface ChatInput {
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
   readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
   /** Living together (spec 2026-12-23-collab-s1-move-in D4-D5), present when the village field is offered: the agreement's facts line, whether an offer to me is open (its proposer's name and the hint of my feeling about it, `acceptHint`). */
-  readonly village?: { readonly facts: string; readonly offered: boolean; /** The proposer of the open offer, whose name its line shows. */ readonly proposer?: string; /** Who moves in the open offer, as the one asked sees it: "me" (it moves) or "them" (the proposer moves); its line needs it. */ readonly mover?: "me" | "them"; /** The id of the offer shown, so an answer closes only that one. */ readonly seenOfferId?: string; /** The feeling line under the open-offer line (`acceptHint`); absent when neutral. */ readonly hint?: string };
+  readonly village?: { readonly facts: string; readonly offered: boolean; /** The proposer of the open offer, whose name its line shows. */ readonly proposer?: string; /** Who moves in the open offer, as the one asked sees it: "me" (it moves) or "them" (the proposer moves); its line needs it. */ readonly mover?: "me" | "them"; /** The id of the offer shown, so an answer closes only that one. */ readonly seenOfferId?: string; /** The feeling line under the open-offer line (`acceptHint`); absent when neutral. */ readonly hint?: string; /** Why the code would not agree an accept of this speaker now, or null; `aboutElse`: the line carries a trade or an order. */ readonly acceptProblem?: (aboutElse: boolean) => string | null };
   /** The speaker's chest ask to this bot and the grant open to it (spec 2026-12-23-collab-s2a-chests D4): `asked` when an ask is pending (what it asks, what this bot's chests hold of it), `lentOpen` when a grant is open (what is left of it). Absent when neither. */
   readonly chest?: { readonly asked?: { readonly list: readonly ItemCount[]; readonly held: readonly ItemCount[] }; readonly lentOpen?: { readonly list: readonly ItemCount[] } };
   /** A need the speaker asks of this character and nobody has taken (spec 2026-12-23-collab-s2b-needs D5): who asks, the items, their activity, how the asker (`theirs`) and this character (`mine`) feel about it, and the needs it already holds. Present only then: its line asks for "help". */
@@ -215,6 +215,8 @@ export interface ChatDecision {
   readonly trade?: TradeDecision;
   /** A village decision (propose, accept, refuse, cancel); only read when `ChatInput.village` is offered. */
   readonly village?: VillageDecision;
+  /** Why the code refused an accept the call was told of: the offer shown is refused with this reason. */
+  readonly acceptRefused?: string;
   /** The owner's answer on the speaker's chest: "yes" or "no" to an ask shown, "stop" to take an open grant back; only read when `ChatInput.chest` shows it. */
   readonly lend?: "yes" | "no" | "stop";
   /** The answer to the speaker's need; only read when `ChatInput.need` shows it. */

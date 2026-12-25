@@ -83,6 +83,24 @@ test("a proposal to a village of three opens the vote, whispers the members but 
   assert.equal(seen?.offered, true, "the host has not voted yet");
 });
 
+test("a voter is told the asker's card with the vote question; one whose whisper is refused is not", async () => {
+  const { world, ayla } = land();
+  const say = ayla.runtime.say.bind(ayla.runtime);
+  ayla.runtime.say = async (message, to, shout) =>
+    to === "Mo" ? { status: "failed", error: "message refused" } as unknown as Awaited<ReturnType<typeof say>> : say(message, to, shout);
+  assert.deepEqual([world.board.cardOf("Finn", "Ayla"), world.board.cardOf("Mo", "Ayla")], [null, null], "nothing told before the question");
+  await propose(ayla);
+  assert.equal(world.board.cardOf("Finn", "Ayla")?.owner, "Ayla");
+  assert.equal(world.board.cardOf("Mo", "Ayla"), null);
+});
+
+test("a host's yes is its vote: no refusal is read into it while the vote is open", async () => {
+  const { hana, ayla } = land();
+  await propose(ayla);
+  hana.controller.load({ pending: { partner: "Tom", role: "host", door: null, at: "2026-12-24T12:00:00.000Z" }, refusedBy: null });
+  assert.equal(hana.controller.chatInput("Ayla", hana.snapshot())?.acceptProblem?.(false), null);
+});
+
 test("a passed vote runs the accept: both note the move, and every line of the vote is in the asker's journal", async () => {
   const { world, hana, ayla, bots } = land();
   await propose(ayla);
@@ -157,7 +175,9 @@ test("a second newcomer accepted while the village votes on the first: the host 
   await propose(ivo);
   hana.memory.areas.push(plotRow(950, "home", { x: 200, y: 64, z: 0 }, "Mo", { village: true }));
   await hostSays(hana, "Ayla", "accept");
-  await hostSays(hana, "Ivo", "accept");
+  const seen = hana.controller.chatInput("Ivo", hana.snapshot());
+  const yes = await hana.controller.answer(talk({ action: "accept" }, "Yes, come."), "Ivo", seen?.seenOfferId, hana.snapshot());
+  assert.equal(yes.say, "", "a yes the other vote postpones is not said");
   assert.equal(hana.told.at(-1), "Your village is voting on another newcomer: answer Ivo again when that vote is over, if the offer still stands.");
   assert.deepEqual([world.board.votes.openVoteOf("Ivo"), offerBetween(world, "Ivo") !== null], [undefined, true]);
 });

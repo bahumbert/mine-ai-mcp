@@ -153,6 +153,18 @@ test("a whisper the server refuses drops that helper from the need; all refused 
   assert.deepEqual(all.ended, [{ why: "failed" }]);
 });
 
+for (const how of ["refused", "throws"] as const) {
+  test(`each helper whose whisper was sent is told this bot's card; one whose whisper is ${how} is not`, async () => {
+    const w = world();
+    failWhisper(w, "Ayla", how);
+    const told: string[] = [];
+    const asked = run(w, askStep(), { tellCard: (to) => told.push(to) });
+    if (how === "throws") await assert.rejects(asked, /no chat for Ayla/u);
+    else await asked;
+    assert.deepEqual(told, ["Theo"]);
+  });
+}
+
 test("a whisper that throws leaves the need whispered to those already told, or ends it failed when none were", async () => {
   const second = world();
   failWhisper(second, "Ayla", "throws");

@@ -25,6 +25,8 @@ export interface JoinVoteOwner {
   note(): VillageNote;
   /** Agrees to an offer this bot hosts: notes the move and tells the proposer. */
   agree(offer: VillageOffer): void;
+  /** Tells these bots this bot's card, as a line said to them does. */
+  told(names: readonly string[]): void;
   journal(event: "proposed" | "refused" | "lapsed", partner: string, detail?: string): void;
 }
 
@@ -87,7 +89,9 @@ export class JoinVotes {
       for (const name of voters) {
         if (words === undefined || isHost(name)) continue;
         if (board.votes.openVoteOf(self)?.id !== vote.id) return; // closed or cancelled meanwhile: nobody else is asked
-        if (await this.whisper(words, name)) told.push(name);
+        if (!await this.whisper(words, name)) continue;
+        told.push(name);
+        this.owner.told([name]);
       }
     } finally {
       board.votes.whisperedVote(vote.id, told, this.now());
