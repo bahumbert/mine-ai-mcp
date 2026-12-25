@@ -9,10 +9,13 @@ import { ConversationBudget } from "../conversation/controller.ts";
 import { memoryNote } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { newRelation } from "../relations/record.ts";
+import type { TradeAsks } from "../relations/trading.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { newWork } from "../agent/work.ts";
 import { VillageBoard } from "./board.ts";
+import { joinAyla, joinBoard, voteOf } from "./vote-fixtures.test.ts";
 import { AYLA_DOOR, DIRK_DOOR, homeAt, plotRow } from "./village-fixtures.test.ts";
 
 type Context = Parameters<typeof journaledAgent>[0];
@@ -287,3 +290,198 @@ for (const [note, hint] of [["offer", /live together with "Dirk", your best frie
     else assert.match(asked, hint);
   });
 }
+
+// Needs and errands through real agents (collaboration S2b, spec D4, D5, D7): the errand's end, the poster's score, and the
+// board's clock read by the relations poll.
+
+const NEED_BOUNDS = { answerMs: 60_000, startMs: 600_000, quietMs: 900_000 };
+const logNeed = (poster: string, to: string) => ({ id: "n1", poster, items: [{ item: "spruce_log", count: 4 }], activity: "woodcutting" as const, to: [to], bounds: NEED_BOUNDS });
+
+/** Theo, an agent on a board where Ayla (a peer of the test) asked it for 4 spruce_log, and said yes in chat: its errand. */
+async function theoOnErrand(t: Context, carried = 0, decide: (theo: Resident) => void = () => {}, spec: ResidentSpec = {}) {
+  const board = newBoard();
+  const ended: string[] = [];
+  board.join("Ayla", { needEnded: (_need, why) => ended.push(why), position: () => ({ x: 3, y: 64, z: 3 }) });
+  let stop = async () => {};
+  const theo = await resident({ after: (fn) => { stop = fn; } }, board, "Theo", ["Ayla", "Theo"], { door: DIRK_DOOR, ...spec });
+  t.after(() => stop());
+  theo.runtime.walkOnNavigate = true;
+  if (carried > 0) theo.runtime.snapshot = { ...theo.runtime.snapshot, inventory: [{ name: "spruce_log", count: carried }] };
+  decide(theo);
+  theo.chat.reply({ spoken_to: ["Theo"], say: "Sure.", route: "talk", request: "", help: "yes" });
+  board.postNeed(logNeed("Ayla", "Theo"));
+  board.whispered("n1", ["Theo"]);
+  theo.runtime.inbox.push(whisper("Ayla", "Could you fetch me 4 spruce logs?"));
+  return { board, ended, theo, stop: () => stop() };
+}
+
+const finished = (bot: Resident) => bot.events.flatMap((event) => (event.kind === "objective" && event.event === "finished" ? [{ outcome: event.outcome, detail: event.detail }] : []));
+const ownFailure = (bot: Resident) => (bot.agent as unknown as { readonly lastFailed: unknown }).lastFailed;
+
+for (const [had, carried, given, owed] of [["nothing", 0, 0, 4], ["the logs carried, none given", 4, 0, 4], ["a part given", 2, 2, 2]] as const) {
+  test(`an errand's done with ${had} is answered once with what is owed; said again, the need fails, with no own failure`, async (t) => {
+    const { ended, theo } = await theoOnErrand(t, carried, (bot) => {
+      if (given > 0) {
+        bot.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "spruce_log", dropped: given }], recipient: { collected: true, collectedCount: given } });
+        bot.action.reply({ step: { skill: "give_item", player: "Ayla", item: "spruce_log", count: given } });
+      }
+      bot.action.reply({ done: "got them" }, { done: "that is all" });
+    });
+    await until(() => finished(theo).length === 1);
+    const asked = theo.action.requests.at(-1)?.at(-1)?.content ?? "";
+    assert.ok(asked.includes(`you still owe "Ayla" ${owed} spruce_log: give_item them, or say "done" again to give this up.`), asked);
+    assert.equal(theo.action.requests.length, given > 0 ? 3 : 2);
+    // With a step done, a failed objective is recorded as partly done.
+    assert.deepEqual(finished(theo), [{ outcome: given > 0 ? "partly" : "failed", detail: "that is all" }]);
+    assert.deepEqual(ended, ["failed"]);
+    assert.equal(ownFailure(theo), null);
+  });
+}
+
+test("a failed errand records no want of its own: what its fetch did not get is not asked for in a trade", async (t) => {
+  const { theo } = await theoOnErrand(t, 0, (bot) => {
+    bot.runtime.failNext.collect_block = { error: "[NO_BLOCK] No spruce_log near." };
+    bot.action.reply({ step: { skill: "collect_block", block: "spruce_log", count: 4 } }, { give_up: "no spruce near" });
+  });
+  await until(() => finished(theo).length === 1);
+  const { asks } = theo.agent as unknown as { asks: TradeAsks };
+  assert.deepEqual(asks.needs.current(monotonicNow(), []), []);
+});
+
+test("an errand at its step cap fails the need, with no own failure", async (t) => {
+  const capped = testPersona({ id: "Theo", username: "Theo", displayName: "Theo", settings: { ...testPersona().settings, maxStepsPerObjective: 1 } });
+  const look = { step: { skill: "list_houses", family: "nobody" } };
+  const { ended, theo } = await theoOnErrand(t, 0, (bot) => bot.action.reply(look, look), { options: { persona: capped } });
+  await until(() => finished(theo).length === 1);
+  assert.deepEqual(finished(theo), [{ outcome: "failed", detail: "still not done after 1 steps" }]);
+  assert.deepEqual(ended, ["failed"]);
+  assert.equal(ownFailure(theo), null);
+});
+
+test("an errand given up fails the need, with no own failure", async (t) => {
+  const { board, ended, theo } = await theoOnErrand(t, 0, (bot) => bot.action.reply({ give_up: "no spruce near" }));
+  await until(() => finished(theo).length === 1);
+  assert.deepEqual(finished(theo), [{ outcome: "failed", detail: "no spruce near" }]);
+  assert.deepEqual(ended, ["failed"]);
+  assert.equal(ownFailure(theo), null);
+  // What the poster's next fetch of that work reads: no open need, so its step runs.
+  assert.equal(board.openNeed("Ayla", "woodcutting"), null);
+});
+
+test("an errand that hands all over ends done without asking the model again", async (t) => {
+  const { ended, theo } = await theoOnErrand(t, 4, (bot) => {
+    bot.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "spruce_log", dropped: 4 }], recipient: { collected: true, collectedCount: 4 } });
+    bot.action.reply({ step: { skill: "give_item", player: "Ayla", item: "spruce_log", count: 4 } });
+  });
+  await until(() => finished(theo).length === 1);
+  assert.deepEqual(finished(theo).map((end) => end.outcome), ["done"]);
+  assert.deepEqual(ended, ["delivered"]);
+  assert.equal(theo.action.requests.length, 1);
+});
+
+for (const [why, told] of [["cancelled", '"Ayla" stopped asking for it'], ["lapsed", 'the ask of "Ayla" is over: nothing new reached it in time, or one of you left']] as const) {
+  test(`a ${why} need lets the running step finish, then ends the errand with why at its next turn`, async (t) => {
+    let release = () => {};
+    const { board, theo } = await theoOnErrand(t, 0, (bot) => {
+      release = bot.action.hold();
+      bot.action.reply({ step: { skill: "list_houses", family: "nobody" } });
+    });
+    await until(() => theo.action.requests.length === 1);
+    board.endNeed("n1", why);
+    release();
+    await until(() => finished(theo).length === 1);
+    assert.deepEqual(finished(theo), [{ outcome: "failed", detail: told }]);
+    assert.equal(theo.events.filter((event) => event.kind === "step").length, 1, "the step ran");
+    assert.equal(theo.action.requests.length, 1);
+    assert.equal(ownFailure(theo), null);
+  });
+}
+
+for (const by of ["a stop word", "the agent's stop"] as const) {
+  test(`an errand stopped by ${by} fails the need`, async (t) => {
+    let release = () => {};
+    const { ended, theo, stop } = await theoOnErrand(t, 0, (bot) => { release = bot.action.hold(); });
+    await until(() => theo.action.requests.length === 1);
+    let stopped = Promise.resolve();
+    if (by === "a stop word") {
+      theo.chat.reply({ spoken_to: ["Theo"], say: "All right.", route: "stop", request: "" });
+      theo.runtime.inbox.push(whisper("Ayla", "Theo stop"));
+    } else stopped = stop();
+    await until(() => ended.length === 1);
+    assert.deepEqual(ended, ["failed"]);
+    release();
+    await stopped;
+  });
+}
+
+/** Ayla, an agent on a board on a manual clock, whose need Theo (a peer of the test) is asked. */
+async function aylaAsking(t: Context) {
+  const clock = createFakeClock({ mode: "manual", startMs: 1_000_000 });
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => undefined });
+  board.join("Theo", {});
+  const rows = [plotRow(930, "home", { x: 21, y: 64, z: 0 }, "Theo", { village: true })];
+  const ayla = await resident(t, board, "Ayla", ["Ayla", "Theo"], { door: AYLA_DOOR, rows });
+  board.postNeed(logNeed("Ayla", "Theo"));
+  board.whispered("n1", ["Theo"]);
+  return { clock, board, ayla };
+}
+
+test("an open vote with one yes and the rest silent closes at its deadline through a character's relations poll", async (t) => {
+  const { b, clock, hana } = joinBoard();
+  await resident(t, b, "Zed", ["Zed"]); // on the board, asked nothing: only its poll reads it
+  const vote = voteOf(b.votes.openVote(joinAyla, clock.now()));
+  assert.equal(b.votes.answerVote(vote.id, "Hana", true, clock.now()), "taken");
+  await clock.advance(3 * 60_000 + 1);
+  await until(() => hana.calls.includes("closed passed"));
+});
+
+const helpScores = (bot: Resident) => bot.events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "request_helped" ? [event.partner] : []));
+
+test("a need nobody answers ends with no step and no chat: one line in the poster's journal", async (t) => {
+  const { clock, ayla } = await aylaAsking(t);
+  await clock.advance(NEED_BOUNDS.answerMs + 1);
+  await until(() => villageEvents(ayla).includes("need_over"));
+  assert.deepEqual(villageEvents(ayla), ["need", "need_over"]);
+  assert.equal(ayla.chat.requests.length + ayla.action.requests.length, 0);
+});
+
+test("a delivery scores request_helped once for the taker", async (t) => {
+  const { board, ayla } = await aylaAsking(t);
+  board.takeNeed("n1", "Theo");
+  board.givenNeed("n1", "taker", "spruce_log", 2);
+  board.givenNeed("n1", "taker", "spruce_log", 4);
+  await until(() => helpScores(ayla).length > 0);
+  assert.deepEqual(helpScores(ayla), ["Theo"]);
+  assert.deepEqual(ayla.events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "request_helped" ? [event.why] : [])), ["fetched 4 spruce_log for you"]);
+});
+
+test("logs that reach the poster's bag after the yes deliver the need, with no report from the taker, and score it once", async (t) => {
+  const { board, ayla } = await aylaAsking(t);
+  board.takeNeed("n1", "Theo");
+  // Theo stands by Ayla, as after a toss. The count starts at the look that first sees the need taken: two polls later it is watched.
+  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, players: [{ username: "Theo", position: ayla.runtime.snapshot.position }] };
+  let looks = 0;
+  const status = ayla.runtime.status.bind(ayla.runtime);
+  ayla.runtime.status = () => { looks += 1; return status(); };
+  await until(() => looks > 2);
+  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: [{ name: "spruce_log", count: 4 }] };
+  await until(() => helpScores(ayla).length > 0);
+  assert.deepEqual(helpScores(ayla), ["Theo"]);
+  assert.equal(board.needOf("n1"), null);
+  assert.equal(board.endedLately("Ayla", "woodcutting", 60_000), false, "a delivery");
+});
+
+test("a need that lapses after a part still scores it once; one with nothing given scores nothing", async (t) => {
+  for (const [given, scores] of [[1, ["Theo"]], [0, []]] as const) {
+    const { clock, board, ayla } = await aylaAsking(t);
+    board.takeNeed("n1", "Theo");
+    board.progressNeed("n1", 0, false);
+    if (given > 0) board.givenNeed("n1", "taker", "spruce_log", given);
+    await clock.advance(NEED_BOUNDS.quietMs + 1);
+    await until(() => villageEvents(ayla).includes("need_over"));
+    // A later score is written after this one's queued book update: an empty list is read once that queue is through.
+    await ayla.agent.endTalk();
+    if (scores.length > 0) await until(() => helpScores(ayla).length > 0);
+    assert.deepEqual(helpScores(ayla), scores);
+  }
+});

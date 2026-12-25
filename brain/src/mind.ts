@@ -376,6 +376,8 @@ export interface WorkInput {
   readonly refused?: Map<string, number>;
   /** Caller-owned one-time corrections; omitted by direct callers that use the mind's objective memory. */
   readonly sentBackSteps?: Set<string>;
+  /** An errand with items still owed: what its first "done" is answered with (never in the prompt). */
+  readonly errandOwes?: string;
 }
 
 /** The work tier's answer: the next step, or the objective is over. */
@@ -386,7 +388,7 @@ export type WorkDecision =
   | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
 
 /** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2). */
-export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched";
+export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched" | "need-over";
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /** The same sentence once case, punctuation and spacing are set aside. */

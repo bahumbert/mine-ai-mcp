@@ -24,6 +24,7 @@ import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.
 import type { BotSnapshot } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
+import { errandStep, isHandOver } from "../village/errand.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { failureWindowOf, type FailedSteps } from "./failed-steps.ts";
 import { herdsOf, learnFromStep } from "./herd-store.ts";
@@ -68,8 +69,8 @@ interface StepRunnerHost {
   readonly relations: AgentRelations | null;
   /** The village it asks for help (`village/help.ts`); absent: none. */
   readonly help?: HelpHost;
-  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released. */
-  readonly village?: { tellIfPlotsChanged(): void } | null;
+  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released, and it sees each status a step reads (its position is told to an errand's taker). */
+  readonly village?: { tellIfPlotsChanged(): void; saw?(snapshot: BotSnapshot): void } | null;
   /** Its village agreement, whose pending move a build and a claim read (`village/move.ts`); null or absent: none. */
   readonly villageMove?: VillageMoveState | null;
   /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
@@ -164,6 +165,7 @@ export class StepRunner {
   private recordReading(snapshot: BotSnapshot): BotSnapshot {
     this.host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.host.combatStance?.view(snapshot);
+    this.host.village?.saw?.(snapshot);
     this.gates.note(this.host.memory.pens, snapshot);
     return snapshot;
   }
@@ -260,7 +262,7 @@ export class StepRunner {
     if (notice !== null) return { status: "done", detail: notice, told: true };
     // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
     const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-    return withMaterialsKept(this.host.options.runtime, held, () => runStep(step, context));
+    return errandStep(this.host, work, step, () => withMaterialsKept(this.host.options.runtime, held, () => runStep(step, context)));
   }
 
   /**
@@ -508,8 +510,8 @@ export class StepRunner {
     if (record.outcome === "done" && !told && record.partly !== true) this.host.failedSteps.succeeded(stepKey(decision.step));
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.partly === true && { partly: true }), ...(record.goesOn !== undefined && { goesOn: record.goesOn }), ms, activity, times, purpose, ...(record.told === true && { told: true as const }), ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
-    // A give made by any objective but the trade's own hand-off still counts for the trade with that player (B1).
-    if (decision.step.skill === "give_item" && record.outcome === "done" && work.objective.handoff === undefined) {
+    // A give counts for the trade with that player (B1), but the trade's own hand-off and an errand's hand-over (`errand.ts`).
+    if (decision.step.skill === "give_item" && record.outcome === "done" && work.objective.handoff === undefined && !isHandOver(work.objective, decision.step)) {
       // Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
       const taken = result.status === "done" ? result.taken ?? decision.step.count : 0;
       if (taken > 0) this.host.relations?.gaveOutside(decision.step.player, decision.step.item, taken);

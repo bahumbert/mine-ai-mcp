@@ -473,7 +473,7 @@ test("the worst answer of a fetch that is not run, the ask_help offer and the op
   const offered = offerText({ activity: "woodcutting", feeling: "dislikes", helpers: [{ name: names[0]!, feeling: "loves" }, { name: names[1]!, feeling: "likes" }], wanted });
   const need: Need = {
     id: "n1", poster: "Player4", items: wanted.map(({ item }) => ({ item, count: 64 })), activity: "woodcutting", to: names, bounds: { answerMs: 1, startMs: 1, quietMs: 1 },
-    postedAt: 0, taker: names[0]!, takenAt: 0, startedAt: null, progressAt: null, high: 0, taken: [], received: [], holding: false, heldSince: null,
+    postedAt: 0, taker: names[0]!, takenAt: 0, startedAt: null, progressAt: null, high: 0, taken: wanted.map(({ item }) => ({ item, count: 32 })), received: [], holding: false, heldSince: null,
   };
   for (const detail of [offered, openNeedText(need, 999 * 60_000)]) {
     assert.match(detail, /^not started: .*stripped_dark_oak_log/u);

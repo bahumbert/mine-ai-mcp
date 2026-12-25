@@ -227,6 +227,8 @@ test("an open need answers every such step, naming who was asked, or who said ye
   w.board.progressNeed(id, 0, false);
   await clock.advance(11 * minute, 1_000);
   assert.equal(await notice(w, get(["spruce_log", 8])), `not started: you asked "Theo" for 64 spruce_log 12 min ago; "Theo" said yes and is fetching it. ${STOP_ASKING}`);
+  w.board.givenNeed(id, "taker", "spruce_log", 20);
+  assert.equal(await notice(w, get(["spruce_log", 8])), `not started: you asked "Theo" for 64 spruce_log 12 min ago; 20 spruce_log came, 44 spruce_log still missing; "Theo" said yes and is fetching it. ${STOP_ASKING}`);
 });
 
 test("what the bot's own chests hold is not asked for: all of it, part of it, and none from a chest out of range", async () => {

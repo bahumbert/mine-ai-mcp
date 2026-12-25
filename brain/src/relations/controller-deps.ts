@@ -1,5 +1,7 @@
 // What a trade controller is given: who it is, its book and settings, its two clocks, and where it sends hand-offs, journal rows and log lines.
 import type { Persona } from "../persona.ts";
+import type { AwaitedReceipts, VillageBoard } from "../village/board.ts";
+import type { ItemCount } from "./types.ts";
 import type { RelationBook } from "./book.ts";
 import type { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
@@ -20,4 +22,16 @@ export interface TradeControllerDeps {
   readonly log: (line: string) => void;
   /** The brain's trade board: a trade with another bot of this brain is made on the proposer's terms. Absent: every partner is treated as outside the brain. */
   readonly board?: TradeBoard;
+  /** What reaches the bag for the needs the bot posted on the village board (spec collab-s2b-needs D5): no trade pays with it. Absent: no village. */
+  readonly needs?: NeedReceipts;
+}
+
+/** The bot's own receipts of its posted needs, as the village board keeps them (`awaitedBy`, `receive`). */
+export interface NeedReceipts {
+  watch(): AwaitedReceipts;
+  receive(gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>): ItemCount[];
+}
+
+export function needReceipts(village: Pick<VillageBoard, "awaitedBy" | "receive">, self: string): NeedReceipts {
+  return { watch: () => village.awaitedBy(self), receive: (gains, watched, near) => village.receive(self, gains, watched, near) };
 }

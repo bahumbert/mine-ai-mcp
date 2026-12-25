@@ -15,7 +15,7 @@ import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { carriedAnswerDue } from "../skills/get-items-carried.ts";
 import { helpers, quoted, type HelpHost } from "./help.ts";
-import type { Need } from "./need.ts";
+import { progressText, type Need } from "./need.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
 /** What the offer reads of the bot's step runner. `help` is absent without a village. */
@@ -183,5 +183,6 @@ export function openNeedText(need: Need, now: number): string {
   const minutes = Math.floor((now - (need.postedAt ?? now)) / MINUTE_MS);
   const asked = need.taker === null ? need.to : [need.taker];
   const answer = need.taker === null ? "no answer yet" : `${JSON.stringify(need.taker)} said yes and is fetching it`;
-  return `not started: you asked ${quoted(asked)} for ${describeItemList(need.items)} ${minutes} min ago; ${answer}. Do something else, or stop asking with {"skill":"ask_help","cancel":true}.`;
+  const came = progressText(need);
+  return `not started: you asked ${quoted(asked)} for ${describeItemList(need.items)} ${minutes} min ago; ${came === "" ? "" : `${came}; `}${answer}. Do something else, or stop asking with {"skill":"ask_help","cancel":true}.`;
 }

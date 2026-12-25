@@ -103,6 +103,8 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds
 
 /** The relations' look at the bag: what the steps and hand-offs explain is told, a tick that counted one moved the window. */
 export function tickRelations(host: TradeWorkHost, signal: AbortSignal): void {
+  // The board's reader: a move or a need ends by its clock with no step and no chat.
+  host.options.villageBoard?.lapse();
   host.own.advance(host.relations?.countedTicks() ?? 0);
   const handoffs = new Set(host.stack.flatMap((work) => work.objective.handoff === undefined ? [] : [handoffKey(work.objective.handoff)]));
   const answer = host.relations?.look(host.own.yields(), handoffs, signal, host.own.active());

@@ -5,7 +5,8 @@ import type { BrainEvent } from "../brain-log.ts";
 import { ConversationBudget } from "../conversation/controller.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { Heard } from "../inbox.ts";
-import { BodyDown } from "../runtime-client.ts";
+import { BodyDown, type BotSnapshot } from "../runtime-client.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { PersonaOverrides } from "../testing-model.ts";
 import { OtherAgents } from "../other-agents.ts";
 import type { HelpHost } from "../village/help.ts";
@@ -94,7 +95,7 @@ export const TRADE_STEP_HOOKS = {
  * controller is the work's while it runs. `events` collects the brain's journal; `journal` is also called with each event when given.
  * `host` adds to what it reads of its agent (the village, say).
  */
-export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void, host: { readonly village?: { tellIfPlotsChanged(): void }; readonly help?: HelpHost } = {}) {
+export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void, host: { readonly village?: { tellIfPlotsChanged(): void; saw?(snapshot: BotSnapshot): void }; readonly help?: HelpHost; readonly relations?: AgentRelations; readonly runSignal?: () => AbortSignal } = {}) {
   const events: BrainEvent[] = [];
   const options: AgentOptions = { runtime, persona: testPersona(persona), mind,
     otherAgents: others(), log: () => {}, journal: (event) => { events.push(event); journal?.(event); } };

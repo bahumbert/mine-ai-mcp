@@ -13,12 +13,11 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
-import { band } from "../relations/score.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
 import { BuilderWarehouse, type VillageWarehouse } from "./build-as.ts";
-import type { HelpHost } from "./help.ts";
+import { NeedPart } from "./errand.ts";
 import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
 import { villageMembers } from "./land.ts";
@@ -42,6 +41,8 @@ export interface VillageDeps {
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];
   readonly journal: (event: Extract<BrainEvent, { kind: "village" }>) => void;
+  /** Scores a member that fetched items of a need of this bot (its own relation record). */
+  readonly helped?: (partner: string, why: string) => void;
   readonly log: (line: string) => void;
   /** The persona's own preference lists, carried on the card (absent when it has none). */
   readonly tastes?: Preferences;
@@ -57,40 +58,20 @@ export interface VillageDeps {
 export function createVillage(
   options: Pick<AgentOptions, "villageBoard" | "persona" | "runtime" | "otherAgents" | "journal" | "log">,
   memory: VillageDeps["memory"],
-  relations: Pick<AgentRelations, "rating" | "recordOwnWhisper"> | null,
+  relations: Pick<AgentRelations, "rating" | "recordOwnWhisper" | "helped"> | null,
 ): VillageController | null {
   if (options.villageBoard === undefined || relations === null) return null;
   return new VillageController({
     self: options.persona.username, settings: options.persona.settings.relations, board: options.villageBoard, runtime: options.runtime, memory,
     tastes: options.persona.preferences,
     rating: (name) => relations.rating(name), otherAgents: () => options.otherAgents.names(),
+    helped: (partner, why) => void relations.helped(partner, why).catch((error: unknown) => options.log(`could not score ${partner}'s help: ${String(error)}`)),
     journal: (event) => options.journal?.(event), log: options.log, recordOwnWhisper: relations.recordOwnWhisper,
   });
 }
 
-/** What an agent on a board reads to ask its village for help (`help.ts`); none without a board or with relations off. */
-export function createHelpHost(
-  options: Pick<AgentOptions, "villageBoard" | "persona">,
-  memory: Pick<AgentMemory, "areas">,
-  relations: Pick<AgentRelations, "rating"> | null,
-  facts: HelpHost["facts"],
-): HelpHost | undefined {
-  const { villageBoard: board, persona } = options;
-  if (board === undefined || relations === null) return undefined;
-  const self = persona.username;
-  const { score, payBackMinutes, helpQuietMinutes } = persona.settings.relations;
-  return {
-    board, self, facts,
-    members: () => villageMembers(memory.areas, self),
-    bandOf: (name) => band(Math.round(relations.rating(name)), score.bands),
-    tastesOf: (name) => board.cardOf(self, name)?.tastes,
-    bounds: { answerMs: score.requestAnswerMinutes * MINUTE_MS, startMs: payBackMinutes * MINUTE_MS, quietMs: helpQuietMinutes * MINUTE_MS },
-  };
-}
-
 /** The dimension before any status was read: the one a bot with no home is taken to be in. */
 const FIRST_DIMENSION = "minecraft:overworld";
-const MINUTE_MS = 60_000;
 
 /** What a line being sent says about the move: the words to say (none when it is not sent) and whether it goes by whisper. */
 export interface VillageLine {
@@ -127,8 +108,8 @@ export class VillageController implements VillagePeer {
   private knownMembers: Set<string> | null = null;
   /** The start told the bots of the board this bot's card: from then on it greets a newcomer with it. */
   private started = false;
-  /** Why each need this bot posted or took ended, by the need's id (`endedWhy`). */
-  private readonly endings = new Map<string, NeedEnd>();
+  /** Its side of the needs it posted or took (`errand.ts`). */
+  private readonly needs: NeedPart;
   private readonly knows: VillageKnowledge;
   private readonly rows: VillageRows;
   private readonly joins: JoinVotes;
@@ -143,6 +124,7 @@ export class VillageController implements VillagePeer {
       agree: (offer) => this.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows);
+    this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
   }
 
@@ -457,10 +439,9 @@ export class VillageController implements VillagePeer {
     if (this.started) this.told([newcomer]);
   }
 
-  /** A need this bot posted or took ended: the reason is kept by the need's id. */
-  needEnded(need: Need, why: NeedEnd): void {
-    this.endings.set(need.id, why);
-  }
+  needEnded(need: Need, why: NeedEnd): void { this.needs.ended(need, why); }
+
+  stillPartner(name: string): boolean { return this.needs.stillPartner(name); }
 
   /** A need line of a need this bot posted: it goes to the bot's journal. */
   needJournal(event: NeedJournalEvent): void {
@@ -469,7 +450,7 @@ export class VillageController implements VillagePeer {
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */
   endedWhy(id: string): NeedEnd | null {
-    return this.endings.get(id) ?? null;
+    return this.needs.endedWhy(id);
   }
 
   /** Where the bot stood at its last status, with the dimension it was in; null before the first status. */

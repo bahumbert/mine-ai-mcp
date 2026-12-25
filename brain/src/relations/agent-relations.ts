@@ -14,6 +14,8 @@ import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
 import { ChestAsks } from "./chest-asks.ts";
 import type { ChestBoard } from "./chest-board.ts";
+import { needReceipts } from "./controller-deps.ts";
+import type { VillageBoard } from "../village/board.ts";
 import { resendRefusedTrade, restatedLine, withoutTrade, type CheckedTrade } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
@@ -58,6 +60,8 @@ export interface AgentRelationsDeps {
   readonly board?: TradeBoard;
   /** The brain's chest board, when the characters of one process ask each other for items out of their chests. */
   readonly chestBoard?: ChestBoard;
+  /** The brain's village board: what reaches the bag for the needs the bot posted there pays no trade. */
+  readonly villageBoard?: VillageBoard;
   /** Records a line a skill whispered to `to` itself, as the agent records its own lines. */
   readonly recordOwnWhisper?: (text: string, to: string) => void;
   /** Blocks (Manhattan) my talk carries: Localized Chat's range when the server has it, else the staying distance. */
@@ -91,13 +95,23 @@ export class AgentRelations {
     this.trades = new TradeController({
       self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => Date.now(),
       takeHandoff: deps.takeHandoff, journal: deps.journal, log, ...(deps.board !== undefined && { board: deps.board }),
+      ...(deps.villageBoard !== undefined && { needs: needReceipts(deps.villageBoard, persona.username) }),
     });
     this.recordOwnWhisper = deps.recordOwnWhisper;
     this.chests = deps.chestBoard === undefined ? null : new ChestAsks({
       self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes,
       now: () => this.monotonicNow(), isOnline: deps.isOnline, log,
-      score: (partner, kind, why) => this.scoredUpdate(partner, (r) => withScoreEvent(r, { kind, why }, this.now(), this.book.scoring)),
+      score: (partner, kind, why) => this.noteEvent(partner, kind, why),
     });
+  }
+
+  /** A member fetched items for a need of mine (spec collab-s2b-needs D7): it scores as a request helped. */
+  helped(partner: string, why: string): Promise<void> {
+    return this.noteEvent(partner, "request_helped", why);
+  }
+
+  private noteEvent(partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string): Promise<void> {
+    return this.scoredUpdate(partner, (r) => withScoreEvent(r, { kind, why }, this.now(), this.book.scoring));
   }
 
   /** Wall time: the book's, and what the requests' times are compared with. */

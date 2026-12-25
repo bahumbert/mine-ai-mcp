@@ -45,6 +45,7 @@ import { fightsEndedBy, neededWork, pushAbove, putBelow, stopAll, stopWorkOf, to
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
+import { createHelpHost, errandClose, errandInput, errandOver } from "./village/errand.ts";
 import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
@@ -52,7 +53,7 @@ import { newWork, type Work } from "./agent/work.ts";
 import { DEFAULT_POLL_MS, STARTUP_RETRY_MS } from "./agent/loop-limits.ts";
 import { annotateLine, rememberLine, rememberOwnLine } from "./agent/chat-history.ts";
 import { endTalkNow } from "./agent/end-talk.ts";
-import { createHelpHost, createVillage, type VillageController } from "./village/controller.ts";
+import { createVillage, type VillageController } from "./village/controller.ts";
 
 export type { AgentOptions };
 
@@ -388,11 +389,7 @@ export class Agent {
     this.wake?.();
   }
 
-  /** The step of a hand-off objective: the routine in relations/handoff.ts; a stop or a shelter drops it and the trade stays due. */
-  private handoffStep(work: Work, h: Handoff): Promise<void> {
-    return handoffStep(this.tradeHost, work, h);
-  }
-
+  private handoffStep(work: Work, h: Handoff): Promise<void> { return handoffStep(this.tradeHost, work, h); } // relations/handoff.ts; a stop or a shelter drops it and the trade stays due
   /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
   private startStep(work: Work, controller: AbortController, step: Step): void {
     work.step = controller;
@@ -482,7 +479,7 @@ export class Agent {
     if (this.runSignal.aborted || this.stack.at(-1) !== work) return;
     const { persona, runtime } = this.options;
     if (work.situation === null && work.objective.requester === null && !(await this.guards.waitForGoalBudget())) return;
-    if (this.stack.at(-1) !== work) return;
+    if (this.stack.at(-1) !== work || errandOver(this.village, this.chatHost.help, work, (outcome, detail) => this.finish(work, outcome, detail, "need-over"))) return;
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "socialising") return socialiseStep(this.tradeHost, work);
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "trading") return tradeStep(this.tradeHost, work);
     let snapshot = await runtime.status();
@@ -535,7 +532,7 @@ export class Agent {
       animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(),
       animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot),
       farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }),
-      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot),
+      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot), ...errandInput(this.chatHost.help, work.objective),
     };
   }
 
@@ -552,6 +549,7 @@ export class Agent {
     if (index < 0) return;
     this.stack.splice(index, 1);
     const { objective } = work;
+    ({ outcome, detail } = errandClose(this.chatHost.help, objective, outcome, detail));
     const made = madeSoFar(work, monotonicNow());
     const recorded = outcome === "failed" && work.doneSteps >= 1 ? "partly" : outcome;
     const progress = madeText(made, work.doneSteps), reason = recorded === "partly" ? `${JSON.stringify(detail)}; ${progress}` : JSON.stringify(detail);
@@ -562,9 +560,9 @@ export class Agent {
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
       const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;
-      this.lastFailed = recorded !== "done" ? { objective: objective.text, reason } : null;
-      // A trading objective's own failure is not a new need: the ask would never time out.
-      if (outcome === "failed" && objective.purpose !== "trading") this.asks.failed(work.wanted, this.state.lastLook?.inventory ?? [], monotonicNow());
+      if (objective.errand === undefined) this.lastFailed = recorded !== "done" ? { objective: objective.text, reason } : null;
+      // A trading objective's own failure is not a new need: the ask would never time out. An errand's is the poster's.
+      if (outcome === "failed" && objective.purpose !== "trading" && objective.errand === undefined) this.asks.failed(work.wanted, this.state.lastLook?.inventory ?? [], monotonicNow());
       this.memory.rememberOwnOutcome(outcomeLine);
       this.memory.memorize({ kind: "own_objective", outcome: outcomeLine });
       return;
@@ -625,7 +623,7 @@ export class Agent {
     this.situations.stopFor(null);
     const removed = [...this.stack];
     stopAll(this.stack);
-    for (const work of removed) this.situations.closed(work, "stopped");
+    for (const work of removed) { this.situations.closed(work, "stopped"); errandClose(this.chatHost.help, work.objective, "failed", "stopped"); }
     this.journalState(null);
     this.wake?.();
   }
@@ -635,7 +633,7 @@ export class Agent {
     this.situations.stopFor(speaker);
     const before = [...this.stack];
     stopWorkOf(this.stack, speaker);
-    for (const work of before) if (!this.stack.includes(work)) this.situations.closed(work, `stopped by ${speaker}`);
+    for (const work of before) if (!this.stack.includes(work)) { this.situations.closed(work, `stopped by ${speaker}`); errandClose(this.chatHost.help, work.objective, "failed", "stopped"); }
     this.journalState(null);
     this.wake?.();
   }

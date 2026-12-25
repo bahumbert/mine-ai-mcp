@@ -2,6 +2,7 @@
 // dislikes, a member that likes it takes the need, and the need ends by its bounds. This module holds the record and its
 // pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
 import type { Activity } from "../activities.ts";
+import { describeItemList } from "../actions.ts";
 import type { ItemCount } from "../runtime-client.ts";
 
 /** Why a need ended. */
@@ -75,6 +76,32 @@ export function reachStep(need: Need, carried: number, holding: boolean, now: nu
 /** The count of `item` in a list of counts, 0 when it is not there. */
 export function countOf(list: readonly ItemCount[], item: string): number {
   return list.find((entry) => entry.item === item)?.count ?? 0;
+}
+
+/** What either side reports given of `item`, the higher of the two. */
+export function givenOf(need: Need, item: string): number {
+  return Math.max(countOf(need.taken, item), countOf(need.received, item));
+}
+
+/** What of the need either side has reported given. */
+export function cameSoFar(need: Need): ItemCount[] {
+  return need.items.map(({ item }) => ({ item, count: givenOf(need, item) })).filter(({ count }) => count > 0);
+}
+
+/** What of the need neither side has reported given. */
+export function stillOwed(need: Need): ItemCount[] {
+  return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) })).filter(({ count }) => count > 0);
+}
+
+/** What came and what is still missing, to follow the items asked for; empty while nothing came. */
+export function progressText(need: Need): string {
+  const came = cameSoFar(need);
+  return came.length === 0 ? "" : `${describeItemList(came)} came, ${describeItemList(stillOwed(need))} still missing`;
+}
+
+/** Why the taker's help scores, as its score event records it. */
+export function helpedText(need: Need): string {
+  return `fetched ${describeItemList(cameSoFar(need))} for you`;
 }
 
 /** The list with `item` raised to `count` when that is higher than it was, never past the need's count for the item. */

@@ -13,7 +13,7 @@ import type { BotRuntime, ItemCount, Position } from "../runtime-client.ts";
 import { onceEach } from "../skills/ask-chest.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
-import type { NeedBounds } from "./need.ts";
+import { progressText, type NeedBounds } from "./need.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
 /** What asking for help reads of the bot it belongs to; it reads no other bot's store or memory (ADR-035 point 6). */
@@ -39,6 +39,11 @@ const failed = (detail: string): SkillResult => ({ status: "failed", detail });
 /** Names as a result reads them: each quoted, joined with "and". */
 export const quoted = (names: readonly string[]): string => names.map((name) => JSON.stringify(name)).join(" and ");
 
+/** Whether `name` is one the bot asks for work (spec D3): a member it does not dislike; `felt`: its own band for them. */
+export function isPartner(members: readonly string[], felt: Band, name: string): boolean {
+  return members.some((member) => member.toLowerCase() === name.toLowerCase()) && felt !== "dislike" && felt !== "enemy";
+}
+
 /**
  * The members to ask for work of `activity`: on this board, in the game, not in this bot's dislike or enemy band, and
  * loving or liking that work.
@@ -47,8 +52,7 @@ export function helpers(host: HelpHost, activity: Activity, inGame: readonly str
   const present = new Set(inGame.map((name) => name.toLowerCase()));
   return host.members().filter((name) => {
     if (!host.board.isLocal(name) || !present.has(name.toLowerCase())) return false;
-    const band = host.bandOf(name);
-    if (band === "dislike" || band === "enemy") return false;
+    if (!isPartner([name], host.bandOf(name), name)) return false;
     const feeling = feelingOf(activity, host.tastesOf(name));
     return feeling === "loves" || feeling === "likes";
   });
@@ -66,7 +70,10 @@ export async function askHelp(context: SkillContext, step: AskHelpStep): Promise
   if ("refused" in work) return failed(work.refused);
   const { activity } = work;
   const open = host.board.openNeed(host.self, activity);
-  if (open !== null) return failed(`you already asked for ${describeActivity(activity)} (${describeItemList(open.items)}): do something else, or stop asking with {"skill":"ask_help","cancel":true}.`);
+  if (open !== null) {
+    const came = progressText(open);
+    return failed(`you already asked for ${describeActivity(activity)} (${describeItemList(open.items)}${came === "" ? "" : `; ${came}`}): do something else, or stop asking with {"skill":"ask_help","cancel":true}.`);
+  }
   const snapshot = await context.runtime.status();
   context.signal.throwIfAborted();
   const to = helpers(host, activity, snapshot.players.map((player) => player.username));

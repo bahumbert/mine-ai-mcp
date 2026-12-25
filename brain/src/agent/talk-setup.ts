@@ -42,6 +42,7 @@ export function createRelations(host: TalkSetupHost): AgentRelations | null {
     journal: (event) => options.journal?.(event), log: (line) => options.log(line),
     ...(options.tradeBoard !== undefined && { board: options.tradeBoard }),
     ...(options.chestBoard !== undefined && { chestBoard: options.chestBoard }),
+    ...(options.villageBoard !== undefined && { villageBoard: options.villageBoard }),
     recordOwnWhisper: (text, to) => rememberOwnLine(host.history, persona.username, text, [to]),
     ...(options.obeyRandom !== undefined && { obeyRandom: options.obeyRandom }),
   });

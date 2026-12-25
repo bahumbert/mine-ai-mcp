@@ -26,6 +26,9 @@ import type { ExploreOutcome, SkillContext } from "../skills.ts";
 import { VillageBoard } from "../village/board.ts";
 import type { HelpHost } from "../village/help.ts";
 import { neededWork, pushSituation } from "./stack.ts";
+import { AgentRelations } from "../relations/agent-relations.ts";
+import { BodyDown } from "../body-down.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
 import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 const WALL = { kind: "step", thought: "", step: { skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" } } as const;
@@ -1235,4 +1238,220 @@ test("ask_help through the step runner posts a need for an own goal, and is refu
   assert.equal(board.openNeed("Ayla", "woodcutting"), null);
   assert.equal((await send(newWork(own))).status, "done");
   assert.deepEqual(board.openNeed("Ayla", "woodcutting")?.to, ["Theo"]);
+});
+
+// A member's errand (collaboration S2b, spec D4 and D5): what Theo's steps report of Ayla's need, and its give to her.
+
+const MIN = 60_000;
+const LOG = "spruce_log";
+
+/** Theo's errand for Ayla's need of `count` spruce_log, taken, on a real board on a manual clock; Theo carries `carried` of them. */
+function errandOf(count: number, carried: number) {
+  const clock = createFakeClock({ mode: "manual", startMs: 1_000_000 });
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }], inventory: carried > 0 ? [{ name: LOG, count: carried }] : [] };
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
+  const ayla = { position: { x: 3, y: 64, z: 0, dimension: runtime.snapshot.dimension } };
+  board.join("Ayla", { position: () => ayla.position });
+  board.join("Theo", {});
+  const items = [{ item: LOG, count }];
+  board.postNeed({ id: "n1", poster: "Ayla", items, activity: "woodcutting", to: ["Theo"], bounds: { answerMs: 2 * MIN, startMs: 10 * MIN, quietMs: 15 * MIN } });
+  board.whispered("n1", ["Theo"]);
+  board.takeNeed("n1", "Theo");
+  const help: HelpHost = {
+    board, self: "Theo", facts: new GameFacts(runtime, () => undefined), bounds: { answerMs: 2 * MIN, startMs: 10 * MIN, quietMs: 15 * MIN },
+    members: () => ["Ayla"], bandOf: () => "neutral", tastesOf: () => undefined,
+  };
+  const relations = new AgentRelations({
+    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [],
+    journal: () => {}, log: () => {}, hearingRange: 32, isOnline: () => true, waitingFrom: () => false,
+  });
+  const tradeGives: [string, string, number][] = [];
+  relations.gaveOutside = (player, item, given) => { tradeGives.push([player, item, given]); };
+  const stop = new AbortController();
+  const { runner } = stepRunnerFor(runtime, testPersona({ username: "Theo" }), undefined, undefined, { help, relations, runSignal: () => stop.signal });
+  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Ayla", items } });
+  const send = async (step: Step) => {
+    const snapshot = await runtime.status();
+    const run = await runner.runChosenStep(work, decision(step), snapshot);
+    await runner.recordStep(work, decision(step), run, snapshot);
+    return run.result;
+  };
+  /** The next drop_item tosses `dropped` of the carried logs, of which the recipient picks up `took`. */
+  const toss = (dropped: number, took: number) => {
+    runtime.dropOutcomes.push({
+      status: "succeeded", error: null, dropped: [{ item: LOG, dropped }], recipient: { collected: took > 0, collectedCount: took },
+      effect: () => { runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.map((stack) => stack.name === LOG ? { ...stack, count: stack.count - dropped } : stack).filter((stack) => stack.count > 0) }; },
+    });
+  };
+  /** Runs `before` as each drop_item is submitted. */
+  const onGive = (before: () => Promise<void> | void) => {
+    const submit = runtime.submit.bind(runtime);
+    runtime.submit = async (tool, input) => { if (tool === "drop_item") await before(); return submit(tool, input); };
+  };
+  const need = () => board.needOf("n1");
+  return { clock, runtime, board, ayla, work, send, toss, onGive, need, stop, tradeGives, runner };
+}
+
+const give = (count: number, player = "Ayla", item = LOG): Step => ({ skill: "give_item", player, item, count });
+const LOOK: Step = { skill: "list_houses", family: "nobody" };
+
+test("an errand's give counts what the poster took, not what was tossed, pays no trade, and says what is still owed", async () => {
+  const e = errandOf(64, 40);
+  e.toss(40, 30);
+  const result = await e.send(give(40));
+  assert.deepEqual(e.need()?.taken, [{ item: LOG, count: 30 }]);
+  assert.deepEqual(e.tradeGives, []);
+  assert.match(result.status === "done" ? result.detail : "", /you still owe "Ayla" 34 spruce_log: give_item them too\.$/u);
+});
+
+test("a second give adds to the first, and the one that completes the need ends it delivered", async () => {
+  const e = errandOf(4, 4);
+  e.toss(1, 1);
+  await e.send(give(1));
+  e.toss(3, 3);
+  const result = await e.send(give(3));
+  assert.equal(e.need(), null, "delivered");
+  assert.equal(e.board.endedLately("Ayla", "woodcutting", MIN), false, "a delivery");
+  assert.doesNotMatch(result.status === "done" ? result.detail : "", /still owe/u);
+});
+
+for (const tps of [20, 10]) {
+  test(`a toss nobody confirmed counts nothing for the taker; picked up 10 ticks later at ${tps} tps, the poster's gain delivers it`, async () => {
+    const e = errandOf(4, 4);
+    e.toss(4, 0);
+    const result = await e.send(give(4));
+    assert.deepEqual(e.need()?.taken, []);
+    assert.doesNotMatch(result.status === "done" ? result.detail : "", /still owe/u);
+    await e.clock.advance(10 * 1_000 / tps);
+    e.board.receive("Ayla", [{ item: LOG, count: 4 }], e.board.awaitedBy("Ayla").ids, new Set(["theo"]));
+    assert.equal(e.need(), null, "delivered");
+    assert.equal(e.board.endedLately("Ayla", "woodcutting", MIN), false, "a delivery");
+  });
+}
+
+test("what an errand's give takes above the need is a give like any other", async () => {
+  const e = errandOf(4, 10);
+  e.toss(10, 10);
+  await e.send(give(10));
+  assert.equal(e.need(), null);
+  assert.deepEqual(e.tradeGives, [["Ayla", LOG, 6]]);
+});
+
+test("an errand's give of another item, or to another player, is a give like any other", async () => {
+  const e = errandOf(4, 4);
+  e.runtime.snapshot = { ...e.runtime.snapshot, players: [...e.runtime.snapshot.players, { username: "Mo", position: { x: 2, y: 64, z: 0 } }] };
+  e.toss(2, 2);
+  await e.send(give(2, "Mo"));
+  assert.deepEqual(e.tradeGives, [["Mo", LOG, 2]]);
+  assert.deepEqual(e.need()?.taken, []);
+});
+
+test("a poster who keeps walking counts nothing: the errand goes on with no word of where they are", async () => {
+  const e = errandOf(4, 4);
+  const error = "[DROP_RECIPIENT_MOVING] Ayla kept walking; nothing was tossed.";
+  e.runtime.dropOutcomes.push({ status: "failed", error, dropped: [{ item: LOG, dropped: 0 }] });
+  const result = await e.send(give(4));
+  assert.deepEqual(result, { status: "failed", detail: error, reason: "recipient_busy" });
+  assert.deepEqual(e.need()?.taken, []);
+});
+
+test("a give that cannot reach the poster is told where they are, and in another dimension which one", async () => {
+  for (const [at, told] of [
+    [{ x: 100, y: 70, z: -5 }, '"Ayla" is at 100 70 -5: go_to it, then give_item again.'],
+    [{ x: 3, y: 64, z: 0, dimension: "minecraft:the_nether" }, '"Ayla" is in the_nether, not in your dimension: go there, then give_item again.'],
+  ] as const) {
+    const e = errandOf(4, 4);
+    e.ayla.position = { dimension: e.runtime.snapshot.dimension, ...at };
+    e.runtime.snapshot = { ...e.runtime.snapshot, players: [] };
+    const result = await e.send(give(4));
+    assert.equal(result.status, "failed");
+    assert.ok(result.status === "failed" && result.detail.endsWith(`; ${told}`), JSON.stringify(result));
+  }
+});
+
+test("where the poster is: not told within 6 blocks, told past them, and told when it is out of reach beside the taker", async () => {
+  for (const [x, told] of [[6, false], [7, true]] as const) {
+    const e = errandOf(4, 4);
+    e.ayla.position = { ...e.ayla.position, x };
+    e.runtime.snapshot = { ...e.runtime.snapshot, players: [] };
+    const result = await e.send(give(4));
+    assert.equal(result.status === "failed" && result.detail.includes("then give_item again."), told, `${x} blocks: ${JSON.stringify(result)}`);
+  }
+  const e = errandOf(4, 4);
+  e.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_OUT_OF_REACH] Ayla stands above me; nothing was tossed.", dropped: [{ item: LOG, dropped: 0 }] });
+  const result = await e.send(give(4));
+  assert.match(result.status === "failed" ? result.detail : "", /"Ayla" is at 3 64 0: go_to it/u);
+});
+
+test("1 log carried at minute 0 and 10 received at minute 14: the need is open at minute 16", async () => {
+  const e = errandOf(64, 1);
+  await e.send(LOOK);
+  await e.clock.advance(14 * MIN);
+  e.board.givenNeed("n1", "poster", LOG, 10);
+  await e.clock.advance(2 * MIN);
+  assert.notEqual(e.need(), null);
+});
+
+test("40 of 64 given at minute 0, then 5 carried at minute 14: the need is open at minute 16", async () => {
+  const e = errandOf(64, 40);
+  e.toss(40, 40);
+  await e.send(give(40));
+  await e.clock.advance(14 * MIN);
+  e.runtime.snapshot = { ...e.runtime.snapshot, inventory: [{ name: LOG, count: 5 }] };
+  await e.send(LOOK);
+  await e.clock.advance(2 * MIN);
+  assert.notEqual(e.need(), null);
+});
+
+test("20 logs carried, a give from minute 10 to 30 that fails: open at minute 34, lapsed after minute 35", async () => {
+  const e = errandOf(64, 20);
+  await e.send(LOOK);
+  await e.clock.advance(10 * MIN);
+  e.onGive(() => e.clock.advance(20 * MIN));
+  e.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_MOVING] Ayla kept walking; nothing was tossed.", dropped: [{ item: LOG, dropped: 0 }] });
+  await e.send(give(20));
+  await e.clock.advance(4 * MIN);
+  assert.notEqual(e.need(), null, "minute 34: the 20 minutes of the give are not counted");
+  await e.clock.advance(MIN + 1);
+  assert.equal(e.need(), null, "a moment after minute 35: lapsed");
+});
+
+test("after a give that failed with all the logs carried the need is still held", async () => {
+  const e = errandOf(4, 4);
+  e.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_MOVING] Ayla kept walking; nothing was tossed.", dropped: [{ item: LOG, dropped: 0 }] });
+  await e.send(give(4));
+  assert.equal(e.need()?.holding, true);
+});
+
+test("a give cut by a body that is down, or by an order, leaves a part carried to the quiet clock", async () => {
+  for (const cut of ["body down", "order"] as const) {
+    const e = errandOf(64, 20);
+    e.onGive(() => {
+      if (cut === "body down") throw new BodyDown(null, new Error("down"));
+      e.work.step?.abort();
+    });
+    await e.send(give(20)).catch((error: unknown) => assert.ok(error instanceof BodyDown, String(error)));
+    assert.equal(e.need()?.holding, false, cut);
+    await e.clock.advance(11 * MIN);
+    assert.notEqual(e.need(), null, `${cut}: the errand's first step started the quiet clock`);
+    await e.clock.advance(4 * MIN + 1);
+    assert.equal(e.need(), null, `${cut}: lapsed`);
+  }
+});
+
+test("the statuses the step reads, at its start and during it, reach the village: the poster's position is told from them", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }], inventory: [{ name: LOG, count: 4 }] };
+  const seen: number[] = [];
+  const village = { tellIfPlotsChanged: () => {}, saw: (snapshot: BotSnapshot) => { seen.push(snapshot.position.y); } };
+  const submit = runtime.submit.bind(runtime);
+  const atSubmit: number[] = [];
+  runtime.submit = async (tool, input) => { atSubmit.push(seen.length); runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 70, z: 0 } }; return submit(tool, input); };
+  const { runner } = stepRunnerFor(runtime, testPersona(), undefined, undefined, { village });
+  await runner.runChosenStep(newWork({ text: "give", requester: null, purpose: null }), decision(give(4)), await runtime.status());
+  assert.ok((atSubmit[0] ?? 0) > 0, "the start read was seen before the first action");
+  assert.ok(seen.includes(70), "a read after the action moved the bot was seen");
 });

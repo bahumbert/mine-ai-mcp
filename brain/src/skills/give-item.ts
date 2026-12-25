@@ -13,8 +13,8 @@ const RECIPIENT_MOVING_CODE = "[DROP_RECIPIENT_MOVING]";
 /** The code `drop_item` answers with when the recipient stands still on a floor no toss from a reachable one rests at their feet from (a ledge): nothing was tossed. */
 const RECIPIENT_OUT_OF_REACH_CODE = "[DROP_RECIPIENT_OUT_OF_REACH]";
 
-/** How far across (blocks) a failed walk to a player may have ended for the hand-over's own approach to take over. */
-const BESIDE_RANGE = 6;
+/** How far across (blocks) a failed walk to a player may have ended for the hand-over's own approach to take over; an errand is told where its poster is only farther than this (`village/errand.ts`). */
+export const BESIDE_RANGE = 6;
 
 /** Whether the player is seen and within `BESIDE_RANGE` blocks across of where I stand (a height difference does not count). */
 async function endedBeside(context: SkillContext, player: string): Promise<boolean> {

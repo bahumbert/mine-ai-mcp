@@ -5,7 +5,7 @@ import { manhattan } from "../conversation/state.ts";
 import type { BoardOffer, BoardPeer, TradeEndWhy } from "./board.ts";
 import { checkTradeDecision, type DecisionSeen, isAskedGift } from "./checks.ts";
 import type { TradeControllerDeps } from "./controller-deps.ts";
-import { creditArrived, creditGains } from "./credits.ts";
+import { creditArrived, creditGains, type CreditHost } from "./credits.ts";
 import { writeGist } from "./gist-nudge.ts";
 import { GiveBook } from "./gives.ts";
 import { awaitKey, type HandoffEnd } from "./handoff.ts";
@@ -32,6 +32,8 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 
 export class TradeController implements BoardPeer {
   private previous: Seen | null = null;
+  /** The posted needs awaited at the last tick: what reaches the bag since then may be theirs. */
+  private watched: ReadonlySet<string> = new Set();
   private position: Position | null = null;
   private partners: ReadonlyMap<string, Position | null> = new Map();
   private readonly gives: GiveBook;
@@ -284,8 +286,9 @@ export class TradeController implements BoardPeer {
       this.position = snapshot.position;
       this.ledgers.noteTick(snapshot, this.deps.settings.handoffDistance, at.now);
       await startDeferred(this.host, previous, snapshot, at);
+      const receipts = this.receiptsSince();
       if (previous !== null) {
-        await creditGains(creditHostOf(this.host), snapshot, previous, ownStepYields, at, ownWork);
+        await creditGains({ ...creditHostOf(this.host), ...(receipts !== undefined && { receipts }) }, snapshot, previous, ownStepYields, at, ownWork);
         this.ticksCounted += 1; // after the gains were counted: a tick that threw before counted none
       } else this.ledgers.rebase(this.deps.book.trades(), snapshot.inventory);
       await this.proposals.agreePaid(snapshot.inventory, at);
@@ -297,11 +300,21 @@ export class TradeController implements BoardPeer {
     });
   }
 
-  /** Whether the agent should tick: a trade is open, one broken by them may still be paid late, a hand-off is waiting. */
+  /** This tick's receipts for the posted needs: they take from the gains of the needs awaited since the last tick. */
+  private receiptsSince(): CreditHost["receipts"] {
+    const { needs } = this.deps;
+    if (needs === undefined) return undefined;
+    const watched = this.watched;
+    const awaited = needs.watch();
+    this.watched = awaited.ids;
+    return { items: awaited.items, receive: (gains, near) => needs.receive(gains, watched, near) };
+  }
+
+  /** Whether the agent should tick: a trade is open, one broken by them may still be paid late, a hand-off is waiting, a posted need is still to come. */
   busy(withWindow = true): boolean {
     const wallNow = this.deps.wallNow();
     const waiting = this.deps.book.trades().some((t) => isOpen(t) || (t.state === "broken" && t.brokenBy === "them" && wallNow - (t.endedAt ?? wallNow) < this.deps.settings.offersForgetMinutes * MINUTE_MS && owedItems(t).length > 0));
-    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.running.size > 0;
+    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.running.size > 0 || (this.deps.needs?.watch().ids.size ?? 0) > 0;
   }
 
   /** Busy for a player's window alone (no trade or hand-off): the agent may poll slowly. */

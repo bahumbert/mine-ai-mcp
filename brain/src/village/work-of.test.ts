@@ -72,6 +72,22 @@ test("iron_ingot cooks from raw_iron, which is mined: with the game's three reci
   assert.deepEqual(await leaves(runtime, "iron_ingot", 1), [{ item: "raw_iron", count: 1, activity: "mining" }]);
 });
 
+test("carried smelt inputs are taken off: with enough raw_iron carried iron_ingot needs nothing, with a part the rest; any recipe's input counts", async () => {
+  for (const [carried, rest] of [
+    [[{ name: "raw_iron", count: 4 }], []],
+    [[{ name: "raw_iron", count: 1 }], [{ item: "raw_iron", count: 3, activity: "mining" }]],
+    [[{ name: "iron_ore", count: 3 }, { name: "raw_iron", count: 1 }], []],
+  ] as const) {
+    const runtime = game((fake) => {
+      fake.dropSources = { raw_iron: [wild("iron_ore")] };
+      fake.blockTags = { ...fake.blockTags, iron_ore: ["mineable/pickaxe"] };
+      fake.smelting = { iron_ingot: ["iron_ore", "raw_iron"] };
+      fake.snapshot = { ...fake.snapshot, inventory: [...carried] };
+    });
+    assert.deepEqual(await leaves(runtime, "iron_ingot", 4), rest, JSON.stringify(carried));
+  }
+});
+
 test("bread is baked from wheat, which is farmed: one bread is 3 wheat, farming (fake recipe: 3 wheat makes 1 bread)", async () => {
   const runtime = game((fake) => {
     fake.recipes = { bread: { makes: 1, needs: [{ item: "wheat", count: 3 }] } };

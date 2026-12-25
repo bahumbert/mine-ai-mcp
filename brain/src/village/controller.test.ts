@@ -8,7 +8,8 @@ import type { ChatDecision } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
-import { answerOnly, createHelpHost } from "./controller.ts";
+import { answerOnly } from "./controller.ts";
+import { createHelpHost } from "./errand.ts";
 import type { NeedDraft } from "./need.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 

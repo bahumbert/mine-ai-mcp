@@ -250,6 +250,11 @@ test("a second ask for the same work while one is open is refused and names the 
   assert.deepEqual(await run(w, askStep([{ item: "oak_log", count: 4 }])),
     failed(`you already asked for cutting wood (64 spruce_log): do something else, or stop asking with {"skill":"ask_help","cancel":true}.`));
   assert.equal(whispers(w.runtime).length, before);
+  const id = openWood(w)!.id;
+  w.board.takeNeed(id, "Theo");
+  w.board.givenNeed(id, "taker", "spruce_log", 20);
+  assert.deepEqual(await run(w, askStep([{ item: "oak_log", count: 4 }])),
+    failed(`you already asked for cutting wood (64 spruce_log; 20 spruce_log came, 44 spruce_log still missing): do something else, or stop asking with {"skill":"ask_help","cancel":true}.`));
 });
 
 test("a repeated item is asked once, with its counts added and held to 64", async () => {

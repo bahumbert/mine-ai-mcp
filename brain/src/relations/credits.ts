@@ -1,10 +1,10 @@
 // Crediting what reached the bag to the trades it pays: gains seen between two ticks, and items that arrived unseen.
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { CollectFallback, CollectView } from "./collects.ts";
-import { EARLIER_GIVE_MS, type EarlierLedger, type NearLedger } from "./earlier.ts";
+import { EARLIER_GIVE_MS, type EarlierLedger, type NearLedger, nearPlayers } from "./earlier.ts";
 import { sideText } from "./items.ts";
 import { attributeGains, creditTrade, inventoryGains, isOpen, ownGains, settleTrade } from "./trade.ts";
-import { type Clocks, MINUTE_MS, type Trade, type TradeSettings } from "./types.ts";
+import { type Clocks, type ItemCount, MINUTE_MS, type Trade, type TradeSettings } from "./types.ts";
 
 /** What the controller holds that crediting reads and writes. */
 export interface CreditHost {
@@ -19,6 +19,8 @@ export interface CreditHost {
   recordReceived(trade: Trade): Promise<void>;
   giveRunning(tradeId: string): boolean;
   collectView(): CollectView;
+  /** What the tick's gains pay of the needs the bot posted (spec collab-s2b-needs D5): their items, and taking them. */
+  readonly receipts?: { readonly items: ReadonlySet<string>; receive(gains: readonly ItemCount[], near: ReadonlySet<string>): readonly ItemCount[] };
 }
 
 /** What the bag gained since the last tick goes to the trades it pays (or to the earlier ledger, or to nobody). `at`: the ledgers' windows read `now`, a credit is written on `wallNow`. */
@@ -30,8 +32,13 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
   const collecting = trades.filter((t) => host.pending.get(t.id) === "collect");
   const partners = new Map(host.partners);
   for (const t of collecting) partners.set(t.partner, snapshot.position);
-  const mined = ownGains(gains, ownStepYields, ownWork, trades, collecting);
-  const credited = attributeGains({ gains, trades, partners, previous: previous.partners, self: snapshot.position, ownStepYields: mined, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) });
+  const mined = ownGains(gains, ownStepYields, ownWork, trades, collecting, host.receipts?.items);
+  // What came for a posted need is no payment: it is taken off before a trade or the earlier ledger can claim it.
+  const near = new Set(nearPlayers({ partners: host.partners, previous: previous.partners, self: snapshot.position, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) }).keys());
+  const delivered = host.receipts?.receive(gains.filter((g) => !mined.has(g.item)), near) ?? [];
+  collects.arrivals.explain(delivered);
+  const paying = gains.map((g) => ({ item: g.item, count: g.count - (delivered.find((d) => d.item === g.item)?.count ?? 0) })).filter((g) => g.count > 0);
+  const credited = attributeGains({ gains: paying, trades, partners, previous: previous.partners, self: snapshot.position, ownStepYields: mined, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) });
   for (const [id, items] of credited) {
     const trade = trades.find((t) => t.id === id);
     if (trade === undefined) continue;
@@ -43,8 +50,8 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
     collects.paid(id);
     await host.recordReceived(next);
   }
-  collects.arrivals.explain(gains.filter((g) => mined.has(g.item)));
-  const kept = earlier.keepUnpaidFor({ gains, credited, mined, partners, previous: previous.partners, self: snapshot.position, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) }, at.now);
+  collects.arrivals.explain(paying.filter((g) => mined.has(g.item)));
+  const kept = earlier.keepUnpaidFor({ gains: paying, credited, mined, partners, previous: previous.partners, self: snapshot.position, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) }, at.now);
   // A kept payment is another player's (or this partner's later trade): no arrival for any trade open now.
   if (kept === null) return;
   collects.arrivals.explain(kept.items);

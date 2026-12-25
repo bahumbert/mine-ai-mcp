@@ -6,6 +6,7 @@ import type { Activity } from "../activities.ts";
 import type { GameFacts } from "../agent/game-facts.ts";
 import { FOOD } from "../gathering/food-source.ts";
 import { FOOD_WAY_DEPTH, isOre, nearbyWoods, newKnowledge, obtainedBy } from "../gathering/how-to-get.ts";
+import { carriedOf } from "../relations/items.ts";
 import type { BotRuntime, ItemCount } from "../runtime-client.ts";
 
 /** One thing still to get from the world: `count` of `item`, got by `activity`. */
@@ -53,11 +54,19 @@ async function workAt(
       const recipes = (await runtime.smeltingRecipes([item])).recipes[item] ?? [];
       for (const recipe of recipes) {
         const input = recipe.inputs.find((name) => !isOre(name));
-        if (input !== undefined) return workAt(runtime, facts, input, Math.ceil(count / recipe.count), levels - 1, [...onPath, item]);
+        if (input === undefined) continue;
+        const toGet = Math.ceil(count / recipe.count) - await carriedInputs(runtime, recipes);
+        return toGet <= 0 ? [] : workAt(runtime, facts, input, toGet, levels - 1, [...onPath, item]);
       }
       return [];
     }
   }
+}
+
+/** How many of the inputs of any of `recipes` the bot carries: each is one smelt less to fetch for. */
+async function carriedInputs(runtime: BotRuntime, recipes: readonly { readonly inputs: readonly string[] }[]): Promise<number> {
+  const { inventory } = await runtime.status();
+  return [...new Set(recipes.flatMap(({ inputs }) => inputs))].reduce((sum, name) => sum + carriedOf(inventory, name), 0);
 }
 
 async function workEach(

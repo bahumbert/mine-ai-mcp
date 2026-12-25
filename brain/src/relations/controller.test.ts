@@ -7,6 +7,8 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { FakeRuntime, scriptedMind, testPersona, testScoring } from "../testing.ts";
 import { RelationBook } from "./book.ts";
 import { TradeController } from "./controller.ts";
+import { needReceipts } from "./controller-deps.ts";
+import { VillageBoard } from "../village/board.ts";
 import type { Handoff } from "./handoff.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
 import { cancelTrade, proposeTrade, sameDealTerms } from "./trade.ts";
@@ -32,7 +34,7 @@ interface Harness {
   readonly state: { now: number; wallOffset: number };
 }
 
-function harness(over: { settings?: Partial<TradeSettings> } = {}): Harness {
+function harness(over: { settings?: Partial<TradeSettings>; village?: VillageBoard } = {}): Harness {
   const state = { now: t0, wallOffset: 0 };
   const handoffs: Handoff[] = [];
   const awaits: Handoff[] = [];
@@ -44,7 +46,7 @@ function harness(over: { settings?: Partial<TradeSettings> } = {}): Harness {
   const c = new TradeController({
     self: "Ayla", persona: testPersona(), book, settings: { ...settings, ...over.settings }, now: () => state.now, wallNow: () => state.now + state.wallOffset,
     takeHandoff: (h) => (h.kind === "await" ? awaits : handoffs).push(h),
-    journal: (e) => events.push(e), log: (l) => logs.push(l),
+    journal: (e) => events.push(e), log: (l) => logs.push(l), ...(over.village !== undefined && { needs: needReceipts(over.village, "Ayla") }),
   });
   return { c, book, handoffs, awaits, events, logs, chat, state };
 }
@@ -1159,6 +1161,8 @@ test("a restart loses the baseline: a collect that ends credits nothing from an 
 const onlyBruno = (inventory: BotSnapshot["inventory"] = snapshot().inventory): BotSnapshot => ({ ...snapshot({ inventory }), players: [{ username: "Bruno", position: { x: 2, y: 64, z: 0 } }] });
 const onlyTheo = (inventory: BotSnapshot["inventory"] = snapshot().inventory): BotSnapshot => ({ ...snapshot({ inventory }), players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] });
 const receivedIron = (h: Harness, who: string): number => h.book.get(who)!.trades.at(-1)!.received.reduce((n, r) => n + r.count, 0);
+/** `onlyTheo` as `snapshot` is called. */
+const onlyTheoWith = (over: { inventory?: BotSnapshot["inventory"] } = {}): BotSnapshot => onlyTheo(over.inventory);
 
 test("a payment kept for another player is not also credited to my open trade", async () => {
   const h = harness();
@@ -2286,6 +2290,90 @@ test("B4/B5: a gift whose recipient walked off, or failed in either order with n
     assert.equal(h.book.get("Theo")!.facts.iFailedToPay, 0);
     if (second === "failed") assert.equal(theirTrade(h).note, "Theo is out of reach");
   }
+});
+
+/** A village board with a need of `count` iron_ingot that Ayla posted and Theo took (collaboration S2b, spec D5). */
+function neededIron(count: number, taken = true): VillageBoard {
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => {} });
+  board.join("Ayla", {});
+  board.join("Theo", {});
+  board.postNeed({ id: "n1", poster: "Ayla", items: ingots(count), activity: "mining", to: ["Theo"], bounds: { answerMs: MIN, startMs: MIN, quietMs: MIN } });
+  board.whispered("n1", ["Theo"]);
+  if (taken) board.takeNeed("n1", "Theo");
+  return board;
+}
+
+/** One tick a second after the last, with the iron carried. */
+async function ticked(h: Harness, iron: number, yields: ReadonlySet<string> = new Set(), ownWork = false, at = snapshot): Promise<void> {
+  h.state.now += 1_000;
+  await h.c.tick(at({ inventory: bagWith(iron) }), yields, signal, ownWork);
+}
+
+test("what reaches the poster's bag is a delivery only with the taker near now or a moment ago", async () => {
+  const alone = (over: { inventory?: BotSnapshot["inventory"] } = {}) => snapshot({ ...over, theo: "absent" });
+  const village = neededIron(3);
+  const h = harness({ village });
+  await ticked(h, 0, new Set(), false, alone);
+  await ticked(h, 3, new Set(), true, alone); // a step with no declared yields picks iron up, the taker nowhere near
+  assert.deepEqual(village.needOf("n1")?.received, []);
+  await ticked(h, 3);
+  await ticked(h, 6, new Set(), false, alone); // a toss picked up after the taker turned away
+  assert.equal(village.needOf("n1"), null, "delivered");
+});
+
+test("a taken need keeps the poster's look busy, and what reaches its bag for it pays no trade: the rest above it does", async () => {
+  const village = neededIron(3);
+  const h = harness({ village });
+  assert.equal(h.c.busy(), true, "a taken need is watched though no trade is open");
+  assert.equal(h.c.onlyWatching(), false, "it is not the slow watch of a talk");
+  await h.c.onDecision(decision({ first: "them" }), "Theo", snapshot({ inventory: bagWith(0) }));
+  await ticked(h, 0);
+  await ticked(h, 5);
+  assert.equal(village.needOf("n1"), null, "3 of 3 came: delivered");
+  assert.equal(receivedIron(h, "Theo"), 2, "the 2 above the need are the trade's payment");
+  assert.equal(h.c.busy(), true, "the trade is still open");
+});
+
+test("an untaken need is not watched: the whole gain is the trade's payment", async () => {
+  const h = harness({ village: neededIron(3, false) });
+  assert.equal(h.c.busy(), false);
+  await h.c.onDecision(decision({ first: "them" }), "Theo", snapshot({ inventory: bagWith(0) }));
+  await ticked(h, 0);
+  await ticked(h, 4);
+  assert.equal(receivedIron(h, "Theo"), 4);
+});
+
+test("a trade agreed just after the delivery is not paid by it", async () => {
+  const village = neededIron(5);
+  const h = harness({ village });
+  h.c.heardLine("Theo", h.state.now, 2);
+  await ticked(h, 0, new Set(), false, onlyTheoWith);
+  await ticked(h, 5, new Set(), false, onlyTheoWith);
+  await h.c.onDecision(decision({ first: "them" }), "Theo", onlyTheo(bagWith(5)));
+  assert.equal(receivedIron(h, "Theo"), 0);
+  assert.ok(!h.logs.some((line) => /kept for/u.test(line)), h.logs.join("\n"));
+});
+
+test("what the bot's own steps yield is no delivery, and a gain during its other work still is", async () => {
+  const village = neededIron(5);
+  const h = harness({ village });
+  await ticked(h, 0);
+  await ticked(h, 2, new Set(["iron_ingot"]), true);
+  assert.deepEqual(village.needOf("n1")?.received, [], "its own step yields iron");
+  await ticked(h, 3, new Set(["oak_log"]), true);
+  assert.deepEqual(village.needOf("n1")?.received, ingots(1), "iron that came while it dug for logs");
+});
+
+test("the poster's count starts at the yes: 20 gained before it and 1 after is 1", async () => {
+  const village = neededIron(64, false);
+  const h = harness({ village });
+  await h.c.onDecision(decision({ first: "them", give: bread(5), get: [{ item: "emerald", count: 1 }] }), "Theo", snapshot({ inventory: bagWith(0) }));
+  await ticked(h, 0);
+  await ticked(h, 20);
+  village.takeNeed("n1", "Theo");
+  await ticked(h, 20);
+  await ticked(h, 21);
+  assert.deepEqual(village.needOf("n1")?.received, ingots(1));
 });
 
 test("B6: a gift of two items, one taken, then not taken twice, ends cancelled with the taken part on the record", async () => {

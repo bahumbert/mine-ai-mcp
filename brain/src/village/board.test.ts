@@ -691,7 +691,8 @@ test("a need ends once: cancelling it tells the poster and the taker, and a seco
 test("endedLately is true for every end but a delivery, and for a lapse with no part given", async () => {
   const ends: [string, (b: VillageBoard) => void][] = [
     ["cancelled", (b) => b.endNeed("need-1", "cancelled")],
-    ["failed", (b) => b.whispered("need-1", [])],
+    // Failed after a whisper: with none sent it asked nobody (the case at the end of the file).
+    ["failed", (b) => { b.whispered("need-1", ["Ayla"]); b.endNeed("need-1", "failed"); }],
     ["declined", (b) => { b.declineNeed("need-1", "Ayla"); b.declineNeed("need-1", "Theo"); }],
   ];
   for (const [why, end] of ends) {
@@ -945,4 +946,119 @@ test("a join's offer still waits while the asker's voteLogged reads the board", 
   b.votes.answerVote(vote.id, "Hana", true, clock.now());
   b.votes.answerVote(vote.id, "Finn", true, clock.now());
   assert.deepEqual(seen.map((offer) => offer?.id ?? null), ["Ayla>Hana"]);
+});
+
+// What a poster's own bag tells the board (spec D5 "Delivery"), and what ends a need that the board keeps for it.
+
+const gained = (item: string, count: number) => [{ item, count }];
+
+/** The takers near the poster, as its tick names them. */
+const NEAR = new Set(["theo"]);
+
+/** Finn's need of 4 spruce_log and 2 stone, whispered to Theo and taken by it. */
+function takenByTheo() {
+  const made = needBoard();
+  made.b.join("Finn", member());
+  made.b.join("Theo", member());
+  made.b.postNeed(needDraft({ to: ["Theo"], items: [...gained("spruce_log", 4), ...gained("stone", 2)] }));
+  made.b.whispered("need-1", ["Theo"]);
+  made.b.takeNeed("need-1", "Theo");
+  return made;
+}
+
+test("a poster awaits nothing before a yes, then its taken needs and the items still to come", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"] }));
+  b.whispered("need-1", ["Theo"]);
+  assert.deepEqual(b.awaitedBy("Finn"), { ids: new Set(), items: new Set() });
+  b.takeNeed("need-1", "Theo");
+  assert.deepEqual(b.awaitedBy("finn"), { ids: new Set(["need-1"]), items: new Set(["spruce_log"]) });
+  assert.deepEqual(b.awaitedBy("Theo"), { ids: new Set(), items: new Set() }, "the taker awaits nothing");
+});
+
+test("a receipt takes at most what is still to come, adds to what was received, and reports it", () => {
+  const { b } = takenByTheo();
+  const watched = b.awaitedBy("Finn").ids;
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 2), watched, new Set(["ayla"])), [], "the taker is not near");
+  assert.deepEqual(b.receive("Finn", [...gained("spruce_log", 1), ...gained("dirt", 9)], watched, NEAR), gained("spruce_log", 1));
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 9), watched, NEAR), gained("spruce_log", 3), "4 needed, 1 came: 3 of the 9");
+  assert.deepEqual(b.needOf("need-1")?.received, gained("spruce_log", 4));
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 5), watched, NEAR), [], "all the spruce came: the rest is not the need's");
+  assert.deepEqual(b.awaitedBy("Finn").items, new Set(["stone"]));
+});
+
+test("a need not watched at the previous look takes nothing: what was gained before the yes is no delivery", () => {
+  const { b } = takenByTheo();
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 20), new Set(), NEAR), []);
+  assert.deepEqual(b.needOf("need-1")?.received, []);
+});
+
+test("the receipt that covers the need ends it delivered, and the ended need told to the peers has the final counts", () => {
+  const { b } = needBoard();
+  const ends: Need[] = [];
+  b.join("Finn", { needEnded: (need) => ends.push(need) });
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"], items: gained("spruce_log", 4) }));
+  b.takeNeed("need-1", "Theo");
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 4), b.awaitedBy("Finn").ids, NEAR), gained("spruce_log", 4));
+  assert.equal(b.needOf("need-1"), null);
+  assert.deepEqual(ends.map((need) => need.received), [gained("spruce_log", 4)]);
+});
+
+test("a taken need ends lapsed once the poster no longer counts its taker a partner, and not while it does", () => {
+  for (const partner of [true, false]) {
+    const { b } = needBoard();
+    const ends: string[] = [];
+    b.join("Finn", { stillPartner: () => partner, needEnded: (_need, why) => ends.push(why) });
+    b.join("Theo", member());
+    b.postNeed(needDraft({ to: ["Theo"] }));
+    b.whispered("need-1", ["Theo"]);
+    b.takeNeed("need-1", "Theo");
+    b.lapse();
+    assert.deepEqual(ends, partner ? [] : ["lapsed"], String(partner));
+  }
+});
+
+test("what the taker saw the poster take of an ended need is still the need's for a minute, once", async () => {
+  const { b, clock } = takenByTheo();
+  const watched = b.awaitedBy("Finn").ids;
+  b.givenNeed("need-1", "taker", "spruce_log", 3);
+  b.endNeed("need-1", "cancelled");
+  assert.deepEqual(b.awaitedBy("Finn"), { ids: new Set(["need-1"]), items: new Set(["spruce_log"]) });
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 2), watched, NEAR), gained("spruce_log", 2));
+  await clock.advance(minute);
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 5), watched, NEAR), gained("spruce_log", 1), "a minute after the end: the last of the 3");
+  assert.deepEqual(b.awaitedBy("Finn"), { ids: new Set(), items: new Set() });
+});
+
+test("an ended need's unseen items are forgotten after a minute", async () => {
+  const { b, clock } = takenByTheo();
+  const watched = b.awaitedBy("Finn").ids;
+  b.givenNeed("need-1", "taker", "spruce_log", 3);
+  b.endNeed("need-1", "failed");
+  await clock.advance(minute + 1);
+  b.lapse();
+  assert.deepEqual(b.awaitedBy("Finn"), { ids: new Set(), items: new Set() });
+  assert.deepEqual(b.receive("Finn", gained("spruce_log", 3), watched, NEAR), []);
+});
+
+test("a need that ends with no whisper sent asked nobody: it is not lately ended, and an end after one whisper is", () => {
+  const unsent = needBoard();
+  unsent.b.join("Finn", member());
+  unsent.b.join("Theo", member());
+  unsent.b.postNeed(needDraft({ to: ["Theo"] }));
+  unsent.b.whispered("need-1", []);
+  assert.equal(unsent.b.needOf("need-1"), null, "ended failed");
+  assert.equal(unsent.b.endedLately("Finn", "woodcutting", 10 * minute), false);
+
+  const sent = needBoard();
+  sent.b.join("Finn", member());
+  sent.b.join("Theo", member());
+  sent.b.join("Ayla", member());
+  sent.b.postNeed(needDraft());
+  sent.b.whispered("need-1", ["Theo"]);
+  sent.b.endNeed("need-1", "cancelled");
+  assert.equal(sent.b.endedLately("Finn", "woodcutting", 10 * minute), true);
 });
