@@ -238,7 +238,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("fight_player"), player: playerName, stop_when: stopWhen.optional() }),
   z.strictObject({ skill: z.literal("call_off_fight"), player: playerName }),
   // One stretch or gate of the village wall, or an old stretch taken down (spec 2026-12-23-collab-s5-walls D6, D9).
-  z.strictObject({ skill: z.literal("wall"), stretch: z.string().trim().min(1).max(40), block: minecraftId.optional(), gate: minecraftId.optional(), take_down: z.literal(true).optional() })
+  z.strictObject({ skill: z.literal("wall"), stretch: z.string().trim().min(1).max(40).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, "a wall id has no control characters"), block: minecraftId.optional(), gate: minecraftId.optional(), take_down: z.literal(true).optional() })
     .refine((step) => (step.take_down === true ? step.block === undefined && step.gate === undefined : (step.block === undefined) !== (step.gate === undefined)), { message: `wall takes "stretch" with "block" (a stretch) or "gate" (a gate), or with "take_down": true alone` }),
 ]);
 
@@ -328,7 +328,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {}, wait: {},
-  fight_player: {}, call_off_fight: {}, wall: { finishesInPlace: true },
+  fight_player: {}, call_off_fight: {}, wall: {},
 };
 
 /** The gates a new pen takes: the plan's own count (plan 2026-12-19-l6-review-b-fixes Task 13), never typed here. */

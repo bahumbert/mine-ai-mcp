@@ -3,17 +3,50 @@
 import { sameDimension } from "../bot-data-sql.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
+import { areaKey } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { Position, ProtectedArea } from "../runtime-types.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
 import { onVillageLand, villageLand } from "./land.ts";
+import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "./notes.ts";
 import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, wallNoteRuns, type WallRun, type WallSource } from "./wall-read.ts";
 
-/** The wall's memo, the home record it was read for, the last read's facts (its standing cells, for T24), whether the last read failed, and whether the bot is a member here now (a member of the home's village in the home's dimension). */
-export type WallReader = { memo: WallMemo; home: HomeRecord | null; facts?: WallFacts; failing: boolean; member: boolean };
+/**
+ * The wall's memo, the home record it was read for, the last read's facts (its standing cells, for T24), whether the last
+ * read failed, whether the bot is a member here now (a member of the home's village in the home's dimension), the wall
+ * cells it placed itself (its newest `village_built` note), which stay with the world whatever home it keeps, and those a
+ * step sent blocks to and could not see yet (kept in this process only).
+ */
+export type WallReader = { memo: WallMemo; home: HomeRecord | null; facts?: WallFacts; failing: boolean; member: boolean; built: readonly BuiltCell[]; unsettled: readonly BuiltCell[] };
 
 export function newWallReader(): WallReader {
-  return { memo: newWallMemo(), home: null, failing: false, member: false };
+  return { memo: newWallMemo(), home: null, failing: false, member: false, built: [], unsettled: [] };
+}
+
+/** Adds the cells a step placed to those kept, a cell placed again counting as new; returns the whole list the note holds. */
+export function addBuiltCells(reader: WallReader, cells: readonly BuiltCell[]): readonly BuiltCell[] {
+  const kept = new Map<string, BuiltCell>();
+  for (const cell of [...reader.built, ...cells]) {
+    const key = areaKey(cell.x, cell.y, cell.z);
+    kept.delete(key);
+    kept.set(key, cell);
+  }
+  reader.built = [...kept.values()].slice(-WALL_BUILT_MAX_CELLS);
+  return reader.built;
+}
+
+/** Reads the cells a step could not see: those holding their block are the bot's own, the others are dropped, unloaded ones wait. */
+async function settleUnseen(reader: WallReader, source: WallSource, keep: (cells: readonly BuiltCell[]) => void): Promise<void> {
+  const cells = reader.unsettled;
+  if (cells.length === 0) return;
+  const bound = (pick: (...values: number[]) => number): Position => ({ x: pick(...cells.map((c) => c.x)), y: pick(...cells.map((c) => c.y)), z: pick(...cells.map((c) => c.z)) });
+  const read = await source.blocksIn(bound(Math.min), bound(Math.max)).catch(() => undefined);
+  if (read === undefined) return;
+  const seen = ({ x, y, z }: BuiltCell) => read.blocks.get(areaKey(x, y, z)) ?? "unloaded";
+  const settled = new Set(cells.filter((cell) => seen(cell) !== "unloaded"));
+  reader.unsettled = reader.unsettled.filter((cell) => !settled.has(cell));
+  const placed = [...settled].filter((cell) => seen(cell) === cell.block);
+  if (placed.length > 0) keep(addBuiltCells(reader, placed));
 }
 
 /** The memo this home's wall is read into, by the watch and by a `wall` step: another home starts over. */
@@ -44,6 +77,8 @@ export type VillageWallInput = {
   /** How long a read waits for the next one, in ms of the caller's clock. */
   readonly periodMs: number;
   readonly log: (line: string) => void;
+  /** Saves the bot's own wall cells, the whole list, once cells a step could not see turn out to be placed. */
+  readonly keepBuilt: (cells: readonly BuiltCell[]) => void;
 };
 
 /** The input's source with its failures logged: the first one, then none until a read works again. */
@@ -70,7 +105,9 @@ export async function readVillageWall(reader: WallReader, input: VillageWallInpu
   if (home === null || !reader.member) return;
   const memo = wallMemoFor(reader, home);
   const plots = villageLand(input.areas, input.self, home.dimension, home.door);
-  if (landOutOfReach(plots, snapshot, "") !== null || !wallDue(memo, now, input.periodMs)) return;
+  if (landOutOfReach(plots, snapshot, "") !== null) return;
+  await settleUnseen(reader, input.source, input.keepBuilt);
+  if (!wallDue(memo, now, input.periodMs)) return;
   const facts = await readWall({ source: loggedSource(reader, input), self: input.self, dimension: home.dimension, at: snapshot.position, home, areas: input.areas, claims: input.claims, lightBlock: input.lightBlock }, reader.memo, now);
   if (facts === undefined) return;
   reader.facts = facts;

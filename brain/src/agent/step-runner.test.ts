@@ -11,12 +11,12 @@ import type { BrainEvent } from "../brain-log.ts";
 import { houseBox } from "../building/house-site.ts";
 import { planTemplate, styleOrDefault } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
-import { memoryNote, type KnownHerd } from "../memory.ts";
+import { memoryNote, recallWallBuilt, type KnownHerd } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { TillFacts } from "../farming/site.ts";
 import { knowing, MobsLoadAt, refusedBuild } from "../skills/skill-fixtures.test.ts";
-import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaItemFamilies } from "../testing.ts";
+import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, until, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -194,6 +194,17 @@ test("a skill's context gives the wall step the board and the watch's own memo; 
   assert.equal(memo, memory.wall.memo, "the step reads on what the watch reads");
   assert.equal(context.wall!.memo(home), memo, "and keeps it for the same home");
   assert.equal(contextOf(undefined).context.wall, undefined);
+  memory.wall.memo.readAt = 5;
+  context.wall!.stale();
+  assert.equal(memory.wall.memo.readAt, undefined, "the watch reads the wall at its next pass");
+  // The note holds every cell the bot placed: the newest one is the whole list, so a later write keeps the earlier cells.
+  context.wall!.built([{ x: 1, y: 64, z: 2, block: "cobblestone" }]);
+  context.wall!.built([{ x: 1, y: 65, z: 2, block: "cobblestone" }, { x: 1, y: 64, z: 2, block: "stone" }]);
+  context.wall!.unseen([{ x: 3, y: 64, z: 2, block: "cobblestone" }]);
+  context.wall!.unseen([{ x: 4, y: 64, z: 2, block: "cobblestone" }]);
+  assert.deepEqual(memory.wall.unsettled.map((cell) => cell.x), [3, 4], "the cells out of sight wait for the watch");
+  await until(() => runtime.notes.length === 2);
+  assert.deepEqual([...recallWallBuilt([[2, runtime.notes[1]!.context]])].sort((a, b) => a.y - b.y), [{ x: 1, y: 64, z: 2, block: "stone" }, { x: 1, y: 65, z: 2, block: "cobblestone" }]);
 });
 
 test("a failed step is recorded in the bed window it failed in", async () => {

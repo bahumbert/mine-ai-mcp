@@ -199,7 +199,7 @@ function distanceTo(at: Position, columns: readonly Column[]): number {
 }
 
 /** The unit's read rows, from the nearest plot's centre row (spec D5). */
-function boxOfUnit(site: WallSite, columns: readonly Column[]): { min: Position; max: Position } {
+export function boxOfUnit(site: WallSite, columns: readonly Column[]): { min: Position; max: Position } {
   const nearest = site.plots.reduce((best, plot) => (distanceTo(plot.centre, columns) < distanceTo(best.centre, columns) ? plot : best), site.plots[0]!);
   const top = nearest.centre.y;
   const xs = columns.map((c) => c.x);
@@ -306,6 +306,19 @@ export async function rereadWall(context: WallContext, site: WallSite, memo: Wal
     const others = units().filter((unit) => unit.kind === "line" && !isGate(unit) && unit.id !== wanted);
     missed.push(...(await readUnits(context, site, memo, others, signal)));
   }
+  return { facts: factsOf(site, memo, runs), missed: new Set(missed) };
+}
+
+/**
+ * Reads again, as they are now, the units `wants` takes by id (`inner`: an inner run; a gate's unit is `gate x,z`), with no
+ * pass budget and no reach: what a `wall` step asks before it closes a line or calls the wall closed. `missed`: the ids it
+ * could not read, whose rows are older.
+ */
+export async function rereadUnits(context: WallContext, site: WallSite, memo: WallMemo, wants: (id: string, inner: boolean) => boolean, signal: AbortSignal): Promise<{ facts: WallFacts; missed: ReadonlySet<string> }> {
+  const runs = innerRuns(site.land, site.line);
+  memo.seq += 1;
+  const picked = unitsOf(site, memo, runs, isComplete(site, memo, runs)).filter((unit) => wants(unit.id, unit.kind === "run"));
+  const missed = await readUnits(context, site, memo, picked, signal);
   return { facts: factsOf(site, memo, runs), missed: new Set(missed) };
 }
 

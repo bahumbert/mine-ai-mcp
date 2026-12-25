@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityNotesQuery, memoryNote, recall, recallQuery, recallShelter, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
+import { activityNotesQuery, apartNotesQuery, memoryNote, recall, recallQuery, recallShelter, recallWallBuilt, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
+import { QUERY_BOT_DATA_MAX_RESULT_BYTES } from "../../src/bot-data/query-result.ts";
+import { WALL_BUILT_MAX_CELLS } from "./village/notes.ts";
 import type { HomeRecord, KnownPlace } from "./mind.ts";
 import { visitHouses } from "./agent/claim-visit.ts";
 import type { Position } from "./runtime-client.ts";
@@ -458,6 +460,28 @@ test("a restart recalls the newest shelter note's hole; no note, or a broken new
   assert.deepEqual(recallShelter([[7, memoryNote({ kind: "shelter", hole }).context], [4, older]]), hole);
   assert.equal(recallShelter([]), null);
   assert.equal(recallShelter([[7, "brain memory: shelter {broken"], [4, older]]), null);
+});
+
+test("the most wall cells one note holds are read back beside the shelter from the real store, with no other memory cut", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const cells = Array.from({ length: WALL_BUILT_MAX_CELLS }, (_, i) => ({ x: -29_000_000 + i, y: -64, z: -29_000_000, block: i % 2 === 0 ? "cobbled_deepslate" : "oak_fence_gate" }));
+  const hole = { x: 0, y: 64, z: 0, depth: 3, roofed: true, at: "2026-12-22T10:00:00.000Z" };
+  const older = memoryNote({ kind: "village_built", cells: cells.slice(0, 1) });
+  const newest = memoryNote({ kind: "village_built", cells });
+  assert.equal(newest.note, `I placed ${WALL_BUILT_MAX_CELLS} blocks of my village wall.`);
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-25T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of [older.context, memoryNote({ kind: "shelter", hole }).context, newest.context]) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(apartNotesQuery("Ayla")).all()).map((row) => Object.values(row) as (string | number)[]);
+  assert.equal(rows.length, 2, "the newest shelter note and the newest wall note");
+  assert.ok(Buffer.byteLength(JSON.stringify({ columns: ["note_id", "context"], rows, returnedRows: 2, truncated: false }), "utf8") <= QUERY_BOT_DATA_MAX_RESULT_BYTES);
+  assert.deepEqual(recallShelter(rows), hole);
+  const byCell = (a: { x: number }, b: { x: number }) => a.x - b.x;
+  assert.deepEqual([...recallWallBuilt(rows)].sort(byCell), cells);
+  assert.deepEqual(recallWallBuilt([]), []);
+  assert.deepEqual(recallWallBuilt([[1, "brain memory: village_built {broken"]]), []);
+  assert.doesNotMatch(recallQuery("Ayla", LIMITS), /village_built/u, "a long note never cuts the other memories short");
 });
 
 test("a chosen combat stance is remembered as a sentence and as data the brain reads back", () => {

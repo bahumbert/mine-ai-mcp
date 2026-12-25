@@ -22,7 +22,7 @@ import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, placeKey, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
-import { memoryNote, recall, recallQuery, recallShelter, shelterNotesQuery, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
+import { apartNotesQuery, memoryNote, recall, recallQuery, recallShelter, recallWallBuilt, shelterNotesQuery, staleShelterNotes,type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -174,7 +174,7 @@ export class AgentMemory {
     read.bot = { position: snapshot.position, dimension: snapshot.dimension };
     await this.readHomeChests(runtime, read, snapshot, now);
     await this.readHomeLight(runtime, read, snapshot, now);
-    await readVillageWall(this.wall, { source: runtime, self: this.options.persona.username, home: this.home, snapshot, areas: this.areas, claims: this.claims, lightBlock: this.options.persona.settings.light.block, periodMs: HOME_AREA_READ_MS, log: this.options.log }, now, (note) => this.memorize({ kind: "village_wall", ...note }));
+    await readVillageWall(this.wall, { source: runtime, self: this.options.persona.username, home: this.home, snapshot, areas: this.areas, claims: this.claims, lightBlock: this.options.persona.settings.light.block, periodMs: HOME_AREA_READ_MS, log: this.options.log, keepBuilt: (cells) => { void this.memorize({ kind: "village_built", cells }); } }, now, (note) => this.memorize({ kind: "village_wall", ...note }));
   }
 
   /** The cells standing on the village wall at its last read (none before one): a build keeps them (plan 2026-12-23-collab-s5-walls Task 24). */
@@ -538,7 +538,8 @@ export class AgentMemory {
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
       [this.villagePlaces, this.villageWarehouseEnded] = [recalled.villagePlaces, recalled.villageWarehouseEnded];
-      this.shelter = recallShelter(await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username)));
+      const apart = await this.options.runtime.queryBotData(apartNotesQuery(this.options.persona.username));
+      [this.shelter, this.wall.built] = [recallShelter(apart), recallWallBuilt(apart)];
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);
       this.lately.push(...recalled.gone); // what the model reads about its own past: a house it can no longer finish

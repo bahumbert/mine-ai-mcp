@@ -5,7 +5,7 @@ import * as actions from "./actions.ts";
 
 type Traits = Readonly<Record<string, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }>>;
 
-test("every skill has a traits entry and only ask_chest, ask_help, combat_stance, eat, equip, sleep, dig_shelter and wall carry one", () => {
+test("every skill has a traits entry and only ask_chest, ask_help, combat_stance, eat, equip, sleep and dig_shelter carry one", () => {
   // Read through the namespace so a missing export fails this assertion, not the module load.
   const traits = (actions as { SKILL_TRAITS?: Traits }).SKILL_TRAITS;
   assert.ok(traits, "actions.ts exports SKILL_TRAITS");
@@ -22,6 +22,5 @@ test("every skill has a traits entry and only ask_chest, ask_help, combat_stance
     ["eat", { finishesInPlace: true }],
     ["equip", { finishesInPlace: true }],
     ["sleep", { finishesInPlace: true, endsForChoice: true }],
-    ["wall", { finishesInPlace: true }],
   ]);
 });

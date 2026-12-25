@@ -12,7 +12,7 @@ import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
 import { describePen, penSchema } from "./pen-memory.ts";
 import { facing, position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
-import { describeVillageNote, haulNoteSchema, helpNoteSchema, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallNote } from "./village/notes.ts";
+import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallBuiltSchema, wallNoteSchema, type BuiltCell, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
 import { describePlacesNote, placesNoteSchema, type EndedWarehouse, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
@@ -172,6 +172,8 @@ export type Memory =
   | HaulNote
   /** The village wall as the bot last read it; written only when the runs change. Not in KINDS: the monitor reads it (see notes.ts). */
   | WallNote
+  /** The wall cells the bot placed; read back on its own ({@link apartNotesQuery}), not in KINDS (see notes.ts). */
+  | WallBuiltNote
   /** Monitor only: the unlit ground of a member's village area, written when a list changes (see notes.ts). */
   | UnlitNote
   /** The village warehouse the bot knows; the newest note wins (see places-note.ts). */
@@ -388,7 +390,7 @@ export function queuePensNote(body: Body, log: (line: string) => void, pens: rea
 export function memoryNote(memory: Memory, scoring?: Scoring): { readonly note: string; readonly context: string } {
   // A relation's context names its partner (`relation:Theo`), so the book finds the old note of that partner to replace.
   const kind = memory.kind === "relation" ? relationNote(memory.relation).context : memory.kind;
-  const stored = memory.kind === "relation" ? { ...memory, relation: versioned(memory.relation) } : memory;
+  const stored = memory.kind === "relation" ? { ...memory, relation: versioned(memory.relation) } : memory.kind === "village_built" ? storedWallBuilt(memory) : memory;
   return { note: describe(memory, scoring), context: `${PREFIX}: ${kind} ${JSON.stringify(stored)}` };
 }
 
@@ -421,7 +423,7 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
     }
     case "pen": return memory.pen === null ? "I have no pen any more." : describePen(memory.pen);
     case "pens": return memory.pens.length === 0 ? "I have no pen any more." : memory.pens.map(describePen).join(" ");
-    case "help": case "haul": case "village_wall": case "village_unlit": return describeVillageNote(memory);
+    case "help": case "haul": case "village_wall": case "village_built": case "village_unlit": return describeVillageNote(memory);
     case "village_places": return describePlacesNote(memory);
   }
 }
@@ -540,6 +542,25 @@ export function shelterNotesQuery(username: string): string {
   const prefix = `${PREFIX}: shelter `;
   return `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' ` +
     `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
+}
+
+/** The newest shelter note, then the newest wall-cells note, which is long and would cut {@link recallQuery}'s answer short. */
+export function apartNotesQuery(username: string): string {
+  const prefix = `${PREFIX}: village_built `;
+  const built = `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
+  return `SELECT * FROM (${shelterNotesQuery(username)} LIMIT 1) UNION ALL SELECT * FROM (${built} LIMIT 1)`;
+}
+
+/** The wall cells of the newest `village_built` note among rows of `note_id` and `context`; none without a readable one. */
+export function recallWallBuilt(rows: readonly (readonly unknown[])[]): readonly BuiltCell[] {
+  const context = rows.map((row) => String(row[1] ?? "")).find((text) => text.startsWith(`${PREFIX}: village_built `));
+  if (context === undefined) return [];
+  try {
+    const parsed = wallBuiltSchema.safeParse(JSON.parse(context.slice(context.indexOf("{"))));
+    return parsed.success ? parsed.data.cells : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The ids of every shelter note but the newest (one hole is kept per bot), from rows of `note_id` and `context`, newest first. */

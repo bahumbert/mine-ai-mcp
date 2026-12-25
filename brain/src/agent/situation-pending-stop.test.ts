@@ -100,6 +100,28 @@ test("a pending stop of a sleep another event's answer chose over is read on the
   } finally { work.running = null; await h.stop(); }
 });
 
+// A `wall` step walks to its part and builds it: a night or a mob answer stops it (plan 2026-12-23-collab-s5-walls Task 14).
+const EVENTS: readonly { readonly event: string; readonly raise: (h: ReturnType<typeof setup>) => unknown }[] = [
+  { event: "night", raise: (h) => h.agent["situations"].raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot) },
+  { event: "mob hit", raise: (h) => h.agent["situations"].raiseHits([{ attacker: "zombie", direct: null, kind: "mob_attack", near: [], at: 1 }], Promise.resolve()) },
+];
+for (const row of EVENTS) test(`a ${row.event} answer stops a wall step on its way`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock, { noGain: { minutes: 5, sampleMs: GAIN_SAMPLE_MS } });
+  const work = ordinary(h);
+  const controller = new AbortController();
+  work.running = { step: { skill: "wall", stretch: "north -10,-10", block: "cobblestone" }, controller };
+  h.action.reply(HOME);
+  try {
+    await row.raise(h);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    await flush();
+    for (let tick = 0; tick < 3; tick += 1) { await clock.advance(500); await h.agent["situations"].poll(); await flush(); }
+    assert.equal(controller.signal.aborted, true);
+  } finally { work.running = null; await h.stop(); }
+});
+
 // Not `sleep`: a step another event's answer chose ends it (`endsForChoice`), so its stop is read.
 for (const skill of ["eat", "equip", "dig_shelter"] as const) test(`a pending stop during ${skill} makes no status read on the tick`, async () => {
   const clock = createFakeClock({ mode: "mocked" });

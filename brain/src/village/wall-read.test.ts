@@ -151,7 +151,7 @@ test("the timer: a pass is due with none before it, not within the period after 
 });
 
 function villageInput(source: WallSource, over: Partial<VillageWallInput> = {}): VillageWallInput {
-  return { source, self: SELF, home: HOME, snapshot: { position: HOST, dimension: DIM }, areas: VILLAGE, claims: [], lightBlock: "torch", periodMs: 300_000, log: () => undefined, ...over };
+  return { source, self: SELF, home: HOME, snapshot: { position: HOST, dimension: DIM }, areas: VILLAGE, claims: [], lightBlock: "torch", periodMs: 300_000, log: () => undefined, keepBuilt: () => undefined, ...over };
 }
 
 /** Cobblestone 2 high on the column `x`, rows z from `-half` to `half`. */

@@ -1,5 +1,5 @@
 // The `wall` step (collaboration S5, spec D6): a member builds one stretch of its village's wall or puts one gate in. The step
-// is checked and its columns claimed here; the building itself is Task 14's.
+// is checked and its columns claimed here; wall-build.ts builds it.
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
@@ -10,24 +10,24 @@ import type { BlockKind } from "../runtime-blocks.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "../village/board.ts";
-import { type Column, columnKey, stretches } from "../village/wall-line.ts";
-import { rereadWall, type WallContext, type WallFacts, type WallMemo, type WallSite, wallSite } from "../village/wall-read.ts";
+import type { BuiltCell } from "../village/notes.ts";
+import { columnKey, stretches } from "../village/wall-line.ts";
+import { rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallSite, wallSite } from "../village/wall-read.ts";
+import { buildPart, type Part, type PartJob } from "./wall-build.ts";
 
-/** What a `wall` step needs of the brain: the board its claim goes on, and the memo the wall watch reads this home into. */
+/** What a `wall` step needs of the brain: the board its claim goes on, the wall watch's memo and the bot's own wall cells. */
 export interface WallStepHost {
   readonly board: VillageBoard;
   memo(home: HomeRecord): WallMemo;
+  /** The step changed the wall: the watch reads it again at its next pass. */
+  stale(): void;
+  /** Keeps the cells the step placed as the bot's own (the `village_built` note). */
+  built(cells: readonly BuiltCell[]): void;
+  /** Cells the step sent blocks to and could not see afterwards (a death): the watch reads them later. */
+  unseen(cells: readonly BuiltCell[]): void;
 }
 
 type WallStep = Extract<Step, { skill: "wall" }>;
-
-/** A gate or a stretch of the line the step may name: its columns, and the blocks it still takes (0: none to place). */
-interface Part {
-  readonly id: string;
-  readonly gate: boolean;
-  readonly columns: readonly Column[];
-  readonly needs: number;
-}
 
 /** What a step is judged by: the wall as just read, the part it names and the others. */
 interface Judged {
@@ -43,7 +43,7 @@ const SHOWN_IDS = 8;
 const WALL_WORKS = "the wall is built on your village's land";
 const NOT_MEMBER = "you have no village wall here: only a member of a village builds its wall, in the world of its home; do something else";
 const UNREAD = "could not read all of your village's wall: go closer to it, then send wall again";
-const NOT_BUILT = "not built yet: building the wall is not possible yet; do something else";
+const NOT_BUILT = "not built yet: taking down an old wall is not possible yet; do something else";
 
 const failed = (detail: string): SkillResult => ({ status: "failed", detail });
 
@@ -59,10 +59,11 @@ function memberRead(context: SkillContext, status: BotSnapshot): { read: WallCon
 
 /** The gates, then the stretches between them, each with what it takes now. */
 function partsOf(site: WallSite, facts: WallFacts, memo: WallMemo): Part[] {
-  const gates = facts.gates.map((gate): Part => ({ id: gate.id, gate: true, columns: [{ x: gate.x, z: gate.z }], needs: gate.standing ? 0 : 1 }));
+  const gates = facts.gates.map((gate): Part => ({ id: gate.id, gate: true, side: gate.side, columns: [{ x: gate.x, z: gate.z }], needs: gate.standing ? 0 : 1 }));
   const runs = stretches(site.land, site.line, facts.gates).map((stretch): Part => ({
     id: stretch.id,
     gate: false,
+    side: stretch.side,
     columns: stretch.columns,
     needs: stretch.columns.reduce((sum, column) => sum + (memo.columns.get(columnKey(column))?.state.fill.length ?? 0), 0),
   }));
@@ -101,19 +102,47 @@ function materialRefusal(step: WallStep, part: Part, kind: BlockKind | undefined
   return has < part.needs ? `needs ${part.needs} ${name}, you carry ${has}: fetch the rest with get_items, then send it again` : null;
 }
 
-/** The claimed part is built here: Task 14's work. */
-async function buildPart(): Promise<SkillResult> {
-  return failed(NOT_BUILT);
+/** Who else holds a column of the part now; undefined when none does (the bot's own hold is none). */
+function holderOf(board: VillageBoard, { dimension, self }: WallContext, part: Part): string | undefined {
+  const held = board.heldColumns(dimension).filter((claim) => !sameOwner(claim.by, self));
+  return held.find((claim) => part.columns.some((column) => columnKey(column) === columnKey(claim)))?.by;
 }
 
-/** Claims the part's columns for as long as it is built, and frees them on every way out. */
-async function buildClaimed(board: VillageBoard, dimension: string, part: Part, self: string): Promise<SkillResult> {
-  const claim = board.claimColumns(dimension, part.columns, self);
+/** Whether the line stays open by a part: a stretch that takes blocks, was read, and no other bot holds. */
+function keepsOpen(board: VillageBoard, read: WallContext, missed: ReadonlySet<string>): (part: Part) => boolean {
+  return (part) => !part.gate && part.needs > 0 && !missed.has(part.id) && holderOf(board, read, part) === undefined;
+}
+
+/**
+ * Asked just before the first block goes in: a stretch the line stays open by is read again, and with none left the gates
+ * and inner runs too, so a stretch or an old wall built since the watch read them never shuts members in (spec D3).
+ */
+async function closingRefusal({ context, read, site, memo, part }: Omit<PartJob, "closingRefusal">, board: VillageBoard): Promise<string | null> {
+  if (part.gate) return null;
+  const reread = (wants: (id: string, inner: boolean) => boolean) => rereadUnits(read, site, memo, wants, context.signal);
+  const stays = keepsOpen(board, read, new Set());
+  const known = partsOf(site, (await reread(() => false)).facts, memo);
+  for (const other of known.filter((candidate) => candidate.id !== part.id && stays(candidate))) {
+    const { facts, missed } = await reread((id) => id === other.id);
+    const open = keepsOpen(board, read, missed);
+    if (partsOf(site, facts, memo).some((candidate) => candidate.id === other.id && open(candidate))) return null;
+  }
+  const { facts, missed } = await reread((id, inner) => inner || id.startsWith("gate "));
+  if (missed.size > 0) return UNREAD;
+  // Blocks are about to go in, whatever the part needed when it was claimed.
+  return trapRefusal({ facts, parts: partsOf(site, facts, memo), part: { ...part, needs: Math.max(part.needs, 1) }, staysOpen: () => false });
+}
+
+/** Claims the part's columns for as long as it is built; on every way out the wall is marked stale and they are freed. */
+async function buildClaimed(host: WallStepHost, job: Omit<PartJob, "closingRefusal">): Promise<SkillResult> {
+  const { read, part } = job;
+  const claim = host.board.claimColumns(read.dimension, part.columns, read.self);
   if ("holder" in claim) return failed(`"${claim.holder}" is building it: pick another stretch or gate, or do something else`);
   try {
-    return await buildPart();
+    return await buildPart({ ...job, closingRefusal: () => closingRefusal(job, host.board) });
   } finally {
-    board.releaseColumns(self);
+    host.stale();
+    host.board.releaseColumns(read.self);
   }
 }
 
@@ -135,12 +164,10 @@ export async function wall(context: SkillContext, step: WallStep): Promise<Skill
   const parts = partsOf(site, facts, memo);
   const part = parts.find((candidate) => candidate.id === step.stretch);
   if (part === undefined) return failed(`there is no wall stretch or gate "${step.stretch}"; ${openList(parts, status.position)}`);
-  const held = host.board.heldColumns(read.dimension).filter((claim) => !sameOwner(claim.by, read.self));
-  const holderOf = (candidate: Part) => held.find((claim) => candidate.columns.some((column) => columnKey(column) === columnKey(claim)))?.by;
-  const holder = holderOf(part);
+  const holder = holderOf(host.board, read, part);
   if (holder !== undefined) return failed(`"${holder}" is building it: pick another stretch or gate, or do something else`);
-  const staysOpen = (other: Part) => !other.gate && other.needs > 0 && !missed.has(other.id) && holderOf(other) === undefined;
+  const staysOpen = keepsOpen(host.board, read, missed);
   const refusal = (part.gate ? null : trapRefusal({ facts, parts, part, staysOpen })) ?? materialRefusal(step, part, kinds[material], status.inventory) ?? tooFar;
   if (refusal !== null) return failed(refusal);
-  return buildClaimed(host.board, read.dimension, part, read.self);
+  return buildClaimed(host, { context, read, site, memo, part, material, note: (cells) => host.built(cells), unseen: (cells) => host.unseen(cells) });
 }

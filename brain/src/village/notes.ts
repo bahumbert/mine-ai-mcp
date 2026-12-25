@@ -68,6 +68,38 @@ export const wallNoteSchema = z.object({
   at: z.string().min(1),
 });
 
+/** A cell of the village wall this bot placed, and the block it put there: only these are ever taken down (spec D4, D9). */
+export type BuiltCell = { readonly x: number; readonly y: number; readonly z: number; readonly block: string };
+
+/** The "village_built" note (spec D4, Task 14): every wall cell the bot placed; the newest note holds the whole list. */
+export type WallBuiltNote = { readonly kind: "village_built"; readonly cells: readonly BuiltCell[] };
+
+/** The most cells one "village_built" note holds; past it the oldest are forgotten, so they are never taken down. */
+export const WALL_BUILT_MAX_CELLS = 2048;
+
+/**
+ * The note as it is saved: the cells grouped by block, each "x,y,z". One object per cell would put 2048 cells over the
+ * 64 KiB a `query_bot_data` answer holds, and the note would not be read back (2026-12-25).
+ */
+export function storedWallBuilt(note: WallBuiltNote): { kind: "village_built"; blocks: Record<string, string> } {
+  const blocks = new Map<string, string[]>();
+  for (const { x, y, z, block } of note.cells) blocks.set(block, [...(blocks.get(block) ?? []), `${x},${y},${z}`]);
+  return { kind: note.kind, blocks: Object.fromEntries([...blocks].map(([block, cells]) => [block, cells.join(" ")])) };
+}
+
+const cellText = z.string().regex(/^-?\d+,-?\d+,-?\d+$/u);
+
+/** {@link storedWallBuilt} read back as the cells. */
+export const wallBuiltSchema = z
+  .object({ kind: z.literal("village_built"), blocks: z.record(z.string().min(1), z.string().transform((cells) => cells.split(" ")).pipe(z.array(cellText))) })
+  .transform(({ kind, blocks }): WallBuiltNote => ({
+    kind,
+    cells: Object.entries(blocks).flatMap(([block, cells]) => cells.map((cell) => {
+      const [x, y, z] = cell.split(",").map(Number) as [number, number, number];
+      return { x, y, z, block };
+    })),
+  }));
+
 /**
  * The "village_unlit" note (plan 2026-12-23-collab-s5-walls Task 2): the unlit spots of a member's area read and the grid
  * points with no place for a torch, written when either list changes. Monitor only: recall never reads it (not in `KINDS`).
@@ -85,7 +117,8 @@ export type WallNote = z.infer<typeof wallNoteSchema>;
 export type UnlitNote = z.infer<typeof unlitNoteSchema>;
 
 /** One sentence of a village note, as memory's recall reads it. */
-export function describeVillageNote(note: HelpNote | HaulNote | WallNote | UnlitNote): string {
+export function describeVillageNote(note: HelpNote | HaulNote | WallNote | WallBuiltNote | UnlitNote): string {
+  if (note.kind === "village_built") return `I placed ${note.cells.length} blocks of my village wall.`;
   if (note.kind === "village_wall") {
     const open = note.runs.filter((run) => run.state === "gap" || run.state === "to_build" || run.state === "unread").length;
     return `My village wall: ${note.runs.length} runs, ${open} to look at or to build (${note.at}).`;

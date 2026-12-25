@@ -308,6 +308,16 @@ test("what a use gave is noted, comes back in the next run, and the newest use o
   assert.deepEqual(restarted.animalLearned().sheep, "iron_axe gave mutton", "the newest use of the kind");
 });
 
+test("the wall cells it placed are recalled after a restart, so the next note keeps them", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const cells = [{ x: -10, y: 64, z: -10, block: "cobblestone" }, { x: -10, y: 65, z: -10, block: "cobblestone" }];
+  runtime.notes = [memoryNote({ kind: "village_built", cells })];
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.wall.built, cells);
+});
+
 test("the same item on the same animal is kept once, newest; eight uses are kept and a ninth forgets the oldest (T10)", () => {
   const runtime = new FakeRuntime();
   const log = () => undefined;
@@ -960,6 +970,21 @@ test("a member's village wall is read on the home's refresh: a failed read goes 
   // The wall's next pass is due 300 s later (HOME_AREA_READ_MS).
   await memory.refreshHome(runtime, { ...runtime.snapshot }, now + 300_000);
   assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: village_wall ")), "the wall's note is saved");
+});
+
+test("wall cells a step could not see are read on the home's refresh and saved as the bot's own", async () => {
+  const runtime = new FakeRuntime();
+  runtime.areas = memberRows();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await memory.recallAreas();
+  memory.setHome(homeA);
+  const cell = { x: DOOR_A.x, y: DOOR_A.y, z: DOOR_A.z - 4, block: "cobblestone" };
+  runtime.world.set(areaKey(cell.x, cell.y, cell.z), "cobblestone");
+  memory.wall.unsettled = [cell];
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  assert.deepEqual(memory.wall.built, [cell]);
+  assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: village_built ")), "the note of the bot's cells is saved");
 });
 
 test("from the rows the store gives two members to a build's keep: the bot's own home, the member's house written from its claim, the wall read (Task 24)", async () => {

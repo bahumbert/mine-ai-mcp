@@ -97,6 +97,12 @@ const structureAuditSchema = z.object({
   }),
 });
 
+/** Why the cells a `build_structure` audit left were left, one "<count> <reason>" per group; none without an audit. */
+export function leftReasons(result: Readonly<Record<string, unknown>> | undefined): string[] {
+  const parsed = structureAuditSchema.safeParse(result);
+  return parsed.success ? parsed.data.structure.left.map(({ count, reason }) => `${count} ${reason.replaceAll("_", " ")}`) : [];
+}
+
 /**
  * Why cells were left, for the planner: `[BUILD_INCOMPLETE]` errors already list it, but `[BUILD_STOPPED]` and
  * tool-loss errors do not.
