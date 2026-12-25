@@ -231,7 +231,7 @@ test("a build step with an unknown field names the fields build takes", () => {
   const parsed = stepSchema.safeParse(raw);
   assert.equal(parsed.success, false, "build has no style field");
   assert.equal(describeStepError(raw, parsed.error!),
-    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "facing", "materials", "own", "for", "beside", "side", "ignore_claims"');
+    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "facing", "materials", "own", "for", "beside", "side", "as", "ignore_claims"');
 });
 
 // T7: the step's facing is one of the four sides; anything else is refused with the choices named.
@@ -659,4 +659,25 @@ test("build takes beside (1 to 40 characters) and side, \"none\" reading as not 
   assert.ok(none.skill === "build");
   assert.deepEqual([none.beside, none.side], [undefined, undefined]);
   assert.equal(describeStep(stepSchema.parse({ skill: "build", beside: "Ayla's farm 2", side: "south" })), "build a small house beside Ayla's farm 2 south");
+});
+
+test("a build \"as\" warehouse or free takes beside and side, and no own, for or wall (plan collab-s3-warehouse T4)", () => {
+  for (const as of ["warehouse", "free"] as const) {
+    const step = stepSchema.parse({ skill: "build", as, beside: "home 1", side: "south" });
+    assert.deepEqual(step, { skill: "build", structure: "house", as, beside: "home 1", side: "south" });
+  }
+  assert.equal(stepSchema.safeParse({ skill: "build", as: "barn" }).success, false, "no other use");
+  const text = (step: unknown) => {
+    const parsed = stepSchema.safeParse(step);
+    return parsed.success ? "accepted" : describeStepError(step, parsed.error);
+  };
+  for (const owner of [{ own: true }, { own: false }, { for: "Bob" }, { own: true, for: "Bob" }]) {
+    const refused = text({ skill: "build", as: "warehouse", ...owner });
+    assert.match(refused, /with "as" you are its builder: leave "own" and "for" out/u, JSON.stringify(owner));
+    assert.doesNotMatch(refused, /never both/u, `${JSON.stringify(owner)}: no advice to give one of the two`);
+  }
+  assert.match(text({ skill: "build", structure: "wall", template: "stone-wall", as: "free" }), /with "as" the structure is a house: leave "structure" out/u);
+  // Its own words: the failed-step memory keys on them, so a failed build as the warehouse is not a failed home.
+  assert.equal(describeStep(stepSchema.parse({ skill: "build", as: "warehouse" })), "build a small house as the village warehouse");
+  assert.equal(describeStep(stepSchema.parse({ skill: "build", as: "free" })), "build a small house as a free house");
 });

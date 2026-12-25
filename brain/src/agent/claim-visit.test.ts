@@ -9,7 +9,7 @@ import type { SignReading } from "../runtime-client.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
-import { visitHouses } from "./claim-visit.ts";
+import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
@@ -149,6 +149,20 @@ test("the unfinished house is claimed at a visit and keeps the observed claim", 
   await f.run();
   assert.deepEqual(f.runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines, ["Steve"]);
   assert.deepEqual(f.memory.building.unfinished?.claim, CLAIM);
+});
+
+test("the sign of an unfinished house built \"as\" is not told of a pending move beside it; a home's is", async () => {
+  for (const [as, what] of [[undefined, "small medieval house, living with Bruno"], ["warehouse", "small medieval house"]] as const) {
+    const f = fixture();
+    f.runtime.signs = [sign(["", "", "", ""])];
+    const told: unknown[] = [];
+    const unfinished = { kind: "small medieval house", site: { door: DOOR, facing: "north" as const }, part: 1, owner: "Ayla", dimension: "overworld", ...(as !== undefined && { as }) };
+    // Bruno's home door 21 blocks east: a home plot on DOOR touches theirs.
+    const villageMove = { pendingMove: () => ({ partner: "Bruno", door: { x: 21, y: 64, z: 0 }, partnerOnline: true, dimension: "overworld" }), moveDone: () => undefined };
+    const context = contextFor(f.runtime, { self: "Ayla", villageMove, building: { unfinished }, body: f.body, signLines: async (input) => { told.push(input.occasion === "claim" ? input.what : input); return []; } });
+    await new ClaimVisits().check(context, visitHouses(context, []), f.runtime.snapshot);
+    assert.deepEqual(told, [what], `as ${as}`);
+  }
 });
 
 test("a blank sign at a visit is filled: six status reads and one model call", async () => {

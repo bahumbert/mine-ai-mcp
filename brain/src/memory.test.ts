@@ -557,3 +557,11 @@ test("a two-gate pen note reads back with gates 2, an old note reads gates absen
   assert.match(memoryNote({ kind: "pen", pen: TWO }).note, /size 3 pen, two gates from 0 64 -1 facing north, is built/u);
   assert.match(memoryNote({ kind: "pen", pen: { ...TWO, state: "building" } }).note, /is being built/u);
 });
+
+test("an unfinished house keeps its \"as\", and the note it replaced keeps its own, through a restart (plan collab-s3-warehouse T4)", () => {
+  const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
+  const home = { kind: "small medieval house", site, part: 1 };
+  for (const house of [{ ...home, as: "warehouse" as const, previous: { ...home, as: "free" as const } }, { ...home, as: "free" as const, previous: home }, home]) {
+    assert.deepEqual(recall([memoryNote({ kind: "unfinished_house", house }).context], LIMITS).unfinished, house);
+  }
+});

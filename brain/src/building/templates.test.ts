@@ -304,3 +304,11 @@ test("a stage of exactly STAGE_STACKS stacks stays whole, one stack more is cut 
   assert.deepEqual(at19.map((stage) => stage.name), ["floor", "walls 1/2", "walls 2/2", "roof", "finish"]);
   assert.deepEqual(at19.map((stage) => [stage.first, stage.last]), [[0, 0], [1, 1], [2, 2], [3, 3], [4, 4]]);
 });
+
+test("resumeStep carries \"as\" from the record or the first step, never with own or for (plan collab-s3-warehouse T4)", () => {
+  const house = { kind: "small medieval house", template: "medieval-small", site: { door: { x: 1, y: 64, z: 2 } } };
+  const step = '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"as":"warehouse"}';
+  assert.equal(resumeStep({ ...house, as: "warehouse" }), step, "the record's");
+  assert.equal(resumeStep(house, TEMPLATES, { own: true, for: "Tester", as: "warehouse" }), step, "the first step's: the schema refuses own and for with it");
+  assert.equal(resumeStep({ ...house, as: "free" }, TEMPLATES, { materials: { wall: "dirt" } }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"as":"free","materials":{"wall":"dirt"}}');
+});

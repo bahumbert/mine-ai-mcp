@@ -5,6 +5,7 @@ import type { OpportunityFacts } from "../opportunities.ts";
 import type { Position } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
 import { BUILD_ROLES, shortfall, type BlockRole, type MaterialCount, type Variants } from "./blueprint.ts";
+import { houseBox } from "./house-site.ts";
 import { improvement, temporaryRoles } from "./materials.ts";
 import { chooseSite, planTemplate, type HousePlan, type Materials, type Site } from "./plan.ts";
 import { classicTemplate, templateOfHouse, TEMPLATES, type Template } from "./templates.ts";
@@ -44,6 +45,16 @@ export function unfinishedName(house: Pick<UnfinishedHouse, "kind" | "owner">, s
 export function unfinishedHousePlan(house: UnfinishedHouseRecord, templates: ReadonlyMap<string, Template> = TEMPLATES): HousePlan | null {
   const template = templateOfHouse(house, templates);
   return template === undefined ? null : planTemplate(template, house.site, house.materials ?? {}, house.shapes ?? {}, house.plainRoles ?? []);
+}
+
+/**
+ * The protected box of a house of hers, as `build` planned it (a note's template, door, materials and shapes). A house whose
+ * template is no longer known is the cell of its door: the box of what can no longer be planned.
+ */
+export function boxOfHouse(house: NonNullable<KnownPlace["house"]>, templates?: ReadonlyMap<string, Template>): ReturnType<typeof houseBox> {
+  const template = templateOfHouse(house, templates);
+  if (template === undefined) return { min: house.door, max: house.door };
+  return houseBox(planTemplate(template, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles).batches.flat());
 }
 
 /** The item kinds an unfinished house is built of; none for a house nobody has a template for any more (never throws: read every step). */

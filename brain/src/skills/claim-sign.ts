@@ -3,6 +3,7 @@ import type { MaterialCount, SignSpot } from "../building/blueprint.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
 import type { HousePlan } from "../building/plan.ts";
+import type { BuildAs } from "../building/templates.ts";
 import type { SignLinesInput } from "../mind.ts";
 import { parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -18,6 +19,8 @@ export interface HouseClaim {
   readonly dimension: string;
   /** The house's resume anchor; older callers can supply only the sign spot. */
   readonly door?: Position;
+  /** What an unfinished house is built as: such a house is never a village move's. */
+  readonly as?: BuildAs | undefined;
 }
 
 export interface ClaimResult {
@@ -268,7 +271,7 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
     if (context.signal.aborted) return { status: "stopped", detail: "Claim stopped before the read.", claim: null };
     const baseline = options.at ?? await context.runtime.status();
     // A house beside the partner of a pending village move: its sign is told whom the bot lives with.
-    const move = await moveOfHouse(context, house);
+    const move = house.as === undefined ? await moveOfHouse(context, house) : null;
     const claimed = move === null ? house : { ...house, what: `${house.what}, living with ${move.partner}` };
     run = { context, house: claimed, baseline, record: options.knownClaim?.placed && sameCell(options.knownClaim.position, house.spot.position) ? options.knownClaim : null };
     if (!canAct(run, baseline)) return result(run, "stopped", "Claim stopped; return to this house in its dimension before trying again.");
@@ -282,10 +285,10 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
 }
 
 /** The claim of a planned house. Old notes without an owner or dimension cannot safely acquire an automatic claim. */
-export async function claimHouse(context: SkillContext, { plan, identity, what }: { readonly plan: HousePlan; readonly identity: { readonly owner?: string; readonly dimension?: string }; readonly what: string }, knownClaim?: ClaimResult["claim"]): Promise<ClaimResult | null> {
+export async function claimHouse(context: SkillContext, { plan, identity, what, as }: { readonly plan: HousePlan; readonly identity: { readonly owner?: string; readonly dimension?: string }; readonly what: string; readonly as?: BuildAs | undefined }, knownClaim?: ClaimResult["claim"]): Promise<ClaimResult | null> {
   if (plan.sign === null || identity.owner === undefined || identity.dimension === undefined) return null;
   try {
-    return await ensureClaimSign(context, { spot: plan.sign, door: plan.site.door, owner: identity.owner, dimension: identity.dimension, what }, { craft: false, reserved: plan.bill, knownClaim });
+    return await ensureClaimSign(context, { spot: plan.sign, door: plan.site.door, owner: identity.owner, dimension: identity.dimension, what, as },{ craft: false, reserved: plan.bill, knownClaim });
   } catch (error) {
     return { status: context.signal.aborted ? "stopped" : "failed", detail: `${String(error)}; inspect the claim cell on the next visit.`, claim: null };
   }

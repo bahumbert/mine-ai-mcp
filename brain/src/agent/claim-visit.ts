@@ -2,7 +2,7 @@
 import type { MaterialCount } from "../building/blueprint.ts";
 import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { planTemplate, type HousePlan, type Materials, type Site } from "../building/plan.ts";
-import { templateOfHouse } from "../building/templates.ts";
+import { templateOfHouse, type BuildAs } from "../building/templates.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { placeKey, type KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -16,6 +16,8 @@ export interface VisitHouse {
   readonly dimension: string;
   readonly owner: string;
   readonly what: string;
+  /** What an unfinished house is built as (a remembered house keeps none). */
+  readonly as?: BuildAs | undefined;
   readonly claim: ClaimResult["claim"];
   /** The house's plan from its template (null when nobody has a template for it any more: nothing to claim a sign for). */
   readonly plan: () => HousePlan | null;
@@ -57,7 +59,7 @@ export function visitHouses(context: SkillContext, places: readonly KnownPlace[]
   }
   const unfinished = context.building?.unfinished;
   if (unfinished?.owner !== undefined && unfinished.dimension !== undefined) houses.push({
-    door: unfinished.site.door, dimension: unfinished.dimension, owner: unfinished.owner, what: unfinished.kind,
+    door: unfinished.site.door, dimension: unfinished.dimension, owner: unfinished.owner, what: unfinished.kind, as: unfinished.as,
     // The same blueprint as build, without surveying the world between visits.
     claim: unfinished.claim ?? null, plan: () => unfinishedHousePlan(unfinished),
     remember: (claim) => { context.building!.unfinished = { ...unfinished, claim }; },
@@ -91,7 +93,7 @@ export class ClaimVisits {
     if (arriving === undefined || context.signal.aborted) return null;
     const spot = arriving.plan()?.sign ?? null;
     if (spot === null) return null;
-    const result = await ensureClaimSign(context, { spot, door: arriving.door, owner: arriving.owner, dimension: arriving.dimension, what: arriving.what }, {
+    const result = await ensureClaimSign(context, { spot, door: arriving.door, owner: arriving.owner, dimension: arriving.dimension, what: arriving.what, as: arriving.as }, {
       craft: true, reserved: reservedForHouse(context), at: after, knownClaim: arriving.claim,
     });
     if (result.claim !== null && JSON.stringify(result.claim) !== JSON.stringify(arriving.claim)) arriving.remember(result.claim);

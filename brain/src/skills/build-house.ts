@@ -2,37 +2,34 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { Step } from "../actions.ts";
-import { sameDimension } from "../bot-data-sql.ts";
 import { billOfMaterials, STRUCTURAL_ROLES, type MaterialCount } from "../building/blueprint.ts";
 import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox, siteBox } from "../building/house-site.ts";
-import { carriedDoor, checkMaterials, roleCells,rolesFromBlocks, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
-import { homePlotRefusal, ownSiteRule, replacedHouseNote, siteRefusal } from "../building/new-site.ts";
+import { carriedDoor, checkMaterials, roleCells,rolesFromBlocks, shapesForMaterials } from "../building/materials.ts";
 import { STRUCTURE_WORDS } from "../building/structures.ts";
 import { builderStand, chooseSite, planTemplate, siteAt, wallRun, type HousePlan, type Site } from "../building/plan.ts";
 import { billFrom, buildAgain, callWorks, missingForStage, scaffoldNeed, scaffoldReserve, stageAt, stageCellsNow, stagesBuilt } from "../building/stage-progress.ts";
-import { classicTemplate, familiesOf, housesOf, templateFor, templateOfHouse, templateOfKind, TEMPLATES, type FirstStepChoices, type Template } from "../building/templates.ts";
+import { classicTemplate, familiesOf, housesOf, templateFor, templateOfKind, TEMPLATES, type BuildAs, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { remadeClause } from "../building/tool-loss.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
-import { homePlotClash, type Plot } from "../land/plots.ts";
+import type { Plot } from "../land/plots.ts";
 import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
-import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
-import { claimsOver, claimsToKeepOff, earlierProtections, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
+import { earlierProtections } from "../protected-areas.ts";
 import { billShortfall } from "../relations/items.ts";
-import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { scaffoldReserveBetween, walkKeeping } from "../walks.ts";
 import { moveBuildSite, moveHouseLeft, moveOfHouse } from "../village/move.ts";
 import { claimClause, claimHouse, claimWaitsForSupport, claimWritten, type ClaimResult } from "./claim-sign.ts";
-import { firstStageRefusal } from "./house-first-stage.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
+import { checkNewHouseSite } from "./house-site-checks.ts";
 import { distanceBetween, findPlayer } from "./positions.ts";
 import { houseInPlot, releaseArea } from "./protect-area.ts";
 import { levelZone } from "./level-zone.ts";
-import { sameCell, type Cell } from "./structure-audit.ts";
-import { droppedByReplacing, noteAfterFinish, previousOfReplaced, resumedClause, type PreviousNote } from "./unfinished-note.ts";
+import type { Cell } from "./structure-audit.ts";
+import { noteAfterFinish, previousOfReplaced, resumedClause, type PreviousNote } from "./unfinished-note.ts";
 
 export { houseBox, siteBox };
 
@@ -61,13 +58,13 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const unfinished = context.building?.unfinished;
   // The house of a pending village move left unfinished is gone back to and finished, wherever she stands.
   const back = at === null ? await moveHouseLeft(context, step, unfinished, snapshot.dimension) : null;
-  const resumed = resumable(unfinished, template, templates, back ?? at ?? snapshot.position);
+  const resumed = resumable(unfinished, { template, as: step.as }, templates, back ?? at ?? snapshot.position);
   if (back !== null && resumed !== null) at = back;
   // The player the house is for: the step's `for` (the model named them, over a running order), else whoever asked.
   const asker = step.for ?? context.requester;
   // Her own house has no asker to face or to name (an ordered house is the asker's unless the step says `own`; a `for`
-  // naming herself, in any letter case as Minecraft names go, is hers).
-  const own = resumed?.owner === undefined ? step.own === true || asker === undefined || asker.toLowerCase() === context.self?.toLowerCase() : context.self !== undefined && sameOwner(resumed.owner, context.self);
+  // naming herself, in any letter case as Minecraft names go, is hers). A house built "as" is its builder's, whoever asked.
+  const own = step.as !== undefined || (resumed?.owner === undefined ? step.own === true || asker === undefined || asker.toLowerCase() === context.self?.toLowerCase() : context.self !== undefined && sameOwner(resumed.owner, context.self));
   const toward = own || asker === undefined ? null : findPlayer(snapshot, asker)?.position ?? null;
   // A resumed house keeps the materials it was started with; the step's are ignored then.
   const chosen = resumed === null ? await newHouseMaterials(context, template, step, snapshot.inventory) : { materials: resumed.materials ?? {}, shapes: resumed.shapes ?? {}, plainRoles: resumed.plainRoles ?? [] };
@@ -75,12 +72,14 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const { materials } = chosen;
   // The step each refusal tells the model to repeat keeps this step's choices while the house has no record to keep
   // them (live 2026-11-27), its player too: repeated with no order running, it stays theirs (plan sign-claims-a5 T21).
-  // (A house from a list of blocks repeats with the roles those blocks were filled into.)
-  const again: FirstStepChoices = resumed === null ? { own, materials, ...(!own && asker !== undefined && { for: asker }), ...(step.facing !== undefined && { facing: step.facing }) } : {};
+  // (A house from a list of blocks repeats with the roles those blocks were filled into.) `as` is carried by a resumed
+  // house's steps too: without it they would not resume it.
+  const again: FirstStepChoices = { ...(resumed === null && { own, materials, ...(!own && asker !== undefined && { for: asker }), ...(step.facing !== undefined && { facing: step.facing }) }), ...(step.as !== undefined && { as: step.as }) };
   const planAt = (spot: Site) => planTemplate(template, spot, chosen.materials, chosen.shapes, chosen.plainRoles);
   let plan = planAt(resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward, step.facing) : siteAt(at, toward, step.facing)));
-  // A pending village move places a new house of her own beside her partner's land (spec D6).
-  const beside = resumed === null ? await moveBuildSite(context, step, { plan, homed: homed(own, template), at }) : null;
+  // A pending village move places a new house of her own beside her partner's land (spec D6). A house built "as" is
+  // never the move's: the move neither places it nor refuses its `beside` and `side`.
+  const beside = resumed === null && step.as === undefined ? await moveBuildSite(context, step, { plan, homed: homed(own, template), at }) : null;
   if (beside !== null) {
     if ("status" in beside) return beside;
     at = beside.door;
@@ -92,55 +91,15 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     if (resumed === null || result.status === "stopped" || result.detail === undefined) return result;
     return { ...result, detail: `${result.detail}${resumedClause(resumed, template.kind, step)}` };
   };
-  let replaced = "";
-  let replacedWhenBuilt = "";
-  if (resumed === null) {
-    // A new site clear of every protected area before anything is protected or dug, and if not, where the nearest
-    // clear one is (live 2026-10-03: told only "choose another zone clear of it", she stepped one block at a time,
-    // and each refused start left its site protected for good: 16 house boxes, most of them never built).
-    // Hers, then the areas other bots hold near the door when the runtime gives any (a setting, off by default).
-    const areas = await everyArea(context.runtime, plan.site.door);
-    // What a new house or wall here would leave untracked, said before anything is replaced (the old structure's step is read first).
-    const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates);
-    // Others' sign claims are kept clear of too unless the step says otherwise.
-    const claims = claimsToKeepOff(context, step.ignore_claims);
-    // The home plot (21 x 21 around the door) of a house must not overlap another home plot of the same bot; a house built
-    // for another player and a wall reserve none, so they clash with none. The plot rule runs on the rows of her own
-    // store, as the store runs it when the plot is reserved: an area another bot holds is no row of it (the site check
-    // above the plot's keeps the house clear of those).
-    const stored = areas.filter((area) => area.holder === undefined);
-    const homeClash = (door: Position): ProtectedArea | undefined => !homed(own, template) || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door);
-    const rule = homed(own, template) && context.self !== undefined ? ownSiteRule(stored, context.self, snapshot.dimension) : null;
-    // A site over a finished house of her own is told as that house, with the swap of its temporary parts (no claim in the way: it would name them).
-    // Among the rows of her own store only: an area another bot holds is never hers, whoever it was made for.
-    const blocked = overlapsOf(stored, siteBox(plan));
-    const yours = own && blocked.length > 0 && claimsOver(claims, siteBox(plan)).length === 0 ? overHousesOfHers(context, blocked, snapshot.dimension, siteBox(plan)) : null;
-    if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}) ${yours}` };
-    const newSite = { template, plan, what, areas, claims, toward, facing: step.facing, rule };
-    const refused = await siteRefusal(context, { ...newSite, unfinished, untracked });
-    if (refused !== null) return refused;
-    const clashing = homeClash(plan.site.door);
-    if (clashing !== undefined) return homePlotRefusal(context, { ...newSite, clashing, from: snapshot.position });
-    const short = await firstStageRefusal({ context, step, plan, what, snapshot, own, at, untracked, again, site });
-    if (short !== null) return short;
-    // The note that leaves the record for this house: only that one is said to be no longer tracked (the one this house
-    // keeps as its `previous` comes back in the slot once this house is finished or given up).
-    replaced = replacedHouseNote(context, droppedByReplacing(context, plan, snapshot.dimension, unfinished), areas);
-    // Built to its end in this step, the note that stood comes back whole unless this house takes its place.
-    replacedWhenBuilt = replacedHouseNote(context, droppedByReplacing(context, plan, snapshot.dimension, unfinished, true), areas);
-  }
+  const notes = resumed !== null ? { replaced: "", replacedWhenBuilt: "" } : await checkNewHouseSite({ context, step, plan, what, snapshot, own, homed: homed(own, template), at, toward, unfinished, again, site });
+  if ("status" in notes) return notes;
   // The bill is not scaffolding while the house is built: the walks of the site's leveling used the very blocks it needs
   // (live 2026-10-04: 16 of 36 cobblestone); nor is the scaffold its cells out of reach need, on the walk to the site (live 2026-11-11).
   const startStage = resumed === null ? 0 : stageAt(plan, resumed.part);
   const remaining = billFrom(plan, plan.stages[startStage]!.first);
   if (at !== null) {
-    const stand = builderStand(plan.site);
-    context.progress?.(`walking to the site of ${what} at ${placeText(at)}`);
-    const bill = remaining.map((entry) => entry.item);
-    const scaffold = await scaffoldReserveBetween(context, plan, { first: plan.stages[startStage]!.first, last: plan.stages.at(-1)!.last }, bill, resumed !== null);
-    const there = await walkKeeping(context, stand, `Walk to the site of ${what}.`, { items: bill, reserve: [], scaffold }, remaining);
-    if (context.signal.aborted) return { status: "stopped" };
-    if (there.status !== "succeeded") return said({ status: "failed", detail: `could not reach the site of ${what} at ${placeText(at)}: ${there.error ?? there.status}; ${buildAgain(plan, again)} tries again` });
+    const failed = await walkToSite(context, { plan, what, at, from: startStage, remaining, resumed: resumed !== null, again });
+    if (failed !== null) return said(failed);
   }
   const identity = resumed === null
     ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: asker }), dimension: snapshot.dimension }
@@ -148,9 +107,20 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   // The note this house keeps of the one it replaces (one level).
   const previous = resumed === null ? previousOfReplaced(context, plan, identity.dimension, unfinished) : resumed.previous ?? null;
   // Whether this is the house of the pending move: it is then marked, and its claim ends the move.
-  const moving = homed(own, template) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
-  const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, plan, remaining, replaced, replacedWhenBuilt, identity, again, previous, release })).then(said);
+  const moving = step.as === undefined && homed(own, template) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
+  const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, plan, remaining, ...notes, identity, again, previous, release })).then(said);
   return result.status === "stopped" ? result : { ...result, site };
+}
+
+/** Walks to the site of a house whose door is given, keeping what its stages still take; null once there, else how the step ends. */
+async function walkToSite(context: SkillContext, site: { plan: HousePlan; what: string; at: Position; from: number; remaining: readonly MaterialCount[]; resumed: boolean; again: FirstStepChoices }): Promise<SkillResult | null> {
+  const { plan, what, at, from, remaining, resumed, again } = site;
+  context.progress?.(`walking to the site of ${what} at ${placeText(at)}`);
+  const bill = remaining.map((entry) => entry.item);
+  const scaffold = await scaffoldReserveBetween(context, plan, { first: plan.stages[from]!.first, last: plan.stages.at(-1)!.last }, bill, resumed);
+  const there = await walkKeeping(context, builderStand(plan.site), `Walk to the site of ${what}.`, { items: bill, reserve: [], scaffold }, remaining);
+  if (context.signal.aborted) return { status: "stopped" };
+  return there.status === "succeeded" ? null : { status: "failed", detail: `could not reach the site of ${what} at ${placeText(at)}: ${there.error ?? there.status}; ${buildAgain(plan, again)} tries again` };
 }
 
 /** Whether a build makes land: only a house of the bot's own reserves a home plot (a house for another player and a wall reserve none). */
@@ -158,9 +128,10 @@ function homed(own: boolean, template: Template): boolean {
   return own && template.structure === "house";
 }
 
-/** The unfinished house `build` of `template` goes on with: its own template, with the bot (or the step's place) near its door or inside its house box. */
-function resumable(unfinished: UnfinishedHouse | null | undefined, template: Template, templates: ReadonlyMap<string, Template>, from: Position): UnfinishedHouse | null {
+/** The unfinished house a `build` goes on with: its own template and `as`, with the bot (or the step's place) near its door or inside its house box. */
+function resumable(unfinished: UnfinishedHouse | null | undefined, { template, as }: { readonly template: Template; readonly as: BuildAs | undefined }, templates: ReadonlyMap<string, Template>, from: Position): UnfinishedHouse | null {
   if (unfinished === null || unfinished === undefined) return null;
+  if (unfinished.as !== as) return null;
   if ((unfinished.template ?? templateOfKind(unfinished.kind, templates)?.id) !== template.id) return null;
   if (distanceBetween(from, unfinished.site.door) <= RESUME_RANGE) return unfinished;
   // A 30-wide house puts a bot standing in it far from its door.
@@ -205,31 +176,6 @@ async function newHouseMaterials(context: SkillContext, template: Template, step
   return checkMaterials(materials, template, kinds) ?? { materials, shapes: {}, plainRoles: STRUCTURAL_ROLES };
 }
 
-/**
- * What a site says when each protected area it overlaps is hers, holds the door of a finished house of hers, and the site
- * overlaps that house itself (an area wider than its house, a base of radius 31, is no reason to name it): that it is
- * her house there, and that `improve_house` swaps the parts of a temporary one (when it is the house that step works
- * on); no site elsewhere is offered, the answer to "build another house here" being the house already standing (bench
- * `.agent/bench/replay-l6fix.ts` `overlap own-house`: 14 of 46 `build` steps after the answer against 41 of 46 with
- * today's text). Null for any other overlap.
- */
-function overHousesOfHers(context: SkillContext, blocked: readonly ProtectedArea[], dimension: string, site: Box): string | null {
-  const held = blocked.map((area) => context.ownHouses?.().find(({ house }) => house !== undefined && context.self !== undefined && sameOwner(area.owner, context.self) && holdsDoor(area, house.door) && (house.dimension === undefined || sameDimension(dimension, house.dimension))));
-  if (held.length === 0 || held.some((place) => place === undefined)) return null;
-  if (!held.every((place) => overlapsBox(boxOfHouse(place!.house!, context.templates), site))) return null;
-  // `improve_house` works on one house (`ownHouse`): its parts are named only when that house is one of those held.
-  const improvable = context.ownHouse?.()?.house;
-  const improvableTemplate = improvable === undefined ? undefined : templateOfHouse(improvable, context.templates);
-  const temporary = improvable !== undefined && improvableTemplate !== undefined && held.some((place) => sameCell(place!.house!.door, improvable.door)) && temporaryRoles(improvable.materials, improvableTemplate, improvable.plainRoles).length > 0;
-  const areas = blocked.map((area) => `#${area.regionId} '${area.label}' (yours: the house you built there)`).join(", ");
-  return `overlaps protected area${blocked.length === 1 ? "" : "s"} ${areas}${temporary ? "; improve_house swaps its temporary parts" : ""}`;
-}
-
-/** Whether the cell `door` lies inside `area`'s box. */
-function holdsDoor(area: ProtectedArea, door: Position): boolean {
-  return door.x >= area.min.x && door.x <= area.max.x && door.y >= area.min.y && door.y <= area.max.y && door.z >= area.min.z && door.z <= area.max.z;
-}
-
 /** What {@link build} worked out before the house is protected and built. */
 interface SitePlan {
   readonly own: boolean;
@@ -244,7 +190,7 @@ interface SitePlan {
   /** The same for a house built to its end in the step that started it: the note that stood comes back whole then, unless this house takes its place. */
   readonly replacedWhenBuilt: string;
   readonly identity: Pick<UnfinishedHouse, "owner" | "dimension">;
-  /** A new house's own and materials, carried by every step a refusal of this step tells the model to repeat; none for a resumed house. */
+  /** A new house's own and materials, carried by every step a refusal of this step tells the model to repeat; a resumed house's carry only its `as`. */
   readonly again: FirstStepChoices;
   /** The note this house keeps of the one it replaced (`previousOfReplaced`), or of the resumed note's `previous`. */
   readonly previous: PreviousNote | null;
@@ -321,11 +267,11 @@ function giveUp(context: SkillContext, held: Held): void {
  * template's fields (its id and family, the structure when it is no house, the stage reached with its name and count, the
  * materials, shapes and plain roles) and the home's (the claim, the cells refused, the note it keeps of the one it replaced).
  */
-function unfinishedNote({ plan, identity, previous }: Pick<SitePlan, "plan" | "identity" | "previous">, { part, prepared, claim, refused }: Pick<UnfinishedHouse, "part" | "prepared" | "claim" | "refused">): UnfinishedHouse {
+function unfinishedNote({ plan, identity, previous, again: { as } }: Pick<SitePlan, "plan" | "identity" | "previous" | "again">, { part, prepared, claim, refused }: Pick<UnfinishedHouse, "part" | "prepared" | "claim" | "refused">): UnfinishedHouse {
   const { template } = plan;
   const stage = stageAt(plan, part);
   return {
-    kind: template.kind, template: template.id, family: template.family, ...(template.structure !== "house" && { structure: template.structure }), site: plan.site, part, prepared, materials: plan.materials,
+    kind: template.kind, template: template.id, family: template.family, ...(template.structure !== "house" && { structure: template.structure }), ...(as !== undefined && { as }), site: plan.site, part, prepared, materials: plan.materials,
     ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }),
     stage, stages: plan.stages.length, stageName: plan.stages[stage]!.name,
     ...(refused !== undefined && refused.length > 0 && { refused }), ...(previous !== null && { previous }),
@@ -402,7 +348,7 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   }
   // A sign that stands on a cell of the house waits for that cell: no claim yet, and no claim cell to keep from the parts.
   const claimWaits = await claimWaitsForSupport(context, plan, claimRecord);
-  let claim = claimWaits ? null : await claimHouse(context, { plan, identity, what }, claimRecord);
+  let claim = claimWaits ? null : await claimHouse(context, { plan, identity, what, as: again.as }, claimRecord);
   claimRecord = claim?.claim ?? claimRecord;
   if (claim?.status === "stopped" || context.signal.aborted) {
     await giveBack(context, held);
@@ -429,7 +375,7 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   // Every part is built and checked: the house stands whole, so a throw from here on keeps its plot and box.
   held.standing = plan.batches.length;
   if (!claimWritten(claim)) {
-    claim = await claimHouse(context, { plan, identity, what }, claimRecord);
+    claim = await claimHouse(context, { plan, identity, what, as: again.as }, claimRecord);
     claimRecord = claim?.claim ?? claimRecord;
     if (claim?.status === "stopped" || context.signal.aborted) {
       leaveUnfinished(plan.batches.length - 1);
@@ -598,12 +544,3 @@ async function buildStages(context: SkillContext, run: StagesRun): Promise<Skill
   return buildParts(context, plan, what, { ...options, from: 0, to: -1 });
 }
 
-/**
- * The protected box of a house of hers, as `build` planned it (a note's template, door, materials and shapes). A house whose
- * template is no longer known is the cell of its door: the box of what can no longer be planned.
- */
-export function boxOfHouse(house: NonNullable<KnownPlace["house"]>, templates?: ReadonlyMap<string, Template>): ReturnType<typeof houseBox> {
-  const template = templateOfHouse(house, templates);
-  if (template === undefined) return { min: house.door, max: house.door };
-  return houseBox(planTemplate(template, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles).batches.flat());
-}

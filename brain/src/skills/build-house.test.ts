@@ -1790,3 +1790,89 @@ test("a failed read of the chests of hers builds the house as it did before", as
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(builds(runtime), builds(baseline));
 });
+
+// A build "as" warehouse or free (plan collab-s3-warehouse T4): the field stays with the house wherever the build goes on.
+const AS_WAREHOUSE = { skill: "build", structure: "house", size: "small", as: "warehouse" } as const;
+
+/** Ayla's build of a medieval house asked by Tom, with a body that can write the claim sign. */
+function asBuildContext(runtime: FakeRuntime, extra: Partial<SkillContext> = {}): SkillContext {
+  runtime.blockTags = { ...runtime.blockTags, oak_sign: ["standing_signs"], oak_wall_sign: ["wall_signs"] };
+  return contextFor(runtime, { style: "medieval", self: "Ayla", requester: "Tom", body: new Body(runtime, () => undefined, INSTANT_TYPING), signLines: async () => ["Stores"], ...extra });
+}
+
+test("an ordered build \"as\" warehouse is the builder's: its note, its sign and the house remembered name the builder, not who asked", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const places: KnownPlace[] = [];
+  const noted: (UnfinishedHouse | null)[] = [];
+  const result = await runStep(AS_WAREHOUSE, asBuildContext(runtime, { building, saveUnfinished: () => noted.push(building.unfinished), remember: (place) => places.push(place) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual([noted[0]?.as, noted[0]?.owner], ["warehouse", "Ayla"]);
+  assert.equal((runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines as string[] | undefined)?.[0], "Ayla");
+  assert.deepEqual([places.at(-1)?.name, places.at(-1)?.own, places.at(-1)?.house?.owner], ["the small medieval house you built", true, "Ayla"]);
+});
+
+test("a build \"as\" warehouse refused for its blocks names no ready house, and its step parsed and run again keeps \"as\"", async () => {
+  const runtime = readyRuntime(SIGN_INPUTS);
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const context = asBuildContext(runtime, { building });
+  const refused = failedDetail(await runStep(AS_WAREHOUSE, context));
+  assert.doesNotMatch(refused, /temporary house from the full blocks/u);
+  const again = stepSchema.parse(JSON.parse(buildStepIn(refused)!));
+  assert.deepEqual(again, { skill: "build", structure: "house", template: "medieval-small", x: 0, y: 64, z: 2, as: "warehouse" });
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  const cut = failedDetail(await runStep(again, context));
+  assert.equal(building.unfinished?.as, "warehouse", cut);
+  const resume = stepSchema.parse(JSON.parse(buildStepIn(cut)!));
+  assert.equal(resume.skill === "build" && resume.as, "warehouse", cut);
+  // A resumed house that fails again has no first step's choices left to carry, yet its step still says what it is built as.
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  assert.match(failedDetail(await runStep(resume, context)), /"as":"warehouse"\} resumes it;.*resumed your unfinished/u);
+  const resumed = await runStep(resume, context);
+  assert.equal(resumed.status, "done", JSON.stringify(resumed));
+  assert.match(resumed.status === "done" ? resumed.detail : "", /resumed your unfinished small medieval house/u);
+});
+
+test("a build resumes an unfinished house of its template only when both are built as the same", async () => {
+  const rows = [
+    { noted: undefined, asked: "warehouse", resumes: false },
+    { noted: "warehouse", asked: undefined, resumes: false },
+    { noted: "free", asked: "warehouse", resumes: false },
+    { noted: "warehouse", asked: "warehouse", resumes: true },
+    { noted: "free", asked: "free", resumes: true },
+  ] as const;
+  for (const { noted, asked, resumes } of rows) {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+    const building = { unfinished: { ...RESUMED_SITE, ...(noted !== undefined && { as: noted }) } as UnfinishedHouse };
+    const result = await runStep({ skill: "build", structure: "house", size: "small", ...(asked !== undefined && { as: asked }) }, contextFor(runtime, { style: "medieval", self: "Ayla", building }));
+    assert.equal(result.status, "done", `${noted} then ${asked}: ${JSON.stringify(result)}`);
+    assert.equal(/resumed your unfinished/u.test(result.status === "done" ? result.detail : ""), resumes, `${noted} then ${asked}: ${JSON.stringify(result)}`);
+  }
+});
+
+test("a build \"as\" is no house of a village move: beside without a move is taken, and its home record is not moved", async () => {
+  const alone = new FakeRuntime();
+  alone.snapshot = { ...alone.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  const beside = stepSchema.parse({ skill: "build", size: "small", as: "warehouse", beside: "home 1", side: "south" });
+  const built = await runStep(beside, contextFor(alone, { style: "medieval", self: "Ayla" }));
+  assert.equal(built.status, "done", JSON.stringify(built));
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const places: KnownPlace[] = [];
+  const homes: HomeRecord[] = [];
+  const done: unknown[] = [];
+  const told: unknown[] = [];
+  // The partner's home door 21 blocks east: the home plot of a house here touches it, so a home built here is the move's.
+  const villageMove = { pendingMove: () => ({ partner: "Bruno", door: { x: 21, y: 64, z: 2 }, partnerOnline: true, dimension: "minecraft:overworld" }), moveDone: (door: unknown) => done.push(door) };
+  const step = stepSchema.parse({ skill: "build", size: "small", as: "warehouse", x: 0, y: 64, z: 2 });
+  const signLines = async (input: unknown) => { told.push(input); return []; };
+  const result = await runStep(step, asBuildContext(runtime, { villageMove, signLines, remember: (place) => places.push(place), home: () => null, setHome: (home) => homes.push(home) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(told, [{ occasion: "claim", owner: "Ayla", what: "a small medieval house" }], "the sign is not told of the move");
+  assert.equal(places.at(-1)?.house?.forMove, undefined);
+  assert.deepEqual(homes.filter((home) => home.moved === true), []);
+  assert.deepEqual(done, []);
+});

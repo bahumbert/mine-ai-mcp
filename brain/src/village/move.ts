@@ -288,7 +288,7 @@ export async function moveOfHouse(context: SkillContext, house: { readonly owner
 export async function moveHouseLeft(context: SkillContext, step: { readonly own?: boolean | undefined; readonly for?: string | undefined }, unfinished: UnfinishedHouse | null | undefined, dimension: string): Promise<Position | null> {
   const asker = step.for ?? context.requester;
   if (step.own !== true && asker !== undefined && !sameOwner(asker, context.self ?? "")) return null;
-  if (unfinished?.dimension === undefined || !sameDimensionName(unfinished.dimension, dimension)) return null;
+  if (unfinished?.dimension === undefined || unfinished.as !== undefined || !sameDimensionName(unfinished.dimension, dimension)) return null;
   const { owner, site } = unfinished;
   return (await moveOfHouse(context, { owner, door: site.door, dimension: unfinished.dimension })) === null ? null : site.door;
 }
@@ -348,7 +348,7 @@ export function villageMoveLines(state: VillageMoveState | undefined, facts: Mov
   const move = state?.pendingMove() ?? null;
   if (move === null || !move.partnerOnline || moveHouse(move, facts, facts.houses) !== null) return undefined;
   const begun = facts.unfinished;
-  if (begun?.owner !== undefined && sameOwner(begun.owner, facts.self) && begun.dimension !== undefined && sameDimensionName(begun.dimension, facts.dimension) && besideLand(move, facts, begun.site.door)) return undefined;
+  if (begun?.owner !== undefined && begun.as === undefined && sameOwner(begun.owner, facts.self) &&begun.dimension !== undefined && sameDimensionName(begun.dimension, facts.dimension) && besideLand(move, facts, begun.site.door)) return undefined;
   const land = partnerLand(move, facts);
   if (land === null) return { partner: move.partner, room: null };
   const places = homePlaces(land, facts, facts.position)

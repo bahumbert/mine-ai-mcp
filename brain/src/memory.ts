@@ -3,7 +3,7 @@ import { ACTIVITIES } from "./activities.ts";
 import { sameHerdSpot, type KnownHerd } from "./herd-spot.ts";
 import { BUILD_ROLES, SHAPES } from "./building/blueprint.ts";
 import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
-import { CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
+import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
 import { placeKey, type HomeRecord, type KnownPlace } from "./mind.ts";
@@ -264,6 +264,7 @@ const unfinishedFields = {
   template: z.string().min(1).optional(),
   family: z.string().min(1).optional(),
   structure: z.enum(STRUCTURE_IDS).optional(),
+  as: z.enum(BUILD_AS).optional(),
   stage: z.number().int().min(0).optional(),
   stages: z.number().int().positive().optional(),
   stageName: z.string().min(1).optional(),

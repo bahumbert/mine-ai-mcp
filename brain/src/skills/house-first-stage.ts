@@ -29,7 +29,8 @@ const READY_HOUSE = { lead: "; or now, a temporary house from the full blocks yo
 async function readyHouseClause({ context, step, plan, inventory, missing, sign, at }: { context: SkillContext; step: Extract<Step, { skill: "build" }>; plan: HousePlan; inventory: BotSnapshot["inventory"]; missing: readonly MaterialCount[]; sign: string | null; at: Position | null }): Promise<string> {
   const door = plan.materials.door ?? plan.template.palette.door;
   // The ready step names no template: it builds the small house of her own style, which is what this refusal is for.
-  if (step.template !== undefined || (step.size ?? "small") !== "small" || missing.every(({ item }) => item === door || item === sign)) return "";
+  // It names no `as` either, so a house built "as" something gets none: it would be a home.
+  if (step.as !== undefined || step.template !== undefined || (step.size ?? "small") !== "small" || missing.every(({ item }) => item === door || item === sign)) return "";
   let cheap: ReturnType<typeof cheapHouseBlocks>;
   try {
     const kinds = await context.runtime.blockKinds(inventory.map((stack) => stack.name));

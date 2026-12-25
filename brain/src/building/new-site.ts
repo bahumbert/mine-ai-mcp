@@ -17,7 +17,7 @@ import { unfinishedName } from "./house-facts.ts";
 import { groundedDoor, nearestClearSite, OWN_SITE_SEARCH, SITE_SEARCH, siteBox, standingDoor } from "./house-site.ts";
 import { chooseSite, type HousePlan } from "./plan.ts";
 import { STRUCTURE_WORDS } from "./structures.ts";
-import type { Template } from "./templates.ts";
+import { asClause, type BuildAs, type Template } from "./templates.ts";
 
 /** A new house or wall as a refusal of its site reads it: its plan, what stands around, and what a site named instead must be. */
 export interface NewSite {
@@ -30,6 +30,8 @@ export interface NewSite {
   readonly facing?: Facing | undefined;
   /** What the door of a site named instead must be (a bot's own house; null for a wall or another player's house). */
   readonly rule: OwnSiteRule | null;
+  /** What the house is built as; a refusal naming a site to build at says it. */
+  readonly as?: BuildAs | undefined;
 }
 
 /** What a new house of the bot's own asks of the door of a site searched for it (spec 2026-12-23-collab-s1c-zone-known D8). */
@@ -104,16 +106,17 @@ function clearDoor({ template, plan, areas, claims, toward, facing, rule }: NewS
 /**
  * The site `found` as a refusal names it: how far from `from`, where, and what to do there. Kept from another's land it
  * says so, and a door whose ground cannot be told is named by x and z only: a far door given the asked height can lie
- * inside a hill.
+ * inside a hill. A house built "as" something says so after either way of building there.
  */
-async function namedSite(context: SkillContext, found: Position, rule: OwnSiteRule | null, way: { readonly entry: string; readonly from: Position; readonly of: string }): Promise<string> {
+async function namedSite(context: SkillContext, found: Position, { rule, as }: Pick<NewSite, "rule" | "as">, way: { readonly entry: string; readonly from: Position; readonly of: string }): Promise<string> {
   const kept = keepsFromBases(rule);
   const door = kept ? await standingDoor(context.runtime, found) : await groundedDoor(context.runtime, found);
   const far = kept ? ` and ${ZONE_KEEP_DISTANCE} free blocks from another's land` : "";
   const lead = `the nearest site clear of them${far} has its ${way.entry} ${describeWay(way.from, found)}${way.of}, at `;
-  return door === null
-    ? `${lead}x=${found.x} z=${found.z} (height not read): walk there with go_to ${found.x} ${found.z}, then send build without coordinates`
-    : `${lead}${placeText(door)}: build there with those coordinates`;
+  const there = door === null
+    ? `x=${found.x} z=${found.z} (height not read): walk there with go_to ${found.x} ${found.z}, then send build without coordinates`
+    : `${placeText(door)}: build there with those coordinates`;
+  return `${lead}${there}${asClause(as)}`;
 }
 
 /**
@@ -135,7 +138,7 @@ export async function siteRefusal(context: SkillContext, site: NewSite & { reado
   const { rule } = site;
   const orAsk = context.requester ? `${askerWay(context.requester)}, or ` : "";
   const where = found !== null
-    ? `${await namedSite(context, found, rule, { entry, from: plan.site.door, of: ` of this one's ${entry}` })}${context.requester ? `, or ${askerWay(context.requester)}` : ""}`
+    ? `${await namedSite(context, found, site, { entry,from: plan.site.door, of: ` of this one's ${entry}` })}${context.requester ? `, or ${askerWay(context.requester)}` : ""}`
     : keepsFromBases(rule)
       ? noOwnSite(rule, plan.site.door, orAsk)
       : `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ${orAsk}build somewhere else`;
@@ -154,7 +157,7 @@ export async function homePlotRefusal(context: SkillContext, site: NewSite & { r
   const near = clearDoor(site);
   const { rule } = site;
   const where = near !== null
-    ? `${await namedSite(context, near, rule, { entry: "door", from, of: "" })}, or ask whoever asked you`
+    ? `${await namedSite(context, near, site, { entry: "door",from, of: "" })}, or ask whoever asked you`
     : keepsFromBases(rule)
       ? noOwnSite(rule, plan.site.door, "ask whoever asked you, or ")
       : `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`;

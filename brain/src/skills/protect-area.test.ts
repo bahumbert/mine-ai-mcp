@@ -267,6 +267,12 @@ const UNCHECKED_CASES: ReadonlyArray<{ name: string; arrange: (runtime: FakeRunt
   },
 ];
 
+test("release_area over an unfinished free house says the \"as\" its step needs to finish it", async () => {
+  const unfinished = { ...unfinishedAt("overworld").unfinished, as: "free" as const };
+  const result = await release(withHomePlot(), { building: { unfinished } });
+  assert.equal(result.status === "failed" ? result.detail : result.status, 'area #1 holds your unfinished small medieval house (door at x=0 y=64 z=2): build it there with those coordinates and "as":"free" to finish it');
+});
+
 for (const row of UNCHECKED_CASES) {
   test(`release_area keeps a home plot with ${row.name}`, async () => {
     const runtime = withHomePlot();

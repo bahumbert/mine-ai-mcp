@@ -3,6 +3,7 @@ import { placeText } from "../../../src/world/place-text.ts";
 import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import { type Step, stepSchema } from "../actions.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
+import { asClause } from "../building/templates.ts";
 import { homePlotClash, ownPlots, sameDimension } from "../land/plots.ts";
 import { protectPlot, releasePlot } from "../land/reserve.ts";
 import type { KnownPen } from "../memory.ts";
@@ -70,7 +71,7 @@ async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centr
   if (house !== null) {
     return kept(house.unfinished === undefined
       ? `holds your house (door at ${placeText(house.door)}): its home plot stays with it; a farm or a pen goes beside it`
-      : `holds your unfinished ${house.unfinished.kind} (door at ${placeText(house.door)}): build it there with those coordinates to finish it`);
+      : `holds your unfinished ${house.unfinished.kind} (door at ${placeText(house.door)}): build it there with those coordinates${asClause(house.unfinished.as)} to finish it`);
   }
   const unchecked = (why: string) => kept(`cannot be checked from here: its middle (${placeText(centre)}) is ${why}; go there first, then release it`);
   const plot = ownPlots([area], context.self ?? "", status.dimension)[0];

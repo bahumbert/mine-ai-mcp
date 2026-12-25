@@ -1,10 +1,10 @@
 // Making one of its own houses the home (set_home): the house it stands in, else the nearest door within reach.
 import { SET_HOME_RANGE } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { boxOfHouse } from "../building/house-facts.ts";
 import { placeKey, type HomeRecord, type KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { boxOfHouse } from "./build-house.ts";
 import { distanceBetween } from "./positions.ts";
 import { placeText } from "#src/world/place-text.js";
 

@@ -170,6 +170,12 @@ test("a new house's site refusal names the asker only when an order is on: the n
   assert.match(none, /no site clear of protected areas and claimed places within \d+ blocks: give the order up saying why: Mira hears your reason, or build somewhere else/u);
 });
 
+test("a site refusal of a build \"as\" names \"as\" with the coordinates to build there", async () => {
+  const claims = [claimOver(await defaultHouseBox())];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south", as: "free" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims })));
+  assert.match(detail, /build there with those coordinates and "as":"free"/u);
+});
+
 test("ignore_claims keeps the site clear of protected areas still, and an area's refusal does not offer ignore_claims", async () => {
   const box = await defaultHouseBox();
   const runtime = botAtOrigin();

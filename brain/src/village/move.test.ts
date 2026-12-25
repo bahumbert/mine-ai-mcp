@@ -18,7 +18,7 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, SIGNED_TEMPLATES } from "../skills/skill-fixtures.test.ts";
 import { abortAtBuild, BUILD, builder, detailOf, fresh } from "../skills/unfinished-note-fixtures.test.ts";
-import { moveOfHouse, moveSite, villageMoveLines, type VillageMoveState } from "./move.ts";
+import { moveHouseLeft, moveOfHouse, moveSite, villageMoveLines, type VillageMoveState } from "./move.ts";
 
 const DIM = "minecraft:overworld";
 /** The partner's home door: 60 blocks east of the mover, so its land's near edge is 50 blocks away. */
@@ -419,6 +419,15 @@ const facts = (world: ReturnType<typeof scene>, extra: { houses?: readonly Known
 test("villageMoveLines: nothing while the move's house stands half built: build goes back to it", async () => {
   const { world } = await stoppedMidBuild();
   assert.equal(villageMoveLines(world.move, facts(world, { unfinished: world.building.unfinished })), undefined);
+});
+
+test("a house begun \"as\" beside the partner is not the move's: not gone back to, and the places for your house stay", async () => {
+  const { world } = await stoppedMidBuild();
+  const home = world.building.unfinished!;
+  const warehouse = { ...home, as: "warehouse" as const };
+  assert.deepEqual(await moveHouseLeft(world.context, {}, home, DIM), home.site.door, "the move's own, for the contrast");
+  assert.equal(await moveHouseLeft(world.context, {}, warehouse, DIM), null);
+  assert.notEqual(villageMoveLines(world.move, facts(world, { unfinished: warehouse })), undefined);
 });
 
 test("villageMoveLines: the partner and the places for your house, at most ROOM_PLACES, without the claimed ones", () => {

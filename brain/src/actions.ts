@@ -3,7 +3,7 @@ import { BUILD_ROLES, describeMaterials, FACINGS, turnFacing } from "./building/
 import { PEN_SIZES, planPen } from "./building/pen.ts";
 import { wallLine } from "./building/plan.ts";
 import { STRUCTURE_IDS, STRUCTURE_NOUNS } from "./building/structures.ts";
-import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
+import { BUILD_AS, CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type BuildAs, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { CHEST_FETCH_RANGE, FAR_TRIES, FETCH_RANGE } from "./gathering/limits.ts";
 import { PLOT_SIDES, type PlotSide } from "./land/plots.ts";
@@ -88,6 +88,9 @@ const PEN_FORMS: Record<"build" | "bring" | "cull" | "release", { required: read
 
 /** The build step's refusal when it gives both `own` and `for`: which half fits which order (live stage 1d: both retries kept the wrong one). */
 export const OWN_FOR_REFUSAL = `give "own":true when the house is yours (you were asked to build yourself one, or it is for your own goal), or "for":"<player>" when it is for a player who is not the one asking; never both`;
+/** The build step's refusals of a step with `as` that also names an owner, or a structure other than a house. */
+const AS_OWNER_REFUSAL = `with "as" you are its builder: leave "own" and "for" out`;
+const AS_HOUSE_REFUSAL = `with "as" the structure is a house: leave "structure" out`;
 
 /** The items a step asks another bot for: one or two kinds, each 1 to 64. */
 const askedItems = z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(64) })).min(1).max(2);
@@ -194,17 +197,21 @@ export const stepSchema = z.discriminatedUnion("skill", [
     own: z.boolean().optional(),
     /** The player the house is for when it is not the one asking (a step a result gives keeps it). */
     for: playerName.optional(),
-    /** While moving beside a village partner (spec D6): a plot of their land and its side, from the room line. */
+    /** While moving beside a village partner (spec D6), or with `as`: a plot and its side, from the room line. */
     beside: partnerPlotField,
     side: sideField,
+    /** A house for the village, not a home: the shared warehouse or a free house (plan 2026-12-23-collab-s3-warehouse). */
+    as: z.enum(BUILD_AS).optional(),
     ignore_claims: ignoreClaims,
   }).refine((step) => step.template === undefined || step.size === undefined, "give template or size, not both")
-    .refine((step) => !(step.own === true && step.for !== undefined), OWN_FOR_REFUSAL)
+    .refine((step) => step.as !== undefined || !(step.own === true && step.for !== undefined), OWN_FOR_REFUSAL)
+    .refine((step) => step.as === undefined || (step.own === undefined && step.for === undefined), AS_OWNER_REFUSAL)
     .superRefine((step, context) => {
       const template = step.template === undefined ? undefined : TEMPLATES.get(step.template);
       if (template !== undefined && template.structure !== step.structure) context.addIssue({ code: "custom", message: `the template ${template.id} is a ${template.structure}: give "structure":"${template.structure}"` });
       if (step.structure !== "house" && step.template === undefined) context.addIssue({ code: "custom", message: `a ${step.structure} names its template: "template":"<id>"` });
       if (step.structure !== "house" && step.size !== undefined) context.addIssue({ code: "custom", message: `"size" is for a house: give "template"` });
+      if (step.structure !== "house" && step.as !== undefined) context.addIssue({ code: "custom", message: AS_HOUSE_REFUSAL });
     }),
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),
@@ -439,6 +446,15 @@ export function describeItemList(items: readonly { readonly item: string; readon
   return items.map(({ count, item }) => `${count} ${item}`).join(" and ");
 }
 
+const BUILD_AS_WORDS: Readonly<Record<BuildAs, string>> = { warehouse: "the village warehouse", free: "a free house" };
+
+/** Who or what a built house is for, as {@link describeStep} says it. */
+function describeBuildFor({ as, own, for: player }: Extract<Step, { skill: "build" }>): string {
+  if (as !== undefined) return ` as ${BUILD_AS_WORDS[as]}`;
+  if (own === true) return " for yourself";
+  return player === undefined ? "" : ` for ${player}`;
+}
+
 /** One line for logs and prompts, e.g. `collect 5 oak_log`. */
 export function describeStep(step: Step): string {
   switch (step.skill) {
@@ -469,7 +485,7 @@ export function describeStep(step: Step): string {
       const parts = [...(step.size === undefined ? [] : [`${step.size}x${step.size}`]), ...(step.grow === false ? ["only tend"] : [])];
       return `farm ${step.crop ?? "the crop it has"}${parts.length === 0 ? "" : ` (${parts.join(", ")})`}${describePlace(step)}`;
     }
-    case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : step.for === undefined ? "" : ` for ${step.for}`}${describePlace(step)}`;
+    case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${describeBuildFor(step)}${describePlace(step)}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
     case "list_houses": return `look up the houses of the family ${JSON.stringify(step.family)}`;

@@ -5,7 +5,7 @@ import type { Materials, Site } from "./building/plan.ts";
 import type { BlockRole, MaterialCount, Variants } from "./building/blueprint.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import type { StructureId } from "./building/structures.ts";
-import type { Template } from "./building/templates.ts";
+import type { BuildAs, Template } from "./building/templates.ts";
 import { abandonHouse } from "./building/abandon-house.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
@@ -205,6 +205,8 @@ export interface UnfinishedHouse {
   readonly family?: string;
   /** What is being built when it is not a house (absent: a house). */
   readonly structure?: StructureId;
+  /** What the house is built as when it is no home: only a build step with the same `as` resumes it. */
+  readonly as?: BuildAs;
   /** The stage reached (0-based index of the stage now being built or next), how many there are and its name: for the model's lines and the monitor; `part` is what resumes. */
   readonly stage?: number;
   readonly stages?: number;

@@ -232,17 +232,19 @@ export function templateOfHouse(house: { readonly template?: string; readonly ki
  * itself); without it a build far from the house would start a new one there. A record with no template known (recall
  * drops those) can only be given up. `again`: the choices of a first step the house has no record of yet (`own` when
  * true, else `for` when given, `materials` when any), which the repeat would otherwise lose (live 2026-11-27: Bruno's own house, ordered by
- * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them.
+ * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them. `as` (the
+ * record's, else `again`'s) is carried instead of any owner: only a step with it resumes a house built "as" something.
  */
-export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number }; readonly facing?: Facing } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
+export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly as?: BuildAs; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number }; readonly facing?: Facing } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
   const template = house.template === undefined ? templateOfKind(house.kind, templates) : (templateFor(house.template, templates) ?? { id: house.template, structure: "house" as const });
   const { x, y, z } = house.site.door;
   if (template === undefined) return '{"skill":"abandon_house"}';
   const id = template.id;
   // A wall's repeat says so: with no `structure` the step parses as a house and the template is refused (a record names no more than its template).
   const structure = template.structure === "house" ? "" : `,"structure":"${template.structure}"`;
-  // One owner part: the schema refuses "own":true with "for".
-  const owner = again.own === true ? ',"own":true' : again.for === undefined ? "" : `,"for":${JSON.stringify(again.for)}`;
+  // One owner part: the schema refuses "own":true with "for", and both with "as" (its builder is the owner).
+  const as = house.as ?? again.as;
+  const owner = as !== undefined ? `,"as":"${as}"` : again.own === true ? ',"own":true' : again.for === undefined ? "" : `,"for":${JSON.stringify(again.for)}`;
   const materials = again.materials !== undefined && Object.keys(again.materials).length > 0 ? `,"materials":${JSON.stringify(again.materials)}` : "";
   // The side the structure faces: the step's own when it gave one, else a wall's site (no player side to fall back on); a house keeps choosing its own.
   const side = again.facing ?? (template.structure === "house" ? undefined : house.site.facing);
@@ -250,8 +252,16 @@ export function resumeStep(house: { readonly kind: string; readonly template?: s
   return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${facing}${owner}${materials}}`;
 }
 
+/** What a house is built for when it is neither a home nor the asker's: the village warehouse, or a free house for a newcomer. */
+export const BUILD_AS = ["warehouse", "free"] as const;
+export type BuildAs = (typeof BUILD_AS)[number];
+/** What a sentence sending the model to build at some coordinates adds for a house built "as" something; "" for any other. */
+export const asClause = (as: BuildAs | undefined): string => (as === undefined ? "" : ` and "as":"${as}"`);
+
 /** What a first build step chose that the step to repeat it must carry while the house has no record. */
 export interface FirstStepChoices {
+  /** What the house is built as; a resumed house's step carries it too ({@link resumeStep}). */
+  readonly as?: BuildAs;
   /** The side the step asked the structure to face, so a repeat with no record keeps it. */
   readonly facing?: Facing;
   readonly own?: boolean;
