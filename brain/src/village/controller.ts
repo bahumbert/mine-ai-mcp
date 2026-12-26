@@ -125,7 +125,7 @@ export class VillageController implements VillagePeer {
       agree: (offer) => this.agree(offer), endPending: (why) => this.endPending(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
-    this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); });
+    this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
   }
@@ -393,6 +393,13 @@ export class VillageController implements VillagePeer {
     this.online = new Set(snapshot.players.map((player) => player.username.toLowerCase()));
     this.lastPosition = snapshot.position;
     this.dimension = snapshot.dimension;
+  }
+
+  /** The players the last status listed who are neither this bot nor a member of its village (a free house's taker, S3 D4). */
+  private outsiders(): number {
+    const self = this.deps.self.toLowerCase();
+    const members = new Set(villageMembers(this.deps.memory.areas, this.deps.self).map((member) => member.toLowerCase()));
+    return [...this.online].filter((name) => name !== self && !members.has(name)).length;
   }
 
   private save(note: VillageNote): void {

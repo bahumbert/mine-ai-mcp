@@ -416,9 +416,12 @@ function holdsVillageHome(bot: Villager, regionId: number, owner: string, door: 
   bot.runtime.areas.push(row);
 }
 
-/** Ayla, a member of Theo's village who likes building and rates Theo above Tom, her other friend; Tom has no home. */
-function inviting(o: { readonly tomRates?: Readonly<Record<string, number>> } = {}) {
-  const world = new World(["Ayla", "Theo", "Tom"]);
+/**
+ * Ayla, a member of Theo's village who likes building and rates Theo above Tom, her other friend; Tom has no home. `strangers`
+ * are players in game who are no member (a free house is offered while one could take it, S3 D4).
+ */
+function inviting(o: { readonly tomRates?: Readonly<Record<string, number>>; readonly strangers?: readonly string[] } = {}) {
+  const world = new World(["Ayla", "Theo", "Tom", ...(o.strangers ?? [])]);
   const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Theo: 90, Tom: 70 }, tastes: BUILDER });
   holdsVillageHome(ayla, 50, "Theo", THEO_DOOR);
   villager(world, "Theo", { door: THEO_DOOR, rates: { Ayla: 90 } });
@@ -426,15 +429,32 @@ function inviting(o: { readonly tomRates?: Readonly<Record<string, number>> } = 
   return { world, ayla, tom };
 }
 
-test("a member that likes building is offered to build a free house, with the count standing; one that knows a free house is offered to invite a friend who is no member", () => {
-  const { ayla } = inviting();
+test("a member that likes building is offered to build a free house, with the count standing, while two players who are no member are in game; one that knows a free house is offered to invite a friend who is no member", () => {
+  const { ayla } = inviting({ strangers: ["Nia"] });
   assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true, buildFree: { standing: 0 } });
   ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
   assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true, buildFree: { standing: 1 }, invite: { partner: "Tom" } }, "Theo, rated higher, is a member");
 });
 
+test("a member is offered no free house to build while only members are in game", () => {
+  const world = new World(["Ayla", "Theo"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Theo: 90 }, tastes: BUILDER });
+  holdsVillageHome(ayla, 50, "Theo", THEO_DOOR);
+  villager(world, "Theo", { door: THEO_DOOR, rates: { Ayla: 90 } });
+  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.buildFree, undefined, "no player who is no member could take a house");
+});
+
+test("the free house offer ends, and the invitation stays, at the next status once a second player who is no member leaves the game", () => {
+  const { ayla } = inviting({ strangers: ["Nia"] });
+  ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
+  const snapshot = ayla.snapshot();
+  assert.deepEqual(ayla.controller.opportunityFacts(snapshot)?.buildFree, { standing: 1 });
+  const left = { ...snapshot, players: snapshot.players.filter((player) => player.username !== "Nia") };
+  assert.deepEqual(ayla.controller.opportunityFacts(left), { warehouse: true, invite: { partner: "Tom" } }, "one player who is no member, one house standing: not offered again, the invitation stays");
+});
+
 test("a village of three is offered a free house to build and an invitation, as a smaller one", () => {
-  const { ayla } = inviting();
+  const { ayla } = inviting({ strangers: ["Nia"] });
   ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
   holdsVillageHome(ayla, 51, "Dirk", { x: -21, y: 64, z: 0 });
   assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true, buildFree: { standing: 1 }, invite: { partner: "Tom" } });

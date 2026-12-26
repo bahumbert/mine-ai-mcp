@@ -71,20 +71,26 @@ export interface VillageFreeHouses {
   claimed(door: Position, builder: string | undefined): void;
   /**
    * The free houses standing, when building one is offered to this bot (S3 D4): a member that likes building, whatever
-   * its village's size; else null. An unfinished one of its own is the caller's to check.
+   * its village's size, while fewer free houses stand than players in game who are no member could take; else null.
+   * An unfinished one of its own is the caller's to check.
    */
   offered(): number | null;
 }
 
 /** One bot's free houses: the controller's own, and the rows that keep the note and tell its change. */
 export class BuilderFreeHouses implements VillageFreeHouses {
-  /** `tell` sends the cards that say this bot claimed the house at `door`, to its members and the builder. */
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "memory" | "tastes" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">, private readonly isMember: () => boolean, private readonly tell: (door: Position, builder: string | undefined) => void) {}
+  /**
+   * `outsiders` counts the players in game who are neither this bot nor a member of its village: a free house is only
+   * offered while one of them could take it. `tell` sends the cards that say this bot claimed the house at `door`, to its
+   * members and the builder.
+   */
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "memory" | "tastes" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">, private readonly isMember: () => boolean, private readonly outsiders: () => number, private readonly tell: (door: Position, builder: string | undefined) => void) {}
 
   offered(): number | null {
     const { tastes, memory } = this.deps;
     if (!likesBuilding(tastes) || !this.isMember()) return null;
-    return memory.villageFree.houses.length;
+    const standing = memory.villageFree.houses.length;
+    return standing < this.outsiders() ? standing : null;
   }
 
   holds(door: Position): boolean {

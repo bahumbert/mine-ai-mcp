@@ -181,7 +181,9 @@ test("the work input offers a free house, with its room, while building one is o
   const persona = { ...testPersona(), username: "Ayla" };
   const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
   const tastes = { loves: ["building"], likes: [], dislikes: [], hates: [] } as const;
-  const ayla = villager(new World(["Ayla", "Theo"]), "Ayla", { door: AYLA_DOOR, tastes });
+  // Theo is a member in game; Tom is a player who is no member, the one a free house is offered to (S3 D4).
+  const ayla = villager(new World(["Ayla", "Theo", "Tom"]), "Ayla", { door: AYLA_DOOR, tastes });
+  ayla.controller.saw(ayla.snapshot());
   ayla.memory.areas.push(plotRow(50, "home", { x: 21, y: 64, z: 0 }, "Theo", { village: true }));
   const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
   memory.areas.push(...ayla.memory.areas);
@@ -194,6 +196,8 @@ test("the work input offers a free house, with its room, while building one is o
   memory.building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "free", site: { door: { x: 0, y: 64, z: 80 }, facing: "north" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" };
   assert.equal(villageInput(host, status, []).villageFree, undefined, "its own is unfinished");
   memory.building.unfinished = null;
+  ayla.controller.saw({ ...ayla.snapshot(), players: ayla.snapshot().players.filter((player) => player.username === "Theo") });
+  assert.equal(villageInput(host, status, []).villageFree, undefined, "only a member in game: no player could take the house");
   memory.areas.length = ayla.memory.areas.length = 0;
   assert.equal(villageInput(host, status, []).villageFree, undefined, "in no village");
 });
