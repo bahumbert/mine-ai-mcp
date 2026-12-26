@@ -17,7 +17,7 @@ import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, neededItems, storeHintFor } from "../inventory-room.ts";
 import type { StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
+import { isMemberBot, isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
 import { same } from "../conversation/state.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { heldKinds, owedUsed } from "../relations/items.ts";
@@ -575,8 +575,11 @@ export class StepRunner {
     const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: start.dimension });
     const noFreeCell = home !== null && memory.noFreeCellKept() ? { chests: home.chests } : undefined;
     const store = storeHintFor({ inventory: room.inventory, chestItem: start.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) });
-    const mayDrop = (item: string) => this.orderStock.refusalOf(work, { skill: "drop_item", items: [{ item }] }, room.inventory, this.consentFacts(work)) === null;
-    return junkHint(room, new Set([...this.neededFor(room, work), ...spared]), store, mayDrop);
+    // A drop that makes room keeps the score's share for a member too: its full share is for what it asks for.
+    const facts = this.consentFacts(work);
+    const mayDrop = (item: string) => this.orderStock.refusalOf(work, { skill: "drop_item", items: [{ item }] }, room.inventory, facts, { memberShare: false }) === null;
+    const housemate = work.objective.requester !== null && isMemberBot(work.objective.requester, facts);
+    return junkHint(room, new Set([...this.neededFor(room, work), ...spared]), store, mayDrop, housemate);
   }
 
   /** What mining `block` gives is wanted too (game data): the fresh loot is not buried to make room (run 15 N5). */

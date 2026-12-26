@@ -4,7 +4,7 @@ import type { Step } from "../actions.ts";
 import { same } from "../conversation/state.ts";
 import type { Stacks } from "../gathering/stacks.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { consentRefusal, isTrusted, letGo, LetGoTally, takesFromStock, type ConsentInput, type StockStep } from "../order-consent.ts";
+import { consentRefusal, isMemberBot, isTrusted, letGo, LetGoTally, takesFromStock, type ConsentInput, type StockStep } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -210,10 +210,15 @@ export class OrderStock {
     return (item) => Math.max(0, beyond(item));
   }
 
-  /** Why the step must not run on its requester's word, else null (`consentRefusal`). It asks only: nothing is written. */
-  refusalOf(work: Work, step: Step, inventory: Stacks, facts: ConsentFacts): string | null {
+  /**
+   * Why the step must not run on its requester's word, else null (`consentRefusal`). It asks only: nothing is written.
+   * Whether the requester is a member is read now (`isMemberBot`); `memberShare: false` judges a member by its score too.
+   */
+  refusalOf(work: Work, step: Step, inventory: Stacks, facts: ConsentFacts, { memberShare = true } = {}): string | null {
+    const { requester } = work.objective;
     return consentRefusal({
       ...facts, objective: work.objective, step, inventory, gained: this.gainedIn(work, inventory), tally: this.tally, now: this.now(),
+      member: memberShare && requester !== null && isMemberBot(requester, facts),
       fromChests: (item) => fromChestsSince(this.log.slice(work.stockMark), item), fromCrafts: this.madeFromOwnStock(work, inventory),
     });
   }

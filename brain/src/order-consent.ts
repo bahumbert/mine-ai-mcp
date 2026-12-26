@@ -4,11 +4,13 @@ import { dropEntries, type Step } from "./actions.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import { same } from "./conversation/state.ts";
 import { carried, type Stacks } from "./gathering/stacks.ts";
+import { sameOwner } from "../../src/world/plots.ts";
 import { areaWords } from "../../src/world/protected-regions.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 import { isFriend, orderShare } from "./relations/score.ts";
+import { villageMembers } from "./village/land.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
@@ -100,13 +102,24 @@ export interface ConsentInput {
   readonly now: number;
   /** How the character rates the requester now (the drifted score, or the first impression of a stranger). */
   readonly score: number;
+  /** Whether the requester is a member of its village (`isMemberBot`): the share is then `take.atMember`. */
+  readonly member?: boolean;
+}
+
+/**
+ * Whether `name` is a member of the character's village for the share: another bot of this world (`otherAgents`, those of
+ * other processes too) whose home the village records hold now (`villageMembers`). A player the records list is no member
+ * (owner 2026-12-26: "bots of the same village").
+ */
+export function isMemberBot(name: string, { persona, otherAgents, areas }: Pick<ConsentInput, "persona" | "otherAgents" | "areas">): boolean {
+  return otherAgents.some((other) => sameOwner(other, name)) && villageMembers(areas, persona.username).some((member) => sameOwner(member, name));
 }
 
 /**
  * Why this step must not run on its requester's word, else null. Never checked: an own goal or a trade's hand-off (no
  * requester), a trusted requester, a step that lets nothing go. Checked: releasing an area not the requester's, giving
  * up a house not built for them (both only from the friend band on), and giving or dropping more of an item kind than
- * the score's share allows (`allowedToLetGo`).
+ * the requester's share allows (`allowedToLetGo`: the score's, or a member's).
  */
 export function consentRefusal(input: ConsentInput): string | null {
   const { objective, persona } = input;
@@ -225,12 +238,12 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
 
 /**
  * How many of `item` the requester's orders may still take: what the order's own work fetched (`free`), plus the share
- * the requester's score gives (`orderShare`) of the rest and of what went to them in the window, less what went:
+ * (`orderShare`: the score's, or a member's) of the rest and of what went to them in the window, less what went:
  * `free + max(0, floor(share × (own + before)) − before)`.
  */
 function allowedToLetGo(input: ConsentInput, requester: string, item: string): number {
   const { untrustedWindowMinutes } = input.persona.settings.safety;
-  const share = orderShare(input.score, input.persona.settings.relations.score);
+  const share = orderShare(input.score, input.persona.settings.relations.score, input.member);
   const held = carried(input.inventory, item);
   const free = Math.min(Math.max(0, input.gained(item)), held);
   const before = input.tally.inWindow(requester, item, input.now, untrustedWindowMinutes * MINUTE_MS);

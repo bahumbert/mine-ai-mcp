@@ -4,7 +4,7 @@ import type { HurtBy } from "../runtime-events.ts";
 import { WORD_SETTINGS } from "../persona-words.ts";
 import { testPersona } from "../testing.ts";
 import { newRelation } from "./record.ts";
-import { band, drifted, hitCount, killerOf, scoredRow, withHit, withKill, withScoreEvent, withSettle, withStrike } from "./score.ts";
+import { band, drifted, hitCount, killerOf, orderShare, scoredRow, withHit, withKill, withScoreEvent, withSettle, withStrike } from "./score.ts";
 import type { Relation, ScoreInput, Scoring } from "./types.ts";
 
 const H = 3_600_000;
@@ -213,6 +213,13 @@ test("bands", () => {
   const { bands } = scoringOf().score;
   const names = [-60, -59, -20, -19, 19, 20, 59, 60].map((n) => band(n, bands));
   assert.deepEqual(names, ["enemy", "dislike", "dislike", "neutral", "neutral", "like", "like", "friend"]);
+});
+
+test("the share of a village member is take.atMember at any score", () => {
+  const { bands } = scoringOf().score;
+  const settings = { bands, take: { atFriend: 0.25, atTop: 0.5, atMember: 0.8 } };
+  for (const score of [-100, -40, 0, 59, 60, 100]) assert.equal(orderShare(score, settings, true), 0.8, `a member at ${score}`);
+  assert.equal(orderShare(0, scoringOf().score, true), 1, "the built-in member share is all of it");
 });
 
 test("scoredRow reports the last ledger event", () => {

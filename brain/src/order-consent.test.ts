@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema, type Step } from "./actions.ts";
 import type { Objective } from "./mind.ts";
-import { consentRefusal, describeTrust, isStockRefusal, isTrusted, LetGoTally, letGo, NOT_TRUSTED, trustedNames, withoutSayHint, type ConsentInput } from "./order-consent.ts";
+import { consentRefusal, describeTrust, isMemberBot, isStockRefusal, isTrusted, LetGoTally, letGo, NOT_TRUSTED, trustedNames, withoutSayHint, type ConsentInput } from "./order-consent.ts";
 import { personaSchema, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 import { orderShare } from "./relations/score.ts";
@@ -82,7 +82,7 @@ test("a stock refusal says how much of the item was made from the bot's own mate
 });
 
 test("orderShare: nothing below the friend band, a quarter at its start, half at 100", () => {
-  const settings = { bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 } };
+  const settings = { bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5, atMember: 1 } };
   const table: readonly (readonly [number, number])[] = [[-100, 0], [0, 0], [30, 0], [59, 0], [59.4, 0], [59.5, 0.25], [60, 0.25], [80, 0.375], [100, 0.5]];
   for (const [score, share] of table) assert.equal(orderShare(score, settings), share, `share at ${score}`);
   assert.equal(orderShare(100, { bands: { ...settings.bands, friend: 100 }, take: settings.take }), 0.5, "a friend band of 100 gives atTop at 100");
@@ -255,6 +255,29 @@ test("a friend's order takes a quarter to half: of 100 oak_log at 60, 80, 100 th
     assert.equal(consentRefusal(input({ score, inventory: stacks(["oak_log", 10]), step: give(most) })), null, `${most} of 10 at ${score}`);
     assert.notEqual(consentRefusal(input({ score, inventory: stacks(["oak_log", 10]), step: give(most + 1) })), null, `${most + 1} of 10 at ${score}`);
   }
+});
+
+// Plan 2026-12-26-collab-share-and-lend Task 3a (owner 2026-12-26): bots of the village give each other all of each kind.
+test("a member of the village may have all of each kind at any score, and no more than is carried", () => {
+  const inventory = stacks(["oak_log", 100]);
+  for (const score of [-100, -40, 0, 59, 100]) {
+    assert.equal(consentRefusal(input({ inventory, score, member: true, step: give(100) })), null, `all of it at ${score}`);
+    assert.match(consentRefusal(input({ inventory, score, member: true, step: give(101) })) ?? "", /at most 100 more oak_log \(you carry 100\)/u, `one more at ${score}`);
+  }
+  assert.notEqual(consentRefusal(input({ inventory, score: 0, step: give(1) })), null, "a speaker who is no member keeps the score's share");
+});
+
+test("a member is a bot of the world with a village home, its name compared without case", () => {
+  const home: ProtectedArea = { ...area(4, "THEO", "home"), village: true };
+  const facts = { persona: persona(["Server"]), otherAgents: ["theo"], areas: [home, { ...area(5, "Mia", "home"), village: true as const }] };
+  assert.equal(isMemberBot("Theo", facts), true, "the bot list, the row and the line spell it three ways");
+  assert.equal(isMemberBot("Mia", facts), false, "a player the records list");
+});
+
+test("the member's share is over the stock only: another's area and a house keep their rules", () => {
+  const areas = [area(4, "Kev", "the patch")];
+  assert.notEqual(consentRefusal(input({ score: 0, member: true, step: { skill: "release_area", area: 4 }, areas })), null);
+  assert.notEqual(consentRefusal(input({ score: 0, member: true, step: { skill: "abandon_house" } })), null);
 });
 
 test("an ask above what is carried names what is carried, and no trusted name to ask", () => {

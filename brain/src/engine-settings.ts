@@ -182,10 +182,10 @@ export const engineSettingsSchema = z.strictObject({
         enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
         like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),
       }).refine((b) => b.enemy < b.dislike && b.dislike < b.like && b.like < b.friend, "bands must rise: enemy < dislike < like < friend").prefault({}),
-      /** The share of each item kind an order may take from the stock (owner 2026-12-23): `atFriend` where the friend band starts, `atTop` at score 100, straight between, nothing below the band. */
+      /** The share of each item kind an order may take from the stock (owner 2026-12-23): `atFriend` where the friend band starts, `atTop` at score 100, straight between, nothing below the band; `atMember` for a bot of its village, at any score (owner 2026-12-26). */
       take: z.strictObject({
-        atFriend: z.number().min(0).max(1).default(0.25), atTop: z.number().min(0).max(1).default(0.5),
-      }).refine((t) => t.atFriend <= t.atTop, "take must not fall: atFriend <= atTop").prefault({}),
+        atFriend: z.number().min(0).max(1).default(0.25), atTop: z.number().min(0).max(1).default(0.5), atMember: z.number().min(0).max(1).default(1),
+      }).refine((t) => t.atFriend <= t.atTop && t.atTop <= t.atMember, "take must not fall: atFriend <= atTop <= atMember").prefault({}),
       /** Minutes a request waits for any answer before it counts as ignored. */
       requestAnswerMinutes: z.number().min(0.5).max(60).default(2),
     }).prefault({}),

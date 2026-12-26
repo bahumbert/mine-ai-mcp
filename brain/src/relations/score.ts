@@ -272,11 +272,13 @@ export function band(score: number, bands: ScoreSettings["bands"]): Band {
 }
 
 /**
- * The share of each item kind an order may take from the stock, by the requester's score (owner 2026-12-23): nothing
- * below the friend band, `take.atFriend` where the band starts, `take.atTop` at 100, straight between (the score rounded,
- * as the prompt shows it). A friend band of 100 gives `take.atTop` at 100.
+ * The share of each item kind an order may take from the stock. A `member` of the village has `take.atMember` at any score
+ * (owner 2026-12-26). Anyone else goes by the score (owner 2026-12-23): nothing below the friend band, `take.atFriend`
+ * where the band starts, `take.atTop` at 100, straight between (the score rounded, as the prompt shows it). A friend band
+ * of 100 gives `take.atTop` at 100.
  */
-export function orderShare(score: number, { bands, take }: Pick<ScoreSettings, "bands" | "take">): number {
+export function orderShare(score: number, { bands, take }: Pick<ScoreSettings, "bands" | "take">, member = false): number {
+  if (member) return take.atMember;
   const rounded = Math.round(score);
   if (rounded < bands.friend) return 0;
   if (bands.friend >= MAX_SCORE) return take.atTop;

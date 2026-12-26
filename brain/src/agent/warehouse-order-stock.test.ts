@@ -104,13 +104,87 @@ for (const { how, steps, answer } of [
 ]) {
   test(`a bot's order to the warehouse, ${how}, is answered ${answer}`, async (t) => {
     const board = new TradeBoard();
-    const answers = answersTo(board, "Theo");
-    const f = member(t, 40, strangerRated(60), talkOptions({ tradeBoard: board, otherAgents: others("Theo") }));
-    f.runtime.snapshot = { ...f.runtime.snapshot, players: [...f.runtime.snapshot.players, { username: "Theo", position: { x: 2, y: 64, z: 2 } }] };
-    await ordered(f, "Theo", "put logs in the warehouse", ...steps);
+    // Tom is a bot with no village row: a member (Theo) would have all of the logs.
+    const answers = answersTo(board, "Tom");
+    const f = member(t, 40, strangerRated(60), talkOptions({ tradeBoard: board, otherAgents: others("Tom") }));
+    await ordered(f, "Tom", "put logs in the warehouse", ...steps);
     assert.deepEqual(answers, ["agreed", answer]);
   });
 }
+
+// Plan 2026-12-26-collab-share-and-lend Task 3a: a bot of the village (Theo, whose home row the records hold) may have all
+// of each kind, whatever it is rated. Mia is a player the records list; Tom is a bot with no row.
+const bots = () => talkOptions({ tradeBoard: new TradeBoard(), otherAgents: others("Theo", "Tom") });
+
+/** Ayla of Theo's village, rating a stranger `rated`, with Theo in talk range. */
+function housemate(t: Parameters<typeof ayla>[0], logs: number, rated: number): Fixture {
+  const f = member(t, logs, strangerRated(rated), bots());
+  f.runtime.snapshot = { ...f.runtime.snapshot, players: [...f.runtime.snapshot.players, { username: "Theo", position: { x: 2, y: 64, z: 2 } }] };
+  return f;
+}
+
+test("a bot of the village rated 0 may have all 100 logs stored, and it costs as a gift of all the stock does", async (t) => {
+  const f = housemate(t, 100, 0);
+  await ordered(f, "Theo", "put your logs in the warehouse", store(100), DONE);
+  assert.equal(outcome(f, 0), "done", detail(f, 0));
+  assert.equal(logsHeld(f.runtime), 0);
+  assert.deepEqual(stockRows(f.events).map((row) => row.delta), [-4]);
+});
+
+test("a player the village records list is no member: a stranger's share", async (t) => {
+  const f = housemate(t, 100, 0);
+  f.runtime.areas.push(plotRow(52, "home", { x: 42, y: 64, z: 0 }, "Mia", { village: true }));
+  await ordered(f, "Mia", "put 1 log in the warehouse", store(1), WALK, DONE);
+  assert.match(detail(f, 0), /^\[NOT_TRUSTED\] Mia may not take that much of your stock .* no more oak_log for now/u);
+  assert.equal(logsHeld(f.runtime), 100);
+  assert.equal(outcome(f, 1), "done", detail(f, 1));
+});
+
+for (const { rated, asked, allowed } of [{ rated: 0, asked: 1, allowed: "no" }, { rated: 60, asked: 26, allowed: "at most 25" }]) {
+  test(`a bot with no village row rated ${rated} keeps the score's share of 100 logs: ${allowed}`, async (t) => {
+    const f = housemate(t, 100, rated);
+    await ordered(f, "Tom", "put your logs in the warehouse", store(asked), WALK, DONE);
+    assert.match(detail(f, 0), new RegExp(`^\\[NOT_TRUSTED\\] Tom is another bot .* ${allowed} more oak_log for now`, "u"));
+    assert.equal(logsHeld(f.runtime), 100);
+    assert.equal(outcome(f, 1), "done", detail(f, 1));
+  });
+}
+
+test("a member whose village row goes between two steps is refused at the second, and the next step runs", async (t) => {
+  const f = housemate(t, 100, 0);
+  // Another neighbour keeps the warehouse a village's once Theo's row is gone, so the second store still reaches the check.
+  f.runtime.areas.push(plotRow(53, "home", { x: 42, y: 64, z: 0 }, "Kev", { village: true }));
+  const deposit = f.runtime.succeedEffects.use_container!;
+  f.runtime.succeedEffects.use_container = (input) => {
+    deposit(input);
+    f.runtime.areas = f.runtime.areas.filter((area) => area.owner !== "Theo");
+  };
+  await ordered(f, "Theo", "put your logs in the warehouse", store(10), store(9), WALK, DONE);
+  assert.equal(outcome(f, 0), "done", detail(f, 0));
+  assert.match(detail(f, 1), /^\[NOT_TRUSTED\] Theo .* no more oak_log for now/u);
+  assert.equal(logsHeld(f.runtime), 90);
+  assert.equal(outcome(f, 2), "done", detail(f, 2));
+});
+
+test("a member's second order, after 100 logs given, may have what is held by then", async (t) => {
+  const f = housemate(t, 100, 0);
+  await ordered(f, "Theo", "put your logs in the warehouse", store(100), DONE);
+  f.runtime.addItem("oak_log", 10);
+  await ordered(f, "Theo", "these too", store(10), DONE);
+  assert.equal(outcome(f, 1), "done", detail(f, 1));
+  assert.equal(logsHeld(f.runtime), 0);
+});
+
+// The room-making drop keeps the score's share: a member's right is to what it asks for, not to what the bag sheds. A drop
+// the member asks for is allowed, so the hint says not to make room that way, never that it may not.
+test("a full bag on a member's order at 0 names no drop of the stock, and a drop asked for still runs", async (t) => {
+  const f = housemate(t, 100, 0);
+  f.runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await ordered(f, "Theo", "collect stone", { step: { skill: "collect_block", block: "stone", count: 5 } }, { step: { skill: "drop_item", items: [{ item: "oak_log" }] } }, DONE);
+  assert.match(detail(f, 0), /do not drop all your oak_log to make room/u);
+  assert.doesNotMatch(detail(f, 0), /drop_item|you may not drop/u);
+  assert.equal(outcome(f, 1), "done", detail(f, 1));
+});
 
 test("the warehouse store of its own goal is not checked", async (t) => {
   const f = member(t, 40, { ...strangerRated(0), goal: "Keep the village supplied." });
