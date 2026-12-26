@@ -6,8 +6,6 @@ import { Vec3 } from "vec3";
 import {
   canOccupyWater,
   dryLandGoal,
-  isWater,
-  liveBlockReader,
   createMovements,
   type Goal,
   type Navigate,
@@ -37,8 +35,7 @@ import { digCounterOf, takeWalkBaseline, walkWindowOf, withWalkLeg, withoutWalkW
 import { standsAtSea, watchSwim } from "./swim-watch.js";
 import { describeToolsLost, settleToolsLost } from "./tool-lost.js";
 import { groundBelow, highestFloor, targetSupported } from "./target-ground.js";
-/** Deep-water crossings one request makes by boat: there and on to the far side, then once more at most. */
-const MAX_CROSSINGS = 2;
+import { dropIntoWaterForBoat, fallIntoTheWaterFirst, MAX_CROSSINGS, type DropWalk } from "./boat-drop.js";
 /** Deep open water in a row on the straight way that a bot with a boat crosses by boat before trying a way round. */
 const BOAT_FIRST_LENGTH = 24;
 import {
@@ -382,7 +379,8 @@ async function crossByBoatFirst(leg: NavigateLeg, context: ActionContext): Promi
   // Not from high above the water (live 2026-10-10: Lena, 23 blocks up, crashed here): no boat goes in from a
   // cliff; the route is planned first, and from a perch it falls into the water before crossing.
   const nearTheWater = ahead !== null && bot.entity.position.y - ahead.start.y <= DEFAULT_MAXIMUM_DROP + 1;
-  if (ahead === null || !nearTheWater || ahead.shore === null || ahead.length < BOAT_FIRST_LENGTH) return null;
+  // No launch spot at the water's level: the route is planned first, and a drop into the water is tried if it stops (boat-drop.ts).
+  if (ahead === null || !nearTheWater || ahead.shore === null || ahead.length < BOAT_FIRST_LENGTH || launchSpot(bot, ahead.start) === null) return null;
   return crossDeepWater(leg, {
     status: "failed",
     error: navigateOutcomes.deepWater(request, ahead.start, ahead.length),
@@ -516,35 +514,18 @@ async function crossDeepWater(
   const here = bot.entity.position.clone();
   const water = deepWaterOnTheWay(bot, here, request);
   if (water === null) return stopped;
-  const fell = await fallIntoTheWaterFirst(leg, stopped, route, here, context);
+  const walk = walkOf(leg, context);
+  const fell = await fallIntoTheWaterFirst(bot, request, walk, leg.crossings, stopped, route, here);
   if (fell !== null) return fell;
   if (!carriesBoat(bot)) {
     return { ...stopped, status: "failed", error: navigateOutcomes.deepWater(request, water.start, water.length) };
   }
-  return crossByBoatFromHere(leg, stopped, water, context);
+  return crossByBoatFromHere(leg, stopped, water, context, route);
 }
 
-/**
- * Perched high over deep water with no way down but the fall into it (live 2026-10-10: Lena, on a furnace 23 blocks
- * up): the planner offers the landing but never plans on from it, because swimming deep water is for a bot already
- * out on it. So the fall is made first, to the node the search reached, and the way on is planned from the sea.
- * Null when that does not apply or the fall did not succeed.
- */
-async function fallIntoTheWaterFirst(
-  leg: NavigateLeg,
-  stopped: NavigateResult,
-  route: NavigationResult | undefined,
-  here: Vec3,
-  context: ActionContext,
-): Promise<NavigateResult | null> {
-  const { bot, request } = leg;
-  const landing = route?.status === "stopped" ? route.closest : undefined;
-  if (landing === undefined || landing.y >= Math.floor(here.y) - DEFAULT_MAXIMUM_DROP ||
-    !isWater(liveBlockReader(bot)(landing.x, landing.y, landing.z))) return null;
-  const fell = await nextLeg(leg, { ...request, x: landing.x, y: landing.y, z: landing.z, range: 0 }, { crossings: MAX_CROSSINGS }, context);
-  if (fell.status !== "succeeded") return null;
-  const onward = await nextLeg(leg, request, { crossings: leg.crossings + 1 }, context);
-  return { ...onward, navigation: { ...onward.navigation, start: stopped.navigation.start } };
+/** The leg's further walks to a cell (the same call, sharing its lifetime), as the drop and the fall make them. */
+function walkOf(leg: NavigateLeg, context: ActionContext): DropWalk {
+  return (request, options) => nextLeg(leg, request, options, context);
 }
 
 /**
@@ -557,13 +538,26 @@ async function crossByBoatFromHere(
   stopped: NavigateResult,
   water: NonNullable<ReturnType<typeof deepWaterOnTheWay>>,
   context: ActionContext,
+  route?: NavigationResult,
+  afterDrop = false,
 ): Promise<NavigateResult> {
   const { bot, request } = leg;
   const atSea = water.shore === null;
-  if (atSea && leg.crossings > 0) return nextLeg(leg, request, { crossings: leg.crossings + 1 }, context);
+  if (atSea && leg.crossings > 0 && !afterDrop) return nextLeg(leg, request, { crossings: leg.crossings + 1 }, context);
   // To the water's edge, at the water's level: from a cliff the water is out of reach for a boat.
   const spot = atSea ? bot.entity.position.floored() : launchSpot(bot, water.start);
-  if (spot === null) return { ...stopped, status: "failed", error: navigateOutcomes.boatCrossingFailed("no shore at the water's level near where the deep water starts") };
+  // No shore at that level, after a route that stopped: the fall into the deep water first, then the boat goes in from there.
+  if (spot === null && route !== undefined) {
+    const dropped = await dropIntoWaterForBoat(bot, request, walkOf(leg, context), water, context.signal);
+    if (dropped !== null) {
+      const ahead = deepWaterOnTheWay(bot, bot.entity.position.clone(), request);
+      const onward = ahead === null
+        ? await nextLeg(leg, request, { crossings: leg.crossings + 1 }, context)
+        : await crossByBoatFromHere(leg, stopped, ahead, context, undefined, true);
+      return { ...onward, navigation: { ...onward.navigation, start: stopped.navigation.start } };
+    }
+  }
+  if (spot === null) return { ...stopped, navigation: { ...stopped.navigation, end: position(bot.entity.position) }, status: "failed", error: navigateOutcomes.boatCrossingFailed("no shore at the water's level near where the deep water starts") };
   if (!atSea && bot.entity.position.distanceTo(spot.offset(0.5, 0, 0.5)) > 1.5) {
     const shore = { ...request, x: spot.x, y: spot.y, z: spot.z, range: 0 };
     const atShore = await nextLeg(leg, shore, { crossings: MAX_CROSSINGS }, context);
