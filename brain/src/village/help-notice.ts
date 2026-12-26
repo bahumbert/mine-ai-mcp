@@ -46,8 +46,8 @@ const MINUTE_MS = 60_000;
 
 /** Whether the work is the bot's own goal: no order, errand, hand-off or situation (`ask_help` and its offer run only then). */
 export function isOwnGoal(work: Work): boolean {
-  const { requester, handoff, errand } = work.objective;
-  return requester === null && handoff === undefined && errand === undefined && work.situation === null;
+  const { requester, handoff, needErrand } = work.objective;
+  return requester === null && handoff === undefined && needErrand === undefined && work.situation === null;
 }
 
 /**

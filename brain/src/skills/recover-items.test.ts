@@ -11,8 +11,8 @@ import { FailedSteps } from "../agent/failed-steps.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
-/** Pickup receipts follow contract.ts and pick-up-items.ts evidence(), including net gains rather than vanished entities. */
-function pickupReceipt(partial: boolean) {
+/** Pickup receipts follow contract.ts and pick-up-items.ts evidence(), including net gains rather than vanished entities; `observedAt` is the death id of the pile visited (FakeRuntime's `death-N`). */
+function pickupReceipt(partial: boolean, observedAt = "death-1") {
   const error = "[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.";
   return pickUpItemsResultSchema.parse({
     ...(partial ? { status: "partial", error } : { status: "succeeded" }),
@@ -21,7 +21,7 @@ function pickupReceipt(partial: boolean) {
       sightings: [
         { id: 1, item: "dirt", observedCount: 3, position: { x: 10, y: 64, z: 20 }, outcome: "collected", takenBy: null },
         { id: 2, item: "iron_ingot", observedCount: 2, position: { x: 11, y: 64, z: 20 }, outcome: partial ? "unreachable" : "collected", takenBy: null },
-      ], recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt: "2026-12-05T00:00:00.000Z", cause: null, wallAgeMs: 1_000 } },
+      ], recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt, cause: null, wallAgeMs: 1_000 } },
   });
 }
 
@@ -186,7 +186,7 @@ function chestplateReceipt(partial: boolean) {
     ...(partial ? { status: "partial", error: INCOMPLETE } : { status: "succeeded" }),
     pickup: { item: null, center: { x: 10, y: 64, z: 20 }, radius: 16, observed: 1, collected: partial ? 0 : 1, gainedByItem: { iron_chestplate: 1 }, emptySlots: 35,
       sightings: [{ id: 1, item: "iron_chestplate", observedCount: 1, position: { x: 10, y: 64, z: 20 }, outcome: partial ? "unreachable" : "collected", takenBy: null }],
-      recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt: "2026-12-05T00:00:00.000Z", cause: null, wallAgeMs: 1_000 } },
+      recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt: "death-1", cause: null, wallAgeMs: 1_000 } },
   });
 }
 /** The pickup's effect: the chestplate is carried, and the status names it as better than the empty torso. */
@@ -224,4 +224,48 @@ test("recover_items aborted after its pickup answered is done, wears nothing, an
   assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
   // The next action: the piece stays carried and unworn (the armour offer of T1-T3 owns wearing it); the next recover finishes.
   assert.equal((await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime))).status, "done");
+});
+
+// Stock reports (plan 2026-12-23-relation-score-range-a2 Task 4): what a pile brings back is told once, with the death it came from.
+test("recover_items that brings 4 back reports them once with the pile's death, and a receipt that brings nothing reports nothing", async () => {
+  const runtime = new FakeRuntime();
+  runtime.die("zombie");
+  const piles: { deathAt: unknown; taken: { item: string; count: number }[] }[] = [];
+  const context = () => contextFor(runtime, { recoveredPile: (taken, deathAt) => piles.push({ deathAt, taken: [...taken] }) });
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false), effect: () => { runtime.addItem("dirt", 4); runtime.addItem("iron_ingot", 2); } };
+  await runStep(stepSchema.parse({ skill: "recover_items" }), context());
+  assert.deepEqual(piles, [{ deathAt: "death-1", taken: [{ item: "dirt", count: 4 }, { item: "iron_ingot", count: 2 }] }]);
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+  await runStep(stepSchema.parse({ skill: "recover_items" }), context());
+  assert.equal(piles.length, 1, "a pickup that brings nothing adds no report");
+});
+
+test("recover_items tagged with the pile it visited: two deaths, the receipt names the earlier one, not the last", async () => {
+  const runtime = new FakeRuntime();
+  runtime.die("zombie"); // death-1: the pile the runtime walks to
+  runtime.die("zombie"); // death-2: the last death
+  const piles: { deathAt: unknown; taken: { item: string; count: number }[] }[] = [];
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false, "death-1"), effect: () => runtime.addItem("dirt", 4) };
+  await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { recoveredPile: (taken, deathAt) => piles.push({ deathAt, taken: [...taken] }) }));
+  assert.deepEqual(piles, [{ deathAt: "death-1", taken: [{ item: "dirt", count: 4 }] }]);
+});
+
+test("recover_items with an unreadable status reports what its receipt says it gained, tagged with the receipt's death", async () => {
+  const runtime = new FakeRuntime();
+  runtime.die("zombie");
+  runtime.status = async () => { throw new Error("status unavailable"); };
+  const piles: { deathAt: unknown; taken: { item: string; count: number }[] }[] = [];
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false, "death-1") };
+  await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { recoveredPile: (taken, deathAt) => piles.push({ deathAt, taken: [...taken] }) }));
+  assert.deepEqual(piles, [{ deathAt: "death-1", taken: [{ item: "dirt", count: 3 }, { item: "iron_ingot", count: 2 }] }]);
+});
+
+test("recover_items aborted after its items arrived still reports them", async () => {
+  const runtime = new FakeRuntime();
+  runtime.die("zombie");
+  const controller = new AbortController();
+  const piles: { deathAt: unknown; taken: { item: string; count: number }[] }[] = [];
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false), effect: () => { runtime.addItem("dirt", 4); controller.abort(); } };
+  await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { signal: controller.signal, recoveredPile: (taken, deathAt) => piles.push({ deathAt, taken: [...taken] }) }));
+  assert.deepEqual(piles, [{ deathAt: "death-1", taken: [{ item: "dirt", count: 4 }] }]);
 });

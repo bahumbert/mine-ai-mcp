@@ -38,6 +38,8 @@ export interface Work {
   sentBacks: number;
   /** The last step the order check said goes on, or failed on: asked once per step. */
   checked: StepRecord | null;
+  /** The last step the order check answered "goes on" about (`partLeft`); a failed check sets none. */
+  saidLeft: StepRecord | null;
   /** Order checks in a row with the model away, on the same step. */
   checkAway: number;
   /** Aborts the step running now: the objective is set aside or stopped, the agent goes on. */
@@ -77,6 +79,18 @@ export interface Work {
   purpose: Activity | null;
   /** What was carried (totals per item) when its first step was chosen, null before: what is carried above it is its own work's gain. */
   startInventory: ReadonlyMap<string, number> | null;
+  /** How many events of the bot's stock log came before this objective's start: the log after it is this work's (stock-log.ts). */
+  stockMark: number;
+  /** The score change the stock this order gave away cost its requester (negative; asking-cost.ts): a refusal is judged without it. */
+  stockCost: number;
+  /** Whether this order's stock gift is charged already: one charge per order (the first give of stock sets it). */
+  stockCharged: boolean;
+  /** A `give_item` to the requester was refused by the consent check (`NOT_TRUSTED`): the order's end with `handed` still false answers its asker refused. */
+  stockRefused: boolean;
+  /** A give of items reached the requester (the partner took some): the order's end then never answers its asker refused. */
+  handed: boolean;
+  /** The bag as this work last read it (totals) and the stock log's length then: what arrives after it is found against it (`OrderStock`). */
+  seen: { readonly totals: ReadonlyMap<string, number>; readonly mark: number } | null;
   /** The explores of this objective that found nothing, by target; filled for an own objective only (an order or a situation never counts one). */
   readonly misses: Misses;
   /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`) and the items a get_items already told (`get_items:<item>`): each is told once, a new objective tells it again. */
@@ -85,6 +99,8 @@ export interface Work {
   readonly animalsOffered: Set<string>;
   /** The partner of the pending move this own building objective was picked for, or was running with its partner online when the move was pending: its end comes when that move is made (plan 2026-12-23-collab-s1-move-in Task 9m). */
   move?: string;
+  /** An order to go and trade with someone: when its terms were proposed (wall ms), null before. Only a trade made since then ends it. */
+  proposedAt: number | null;
 }
 
 /**
@@ -105,7 +121,7 @@ export function isHungrySituation(work: Pick<Work, "situation">): boolean {
 export function activityText(stack: readonly Pick<Work, "objective" | "situation">[]): string {
   const top = stack.at(-1);
   if (top === undefined) return "idle";
-  const whose = top.situation !== null ? "an event" : top.objective.requester === null && top.objective.errand === undefined ? "your own goal" : `for ${top.objective.requester ?? top.objective.errand?.poster}`;
+  const whose = top.situation !== null ? "an event" : top.objective.requester === null && top.objective.needErrand === undefined ? "your own goal" : `for ${top.objective.requester ?? top.objective.needErrand?.poster}`;
   const paused = stack.slice(0, -1).map((work) => JSON.stringify(work.objective.text));
   return `${JSON.stringify(top.objective.text)} (${whose})${paused.length === 0 ? "" : `; set aside: ${paused.join(", ")}`}`;
 }
@@ -143,18 +159,12 @@ export function carriedOf(snapshot: BotSnapshot): string {
   return [...inventoryTotals(snapshot.inventory)].map(([name, count]) => `${name}:${count}`).sort().join(",");
 }
 
-/** How many of an item `inventory` holds above what the objective started with: what its own work fetched (none before its first step). */
-export function gainedIn(work: Work, inventory: BotSnapshot["inventory"]): (item: string) => number {
-  const now = inventoryTotals(inventory);
-  return (item) => work.startInventory === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (work.startInventory.get(item) ?? 0));
-}
-
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
 export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "building"], ["improve_house", "building"], ["farm", "farming"]]);
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

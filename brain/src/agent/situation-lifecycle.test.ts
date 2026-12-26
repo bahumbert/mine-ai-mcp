@@ -77,7 +77,7 @@ for (const whispered of [false, true]) test(`a new ${whispered ? "whispered " : 
   } finally { await h.stop(); }
 });
 
-const ERRAND = { text: "fetch logs for Theo", requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 64 }] } } as const;
+const ERRAND = { text: "fetch logs for Theo", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 64 }] } } as const;
 const BEDTIME = { clock: { timeOfDay: 12_600, phase: "day", minutesUntilChange: null, sleeping: false }, inventory: [{ name: "white_bed", count: 1, families: ["bed"] }] } as const;
 
 // A village errand taken on while a question is held has not started: the question was asked over the work beneath it.

@@ -68,7 +68,28 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // Each entry of that list says what it takes and whether the bot carries it (plan 2026-12-23-collab-s5-walls Task 18b): the edge moves to 10638 (a scan in steps of 1 from 10550 to 10850, 2026-12-25); raise 10604 -> 10638.
   // A short count names its block (the same task's review): four short stretches of the longest block name move the edge to 10667 (a scan in steps of 1 from 10600 to 10900, 2026-12-25); raise 10638 -> 10667.
   // The wall list opens with which step builds this wall and writes that step whole once per kind (the same plan's Task 18c; on every entry the edge is 10780): the edge moves to 10728 (a scan in steps of 1 from 10500, 2026-12-25); raise 10667 -> 10728.
-  work: 10728,
+  // The raises above are the collaboration track's, the ones below main's; each measured its own tree.
+  // The join of the relation-score range (plan 2026-12-23-relation-score-range Task 1 step 4: the trust line worded by points,
+  // about 115 more characters in the persona prompt) with the persona track (whose own edge was 10406): the death-trip facts line
+  // is whole from 10446 (estimate 10446) to 11000 and at no budget from 9000 to 10445 (a scan in steps of 1, 2026-12-23);
+  // raise 10411 -> 10446, the smallest budget that keeps it whole.
+  // The temperament words as traits (plan 2026-12-23-temperament-words Task 7): the worst persona (`bigPersona`) carries the longest phrase of each
+  // word setting, seven phrases on the Traits line: the death-trip facts line is red at 10510 and green from 10511 (estimate 10511; a scan in steps of 1
+  // from 9000, 2026-12-24); raise 10446 -> 10511, the smallest budget that keeps it whole.
+  // The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3: the stock rule in words, the friend band and the top
+  // from the settings): the death-trip facts line is red at 10526 and green from 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24); raise
+  // 10511 -> 10527, the smallest budget that keeps it whole.
+  // The Weigh line's boldness part names the five words or the scale (plan 2026-12-23-temperament-words Task 11, `weighBoldness`): the death-trip
+  // facts line is red at 10531 and green from 10532 (a scan in steps of 1 from 10527, 2026-12-24); raise 10527 -> 10532, the smallest budget that keeps it whole.
+  // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19): the death-trip facts line is red at 10522 and green from
+  // 10523 (checked at both sides by its test, 2026-12-24); lower 10532 -> 10523, the smallest budget that keeps it whole.
+  // The give_item usage field "in_return" (ticket #27, 2026-12-22: 47 more characters in a skill line shown to every bot; 10411 -> 10425 on main alone), joined
+  // with the relation-score track: the death-trip facts line is red from 9000 to 10537 and green from 10538 (estimate 10538) to 11000 (a scan in steps
+  // of 1, 2026-12-26); raise 10523 -> 10538, the smallest budget that keeps it whole.
+  // The join of origin/main into the collaboration track (2026-12-26, plan 2026-12-25-collab-after-trust Task 1): the track's village
+  // move and wall texts and main's persona, trust and give_item texts in one prompt: the death-trip facts line is red at every budget
+  // from 9000 to 10859 and green from 10860 to 12000 (a scan in steps of 1); 10860, the smallest budget that keeps it whole.
+  work: 10860,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
@@ -82,7 +103,15 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.
   conversation: 6000,
   // 3740 for the order check: its worst case measured 3736 at level 0 with the plain question's rules, rounded up to 10 (3750 for 3749 with the parts rules: plan 2026-12-10-order-completion-a4 T15; plan 2026-12-10-order-completion-a8 T36).
-  check: 3740,
+  // 3772 for the order check (plan 2026-12-23-relation-score-range Task 1, the trust line's new wording in the persona): the worst
+  // case measured 3772 at level 0 (3762 shrinks the steps), raise 3740 -> 3772 (the smallest budget with no cut, not rounded).
+  // 3836 for the order check (plan 2026-12-23-temperament-words Task 7, the worst persona's seven Traits phrases): the worst case is 3836 at level 0
+  // (3835 shrinks the steps), raise 3772 -> 3836 (the smallest budget with no cut, not rounded; a scan in steps of 1 from 3000, 2026-12-24).
+  // 3853 for the order check (plan 2026-12-23-relation-score-range-a2 Task 3, the trust line's stock rule in words): the smallest budget at which the
+  // worst case shrinks nothing is 3853 (3852 cuts the steps; a scan in steps of 1 from 3700 to 4200, 2026-12-24); raise 3836 -> 3853.
+  // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19): the worst case shrinks nothing from 3844 and cuts the steps
+  // at 3843 (checked at both sides by its test, 2026-12-24); lower 3853 -> 3844.
+  check: 3844,
 };
 
 /** Window kept for the reply, its thinking and up to six repair rounds (measured growth max 874 tokens). */

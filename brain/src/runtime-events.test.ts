@@ -26,6 +26,32 @@ test("readEventPages keeps a hurt's damage kind and the hostiles beside the bot,
   ]);
 });
 
+test("readEventPages keeps the health a hit took, 0 included", async () => {
+  const hurt = (lost: number) => ({ type: "hurt_by", payload: { attacker: "Zed", direct: null, lost, at: 8 } });
+  const events = await readEventPages(async () => page([hurt(6.5), hurt(0)], 0));
+  assert.deepEqual(events.hurts, [{ attacker: "Zed", direct: null, lost: 6.5, at: 8 }, { attacker: "Zed", direct: null, lost: 0, at: 8 }]);
+});
+
+const SEEN = "2026-12-23T10:00:00.000Z";
+const seen = (type: string, payload: unknown, observedAt = SEEN) => ({ type, payload, observedAt });
+const fightEnd = (target: string, outcome: string, hitsLanded: number) => ({ target, outcome, met: null, hitsLanded, hitsTaken: 1, swings: 3, marked: true });
+
+test("readEventPages keeps the hits, deaths and fight ends in the order read, across pages, at the time each was recorded", async () => {
+  const hurt = { attacker: "Zed", direct: null, lost: 3, at: 8 };
+  const pages = [
+    page([seen("hurt_by", hurt), seen("player_death", { dimension: "overworld", cause: "Zed did it" })], 1),
+    page([seen("fight_ended", fightEnd("Zed", "bot_died", 2), "2026-12-23T10:00:01.000Z"), seen("hurt_by", { ...hurt, at: 9 })], 0),
+  ];
+  const events = await readEventPages(async () => pages.shift());
+  assert.deepEqual(events.combat, [
+    { kind: "hurt", hurt },
+    { kind: "death", at: Date.parse(SEEN) },
+    { kind: "fight", target: "Zed", outcome: "bot_died", hitsLanded: 2, at: Date.parse(SEEN) + 1_000 },
+    { kind: "hurt", hurt: { ...hurt, at: 9 } },
+  ]);
+  assert.deepEqual(events.hurts, [hurt, { ...hurt, at: 9 }]);
+});
+
 test("readEventPages drops the bot's own lines and events it does not read", async () => {
   const events = await readEventPages(async () => page([said("Ayla", "my own line", "outgoing"), { type: "block_broken", payload: {} }, said("Theo", "hi")], 0));
   assert.deepEqual(events.messages.map((m) => m.message), ["hi"]);

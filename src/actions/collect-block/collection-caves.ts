@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import type { BlockPosition, MineflayerBlock } from "../../navigation/index.js";
 import { caveReader } from "../../world/cave.js";
 import { gearExposure } from "../../world/gear-exposure.js";
-import { cautionChance, CAUTION_CURVE_VERSION, OVERWORLD_CAVE_DANGER, type Boldness, type CautionDraw } from "../../world/risk-score.js";
+import { cautionChance, CAUTION_CURVE_VERSION, OVERWORLD_CAVE_DANGER, type BoldnessValue, type CautionDraw } from "../../world/risk-score.js";
 import type { MineResult } from "../../navigation/processes/mining/mine-process.js";
 import type { CollectBlockRequest, CollectCaves } from "./contract.js";
 import { cellLabel, decimal, outcomes, sameNeedClause } from "./contract.js";
@@ -25,7 +25,7 @@ const CAVE_RADIUS_SLOPE = 90;
 const CAVE_RADIUS_FACTOR = 2;
 /** Approved same-need search window, independently capped again by mining admission (P4-19 A1). */
 const SAME_NEED_SEARCH_LIMIT = 1_024;
-type Policy = { caveBoldness: Boldness; caveCaution?: never } | { caveCaution: number; caveBoldness?: never };
+type Policy = { caveBoldness: BoldnessValue; caveCaution?: never } | { caveCaution: number; caveBoldness?: never };
 type Receipt = CollectCaves["runs"][number];
 type Nearest = Receipt["passedOverNearest"];
 type CaveScan = {

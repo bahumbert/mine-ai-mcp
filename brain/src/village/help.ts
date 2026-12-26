@@ -184,7 +184,7 @@ export function answerNeed(host: HelpHost | undefined, answer: ChatDecision["hel
     log(`village: the need of ${from} (${describeItemList(list)}) is over or taken: the yes is not applied`);
     return null;
   }
-  return { text: errandText(from, list, host.board.cardOf(host.self, from)?.door ?? null), requester: null, purpose: work, errand: { needId: id, poster: from, items: list } };
+  return { text: errandText(from, list, host.board.cardOf(host.self, from)?.door ?? null), requester: null, purpose: work, needErrand: { needId: id, poster: from, items: list } };
 }
 
 /**

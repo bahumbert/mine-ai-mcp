@@ -15,10 +15,13 @@ import type { KnownFarm, KnownPen } from "./memory.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
 import type { VoteKind } from "./village/vote.ts";
+import type { RiskInput, RiskJudgement } from "./order-risk.ts";
 import type { Feeling, Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
+import type { SpokenAnswer, SpokenAnswerInput, SwapInput, SwapJudgement } from "./relations/prompts.ts";
 import type { ItemCount } from "./relations/types.ts";
 import type { BotSnapshot, PlayerMessage, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import { isStockRefusal } from "./order-consent.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 
@@ -128,12 +131,14 @@ export interface ChatInput {
   readonly snapshot: BotSnapshot;
   /** The line carries no distance and its speaker is not listed (a spectator, or just left) or has been listed with no position for 3 s: heard from beyond talk range. */
   readonly heardFarAway?: boolean;
+  /** The line was said in chat from beyond talk range (a server without Localized Chat carries it anyway): hers only when it names her or goes on with her. */
+  readonly beyondTalk?: boolean;
   /** The speaker is another agent of the project, not a person: its line waits behind a person's for a model slot (spec 2026-11-18 D2). */
   readonly fromAgent?: boolean;
   /** How many earlier lines of the speaker were left out because they came faster than the message could be read (spec 2026-11-18-chat-flood-bounds D1). */
   readonly unreadLines?: number;
-  /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. */
-  readonly speakerOrders?: { readonly open: number; readonly max: number };
+  /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. `texts`: what each asks, so a line repeating one is told from a new request. */
+  readonly speakerOrders?: { readonly open: number; readonly max: number; readonly texts?: readonly string[] };
   /** What the agent is doing now, e.g. `idle` or `follow StarOr1 at 3 blocks`. */
   readonly activity: string;
   /** Places the agent knows, oldest first. */
@@ -157,7 +162,7 @@ export interface ChatInput {
   /** For a line to everyone that asks nothing: true for the one bot that answers it (the nearest the speaker); absent: none does. */
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
-  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** How I stand with the speaker and what my own chests hold: what the risk of an order is weighed with. */ readonly standing?: string; /** The roll turned the speaker's requests down: a reply that takes a new one on goes back once. */ readonly refuses?: true; /** Set with `refuses` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true; /** Something of mine rides on a trade or offer open with the speaker, or on the one just refused for this line: goods they hand over are its payment, so no gift is asked about. */ readonly swapOpen?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
   /** Living together (spec 2026-12-23-collab-s1-move-in D4-D5), present when the village field is offered: the agreement's facts line, whether an offer to me is open (its proposer's name and the hint of my feeling about it, `acceptHint`). */
   readonly village?: { readonly facts: string; readonly offered: boolean; /** The proposer of the open offer, whose name its line shows. */ readonly proposer?: string; /** Who moves in the open offer, as the one asked sees it: "me" (it moves) or "them" (the proposer moves); its line needs it. */ readonly mover?: "me" | "them"; /** The id of the offer shown, so an answer closes only that one. */ readonly seenOfferId?: string; /** The feeling line under the open-offer line (`acceptHint`); absent when neutral. */ readonly hint?: string; /** A proposal to live together can be made to this speaker now (no offer open): the opening that names them is given the facts (`village/opening.ts`). */ readonly proposable?: boolean; /** Why the code would not agree an accept of this speaker now, or null; `aboutElse`: the line carries a trade or an order. */ readonly acceptProblem?: (aboutElse: boolean) => string | null };
   /** The speaker's chest ask to this bot and the grant open to it (spec 2026-12-23-collab-s2a-chests D4): `asked` when an ask is pending (what it asks, what this bot's chests hold of it), `lentOpen` when a grant is open (what is left of it). Absent when neither. */
@@ -184,6 +189,11 @@ export interface TradeDecision {
   readonly give: readonly ItemCount[];
   readonly get: readonly ItemCount[];
   readonly first: "me" | "them";
+}
+
+/** A swap the speaker sends the character to make with someone else, in the character's own terms. */
+export interface TradeErrand extends Omit<TradeDecision, "action"> {
+  readonly partner: string;
 }
 
 export interface ChatDecision {
@@ -215,6 +225,10 @@ export interface ChatDecision {
   readonly close?: boolean;
   /** A swap of items the line proposes, accepts, declines or cancels; only read when `ChatInput.relations.tradeOn`. */
   readonly trade?: TradeDecision;
+  /** `trade` came from the gift question asked after the reply, not from the reply: the checks refusing it drop it, with no send-back. */
+  readonly tradeFromGiftQuestion?: true;
+  /** For `act` and `later`: the request is to go and make this swap with someone else than the speaker; never set with `trade`. */
+  readonly errand?: TradeErrand;
   /** A village decision (propose, accept, refuse, cancel); only read when `ChatInput.village` is offered. */
   readonly village?: VillageDecision;
   /** Why the code refused an accept the call was told of: the offer shown is refused with this reason. */
@@ -227,6 +241,8 @@ export interface ChatDecision {
   readonly vote?: "yes" | "no";
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
+  /** The trade of the book the line's propose or accept only repeated: it is no longer in `trade`, and an order to hand its items over is no new one. */
+  readonly tradeRestated?: { readonly id: string; readonly partner: string; readonly state: string };
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */
   readonly asksOf?: readonly string[];
   readonly asksWhat?: string;
@@ -252,7 +268,17 @@ export interface Objective {
   /** Taken from a line whose propose or accept was refused: its gives to the requester are refused (spec 2026-11-08-trading-p2-fixes D2). */
   readonly tradeCameToNothing?: true;
   /** A village need this bot said yes to (collaboration S2b, spec D5): what to get and whom to give it. */
-  readonly errand?: { readonly needId: string; readonly poster: string; readonly items: readonly ItemCount[] };
+  readonly needErrand?: { readonly needId: string; readonly poster: string; readonly items: readonly ItemCount[] };
+  /**
+   * What following the order cost its requester (0 or below, `orderTaken`, spec 2026-12-23-relation-score-range section 9):
+   * a consent-checked step of the order (a give, drop, release or house) is judged on the score before this cost, so the
+   * order's own cost is not counted against it.
+   */
+  readonly cost?: number;
+  /** Set when the requester is another bot: the text of the line that asked, as heard. Its answer (refused, agreed, done, dropped) goes to the asker's record of that line. */
+  readonly askedLine?: string;
+  /** An order to make this swap with someone else than who gave it: a code routine, like an own trading objective. */
+  readonly errand?: TradeErrand;
 }
 
 /** One step already taken for the current objective, as the work tier sees it. */
@@ -400,18 +426,42 @@ export interface WorkInput {
   readonly sentBackSteps?: Set<string>;
   /** An errand with items still owed: what its first "done" is answered with (never in the prompt). */
   readonly errandOwes?: string;
+  /** A part of the order is known to be left (`partLeft`, `agent/order-end.ts`): a `done` is sent back once. */
+  readonly partLeft?: boolean;
 }
 
-/** The work tier's answer: the next step, or the objective is over. */
+/**
+ * The work tier's answer: the next step, or the objective is over. `say` is one chat line, on a deciding hit situation's
+ * answer (spec 2026-12-23-relation-score-range section 5) or on an order's answer after a stock refusal (`replySay`); absent otherwise.
+ */
 export type WorkDecision =
-  | { readonly kind: "step"; readonly step: Step; readonly thought: string }
-  | { readonly kind: "done"; readonly summary: string }
+  | { readonly kind: "step"; readonly step: Step; readonly thought: string; readonly say?: string }
+  | { readonly kind: "done"; readonly summary: string; readonly say?: string }
   /** Impossible, unclear, or it does not know how: the character says why. */
-  | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
+  | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true; readonly say?: string };
 
 /** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2); `move-made`: the move it was for was made (plan 2026-12-23-collab-s1-move-in Task 9m). */
 export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched" | "need-over" | "move-made";
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
+
+/**
+ * A work reply's chat line (spec 2026-12-23-relation-score-range section 5, a2 Task 8): kept on a deciding hit situation's
+ * answer, or on an order's answer (no situation) when its last step was a stock refusal, so the requester hears why
+ * nothing was given. Trimmed, at most 200 characters; undefined when it is not text or is blank.
+ */
+export function replySay(say: unknown, input: WorkInput): string | undefined {
+  const hit = input.situation?.info.kind === "hit" && input.situation.deciding;
+  const last = input.steps.at(-1);
+  const refused = !input.situation && last?.outcome === "failed" && isStockRefusal(last.detail);
+  if (!(hit || refused) || typeof say !== "string") return undefined;
+  const line = Array.from(say.trim()).slice(0, 200).join("");
+  return line === "" ? undefined : line;
+}
+
+/** The decision with its `say` added when there is one: a decision without a line has no `say` key at all. */
+export function withSay(decision: WorkDecision, say: string | undefined): WorkDecision {
+  return say === undefined ? decision : { ...decision, say };
+}
 
 /** The same sentence once case, punctuation and spacing are set aside. */
 export function sameWords(a: string, b: string): boolean {
@@ -519,8 +569,8 @@ export interface OpeningInput {
   readonly calling: boolean;
   /** One summary line per nearby partner, with what they said they have against what the objective lacks. */
   readonly relations?: readonly string[];
-  /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. */
-  readonly intent?: { readonly kind: "trade"; readonly want: readonly string[]; readonly offer: readonly ItemCount[] };
+  /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. `terms`: it was sent to propose exactly this swap. */
+  readonly intent?: { readonly kind: "trade"; readonly want: readonly string[]; readonly offer: readonly ItemCount[]; readonly terms?: Pick<TradeDecision, "give" | "get"> };
   /** Living together with the one near (the village field of the opening call); its facts line is shown, and only then is a proposal read. */
   readonly village?: { readonly facts: string };
   /** The bot's own turn in a talk it came to: the partner was called over and has come (plan 2026-12-23-collab-s1-move-in Task 9e). */
@@ -570,6 +620,12 @@ export interface Mind {
   signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]>;
   /** Chat tier: fast, in character; answers and routes every message it hears. */
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;
+  /** Chat tier: whether a swap the reply is about to agree to is worth it to the character. */
+  judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement>;
+  /** Chat tier: whether an order the reply takes on is too risky for the character now, for this speaker. */
+  judgeRisk(input: RiskInput, signal: AbortSignal): Promise<RiskJudgement>;
+  /** Chat tier: which answer the character's own line gives to a waiting offer, when its reply named none. */
+  spokenAnswer(input: SpokenAnswerInput, signal: AbortSignal): Promise<SpokenAnswer>;
   /** Work tier (action model): the next step towards an objective, seeing what the last steps did. */
   next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision>;
   /** Whether a check model is set: with none, `checkOrder` is never asked (plan 2026-12-10-order-completion-a8 T37). */

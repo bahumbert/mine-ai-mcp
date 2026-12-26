@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FakeRuntime } from "../testing.ts";
 import { newWork } from "./work.ts";
-import { madeSoFar, madeText, noteDone, observe } from "./made-so-far.ts";
+import { endTexts, madeSoFar, madeText, noteDone, observe } from "./made-so-far.ts";
+
+// Each objective end: how it is recorded, its progress, the reason it is narrated with, and the label of the record.
+test("endTexts records a done, a failed with no done step, and a failed after a done step", () => {
+  const done = { gained: [], used: [], doneSteps: 1, doneLabels: [], stepsTaken: 1, minutes: 0 };
+  const partly = { gained: [{ item: "oak_log", count: 4 }], used: [], doneSteps: 1, doneLabels: [], stepsTaken: 2, minutes: 0 };
+  const rows: Array<[string, Parameters<typeof endTexts>[0], number, "done" | "failed", string, ReturnType<typeof endTexts>]> = [
+    ["a done objective: recorded done, its detail the reason", done, 1, "done", "Mia has 10 logs", { recorded: "done", progress: "carried no change compared with the start; 1 step succeeded", reason: '"Mia has 10 logs"', label: "done" }],
+    ["a failure with no done step: recorded failed, no progress in the reason", null, 0, "failed", "no logs", { recorded: "failed", progress: "carried change unknown; 0 steps succeeded", reason: '"no logs"', label: "failed" }],
+    ["a failure after a done step: recorded partly, its progress in the reason", partly, 1, "failed", "no more", { recorded: "partly", progress: "carried +4 oak_log compared with the start; 1 step succeeded", reason: '"no more"; carried +4 oak_log compared with the start; 1 step succeeded', label: "partly done" }],
+  ];
+  for (const [name, made, doneSteps, outcome, detail, want] of rows) assert.deepEqual(endTexts(made, doneSteps, outcome, detail), want, name);
+});
 
 test("the made text says one step in the singular, and the plural otherwise", () => {
   const made = { gained: [], used: [], doneSteps: 1, doneLabels: [], stepsTaken: 1, minutes: 0 };

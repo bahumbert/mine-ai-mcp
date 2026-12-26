@@ -1,6 +1,7 @@
 // Walking up to a recipient is not enough for a hand-over: the giver waits until they stand still, bounded by the wall
 // clock, and tosses nothing when they never do.
 import assert from "node:assert/strict";
+import type { Goal } from "../../navigation/index.js";
 import type { FakeBot, FakeClock } from "../../test-support/fake-bot/index.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { parseDropItemRequest } from "./contract.js";
@@ -44,7 +45,7 @@ dropTest("a recipient who walks off while waited for: the giver walks up again, 
     }) as never,
   });
   clock.after(400, () => bot.entities[DEV]!.position.set(bot.entity.position.x + 6, 64, 0));
-  const recipient = await run(approachPlayer(bot, "Dev", dependencies, {}));
+  const { recipient } = await run(approachPlayer(bot, "Dev", dependencies, {}));
   assert.equal(recipient.name, "Dev");
   assert.equal(walkedTo.length, 2, "once to reach them, once after they walked beyond 2 blocks");
   assert.ok(bot.entity.position.distanceTo(bot.entities[DEV]!.position) <= 2);
@@ -182,6 +183,97 @@ dropTest("a recipient who stepped once and then stood still on a ledge is out of
   }) as never;
   const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate: search, recipientWaitMs: 6_000 }), createDiscardedItems()));
   assert.match(errorOf(result), /^\[DROP_RECIPIENT_OUT_OF_REACH\] Dev stands still 2 blocks above me.*Ask them to come down to my floor/);
+});
+
+/** The recipient at x 1.5 with another player beside them, on the giver's side. */
+const AYLA = 43;
+const aylaBeside = { x: 0.7, y: 64, z: 0.9 };
+const crowded = { ...recipientAt(1.5), Ayla: { id: AYLA, position: aylaBeside } };
+/** A spot on the recipient's far side from Ayla, where a short toss is out of her reach. */
+const farSide = { x: 2.8, y: 64, z: -1.3 };
+
+dropTest("another player in reach of the toss: the giver walks to a side where only the recipient reaches it, then tosses", async ({ clock, run }) => {
+  const { bot, items } = dropBot({ carried, players: crowded, position: giverAt }, clock);
+  let walks = 0;
+  const navigate = (async () => {
+    // The first walk goes round to the far side; the next is the walk off the toss.
+    if (++walks === 1) bot.entity.position.set(farSide.x, farSide.y, farSide.z);
+    else bot.entity.position.x += 6;
+    return { status: "completed", elapsedMs: 5 };
+  }) as never;
+  const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate }), createDiscardedItems()));
+  assert.equal(result.status, "succeeded", errorOf(result));
+  assert.equal(result.drop.droppedAt.x, farSide.x, "tossed from the far side, not from where it stood in reach");
+  assert.equal(items().length, 0);
+});
+
+dropTest("a recipient with players all around: [DROP_RECIPIENT_CROWDED] naming them, no walk, nothing tossed", async ({ clock, run }) => {
+  const ring = Object.fromEntries([[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz], index) => [`P${index}`, { id: 50 + index, position: { x: 1.5 + dx!, y: 64, z: dz! } }]));
+  const { bot, items } = dropBot({ carried, players: { ...recipientAt(1.5), ...ring }, position: { x: 0, y: 64, z: 1 } }, clock);
+  let walks = 0;
+  const navigate = (async () => ({ status: "completed", elapsedMs: (walks += 1) })) as never;
+  const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, recipientWaitMs: 2_000 }), createDiscardedItems()));
+  assert.equal(result.status, "failed");
+  assert.match(errorOf(result), /^\[DROP_RECIPIENT_CROWDED\] P0, P1, P2, P3 stand so close to Dev/);
+  assert.equal(walks, 0);
+  assert.equal(items()[0]?.count, 3);
+});
+
+dropTest("no route to the clear side: crowded, and the next hand-over tosses once the other player has left", async ({ clock, run }) => {
+  const { bot, items } = dropBot({ carried, players: crowded, position: giverAt }, clock);
+  const first = await run(dropItem(bot, handOverRequest, {}, deps({ navigate: noWayUp, recipientWaitMs: 2_000 }), createDiscardedItems()));
+  assert.match(errorOf(first), /^\[DROP_RECIPIENT_CROWDED\] Ayla stands so close to Dev/);
+  assert.equal(items()[0]?.count, 3);
+  bot.entities[AYLA]!.position.set(20, 64, 20);
+  const second = await run(dropItem(bot, handOverRequest, {}, deps({ navigate: walkOffAfterToss(bot) }), createDiscardedItems()));
+  assert.equal(second.status, "succeeded", errorOf(second));
+});
+
+dropTest("a route to the clear side that never ends: crowded at the wait's bound", async ({ clock, run }) => {
+  const { bot } = dropBot({ carried, players: crowded, position: giverAt }, clock);
+  const search = (async ({ signal }: { signal: AbortSignal }) => {
+    await new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  }) as never;
+  const started = clock.now();
+  const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate: search, recipientWaitMs: 1_000 }), createDiscardedItems()));
+  assert.match(errorOf(result), /^\[DROP_RECIPIENT_CROWDED\]/);
+  assert.ok(clock.now() - started <= 1_500);
+});
+
+dropTest("a player who steps beside the recipient during the still wait sends the giver round before the toss", async ({ clock, run }) => {
+  const { bot } = dropBot({ carried, players: { ...crowded, Ayla: { id: AYLA, position: { x: 20, y: 64, z: 20 } } }, position: giverAt }, clock);
+  clock.after(300, () => bot.entities[AYLA]!.position.set(aylaBeside.x, aylaBeside.y, aylaBeside.z));
+  let walks = 0;
+  const navigate = (async () => {
+    walks += 1;
+    bot.entity.position.set(farSide.x, farSide.y, farSide.z);
+    return { status: "completed", elapsedMs: 5 };
+  }) as never;
+  await run(approachPlayer(bot, "Dev", deps({ navigate }), {}));
+  assert.equal(walks, 1);
+});
+
+dropTest("a spectator beside the recipient takes nothing: the giver tosses from where it stands", async ({ clock, run }) => {
+  const { bot } = dropBot({ carried, players: crowded, position: giverAt }, clock);
+  bot.players.Ayla!.gamemode = 3;
+  const { recipient } = await run(approachPlayer(bot, "Dev", deps({ navigate: noWayUp }), {}));
+  assert.equal(recipient.distance, 1.5);
+});
+
+dropTest("the giver leaves its toss by no more than it needs: 2.5 blocks from where the item rests", async ({ clock, run }) => {
+  // Live t27c 2026-12-22: a walk 4 blocks off drew the players talking with the giver after it, over the toss (2 of 5 lost tosses).
+  const { bot } = dropBot({ carried, players: recipientAt(1.9), position: giverAt }, clock);
+  let nearest: number | undefined;
+  const navigate = (async ({ goal }: { goal: Goal }) => {
+    const resolved = goal.resolve({ position: bot.entity.position, stance: "supported", entities: new Map() } as never);
+    assert.ok(resolved.kind === "active");
+    for (let x = 0; nearest === undefined && x >= -8; x -= 1) if (resolved.isSatisfied({ feet: { x, y: 64, z: 0 } } as never, {} as never)) nearest = x;
+    bot.entity.position.set((nearest ?? 0) + 0.5, 64, 0);
+    return { status: "completed", elapsedMs: 5 };
+  }) as never;
+  await run(dropItem(bot, handOverRequest, {}, deps({ navigate }), createDiscardedItems()));
+  // Tossed from x 0 at a recipient on x 1.9 the item rests at x 1.33: the first cell centre 2.5 behind that is x -1.5.
+  assert.equal(nearest, -2);
 });
 
 dropTest("the hand-over toss leaves with the aimed pitch when the yaw was already aimed", async ({ clock, run }) => {

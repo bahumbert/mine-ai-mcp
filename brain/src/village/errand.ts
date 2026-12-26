@@ -121,7 +121,7 @@ function reached(need: Need, inventory: BotSnapshot["inventory"]): number {
 
 /** Whether `step` hands over an item of the errand to the one who asked: it counts for the need and pays no trade. */
 export function isHandOver(objective: Objective, step: Step): boolean {
-  const { errand } = objective;
+  const { needErrand: errand } = objective;
   return errand !== undefined && step.skill === "give_item" && same(step.player, errand.poster) && errand.items.some(({ item }) => item === step.item);
 }
 
@@ -131,7 +131,7 @@ export function isHandOver(objective: Objective, step: Step): boolean {
  * that is over, just runs.
  */
 export async function errandStep(host: ErrandHost, work: Work, step: Step, run: () => Promise<SkillResult>): Promise<SkillResult> {
-  const { errand } = work.objective;
+  const { needErrand: errand } = work.objective;
   const { help } = host;
   const need = errand === undefined ? null : help?.board.needOf(errand.needId) ?? null;
   if (help === undefined || need === null || need.taker === null) return run();
@@ -205,7 +205,7 @@ const ENDED: Readonly<Record<NeedEnd, (poster: string) => string>> = {
 
 /** At an errand's turn: when its need is over, ends it with why, before any model call. Whether it did. */
 export function errandOver(village: { endedWhy(id: string): NeedEnd | null } | null, help: HelpHost | undefined, work: Work, finish: Finish): boolean {
-  const { errand } = work.objective;
+  const { needErrand: errand } = work.objective;
   if (errand === undefined || work.situation !== null) return false;
   help?.board.needOf(errand.needId); // ends what its clock ends, so the reason is told
   const why = village?.endedWhy(errand.needId) ?? null;
@@ -234,7 +234,7 @@ export function moveOver(village: Pick<VillageController, "pendingMove" | "moveM
 
 /** The need the errand still has open as its taker, or null. */
 function openErrand(help: HelpHost | undefined, objective: Objective): Need | null {
-  const need = objective.errand === undefined ? null : help?.board.needOf(objective.errand.needId) ?? null;
+  const need = objective.needErrand === undefined ? null : help?.board.needOf(objective.needErrand.needId) ?? null;
   return need !== null && need.taker !== null && help !== undefined && same(need.taker, help.self) ? need : null;
 }
 

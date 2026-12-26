@@ -27,7 +27,7 @@ import { craft, craftAtHome, craftReplacement, namingRefusedFurnace, smeltAtHome
  * about ten (sand, logs, table, pickaxe, stone, furnace and fuel, glass, panes). */
 const MAX_ROUNDS = 24;
 
-export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen" | "herds"> {
+export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen" | "herds" | "crafted"> {
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;

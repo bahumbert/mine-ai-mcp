@@ -11,8 +11,11 @@ import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, n
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 import { chestLines } from "./relations/prompts.ts";
 
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
+import { situationEventPart } from "./prompt-parts-event.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { fullRelationLine, workHitWorst } from "./prompt-fixtures-hit.ts";
+import { penWorst, pensWorst } from "./prompt-fixtures-worst.ts";
 import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { freeSignLine } from "./village/free-signs.ts";
@@ -865,7 +868,7 @@ test("chat, goal and narrate worst prompts fit with every longest preference", (
     { tier: "goal" as const, system: goalSystemPrompt(goalInput.persona, DRAWABLE_ACTIVITIES), parts: goalParts(goalInput) },
     { tier: "narrate" as const, system: narrateSystemPrompt(narrateInput.persona), parts: narrateParts(narrateInput, news, tell) },
   ];
-  const sentence = "You love digging out a cellar, a pond or a tunnel and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
+  const sentence = "You love digging dirt, sand, gravel and clay and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
   for (const { tier, system, parts } of cases) {
     assert.ok(system.includes(sentence), tier);
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], room(tier), 3.4);
@@ -920,6 +923,7 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The join of main with the persona review track (the track's shorter init-prompt texts; plan 2026-12-22-persona-fourth-cut-a2
 // Task 1) moved the edge down 5 tokens, from 10411 to 10406 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
 // budget stays 10411.
+// The raises of the collaboration track, then main's; each measured its own tree.
 // A pending village move at its longest (plan 2026-12-23-collab-s1-move-in Task 6: a 16-character partner, ROOM_PLACES places)
 // adds the end of the `build` line, which is never shed: the edge moved up 32 tokens, from 10406 to 10438 (a scan in steps of
 // 1 from 9000 to 11500, 2026-12-24); the budget rose 10411 -> 10438. Its room line is shed before the facts line.
@@ -937,9 +941,18 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The list now opens with which step builds this wall and writes that step whole once per kind (plan 2026-12-23-collab-s5-walls
 // Task 18c; a step on every entry moves the edge to 10780): the edge moves to 10728 (a scan in steps of 1 from 10500,
 // 2026-12-25); the budget rose 10667 -> 10728.
-const DEATH_TRIP_FACTS_EDGE = 10728;
+// The join with the relation-score range (plan 2026-12-23-relation-score-range Task 1: the trust line worded by points in the
+// persona prompt) moved the edge up 40 tokens, from 10406 to 10446 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
+// budget rose to the edge, 10446.
+// The temperament words as traits (plan 2026-12-23-temperament-words Task 7) moved the edge up 65 tokens, from 10446 to 10511 (a scan in steps of 1 from 9000, 2026-12-24).
+// The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3) moved the edge up 16 tokens, from 10511 to 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24).
+// The Weigh line's boldness part names the five words or the scale (plan 2026-12-23-temperament-words Task 11) moved the edge up 5 tokens, from 10527 to 10532 (a scan in steps of 1 from 10527, 2026-12-24); the budget rises to the edge, 10532.
+// The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
+// The `give_item` field `in_return` (ticket #27, 47 characters longer), joined with the relation-score track, moved the edge up 15 tokens, from 10523 to 10538 (a scan in steps of 1 from 9000 to 11000, 2026-12-26); the budget rises to the edge, 10538.
+// Both sides joined (2026-12-26, plan 2026-12-25-collab-after-trust Task 1): the edge is 10860 (a scan in steps of 1 from 9000 to 12000).
+const DEATH_TRIP_FACTS_EDGE = 10860;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10728);
+  assert.equal(PROMPT_BUDGET.work, 10860);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const partner = "Abcdefghijklmnop";

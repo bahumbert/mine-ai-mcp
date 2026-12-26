@@ -228,6 +228,7 @@ the server told none). `armourWorn` is the four slots (`head`, `torso`, `legs`, 
 slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `gearBetter` lists
 the slots (`hand`, `off-hand`, `head`, `torso`, `legs`, `feet`) whose carried gear ranks above what the slot holds
 now, each with its `item` and `sourceSlot` (the window slot it sits in); `[]` when the bot wears and holds its best.
+`gearOutclassed` names the carried or worn tools, weapons and armour the bot has no use for one more of: a better piece of the same family is held, or two as good are. Wear is not read. `gearOutclassedHeld` gives the same kinds, each with `betterHeld` (a better piece is held) and `asGood` (the pieces of its family as good as it, itself counted).
 `gearCraftable` lists the best improvement per slot craftable from carried items, with `table` true when a crafting
 table is needed and none is carried. Slots are planned independently and may require the same ingredients. `toolUpgrade` adds `ready` (the next tier can be crafted now), `table` (a crafting table is needed and none is carried) and `missing` (the item and count the plan still lacks; `[]` when ready).
 `light` is the
@@ -776,7 +777,7 @@ equipped automatically. The response lists every cell broken with its distance
 from where the run started, so the model can see which deposit was mined.
 
 Supply `cave_caution` (0 to 1) for a numeric preference, or `cave_boldness`
-(`cautious`, `steady`, `bold`) to draw a preference from the persona and current
+(`timid`, `cautious`, `steady`, `bold`, `reckless`, or a number from 0 to 4) to draw a preference from the persona and current
 gear exposure. These inputs are mutually exclusive. With neither supplied,
 collection keeps its usual scan and result. A supplied policy classifies sources
 and ranks known cave targets by distance plus effective caution times 64 blocks.
@@ -1420,7 +1421,10 @@ With `to_player`, the bot walks up to the player and tosses only once they have 
 10 ticks of world age (a tossed item can be taken only after its pickup delay, so a walking player is elsewhere by then);
 a player who walks beyond 2 blocks is walked up to again. The walks and the wait share 10 s of wall clock: a player who
 does not stand still in that time fails the call with `[DROP_RECIPIENT_MOVING]`, nothing tossed, and the next call can
-hand over again once they stop. The other codes of a hand-over are `[DROP_PLAYER_NOT_FOUND]`, `[DROP_PLAYER_UNREACHABLE]`
+hand over again once they stop. A tossed item goes to whoever reaches it first, so the bot tosses from a side of the player
+where no other player can pick it up, short of them when that is needed; with no such side the call fails with
+`[DROP_RECIPIENT_CROWDED]`, naming who stands too close, nothing tossed. `recipient.takenByOthers` names other players who
+picked up some of a toss all the same. The other codes of a hand-over are `[DROP_PLAYER_NOT_FOUND]`, `[DROP_PLAYER_UNREACHABLE]`
 and `[DROP_PLAYER_LEFT]`.
 After a toss on the ground or to a player, the bot walks a few blocks off so it does not pick the items back up: at most
 12 blocks of path or 5 s of wall clock for all its sides (the step back from a hole shares the same limit); a toss

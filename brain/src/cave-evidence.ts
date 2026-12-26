@@ -1,11 +1,11 @@
 // Collect receipt classification for one brain step.
 import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.js";
-import type { Boldness } from "./persona.ts";
+import type { BoldnessValue } from "../../src/world/risk-score.ts";
 
 /** Cave evidence written alongside a completed or interrupted step. */
 export interface StepCaves {
   readonly mode: "inherited" | "numeric";
-  readonly boldness?: Boldness;
+  readonly boldness?: BoldnessValue;
   readonly caution?: number;
   readonly exposure: number;
   readonly effectiveCaution: number;

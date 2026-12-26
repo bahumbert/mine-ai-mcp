@@ -29,7 +29,7 @@ test("a claim seen since the last step is in the next decision's input", async (
   const work = newWork({ text: "gather wood", requester: null, purpose: null });
   const signal = new AbortController().signal;
   const host: DecideStepHost = {
-    options, stack: [work], memory: new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING)), failedSteps: new FailedSteps(),
+    options, stack: [work], memory: new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING)), relations: null, failedSteps: new FailedSteps(),
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const prompt = (index: number) => (action.requests[index] ?? []).map((turn) => turn.content).join("\n");
@@ -64,7 +64,7 @@ test("move_things is in the work prompt only while a moved home leaves old land 
     // Stored rows: the brain re-reads the store before each decision.
     runtime.areas = [plotRow(1, "home", oldDoor, persona.username), { ...plotRow(2, "home", newDoor, persona.username), landId: 2 }];
     const host: DecideStepHost = {
-      options, stack: [work], memory, failedSteps: new FailedSteps(), villageMove: { pendingMove: () => null, moveDone: () => {}, haulNote: () => note, saveHaul: () => {} },
+      options, stack: [work], memory, relations: null, failedSteps: new FailedSteps(), villageMove: { pendingMove: () => null, moveDone: () => {}, haulNote: () => note, saveHaul: () => {} },
       settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined,runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
     };
     action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } });
@@ -85,7 +85,7 @@ test("a member with no house is offered claim_house for the free house it knows;
   const signal = new AbortController().signal;
   const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
   const host: DecideStepHost = {
-    options, stack: [work], memory, failedSteps: new FailedSteps(),
+    options, stack: [work], memory, relations: null, failedSteps: new FailedSteps(),
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const prompt = (index: number) => (action.requests[index] ?? []).map((turn) => turn.content).join("\n");
@@ -126,7 +126,7 @@ test("a claim its village votes on asks for the words in the usage line; the vot
   memory.villageFree = { houses: [{ builder: "Dirk", door, facing: "south", min: box.min, max: box.max, materials: {} }], ended: [] };
   let situation: Awaited<ReturnType<DecideStepHost["laterInput"]>>;
   const host: DecideStepHost = {
-    options, stack: [work], memory, failedSteps: new FailedSteps(), villageMove: bot.controller,
+    options, stack: [work], memory, relations: null, failedSteps: new FailedSteps(), villageMove: bot.controller,
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => situation, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const prompt = (index: number) => (action.requests[index] ?? []).map((turn) => turn.content).join("\n");
@@ -161,7 +161,7 @@ test("a free house a player's sign offers is a line with its words, and claim_ho
   const signal = new AbortController().signal;
   const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
   const host: DecideStepHost = {
-    options, stack: [work], memory, failedSteps: new FailedSteps(),
+    options, stack: [work], memory, relations: null, failedSteps: new FailedSteps(),
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } });
@@ -188,7 +188,7 @@ test("the work input offers a free house, with its room, while building one is o
   const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
   memory.areas.push(...ayla.memory.areas);
   const host: DecideStepHost = {
-    options, stack: [], memory, failedSteps: new FailedSteps(), villageMove: ayla.controller,
+    options, stack: [], memory, relations: null, failedSteps: new FailedSteps(), villageMove: ayla.controller,
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => new AbortController().signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const status = { ...await runtime.status(), position: AYLA_DOOR, dimension: "minecraft:overworld" };
@@ -211,7 +211,7 @@ test("the next decision's input holds her own areas and another bot's near her; 
   const signal = new AbortController().signal;
   const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
   const host: DecideStepHost = {
-    options, stack: [work], memory, failedSteps: new FailedSteps(),
+    options, stack: [work], memory, relations: null, failedSteps: new FailedSteps(),
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const own = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };

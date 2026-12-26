@@ -13,6 +13,7 @@ import { pluggedCellCount, sealDisposalHole } from "./disposal-hole.js";
 import type { DropItemDependencies } from "./drop-item.js";
 import { tossAimHeight } from "./hand-over.js";
 import { faceTossTarget } from "./toss-item.js";
+import { anyClearSpot, clearOfOthers, otherPlayers, planToss, playersInTheWay } from "./hand-over-clearance.js";
 import { handOverStance, heightBetweenText, heightBlocksStance, HANDOVER_RANGE, inHandOverStance } from "./hand-over-stance.js";
 import { startWalkBound, WALK_AWAY_MAX_BLOCKS, WALK_AWAY_MAX_MS } from "./walk-bound.js";
 import { awaitStillRecipient, RECIPIENT_STILL_EPSILON, RECIPIENT_STILL_TICKS, RECIPIENT_WAIT_MS, trackRecipientMoves } from "./recipient-still.js";
@@ -49,14 +50,27 @@ function feetCellCentre(bot: Bot): { x: number; z: number } {
 /**
  * Why no stance beside a recipient who stood still was reached, as the outcome the brain acts on: a floor too high or too
  * deep to toss from is out of reach (`recipientOutOfReach`: a failed give naming the height, so a retry does not wait for
- * them to come); any other still recipient is a route that found no way (`playerUnreachable`).
+ * them to come); one with others standing close is crowded (`recipientCrowded`); any other still recipient is a route that
+ * found no way (`playerUnreachable`).
  */
 function stillRecipientOutcome(bot: Bot, name: string, reason: string): string {
   const entity = bot.players[name]?.entity;
   if (!entity) return dropItemOutcomes.playerLeft(name);
-  return heightBlocksStance(bot.entity.position, entity.position)
+  const outOfHeight = heightBlocksStance(bot.entity.position, entity.position);
+  if (!outOfHeight && playersInTheWay(bot.entity.position, entity.position, otherPlayers(bot, name)).length > 0) return crowdedOutcome(bot, name, entity);
+  return outOfHeight
     ? dropItemOutcomes.recipientOutOfReach(name, heightBetweenText(bot.entity.position, entity.position), entity.position.y > bot.entity.position.y)
     : dropItemOutcomes.playerUnreachable(name, reason);
+}
+
+/** The outcome beside a recipient whom others stand so close to that no side in reach leaves the toss to the recipient alone. */
+function crowdedOutcome(bot: Bot, name: string, recipient: Entity): string {
+  return dropItemOutcomes.recipientCrowded(name, playersInTheWay(bot.entity.position, recipient.position, otherPlayers(bot, name)));
+}
+
+/** Whether the giver can toss from its feet: beside the recipient, and no other player reaches the item before them. */
+function canTossFrom(bot: Bot, name: string, giver: Vec3, recipient: Vec3): boolean {
+  return inHandOverStance(giver, recipient) && planToss(giver, recipient, otherPlayers(bot, name)) !== null;
 }
 
 /** The outcome of a walk the deadline or the time left cut: a recipient who moved is one to chase again later, no failure counted. */
@@ -76,10 +90,12 @@ async function walkUpToPlayer(
   dependencies: DropItemDependencies,
   context: ActionContext,
 ): Promise<void> {
+  // With someone in reach of a toss from every side, a search would only run to the deadline.
+  if (!anyClearSpot(entity.position, otherPlayers(bot, name))) throw new DropItemActionError(crowdedOutcome(bot, name, entity));
   const route = await dependencies
     .navigate({
       movements: dependencies.createMovements(bot),
-      goal: stanceBesideEntityGoal({ id: entity.id }, handOverStance),
+      goal: stanceBesideEntityGoal({ id: entity.id }, handOverStance, () => clearOfOthers(bot, name)),
       signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline,
     })
     .catch((cause: unknown) => {
@@ -95,7 +111,7 @@ async function walkUpToPlayer(
   const arrived = bot.players[name]?.entity;
   if (!arrived) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
   // A route that completed with the recipient stepping away just then is a recipient on the move: the wait finds them away.
-  if (route.status !== "completed" && !inHandOverStance(bot.entity.position, arrived.position)) {
+  if (route.status !== "completed" && !canTossFrom(bot, name, bot.entity.position, arrived.position)) {
     const reason = describeNavigation(route);
     throw new DropItemActionError(recipientMoves.moved ? dropItemOutcomes.playerUnreachable(name, reason) : stillRecipientOutcome(bot, name, reason));
   }
@@ -124,12 +140,12 @@ async function reachStillRecipient(
       const entity = bot.players[name]?.entity;
       if (!entity) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
       if (timeLeft() <= 0) throw new DropItemActionError(walkCutOutcome(bot, name, recipientMoves.moved, dependencies));
-      if (!inHandOverStance(bot.entity.position, entity.position)) {
+      if (!canTossFrom(bot, name, bot.entity.position, entity.position)) {
         await walkUpToPlayer(bot, name, entity, deadline.signal, recipientMoves, dependencies, context);
       }
       const outcome = await awaitStill(bot, name, {
         range: HANDOVER_RANGE,
-        inStance: inHandOverStance,
+        inStance: (giver, recipient) => canTossFrom(bot, name, giver, recipient),
         stillTicks: RECIPIENT_STILL_TICKS,
         epsilon: RECIPIENT_STILL_EPSILON,
         maxWallMs: timeLeft(),
@@ -147,14 +163,14 @@ async function reachStillRecipient(
 
 /**
  * Walk to the named player, wait until they stand still within reach and face them, so a toss lands at their feet rather
- * than ours, and is there to be picked up when its delay ends.
+ * than ours, and is there to be picked up when its delay ends. `rest` is where the toss faced is expected to come to rest.
  */
 export async function approachPlayer(
   bot: Bot,
   name: string,
   dependencies: DropItemDependencies,
   context: ActionContext,
-): Promise<DropRecipient> {
+): Promise<{ readonly recipient: DropRecipient; readonly rest: { readonly x: number; readonly z: number } }> {
   // A spectator watches and cannot take items. The mode can switch during any wait, so it is checked again after each one.
   refuseSpectator(bot, name);
   if (!bot.players[name]?.entity) throw new DropItemActionError(dropItemOutcomes.playerNotFound(name));
@@ -165,9 +181,12 @@ export async function approachPlayer(
   // Aimed so the toss rests at their feet: facing their body overshot them and facing their feet fell short, back at the
   // giver (B2, 2026-10-19).
   const reach = Math.hypot(target.position.x - bot.entity.position.x, target.position.z - bot.entity.position.z);
-  await faceTossTarget(bot, target.position.offset(0, tossAimHeight(reach), 0));
+  const plan = planToss(bot.entity.position, target.position, otherPlayers(bot, name));
+  // Someone stepped up in the tick since the wait ended.
+  if (!plan) throw new DropItemActionError(crowdedOutcome(bot, name, target));
+  await faceTossTarget(bot, target.position.offset(0, tossAimHeight(reach, plan.aimDistance), 0));
   refuseSpectator(bot, name);
-  return {
+  const recipient = {
     name,
     distance: Number(bot.entity.position.distanceTo(target.position).toFixed(2)),
     position: { x: target.position.x, y: target.position.y, z: target.position.z },
@@ -176,6 +195,7 @@ export async function approachPlayer(
     tossedCount: 0,
     settled: false,
   };
+  return { recipient, rest: plan.rest };
 }
 
 /** Walk to the feet cell of a stance chosen for the pit; the failure reason, or nothing once there. */
@@ -205,11 +225,18 @@ export async function walkToStance(
 /** How far from where the items landed a ground drop walks before the pickup check. */
 const GROUND_CLEARANCE = 4;
 
+/**
+ * How far from where a hand-over's toss rests its giver walks: past the corner of their own pickup box (1.425 each way, 2.02) and
+ * the toss's scatter. No farther: players talking with a giver who walks off follow, over the toss (live t27c 2026-12-22, 2 of 5
+ * lost tosses, giver 4 blocks away).
+ */
+export const HANDOVER_CLEARANCE = 2.5;
+
 /** What a walk off a toss or a hole may cost in all its sides: a route that does not get clear by then is cut. */
 const WALK_BOUND = { maxBlocks: WALK_AWAY_MAX_BLOCKS, maxMs: WALK_AWAY_MAX_MS };
 
 /**
- * Walk at least `GROUND_CLEARANCE` blocks from a ground toss: first the way opposite to where the bot faced when
+ * Walk at least `clearance` blocks from a toss that lies at `from`: first the way opposite to where the bot faced when
  * tossing, then the sides, then ahead. A route that does not get there is not an error here: the check that follows
  * reports whatever came back.
  */
@@ -218,6 +245,7 @@ export async function walkAwayFromToss(
   from: { x: number; z: number },
   dependencies: DropItemDependencies,
   context: ActionContext,
+  clearance: number = GROUND_CLEARANCE,
 ): Promise<void> {
   const yaw = bot.entity.yaw ?? 0;
   // Mineflayer's yaw 0 faces -z, and a positive yaw turns toward -x.
@@ -237,8 +265,8 @@ export async function walkAwayFromToss(
     };
     const goal = customGoal(
       `clear-of-toss:${index}:${from.x.toFixed(1)},${from.z.toFixed(1)}`,
-      (node) => reach(node) >= GROUND_CLEARANCE,
-      (node) => Math.max(0, GROUND_CLEARANCE - reach(node)) * HORIZONTAL_TICKS_PER_BLOCK,
+      (node) => reach(node) >= clearance,
+      (node) => Math.max(0, clearance - reach(node)) * HORIZONTAL_TICKS_PER_BLOCK,
     );
     try {
       await dependencies.navigate({ movements: dependencies.createMovements(bot), goal, signal: context.signal, stopSignal: bound.signal });
@@ -246,7 +274,7 @@ export async function walkAwayFromToss(
       context.signal?.throwIfAborted();
     }
     const centre = feetCellCentre(bot);
-    if (Math.hypot(centre.x - from.x, centre.z - from.z) >= GROUND_CLEARANCE) return;
+    if (Math.hypot(centre.x - from.x, centre.z - from.z) >= clearance) return;
   }
 }
 

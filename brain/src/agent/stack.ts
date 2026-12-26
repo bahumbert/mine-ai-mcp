@@ -13,7 +13,7 @@ export function topWork(stack: readonly Work[]): Work | undefined {
  * the question is open).
  */
 export function workUnderQuestion(stack: readonly Work[], ordinary: Work | undefined): Work | undefined {
-  return stack.findLast((work) => work.situation === null && (work === ordinary || work.objective.errand === undefined || work.taken > 0));
+  return stack.findLast((work) => work.situation === null && (work === ordinary || work.objective.needErrand === undefined || work.taken > 0));
 }
 
 /** The ordinary work beneath this event, or the bottom event when there is none. */
@@ -42,7 +42,7 @@ export function pushAbove(stack: Work[], work: Work): void {
  * own goals: every order, hand-off, earlier errand and situation comes first (collaboration S2b, spec D5).
  */
 export function putBelow(stack: Work[], work: Work): void {
-  const above = work.objective.errand === undefined ? topWork(stack) : stack.find((other) => !isOwnGoal(other));
+  const above = work.objective.needErrand === undefined ? topWork(stack) : stack.find((other) => !isOwnGoal(other));
   if (above === undefined) pushAbove(stack, work);
   else stack.splice(stack.indexOf(above), 0, work);
 }

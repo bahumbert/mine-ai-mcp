@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
-import { testPersona, testScoring } from "../testing.ts";
+import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
 import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
 import { chestLines, chestReplyFields, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeInstructions } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
@@ -108,6 +108,10 @@ test("F10 tooFarLine tells a partner out of reach cannot be gone to, with the di
   assert.equal(tooFarLine("Theo", null), "Theo is too far away to trade with (out of sight): do not offer to go to them; they can come to you.");
 });
 
+test("tradeInstructions say that a gift taken is an accept of nothing for it, the giver first, and no work", () => {
+  assert.match(tradeInstructions(), /Taking a gift[^.]*route "talk"[^.]*"accept"[^.]*"give": \[\][^.]*"first": "them"/u);
+});
+
 test("tradeInstructions forbids claiming a hand-over", () => {
   assert.match(tradeInstructions(), /never say you gave, dropped or handed over items unless your "Open:" line says you gave them/u);
 });
@@ -129,6 +133,20 @@ test("relationReplyFields reads the trade, the ask and the answered request when
     asksWhat: "bread",
     myRequest: { n: 1, answer: "agreed" },
   });
+});
+
+test("a trade \"with\" another player of the game is an errand of an order, never a trade with the speaker", () => {
+  const players = [{ username: "Steve", position: null }, { username: "Theo", position: null }];
+  const input = { ...tradingOn, message: { username: "Steve", channel: "chat" as const, message: "", addressed: true }, persona: testPersona(), snapshot: { ...new FakeRuntime().snapshot, players } };
+  const sides = { give: [{ item: "oak_log", count: 8 }], get: [{ item: "iron_ingot", count: 2 }], first: "me" as const };
+  const read = (partner: string, route: string, trade: Record<string, unknown> = {}) => relationReplyFields(input, { route, trade: { action: "propose", ...sides, with: partner, ...trade } });
+  assert.deepEqual(read("theo", "act"), { errand: { partner: "Theo", ...sides } });
+  assert.deepEqual(read("Theo", "later"), { errand: { partner: "Theo", ...sides } });
+  assert.deepEqual(read("Theo", "talk"), {}, "only talked about: nobody's trade");
+  assert.deepEqual(read("Theo", "act", { get: [] }), {}, "a gift is a plain order");
+  assert.deepEqual(read("Theo", "act", { action: "accept" }), {});
+  assert.deepEqual(read("Thoe", "act"), {}, "nobody of that name is here: not the speaker's trade either");
+  for (const own of ["Steve", "STEVE", "Ayla", ""]) assert.deepEqual(read(own, "act"), { trade: { action: "propose", ...sides } }, own);
 });
 
 test("relationReplyFields reads no request answer when no request was shown, and drops malformed fields", () => {

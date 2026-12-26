@@ -8,7 +8,7 @@ import type { ChestBoard, ChestLoan, ChestPlace } from "../relations/chest-board
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { CHEST_STOCK_ROWS, MAX_CHEST_STOPS } from "./limits.ts";
-import { carried } from "./stacks.ts";
+import { carried, type Stacks } from "./stacks.ts";
 
 /** One item of one known chest as its last opening showed it; `distance` is horizontal, from where the read was asked. `owner` is set for a chest a loan lends (its grant is what the bot may take). */
 export interface HeldStock {
@@ -200,9 +200,10 @@ const KEPT_CODES = /\[CONTAINER_OVER_GRANT\]|\[CONTAINER_WINDOW_CLOSED\]/u;
  * chest that holds none now) is said in its clause, so the detail shows it; a partial that moved items keeps its took clause and
  * names the runtime's error after it (the chest's own words, not a verdict on the stop). What a chest gave is read from the inventory
  * after against before, so a `partial` that moved items counts. Each stop made is handed to `took` as it ends, so what it gave
- * is kept though a later stop throws. An abort stops before the next stop.
+ * is kept though a later stop throws. An abort stops before the next stop. `isOwn`: which stops are the character's own chests,
+ * whose items are its stock (`tookStock`); another's chest is a gain like a gathered one. Absent: every stop is its own.
  */
-export async function takeFromChests(context: SkillContext, asked: readonly Need[], next: NextStop, took: (taking: StopTaking) => Promise<void>): Promise<ChestTaking> {
+export async function takeFromChests(context: SkillContext, asked: readonly Need[], next: NextStop, took: (taking: StopTaking) => Promise<void>, isOwn: (stop: ChestStop) => boolean = () => true): Promise<ChestTaking> {
   const clauses: string[] = [];
   const visited = new Set<string>();
   const gained = new Map<string, number>();
@@ -216,19 +217,11 @@ export async function takeFromChests(context: SkillContext, asked: readonly Need
     if (stop === undefined) break;
     visited.add(chestKey(stop));
     made += 1;
-    const before = (await context.runtime.status()).inventory;
-    context.heading?.({ x: stop.x, z: stop.z });
-    let outcome: ActOutcome;
-    try {
-      const items = stop.takes.map(({ item, count }) => ({ item_name: item, count }));
-      outcome = await context.body.act("use_container", { operation: "withdraw", x: stop.x, y: stop.y, z: stop.z, items }, "Take what this chest holds before gathering it.", { signal: context.signal });
-    } finally {
-      context.heading?.(null);
-    }
-    const after = (await context.runtime.status()).inventory;
-    const gave = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
+    const { moved, outcome } = await withdrawAt(context, stop, isOwn(stop));
+    // An unread status says nothing about what moved: the loan is charged the asked counts, the clause says nothing.
+    const gave = moved.read ? moved.counts : [];
     for (const { item, count } of gave) gained.set(item, (gained.get(item) ?? 0) + count);
-    await took({ stop, gave, error: outcome.error });
+    await took({ stop, gave: moved.counts, error: outcome.error });
     const lent = stop.owner === undefined ? "" : ` lent by "${stop.owner}"`;
     if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}${lent}`);
     const refused = outcome.error !== null && (outcome.status === "failed" || outcome.status === "refused" || (outcome.status === "partial" && KEPT_CODES.test(outcome.error)));
@@ -237,6 +230,39 @@ export async function takeFromChests(context: SkillContext, asked: readonly Need
     if (context.signal.aborted) return { clauses, stopped: true, made };
   }
   return { clauses, stopped: false, made };
+}
+
+/**
+ * Withdraws what one stop holds and returns what moved (inventory after against before) and the withdraw's outcome. What
+ * moved out of an own chest is told as stock in the `finally`, so a withdraw that throws still reports it, and its error
+ * goes on unchanged. A status that cannot be read after it reports the counts the stop asked for.
+ */
+async function withdrawAt(context: SkillContext, stop: ChestStop, own: boolean): Promise<{ readonly moved: Moved; readonly outcome: ActOutcome }> {
+  const before = (await context.runtime.status()).inventory;
+  context.heading?.({ x: stop.x, z: stop.z });
+  let moved: Moved = { counts: [], read: false };
+  let outcome: ActOutcome;
+  try {
+    const items = stop.takes.map(({ item, count }) => ({ item_name: item, count }));
+    outcome = await context.body.act("use_container", { operation: "withdraw", x: stop.x, y: stop.y, z: stop.z, items }, "Take what this chest holds before gathering it.", { signal: context.signal });
+  } finally {
+    context.heading?.(null);
+    moved = await movedFrom(context, stop, before);
+    if (own && moved.counts.length > 0) context.tookStock?.(moved.counts);
+  }
+  return { moved, outcome };
+}
+
+type Moved = { readonly counts: { readonly item: string; readonly count: number }[]; readonly read: boolean };
+
+async function movedFrom(context: SkillContext, stop: ChestStop, before: Stacks): Promise<Moved> {
+  try {
+    const after = (await context.runtime.status()).inventory;
+    const counts = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
+    return { counts, read: true };
+  } catch {
+    return { counts: stop.takes.map(({ item, count }) => ({ item, count })), read: false };
+  }
 }
 
 /**

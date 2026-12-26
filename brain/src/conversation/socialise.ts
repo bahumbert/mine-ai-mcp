@@ -49,8 +49,12 @@ export interface SocialiseDeps {
   readonly limits: { readonly openingDistance: number; readonly talkRange: number; readonly maxMinutes: number };
   /** When the objective started, as a wall time (a talk's `endedAt` is one): a talk with the partner that ended since is the one it came for. */
   readonly since: number;
+  /** No talk that ended or goes on is the one it came for: the order for a trade errand came in one its partner may have been named into, and its terms are said first. */
+  readonly newTalk?: true;
   /** How long a deliberate opening waits for the model, a conversation slot or the bot's own talk (real time); default none. */
   readonly openWaitMs?: number;
+  /** Run once its own opening line went out to a partner in earshot (a trade errand proposes its terms then). */
+  readonly opened?: (snapshot: BotSnapshot) => Promise<void>;
   /** Monotonic: the call's wait deadline; default {@link monotonicClock}. */
   readonly clock?: Clock;
   /** Logs the routine's choice between walking and calling (default none). */
@@ -89,18 +93,20 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const clock = deps.clock ?? monotonicClock;
   const stopped: SkillResult = { status: "stopped" };
   // Set aside while it talked and back with the conversation over: it talked, it opens nothing new.
-  if (talks.current === null) {
+  if (talks.current === null && deps.newTalk !== true) {
     const earlier = talks.lastTalk(partner);
     if (earlier !== null && earlier.endedAt >= since) return talked(earlier, partner);
   }
   let snapshot = await runtime.status();
   let position = positionOf(snapshot, partner);
+  const facts = { ...openFacts, ...(deps.newTalk === true && { takesOver: true as const }) };
   // Their line may open the talk while the model thinks, and the bot's own is then not said: that is the talk it came for.
-  const opened = async (): Promise<boolean> => (await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs)) || talks.isMember(partner);
+  // A trade errand (`newTalk`) needs its own line said.
+  const opened = async (): Promise<boolean> => (await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs)) || (deps.newTalk !== true && talks.isMember(partner));
   const log = deps.log ?? (() => undefined);
   // Out of earshot a call goes out, unless a move can be proposed to them: then they are walked to, so the proposal is
   // said close by (plan 2026-12-23-collab-s1-move-in Task 9c).
-  const proposable = talks.mayPropose(partner, { ...openFacts, snapshot });
+  const proposable = talks.mayPropose(partner, { ...facts, snapshot });
   let calls = position === null || (beyondTalk(snapshot, position, limits.talkRange) && !proposable);
   let talkBefore = talks.current !== null;
   if (!calls && position !== null && manhattan(snapshot.position, position) > limits.openingDistance) {
@@ -110,13 +116,13 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     snapshot = await runtime.status();
     position = positionOf(snapshot, partner);
     // The move is read again once the walk ends: it may no longer be proposable (plan step 2).
-    if (beyondTalk(snapshot, position, limits.talkRange) && talks.mayPropose(partner, { ...openFacts, snapshot })) {
+    if (beyondTalk(snapshot, position, limits.talkRange) && talks.mayPropose(partner, { ...facts, snapshot })) {
       log(`socialise: ${partner} not reached: calling`);
       calls = true;
     } else if (walked.status !== "done") {
       return walked;
     }
-    if (!calls && !talkBefore && (await ownTurnNear(deps, snapshot, false)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
+    if (!calls && !talkBefore && deps.newTalk !== true && (await ownTurnNear(deps, snapshot, false)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
   }
   if (calls) {
     // A talk opened while they walked: no call was made, so no turn says one was.
@@ -141,8 +147,14 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     }
     if (!talkBefore && (await ownTurnNear(deps, snapshot, true)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
   }
-  // Opened while they came (or by their own line): nothing more to say first.
-  if (talks.current === null && !signal.aborted && !(await opened())) return signal.aborted ? stopped : noOpening(talks, partner);
+  if ((talks.current !== null && (deps.newTalk !== true || calls)) || signal.aborted) {
+    // Opened while they came (or by their own line): nothing more to say first.
+    if (calls && !signal.aborted) await deps.opened?.(snapshot);
+  } else if (!(await opened())) {
+    return signal.aborted ? stopped : noOpening(talks, partner);
+  } else {
+    await deps.opened?.(snapshot);
+  }
   if (signal.aborted) return stopped;
   // Stay with them until the conversation ends: the follow step is aborted as soon as the record is gone.
   const follow = new AbortController();

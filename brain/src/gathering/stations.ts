@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { ActOutcome } from "../body.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
+import { consumedBy } from "../inventory-room.ts";
 import type { FoundBlock, ItemCount, Position, BotRuntime } from "../runtime-client.ts";
 import { NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
 import { act, keptWalk, SURVIVAL_SETBACKS } from "./gather-action.ts";
@@ -281,6 +282,15 @@ export async function craft(context: GatherContext, items: readonly ItemCount[],
   const materials = describeMaterials(now.load);
   context.progress?.(`crafting ${materials} for ${purpose}`);
   const step = await act(context, "craft_item", input, `Craft ${materials} for ${purpose}.`, undefined, observe);
-  if (step?.status !== "stopped") spent(before, (await context.runtime.status()).inventory);
+  // The bag after the craft, read once: what it took and made is told as stock when its materials are (plan 2026-12-23-relation-score-range-a3 Task 6).
+  // A read that fails after a stop tells nothing; otherwise it is the error it always was.
+  const after = await context.runtime.status().then((status) => status.inventory, (error: unknown) => {
+    if (step?.status !== "stopped") throw error;
+    return null;
+  });
+  if (after !== null && context.crafted !== undefined) {
+    context.crafted(before, after, await consumedBy(context.runtime, "craft_item", input).catch(() => new Set<string>()));
+  }
+  if (after !== null && step?.status !== "stopped") spent(before, after);
   return step ?? { status: "done", detail: `crafted ${materials}` };
 }

@@ -305,7 +305,7 @@ for (const [home, place] of [[{ x: 10, y: 64, z: -3 }, " (their home: 10 64 -3)"
     assert.deepEqual([answerNeed(undefined, "yes", shown, w.log), answerNeed(w.theo, "yes", undefined, w.log)], [null, null], "no village, or no need shown");
     assert.deepEqual(answerNeed(w.theo, "yes", shown, w.log), {
       text: `"Finn" asked you for 64 spruce_log and you said yes: get them, then give_item them to "Finn"${place}. give_item walks to "Finn" by itself, so call it without a go_to first; when it cannot reach them, its result says what to do.`,
-      requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Finn", items: [{ item: "spruce_log", count: 64 }] },
+      requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Finn", items: [{ item: "spruce_log", count: 64 }] },
     });
   });
 }

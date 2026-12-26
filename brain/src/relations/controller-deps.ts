@@ -1,11 +1,12 @@
 // What a trade controller is given: who it is, its book and settings, its two clocks, and where it sends hand-offs, journal rows and log lines.
 import type { Persona } from "../persona.ts";
+import type { Position } from "../runtime-client.ts";
 import type { AwaitedReceipts, VillageBoard } from "../village/board.ts";
-import type { ItemCount } from "./types.ts";
+import type { Place } from "./partner-chest.ts";
 import type { RelationBook } from "./book.ts";
 import type { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
-import type { RelationEvent, TradeEvent, TradeSettings } from "./types.ts";
+import type { ItemCount, RelationEvent, TradeEvent, TradeSettings } from "./types.ts";
 
 export interface TradeControllerDeps {
   readonly self: string;
@@ -24,6 +25,8 @@ export interface TradeControllerDeps {
   readonly board?: TradeBoard;
   /** What reaches the bag for the needs the bot posted on the village board (spec collab-s2b-needs D5): no trade pays with it. Absent: no village. */
   readonly needs?: NeedReceipts;
+  /** One of my own chests for a partner at `from` who cannot see me; absent: none is ever named. */
+  readonly ownChest?: (from: Place) => Promise<Position | null>;
 }
 
 /** The bot's own receipts of its posted needs, as the village board keeps them (`awaitedBy`, `receive`). */

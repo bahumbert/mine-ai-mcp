@@ -10,20 +10,20 @@ import { shownOrder } from "./chat-place.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
-import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBillText } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { describeActivity } from "./activities.ts";
-import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
+import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { areaWords, areasByHolder } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
+import { situationEventPart } from "./prompt-parts-event.ts";
 
 /**
  * The user message of the work, goal and narrate tiers (and the situation block of the chat tier) as parts with shrink
@@ -366,49 +366,6 @@ function carriedNote(input: WorkInput): string {
   return nowCarried(input);
 }
 
-/** The objective as a situation event shows it: JSON text of at most 120 characters (spec D5). */
-function eventObjectiveText(objective: Objective): string {
-  return JSON.stringify(cut(objective.text, 120));
-}
-
-/** The event's first line: the cause, then what runs now (deciding) or what is set aside (a later call), when there is one. */
-function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
-  const { info, objective, running, deciding, chosen } = situation;
-  let clause = "";
-  if (deciding && running !== null) clause = ` Running now: ${running}${objective === null ? "" : ` for ${eventObjectiveText(objective)}`}.`;
-  if (!deciding && objective !== null) clause = ` Set aside: ${eventObjectiveText(objective)}.`;
-  if (chosen !== undefined) clause += ` Chosen just before, not started yet: ${chosen}. Another step replaces it; carry on lets it run.`;
-  return `- Event: ${info.cause}.${clause}`;
-}
-
-/** The options as the model answers them: `label: form` each; the stop sentence only while a running step can be stopped. */
-function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): string {
-  const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
-  const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
-  const notListed = situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`;
-  const { refused } = situation;
-  const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${refused.reason}. Choose one of the options listed above.`;
-  return `- What you can do now (your choice): ${forms}.${notListed}${stop}${askedAgain}`;
-}
-
-/**
- * The situation event of the work tier (spec D5): its cause and what runs or is set aside, its facts, its `Weigh` line
- * and the options as bare forms. Level 1 cuts the facts line to the view's kept facts, or drops it when it keeps none
- * (the shrink keeps the `Weigh` line and every form).
- */
-export function situationEventPart(situation: NonNullable<WorkInput["situation"]>): PromptPart {
-  const { view } = situation;
-  const render = (level: number): string => {
-    const facts = level === 0 ? view.facts : view.kept;
-    const lines = [eventLine(situation)];
-    if (facts.length > 0) lines.push(`- Facts: ${facts.join("; ")}`);
-    lines.push(`- Weigh: ${view.weigh.join("; ")}`, eventOptionsLine(situation));
-    return lines.join("\n");
-  };
-  const label = () => (view.kept.length > 0 ? "situation-event: facts cut to the kept ones" : "situation-event: facts line dropped");
-  return { key: "situation-event", render, maxLevel: 1, label, before: "\n" };
-}
-
 /**
  * The work rule that goes with the animals line (the choice bench's arm `rule`, `reports/2026-12-16-game-knowledge.md`): the
  * last rule of the work prompt, given only to a call that shows an animal with a use (`hasAnimalUses`), so a bot that lacks
@@ -542,7 +499,7 @@ function roomPart(room: string | undefined): PromptPart[] {
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
-  const whose = input.situation !== undefined ? "an event" : objective.requester === null && objective.errand === undefined ? "your own goal" : `asked by ${objective.requester ?? objective.errand?.poster}`;
+  const whose = input.situation !== undefined ? "an event" : objective.requester === null && objective.needErrand === undefined ? "your own goal" : `asked by ${objective.requester ?? objective.needErrand?.poster}`;
   const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [], situationEvent: input.situation !== undefined };
   const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;

@@ -1,6 +1,6 @@
 // Getting items like a player (get_items): the known chests first, then the gathering engine, then the walk back to where it started.
 import { describeMaterials } from "../building/blueprint.ts";
-import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
+import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { recordLentTake } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units, withMaterialsKept } from "../gathering/gather-materials.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
@@ -129,6 +129,18 @@ async function lookInWarehouse(context: SkillContext, shared: WarehouseNote, dim
   return null;
 }
 
+/**
+ * Which stops are the character's own chests, so that what they give is its stock: a chest found beside a known own one is
+ * the other half of it, and with the list unread each may be its own. A lent chest (`owner` set) is never its own.
+ */
+async function ownStops({ tookStock, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, chestsKnown: boolean): Promise<(stop: ChestStop) => boolean> {
+  const notLent = (stop: ChestStop) => stop.owner === undefined;
+  if (tookStock === undefined || self === undefined || !chestsKnown) return notLent;
+  // A little farther than the stops go: the question counts from the block it stands in, and the known half may be the farther one.
+  const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE + 3, dimension).catch(() => null);
+  return own === null ? notLent : (stop) => notLent(stop) && own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1);
+}
+
 async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: FetchOptions, chests: Chests): Promise<SkillResult> {
   const { purpose, reserve, means, ignoreClaims, walkKeep = means === true ? await houseScaffoldKeep(context) : NO_KEEP } = options; // a means fetch keeps no bill; its walks keep the house's scaffold
   const { position: start, inventory, dimension: startDimension } = before;
@@ -141,7 +153,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const taking = await takeFromChests(context, items, chests.nextStop, async (stop) => {
     fromShared ||= shared !== undefined && stop.gave.length > 0 && inWarehouse(shared, stop.stop);
     await recordLentTake(context, chests.loans, stop);
-  });
+  }, await ownStops(context, before, chests.stock.length > 0));
   if (shared !== undefined && fromShared) await tellStock(context, shared, startDimension, []);
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);

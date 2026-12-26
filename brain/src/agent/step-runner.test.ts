@@ -1265,7 +1265,7 @@ test("ask_help through the step runner posts a need for an own goal, and is refu
   const refused = { status: "failed", detail: "ask_help is only for a goal of your own: go on without it." };
   const handoff = { tradeId: "t1", partner: "Theo", kind: "give" } as unknown as NonNullable<Work["objective"]["handoff"]>;
   assert.deepEqual(await send(newWork({ ...own, requester: "Steve" })), refused, "order");
-  assert.deepEqual(await send(newWork({ ...own, errand: { needId: "n9", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } })), refused, "errand");
+  assert.deepEqual(await send(newWork({ ...own, needErrand: { needId: "n9", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } })), refused, "errand");
   assert.deepEqual(await send(newWork({ ...own, handoff })), refused, "hand-off");
   const situation = { info: { kind: "night" }, order: null, told: false } as unknown as SituationState;
   assert.deepEqual(await send(pushSituation([newWork(own)], situation, "night", decision(ask))), refused, "situation");
@@ -1305,7 +1305,7 @@ function errandOf(count: number, carried: number) {
   relations.gaveOutside = (player, item, given) => { tradeGives.push([player, item, given]); };
   const stop = new AbortController();
   const { runner } = stepRunnerFor(runtime, testPersona({ username: "Theo" }), undefined, undefined, { help, relations, runSignal: () => stop.signal });
-  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Ayla", items } });
+  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Ayla", items } });
   const send = async (step: Step) => {
     const snapshot = await runtime.status();
     const run = await runner.runChosenStep(work, decision(step), snapshot);

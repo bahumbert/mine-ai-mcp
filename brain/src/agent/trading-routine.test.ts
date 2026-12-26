@@ -18,7 +18,7 @@ test("a failed own get_items objective draws trading and shows the trade-needs l
   await clockUntil(clock, () => planner.requests.length >= 2);
   const prompt = JSON.stringify(planner.requests[1]);
   assert.match(prompt, /feel most like [^.]*trading items with someone/u);
-  assert.match(prompt, /trade for iron_ingot you could not get: ask Theo what they would want for it \(you carry 10 bread\)/u);
+  assert.match(prompt, /trade for iron_ingot you could not get: ask Theo what they would want for it \(you have 10 bread\)/u);
 }));
 
 test("without anyone to trade with, a failed objective draws no trading", onClock(async (clock, t) => {

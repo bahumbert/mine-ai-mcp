@@ -1,0 +1,36 @@
+template: ../../templates/spectator.yaml
+
+name: hand-over-bystander-one
+tags: [regression]
+description: >-
+  Ticket 27, live t27c 2026-12-22: a player standing beside the recipient picked the toss up (3 of 5 lost tosses). The giver
+  stands on the bystander's side, already within reach of the receiver: it must go round and toss where only the receiver
+  reaches the item, and the receiver must end up with all three logs.
+minecraft: { version: "1.21.4" }
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+players:
+  - name: Giver
+    pos: [0.5, -60, 2.4]
+    inventory:
+      - { item: oak_log, count: 3 }
+  - name: Receiver
+    pos: [0.5, -60, 0.5]
+  - name: Bystander
+    pos: [1.4, -60, 1.4]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hand-over.ts]
+params: { giver: 0, receiver: 1, item_name: oak_log, count: 3, only_receiver_reaches: true }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: hasItem, who: Receiver, item: oak_log, count: 3 }
+    - { kind: completion, who: Giver }

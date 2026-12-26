@@ -9,8 +9,9 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import type { TradeController } from "./controller.ts";
 import { minutesByPurpose, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
-import { stackSizeOf } from "./item-ids.ts";
+import { itemsNamed, stackSizeOf } from "./item-ids.ts";
 import { carriedOf, sideText } from "./items.ts";
+import { NO_STOCK, ownChestWith, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { AGREED_STATES } from "./trade.ts";
 import { type ItemCount, MINUTE_MS, type Relation, type SaidItem, type Trade } from "./types.ts";
 
@@ -26,33 +27,14 @@ const FAST_FAILURES_TO_PAUSE = 2;
 const PAUSE_MS = 5 * MINUTE_MS;
 const MAX_NEEDS = 3;
 const MAX_OFFER_STACKS = 5;
-/** Longest run of words that makes one item id ("iron ingot" = 2, "white stained glass" = 3). */
-const MAX_ID_WORDS = 3;
 /** A deliberate trading opening waits this long (real time) for the model, a conversation slot or its own talk to end. */
 export const OPENING_WAIT_MS = 45_000;
 
 type Inventory = BotSnapshot["inventory"];
 
-/** The item id the `n` words from `at` name ("iron ingots" -> iron_ingot, the plural cut), else undefined. */
-function itemNamedAt(words: readonly string[], at: number, n: number): string | undefined {
-  const id = words.slice(at, at + n).join("_");
-  return [id, id.replace(/s$/u, "")].find((candidate) => stackSizeOf(candidate) !== null);
-}
-
-/** Item ids named in the text ("3 iron ingots" -> iron_ingot, longest id first), else `needs`. */
+/** Item ids named in the text, else `needs`. */
 export function wantedItems(objective: string, needs: readonly string[]): string[] {
-  const words = objective.toLowerCase().match(/[a-z]+(?:_[a-z]+)*/gu) ?? [];
-  const found: string[] = [];
-  for (let at = 0; at < words.length;) {
-    let matched = 0;
-    for (let n = Math.min(MAX_ID_WORDS, words.length - at); n >= 1 && matched === 0; n--) {
-      const item = itemNamedAt(words, at, n);
-      if (item === undefined) continue;
-      if (!found.includes(item)) found.push(item);
-      matched = n;
-    }
-    at += Math.max(1, matched);
-  }
+  const found = itemsNamed(objective);
   return found.length > 0 ? found : [...needs];
 }
 
@@ -276,20 +258,24 @@ function offerPlan(objective: string, partners: readonly string[], asks: TradeAs
  * What a trading objective sets out to do: the items it asks for and the partner to ask (with nothing to ask for and a
  * partner's `heard` need the bot carries: the item to offer that partner), or why it cannot. `reach` is the partners in
  * reach (omitted: every partner) or `{ inReach, heard }` with the needs partners said. Only `inReach` partners are asked;
- * an objective naming one who is not fails, whoever else is near.
+ * an objective naming one who is not fails, whoever else is near. `stock`: its own chests, whose items are its own too.
  */
-export function tradePlan(objective: string, needs: readonly string[], partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, reach: readonly string[] | { readonly inReach: readonly string[]; readonly heard: readonly HeardNeed[] } = partners): { readonly want: string[]; readonly partner: string; readonly offer?: string[] } | { readonly failed: string } {
-  const { inReach, heard } = Array.isArray(reach) ? { inReach: reach as readonly string[], heard: [] } : reach as { readonly inReach: readonly string[]; readonly heard: readonly HeardNeed[] };
-  // An item the objective names that it carries is what it offers, not what it asks for.
+export function tradePlan(objective: string, needs: readonly string[], partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, reach: readonly string[] | { readonly inReach: readonly string[]; readonly heard: readonly HeardNeed[]; readonly stock?: OwnStock } = partners): { readonly want: string[]; readonly partner: string; readonly offer?: string[] } | { readonly failed: string } {
+  const { inReach, heard, stock = NO_STOCK } = Array.isArray(reach) ? { inReach: reach as readonly string[], heard: [] } : reach as { readonly inReach: readonly string[]; readonly heard: readonly HeardNeed[]; readonly stock?: OwnStock };
   const mentioned = wantedItems(objective, []);
-  const named = mentioned.filter((item) => carriedOf(snapshot.inventory, item) === 0);
-  // Nothing to ask for: a partner who said it needs what the bot carries is offered it (even when the objective names that item).
+  const notCarried = mentioned.filter((item) => carriedOf(snapshot.inventory, item) === 0);
+  // An item the objective names that it carries, or has in its own chest, is what it offers, not what it asks for.
+  const inChest = notCarried.flatMap((item) => ownChestWith(stock, item) === null ? [] : [`${item} (${ownChestWith(stock, item)}: get_items takes it)`]);
+  const named = notCarried.filter((item) => ownChestWith(stock, item) === null);
+  // Nothing to ask for: a partner who said it needs what the bot has near is offered it (even when the objective names that item).
   if (needs.length === 0 && named.length === 0) {
-    const offer = offerPlan(objective, partners, asks, snapshot, now, inReach, heard);
+    const offer = offerPlan(objective, partners, asks, { ...snapshot, inventory: withStored(snapshot.inventory, stock.near) }, now, inReach, heard);
     if (offer !== null) return offer;
   }
-  // Every item it names is already in the bags: what it carries is the offer, and it asks for the needs.
-  if (mentioned.length > 0 && named.length === 0 && needs.length === 0) return { failed: `already carry ${mentioned.join(", ")}` };
+  // Every item it names is already its own: that is the offer, and it asks for the needs.
+  if (mentioned.length > 0 && named.length === 0 && needs.length === 0) {
+    return { failed: inChest.length > 0 ? `already have ${inChest.join(", ")}` : `already carry ${mentioned.join(", ")}` };
+  }
   const want = named.length > 0 ? named : [...needs];
   if (want.length === 0) return { failed: "nothing to trade for" };
   const tooFar = partners.find((partner) => namesWord(objective, partner) && !inReach.includes(partner));
@@ -308,6 +294,8 @@ export interface TradeRoutineDeps extends Omit<SocialiseDeps, "openFacts"> {
   readonly want: readonly string[];
   /** With no `want`: the items a partner said it needs, offered instead of the bag. */
   readonly offer?: readonly string[];
+  /** The exact swap it was sent to propose, told to the lines it says. */
+  readonly terms?: Pick<Trade, "give" | "get">;
   readonly asks: TradeAsks;
   readonly trades: Pick<TradeController, "latestWith">;
   readonly openFacts: Omit<OpenFacts, "snapshot" | "intent">;
@@ -333,12 +321,15 @@ export async function tradeRoutine(deps: TradeRoutineDeps): Promise<SkillResult>
   const now = (): number => (deps.clock ?? monotonicClock).now();
   const wallNow = (): number => (deps.wallNow ?? Date.now)();
   const snapshot = await runtime.status();
-  const offer = deps.want.length === 0 && deps.offer !== undefined ? deps.offer.map((item) => ({ item, count: carriedOf(snapshot.inventory, item) })) : offerFrom(snapshot.inventory, want);
-  const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer };
+  const { self } = deps.context;
+  const { near } = self === undefined ? NO_STOCK : await readOwnStock(runtime, self, snapshot);
+  const tradable = withStored(snapshot.inventory, near);
+  const offer = deps.want.length === 0 && deps.offer !== undefined ? deps.offer.map((item) => ({ item, count: carriedOf(tradable, item) })) : offerFrom(tradable, want);
+  const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer, ...(deps.terms !== undefined && { terms: deps.terms }) };
   // The intent reaches a line whichever way the talk starts: in the opening, or in her reply to a talk already open.
   talks.carryIntent(partner, intent);
   try {
-    const talk = (from: number) => socialise({ ...deps, since: from, openWaitMs: OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
+    const talk = (from: number) => socialise({ ...deps, since: from, openWaitMs: deps.openWaitMs ?? OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
     // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come is a miss like one who never let the bot ask; a model with nothing to say is neither.
     const noTalk = (talked: SkillResult & { status: "failed" }): SkillResult => {
       if (talked.reason === "did_not_come") asks.refused.missed(partner, want, now());

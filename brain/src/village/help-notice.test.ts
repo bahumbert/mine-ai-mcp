@@ -162,7 +162,7 @@ test("no notice for an order, an errand, a hand-off or a situation", async () =>
   const w = world();
   const step = get(["spruce_log", 8]);
   assert.equal(await notice(w, step, goal({ requester: "Steve" })), null, "order");
-  assert.equal(await notice(w, step, goal({ errand: { needId: "n9", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } })), null, "errand");
+  assert.equal(await notice(w, step, goal({ needErrand: { needId: "n9", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } })), null, "errand");
   assert.equal(await notice(w, step, goal({ handoff: { tradeId: "t1", partner: "Theo", kind: "give" } as unknown as NonNullable<Objective["handoff"]> })), null, "hand-off");
   const stack = [goal()];
   const situation = pushSituation(stack, { info: { kind: "night" }, order: null, told: false } as unknown as Parameters<typeof pushSituation>[1], "night", { kind: "done", summary: "" } as unknown as Parameters<typeof pushSituation>[3]);

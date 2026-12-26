@@ -24,6 +24,13 @@ export function madeText(made: MadeSoFar | null, doneSteps: number): string {
   return `carried ${carriedChange(made)} compared with the start; ${success}`;
 }
 
+/** How an objective ended, as its log, journal and narration name it: failed after a done step is `partly`. */
+export function endTexts(made: MadeSoFar | null, doneSteps: number, outcome: "done" | "failed", detail: string): { recorded: "done" | "failed" | "partly"; progress: string; reason: string; label: string } {
+  const recorded = outcome === "failed" && doneSteps >= 1 ? "partly" : outcome;
+  const progress = madeText(made, doneSteps), reason = recorded === "partly" ? `${JSON.stringify(detail)}; ${progress}` : JSON.stringify(detail);
+  return { recorded, progress, reason, label: recorded === "partly" ? "partly done" : recorded };
+}
+
 /** Sum all carried stacks by item name. */
 export function inventoryTotals(snapshot: BotSnapshot): Map<string, number> {
   const totals = new Map<string, number>();

@@ -5,9 +5,17 @@ import type { HurtBy } from "../runtime-client.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { Work } from "./work.ts";
 
-/** The situation a hurt raises: the attacker, how it hit, the hostiles beside it and its relation line. */
-export function hitSituation(hurt: HurtBy, relation: string | null): SituationInfo {
-  return { kind: "hit", cause: `${hurt.attacker} hit you`, raisedAt: monotonicNow(), hit: { attacker: hurt.attacker, direct: hurt.direct, kind: hurt.kind ?? null, near: hurt.near ?? [], relation } };
+/**
+ * The situation a hurt raises: the attacker, how it hit, the hostiles beside it, its relation line, and how often it hit
+ * inside the count window (`hits`, `minutes`).
+ */
+export function hitSituation(hurt: HurtBy, relation: string | null, hits: number, minutes: number): SituationInfo {
+  return { kind: "hit", cause: `${hurt.attacker} hit you`, raisedAt: monotonicNow(), hit: { attacker: hurt.attacker, direct: hurt.direct, kind: hurt.kind ?? null, near: hurt.near ?? [], relation, hits, minutes } };
+}
+
+/** `info` with the attacker's count read again: a hit's work is asked again after more hits, or after the window. */
+export function withRecentHits(info: SituationInfo, recentHits: (partner: string) => number): SituationInfo {
+  return info.hit === undefined ? info : { ...info, hit: { ...info.hit, hits: recentHits(info.hit.attacker) } };
 }
 
 function isHitFrom(info: SituationInfo, attacker: string): boolean {

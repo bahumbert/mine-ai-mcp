@@ -19,6 +19,12 @@ export function recipientTook(result: Readonly<Record<string, unknown>> | undefi
   return typeof counted === "number" ? counted : null;
 }
 
+/** The other players who picked up some of the toss (the action's `drop.recipient.takenByOthers`); empty when the result names none. */
+export function othersWhoTook(result: Readonly<Record<string, unknown>> | undefined): readonly string[] {
+  const names = ((result?.drop as { recipient?: { takenByOthers?: unknown } | null } | undefined)?.recipient)?.takenByOthers;
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+}
+
 /** Whether the recipient picked the toss up (the action's `drop.recipient.collected`); null when the result says nothing. */
 export function handedOver(result: Readonly<Record<string, unknown>> | undefined): boolean | null {
   const collected = ((result?.drop as { recipient?: { collected?: unknown } | null } | undefined)?.recipient)?.collected;

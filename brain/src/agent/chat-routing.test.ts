@@ -7,7 +7,7 @@ import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { ChatInput, HomeRecord } from "../mind.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
-import type { AnimalsRead } from "../runtime-client.ts";
+import type { AnimalsRead, PlayerMessage } from "../runtime-client.ts";
 import { cowsRead, FENCED, fencedRuntime, holdQueue, penMemory, PenReadRuntime, standAt, twoPens } from "./pen-census-fixtures.test.ts";
 import { chatPenLine, decideChat, decideHeard } from "./chat-routing.ts";
 import type { AgentOptions } from "../agent.ts";
@@ -20,7 +20,7 @@ import { newWork, type Work } from "./work.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, talkOptions } from "./agent-fixtures.test.ts";
+import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, heardOnce, talkOptions } from "./agent-fixtures.test.ts";
 import { ChestAsks } from "../relations/chest-asks.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import { requestLines } from "../relations/requests.ts";
@@ -310,7 +310,7 @@ test("a line after the burst window is a message of its own", async (t) => {
   assert.equal(chat.requests.length, 2);
 });
 
-test("a reply whose speaker said something since is dropped unspoken; the newest line is read with the older one in history", async (t) => {
+test("the yes to an order whose speaker said something since is dropped unspoken; the order is read again with the newest line", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, chat, events } = journaledAgent(t, runtime);
   const release = chat.hold();
@@ -327,10 +327,10 @@ test("a reply whose speaker said something since is dropped unspoken; the newest
   // One answer, to the latest state: the stale "On it!" was never spoken and nothing was taken on.
   assert.deepEqual(runtime.said, ["Stopping."]);
   assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /Steve to Ayla: "Ayla build a house"/u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /naming you from far away: "Ayla build a house Ayla no wait, stop"/u);
   assert.equal(agent.activity, "idle");
   assert.deepEqual(events.filter((event) => event.kind === "objective"), []);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla no wait, stop", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla build a house Ayla no wait, stop", false]]);
 });
 
 test("a nameless line right after a line to Ayla supersedes her pending reply", async (t) => {
@@ -349,7 +349,7 @@ test("a nameless line right after a line to Ayla supersedes her pending reply", 
   await until(() => runtime.said.length === 1);
   assert.deepEqual(runtime.said, ["Yes."]);
   assert.equal(chat.requests.length, 2);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["and feed them", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen and feed them", false]]);
 });
 
 test("a nameless line with no naming line in 60 s supersedes her pending reply", async (t) => {
@@ -359,7 +359,7 @@ test("a nameless line with no naming line in 60 s supersedes her pending reply",
   const { chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Tom") });
   chat.reply(
     { spoken_to: ["Tom"], say: "", route: "ignore", request: "" },
-    { spoken_to: ["Ayla"], say: "On it!", route: "talk", request: "" },
+    { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "breed the cows in your pen" },
     { spoken_to: ["Ayla"], say: "Yes.", route: "talk", request: "" },
   );
   // A line to Tom, then 61 s of nothing: the next nameless line follows no line to another character.
@@ -376,7 +376,7 @@ test("a nameless line with no naming line in 60 s supersedes her pending reply",
   await clock.settle(until(() => runtime.said.length === 1), 10_000);
   assert.deepEqual(runtime.said, ["Yes."]);
   assert.equal(chat.requests.length, 3);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").slice(1).map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["and feed them", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").slice(1).map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen and feed them", false]]);
 });
 
 test("a line naming Tom and Ayla together supersedes her pending reply", async (t) => {
@@ -395,7 +395,7 @@ test("a line naming Tom and Ayla together supersedes her pending reply", async (
   await until(() => runtime.said.length === 1);
   assert.deepEqual(runtime.said, ["Stopping."]);
   assert.equal(chat.requests.length, 2);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Tom and Ayla, stop", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen Tom and Ayla, stop", false]]);
 });
 
 test("a whisper from Steve naming Tom supersedes Ayla's pending reply", async (t) => {
@@ -414,7 +414,7 @@ test("a whisper from Steve naming Tom supersedes Ayla's pending reply", async (t
   await until(() => runtime.said.length === 1);
   assert.deepEqual(runtime.said, ["Yes."]);
   assert.equal(chat.requests.length, 2);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Tom, breed the cows in your pen", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen Tom, breed the cows in your pen", false]]);
 });
 
 test("a follow-up after a line to Tom, within 60 s, is read as Tom's and does not supersede Ayla's order", async (t) => {
@@ -478,6 +478,77 @@ test("a superseded stop still stops; only its line is dropped", async (t) => {
   assert.equal(agent.activity, "idle");
   await clock.advance(59_000);
   assert.equal(planner.requests.length, 1, "no new own objective while resting");
+});
+
+// A line spoken to her is not lost to another bot's chatter (plan 2026-12-23-relation-score-range-a7 Task 29).
+const AT_AYLA = { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "collect 16 oak_log" };
+
+/**
+ * Ayla in a talk with the bots Vex and Bruno and the player Steve: `line`'s chat call is held in the model until `meanwhile`
+ * is in the inbox, then answered with `reply`. Returns once the line is handled.
+ */
+async function heardWhileAnotherSpoke(t: Parameters<typeof agentFor>[0], line: ReturnType<typeof say> | PlayerMessage, reply: object, meanwhile: ReturnType<typeof say>) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Vex", position: { x: 2, y: 64, z: 0 } }, { username: "Bruno", position: { x: 4, y: 64, z: 0 } }] };
+  const events: BrainEvent[] = [];
+  const logs: string[] = [];
+  const built = agentFor(t, runtime, {}, talkOptions({ journal: (event) => events.push(event), log: (entry) => logs.push(entry) }));
+  const inbox = (built.agent as unknown as { inbox: { push(message: PlayerMessage): void } }).inbox;
+  for (const speaker of ["Vex", "Bruno", "Steve"]) {
+    built.chat.reply({ spoken_to: ["Ayla"], say: "Hi.", route: "talk", request: "" });
+    await built.agent.handle(say(speaker, "Ayla, hello"));
+  }
+  const release = built.chat.hold();
+  built.chat.reply(reply);
+  const handling = built.agent.handle(line, heardOnce(line));
+  await until(() => built.chat.requests.length === 4);
+  inbox.push(meanwhile);
+  release();
+  await handling;
+  const row = events.flatMap((event) => (event.kind === "chat" ? [event] : [])).at(-1)!;
+  return { ...built, runtime, events, logs, row, orders: takenOrders(events).map((event) => event.text) };
+}
+
+const SURVIVES_ANOTHER_BOT = [
+  { name: "a player's order naming her survives a bot's line meanwhile", line: say("Steve", "Ayla, get me 16 logs") },
+  { name: "a player's order holding her name in the words survives it too, unflagged by the server", line: say("Steve", "ayla get me 16 logs", false) },
+  { name: "a player's whisper survives it", line: { ...say("Steve", "get me 16 logs", false), channel: "whisper" as const } },
+  { name: "a bot's addressed request survives another bot's line", line: say("Vex", "Ayla, get me 16 logs") },
+] as const;
+for (const { name, line } of SURVIVES_ANOTHER_BOT) {
+  test(name, async (t) => {
+    const { row, orders } = await heardWhileAnotherSpoke(t, line, AT_AYLA, say("Bruno", "nice weather", false));
+    assert.deepEqual([row.superseded, orders], [false, ["collect 16 oak_log"]]);
+  });
+}
+
+test("a player's order is dropped by the player's own newer line, a stop included", async (t) => {
+  const { row, orders } = await heardWhileAnotherSpoke(t, say("Steve", "Ayla, get me 16 logs"), AT_AYLA, say("Steve", "Ayla, stop"));
+  assert.deepEqual([row.superseded, orders], [true, []]);
+});
+
+test("a bot's small talk spoken to her by name is answered though another spoke meanwhile", async (t) => {
+  const { row, runtime } = await heardWhileAnotherSpoke(t, say("Vex", "Ayla, how are you?"), { spoken_to: ["Ayla"], say: "Fine!", route: "talk", request: "" }, say("Bruno", "nice weather", false));
+  await until(() => runtime.said.includes("Fine!"));
+  assert.equal(row.superseded, false);
+});
+
+test("a line naming nobody, read as to her by the model alone, is dropped when another member spoke meanwhile", async (t) => {
+  const { row, orders, logs } = await heardWhileAnotherSpoke(t, say("Steve", "get me 16 logs", false), AT_AYLA, say("Vex", "sure", false));
+  assert.deepEqual([row.superseded, orders], [true, []]);
+  assert.ok(logs.includes("  superseded: something was said since, the reply is dropped"), logs.join("\n"));
+});
+
+test("a line naming nobody, read as to her by the model alone, is hers to take when no member spoke meanwhile", async (t) => {
+  const { row, orders } = await heardWhileAnotherSpoke(t, say("Steve", "get me 16 logs", false), AT_AYLA, say("Tom", "sure", false));
+  assert.deepEqual([row.superseded, orders], [false, ["collect 16 oak_log"]]);
+});
+
+test("a bot's request turned down in words survives another bot's line, and is said", async (t) => {
+  const no = { spoken_to: ["Ayla"], say: "No way.", route: "talk", request: "", type: "request" };
+  const { row, runtime } = await heardWhileAnotherSpoke(t, say("Vex", "Ayla, get me 16 logs"), no, say("Bruno", "nice weather", false));
+  await until(() => runtime.said.includes("No way."));
+  assert.equal(row.superseded, false);
 });
 
 test("another player's line does not supersede a reply", async (t) => {
@@ -1191,9 +1262,11 @@ test("an ask of a line left alone with no model call is not held against me", on
   assert.deepEqual(await theoLooksLate(chestBoard), { scores: [], logs: [UNREAD] });
 }));
 
-test("a yes whose line its speaker has spoken past still lends, and is not said", onClock(async (clock, scope) => {
+// Main's rule for a line its speaker has spoken past (ticket 27): the reply is not said, the line is read again with what
+// they added, and the answer counts at that reading.
+test("a yes whose line its speaker has spoken past is not said; the line is read again and that reading lends", onClock(async (clock, scope) => {
   const { runtime, chestBoard, chat, lines } = chestOwner(scope);
-  chat.reply(lendReply("yes"));
+  chat.reply(lendReply("yes"), lendReply("yes"));
   const release = chat.hold();
   runtime.inbox.push(askWhisper);
   await clockUntil(clock, () => chat.requests.length === 1);
@@ -1201,11 +1274,12 @@ test("a yes whose line its speaker has spoken past still lends, and is not said"
   // The poll empties the runtime's inbox as it takes the newer line.
   await clockUntil(clock, () => runtime.inbox.length === 0);
   release();
-  await clockUntil(clock, () => lines.some((line) => line.includes("superseded")));
+  await clockUntil(clock, () => lines.some((line) => line.includes("superseded")) && chestBoard.loansTo("Theo").length === 1);
   assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "lent");
-  assert.equal(chestBoard.loansTo("Theo").length, 1);
   await clock.advance(5_000);
-  assert.deepEqual(runtime.said, []);
+  assert.equal(chestBoard.loansTo("Theo").length, 1);
+  assert.equal(chat.requests.length, 2);
+  assert.equal(runtime.said.length, 1, "only the second reading's line");
 }));
 
 test("with relations off an ask step asks nobody: no bot could be answered", onClock(async (clock, scope) => {
@@ -1280,7 +1354,7 @@ function helperAgent(board: VillageBoard, name = "Ayla", extra: Partial<AgentOpt
 const theoWhisper = (message = "could you fetch me some spruce logs?") => ({ username: "Theo", channel: "whisper" as const, message, addressed: false });
 const helpReply = (help: "yes" | "no", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "Alright.", route: "talk", request: "", help, ...extra });
 /** The stack, bottom first: an errand by the id of its need, any other work by its text. */
-const onStack = (stack: readonly Work[]) => stack.map((work) => work.objective.errand?.needId ?? work.objective.text);
+const onStack = (stack: readonly Work[]) => stack.map((work) => work.objective.needErrand?.needId ?? work.objective.text);
 const promptOf = (chat: { readonly requests: readonly (readonly { readonly content: string }[])[] }, call: number) => chat.requests[call]?.[1]?.content ?? "";
 const heardAlone = (clock: FakeClock, bot: ReturnType<typeof helperAgent>, message: Parameters<typeof decideHeard>[1]) => clock.settle(decideHeard(bot.agent["chatHost"], message, undefined, 0, undefined, []), 10_000);
 const handled = (clock: FakeClock, bot: ReturnType<typeof helperAgent>, message: Parameters<Agent["handle"]>[0]) => clock.settle(bot.agent.handle(message), 10_000);
@@ -1319,7 +1393,7 @@ for (const route of ["ignore", "talk", "later", "act"] as const) {
     await handled(clock, bot, theoWhisper());
     assert.deepEqual(onStack(bot.stack), ["n1"]);
     const [work] = bot.stack;
-    assert.deepEqual([work?.objective.requester, work?.objective.purpose, work?.objective.errand], [null, "woodcutting", { needId: "n1", poster: "Theo", items: spruce }]);
+    assert.deepEqual([work?.objective.requester, work?.objective.purpose, work?.objective.needErrand], [null, "woodcutting", { needId: "n1", poster: "Theo", items: spruce }]);
     assert.deepEqual(journal.filter((line) => line.event === "need_taken").map((line) => [line.id, line.by]), [["n1", "Ayla"]]);
     assert.equal(bot.chat.requests.length, 1, "taken once, with no send-back");
     assert.equal(bot.runtime.said.length, route === "ignore" ? 0 : 1);
@@ -1402,7 +1476,7 @@ test("with two needs of one poster the call shows the newest, and a yes takes it
   assert.deepEqual([board.openNeed("Theo", "woodcutting")?.taker, board.openNeed("Theo", "farming")?.taker], [null, null]);
 }));
 
-const oldErrand = (): Work => newWork({ text: "an older errand", requester: null, purpose: "mining", errand: { needId: "old", poster: "Theo", items: [{ item: "coal", count: 8 }] } });
+const oldErrand = (): Work => newWork({ text: "an older errand", requester: null, purpose: "mining", needErrand: { needId: "old", poster: "Theo", items: [{ item: "coal", count: 8 }] } });
 const ownGoal = () => newWork({ text: "own goal", requester: null, purpose: "building" });
 const shelter = () => newWork({ text: "dig a shelter", requester: null, purpose: null }, null, { info: { kind: "night", cause: "night", raisedAt: 0 }, order: null, told: false });
 /** The work with a step running, as the work loop leaves it while its skill runs. */
@@ -1457,7 +1531,8 @@ test("a need's whisper read by the chat poll is taken even when a newer line sup
   await clockUntil(clock, () => logs.some((line) => line.startsWith("listening as")));
   const releaseWork = action.hold();
   const release = chat.hold();
-  chat.reply(helpReply("yes"), { spoken_to: ["Vex"], say: "", route: "ignore", request: "" });
+  // The newer line has the first one read again (ticket 27): the need is taken at that reading.
+  chat.reply(helpReply("yes"), helpReply("yes"));
   post(board, "n1");
   try {
     runtime.inbox.push(theoWhisper());
@@ -1633,23 +1708,24 @@ test("one reply that answers a need and a vote: both are applied", onClock(async
   assert.deepEqual([vb.counted, onStack(bot.stack), bot.runtime.said], [["Ayla yes"], ["n1"], []]);
 }));
 
-test("a vote's answer on a superseded line is still counted, once", onClock(async (clock, scope) => {
+test("a vote's answer on a superseded line is counted at the line's second reading, once", onClock(async (clock, scope) => {
   const vb = votingBoard();
   const runtime = new FakeRuntime();
   const logs: string[] = [];
   const { events, chat } = journaledAgent(scope, runtime, lovesWood("Ayla"), { villageBoard: vb.board, conversations: needTalk(), otherAgents: others("Theo"), log: (line) => logs.push(line) });
   await clockUntil(clock, () => logs.some((line) => line.startsWith("listening as")));
   const release = chat.hold();
-  chat.reply(voteReply("yes"), { spoken_to: ["Vex"], say: "", route: "ignore", request: "" });
+  chat.reply(voteReply("yes"), voteReply("yes"));
   vb.ask();
   runtime.inbox.push(theoAsks());
   await clockUntil(clock, () => chat.requests.length === 1);
   runtime.inbox.push(theoWhisper("please"));
   await clockUntil(clock, () => runtime.inbox.length === 0);
   release();
-  await clockUntil(clock, () => events.some((event) => event.kind === "chat" && event.superseded));
+  await clockUntil(clock, () => events.some((event) => event.kind === "chat" && event.superseded) && vb.counted.length === 1);
+  await clock.advance(5_000);
   assert.deepEqual(vb.counted, ["Ayla yes"]);
-  assert.deepEqual(runtime.said, []);
+  assert.equal(chat.requests.length, 2);
 }));
 
 test("a vote closed and a second opened during the chat call: the answer changes nothing", onClock(async (clock) => {

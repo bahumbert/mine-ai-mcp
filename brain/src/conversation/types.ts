@@ -14,8 +14,8 @@ export type ConversationMemory = Extract<Memory, { kind: "conversation" }>;
 export interface ConversationRelations {
   /** Each named member's record text, given to the gist call (which then also judges them). */
   readonly blocksFor: (names: readonly string[]) => readonly { readonly name: string; readonly block: string }[];
-  /** An opening line asked these names for something: each becomes an open request. */
-  readonly asked: (names: readonly string[], what: string, snapshot: BotSnapshot) => void;
+  /** An opening line, `line`, asked these names for something: each becomes an open request. */
+  readonly asked: (names: readonly string[], what: string, snapshot: BotSnapshot, line: string) => void;
   /** One line per nearby partner for an opening call. */
   readonly openingLines: (names: readonly string[]) => readonly string[];
   /** The gist's judgment of the members, once a gist call returned them. */
@@ -27,6 +27,8 @@ export interface ControllerDeps {
   readonly persona: Persona;
   readonly mind: Mind;
   readonly budget: ConversationBudget;
+  /** Whether a name is another bot's: only a bot's answer to her goodbye opens no new talk. Absent: every speaker is a player. */
+  readonly isAgent?: (name: string) => boolean;
   /** Whether the model queue has a free slot: openings and gists are skipped, never queued. */
   readonly modelFree: () => boolean;
   /** Resolves true once a model slot is free within `ms`, false on time-out or abort; absent: a gist does not wait. */
@@ -61,6 +63,8 @@ export interface OpenFacts {
   readonly lately: readonly string[];
   readonly lastFailed: OpeningInput["lastFailed"];
   readonly intent?: OpeningInput["intent"];
+  /** The opening line must be said: a talk going on with the partner ends for it. */
+  readonly takesOver?: true;
 }
 
 export interface Talk {

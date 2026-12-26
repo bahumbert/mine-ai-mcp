@@ -23,6 +23,13 @@ const coordinate = z.number().int().min(-30_000_000).max(30_000_000);
  */
 const ignoreClaims = z.boolean().optional();
 
+const MAX_WANTED_BACK = 80;
+/** What a `give_item` step wants from the player for the items; undefined when nothing, the word its usage line gives: a gift. */
+const wantedBack = z.string().nullish().transform((text) => {
+  const wanted = (text ?? "").trim().slice(0, MAX_WANTED_BACK);
+  return wanted === "" || wanted.toLowerCase() === "nothing" ? undefined : wanted;
+}).optional();
+
 /** The runtime's `collect_block` limit (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
 const MAX_COLLECT = 32;
 /** Blocks one `build` step lists as the materials of a house made of what is carried (the six structural parts). */
@@ -119,7 +126,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     for: minecraftId.optional(),
   }),
   z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), caves: z.enum(["avoid", "accept"]).optional(), ignore_claims: ignoreClaims }),
-  z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
+  z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1), in_return: wantedBack }),
   // Asks a bot of this brain for items out of its chest (spec 2026-12-23-collab-s2a-chests D3): the whisper `say` asks, the answer comes later.
   z.strictObject({
     skill: z.literal("ask_chest"),
@@ -398,7 +405,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "recover_items": return `{"skill":"recover_items"}  go to where you last died and pick up what you dropped there`;
     case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<id>"}  ("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore) walk that way past the edge of the land you know (4 chunks of 16 blocks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; get_items itself goes to a block you know of; sheep need only be in sight and get_items hunts their drops (zombie: a hunt step); for a biome such as plains, it stops once one is in reach); it does not set off toward water you have seen unless you carry a boat (it then crosses by boat); you stay where it ends, so fetch or build there, or go back`;
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
-    case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
+    case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>,"in_return":"<what you want for it, or nothing>"}  walk to the player and hand over items you carry`;
     case "ask_chest": return `{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<whisper>"}  ask them for items from their chest`;
     // No usage line: no prompt offers ask_help; the result that offers it gives its form (spec 2026-12-23-collab-s2b-needs D3).
     case "ask_help": return "";

@@ -5,7 +5,7 @@ import { registryNameSchema } from "../registry-name.js";
 
 export const DROP_ITEM = "drop_item" as const;
 export const DROP_ITEM_DESCRIPTION =
-  "Drop carried items on the ground, or hand them to a nearby player by walking to them first and tossing at their feet once they stand still (a player who keeps moving fails the hand-over with nothing tossed). " +
+  "Drop carried items on the ground, or hand them to a nearby player by walking to them first and tossing at their feet once they stand still, from a side where no other player can pick the items up (a player who keeps moving, or is crowded in, fails the hand-over with nothing tossed). " +
   "Each named item is tossed stack by stack, the most worn tool first, and verified gone from the inventory; a toss on the ground needs the bot standing on it or in water, else it is refused with nothing dropped. Worn armour and the off-hand are never " +
   "dropped, and the held item only with allow_equipped. With in_a_hole, dig a dry two-block-deep hole beside the bot " +
   "(excavating a wall opening underground when needed), verify the items landed below pickup height, then plug the hole " +
@@ -118,6 +118,8 @@ export const dropRecipientSchema = z.strictObject({
    * server is frozen or far behind), so nobody knows yet and the tossed items must not be given again.
    */
   settled: z.boolean(),
+  /** The other players the server announced picking up some of the toss (never the giver); absent when none did. */
+  takenByOthers: z.array(z.string()).optional(),
 });
 
 export const holeClosureSchema = z.strictObject({
@@ -163,6 +165,9 @@ export const dropItemAnnotations = {
 /** The code `drop_item` answers with when the recipient stands still where no floor in reach lets a toss rest at their feet (a ledge): nothing was tossed. */
 export const RECIPIENT_OUT_OF_REACH_CODE = "[DROP_RECIPIENT_OUT_OF_REACH]";
 
+/** The code `drop_item` answers with when other players stand so close to the recipient that they could pick the toss up: nothing was tossed. */
+export const RECIPIENT_CROWDED_CODE = "[DROP_RECIPIENT_CROWDED]";
+
 export const dropItemOutcomes = {
   notCarried: (item: string) => `[DROP_NOT_CARRIED] No ${item} is carried.`,
   worn: (item: string, slot: string, sourceSlot: number) =>
@@ -184,6 +189,8 @@ export const dropItemOutcomes = {
     `[DROP_RECIPIENT_MOVING] ${name} did not stand still within 2 blocks for ${seconds} s; nothing was tossed. Hand over again once they stop.`,
   recipientOutOfReach: (name: string, height: string, recipientIsAbove: boolean) =>
     `${RECIPIENT_OUT_OF_REACH_CODE} ${name} stands still ${height}, where I found no floor to toss from that lets an item rest at their feet; nothing was tossed. ${recipientIsAbove ? "Ask them to come down to my floor" : "Walk down to their floor first"}, then hand over again.`,
+  recipientCrowded: (name: string, others: readonly string[]) =>
+    `${RECIPIENT_CROWDED_CODE} ${others.length > 0 ? `${others.join(", ")} ${others.length === 1 ? "stands" : "stand"}` : "Other players stand"} so close to ${name} that they could pick the items up first, and I reached no side where only ${name} could; nothing was tossed. Hand over again once there is room around ${name}.`,
   groundUnavailable: (): string =>
     "[DROP_GROUND_UNAVAILABLE] The bot is neither standing on the ground nor in water, so it cannot walk off after a toss at its feet and would pick the items straight back up. Nothing was dropped. Get onto solid ground first (navigate), or drop in_a_hole once it can stand beside a pit.",
   incomplete: (failed: number, total: number, reasons: readonly string[] = []) =>

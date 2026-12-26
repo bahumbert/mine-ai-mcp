@@ -4,5 +4,6 @@
   "traits": ["warm", "talkative", "practical"],
   "preferences": { "loves": "cooking", "likes": "hunting", "dislikes": "digging", "hates": "exploring" },
   "style": "rustic",
-  "goal": "Keep a good camp: hunt, cook for your friends and build a cosy home in your own style."
+  "goal": "Keep a good camp: hunt, cook for your friends and build a cosy home in your own style.",
+  "temperament": { "trustfulness": "trusting" }
 }

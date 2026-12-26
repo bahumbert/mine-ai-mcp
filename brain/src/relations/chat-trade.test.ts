@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatDecision, ChatInput, TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
+import { LlmMind } from "../llm-mind.ts";
+import { FakeRuntime, ScriptedModel, testPersona, testScoring } from "../testing.ts";
 import { RelationBook } from "./book.ts";
-import { describeLacks, itemsYieldedBy, resendRefusedTrade } from "./chat-trade.ts";
+import { describeLacks, itemsYieldedBy, resendRefusedTrade, type RefusedTrade } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
 import { withTrade } from "./record.ts";
 import { agreeTrade, proposeTrade } from "./trade.ts";
@@ -28,8 +29,8 @@ const ok = (inventory: BotSnapshot["inventory"], theo: { x: number; y: number; z
 const give = (n: number): ChatDecision => ({ say: "ok", route: "talk", request: "", trade: { action: "propose", give: [{ item: "bread", count: n }], get: [{ item: "iron_ingot", count: 1 }], first: "me" } });
 const plain: ChatDecision = { say: "fine", route: "talk", request: "" };
 
-/** `trades`: kept in the book before the run; `speaker`: whose line the reply answers (Theo by default). */
-function refusal(first: ChatDecision, o: { chat: BotSnapshot; fresh: () => Promise<BotSnapshot>; second?: ChatDecision; signal?: AbortSignal; trades?: readonly Trade[]; speaker?: string; heardAt?: number }) {
+/** `trades`: kept in the book before the run; `speaker`: whose line the reply answers (Theo by default); `judge`: how the swap is judged (not at all by default). */
+function refusal(first: ChatDecision, o: { chat: BotSnapshot; fresh: () => Promise<BotSnapshot>; second?: ChatDecision; signal?: AbortSignal; trades?: readonly Trade[]; speaker?: string; heardAt?: number; judge?: RefusedTrade["judge"] }) {
   const logs: string[] = [];
   const asked: ChatInput[] = [];
   const book = new RelationBook({ save: async () => {}, remove: async () => {}, now: () => 0, log: () => {}, scoring: testScoring() });
@@ -38,7 +39,7 @@ function refusal(first: ChatDecision, o: { chat: BotSnapshot; fresh: () => Promi
   const input = { relations: { block: "b", tradeOn: true } } as unknown as ChatInput;
   const run = async () => {
     for (const trade of o.trades ?? []) await book.update(trade.partner, (r) => withTrade(r, trade));
-    return resendRefusedTrade({ mind, input, first, trades, speaker: o.speaker ?? "Theo", ...(o.heardAt !== undefined && { heardAt: o.heardAt }), snapshot: o.chat, fresh: o.fresh, signal: o.signal ?? new AbortController().signal, log: (line) => logs.push(line) });
+    return resendRefusedTrade({ mind, input, first, trades, speaker: o.speaker ?? "Theo", ...(o.heardAt !== undefined && { heardAt: o.heardAt }), snapshot: o.chat, fresh: o.fresh, ...(o.judge !== undefined && { judge: o.judge }), signal: o.signal ?? new AbortController().signal, log: (line) => logs.push(line) });
   };
   return { run, logs, asked };
 }
@@ -49,6 +50,41 @@ test("A1: the first reply's trade is checked on a snapshot read after the reply,
   assert.equal(decision.trade?.action, "propose", "the bread arrived during the call: accepted where the chat snapshot refuses");
   assert.equal(r.asked.length, 0);
 });
+
+// Plan a7 Task 41 step 4: the line was right, only the trade came from the gift question.
+test("a gift from the gift question that the checks refuse is dropped from the reply, and nothing is sent back", async () => {
+  const asked = (item: string): ChatDecision => ({ say: "Thanks!", route: "talk", request: "", tradeFromGiftQuestion: true, trade: { action: "accept", give: [], get: [{ item, count: 3 }], first: "them" } });
+  const refused = refusal(asked("no_such_item"), { chat: ok([]), fresh: async () => ok([]) });
+  const { decision } = await refused.run();
+  assert.deepEqual([decision.say, decision.trade, decision.tradeDropped], ["Thanks!", undefined, undefined]);
+  assert.equal(refused.asked.length, 0);
+  assert.match(refused.logs.join("\n"), /gift.*"no_such_item" is not a Minecraft item id/u);
+  const fine = refusal(asked("bread"), { chat: ok([]), fresh: async () => ok([]) });
+  assert.equal((await fine.run()).decision.trade?.get[0]?.item, "bread", "one the checks accept stays");
+});
+
+// Task review: "here is the bread for your dirt" with no dirt to give. The goods offered are that swap's payment, never a gift.
+for (const [what, give, get, asks] of [
+  ["a refused swap answered again draws no gift question: what was offered is its payment", [{ item: "dirt", count: 64 }], "bread", 0],
+  ["a refused gift answered again may still be asked about", [], "no_such_item", 1],
+] as const) {
+  test(what, async () => {
+    const persona = testPersona();
+    const talk = { spoken_to: [persona.username], route: "talk", request: "" };
+    const chat = new ScriptedModel("chat").reply(
+      { ...talk, say: "Deal!", trade: { action: "accept", give, get: [{ item: get, count: 3 }], first: "them" } },
+      { ...talk, say: "Sorry, I have none." }).giftReply({ gift: [{ item: "bread", count: 3 }] });
+    const mind = new LlmMind({ chat, action: chat, planner: chat });
+    const signal = new AbortController().signal;
+    const snapshot = ok([]);
+    const input: ChatInput = { persona, message: { username: "Theo", channel: "chat", message: `${persona.username}, here is the bread`, addressed: true }, history: [], snapshot, activity: "idle", places: [], areas: [], relations: { block: "", tradeOn: true } };
+    const book = new RelationBook({ save: async () => {}, remove: async () => {}, now: () => 0, log: () => {}, scoring: testScoring() });
+    const trades = new TradeController({ self: persona.username, persona, book, settings: persona.settings.relations, now: () => 0, wallNow: () => 0, takeHandoff: () => {}, journal: () => {}, log: () => {} });
+    const first = await mind.chat(input, signal);
+    const { decision } = await resendRefusedTrade({ mind, input, first, trades, speaker: "Theo", snapshot, fresh: async () => snapshot, signal, log: () => {} });
+    assert.deepEqual([chat.requests.length, chat.giftAsks.length, decision.trade?.get], [2, asks, asks === 0 ? undefined : [{ item: "bread", count: 3 }]]);
+  });
+}
 
 test("A1: the item given away during the call is refused on what is carried now", async () => {
   const r = refusal(give(5), { chat: ok([{ name: "bread", count: 10 }]), fresh: async () => ok([{ name: "bread", count: 0 }]), second: plain });
@@ -83,6 +119,85 @@ test("A1: a fresh read that fails leaves the chat snapshot to decide with one li
   await assert.rejects(refusal(give(5), { chat: ok([]), fresh: failing, signal: controller.signal }).run(), /status down/u);
 });
 
+// Ticket #27: the bots took 6 diamonds for 2 dirt; a yes to a swap is judged by the character before it counts.
+const BAG = ok([{ name: "diamond", count: 6 }]);
+const SWAP = { give: [{ item: "diamond", count: 6 }], get: [{ item: "dirt", count: 2 }], first: "me" as const };
+const yes = (over: Partial<TradeDecision> = {}): ChatDecision => ({ say: "Deal.", route: "act", request: "", trade: { action: "accept", ...SWAP, ...over } });
+/** A swap run whose judge answers `verdict` and keeps the terms it was asked about. */
+function judging(first: ChatDecision, verdict: "good" | "fair" | "bad" | Error, o: { second?: ChatDecision; trades?: readonly Trade[]; signal?: AbortSignal } = {}) {
+  const judged: Pick<TradeDecision, "give" | "get">[] = [];
+  const judge: RefusedTrade["judge"] = async ({ give: given, get }) => {
+    judged.push({ give: given, get });
+    if (verdict instanceof Error) throw verdict;
+    return { handOver: "very hard to find", receive: "lies everywhere", verdict };
+  };
+  return { ...refusal(first, { chat: BAG, fresh: async () => BAG, judge, ...o }), judged };
+}
+
+test("a yes to a swap the character judges bad goes back once with its own judgement, and its no stands", async () => {
+  const no: ChatDecision = { say: "No way.", route: "talk", request: "", trade: { action: "decline", ...SWAP } };
+  const r = judging(yes(), "bad", { second: no });
+  const { decision } = await r.run();
+  assert.deepEqual(r.judged, [{ give: SWAP.give, get: SWAP.get }]);
+  assert.equal(r.asked.length, 1);
+  assert.match(r.asked[0]?.relations?.block ?? "", /6 diamond \(very hard to find\).*2 dirt \(lies everywhere\).*bad/su);
+  assert.equal(decision.say, "No way.");
+  assert.equal(decision.trade?.action, "decline");
+});
+
+test("a swap judged good or fair is taken with no second reply", async () => {
+  for (const verdict of ["good", "fair"] as const) {
+    const r = judging(yes(), verdict);
+    assert.equal((await r.run()).decision.trade?.action, "accept");
+    assert.equal(r.judged.length, 1);
+    assert.equal(r.asked.length, 0);
+  }
+});
+
+test("a swap judged bad that the character still wants stands: the choice is its own", async () => {
+  const r = judging(yes(), "bad", { second: yes() });
+  assert.equal((await r.run()).decision.trade?.action, "accept");
+  assert.equal(r.judged.length, 1, "judged once");
+});
+
+test("a second reply's own new terms are judged too: bad ones are no offer, the line stands", async () => {
+  const counter = yes({ action: "propose", get: [{ item: "bread", count: 1 }] });
+  const bad = judging(yes(), "bad", { second: { ...counter, say: "Bread instead?" } });
+  const { decision } = await bad.run();
+  assert.deepEqual(bad.judged.map(({ get }) => get[0]?.item), ["dirt", "bread"]);
+  assert.equal(bad.asked.length, 1, "never sent back twice");
+  assert.deepEqual([decision.say, decision.trade, decision.tradeDropped], ["Bread instead?", undefined, true]);
+  // A trade the checks refused first was never judged: the second reply's is.
+  const refused = judging(yes({ give: [{ item: "diamond", count: 9 }] }), "bad", { second: yes() });
+  assert.equal((await refused.run()).decision.trade, undefined);
+  assert.equal(refused.judged.length, 1);
+});
+
+test("an answer that only leaves the bad swap out is no plain order to hand the items over", async () => {
+  const { decision } = await judging(yes(), "bad", { second: { say: "Hm, no.", route: "act", request: "give 6 diamond" } }).run();
+  assert.equal(decision.trade, undefined);
+  assert.equal(decision.tradeDropped, true);
+});
+
+test("a gift, a decline and a trade already made with the speaker are not judged", async () => {
+  const agreed = agreeTrade(null, { self: "Ayla", partner: "Theo", ...SWAP, now: 1 });
+  const proposed = proposeTrade({ self: "Ayla", partner: "Theo", ...SWAP, now: 1 });
+  for (const [first, trades] of [[yes({ get: [] }), []], [yes({ give: [] }), []], [yes({ action: "decline" }), []], [yes(), [agreed]], [yes(), [proposed]]] as const) {
+    const r = judging(first, "bad", { trades });
+    await r.run();
+    assert.equal(r.judged.length, 0, JSON.stringify([first.trade, trades.map((t) => t.state)]));
+  }
+});
+
+test("a judgement that fails leaves the trade as it is with one line logged, unless the run is aborted", async () => {
+  const r = judging(yes(), new Error("model down"));
+  assert.equal((await r.run()).decision.trade?.action, "accept");
+  assert.match(r.logs.join("\n"), /could not judge the swap: Error: model down/u);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(judging(yes(), new Error("aborted"), { signal: controller.signal }).run(), /aborted/u);
+});
+
 // Spec 2026-11-08-trading-p2-fixes D7b (plan Task 4.1): a reply that restates a trade of the book is neither sent back nor dropped.
 const COBBLESTONE_FOR_BREAD = { give: [{ item: "cobblestone", count: 8 }], get: [{ item: "bread", count: 4 }], first: "them" as const };
 const agreedWith = (partner: string): Trade => agreeTrade(null, { self: "Ayla", partner, ...COBBLESTONE_FOR_BREAD, now: 1 });
@@ -99,7 +214,8 @@ test("a reply re-stating the agreed trade is not sent back and drops no trade (s
   const { decision } = await r.run();
   assert.equal(r.asked.length, 0, "no second model call");
   assert.equal(decision.trade, undefined);
-  assert.equal(decision.tradeDropped, undefined, "a restatement is no refused trade: the order stays a plain line");
+  assert.equal(decision.tradeDropped, undefined, "a restatement is no refused trade: its order may be taken");
+  assert.deepEqual(decision.tradeRestated, { id: agreed.id, partner: "Theo", state: "agreed" });
   assert.equal(decision.route, "act");
   assert.equal(decision.request, "build a shelter");
   assert.equal(decision.work, "building");
@@ -113,6 +229,7 @@ test("a reply re-stating another partner's trade is not sent back when nothing i
   assert.equal(r.asked.length, 0);
   assert.equal(decision.trade, undefined);
   assert.equal(decision.tradeDropped, undefined);
+  assert.equal(decision.tradeRestated?.partner, "Tester");
 });
 
 test("another partner's terms the checks accept are a new trade", async () => {

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { dropItemResultSchema, viewStatusResultSchema } from "@aibengineering/mine-ai-mcp";
+import type { Bot } from "mineflayer";
 import type { ClientCompletion } from "mine-labs/client";
+import { withinItemPickupReach } from "../../../src/navigation/world/item-geometry.ts";
+import { isItemEntity } from "../../../src/world/item-pickup.ts";
 import { arenaCell } from "../arena/params.ts";
 import type { ArenaFrame } from "../arena/frame.ts";
 import { handOverRolesSchema, handOverRun, type HandOverRoles } from "./hand-over-roles.ts";
@@ -12,7 +15,7 @@ import { describeRest, pollWithinServerTicks, traceToss } from "./toss-trace.ts"
 const RECEIVER_LOOK_EVERY_PHYSICS_TICKS = 10;
 
 /** The refusal's codes: a giver that never gets a still recipient (`dropItemOutcomes.recipientMoving`), or one on a floor it cannot toss from (`recipientOutOfReach`), tosses nothing. */
-const REFUSAL_CODES = { moving: "[DROP_RECIPIENT_MOVING]", out_of_reach: "[DROP_RECIPIENT_OUT_OF_REACH]" } as const;
+const REFUSAL_CODES = { moving: "[DROP_RECIPIENT_MOVING]", out_of_reach: "[DROP_RECIPIENT_OUT_OF_REACH]", crowded: "[DROP_RECIPIENT_CROWDED]" } as const;
 
 const paramsIn = (arena: ArenaFrame) => z.strictObject({
   /** Places in the scenario's `players` list. */
@@ -31,8 +34,10 @@ const paramsIn = (arena: ArenaFrame) => z.strictObject({
    * a walk with no pause for the giver to catch it in: a navigate call ends with the bot standing still for a moment.
    */
   receiver_walk: z.strictObject({ legs: z.array(arenaCell(arena)).min(1), then: z.enum(["stand", "end"]) }).optional(),
-  /** `moving`: the giver must be refused with `[DROP_RECIPIENT_MOVING]` and toss nothing (the receiver never stands still); `out_of_reach`: with `[DROP_RECIPIENT_OUT_OF_REACH]` (the receiver stands still on a floor the giver cannot toss from). */
-  giver_expects: z.enum(["taken", "moving", "out_of_reach"]).default("taken"),
+  /** `moving`: the giver must be refused with `[DROP_RECIPIENT_MOVING]` and toss nothing (the receiver never stands still); `out_of_reach`: with `[DROP_RECIPIENT_OUT_OF_REACH]` (the receiver stands still on a floor the giver cannot toss from); `crowded`: with `[DROP_RECIPIENT_CROWDED]` (other players all around the receiver). */
+  giver_expects: z.enum(["taken", "moving", "out_of_reach", "crowded"]).default("taken"),
+  /** The giver fails when its toss came to rest in the pickup box of any player but the receiver, whoever then won it (a race the server's tick order decides). */
+  only_receiver_reaches: z.boolean().default(false),
   /** The giver logs `TOSS_TRACE` lines (its feet, velocity and look, the items near it, who collected one) from the `drop_item` call to 60 server ticks after its answer (`toss-trace.ts`). */
   trace: z.boolean().default(false),
   /** Physics ticks between two samples of the trace (5; 1 to see the ticks around the toss). */
@@ -53,9 +58,14 @@ export const run: ScenarioRun = handOverRun(paramsIn, give, receive);
 async function give(context: ScenarioContext, params: Params, roles: HandOverRoles): Promise<ClientCompletion> {
   // The first inventory item is in the hand; the toss is the point of the scenario, not the hand check.
   const toss = () => context.call("drop_item", { items: [{ item_name: params.item_name, count: params.count }], to_player: roles.receiver, allow_equipped: true });
+  using rest = watchRest(context.bot, params.item_name);
   const { value: output, lines } = params.trace
     ? await traceToss(context.bot, toss, params.trace_every_ticks)
     : { value: await toss(), lines: [] };
+  if (params.only_receiver_reaches) {
+    const failure = rest.failureFor(roles.receiver);
+    if (failure) return { status: "failed", detail: `${failure}; ${output.summary}` };
+  }
   if (params.measure) return { status: "succeeded", detail: [`TOSS_RESULT drop_item ${output.result.status}: ${output.summary}`, ...lines].join("\n") };
   if (params.giver_expects !== "taken") {
     const code = REFUSAL_CODES[params.giver_expects];
@@ -73,6 +83,27 @@ async function give(context: ScenarioContext, params: Params, roles: HandOverRol
   const left = whole ? null : await context.call("pick_up_items", { item: params.item_name, radius: 8 });
   if (left && left.result.status !== "succeeded") return { status: "failed", detail: `Could not pick the rest back up; ${left.summary}` };
   return { status: "succeeded", detail: output.summary };
+}
+
+/** Follows the item entities of `itemName` that appear from now on; `failureFor` says who besides the receiver (and the giver, who walks off) reaches the last place one was seen, or null. */
+function watchRest(bot: Bot, itemName: string): { failureFor(receiver: string): string | null } & Disposable {
+  const before = new Set(Object.values(bot.entities).filter(isItemEntity).map((entity) => entity.id));
+  let last: { x: number; y: number; z: number } | null = null;
+  const onTick = (): void => {
+    for (const entity of Object.values(bot.entities)) {
+      if (!before.has(entity.id) && isItemEntity(entity) && entity.getDroppedItem()?.name === itemName) last = { x: entity.position.x, y: entity.position.y, z: entity.position.z };
+    }
+  };
+  bot.on("physicsTick", onTick);
+  return {
+    failureFor(receiver) {
+      if (last === null) return `Never saw the tossed ${itemName}`;
+      const at = last;
+      const others = Object.values(bot.players).filter((player) => player.entity && player.entity !== bot.entity && player.username !== receiver && withinItemPickupReach(player.entity.position, { position: at, width: 0.25, height: 0.25 }));
+      return others.length === 0 ? null : `The toss rested at ${at.x.toFixed(2)} ${at.y.toFixed(2)} ${at.z.toFixed(2)}, in reach of ${others.map((player) => player.username).join(", ")}`;
+    },
+    [Symbol.dispose]: () => void bot.off("physicsTick", onTick),
+  };
 }
 
 /** The receiver walks to each leg in turn; the failure of the first leg it could not walk, or null. */
@@ -103,7 +134,7 @@ async function receive(context: ScenarioContext, params: Params): Promise<Client
       return held === 0 ? { status: "succeeded", detail: "Walked, holds none." } : { status: "failed", detail: `The receiver holds ${held} ${params.item_name}; nothing was to be tossed.` };
     }
   }
-  if (params.giver_expects === "out_of_reach") {
+  if (params.giver_expects === "out_of_reach" || params.giver_expects === "crowded") {
     // The giver is refused and tosses nothing: this receiver stays still on its floor through the giver's whole wait, then holds none.
     await waitServerTicks(context.bot, params.receiver_wait_ticks);
     const { held } = await seeHeld(context, params.item_name);

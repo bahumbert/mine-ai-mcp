@@ -3,12 +3,14 @@ import { sleepMs } from "../wall-timers.ts";
 import type { AgentOptions } from "../agent.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { ConversationController } from "../conversation/controller.ts";
-import { heardFarAway, lineDistance, noteNoPosition, type NoPositionSince } from "../conversation/state.ts";
+import { beyondTalkRange, heardFarAway, lineDistance, noteNoPosition, type NoPositionSince } from "../conversation/state.ts";
 import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, KnownPlace } from "../mind.ts";
+import { shownOrder } from "../chat-place.ts";
+import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { lendOnly } from "../relations/chest-asks.ts";
 import type { ChestAsk } from "../relations/chest-board.ts";
@@ -25,6 +27,7 @@ import { answerOnly } from "../village/answer-line.ts";
 import type { VillageController } from "../village/controller.ts";
 import { asksMe, helpOnly, shownNeed, type HelpHost, type ShownNeed } from "../village/help.ts";
 import { asksMyVote, shownVote, voteOnly } from "../village/voter.ts";
+import type { Work } from "./work.ts";
 
 /** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
 const CHAT_PEN_WAIT_MS = 2_000;
@@ -75,7 +78,7 @@ export interface TalkState {
 /** What the chat routing reads from the agent it belongs to. `runSignal` is a getter: `Agent.run` replaces the signal at start. */
 export interface ChatRoutingHost {
   readonly options: AgentOptions;
-  readonly history: readonly ChatLine[];
+  readonly history: ChatLine[];
   readonly inbox: Inbox;
   /** Her own areas and the other bots' near `snapshot` (the list the model reads). */
   areasToShow(snapshot: BotSnapshot): Promise<readonly ProtectedArea[]>;
@@ -89,6 +92,7 @@ export interface ChatRoutingHost {
   readonly village?: VillageController | null;
   /** What it reads of its village's needs (`village/help.ts`); absent without a village board or relations. */
   readonly help?: HelpHost;
+  readonly stack: readonly Work[];
   readonly state: TalkState;
   readonly whoWasNamed: WhoWasNamed;
   /** When each player (lower case) last said anything. */
@@ -117,7 +121,7 @@ export interface ChatRoutingHost {
 /** Wall time between tries of a chat line while the body is away: a restart is a host process, not server-paced (restarts took 12-30 s in run 3). */
 export const CHAT_BODY_WAIT_MS = 5_000;
 
-/** Why a line that failed to be answered is dropped now (its speaker spoke since, or it is older than CHAT_RETRY_MS), else null: it is asked again. */
+/** Why a line the body was away for is dropped now (its speaker spoke since, or it is older than CHAT_RETRY_MS), else null: it is asked again. */
 function staleReason(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number): string | null {
   if (heard !== undefined && host.inbox.superseded(message.username, heard.seq)) return "its speaker said something since";
   return monotonicNow() - heardAt >= CHAT_RETRY_MS ? "no answer in time" : null;
@@ -126,19 +130,20 @@ function staleReason(host: ChatRoutingHost, message: PlayerMessage, heard: Heard
 /**
  * Waits out one failure the chat tier asks again: a model outage (its wait is `modelFailed`'s), or a body that is away
  * (a try each CHAT_BODY_WAIT_MS, its wait logged once per line through `bodyWait`). True to ask the line again; false
- * when it is dropped (logged here).
+ * when it is dropped or, in a model outage, left for its speaker's newer lines ({@link leftForNewerLines}); logged here.
  */
 async function waitToAskAgain(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, error: unknown, bodyWait: { logged: boolean }): Promise<boolean> {
-  const reason = staleReason(host, message, heard, heardAt);
   if (error instanceof ModelUnavailable) {
     const delay = host.modelFailed(error);
-    if (reason !== null) {
-      host.options.log(`chat tier unavailable, "${message.message}" dropped (${reason}): ${error.message}`);
+    if (leftForNewerLines(host, message, heard, error)) return false;
+    if (monotonicNow() - heardAt >= CHAT_RETRY_MS) {
+      host.options.log(`chat tier unavailable, "${message.message}" dropped (no answer in time): ${error.message}`);
       return false;
     }
     await sleepMs(delay, host.runSignal()).catch(() => undefined);
     return !host.runSignal().aborted;
   }
+  const reason = staleReason(host, message, heard, heardAt);
   if (reason !== null) {
     host.options.log(`body away, "${message.message}" dropped (${reason})`);
     return false;
@@ -171,6 +176,11 @@ export function isOtherAgent(host: ChatRoutingHost, name: string): boolean {
   return host.options.otherAgents.names().some((other) => other.toLowerCase() === name.toLowerCase());
 }
 
+/** What each order on the stack from `speaker` (any case) asks: as stored, and without its place words, so a restatement naming no place is that order and another place is a new one. */
+export function orderTextsOf(stack: readonly Work[], speaker: string): string[] {
+  return stack.filter(({ objective }) => objective.requester?.toLowerCase() === speaker.toLowerCase()).flatMap(({ objective }) => [objective.text, shownOrder(objective, true)]);
+}
+
 /** The characters and players a line holds as words (not its speaker), as spelled in the game. */
 export function namedIn(host: ChatRoutingHost, message: PlayerMessage): string[] {
   const { persona, otherAgents, knownNames } = host.options;
@@ -183,11 +193,27 @@ export function namedIn(host: ChatRoutingHost, message: PlayerMessage): string[]
   });
 }
 
+/** How far talk goes: what the server carries (Localized Chat), else the persona's own talk distance. */
+function talkRangeOf(host: ChatRoutingHost): number {
+  return host.options.localizedChat?.range ?? host.options.persona.settings.conversation.stayingDistance;
+}
+
 /** Whether a player's line came from within talk range: its distance, else where the last look put them. */
 function withinTalkRange(host: ChatRoutingHost, message: PlayerMessage): boolean {
-  const range = host.options.localizedChat?.range ?? host.options.persona.settings.conversation.stayingDistance;
   const distance = lineDistance(message, host.state.lastLook);
-  return distance !== undefined && distance <= range;
+  return distance !== undefined && distance <= talkRangeOf(host);
+}
+
+/** Who the last look puts beyond talk range; the speaker of a whisper never is, and one whose line carries its distance is judged by it. */
+function farFrom(host: ChatRoutingHost, message: PlayerMessage): (name: string) => boolean {
+  const range = talkRangeOf(host);
+  return (name) => {
+    if (name.toLowerCase() === message.username.toLowerCase()) {
+      if (message.channel === "whisper") return false;
+      if (message.distance !== undefined) return message.distance > range;
+    }
+    return beyondTalkRange(name, host.state.lastLook, host.state.noPositionSince, range, monotonicNow());
+  };
 }
 
 /**
@@ -195,11 +221,12 @@ function withinTalkRange(host: ChatRoutingHost, message: PlayerMessage): boolean
  * agent is heard only inside a conversation: a member of it, or a line naming this character or a member (an opening
  * or a join, see {@link AgentOptions.otherAgents}).
  */
-function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly string[]): boolean {
+function hears(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, named: readonly string[]): boolean {
   const speaker = message.username.toLowerCase();
   const agent = isOtherAgent(host, message.username);
-  // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by.
-  host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
+  // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by. A line read again was looked at then, and the talk holds its first part already.
+  const again = heard?.readAgain === true;
+  if (!again) host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
   // The answer to an offer comes by whisper, naming nobody: it is heard, and joins no conversation (collaboration S1). A
   // proposing whisper that names me opens a talk with its speaker when I am in none (plan 2026-12-23-collab-s1-move-in
   // Task 5g); in a talk with another bot it stays as it was.
@@ -210,16 +237,45 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly st
   // So is the whisper of a bot that asks for items out of my chest, asks me to fetch some, or asks my vote: it joins a
   // conversation only when it names me (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5 and -s4-votes D3).
   if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username)) && !namesMe) return true;
-  host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message));
+  host.talks?.heard(message.username, again ? heard.lastLine : message.message, named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }
 
-/** Whether the message's speaker went on, or in a conversation any member spoke, since it was taken (its reply answers a state that is gone). */
-export function supersededBy(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined): boolean {
-  if (heard === undefined) return false;
-  const self = host.options.persona.username.toLowerCase();
-  const members = host.talks?.current?.members.filter((name) => name.toLowerCase() !== self) ?? [];
-  return host.inbox.superseded(message.username, heard.seq) || host.inbox.spokeSince(members, heard.seq);
+/**
+ * What becomes of a reply that is ready: `say` it; `drop` it (a stop word came since, or another member answered a line
+ * that did not name her); or read the line `again` with what its speaker added since. A plain answer to a person is said
+ * all the same: it was asked for, and what they said next is answered after it. So is a line read again once already. A
+ * stop is acted on at once whatever its line becomes; a request it carries is read again with the rest.
+ */
+export function replyFate(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, decision: ChatDecision, named: readonly string[]): "say" | "drop" | "again" {
+  if (heard === undefined) return "say";
+  const { inbox } = host;
+  const [self, speaker] = [host.options.persona.username.toLowerCase(), message.username.toLowerCase()];
+  if (inbox.stoppedSince(speaker, heard.seq)) return "drop";
+  const toHer = message.addressed || message.channel === "whisper" || named.some((name) => name.toLowerCase() === self);
+  const others = host.talks?.current?.members.filter((name) => ![self, speaker].includes(name.toLowerCase())) ?? [];
+  if (!toHer && inbox.spokeSince(others, heard.seq)) return "drop";
+  if (!inbox.wentOn(speaker, heard.seq) || heard.readAgain === true) return "say";
+  if (decision.route === "stop") return decision.request.trim() === "" ? "drop" : "again";
+  if (decision.route === "ignore") return "drop";
+  return decision.route === "talk" && decision.trade === undefined && !isOtherAgent(host, message.username) ? "say" : "again";
+}
+
+/** Puts a line back in front of what its speaker said since: it leaves the history, where the joined message brings it back. False when nothing of theirs waits any more: the line is not read again. */
+export function readAgain(host: ChatRoutingHost, heard: Heard): boolean {
+  if (!host.inbox.putBack(heard)) return false;
+  const at = host.history.findLastIndex((line) => line.speaker === heard.message.username && line.text === heard.message.message);
+  if (at !== -1) host.history.splice(at, 1);
+  return true;
+}
+
+/** The model server gave no answer about a line: whether to give the line up for now, because its speaker went on (it is read again with what they said, unless a stop word came). */
+function leftForNewerLines(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, error: ModelUnavailable): boolean {
+  if (heard === undefined || heard.readAgain === true || !host.inbox.wentOn(message.username, heard.seq)) return false;
+  const stopped = host.inbox.stoppedSince(message.username, heard.seq);
+  host.options.log(`chat tier unavailable, "${message.message}" ${stopped ? "dropped (a stop word came since)" : "is read again with what its speaker said since"}: ${error.message}`);
+  if (!stopped) readAgain(host, heard);
+  return true;
 }
 
 /**
@@ -252,7 +308,7 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
   const release = host.inbox.hold(message.username);
   const call = { made: false };
   try {
-    if (!hears(host, message, named)) return null;
+    if (!hears(host, message, heard, named)) return null;
     if (!(await conversationGate(host, message, heard, named))) return null;
     const chat = await decideChat(host, message, heard, heardAt, talkedTo, call);
     // Marked before the release below: the waiting hold must not end before the mark, or the request expires unheard.
@@ -266,13 +322,65 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
   }
 }
 
+/** A reply once its trades were checked; `checked`: the world its own trade was last checked on. */
+type CheckedReply = Pick<HeardDecision, "decision" | "checked">;
+
+/**
+ * The chat tier's first answer as it goes on: its trades checked, then its order weighed. An answer to a chest ask, need,
+ * vote or move takes on no order or trade of its own, and a second answer (a refused trade's line, a weighed order) is
+ * held to the same.
+ */
+async function checkedReply(host: ChatRoutingHost, first: ChatDecision, input: ChatInput, village: ChatInput["village"], heard: Heard | undefined, heardAt: number): Promise<CheckedReply> {
+  const { log } = host.options;
+  const speaker = input.message.username;
+  const answersOnly = (reply: ChatDecision): ChatDecision => voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), speaker, log), speaker, log), input, speaker, log);
+  const traded = await withTradesChecked(host, answersOnly(first), input, heardAt);
+  const weighed = await withOrderWeighed(host, { ...traded, decision: answersOnly(traded.decision) }, input, heard, heardAt);
+  return { ...weighed, decision: answersOnly(weighed.decision) };
+}
+
+/**
+ * The checked reply with the risk of its order weighed: after the trade checks, which may turn a trade into a plain order;
+ * a reply that will not be said is not weighed. A second answer has its trade or errand checked as the first one's was; it
+ * is not weighed again, and a stop stays one.
+ */
+async function withOrderWeighed(host: ChatRoutingHost, reply: CheckedReply, input: ChatInput, heard: Heard | undefined, heardAt: number): Promise<CheckedReply> {
+  const { decision } = reply;
+  if (replyFate(host, input.message, heard, decision, namedIn(host, input.message)) !== "say") return reply;
+  const { mind, log } = host.options;
+  const weighed = await withRiskWeighed(decision, input, { mind, log, signal: host.runSignal() });
+  if (weighed === decision) return reply;
+  const second = await withTradesChecked(host, weighed, input, heardAt);
+  return { ...reply, ...second, decision: weighed.route === "stop" ? withStopKept(second.decision) : second.decision };
+}
+
+/** `tradesChecked`; a stop whose check fails is kept, with nothing it takes on: what they want ended ends. Any other reply's failure is the caller's. */
+async function withTradesChecked(host: ChatRoutingHost, reply: ChatDecision, input: ChatInput, heardAt: number): Promise<CheckedReply> {
+  return await tradesChecked(host, reply, input, heardAt).catch((error: unknown): CheckedReply => {
+    if (reply.route !== "stop" || host.runSignal().aborted) throw error;
+    host.options.log(`  its trade could not be checked: the stop is kept, nothing it takes on is (${String(error)})`);
+    const { trade: _trade, errand: _errand, ...stop } = reply;
+    return { decision: { ...stop, request: "" } };
+  });
+}
+
+/** A reply as its trades stand: an answer to an offer read out of its words, a swap it is sent to make judged, its own trade checked on the world as it is now. */
+async function tradesChecked({ relations, runSignal }: ChatRoutingHost, reply: ChatDecision, input: ChatInput, heardAt: number): Promise<CheckedReply> {
+  if (relations === null) return { decision: reply };
+  const signal = runSignal();
+  const decision = await relations.withErrandJudged(await relations.withSpokenAnswer(reply, input, signal), input, signal);
+  if (decision.trade === undefined) return { decision };
+  const traded = await relations.checkedTrade(decision, input, { speaker: input.message.username, heardAt: wallTimeOf(heardAt), snapshot: input.snapshot, signal });
+  return { decision: traded.decision, checked: traded.snapshot };
+}
+
 /**
  * The chat tier's decision about `message` (a trade in it checked), with the snapshot and conversation it was made
  * in, or null when there is none to act on. A model server that does not answer is waited for and asked again while
- * the line is under {@link CHAT_RETRY_MS} old and its speaker has said nothing since (a stale reply is dropped unspoken
- * anyway). A body that is away (stopped, its session lost, or restarted: {@link bodyAway}) is waited for the same way,
- * a try each {@link CHAT_BODY_WAIT_MS}, and logged once when the wait starts; a stop of the agent ends either wait at
- * once. Any other failure drops the line, as it always did.
+ * the line is under {@link CHAT_RETRY_MS} old and its speaker has said nothing since (then it is read again with the newer
+ * lines). A body that is away (stopped, its session lost, or restarted: {@link bodyAway}) is waited for too, a try each
+ * {@link CHAT_BODY_WAIT_MS}, and logged once when the wait starts; a line its speaker followed up meanwhile is dropped
+ * there. A stop of the agent ends either wait at once. Any other failure drops the line, as it always did.
  */
 export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, talkedTo: { name: string; secondsAgo: number } | undefined, call: { made: boolean } = { made: false }): Promise<HeardDecision | null> {
   const { persona, mind, log, runtime } = host.options;
@@ -281,6 +389,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
   for (;;) {
     try {
       const snapshot = await runtime.status();
+      host.relations?.trades.saw(snapshot);
       state.onlineNames = snapshot.players.map((player) => player.username);
       noteNoPosition(state.noPositionSince, snapshot.players, monotonicNow());
       const conversation = host.talks?.facts();
@@ -289,6 +398,8 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const distance = lineDistance(message, snapshot);
       const heardMessage = message.channel === "chat" && message.distance === undefined && distance !== undefined ? { ...message, distance } : message;
       const farAway = message.channel === "chat" && heardFarAway(message, snapshot, state.noPositionSince, monotonicNow());
+      // A speaker not in the player list (a spectator, one who just left) is told as far, but their line stays open to her.
+      const beyondTalk = message.channel === "chat" && (distance === undefined ? beyondTalkRange(message.username, snapshot, state.noPositionSince, talkRangeOf(host), monotonicNow()) : distance > talkRangeOf(host));
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
@@ -297,16 +408,13 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const chest = await host.relations?.chests?.shown(message.username, snapshot);
       const need = shownNeed(host.help, message.username, persona.preferences);
       const vote = shownVote(host.help, host.relations, message.username);
-      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage,...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, village?.offered === true || vote !== undefined) }), ...(village !== undefined && { village }) };
+      const ownStock = await host.relations?.ownStock(snapshot);
+      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined) }), ...(village !== undefined && { village }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
-      let decision = await mind.chat(input, host.runSignal());
-      call.made = decision.asked !== false;
+      const first = await mind.chat(input, host.runSignal());
+      call.made = first.asked !== false;
       if (call.made) host.relations?.chests?.heard(chest?.ask);
-      const answersOnly = (reply: typeof decision) => voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), message.username, log), message.username, log), input, message.username, log);
-      decision = answersOnly(decision);
-      let checked: BotSnapshot | undefined;
-      if (host.relations !== null && decision.trade !== undefined) ({ decision, snapshot: checked } = await host.relations.checkedTrade(decision, input, { speaker: message.username, heardAt: wallTimeOf(heardAt), snapshot, signal: host.runSignal() }));
-      decision = answersOnly(decision); // a refused trade's line is asked again: the second reply answers as the first one does
+      const { decision, checked } = await checkedReply(host, first, input, village, heard, heardAt);
       host.resetModelFailures();
       return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }), ...(vote !== undefined && { seenVoteId: vote.id }) };
     } catch (error) {
@@ -328,10 +436,12 @@ export function takeMessage(host: ChatRoutingHost, message: PlayerMessage): bool
   host.lastHeard.set(message.username.toLowerCase(), monotonicNow());
   host.relations?.trades.heardLine(message.username, Date.now(), message.distance ?? null);
   // Only a line spoken to me answers an ask (owner 2026-10-29); the ones the code cannot tell are read by the chat tier (decideHeard).
-  if (lineIsToMe(message, { self: persona.username.toLowerCase(), isMember: host.talks?.isMember(message.username) === true, named: namedIn(host, message) })) host.relations?.heardFrom(message.username);
+  const [self, named] = [persona.username.toLowerCase(), namedIn(host, message)];
+  if (lineIsToMe(message, { self, isMember: host.talks?.isMember(message.username) === true, named }))host.relations?.heardFrom(message.username);
   if (message.channel === "chat") everyone?.heard(message.username, message.message, persona.username, message.distance ?? null);
   stopAtOnceOnStopWord(host, message);
-  host.inbox.push(message);
+  const toHer = message.addressed || message.channel === "whisper" || named.some((name) => name.toLowerCase() === self);
+  host.inbox.push(message, toHer ? "her" : named.length > 0 ? "others" : undefined);
   return true;
 }
 
