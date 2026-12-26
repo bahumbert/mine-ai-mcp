@@ -70,7 +70,8 @@ export async function doorwayNeeds(context: ShelterContext, doorway: readonly Do
   const { inventory } = await context.runtime.status();
   const data = await context.runtime.blockKinds(kinds.map(({ name }) => name));
   // What each block drops when broken (the game's loot tables): glass and leaves give no copy of themselves.
-  const drops = await context.runtime.blockDrops(kinds.map(({ name }) => name));
+  // It only orders the blocks: a failed read leaves them as carried, and the doorway is shut all the same.
+  const drops = await context.runtime.blockDrops(kinds.map(({ name }) => name)).catch((): Readonly<Record<string, readonly string[]>> => ({}));
   const dropping = (kind: { name: string }) => drops[kind.name]?.includes(kind.name) === true && dropsWhenDug(data[kind.name], inventory);
   const ordered = [...kinds.filter(dropping), ...kinds.filter((kind) => !dropping(kind))];
   const blocks = ordered.flatMap(({ name, count }) => Array<string>(Math.max(0, Math.min(count, doorway.length))).fill(name));

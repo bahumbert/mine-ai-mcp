@@ -359,7 +359,7 @@ export class GameFacts {
       if (activity === undefined) {
         const how = await obtainedBy(this.runtime, item);
         activity = how.way === "gather"
-          ? gatheringActivity(how.block, { tags: await this.tagsOf([how.block]), hostile: new Set(), foods: this.foods })
+          ? gatheringActivity(how.block, { tags: await this.tagsOf([how.block]) })
           : how.way === "craft" || how.way === "smelt" ? "crafting" : how.way === "farm" ? "farming" : how.way === "hunt" ? "hunting" : null;
         itemActivities.set(item, activity);
       }

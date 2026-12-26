@@ -56,7 +56,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const chat = await decideHeard(host, message, heard, heardAt, talkedTo, named);
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
-  const { decision, snapshot, checked, conversation, seenOfferId } = chat;
+  const { decision, snapshot, checked, talkId, seenOfferId } = chat;
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
   // Its speaker went on while the model thought: what they asked may have changed (spec 2026-10-09-chat-handling, A), but it is never left unanswered (ticket 27).
   const fate = replyFate(host, message, heard, decision, named);
@@ -76,7 +76,6 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const overtaken = !superseded && overtakenByHandOver(host, chat);
   const lineDecision = superseded ? decision : host.relations?.withoutRestatement(decision, message.username, seen.heardAt) ?? decision;
   const unspoken = !superseded && isTurnedDownYes(host, message.username, lineDecision);
-  const talkId = conversation === undefined ? undefined : host.talks?.current?.id;
   host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(overtaken && { overtaken }), ...(unspoken && { unspoken }), ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
   if (fate !== "say") {
     const kept = await dropSuperseded(host, decision, fate, message.username, snapshot, seen);
@@ -92,7 +91,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   }
   if (routed === "ignore") return;
   if (overtaken) {
-    dropOvertaken(host, decision, message.username, conversation !== undefined);
+    dropOvertaken(host, decision, message.username, talkId);
     return tellAskerOfTalkedNo(host, message, lineDecision);
   }
   // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.
@@ -108,7 +107,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const tradeId = lineDecision.trade === undefined ? null : await host.relations?.decided(lineDecision, message.username, snapshot, { ...seen, asked: routed === "act" || routed === "later" }) ?? null;
   // A trade proposed to the bot (or agreed with it) ends the pause of its own trading objectives.
   if (tradeId !== null) host.asks.resume();
-  if (conversation !== undefined) spokeInConversation(host, spoken, message.username);
+  spokeInConversation(host, spoken, message.username, talkId);
   // A stop word came during the trade decision: the order is not taken (the stop route below still stops). Anything else they said since is read next: the yes was said, so it holds.
   if ((routed === "act" || routed === "later") && heard !== undefined && host.inbox.stoppedSince(message.username, heard.seq)) return void log("  superseded during the trade decision: no order taken");
   // A stop ends the speaker's work and the character's own goals only, the other players' queued orders stay, with or
@@ -172,9 +171,9 @@ function overtakenByHandOver(host: HandleHost, { decision, handMark }: HeardDeci
 }
 
 /** The overtaken line is not said; a goodbye it carried still ends the talk. */
-function dropOvertaken(host: HandleHost, decision: ChatDecision, speaker: string, inTalk: boolean): void {
+function dropOvertaken(host: HandleHost, decision: ChatDecision, speaker: string, talkId: string | undefined): void {
   host.options.log(`  overtaken: a hand-over with ${speaker} moved while the model thought; the line is dropped`);
-  if (inTalk) spokeInConversation(host, { say: "", close: decision.close === true }, speaker);
+  spokeInConversation(host, { say: "", close: decision.close === true }, speaker, talkId);
 }
 
 /**
@@ -274,10 +273,12 @@ function openRequestsOnceSaid(host: HandleHost, said: Promise<void>, decision: C
 }
 
 /**
- * Her line in a conversation counts in it; a goodbye (or a line after the cap) ends it. It carries a trade ask to a
+ * Her line in a conversation counts in it, the talk `talkId` it was written in: one that ended or was replaced while
+ * the model thought gets none of it. A goodbye (or a line after the cap) ends it. It carries a trade ask to a
  * partner when its reply proposes a trade to them or names them among those it asks: read from its fields, never its words.
  */
-function spokeInConversation(host: HandleHost, decision: Pick<ChatDecision, "say" | "close" | "trade" | "asksOf">, answering: string): void {
+function spokeInConversation(host: HandleHost, decision: Pick<ChatDecision, "say" | "close" | "trade" | "asksOf">, answering: string, talkId: string | undefined): void {
+  if (talkId === undefined || host.talks?.current?.id !== talkId) return;
   const asks = (partner: string): boolean => {
     const name = partner.toLowerCase();
     return (decision.trade?.action === "propose" && answering.toLowerCase() === name) || (decision.asksOf ?? []).some((asked) => asked.toLowerCase() === name);

@@ -1,13 +1,14 @@
 /**
- * The side an open door's panel stands along, and the movements that panel bars (plan 2026-12-24-door-first-a2, Task 10).
+ * The side an open door's panel stands along, the movements that panel bars, and the panel tops that are no floor (plan
+ * 2026-12-24-door-first-a2, Tasks 10 and 11).
  *
  * An open door's panel is a thin box on one side of its cell (`block-geometry.ts` `isOpenablePanel`). A body cannot
  * cross the side the panel stands on: it would walk into the panel. These helpers read the box and the traits only,
  * never a block name, so a door and a fence gate, both `openable`, are judged by the same geometry. A trapdoor and an
- * iron door are not `openable` (`mineflayer/world.ts`), so no panel rule sees them.
+ * iron door are not `openable` (`mineflayer/world.ts`), so no side rule sees them; `isPanelTop` does.
  */
 import type { MovementGenerationContext } from "./catalogue.js";
-import { isHeadPassable, isOpenablePanel, isPassable } from "../world/block-geometry.js";
+import { GEOMETRY_FULL_CUBE, GEOMETRY_STANDABLE_TOP, isHeadPassable, isOpenablePanel, isPassable, isSafeSupport, isThin } from "../world/block-geometry.js";
 import type { BlockObservation, BlockPosition, CollisionBox } from "../world/world.js";
 
 /** The cells a panel rule reads: the expansion's view of the world. */
@@ -22,6 +23,32 @@ function boxOnSide(box: CollisionBox, dx: number, dz: number): boolean {
   if (dz === -1) return box.minZ === 0 && box.maxZ < 0.5 && box.minX === 0 && box.maxX === 1;
   if (dz === 1) return box.maxZ === 1 && box.minZ > 0.5 && box.minX === 0 && box.maxX === 1;
   return false;
+}
+
+/** Whether the box reaches under a body 0.6 wide standing at the middle of the cell. */
+function underCentredBody(box: CollisionBox): boolean {
+  return box.minX < 0.8 && box.maxX > 0.2 && box.minZ < 0.8 && box.maxZ > 0.2;
+}
+
+/** Whether a carpet or snow laid in the cell above the support holds a centred body there. */
+function laidFloorHolds(laid: BlockObservation): boolean {
+  return laid.kind === "loaded" && isThin(laid) && laid.collisionShapes.some(underCentredBody);
+}
+
+/**
+ * Whether `support` reads as a floor by its height but holds nothing under a centred body in the cell above (`laid`): a
+ * door, an open trapdoor, an iron door seen from above, with nothing laid on it. A body sent there falls past it (live
+ * 2026-12-25). Judged by the boxes alone.
+ */
+export function isPanelTop(support: BlockObservation, laid: BlockObservation): boolean {
+  // Asked of the floors of every expansion, and nearly all are full cubes: those answer by their bit, no box read.
+  if ((support.bits & (GEOMETRY_STANDABLE_TOP | GEOMETRY_FULL_CUBE)) !== GEOMETRY_STANDABLE_TOP) return false;
+  return support.kind === "loaded" && !support.collisionShapes.some(underCentredBody) && !laidFloorHolds(laid);
+}
+
+/** Whether a body centred in the cell above is held: safe support that is no bare panel's top. */
+export function holdsCentredBody(support: BlockObservation, laid: BlockObservation): boolean {
+  return isSafeSupport(support) && !isPanelTop(support, laid);
 }
 
 /** Whether an open door's panel lies along the side (dx, dz) of this cell. A closed door's box is not a panel. */

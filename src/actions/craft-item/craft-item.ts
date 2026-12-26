@@ -452,8 +452,9 @@ export function beginCraftItem(
   seen?: (item: string) => SeenSource,
   operations: WorkstationOperations = workstationOperations(bot, navigation),
 ): (context: ActionContext) => Promise<CraftItemResult> {
-  observeInventoryProgress({ observeProgress: observe }, bot, request.items, () => "crafting", "All requested net item gains are still carried after crafting and workstation cleanup.");
   const progress = newCraftProgress();
+  observeInventoryProgress({ observeProgress: observe }, bot, request.items, () => "crafting", "All requested net item gains are still carried after crafting and workstation cleanup.",
+    (name) => progress.crafted.get(bot.registry.itemsByName[name]?.id ?? -1) ?? 0);
   if (!request.temporaryWorkstation) {
     return (context) => craftBatch(bot, navigation, request, context, progress, undefined, seen);
   }

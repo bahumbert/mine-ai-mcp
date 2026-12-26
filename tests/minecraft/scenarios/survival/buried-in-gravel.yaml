@@ -49,6 +49,7 @@ params:
 goal:
   kind: all
   timeout: 120
+  stillTicks: 620 # it waits on purpose (settleTicks): twice its longest passing span (302 ticks at 20 tps; 300 and 301 at 10 tps), rounded up to 20.
   goals:
     - { kind: reach, who: Actor, pos: [4, -60, 0], radius: 1.5 }
     - { kind: health, who: Actor, health: 11 }

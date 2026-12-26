@@ -107,6 +107,13 @@ test("an item only a hostile mob drops is fought for", async () => {
   assert.deepEqual(await wayOf("rotten_flesh", runtime, FACTS), { activities: ["mob_combat"], blocks: [], mobs: ["zombie"], crops: [] });
 });
 
+// The mob's own entry says it is hostile: none of its kind has to be in view (review 2026-12-26).
+test("an item only a hostile mob drops is fought for, with no such mob in sight", async () => {
+  const runtime = gameRuntime({}, { bone: [] });
+  runtime.mobDrops = { bone: [{ mob: "skeleton", chance: 1, hostile: true, loaded: 0 }] };
+  assert.deepEqual((await wayOf("bone", runtime, FACTS)).activities, ["mob_combat"]);
+});
+
 test("a failed mob read gives the empty way, not the way of the recipe", async () => {
   const runtime = gameRuntime({ white_wool: { makes: 1, needs: [{ item: "string", count: 4 }] } }, { white_wool: [wild("white_wool")], string: [wild("cobweb")] });
   runtime.mobSources = async () => { throw new Error("runtime is down"); };

@@ -9,6 +9,7 @@ import { isListedAgent } from "../words-carry.ts";
 import { createFakeClock, flush, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { controlledModel, FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { ConversationBudget, ConversationController, maxConversations, type ControllerDeps, type ConversationEvent, type ConversationMemory } from "./controller.ts";
+import type { SlotNotices } from "./open-wait.ts";
 
 const signal = new AbortController().signal;
 const OPEN = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
@@ -1001,6 +1002,28 @@ test("a talk that begins while the ask is queued is waited out, then the ask is 
   assert.deepEqual(t.controller.current?.members, ["Ayla", "Theo"]);
   assert.equal(t.asks.length, 1);
   assert.equal(t.budget.active, 1);
+});
+
+// The first call answers although it was called off (an answer already on its way): its reason is not the next turn's.
+test("an opening the model declines after a called-off one gives no reason of the earlier turn", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  let calls = 0;
+  const { mind: scripted } = scriptedMind();
+  const mind = Object.assign(Object.create(scripted) as typeof scripted, {
+    sumUpConversation: async () => ({ gist: "Talked.", partners: [] }),
+    openConversation: async (input: SlotNotices) => {
+      if (++calls > 1) return { ...OPEN, open: false } as OpeningDecision;
+      t.controller.heard("Cleo", "Ayla, hi", ["Ayla"], "chat");
+      input.granted?.();
+      return OPEN as OpeningDecision;
+    },
+  });
+  const t = setup({ mind, pollMs: POLL_MS });
+  clock.after(3_000, () => t.controller.end("goodbye"));
+  assert.equal(await clock.settle(t.controller.openSocial("Theo", THEO_NEAR.position, t.facts(t.theoAt(3)), signal, 30_000), 40_000, 100), false);
+  assert.equal(calls, 2);
+  assert.equal(t.controller.openRefusal, null);
 });
 
 test("a full conversation cap fails at the deadline on the monotonic clock, whatever the wall clock does, and names the reason", async () => {

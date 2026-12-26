@@ -1,4 +1,4 @@
-// The swap scenes of a small home (spec D3): the real Agent builds the shell as small-home.ts does, a bed is placed by `place_block`
+// The swap scenes of a small home (spec D3): the real Agent builds the shell as small-home.ts does (`home-scene.ts`), a bed is placed by `place_block`
 // with no cell given (the bot's own rule puts it in the furniture row z=2, world z door + 2), the door and the sign are hung, then
 // planks are carried and `improve_house` swaps the temporary walls and roof for the palette's. Two shapes, by `stopInRoof`:
 //  - the bed scene: the swap runs to its end. P every wall and roof cell holds the palette's block; F the bed, the door and the sign
@@ -19,8 +19,7 @@ import type { ScenarioContext } from "../scenario.ts";
 import { createBedtimeAgent } from "../bedtime/agent.ts";
 import { answerSpentScript, skillSteps, waitFor } from "../bedtime/scripted-scene.ts";
 import { reportBuildProgress } from "./build-progress.ts";
-import { assertDoorAndSign, buildShell, hangDoorAndSign, homeOf } from "./small-home.ts";
-import { GIFT_TICKS, cellText, homeParams, startListening, type Bot, type Cell, type Scene } from "./home-scene.ts";
+import { GIFT_TICKS, assertDoorAndSign, buildShell, cellText, hangDoorAndSign, homeOf, homeParams, startListening, type Bot, type Cell, type Home, type Scene } from "./home-scene.ts";
 
 /** Bounds in server ticks, each a stall backstop of `waitFor`; the scene's comment gives the measured span behind each. */
 /**
@@ -39,7 +38,6 @@ const IMPROVE_STEP = { skill: "improve_house" } as const;
 const IMPROVE_TEXT = "swap the temporary parts of my house for the planks";
 const IMPROVE_AGAIN_TEXT = "swap the rest of the temporary parts of my house for the planks";
 
-type Home = ReturnType<typeof homeOf>;
 type StepEvent = ReturnType<typeof skillSteps>[number];
 /** A phase mark, written to the run's log with the server's world age. */
 type Log = (what: string) => void;

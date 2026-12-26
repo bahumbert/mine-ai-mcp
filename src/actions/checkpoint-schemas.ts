@@ -26,8 +26,9 @@ export const huntCheckpointSchema = z.strictObject({
     returnAfter: count.nullable(), observationUntil: count.nullable(), observationTicks: observationTicksSchema.nullable().optional() }).nullable(),
 });
 export const buildCheckpointSchema = z.strictObject({ phase, correct: count, requested: count, remaining: count, placed: count });
+// `gained` is the carried change, whoever it came from; `crafted` what the request's own crafts made (absent in old records).
 export const craftCheckpointSchema = z.strictObject({ phase, items: z.array(z.strictObject({
-  item: z.string(), initial: count, current: count, gained: count, requested: count,
+  item: z.string(), initial: count, current: count, gained: count, requested: count, crafted: count.optional(),
 })) });
 export const smeltCheckpointSchema = z.strictObject({ phase, requested: count, produced: count,
   outputItem: z.string().nullable(), furnaceOutput: count, fuelInserted: count,

@@ -206,8 +206,8 @@ function talked(talk: { readonly topic: string; readonly gist: string } | null, 
 }
 
 /**
- * The routine could not open (reason `no_talk`, which trading reads): why the controller held back when it did, else
- * "had nothing to say" (the model declined, its call failed, or a talk began while it wrote).
+ * The routine could not open (reason `no_talk`, which trading reads): the controller's reason when it has one, else
+ * "had nothing to say" (the model declined, or its line did not name the partner).
  */
 function noOpening(talks: ConversationController, partner: string): SkillResult {
   const why = talks.openRefusal;

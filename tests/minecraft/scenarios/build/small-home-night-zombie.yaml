@@ -43,7 +43,7 @@ params:
 # Measured spans, server ticks (3 runs at 20 tps and 3 at 10 tps, exclusive server, all passing): listen 0, first build up to
 # 80, setup 120, shut-in up to 80, zombie 440 (the window's 400 rounded up by one poll), morning up to 400. The longest phase is
 # the zombie's 440. The longest passing still span is 725 (`goal still spans: longest 725 ticks`, sh2-10b t00076): stillTicks
-# 2 x 725 = 1450, rounded up to 1460. Bounds in drivers/small-home.ts, summed: 4640 ticks = 232 game seconds (the timeout
+# 2 x 725 = 1450, rounded up to 1460. Bounds in drivers/home-night.ts and home-scene.ts, summed: 4640 ticks = 232 game seconds (the timeout
 # counts game seconds, 20 ticks each): the timeout is 470.
 goal:
   kind: all

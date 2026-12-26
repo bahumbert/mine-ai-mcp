@@ -71,6 +71,8 @@ const FOOTINGS: ReadonlyArray<readonly [string, string, readonly number[], Omit<
   ["feet in water, before the air", "in water", BOTH_RATES, { cells: WATER_COLUMN, body: { onGround: false, isInWater: true } }],
   ["only the head in water", "in water", [20], { cells: { "0,65,0": "water" }, body: { onGround: false } }],
   ["in the air", "in the air", BOTH_RATES, { position: new Vec3(0.5, 70, 0.5), body: { onGround: false } }],
+  ["hanging on a vine", "on a vine or ladder", BOTH_RATES, { cells: { "0,64,0": "vine" }, body: { onGround: false } }],
+  ["hanging on a ladder", "on a vine or ladder", [20], { cells: { "0,64,0": "ladder" }, body: { onGround: false } }],
   ["standing on magma", "on unsafe ground", [20], { cells: { "0,63,0": "magma_block" } }],
 ];
 

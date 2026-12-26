@@ -4,7 +4,7 @@ import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { recordChunk, temporaryBotData } from "../../test-support/bot-data.js";
-import { formatViewBlockDropsResult, parseViewBlockDropsRequest, viewBlockDrops as readDrops } from "./index.js";
+import { formatViewBlockDropsResult, parseViewBlockDropsRequest, viewBlockDrops as readDrops, viewBlockDropsResultSchema } from "./index.js";
 import { nearestExploredBiome } from "./explored-biome.js";
 import { createMinecraftRuntime } from "../../runtime/minecraft-runtime.js";
 import { foodsOfAnimal, tagsOfItemFor, temptsOfAnimal } from "../../world/animal-food.js";
@@ -81,6 +81,7 @@ test("items list the blocks an ordinary break gathers them from; blocks list eve
       { item: "wheat_seeds", chance: 1, state: { age: "7" } },
     ],
   }]);
+  assert.deepEqual(viewBlockDropsResultSchema.parse(result), result, "the answer holds what its contract names, no other field of the data");
   const blocksOnly = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ blocks: ["wheat"] }), {});
   assert.equal(blocksOnly.status, "succeeded");
   assert.deepEqual(blocksOnly.drops.items, []);

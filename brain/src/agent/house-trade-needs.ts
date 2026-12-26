@@ -1,6 +1,5 @@
 // Which materials of its house a trade is worth it for: each material's way, the places it knows for it and the persona's
 // pull, judged by `relations/trade-worth.ts`.
-import type { ActivityFacts } from "../activities.ts";
 import type { SmallHomeFacts } from "../caring-finders.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import { carriedOf } from "../relations/items.ts";
@@ -45,7 +44,7 @@ export async function houseTradeNeeds(source: OpportunitySource, snapshot: BotSn
 }
 
 async function tradeReason(source: OpportunitySource, snapshot: BotSnapshot, item: string, chests: ReadonlySet<string>, pull: DrawPull): Promise<string | null> {
-  const way = await taggedWay(source, snapshot, item);
+  const way = await taggedWay(source, item);
   // Signs' claims and protected areas are not looked at: a place known there only withholds "no place for it".
   const known = await placeKnown(item, way, {
     runtime: source.runtime, from: snapshot.position, chests,
@@ -56,10 +55,9 @@ async function tradeReason(source: OpportunitySource, snapshot: BotSnapshot, ite
 }
 
 /** The way of `item`, its blocks' tags read first so a gathered block's activity is the right one. */
-async function taggedWay(source: OpportunitySource, snapshot: BotSnapshot, item: string): Promise<Way> {
-  const facts: ActivityFacts = { tags: {}, hostile: new Set(snapshot.mobs.filter((mob) => mob.hostile).map((mob) => mob.name)), foods: source.facts.foods };
-  const untagged = await wayOf(item, source.runtime, facts);
-  return untagged.blocks.length === 0 ? untagged : wayOf(item, source.runtime, { ...facts, tags: await source.facts.tagsOf(untagged.blocks) });
+async function taggedWay(source: OpportunitySource, item: string): Promise<Way> {
+  const untagged = await wayOf(item, source.runtime, { tags: {} });
+  return untagged.blocks.length === 0 ? untagged : wayOf(item, source.runtime, { tags: await source.facts.tagsOf(untagged.blocks) });
 }
 
 /** The crops of `crops` one of its farms grows: a farm is planted with the item itself or with the seed the drop data names. */

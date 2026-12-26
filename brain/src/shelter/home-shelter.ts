@@ -55,6 +55,8 @@ export interface HomeNight {
 /** How far about the doorway dropped blocks are picked up: a dug block drops in or beside its cell (estimate). */
 const DROP_RADIUS = 3;
 const HOME_WHY = "Shut myself in my small home for the night.";
+/** The refusal of a home step by day without minutes: the wait is named, as the plain step names its own. */
+export const HOME_NO_NIGHT = 'no night here: shutting myself in my small home by day needs minutes: {"skill":"dig_shelter","home":true,"minutes":<1-15>}.';
 
 /** A plan cell's place alone: the body's tools refuse a field they do not know. */
 const placeOf = ({ x, y, z }: Position): Position => ({ x, y, z });
@@ -91,6 +93,8 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
   if (context.signal.aborted) return stopped;
   const layout = homeLayout(home);
   const startedByDay = await context.dayCame();
+  // The day can break after the step's own check: without minutes the wait below would have no end (review 2026-12-26).
+  if (startedByDay && options.minutes === undefined) return withResumes(failed(HOME_NO_NIGHT), []);
   if (layout === null) return failed(`my small home has no room beside its door to shut myself in: dig in with ${plainDigStep(startedByDay)} instead`);
   onBegun?.(startedByDay && options.minutes !== undefined);
   const now = context.now ?? (() => performance.now());

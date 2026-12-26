@@ -309,6 +309,8 @@ function sightRule(bot: Bot, itemName: string): { readonly sees?: FaceSight } {
   return isHomeFurniture(bot, itemName) ? { sees: faceSight(bot) } : {};
 }
 
+type CellChooser = (maxRadius: number, from?: Standing) => ChosenCell | null;
+
 /**
  * The one rule for the cell a carried block goes to from a standing position. At home a table, a furnace or a chest goes
  * walled in first, then under the roof, then in the open plot, then outside (plan 2026-12-21-land-plots-w3 Task 14a), and only against a
@@ -318,8 +320,6 @@ function sightRule(bot: Bot, itemName: string): { readonly sees?: FaceSight } {
  * placement core refuses it as well, ADR-012). Elsewhere a station or a chest also takes only a face in sight (`sightRule`).
  * A home plot is read once for all the positions asked.
  */
-type CellChooser = (maxRadius: number, from?: Standing) => ChosenCell | null;
-
 function nearbyCellChooser(bot: Bot, itemName: string, read = homeReader(bot, itemName)): CellChooser {
   return (maxRadius: number, from: Standing = { feet: bot.entity.position.floored(), body: bot.entity.position }): ChosenCell | null => {
     const plot = read(from.feet);

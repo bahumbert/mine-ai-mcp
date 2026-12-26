@@ -91,7 +91,7 @@ export interface ActionTime {
  * Breaking a block, by the game's own grouping: anything tagged `logs` (every wood, nether stems) is woodcutting,
  * `mineable/pickaxe` mining, `mineable/shovel` digging; the rest (plants, grass, pumpkins, leaves) is foraging.
  */
-export function gatheringActivity(block: string, facts: ActivityFacts): Activity {
+export function gatheringActivity(block: string, facts: Pick<ActivityFacts, "tags">): Activity {
   const tags = facts.tags[block] ?? [];
   if (tags.includes("logs")) return "woodcutting";
   if (tags.includes("mineable/pickaxe")) return "mining";

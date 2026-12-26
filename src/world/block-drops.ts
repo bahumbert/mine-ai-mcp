@@ -121,7 +121,7 @@ export interface BlockDrop {
   readonly item: string;
   /** How likely, with no fortune. */
   readonly chance: number;
-  /** How many of it one break gives at most, with no fortune; none when that is one. */
+  /** How many of the item one break gives at most, this drop and the block's others together, with no fortune; none when that is one. */
   readonly most?: number;
   /** The tool the drop needs (`silk_touch`, `shears`, `shears or silk_touch`, an item); none for an ordinary break. */
   readonly tool?: string;

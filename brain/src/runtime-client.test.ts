@@ -371,6 +371,15 @@ test("drop sources preserve planted seeds, wild sources and replies from an olde
   }
 });
 
+// An action that ends as a runtime failure still answers, with no data: that is no "nothing drops it" (review 2026-12-26).
+test("a drop read that ended as a runtime failure throws in all three reads", async () => {
+  const data = { result: { kind: "runtime_failure", status: "failed", error: "Bot disconnected." } };
+  const runtime = runtimeOver({ callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} });
+  for (const read of [() => runtime.blockSources(["sand"]), () => runtime.mobSources(["bone"]), () => runtime.blockDrops(["sand"])]) {
+    await assert.rejects(read(), /^Error: could not read what drops \(Bot disconnected\.\): try again$/u);
+  }
+});
+
 function boxClient(kinds: Record<string, unknown>): ToolClient {
   const data = { result: { blocks: { box: { layers: [{ y: 64, rows: [{ z: 0, blocks: ["dirt", "water"] }] }], kinds }, find: null } } };
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };

@@ -56,7 +56,7 @@ params:
 # Measured spans, server ticks (the world age, which the client gets every 20), shortest to longest of 9 runs at 20 and 9 at 10
 # ticks a second: listening 0-40, first build 120-355, second build 20-140, walk away 20-220, claim under 20. The longest are
 # from a batch begun at a 1-minute load of 27 on 24 cores: the bot's client falls behind while the server ticks on.
-# Bounds (`drivers/small-home.ts`): the builds 4 times the longest span (first 1440, second 560), listening 200 (5 times), the
+# Bounds (`drivers/home-scene.ts`): the builds 4 times the longest span (first 1440, second 560), listening 200 (5 times), the
 # claim 400 (the plan's). `waitServerTicks` rounds up by one time packet, so those end at 220, 1460, 580 and 440, and the
 # gift's 40 at 60. With 880 for the walk (4 times; the step has no driver bound) that is 3640 ticks, 182 game seconds: the goal
 # timeout is 190.

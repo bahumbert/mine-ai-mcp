@@ -6,7 +6,8 @@ description: >-
   Plan 2026-12-24-door-first-a2 Task 9: walks over the top of an open door that stands with no wall beside it. Bedrock walks
   lead to the door's column from the four sides at door-top height, and only the door is under it. The door faces north with its
   hinge left, so the open panel is on the cell's west side: a north or south walk passes beside the panel, where nothing holds
-  the body for 0.4 block. A case is ok when its walk succeeds, ends on its cell and the body never drops under the door's top.
+  the body for 0.4 block, and no route takes the door's top for a floor: it jumps that column (plan Task 11). A case is ok when
+  its walk succeeds, ends on its cell and the body never drops under the door's top.
   The driver (door-sides.ts) says what each line of its detail holds.
 
 reset:

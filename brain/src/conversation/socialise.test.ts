@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { TradeAsks, tradeRoutine } from "../relations/trading.ts";
 import { ConversationBudget, ConversationController } from "./controller.ts";
 import { monotonicClock, pickPartner, realClock, socialise, type Clock } from "./socialise.ts";
@@ -518,4 +518,29 @@ test("a talk that ended since the objective started is the one it came for: the 
   await t.talks.finished();
   assert.deepEqual(await t.run({ since: startedWall }), { status: "done", detail: "talked with Theo: Talked." });
   assert.equal(t.spoken.length, 0, "it opened nothing new");
+});
+
+// The reason the model reads is true: "had nothing to say" is only a model that declined (review 2026-12-26).
+test("an opening whose call failed says so, not that there was nothing to say", async () => {
+  const t = setup(true, theoAt(3));
+  t.chat.reply("not json", "still not", "nor this");
+  assert.deepEqual(await t.run(), { status: "failed", detail: "could not open a talk with Theo (my opening line could not be written)", reason: "no_talk" });
+});
+
+test("an opening overtaken by another's talk names that talk", async () => {
+  const t = setup(true, theoAt(3));
+  t.chat.reply(OPEN);
+  const release = t.chat.hold();
+  const running = t.run();
+  await until(() => t.chat.requests.length === 1);
+  t.talks.heard("Cleo", "Ayla, got a minute?", ["Ayla"], "chat", true);
+  release();
+  assert.deepEqual(await running, { status: "failed", detail: "could not open a talk with Theo (a talk with Cleo began)", reason: "no_talk" });
+});
+
+test("a chance opening that fails leaves the deliberate opening's reason alone", async () => {
+  const t = setup(true, theoAt(3));
+  t.chat.reply("not json", "still not", "nor this");
+  assert.equal(await t.talks.maybeOpen({ snapshot: t.runtime.snapshot, activity: "idle", lately: [], lastFailed: null, busy: false }, t.controller.signal), false);
+  assert.equal(t.talks.openRefusal, null);
 });

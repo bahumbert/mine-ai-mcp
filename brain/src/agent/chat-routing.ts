@@ -9,7 +9,7 @@ import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
-import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, KnownPlace } from "../mind.ts";
+import type { ChatDecision, ChatInput, ChatLine, HomeRecord, KnownPlace } from "../mind.ts";
 import { shownOrder } from "../chat-place.ts";
 import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations, HandMark } from "../relations/agent-relations.ts";
@@ -151,12 +151,13 @@ async function waitToAskAgain(host: ChatRoutingHost, message: PlayerMessage, hea
   return !host.runSignal().aborted;
 }
 
-/** What the chat tier decided about a line, with the snapshot and conversation it was made in (`checked`: the world its trade was last checked on, read after the model call). */
+/** What the chat tier decided about a line, with the snapshot and talk it was made in (`checked`: the world its trade was last checked on, read after the model call). */
 export interface HeardDecision {
   readonly decision: ChatDecision;
   readonly snapshot: BotSnapshot;
   readonly checked?: BotSnapshot;
-  readonly conversation: ConversationFacts | undefined;
+  /** The id of the talk on when the call was made, absent with none: the reply counts in that talk only. */
+  readonly talkId?: string;
   readonly seenOfferId?: string;
   /** The open trade with a bot speaker as it was before the model call; absent for a player and with no open trade. */
   readonly handMark?: HandMark;
@@ -387,6 +388,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       state.onlineNames = snapshot.players.map((player) => player.username);
       noteNoPosition(state.noPositionSince, snapshot.players, monotonicNow());
       const conversation = host.talks?.facts();
+      const talkId = host.talks?.current?.id;
       const claimEveryoneLine = host.options.everyone?.claimFor(message, snapshot, persona.username, heard?.lastLine ?? message.message);
       // A shout with no server distance is as far as the speaker is seen in this snapshot: the model is told how far it came, straight, as the players list prints it (a whisper carries any distance, so it is not).
       // Past a chat mod's talk range, which counts block by block, it is told the range's measure: "beyond your talk range" is judged on the number.
@@ -412,7 +414,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       call.made = first.asked !== false;
       const { decision, checked } = await withOrderWeighed(host, await withTradesChecked(host, first, input, heardAt), input, heard, heardAt);
       host.resetModelFailures();
-      return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(handMark !== null && { handMark }), ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }) };
+      return { decision, snapshot, ...(checked !== undefined && { checked }), ...(talkId !== undefined && { talkId }), ...(handMark !== null && { handMark }), ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }) };
     } catch (error) {
       if (host.runSignal().aborted) return null;
       if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {

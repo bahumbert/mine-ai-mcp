@@ -86,6 +86,15 @@ test("two kinds of block, one of each, shut the doorway", async () => {
   assert.deepEqual(r.places(), [LOWER_KEY, UPPER_KEY]);
 });
 
+test("a drop read that fails does not stop the shut-in: it only orders the blocks", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const r = homeRig();
+  r.runtime.blockDrops = async () => { throw new Error("could not read what drops"); };
+  r.dayAt(20);
+  assert.equal((await run(clock, r, homeShelterFlow(r.context, HOME))).status, "done");
+  assert.deepEqual(r.places(), [LOWER_KEY, UPPER_KEY]);
+});
+
 test("a second place refused takes the first back and fails; a take-back refused too fails naming the closed cell", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const back = homeRig();

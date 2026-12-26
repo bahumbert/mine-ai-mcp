@@ -32,7 +32,7 @@ import { readSignClaims } from "../../world/claim-provider.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
-import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
+import { blockMatchesSelector, carriesFortune, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
 import { showTargets } from "./collection-highlights.js";
 import { createCollectionMovements, ownRegionOptions } from "./collection-movements.js";
 import {
@@ -265,10 +265,8 @@ export function beginCollectBlock(
     routeGuard: new MineRouteGuard(bot, new AnchorTravel()),
     gained: () => sumValues(inventoryGains(bot, inventoryBefore, target.wanted)),
   };
-  lifetime?.addEventListener("abort", () => {
-    attempt.toolLoss.close();
-    attempt.routeGuard.dispose();
-  }, { once: true });
+  lifetime?.addEventListener("abort", () => { attempt.toolLoss.close(); attempt.routeGuard.dispose(); }, { once: true });
+  const fortune = carriesFortune(bot);
   observe(() => ({
     baseline: { ...inventoryBefore },
     checkpoint: { broken: attempt.broken.length, gained: attempt.gained(), requested: request.requested },
@@ -278,8 +276,10 @@ export function beginCollectBlock(
       owes: `Net inventory gain of ${request.requested} collectible items still carried at settlement.`,
     },
   }));
-  return async (context: ActionContext): Promise<CollectBlockResult> =>
-    reportToolLoss(await runCollection(attempt, context), attempt.toolLoss.loss());
+  return async (context: ActionContext): Promise<CollectBlockResult> => {
+    const result = reportToolLoss(await runCollection(attempt, context), attempt.toolLoss.loss());
+    return fortune ? { ...result, collected: { ...result.collected, fortune } } : result;
+  };
 }
 
 /** Release the route when pickups fill the available room, checking after inventory packets settle. */

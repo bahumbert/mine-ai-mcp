@@ -550,3 +550,31 @@ test("a favour agreed with the partner of a social conversation keeps it; the ro
   await until(() => action.requests.length >= 1);
   assert.equal(events.filter((event) => event.kind === "conversation" && event.event === "opened").length, 1, "one opening only");
 });
+
+// A reply is written for the talk its line came in: the one that replaced it is another's (review 2026-12-26).
+for (const close of [true, false]) test(`a reply to Theo, its talk replaced while it was written, leaves Cleo's talk alone (close ${close})`, onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  const at = (x: number) => ({ x, y: 64, z: 0 });
+  runtime.snapshot = { ...runtime.snapshot, position: at(0), players: [{ username: "Theo", position: at(3) }, { username: "Cleo", position: at(5) }] };
+  const logs: string[] = [];
+  const events: BrainEvent[] = [];
+  const { agent, chat, mind } = agentFor(scope, runtime, {}, talkOptions({ otherAgents: others("Theo", "Cleo"), random: () => 0.99, log: (line) => logs.push(line), journal: (event) => events.push(event) }));
+  const { talks } = agent as unknown as { talks: ConversationController };
+  Object.assign(mind, { sumUpConversation: async () => ({ gist: "Talked.", partners: [] }),
+    openConversation: async () => ({ open: true, to: ["Cleo"], topic: "a swap", length: "short", say: "Cleo, 8 logs for 2 iron?" }) });
+  await clockUntil(clock, () => logs.some((line) => line.startsWith("listening as")));
+  chat.reply({ ...toAyla, say: "Bye Theo!", close });
+  const release = chat.hold();
+  const handled = agent.handle(say("Theo", "Ayla, see you later"));
+  await clockUntil(clock, () => chat.requests.length === 1);
+  const theirs = talks.current!.id;
+  talks.end("taken_over"); // what a trade errand with another partner does
+  await clock.settle(talks.openSocial("Cleo", at(5), { snapshot: runtime.snapshot, activity: "idle", lately: [], lastFailed: null }, new AbortController().signal), 5_000);
+  const id = talks.current!.id;
+  release();
+  await clock.settle(handled, 30_000);
+  assert.ok(runtime.said.includes("Bye Theo!"), "the reply is still said");
+  assert.equal(talks.current?.id, id);
+  assert.equal(talks.current?.lines, 1);
+  assert.equal(events.find((event) => event.kind === "chat")?.conversation, theirs, "the journal files the reply under the talk it was written in");
+}));

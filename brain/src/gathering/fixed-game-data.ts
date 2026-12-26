@@ -32,7 +32,10 @@ export class FixedGameData {
   async dropBlocks(runtime: Pick<BotRuntime, "blockSources">, item: string): Promise<readonly string[]> {
     const known = this.drops.get(item);
     if (known !== undefined) return known;
-    const blocks = ((await runtime.blockSources([item]))[item] ?? []).filter((source) => !source.planted).map((source) => source.block);
+    const sources = (await runtime.blockSources([item]))[item];
+    // No entry: the server does not know the item (the recipe data is newer than some). Nothing drops it; not kept.
+    if (sources === undefined) return [];
+    const blocks = sources.filter((source) => !source.planted).map((source) => source.block);
     this.drops.set(item, blocks);
     return blocks;
   }
@@ -43,6 +46,8 @@ export class FixedGameData {
     if (known !== undefined) return known;
     const knowledge = await runtime.smeltingRecipes([item]);
     if (knowledge.status === "unknown") throw new Error(`the furnace recipes of ${item} are unknown`);
+    // No entry: the server does not know the item, so no furnace makes it there; not kept.
+    if (knowledge.recipes[item] === undefined) return [];
     const recipes = smeltRecipesOf(knowledge.recipes, item).map(({ count, inputs }) => ({ count, inputs }));
     this.furnace.set(item, recipes);
     return recipes;

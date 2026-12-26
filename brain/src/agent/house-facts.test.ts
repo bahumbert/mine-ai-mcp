@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { unfinishedName } from "../building/house-facts.ts";
 import { chooseSite, planTemplate } from "../building/plan.ts";
-import { houseBox } from "../building/house-site.ts";
 import { siteDig } from "../skills/site-prep.ts";
 import { templateFor } from "../building/templates.ts";
 import { runStep, type UnfinishedHouse } from "../skills.ts";
@@ -327,9 +326,6 @@ test("a 3-block rise where the bot stands gives a dig count above 0 when the sit
   const plan = planTemplate(templateFor("small-home-europe")!, chooseSite(runtime.snapshot.position, null));
   // The rise stands in the house's own box, on the door's column: 3 blocks above the ground the house is set on.
   for (const y of [64, 65, 66]) runtime.world.set(`${plan.site.door.x},${y},${plan.site.door.z}`, "dirt");
-  const started = performance.now();
   const dig = await siteDig(runtime, plan);
-  const box = houseBox(plan.batches.flat());
-  console.log(`siteDig measured ${(performance.now() - started).toFixed(1)} ms on the fake; box x ${box.min.x}..${box.max.x} y ${box.min.y}..${box.max.y} z ${box.min.z}..${box.max.z}`);
   assert.ok(dig !== null && dig.blocks > 0 && dig.layers > 0, JSON.stringify(dig));
 });

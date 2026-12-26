@@ -6,7 +6,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import { digShelterFlow } from "../shelter/dig-in.ts";
-import { homeLayout, homeShelterFlow } from "../shelter/home-shelter.ts";
+import { HOME_NO_NIGHT, homeLayout, homeShelterFlow } from "../shelter/home-shelter.ts";
 import { doorGone, plainDigStep, readDoorway } from "../shelter/home-shut.ts";
 import { withResumes, type ShelterContext } from "../shelter/resume.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -47,9 +47,6 @@ function shelterContextOf(context: SkillContext, snapshot: BotSnapshot): Shelter
 
 /** The refusal of no small home of mine: the plain step names the way to dig in instead. */
 const noHome = (instead: string) => `I have no small home of mine to shut myself in: ${instead}`;
-
-/** The refusal of a home step by day without minutes: the wait is named, as the plain step names its own. */
-const HOME_NO_NIGHT = 'no night here: shutting myself in my small home by day needs minutes: {"skill":"dig_shelter","home":true,"minutes":<1-15>}.';
 
 /**
  * The home step: shuts the bot in its own small home (spec 2026-12-24-small-homes D2a). The record's house names the

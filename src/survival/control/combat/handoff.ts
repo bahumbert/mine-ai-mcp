@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import { waterAtOf, type NavigationRuntime } from "../../../navigation/index.js";
-import { isSafeSupport, navigationFeet } from "../../../navigation/world/block-geometry.js";
+import { isClimbable, isSafeSupport, navigationFeet } from "../../../navigation/world/block-geometry.js";
 import type { Position3 } from "../../../utils/index.js";
 import { dragonDanger } from "../../../world/dragon-hazards.js";
 import { isBurning, isInLava } from "../../perception/body.js";
@@ -64,7 +64,8 @@ function missingFooting(bot: Bot, navigation: NavigationRuntime): string {
   const feet = navigationFeet(bot.entity.position, bot.entity.onGround);
   const isWaterAt = waterAtOf((x, y, z) => navigation.world.blockAt(x, y, z));
   if (isWaterAt(feet.x, feet.y, feet.z) || isWaterAt(feet.x, feet.y + 1, feet.z)) return "in water";
-  return bot.entity.onGround ? "on unsafe ground" : "in the air";
+  if (bot.entity.onGround) return "on unsafe ground";
+  return isClimbable(navigation.world.blockAt(feet.x, feet.y, feet.z)) ? "on a vine or ladder" : "in the air";
 }
 
 /** What one spent response left: the basis on which the body is now safe, or why it still is not and whether it fought. */

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FixedGameData } from "../gathering/fixed-game-data.ts";
+import { McpBotRuntime } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { type SupplyReads, SUPPLY_RANGE, supplyOf, supplyReadsOf } from "./supply.ts";
 
@@ -137,6 +138,26 @@ test("an item carried in the count asked needs no source; a count short of it is
   const bill = [{ item: "iron_ingot", count: 3 }];
   assert.deepEqual(await supplyOf(bill, readsOf(runtime, heldOf({ iron_ingot: 3 }))), { missing: [] });
   assert.deepEqual(await supplyOf(bill, readsOf(runtime, heldOf({ iron_ingot: 2 }))), { missing: ["iron_ingot"] });
+});
+
+/** A runtime on a server that does not know `unknown`: its reads leave that item out and answer "failed" for it. */
+function serverWithout(unknown: string): McpBotRuntime {
+  const callTool = async ({ name, arguments: input }: { name: string; arguments?: Record<string, unknown> }) => {
+    const asked = input?.items as readonly string[];
+    const entries = asked.filter((item) => item !== unknown).map((item) => ({ item, sources: [], mobs: [], recipes: [] }));
+    const data = name === "view_block_drops" ? { drops: { items: entries, blocks: [] } } : { smelting: { items: entries, fuels: [] } };
+    return { structuredContent: { response: { format: "json", data: { result: { status: entries.length === asked.length ? "succeeded" : "failed", ...data } } } } };
+  };
+  return McpBotRuntime.over({ close: async () => {}, callTool }, "Ayla");
+}
+
+// The recipe data is newer than some servers: a part they do not know is one way less, not a failed check (review 2026-12-26).
+test("a craft whose first recipe takes a part the server does not know is supplied by another one", async () => {
+  const data = new FixedGameData();
+  const [first, ...others] = data.craftRecipes("stick").map((recipe) => recipe.parts[0]!);
+  const held = others.find((part) => part.item !== first!.item)!;
+  const reads = supplyReadsOf(serverWithout(first!.item), FROM, heldOf({ [held.item]: 64 }), data);
+  assert.deepEqual(await supplyOf([{ item: "stick", count: 4 }], reads), { missing: [] });
 });
 
 test("a planted crop is no source: wheat seen as a block still is not supplied when only a crop drops it", async () => {

@@ -5,7 +5,7 @@ import { feelingOf } from "../activity-draw.ts";
 import { type Activity, type ActivityFacts, describeActivity, gatheringActivity } from "../activities.ts";
 import { knownPlaces } from "../gathering/fetch-farther.ts";
 import { FOOD_WAY_DEPTH, huntSources, isGatheredBlock, obtainedBy, onlyPlanted, recipeLeaves, smeltRecipesOf } from "../gathering/how-to-get.ts";
-import type { BotRuntime, FoundBlock, Position } from "../runtime-client.ts";
+import type { BotRuntime, FoundBlock, MobSource, Position } from "../runtime-client.ts";
 import type { Preferences } from "../persona.ts";
 
 /**
@@ -21,11 +21,14 @@ export interface Way {
 
 const EMPTY_WAY: Way = { activities: [], blocks: [], mobs: [], crops: [] };
 
+/** What a way reads of the game: the tags of its blocks. */
+export type WayFacts = Pick<ActivityFacts, "tags">;
+
 /**
  * The way of `item`: the walk `foodWay` makes (`how-to-get.ts`: `obtainedBy`, recipe leaves, smelt inputs, `FOOD_WAY_DEPTH`)
  * down to what is gathered, hunted or farmed. A failed read gives the empty way.
  */
-export async function wayOf(item: string, runtime: BotRuntime, facts: ActivityFacts, levels: number = FOOD_WAY_DEPTH): Promise<Way> {
+export async function wayOf(item: string, runtime: BotRuntime, facts: WayFacts, levels: number = FOOD_WAY_DEPTH): Promise<Way> {
   try {
     return await walk(item, runtime, facts, levels, new Set());
   } catch {
@@ -34,7 +37,7 @@ export async function wayOf(item: string, runtime: BotRuntime, facts: ActivityFa
 }
 
 /** The way of `item` with the `onPath` items above it (met again on the path: nothing) and `levels` craft or smelt levels left. */
-async function walk(item: string, runtime: BotRuntime, facts: ActivityFacts, levels: number, onPath: ReadonlySet<string>): Promise<Way> {
+async function walk(item: string, runtime: BotRuntime, facts: WayFacts, levels: number, onPath: ReadonlySet<string>): Promise<Way> {
   if (onPath.has(item)) return EMPTY_WAY;
   const path = new Set([...onPath, item]);
   // `obtainedBy`'s hunt reads drop a failed mob read (`huntSources`): this read lets a throw reach `wayOf`, as in `foodWay`.
@@ -44,10 +47,11 @@ async function walk(item: string, runtime: BotRuntime, facts: ActivityFacts, lev
     case "none": {
       // A hostile mob's drop is no hunt `obtainedBy` answers (`huntedFrom` skips hostile mobs): it is fought for.
       const sources = await huntSources(runtime, item);
-      return sources.length === 0 ? EMPTY_WAY : mobsWay(sources.map((source) => source.mob), facts);
+      return sources.length === 0 ? EMPTY_WAY : mobsWay(sources);
     }
     case "hunt":
-      return mobsWay([how.mob], facts);
+      // `huntedFrom` answers a passive mob only.
+      return mobsWay([{ mob: how.mob, hostile: false }]);
     case "farm":
       return { ...EMPTY_WAY, activities: ["farming"], crops: [item] };
     case "gather": {
@@ -75,16 +79,16 @@ async function walk(item: string, runtime: BotRuntime, facts: ActivityFacts, lev
   }
 }
 
-async function walkEach(items: readonly string[], runtime: BotRuntime, facts: ActivityFacts, levels: number, path: ReadonlySet<string>): Promise<Way[]> {
+async function walkEach(items: readonly string[], runtime: BotRuntime, facts: WayFacts, levels: number, path: ReadonlySet<string>): Promise<Way[]> {
   const ways: Way[] = [];
   for (const item of items) ways.push(await walk(item, runtime, facts, levels, path));
   return ways;
 }
 
 /** The way of the mobs `mobs` names: a hostile one is fought (`mob_combat`), a passive one hunted. */
-function mobsWay(mobs: readonly string[], facts: ActivityFacts): Way {
-  const activityOf = (mob: string): Activity => (facts.hostile.has(mob) ? "mob_combat" : "hunting");
-  return { ...EMPTY_WAY, activities: [...new Set(mobs.map(activityOf))], mobs: [...new Set(mobs)] };
+function mobsWay(mobs: readonly Pick<MobSource, "mob" | "hostile">[]): Way {
+  const activityOf = (source: Pick<MobSource, "hostile">): Activity => (source.hostile ? "mob_combat" : "hunting");
+  return { ...EMPTY_WAY, activities: [...new Set(mobs.map(activityOf))], mobs: [...new Set(mobs.map((source) => source.mob))] };
 }
 
 /** Whether only planted crops give `item` (`how-to-get.ts` `onlyPlanted` over the loot tables). */

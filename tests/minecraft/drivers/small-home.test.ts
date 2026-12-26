@@ -11,7 +11,8 @@ import { homeLayout } from "#brain/shelter/home-shelter.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { columnRevision } from "../../../src/world/column-changes.ts";
 import { createBedtimeAgent } from "../bedtime/agent.ts";
-import { homeOf, type Night, runNightMode, watchHealthLoss, zombieKeptOut } from "./small-home.ts";
+import { type Night, runNightMode, watchHealthLoss, zombieKeptOut } from "./home-night.ts";
+import { homeOf } from "./home-scene.ts";
 
 // The bot stands where `walkOutside` sends it, two blocks north of the door, so its walk ends at once. The room's floor level
 // reads as a bed (the night's `/setblock` and `/give` get no answer from the fake) and the bot carries the night's dirt.

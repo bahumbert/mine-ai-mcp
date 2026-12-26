@@ -20,6 +20,11 @@ test("the most one break gives of each drop, whatever the tool", () => {
   assert.deepEqual([...mostDrops("redstone_ore")], [["redstone_ore", 1], ["redstone", 5]]);
   assert.deepEqual([...mostDrops("copper_ore")], [["copper_ore", 1], ["raw_copper", 5]]);
   assert.deepEqual([...mostDrops("oak_log")], [["oak_log", 1]]);
+  assert.deepEqual([...mostDrops("sweet_berry_bush")], [["sweet_berries", 3]]);
+  assert.deepEqual([...mostDrops("carrots")], [["carrot", 5]]);
+  assert.deepEqual([...mostDrops("potatoes")], [["potato", 5], ["poisonous_potato", 1]]);
+  assert.deepEqual([...mostDrops("wheat")], [["wheat", 1], ["wheat_seeds", 4]]);
+  assert.deepEqual([...mostDrops("beetroots")], [["beetroot", 1], ["beetroot_seeds", 4]]);
   assert.deepEqual([...mostDrops("not_a_block")], []);
 });
 

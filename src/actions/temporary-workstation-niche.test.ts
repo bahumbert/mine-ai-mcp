@@ -7,12 +7,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createNavigationRuntime, installNativeDigClock } from "../navigation/index.js";
-import { createFakeClock, listenersAddedSince, type FakeCell } from "../test-support/fake-bot/index.js";
+import { createFakeClock, itemOf, listenersAddedSince, type FakeCell } from "../test-support/fake-bot/index.js";
 import { stoneRoom } from "../test-support/stone-room.js";
 import { carriedCount } from "../world/inventory-count.js";
 import type { WorldBlock } from "../world/placement.js";
 import type { ActionResult } from "./action.js";
-import { workstationOperations } from "./temporary-workstation.js";
+import { useTemporaryWorkstation, workstationOperations } from "./temporary-workstation.js";
 
 const NICHE = new Vec3(1, 62, 0);
 const HEAD_NICHE = new Vec3(1, 63, 0);
@@ -187,3 +187,39 @@ test("collect of a table that is not beside the walled-in body walks to it and c
   assert.equal(collected.status, "succeeded", errorOf(collected));
   assert.equal(carriedCount(f.room.bot, "crafting_table"), 1);
 });
+
+// The niche's own drop takes a slot: with one free slot it would take the one the pick-up needs, once the craft's result
+// fills the slot the table left (review 2026-12-26 lp-move W1).
+for (const { name, fillers, broken, stacked = false, tables = 1 } of [
+  { name: "one free slot: refused, nothing dug", fillers: 33, broken: [] as string[] },
+  { name: "two free slots: the table is used and carried again", fillers: 32, broken: ["1,62,0"] },
+  { name: "one free slot and room on a stack of the niche's drop", fillers: 32, stacked: true, broken: ["1,62,0"] },
+  { name: "one free slot and two tables in one stack", fillers: 33, tables: 2, broken: ["1,62,0"] },
+]) {
+  test(`a walled-in craft with ${name}`, async () => {
+    await using f = setUp({ cells: {}, carried: { crafting_table: tables, stone_pickaxe: 1, dirt: fillers * 64, ...(stacked && { cobblestone: 1 }) } });
+    const { bot, entities, clock } = f.room;
+    bot.on("diggingCompleted", (dug) => {
+      const item = bot.blockAt(dug.position)?.name === "air" && carriedCount(bot, "cobblestone") === (stacked ? 1 : 0) ? "cobblestone" : "crafting_table";
+      entities.spawn({ name: "item", position: dug.position.offset(0.874, 0, 0.5), item: { name: item, count: 1 } });
+    });
+    const used = await clock.settle(
+      useTemporaryWorkstation(bot, "crafting_table", {} as never, f.operations, async (): Promise<ActionResult> => {
+        await clock.sleep(2_000);
+        // The craft's result lands in the first empty slot, the one the table left; a stack of tables leaves none.
+        const free = bot.inventory.firstEmptyInventorySlot();
+        if (free !== null) bot.inventory.updateSlot(free, itemOf(bot.registry, "stick", 4));
+        return { status: "succeeded" };
+      }, (error): ActionResult => ({ status: "failed", error })),
+      60_000,
+    );
+    assert.deepEqual(changedCells(f.room), broken.length === 0 ? [] : broken);
+    if (broken.length === 0) {
+      assert.match(errorOf(used), /\[WORKSTATION_NO_ROOM\]/u);
+    } else {
+      assert.equal(errorOf(used), "");
+      assert.equal(used.workstation?.recovered, true, JSON.stringify(used));
+      assert.equal(carriedCount(bot, "crafting_table"), tables);
+    }
+  });
+}

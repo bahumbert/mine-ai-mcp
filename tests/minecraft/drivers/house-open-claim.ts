@@ -8,23 +8,20 @@
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import type { ClientCompletion } from "mine-labs/client";
-import { FACINGS, type WorldCell } from "#brain/building/blueprint.ts";
+import type { FACINGS, WorldCell } from "#brain/building/blueprint.ts";
 import { stageCells } from "#brain/building/stage-progress.ts";
-import { planTemplate, type HousePlan } from "#brain/building/plan.ts";
-import { templateFor } from "#brain/building/templates.ts";
 import type { BlockCell } from "#brain/runtime-client.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "#brain/runtime-signs.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { createBedtimeAgent } from "../bedtime/agent.ts";
 import { answerSpentScript, skillSteps, waitFor } from "../bedtime/scripted-scene.ts";
-import { waitServerTicks } from "./server-ticks.ts";
-import { cellText, homeParams, phaseSpans, sameCell, startListening, walkAway, type Bot, type Cell, type Scene } from "./home-scene.ts";
+import {
+  askBuild, cellText, homeOf, homeParams, phaseSpans, pollClaim, sameCell, startListening, walkAway,
+  type Bot, type Cell, type ClaimRead, type Home, type Scene,
+} from "./home-scene.ts";
 
-/** Bounds in server ticks, each a stall backstop of `waitServerTicks` or `waitFor`. */
-/** The build step's end: 700 ticks, the measured worst of the 6 runs at 20 tps (680-700, this scene), times 4 as `small-home.ts` does. */
+/** The build step's end, in server ticks: 700, the measured worst of the 6 runs at 20 tps (680-700, this scene), times 4 as `home-scene.ts` does. */
 const BUILD_TICKS = 2800;
-const CLAIM_TICKS = 400;
-const CLAIM_POLL_TICKS = 20;
 /** The step's own words for the model. */
 const STEP_TEXT = "build your hanok here";
 /** The stage the step must stop after: stage 1 of the plan (its blocks are carried, the next stage's are not). */
@@ -44,29 +41,16 @@ async function readCells(scene: Scene, cells: readonly Cell[]): Promise<BlockCel
   return read;
 }
 
-/** What the scene works on: the house's door, its plan, the cells of its first stage and the build step both calls send. */
-interface Home {
-  readonly door: Cell;
-  readonly plan: HousePlan;
+/** A home scene's house with the cells of its first stage. */
+interface StagedHome extends Home {
   readonly firstStage: readonly WorldCell[];
-  readonly step: object;
 }
 
-/** The plan of `templateId` at the door, its first stage's cells, and the build step the scripted model asks for. */
-function homeOf(templateId: string, door: Cell, facing: (typeof FACINGS)[number]): Home {
-  const template = templateFor(templateId);
-  assert.ok(template !== undefined, `no house template "${templateId}"`);
-  const plan = planTemplate(template, { door, facing });
-  assert.ok(plan.sign !== null, `the template ${templateId} has a sign spot`);
-  const firstStage = stageCells(plan, plan.stages[0]!);
-  assert.ok(plan.cells.some((cell) => cell.role === "floor"), `the template ${templateId} has floor cells to claim`);
-  return { door, plan, firstStage, step: { skill: "build", template: templateId, own: true, x: door.x, y: door.y, z: door.z, facing } };
-}
-
-/** Asks the scripted model for the build step once, then the order that makes the real Agent send it. */
-function askBuild(scene: Scene, step: object, text: string): void {
-  scene.action.reply({ step }, { done: "house step ended" });
-  scene.agent["take"]({ text, requester: "Player", purpose: null });
+/** The house of `templateId` at the door, with its first stage's cells; it has floor cells to claim. */
+function stagedHomeOf(templateId: string, door: Cell, facing: (typeof FACINGS)[number]): StagedHome {
+  const home = homeOf(templateId, door, facing);
+  assert.ok(home.plan.cells.some((cell) => cell.role === "floor"), `the template ${templateId} has floor cells to claim`);
+  return { ...home, firstStage: stageCells(home.plan, home.plan.stages[0]!) };
 }
 
 /** Witness C0: the build step placed the sign itself. The claim visit that runs after a step logs "claim visit: placed" (or "filled") when it writes a sign, so no such line means the step's own claim did it. */
@@ -77,7 +61,7 @@ function assertBuiltSign(scene: Scene): string {
 }
 
 /** Witness A: every cell of stage 1 holds its planned block, the door's cell included (B reads that cell alone). */
-async function assertFirstStage(scene: Scene, home: Home): Promise<string> {
+async function assertFirstStage(scene: Scene, home: StagedHome): Promise<string> {
   const cells = await readCells(scene, home.firstStage);
   const counts = new Map<string, number>();
   home.firstStage.forEach((cell, index) => {
@@ -122,25 +106,17 @@ function claimProblem(claim: SignClaimFact | undefined, home: Home): string | nu
   return wrong.length === 0 ? null : `the claim of the sign is wrong: ${wrong.join("; ")}`;
 }
 
-/** Witness D: the claim, polled every CLAIM_POLL_TICKS server ticks for at most CLAIM_TICKS; it reads as the area box. */
-async function assertClaim(scene: Scene, bot: Bot, home: Home, signal: AbortSignal): Promise<string> {
-  const startedAge = bot.time.age;
-  for (;;) {
-    const claim = await readClaim(scene, bot, home.plan.sign!.position);
-    const problem = claimProblem(claim, home);
-    if (problem === null) {
-      const floors = home.plan.cells.filter((cell) => cell.role === "floor").length;
-      return `D claim by ${claim!.owner}: ${claim!.kind}, box ${cellText(claim!.min)} .. ${cellText(claim!.max)}, holds all ${floors} floor cells of the plan`;
-    }
-    const waited = bot.time.age - startedAge;
-    if (waited >= CLAIM_TICKS) throw new Error(`witness D: ${problem} after ${waited} server ticks`);
-    const outcome = await waitServerTicks(bot, CLAIM_POLL_TICKS, { signal });
-    if (outcome === "stalled") throw new Error(`witness D: ${problem}; the server clock stalled`);
-  }
+/** Witness D's one read of the claim (`pollClaim`): what is wrong with it, and, as an area box, what was read. */
+async function readHouseClaim(scene: Scene, bot: Bot, home: Home): Promise<ClaimRead> {
+  const claim = await readClaim(scene, bot, home.sign);
+  const problem = claimProblem(claim, home);
+  if (problem !== null) return { problem, read: "" };
+  const floors = home.plan.cells.filter((cell) => cell.role === "floor").length;
+  return { problem, read: `D claim by ${claim!.owner}: ${claim!.kind}, box ${cellText(claim!.min)} .. ${cellText(claim!.max)}, holds all ${floors} floor cells of the plan` };
 }
 
 /** The whole scene: the first stage's bill and sign, the build step, its witnesses, the walk and the claim; each pushes to `found`. */
-async function runHouse(scene: Scene, bot: Bot, home: Home, found: string[], signal: AbortSignal): Promise<void> {
+async function runHouse(scene: Scene, bot: Bot, home: StagedHome, found: string[], signal: AbortSignal): Promise<void> {
   const { spans, span } = phaseSpans(bot);
   await startListening(scene, bot, signal);
   span("listen");
@@ -157,7 +133,7 @@ async function runHouse(scene: Scene, bot: Bot, home: Home, found: string[], sig
   found.push(await assertSign(scene, home));
   await walkAway(scene, home.door, signal);
   span("walk");
-  found.push(await assertClaim(scene, bot, home, signal));
+  found.push(await pollClaim(bot, "D", () => readHouseClaim(scene, bot, home), signal));
   span("claim");
   found.push(`server ticks: ${spans.join(", ")}`);
 }
@@ -172,7 +148,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const spent = answerSpentScript(scene.action);
   const found: string[] = [];
   try {
-    await runHouse(scene, bot, homeOf(params.template, params.door, params.facing), found, signal);
+    await runHouse(scene, bot, stagedHomeOf(params.template, params.door, params.facing), found, signal);
     const detail = `${found.join("; ")}; extra replies ${spent.extra()}`;
     context.log?.(detail);
     return { status: "succeeded", detail };

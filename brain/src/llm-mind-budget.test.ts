@@ -519,7 +519,7 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The join of the two tracks: 10704 (a scan in steps of 1 from 10000 to 12500, 2026-12-26: red up to 10703, green from 10704).
 const DEATH_TRIP_FACTS_EDGE = 10704;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10700);
+  assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

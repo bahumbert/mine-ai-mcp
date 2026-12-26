@@ -42,7 +42,7 @@ params:
 # Measured spans, server ticks (3 runs at 20 tps and 3 at 10 tps, exclusive server, all passing, 2026-12-24): listen 0, first
 # build up to 100, setup 80, stopped-closed 80 to 160 (the cut and the walk; the cancel once both doorway cells are shut). The
 # longest passing still span is 122 (`goal still spans: longest 122 ticks`, sh2-10b): stillTicks 2 x 122 = 244, rounded up to
-# 260. Bounds in drivers/small-home.ts: the timeout is 330, as the stopped scene's.
+# 260. Bounds in drivers/home-night.ts and home-scene.ts: the timeout is 330, as the stopped scene's.
 goal:
   kind: all
   timeout: 330

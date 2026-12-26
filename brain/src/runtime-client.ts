@@ -24,7 +24,7 @@ import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runt
 import { newToolClient } from "./runtime-tool-client.ts";
 import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds as CoreCraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool as CoreForegroundTool, ItemCount, PlayerMessage as CorePlayerMessage, PlotRequest, Position, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
-import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
+import { answeredDrops, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
 export { BodyDown, type BodyRestart } from "./body-down.ts";
 export type { KnownContainer } from "./bot-data-sql.ts";
@@ -321,7 +321,7 @@ export class McpBotRuntime implements BotRuntime {
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
     const { result } = smeltingRecipesSchema.parse(await this.call("view_smelting_recipes", { items: [...items] }, "Work out what a furnace can make."));
     const smelting = result.smelting;
-    const known = result.status === "succeeded" && smelting !== undefined;
+    const known = smelting !== undefined && (result.status === "succeeded" || smelting.items.length < items.length); // an item the server does not know is left out of a "failed" answer: no failed read
     return {
       status: known ? "known" : "unknown",
       recipes: Object.fromEntries((smelting?.items ?? []).map(({ item, recipes }) => [item, recipes])),
@@ -330,19 +330,19 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async blockSources(items: readonly string[]): Promise<Readonly<Record<string, readonly DropSource[]>>> {
-    const { result } = blockDropsSchema.parse(await this.call("view_block_drops", { items: [...items] }, "Work out which blocks drop what I need."));
-    return Object.fromEntries((result.drops?.items ?? []).map(({ item, sources }) => [item, sources]));
+    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which blocks drop what I need."));
+    return Object.fromEntries(read.map(({ item, sources }) => [item, sources]));
   }
 
   async mobSources(items: readonly string[]): Promise<Readonly<Record<string, readonly MobSource[]>>> {
-    const { result } = blockDropsSchema.parse(await this.call("view_block_drops", { items: [...items] }, "Work out which animals drop what I need."));
-    return Object.fromEntries((result.drops?.items ?? []).map(({ item, mobs }) => [item, mobs]));
+    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which animals drop what I need."));
+    return Object.fromEntries(read.map(({ item, mobs }) => [item, mobs]));
   }
 
   async blockDrops(blocks: readonly string[]): Promise<Readonly<Record<string, readonly string[]>>> {
-    const { result } = blockDropsSchema.parse(await this.call("view_block_drops", { blocks: [...blocks] }, "Work out what breaking a block gives."));
+    const { blocks: read } = answeredDrops(await this.call("view_block_drops", { blocks: [...blocks] }, "Work out what breaking a block gives."));
     // A drop that needs a tool (silk touch, shears) is not what an ordinary break gives.
-    return Object.fromEntries((result.drops?.blocks ?? []).map(({ block, drops }) => [block, [...new Set(drops.filter((drop) => drop.tool === undefined).map((drop) => drop.item))]]));
+    return Object.fromEntries(read.map(({ block, drops }) => [block, [...new Set(drops.filter((drop) => drop.tool === undefined).map((drop) => drop.item))]]));
   }
 
   async blocksIn(min: Position, max: Position): Promise<BlockArea> {

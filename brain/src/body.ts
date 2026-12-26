@@ -45,6 +45,10 @@ export interface ActOutcome {
   readonly preempted: boolean;
   /** The action's whole result, when the runtime returned one. */
   readonly result?: Readonly<Record<string, unknown>>;
+  /** How far the action had come when it ended, by its own checkpoint: what a cut one with no result still tells. */
+  readonly checkpoint?: Readonly<Record<string, unknown>>;
+  /** It was stopped before it was sent: the bot did nothing. */
+  readonly unsent?: true;
 }
 
 export interface ActOptions {
@@ -136,7 +140,7 @@ export class Body {
 
   private async run(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, options: ActOptions): Promise<ActOutcome> {
     let state = await this.submit(tool, input, rationale, options.signal);
-    if (state === null) return { status: "cancelled", error: "stopped before it started", code: null, preempted: false };
+    if (state === null) return { status: "cancelled", error: "stopped before it started", code: null, preempted: false, unsent: true };
     let cancelled = false;
     let preempted = false;
     let cancelledAt = 0;
@@ -171,7 +175,7 @@ export class Body {
       state = slice;
     }
     if (state.state === "refused") return { status: "refused", error: `${state.code}: ${state.error}`, code: state.code, preempted: false };
-    return { status: state.status, error: state.error, code: errorCode(state.error), preempted, ...(state.result !== undefined && { result: state.result }) };
+    return { status: state.status, error: state.error, code: errorCode(state.error), preempted, ...(state.result !== undefined && { result: state.result }), ...(state.checkpoint !== undefined && { checkpoint: state.checkpoint }) };
   }
 
   /**

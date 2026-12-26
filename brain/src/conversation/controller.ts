@@ -9,7 +9,7 @@ import { ConversationBudget, fallbackGist, maxConversations } from "./budget.ts"
 import { addressed, nearby, pastTalk, playersNear } from "./nearby.ts";
 import { OpeningSlot, queuedOpening, type SlotNotices } from "./open-wait.ts";
 import {
-  addMembers, capReached, checkRange, closesTalk, ending, isListed, isMember, lineSaid, manhattan, openConversation, same,
+  addMembers, capReached, checkRange, closesTalk, ending, isListed, isMember, lineSaid, manhattan, openConversation, othersIn, same,
   type Conversation, type ConversationKind, type EndReason, type Limits,
 } from "./state.ts";
 import { TradeEndNotes } from "./trade-end.ts";
@@ -153,7 +153,7 @@ export class ConversationController {
     if (c === null) return undefined;
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
-    const others = c.members.filter((name) => !same(name, this.deps.self));
+    const others = othersIn(c, this.deps.self);
     const gists = new Set<Talk>();
     for (const name of others) {
       const talk = this.talks.get(name.toLowerCase());
@@ -233,7 +233,7 @@ export class ConversationController {
     return rested.filter((player) => this.wordsCarryTo(player.username)).sort((a, b) => a.distance - b.distance).slice(0, 1);
   }
 
-  /** Why the last deliberate opening that returned false was blocked: `model busy`, `conversation limit` or `in a talk with <names>`; null when nothing blocked it. */
+  /** Why the last deliberate opening that returned false did: `model busy`, `conversation limit`, `in a talk with <names>`, a failed call or a talk that began; null when the model had nothing to say. */
   get openRefusal(): string | null {
     return this.refusal;
   }
@@ -246,10 +246,10 @@ export class ConversationController {
    * at once.
    */
   async openSocial(partner: string, partnerPosition: Position | null, o: OpenFacts, signal: AbortSignal, waitMs = 0): Promise<boolean> {
-    this.refusal = null;
     const deadline = performance.now() + waitMs;
     const pollMs = this.deps.openPollMs ?? OPEN_POLL_MS;
     for (;;) {
+      this.refusal = null; // each turn's own: a called-off opening may have left one
       if (signal.aborted) return false;
       if (o.takesOver !== true && this.holds(partner)) return true;
       if (o.takesOver === true && this.isMember(partner)) this.end("taken_over", signal);
@@ -305,7 +305,7 @@ export class ConversationController {
    * not here, and takes its conversation slot when granted; any other takes it now.
    */
   private openBlocker(queued: boolean, slot: OpeningSlot): string | null {
-    if (this.record !== null) return `in a talk with ${this.record.members.filter((name) => !same(name, this.deps.self)).join(", ")}`;
+    if (this.record !== null) return `in a talk with ${othersIn(this.record, this.deps.self).join(", ")}`;
     if (queued) return slot.free ? null : "conversation limit";
     if (!this.deps.modelFree()) return "model busy";
     return slot.take() ? null : "conversation limit";
@@ -324,6 +324,7 @@ export class ConversationController {
       decision = await this.deps.mind.openConversation(input, signal);
     } catch (error) {
       o.slot.release();
+      if (partner !== null && !signal.aborted) this.refusal = "my opening line could not be written";
       this.deps.log(`conversation: opening call failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
@@ -337,6 +338,7 @@ export class ConversationController {
     if (o.takesOver === true && decision.open && decision.say !== "" && to.length > 0 && this.record !== null && isMember(this.record, to[0]!)) this.end("taken_over", signal);
     if (!decision.open || decision.say === "" || to.length === 0 || this.record !== null) {
       if (decision.open && decision.say !== "" && to.length === 0) this.deps.log("conversation: opening names nobody it is for");
+      if (partner !== null && decision.open && decision.say !== "" && to.length > 0 && this.record !== null) this.refusal = `a talk with ${othersIn(this.record, this.deps.self).join(", ")} began`;
       o.slot.release();
       return false;
     }
@@ -480,7 +482,7 @@ export class ConversationController {
     // Her lines alone, to bots that never said one: there is nothing to sum up, so no gist call.
     const unanswered = this.iSpoke && everyone.every((name) => same(name, self) || (!this.spoke.has(name.toLowerCase()) && this.wordsCarryTo(name)));
     if (o.unsaid !== true && closesTalk(reason, c)) for (const name of this.spoke) this.closed.set(name, { at: now, startSeq: this.startSeq, offerLineUsed: name === this.offerTalkWith });
-    const others = (c.members.filter((name) => !same(name, self)).length > 0 ? c.members : everyone).filter((name) => !same(name, self));
+    const others = (othersIn(c, self).length > 0 ? c.members : everyone).filter((name) => !same(name, self));
     const lines = this.lines;
     this.lines = [];
     const finish = (gist: string): void => {

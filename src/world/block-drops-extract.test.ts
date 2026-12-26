@@ -74,6 +74,26 @@ test("a drop that can be several items says how many at most, at no fortune; a d
   });
 });
 
+test("the most of an item is over the whole table: pools add up in one state of the block, a pool's own functions count", () => {
+  const aged = (age: string) => ({ condition: "minecraft:block_state_property", properties: { age } });
+  const seeds = { function: "minecraft:apply_bonus", formula: "minecraft:binomial_with_bonus_count", parameters: { extra: 3, probability: 0.57 } };
+  const berries = (age: string, most: number) => ({ rolls: 1, conditions: [aged(age)], entries: [item("sweet_berries")], functions: [{ function: "minecraft:set_count", count: { type: "minecraft:uniform", min: 1, max: most } }] });
+  const drops = extractBlockDrops(zip({
+    ...table("carrots", [{ rolls: 1, entries: [item("carrot")] }, { rolls: 1, conditions: [aged("7")], entries: [{ ...item("carrot"), functions: [seeds] }] }]),
+    ...table("wheat", [
+      { rolls: 1, entries: [alternatives([item("wheat", [aged("7")]), item("wheat_seeds")])] },
+      { rolls: 1, conditions: [aged("7")], entries: [{ ...item("wheat_seeds"), functions: [seeds] }] },
+    ]),
+    ...table("sweet_berry_bush", [berries("3", 3), berries("2", 2)]),
+    ...table("sack", [{ rolls: { type: "minecraft:uniform", min: 1, max: 3 }, entries: [{ ...item("nugget"), functions: [{ function: "minecraft:set_count", count: 2 }] }] }]),
+  }));
+  const most = (block: string) => Object.fromEntries(drops[block]!.map((drop) => [drop.item, drop.most ?? 1]));
+  assert.deepEqual(most("carrots"), { carrot: 5 }, "one always, one to four when ripe");
+  assert.deepEqual(most("wheat"), { wheat: 1, wheat_seeds: 4 }, "the lone seed is what an unripe one gives instead of wheat");
+  assert.deepEqual(most("sweet_berry_bush"), { sweet_berries: 3 }, "one bush is of one age");
+  assert.deepEqual(most("sack"), { nugget: 6 });
+});
+
 test("a block with an empty table drops nothing, and entity tables are not blocks", () => {
   const drops = extractBlockDrops(JAR);
   assert.deepEqual(drops.air, []);

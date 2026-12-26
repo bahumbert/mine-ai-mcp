@@ -66,6 +66,11 @@ export function same(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+/** The members besides `self`. */
+export function othersIn(c: Conversation, self: string): string[] {
+  return c.members.filter((name) => !same(name, self));
+}
+
 export function isMember(c: Conversation, name: string): boolean {
   return c.members.some((m) => same(m, name));
 }

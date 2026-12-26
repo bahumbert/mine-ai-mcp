@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type PanelRead, panelBars, panelOnSide, panelsNear, takeoffBars } from "./panel-sides.js";
+import { type PanelRead, isPanelTop, panelBars, panelOnSide, panelsNear, takeoffBars } from "./panel-sides.js";
 import { type Cell, type GenerateOptions, generateFrom } from "../../test-support/generate-movements.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import type { CollisionBox } from "../world/world.js";
@@ -388,4 +388,143 @@ test("every cell the panel rule reads lies in the box the gate reads, for each m
       if (dx === 0 || dz === 0) takeoffBars(counted, DOOR, dx, dz);
       assert.deepEqual(outside, [], `the move (${dx}, ${dz}) rising ${rise}`);
     }
+});
+
+// ── A panel's top is no floor: a centred body falls past it ───────────────────
+
+/** A block with collision along one side of its cell that no hand opens: an open trapdoor, an iron door. */
+const unopenablePanel = (side: Side) => ({ stateId: 40, collisionShapes: [BOX[side]], traits: { empty: false, openable: false } });
+
+/** The rows from each cardinal neighbour of the door that end one above its lower half, on top of it. */
+const stepsOntoDoor = (world: MemoryWorld, policy: Policy = {}) =>
+  SIDES.flatMap((from) => {
+    const [dx, dz] = STEP[from];
+    return ending(rowsFrom(world, { x: dx, y: DOOR.y, z: dz }, policy), at(0, 1, 0));
+  });
+
+for (const open of [true, false])
+  for (const side of SIDES)
+    test(`no step up onto the top of a door's lower half (open ${open}, panel ${side})`, () => {
+      assert.deepEqual(stepsOntoDoor(placeDoor(room(), DOOR, side, open)), []);
+    });
+
+test("no step up onto the door's top under a lintel when digging is on: the lintel is not dug for it", () => {
+  const world = placeDoor(room(), DOOR, "west", true);
+  world.load(at(0, 2, 0), SOLID);
+  assert.deepEqual(stepsOntoDoor(world, { allowDigging: true }), []);
+});
+
+for (const side of SIDES)
+  test(`no step up onto the top of a panel no hand opens (${side}): a trapdoor or an iron door`, () => {
+    const world = room();
+    world.load(DOOR, unopenablePanel(side));
+    assert.deepEqual(stepsOntoDoor(world), []);
+  });
+
+/** Rock walks at y 64, one row each way from the door's column: the only thing under that column is the door. */
+function walkAtDoorTop(open: boolean, side: Side): MemoryWorld {
+  const world = placeDoor(room(), DOOR, side, open);
+  for (const [dx, dz] of Object.values(STEP))
+    for (const out of [1, 2]) world.load(at(dx * out, 1, dz * out), SOLID);
+  return world;
+}
+
+/** The feet cell `out` cells from the door's column toward `side`, at the height of the door's top. */
+const atTop = (side: Side, out = 1): Cell => at(STEP[side][0] * out, 2, STEP[side][1] * out);
+
+for (const open of [true, false])
+  for (const side of SIDES)
+    test(`at door-top height no row ends on the door's column (open ${open}, panel ${side})`, () => {
+      const world = walkAtDoorTop(open, side);
+      for (const from of SIDES) assert.deepEqual(ending(rowsFrom(world, atTop(from)), at(0, 2, 0)), [], `from ${from}`);
+    });
+
+test("the door's column at door-top height is jumped like the gap it is", () => {
+  const world = walkAtDoorTop(true, "west");
+  // A jump's arc peaks three blocks over its takeoff.
+  for (let x = -1; x <= 1; x += 1) for (const dy of [4, 5]) world.load(at(x, dy, 0), AIR);
+  assert.ok(rowsFrom(world, atTop("west")).some((row) => row.kind === "jump" && sameCell(row.to, atTop("east"))));
+});
+
+test("a bot that stands on a door's top still walks off it to every side", () => {
+  for (const open of [true, false]) {
+    const rows = rowsFrom(walkAtDoorTop(open, "west"), at(0, 2, 0));
+    for (const side of SIDES) assert.ok(ending(rows, atTop(side)).length > 0, `open ${open}, to the ${side}`);
+  }
+});
+
+test("with a block laid above the door the walk on top of it is offered", () => {
+  const world = walkAtDoorTop(true, "west");
+  world.load(at(0, 1, 0), SOLID);
+  assert.ok(ending(rowsFrom(world, atTop("west")), at(0, 2, 0)).length > 0);
+});
+
+test("walking off above an open door drops into the doorway, never onto the door's top", () => {
+  for (const above of [1, 2]) {
+    // A ledge beside the door's column, its feet `above` over the door's lower cell.
+    const world = placeDoor(room(), DOOR, "west", true);
+    world.load(at(1, above - 1, 0), SOLID);
+    for (const x of [0, 1]) for (const dy of [3, 4]) world.load(at(x, dy, 0), AIR);
+    const drops = rowsFrom(world, at(1, above, 0)).filter((row) => row.kind === "drop" && row.to.x === 0 && row.to.z === 0);
+    assert.deepEqual(drops.map((row) => row.to), [DOOR], `from ${above} above`);
+  }
+});
+
+const WATER = { stateId: 60, collisionShapes: [], traits: { empty: true, liquid: "water" as const, liquidSource: true } };
+
+test("water one deep above a door's top or an open waterlogged trapdoor is swum into from every side", () => {
+  for (const [name, under] of [
+    ["door", null],
+    ["trapdoor", { stateId: 61, collisionShapes: [BOX.west], traits: { empty: false, openable: false, waterlogged: true } }],
+  ] as const) {
+    const world = walkAtDoorTop(true, "west");
+    if (under) world.load(at(0, 1, 0), under);
+    world.load(at(0, 2, 0), WATER);
+    for (const side of SIDES)
+      assert.ok(ending(rowsFrom(world, atTop(side)), at(0, 2, 0)).some((row) => row.kind === "swim"), `${name}, from ${side}`);
+  }
+});
+
+const CARPET = { stateId: 62, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.0625, maxZ: 1 }], traits: { empty: false } };
+
+test("a carpet laid on a door's top holds the body: it is walked onto, and nothing drops through it", () => {
+  const world = walkAtDoorTop(true, "west");
+  world.load(at(0, 2, 0), CARPET);
+  for (const side of SIDES) assert.ok(ending(rowsFrom(world, atTop(side)), at(0, 2, 0)).length > 0, `from ${side}`);
+  world.load(at(1, 3, 0), SOLID);
+  for (const dy of [4, 5, 6]) for (const x of [0, 1]) world.load(at(x, dy, 0), AIR);
+  const drops = rowsFrom(world, at(1, 4, 0)).filter((row) => row.kind === "drop" && row.to.x === 0 && row.to.z === 0);
+  assert.deepEqual(drops.map((row) => row.to), [at(0, 2, 0)]);
+});
+
+test("no step down takes a door's top for its tread", () => {
+  // The door's upper half is the floor of the cell one below the bot's row, west of it.
+  const world = placeDoor(room(), at(-1, -3, 0), "west", false);
+  world.load(at(-1, -1, 0), SOLID);
+  const down = rowsFrom(world, DOOR, { allowDigging: true }).filter((row) => row.kind === "drop" && sameCell(row.to, at(-1, -1, 0)));
+  assert.deepEqual(down, []);
+});
+
+test("no dig straight down takes a door's top for its tread", () => {
+  const world = placeDoor(room(), at(0, -3, 0), "west", false);
+  const dug = rowsFrom(world, DOOR, { allowDigging: true, allowDownward: true }).filter((row) => row.kind === "downward");
+  assert.deepEqual(dug, []);
+});
+
+test("no jump lands on a door's top", () => {
+  const world = placeDoor(room(), at(2, -2, 0), "west", false);
+  world.load(at(1, -1, 0), AIR);
+  assert.deepEqual(rowsFrom(world, DOOR).filter((row) => row.kind === "jump" && sameCell(row.to, at(2, 0, 0))), []);
+});
+
+test("isPanelTop: a side panel 1 high, and no block with anything under a centred body", () => {
+  const under = (collisionShapes: CollisionBox[] | undefined) => {
+    const world = room();
+    world.load(DOOR, { stateId: 50, ...(collisionShapes && { collisionShapes }), traits: { empty: false, openable: true } });
+    return isPanelTop(world.blockAt(DOOR.x, DOOR.y, DOOR.z), world.blockAt(DOOR.x, DOOR.y + 1, DOOR.z));
+  };
+  for (const side of SIDES) assert.equal(under([BOX[side]]), true, side);
+  assert.equal(under(undefined), false, "a full block");
+  assert.equal(under([{ minX: 0.375, minY: 0, minZ: 0.375, maxX: 0.625, maxY: 1, maxZ: 0.625 }]), false, "a middle post");
+  assert.equal(under([{ minX: 0.375, minY: 0, minZ: 0, maxX: 0.625, maxY: 1.5, maxZ: 1 }]), false, "a closed gate");
 });

@@ -318,3 +318,26 @@ test("a stay begun by day ends at its minutes; a walk in a held body refuses is 
   const result = await run(clock, r, digShelter(context, { ...STAY, minutes: 1 }), 180_000, 1_000);
   assert.equal(said(result), "the time in my small home ended; I am inside behind my shut door; resumes: 0");
 });
+
+// Day can break between the step's own night check and the flow's: the end by day is then asked of nothing (review 2026-12-26).
+for (const [name, rig, step] of [
+  ["a doorless home", () => { const r = homeRig(); return { r, context: contextFor(r.runtime, { body: r.context.body, home: () => RECORD, ownHouses: () => [] }) }; }, STAY],
+  ["a hung home", () => hungHome(), STAY],
+  ["the plain step", () => { const r = homeRig(); return { r, context: contextFor(r.runtime, { body: r.context.body }) }; }, { skill: "dig_shelter" }],
+] as const) test(`day breaks right after the step's own night check, ${name}: the step ends and touches nothing`, async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const { r, context } = rig();
+  const status = r.runtime.status.bind(r.runtime);
+  let reads = 0;
+  r.runtime.status = async () => {
+    reads += 1;
+    if (reads === 2) toDay(r);
+    return status();
+  };
+  const result = await run(clock, r, digShelter(context, step), 60_000, 1_000);
+  assert.equal(said(result), step === STAY
+    ? 'no night here: shutting myself in my small home by day needs minutes: {"skill":"dig_shelter","home":true,"minutes":<1-15>}.; resumes: 0'
+    : "no night here: nothing to shelter from; give minutes to stay in a while; resumes: 0");
+  assert.equal(result.status, step === STAY ? "failed" : "done");
+  assert.deepEqual([r.places(), r.digs(), r.walks()], [[], [], []]);
+});

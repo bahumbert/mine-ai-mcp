@@ -4,10 +4,14 @@ name: ghost-air-resync
 tags: [regression]
 description: >-
   Run 16 finding 2: four bots hung in the air for 23-53 minutes over cells their own world showed as air while the server
-  kept a block there, and every route failed at the landing wait. Here the driver writes air into the client's copy of the
-  cell under a bot standing on a chest, then of a stone cell, while the server keeps both. The stance must read airborne
-  at the same height for 20 ticks first. Then a navigate five blocks east must complete (the landing wait asks the server
-  to resend the cell with a sneaking, empty-off-hand use), and the chest must not open.
+  kept a block there, and every route failed at the landing wait. This scene proves that a walk begun from ghost air
+  succeeds, whoever asks the server to resend the cell (the landing wait, or the runtime's ghost-block watcher, which
+  acts at its 8th correction), and that a chest under the bot stays shut. The driver writes air into the client's copy of
+  the cell under a bot standing on a chest, then of a stone cell, while the server keeps both, and walks while the bot is
+  still held: 4 corrections at the start spot, the cell still read as air, the height kept. Afterwards the start cell
+  reads solid again. Control: the same bot standing on real ground must get fewer than 4 corrections over as long.
+  Beside `ghost-block-under-feet-then-navigate`, which waits 40 ticks for the watcher alone and then walks: the walk
+  ordered while still held, the chest, the second stone cell, the control and the cell read back.
 
 world:
   type: flat
@@ -41,7 +45,7 @@ tick:
   - "gamemode spectator @a[name=!Held,gamemode=!spectator]"
 
 params:
-  holdTicks: 20
+  heldWithinTicks: 20
   cases:
     - { target: [5, -60, 0] }
     - { target: [10, -60, 0] }

@@ -179,7 +179,7 @@ test("onAction gets the outcome: a cancelled action says so, a thrown run gives 
   assert.equal(outcomes[1], null);
 });
 
-const NEVER_STARTED: ActOutcome = { status: "cancelled", error: "stopped before it started", code: null, preempted: false };
+const NEVER_STARTED: ActOutcome = { status: "cancelled", error: "stopped before it started", code: null, preempted: false, unsent: true };
 
 test("beforeSubmit is asked before each action, and true sends nothing", async () => {
   const runtime = new FakeRuntime();

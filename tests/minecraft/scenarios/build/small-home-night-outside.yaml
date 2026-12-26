@@ -43,7 +43,7 @@ params:
 # Measured spans, server ticks (passing runs at 20 and 10 tps on the exclusive server, the 3 + 3 batch of 2026-12-24 included):
 # listen 0, first build up to 100, setup 160, shut-in up to 120, morning up to 400. The longest passing still span is 423
 # (`goal still spans: longest 423 ticks`, sh2-10b t00072): stillTicks 2 x 423 = 846, rounded up to 860. Bounds in
-# drivers/small-home.ts, summed: 4240 ticks = 212 game seconds (the timeout counts game seconds, 20 ticks each): the timeout is 430.
+# drivers/home-night.ts and home-scene.ts, summed: 4240 ticks = 212 game seconds (the timeout counts game seconds, 20 ticks each): the timeout is 430.
 goal:
   kind: all
   timeout: 430

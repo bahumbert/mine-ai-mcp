@@ -344,6 +344,12 @@ function noCarriedRefusal(name: string, tried: readonly TriedStanding[]): string
   return `${base} Standing ${name} at home not used: ${cells}. ${advice}`;
 }
 
+/** Whether digging this block brings an item that no carried stack has room for. */
+function dropNeedsSlot(bot: Bot, blockName: string): boolean {
+  const drops = bot.registry.blocksByName[blockName]?.drops ?? [];
+  return drops.length > 0 && !bot.inventory.items().some((item) => drops.includes(item.type) && item.count < item.stackSize);
+}
+
 /**
  * The placement of a spot walled in away from home (plan 2026-12-25-vg1-work Task 11): the niche beside it (`openingAdvice`'s
  * `cell`) is dug, and the station is set down in it. Solid blocks the carried tools cannot open are refused as before (plan
@@ -363,6 +369,12 @@ async function placeWalledIn(
   const niche = advice.cell;
   if (!niche || !operations.open) return refusal(`opening a block beside you would open a way in from outside: ${walkFirst}`);
   const at = `${niche.name} at ${niche.position.x} ${niche.position.y} ${niche.position.z}`;
+  // The niche's drop would take the one free slot the pick-up needs once the craft's result fills the station's.
+  // Two or more stations in one stack leave that stack for the pick-up.
+  const stationStacks = bot.inventory.items().some((item) => item.name === name && item.count > 1);
+  if (!stationStacks && bot.inventory.emptySlotCount?.() === 1 && dropNeedsSlot(bot, niche.name)) {
+    return `[WORKSTATION_NO_ROOM] ${name}: one free inventory slot, and the ${niche.name} dug to make room for the ${name} would take it, leaving none to pick the ${name} back up; free a second slot first.`;
+  }
   const dug = await operations.open(niche, context);
   // An abort in the dig throws here, before anything is placed.
   context.signal?.throwIfAborted();
