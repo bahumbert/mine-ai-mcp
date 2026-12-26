@@ -103,13 +103,13 @@ function feelingWords(who: "they" | "you", feeling: NonNullable<ChatInput["need"
   return feeling === "neutral" ? null : `${who} ${feeling.slice(0, -1)} it`;
 }
 
-/** The line of a member's need (spec S2b D5): who asks, what, the work and how both feel about it, the needs already held, and the "help" answer; "" when none is shown. */
-export function needLine(need: ChatInput["need"]): string {
+/** The line of a member's need (spec S2b D5): who asks, what, the work and how both feel about it, the needs already held, and the "help" answer (only "no" when the roll turned the asker down); "" when none is shown. */
+export function needLine(need: ChatInput["need"], refuses = false): string {
   if (need === undefined) return "";
   const feelings = [feelingWords("they", need.theirs), feelingWords("you", need.mine)].filter((words) => words !== null).join(", ");
   const work = `${need.work}${feelings === "" ? "" : `: ${feelings}`}`;
   const asks = `${quotedSignText(need.from)} asks you for ${sideText(need.list)} (${work}).`;
-  return `${asks} You hold ${need.held} such request${need.held === 1 ? "" : "s"}. Say in "help": "yes" or "no".`;
+  return `${asks} You hold ${need.held} such request${need.held === 1 ? "" : "s"}. Say in "help": ${refuses ? "" : `"yes" or `}"no".`;
 }
 
 /** The answer to a need, "yes" or "no", read only when the chat input shows one (as `villageReplyFields`); anything else is no answer. */

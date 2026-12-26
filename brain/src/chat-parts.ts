@@ -44,7 +44,7 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("relations", input.relations === undefined ? "" : input.relations.block),
     fixed("requests", input.relations?.requests === undefined ? "" : requestsBlock(message.username, input.relations.requests)),
     // The speaker's chest ask and open grant (spec 2026-12-23-collab-s2a-chests D4): the lines that name the "lend" answer.
-    fixed("lending", chestLines(message.username, input.chest)),
+    fixed("lending", chestLines(message.username, input.chest, input.relations?.refuses === true)),
     // Living together (spec D5): the agreement's facts, then the open offer with its feeling line right under it, by the message.
     fixed("village-facts", villageFactsLine(input.village)),
     // The feelings sit with the line too: in the system prompt alone they were lost under a long situation (ticket 10).
@@ -55,7 +55,7 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     // The speaker's village vote, where the open offer it replaces would be (spec 2026-12-23-collab-s4-votes D3).
     fixed("vote", voteBlock(input.vote)),
     // A member's need, by the message as the open offer is (spec 2026-12-23-collab-s2b-needs D5).
-    fixed("need", needLine(input.need)),
+    fixed("need", needLine(input.need, input.relations?.refuses === true)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
     // 2026-10-07).
     { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },

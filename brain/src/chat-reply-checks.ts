@@ -114,14 +114,46 @@ function faultySwap(reply: { readonly work: string; readonly request: string; re
   return partner === null || partner.here ? null : `your "trade" is "with" ${JSON.stringify(partner.name)}, but no player of that name is here: write the name of the player you swap with as the game spells it, or answer "talk" and ask who they mean`;
 }
 
+/** Throws {@link SendBack} when a reply takes an order on without starting it ("act") or without saying what it is. */
+export function checkTakenOn(reply: { readonly route: Route; readonly request: string; readonly starts_now?: boolean | undefined }, canWait: boolean): void {
+  // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
+  // though the rule says so). The model judges its own line, in the language it wrote it.
+  if (reply.route === "act" && reply.starts_now === false) {
+    throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`, "starts-now-false");
+  }
+  if ((reply.route === "act" || reply.route === "later") && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
+}
+
+/** What a "yes" to `fields` is told when the roll turned the speaker's requests down. */
+function askTurnedDownText(fields: readonly ("lend" | "help")[], speaker: string): string {
+  const said = fields.map((field) => `"${field}": "yes"`).join(" and ");
+  const instead = fields.map((field) => `"${field}": "no"`).join(" and ");
+  return `${said} ${fields.length === 1 ? "is" : "are"} not open to you: you don't feel like doing what ${speaker} asks right now; answer ${instead}, and "say" turns it down in your own words`;
+}
+
 /**
  * Holds a reply to the requests the character does not take from this speaker: each reason goes back once per line. A
  * trade is no order: the trade path decides it.
  */
 export class RequestHold {
-  private readonly sent = new Set<"turned down" | "at the cap" | "faulty swap">();
+  private readonly sent = new Set<"turned down" | "ask turned down" | "at the cap" | "faulty swap">();
 
   constructor(private readonly input: ChatInput) {}
+
+  /**
+   * True when the reply still says "yes" to lend or to help after being told the roll turned the speaker down: the
+   * caller reads each yes as a no and says nothing. Throws {@link SendBack} the first time, once for both fields.
+   * "stop" is always open.
+   */
+  checkAsk(answers: Pick<ChatDecision, "lend" | "help">): boolean {
+    const { relations, message } = this.input;
+    if (relations?.refuses !== true) return false;
+    const yes = (["lend", "help"] as const).filter((field) => answers[field] === "yes");
+    if (yes.length === 0) return false;
+    if (this.sent.has("ask turned down")) return true;
+    this.sent.add("ask turned down");
+    throw new SendBack(askTurnedDownText(yes, message.username), "ask-turned-down");
+  }
 
   /**
    * True when the reply still takes on a request the roll turned down after being told so: its "say" is then a promise

@@ -199,15 +199,15 @@ export function errandText(poster: string, items: readonly ItemCount[], home: Po
 }
 
 /**
- * A reply with "help" is an answer, not an order: its `act` or `later` route, its request and its trade are dropped
- * (logged), and a yes drops a stop too, which would end the errand it just took.
+ * A reply with "help" is an answer, not an order: its `act` or `later` route, its request, its trade and what it asks of
+ * others (`asksOf`) are dropped (logged), and a yes drops a stop too, which would end the errand it just took.
  */
 export function helpOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
   if (decision.help === undefined) return decision;
   const order = decision.route === "act" || decision.route === "later" || (decision.route === "stop" && decision.help === "yes");
-  if (!order && decision.trade === undefined && decision.errand === undefined && decision.request === "") return decision;
+  if (!order && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined && decision.request === "") return decision;
   log(`the line answers ${speaker}'s need (help ${decision.help}): its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, errand: _errand, ...rest } = decision;
+  const { trade: _trade, errand: _errand, asksOf: _asksOf, asksWhat: _asksWhat, ...rest } = decision;
   return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
 

@@ -35,6 +35,17 @@ export function swapMeant(relations: AgentRelations | null, objective: Objective
   return `you want ${step.in_return} back for ${step.count} ${step.item}, and a give gets nothing back: agree a trade with ${step.player} in talk, or give it for nothing`;
 }
 
+/** Whether the roll made for the speaker's line turned their requests down: never for a name in `authority`, which is not rolled. */
+export function turnedDown(relations: AgentRelations | null, speaker: string): boolean {
+  return relations?.obeys(speaker)?.obeys === false;
+}
+
+/** The decision of a turned-down speaker's line: a "yes" to lend or help is a "no", and its words, which promised it, are not said. Unchanged with no such yes. */
+export function refuseAsks(decision: ChatDecision): ChatDecision {
+  if (decision.lend !== "yes" && decision.help !== "yes") return decision;
+  return { ...decision, say: "", ...(decision.lend === "yes" && { lend: "no" as const }), ...(decision.help === "yes" && { help: "no" as const }) };
+}
+
 /** An order is refused with the log line saying why, or taken, with a log line and the marks the agent keeps when the trade made it special. */
 export type OrderVerdict =
   | { readonly kind: "refused"; readonly log: string; readonly byMood?: true }
@@ -65,9 +76,8 @@ export function orderVerdict(relations: AgentRelations | null, decision: ChatDec
     const repeated = decision.tradeRestated;
     if (repeated !== undefined) return { kind: "refused", log: `not taken: the line repeats trade ${repeated.id} with ${repeated.partner}, which is ${repeated.state} (${request})` };
   }
-  const mood = relations.obeys(speaker);
-  if (mood !== null && !mood.obeys) {
-    return { kind: "refused", log: `not taken: ${speaker} rated ${Math.round(relations.rating(speaker))}, chance ${Math.round(mood.chance * 100)} %, rolled no (${request})`, byMood: true };
+  if (turnedDown(relations, speaker)) {
+    return { kind: "refused", log: `not taken: ${speaker} rated ${Math.round(relations.rating(speaker))}, chance ${Math.round(relations.obeys(speaker)!.chance * 100)} %, rolled no (${request})`, byMood: true };
   }
   if (came) {
     return { kind: "taken", log: `taken after the line's trade with ${speaker} came to nothing: its gives to ${speaker} are refused (${request})`, tradeCameToNothing: true, duringTrade: "came to nothing" };

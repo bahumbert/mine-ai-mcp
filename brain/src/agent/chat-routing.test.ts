@@ -24,6 +24,8 @@ import { newWork, type Work } from "./work.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
+import { runStep } from "../skills.ts";
+import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, heardOnce, talkOptions } from "./agent-fixtures.test.ts";
 import { ChestAsks } from "../relations/chest-asks.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
@@ -1046,7 +1048,7 @@ const askWhisper = { username: "Theo", channel: "whisper" as const, message: "co
 const lendReply = (lend: "yes" | "no" | "stop", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "All right.", route: "talk", request: "", lend, ...extra });
 
 /** Ayla with 10 bread and 5 dirt in two chests of hers, Theo and Vex beside her; `ask`: Theo has asked her for 3 bread. */
-function chestOwner(scope: Parameters<typeof agentFor>[0], ask = true) {
+function chestOwner(scope: Parameters<typeof agentFor>[0], ask = true, persona: Parameters<typeof journaledAgent>[2] = {}, options: Partial<AgentOptions> = {}) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 3, y: 64, z: 0 } }, { username: "Vex", position: { x: 4, y: 64, z: 0 } }], inventory: [{ name: "oak_log", count: 10 }] };
   runtime.containers = [chestAt(1, "bread", 10), chestAt(2, "dirt", 5)];
@@ -1056,7 +1058,7 @@ function chestOwner(scope: Parameters<typeof agentFor>[0], ask = true) {
   if (ask) chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "Could I have 3 bread?", postedAt: monotonicNow(), dimension: "overworld" });
   const lines: string[] = [];
   // random 0.999: no conversation is ever opened by chance, which would spend a scripted reply.
-  const made = journaledAgent(scope, runtime, {}, talkOptions({ otherAgents: others("Theo", "Vex"), chestBoard, log: (line) => lines.push(line), random: () => 0.999 }));
+  const made = journaledAgent(scope, runtime, persona, talkOptions({ otherAgents: others("Theo", "Vex"), chestBoard, log: (line) => lines.push(line), random: () => 0.999, ...options }));
   return { ...made, runtime, chestBoard, lines };
 }
 
@@ -2041,3 +2043,75 @@ for (const { question, line, reply, arrange } of QUESTIONS) {
     answered();
   }));
 }
+
+// The roll also decides a "lend" and a "help" answer (plan 2026-12-26-collab-share-and-lend Task 4). A roll of 0.999 turns
+// Theo's requests down: at a score of 0 the chance to take them is 0.7.
+const ROLLED_NO = { obeyRandom: () => 0.999 };
+const declines = (journal: readonly NeedJournalEvent[]) => journal.filter((line) => line.event === "need_declined").map((line) => line.id);
+
+test("rolled no: a help yes sent twice declines the need, with no errand and nothing said, and another helper can take it", onClock(async (clock) => {
+  const { board, journal } = needBoard();
+  const bot = helperAgent(board, "Ayla", ROLLED_NO);
+  post(board, "n1", ["Ayla", "Vex"]);
+  bot.chat.reply(helpReply("yes"), helpReply("yes"));
+  await handled(clock, bot, theoWhisper());
+  assert.equal(bot.chat.requests.length, 2);
+  assert.deepEqual([bot.stack, bot.runtime.said, declines(journal)], [[], [], ["n1"]]);
+  assert.equal(board.takeNeed("n1", "Vex"), true, "the other helper may still take it");
+}));
+
+test("rolled no: a help yes on a line held as for someone else is applied as a no", onClock(async (clock) => {
+  const { board, journal } = needBoard();
+  const bot = helperAgent(board, "Ayla", ROLLED_NO);
+  post(board, "n1");
+  bot.chat.reply(helpReply("yes", { spoken_to: ["Vex"], route: "act", request: "fetch wood", starts_now: true }));
+  await handled(clock, bot, theoWhisper());
+  assert.equal(bot.chat.requests.length, 1, "held as it reads, never sent back");
+  assert.deepEqual([bot.stack, bot.runtime.said, declines(journal)], [[], [], ["n1"]]);
+}));
+
+for (const [route, extra] of [["talk", {}], ["act", { route: "act", request: "give Theo 3 bread", starts_now: true }]] as const) {
+  test(`rolled no: a lend yes sent twice on a ${route} reply refuses the ask, lends nothing and says nothing`, onClock(async (clock, scope) => {
+    const { runtime, chestBoard, chat, lines } = chestOwner(scope, true, {}, ROLLED_NO);
+    chat.reply(lendReply("yes", extra), lendReply("yes", extra));
+    runtime.inbox.push(askWhisper);
+    await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
+    await clock.advance(5_000);
+    assert.equal(chat.requests.length, 2);
+    assert.deepEqual([chestBoard.loansTo("Theo"), runtime.said], [[], []]);
+    assert.ok(lines.includes("answered Theo's chest ask: no"), lines.join("\n"));
+    // What the asker does next: with no loan its get_items ends.
+    const result = await clock.settle(runStep({ skill: "get_items", items: [{ item: "bread", count: 3 }] }, contextFor(new FakeRuntime(), { self: "Theo", chestBoard })), 60_000);
+    assert.ok(result.status === "done" || result.status === "failed", JSON.stringify(result));
+  }));
+}
+
+test("rolled no: a lend yes on a line held as for someone else is applied as a no", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope, true, {}, ROLLED_NO);
+  chat.reply(lendReply("yes", { spoken_to: ["Vex"], say: "Sure." }));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
+  assert.equal(chat.requests.length, 1);
+  assert.deepEqual([chestBoard.loansTo("Theo"), runtime.said], [[], []]);
+  assert.ok(lines.includes("answered Theo's chest ask: no"), lines.join("\n"));
+}));
+
+test("an asker in authority is never rolled: its lend yes stands though the roll would say no", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope, true, { authority: ["Theo"] }, ROLLED_NO);
+  chat.reply(lendReply("yes"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.loansTo("Theo").length === 1);
+  assert.equal(chat.requests.length, 1);
+}));
+
+test("a lend, help or village offer answer opens no request from its asks_of", () => {
+  const reply: ChatDecision = { say: "No. Can you bring me iron?", route: "talk", request: "", asksOf: ["Theo"], asksWhat: "iron" };
+  const offered = { offered: true, seenOfferId: "o1" } as NonNullable<ChatInput["village"]>;
+  const log = () => undefined;
+  const answers = [lendOnly({ ...reply, lend: "no" }, "Theo", log), helpOnly({ ...reply, help: "no" }, "Theo", log), answerOnly({ ...reply, village: { action: "refuse" } }, offered, log)];
+  for (const answer of answers) {
+    assert.deepEqual([answer.asksOf, answer.asksWhat], [undefined, undefined], JSON.stringify(answer));
+    assert.equal(answer.say, reply.say, "its words are still said");
+  }
+  assert.deepEqual([lendOnly(reply, "Theo", log), helpOnly(reply, "Theo", log), answerOnly(reply, offered, log)], [reply, reply, reply], "a reply that answers nothing keeps them");
+});
