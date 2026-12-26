@@ -73,6 +73,9 @@ export interface GetBack {
   readonly getBackMs: number;
   /** Whether the trade is still open (read after the get-back: a trade that ended meanwhile gets nothing tossed). */
   readonly stillDue: () => boolean;
+  /** Told what the get-back goes for, and when it is over: what it brings is no partner's payment. */
+  readonly fetching?: (items: readonly ItemCount[]) => void;
+  readonly fetched?: () => void;
 }
 
 /** An item of my side the bag cannot give: `count` as agreed, `lacking` more to get (the count beyond what is spare for the partner: the bag minus what other agreed trades owe). */
@@ -103,6 +106,16 @@ async function getBackShort(context: SkillContext, partner: string, short: reado
   if (still.length === 0) return null;
   const said = timeout.aborted ? `the trade's clock ran out after ${Math.round(getBackMs / 1000)} s` : fetched.status === "done" ? `what it fetched is ${holdsBack(context.owed?.() ?? [], still.map((s) => s.item), partner)}` : "detail" in fetched ? fetched.detail : fetched.status;
   return `I no longer carry ${sideText(still)}; getting it back failed: ${said}`;
+}
+
+/** `getBackShort`, told to the trades as my own fetch while it runs. */
+async function getBackCounted(context: SkillContext, partner: string, short: readonly Short[], back: GetBack): Promise<string | null> {
+  back.fetching?.(short.map(({ item, lacking }) => ({ item, count: lacking })));
+  try {
+    return await getBackShort(context, partner, short, back.getBackMs);
+  } finally {
+    back.fetched?.();
+  }
 }
 
 /** How long a toss no packet showed taken, with nothing picked back, waits for the partner's own record to show it. */
@@ -167,7 +180,7 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
   const short = await shortOf(context, partner, left);
   if (short.length > 0) {
     // Not before the first look: a give that is not short never fetches. Once only, and only while the trade is open.
-    const lacking = back === undefined ? `I no longer carry ${sideText(short)}` : await getBackShort(context, partner, short, back.getBackMs);
+    const lacking = back === undefined ? `I no longer carry ${sideText(short)}` : await getBackCounted(context, partner, short, back);
     if (context.signal.aborted) return { status: "stopped" };
     if (lacking !== null) return { status: "failed", detail: lacking, reason: "items_gone" };
   }

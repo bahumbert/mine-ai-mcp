@@ -1,6 +1,7 @@
 // Whether what someone asks is worth its risk to the character, weighed before its yes counts (ticket #27, owner 2026-12-23: the bot decides, no fixed rule).
 import { z } from "zod";
 import { namesToKeep } from "./chat-addressing.ts";
+import { takesNothingNew } from "./chat-reply-checks.ts";
 import type { ChatDecision, ChatInput, Mind } from "./mind.ts";
 import type { LineFacts } from "./model-lanes.ts";
 import { alwaysObeys } from "./order-consent.ts";
@@ -66,13 +67,14 @@ function tooRiskyNote(speaker: string, { danger, ready }: RiskJudgement): string
 /**
  * The reply as it stands once the risk of the order it takes on is weighed: one judged too risky is answered once more,
  * and that second answer stands, a yes included. Not weighed: a swap (judged as one), an order the speaker's roll
- * already turned down, an order of a name in the persona's `authority` (always obeyed, owner 2026-12-25), and a failed
- * weighing, which leaves the reply as it was. When the second answer cannot be had, the error is the caller's: the first
- * yes never runs an order found too risky.
+ * already turned down, one she already took ("thanks, no rush"), an order of a name in the persona's `authority` (always
+ * obeyed, owner 2026-12-25), and a failed weighing, which leaves the reply as it was. When the second answer cannot be
+ * had, the error is the caller's: the first yes never runs an order found too risky. A second answer is a reply like any
+ * other: the caller checks its trade and its errand.
  */
 export async function withRiskWeighed(first: ChatDecision, input: ChatInput, o: Weigher): Promise<ChatDecision> {
   if (!takesOrder(first) || first.trade !== undefined || first.errand !== undefined || input.relations?.refuses === true) return first;
-  if (alwaysObeys(input.persona, input.message.username)) return first;
+  if (alwaysObeys(input.persona, input.message.username) || takesNothingNew(first, input)) return first;
   const judged = await weighed(first, input, o);
   if (judged?.verdict !== "too risky") return first;
   const block = `${input.relations?.block ?? ""}\n\n${tooRiskyNote(input.message.username, judged)}`;
@@ -84,6 +86,11 @@ export async function withRiskWeighed(first: ChatDecision, input: ChatInput, o: 
     o.log(`  no second answer: the stop is kept, its request is not taken (${String(error)})`);
     return { ...first, request: "" };
   });
+  return withStopKept(second);
+}
+
+/** A later answer to a line whose first reply was a stop: still a stop, with the order it takes on if it takes one. */
+export function withStopKept(second: ChatDecision): ChatDecision {
   return { ...second, route: "stop", request: takesOrder(second) ? second.request : "" };
 }
 

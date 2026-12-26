@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
 import { FakeRuntime, until } from "../testing.ts";
 import { journaledAgent, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
 
@@ -80,6 +81,31 @@ test("a line read again is not put off a second time: its order is taken while t
   release();
   await until(() => runtime.said.includes("Yes."));
   assert.deepEqual([taken(events), runtime.said[0]], [["collect 4 oak_log"], "Right away."]);
+});
+
+test("an answer to one of her requests in a line that is read again counts once: her other request stays open", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Steve", position: { x: 1, y: 64, z: 0 } }] };
+  const logs: string[] = [];
+  const { agent, chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Theo"), log: (line) => logs.push(line) });
+  const { relations } = agent as unknown as { relations: AgentRelations };
+  const open = () => relations.book.get("Steve")?.requests.map((request) => request.what) ?? [];
+  await until(() => logs.some((line) => line.includes("remembers 0 relation(s)")));
+  relations.asked(["Steve"], "2 iron_ingot", null, runtime.snapshot);
+  relations.asked(["Steve"], "4 coal", null, runtime.snapshot);
+  await until(() => open().length === 2);
+  const release = chat.hold();
+  const refusing = { ...WOOD, my_request: { n: 1, answer: "refused" } };
+  chat.reply(refusing, { ...refusing, say: "Right away." });
+  runtime.inbox.push(say("Steve", "Ayla, no iron from me; get 4 wood"));
+  await until(() => chat.requests.length === 1);
+  runtime.inbox.push(say("Steve", "please be quick", false));
+  await until(() => runtime.inbox.length === 0);
+  release();
+  await until(() => taken(events).length === 1);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /"Ayla, no iron from me; get 4 wood please be quick"/u);
+  assert.equal(relations.book.get("Steve")?.ledger.filter((row) => row.kind === "request_refused").length, 1);
+  assert.deepEqual(open(), ["4 coal"]);
 });
 
 test("an order followed by a stop word is not read again", async (t) => {

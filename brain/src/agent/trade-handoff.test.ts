@@ -239,6 +239,22 @@ test("a gift of 16 of the 16 bread held journals stock_given -4 for Theo once", 
   assert.deepEqual(stockGivenRows(events).map((event) => [event.partner, event.delta, event.why]), [["Theo", -4, "you gave 16 bread"]]);
 }));
 
+test("a gift taken out of the bot's own chest costs as one out of the bag: the chest is its stock too", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  runtime.containers = [{ x: 5, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: 16 }], placedBy: "Ayla" }];
+  runtime.succeedEffects.use_container = () => runtime.addItem("bread", 16);
+  breadTaken(runtime, 16);
+  const events: BrainEvent[] = [];
+  const { agent, chat } = agentFor(t, runtime, NOBODY_TRUSTED, { journal: (event) => events.push(event) });
+  chat.reply(GIFT_OF_16);
+  await agent.handle(say("Theo", "Ayla, could you give me 16 bread?"));
+  await clockUntil(clock, () => gaveEvents(events).length === 1);
+  await clockUntil(clock, () => agent.activity === "idle");
+  assert.deepEqual(stockGivenRows(events).map((event) => [event.partner, event.delta, event.why]), [["Theo", -4, "you gave 16 bread"]]);
+}));
+
 test("a hand-off of a trade with something back journals no stock_given", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
   breadTaken(runtime, 5);

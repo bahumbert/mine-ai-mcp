@@ -2,6 +2,7 @@
 import type { OrderStock } from "../agent/order-stock.ts";
 import type { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
+import { takesNothingNew } from "../chat-reply-checks.ts";
 import type { ConversationRelations } from "../conversation/controller.ts";
 import { manhattan } from "../conversation/state.ts";
 import { monotonicClock, realClock, type Clock } from "../conversation/socialise.ts";
@@ -11,12 +12,13 @@ import type { ChatDecision, ChatInput, Mind, TradeDecision } from "../mind.ts";
 import { alwaysObeys } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
-import type { CombatEvent, FightEnd } from "../runtime-events.ts";
+import type { CombatEvent } from "../runtime-events.ts";
 import type { SkillContext } from "../skills.ts";
 import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
 import { judgedSwap, resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade, type SwapJudge } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
+import { Fights } from "./fights.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { sideText } from "./items.ts";
@@ -29,10 +31,10 @@ import type { DecisionSeen } from "./checks.ts";
 import { orderTaken, stockGiven, stockShare } from "./asking-cost.ts";
 import { carried, readBag, type Stacks } from "../gathering/stacks.ts";
 import { newRelation, scoredUpdate } from "./record.ts";
-import { drifted, hitCount, hitRow, isHit, killerOf, killRow, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
+import { drifted, scoringOf } from "./score.ts";
 import { isOpen } from "./trade.ts";
 import { reachOf } from "./trading.ts";
-import { MINUTE_MS, type ItemCount, type Relation, type RelationEvent, type TradeEvent } from "./types.ts";
+import { MINUTE_MS, type ItemCount, type RelationEvent, type TradeEvent } from "./types.ts";
 
 /** With only a player's window open (no trade), the tick runs this often at most: it only watches for a payment tossed before the deal. */
 const WATCH_LOOK_MS = 2_000;
@@ -86,14 +88,7 @@ export class AgentRelations {
   private lastLookAt = -Infinity;
   private lastRequestCheckAt = -Infinity;
   private readonly moods: ObeyMoods;
-  /** My latest death read (wall ms): an older hit did not kill me again, and a fight that ended around it settles nothing. */
-  private diedAt = -Infinity;
-  /** The fights that ended with something owed, per partner (lower case), until no death can still have cut them; lost on a restart (the grudge is not). */
-  private readonly pendingSettles = new Map<string, { readonly partner: string; readonly endedAt: number; readonly owed: number }>();
-  /** When the combat events of the previous read were applied (wall ms). */
-  private readAt = -Infinity;
-  /** Per partner (lower case), `struckAt` as it stood before the latest fight with them began. */
-  private readonly struckBefore = new Map<string, number | null>();
+  private readonly fights: Fights;
   /** The gift trades whose stock was charged already (asking-cost.ts `stockGiven`): one charge per trade. */
   private readonly chargedTrades = new Set<string>();
   /** What was fetched for each player, the step runner's (`keepStock`); null before it: nothing was. */
@@ -103,6 +98,7 @@ export class AgentRelations {
     const { persona, log } = deps;
     this.moods = new ObeyMoods(persona.settings.relations.obey);
     this.book = new RelationBook({ save: (memory) => this.queue(() => this.saveNote(memory)), remove: (context) => this.queue(() => this.forgetNotes(context)), now: () => this.now(), log, scoring: scoringOf(persona.settings.relations) });
+    this.fights = new Fights({ book: this.book, journal: deps.journal, log, now: () => this.now() });
     this.trades = new TradeController({
       self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => this.now(),
       takeHandoff: deps.takeHandoff, journal: deps.journal, log, ...(deps.board !== undefined && { board: deps.board }),
@@ -271,16 +267,18 @@ export class AgentRelations {
 
   /**
    * The reply with the swap its order goes to make with someone else judged, as a swap with the speaker is: one the
-   * character finds bad for itself goes back once, and the second answer stands.
+   * character finds bad for itself goes back once, and the second answer stands. Not judged: the order of a speaker the
+   * roll turned down (it is refused as it is), and one she already took.
    */
   async withErrandJudged(decision: ChatDecision, input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
     const { errand } = decision;
-    if (errand === undefined) return decision;
+    if (errand === undefined || input.relations?.refuses === true || takesNothingNew(decision, input)) return decision;
     const { log, mind } = this.deps;
     const judged = await judgedSwap(errand, input.snapshot, { judge: this.swapJudge(input, signal), log, signal });
     if (judged?.verdict !== "bad") return decision;
     const block = `${input.relations?.block ?? ""}\n\n${badErrandNote(input.message.username, errand, judged)}`;
-    return mind.chat({ ...input, relations: { tradeOn: true, ...input.relations, block } }, signal);
+    // The goods of this swap are its payment: marked open, so the second answer's gift question does not take them for a gift.
+    return mind.chat({ ...input, relations: { tradeOn: true, ...input.relations, swapOpen: true, block } }, signal);
   }
 
   /** How the character judges a swap in the reply to this line. */
@@ -351,105 +349,29 @@ export class AgentRelations {
     void this.book.update(name, (r) => heardFrom(r, at)).catch((error: unknown) => this.deps.log(`could not note a line from ${name} against my requests: ${String(error)}`));
   }
 
-  /** A player hit me: it costs by the health it took, and each hit is journaled with its own amount, 0 included. A thorns hit writes nothing. */
+  /** A player hit me (`Fights.hurt`). */
   hurt(h: HurtBy): Promise<void> {
-    if (!isHit(h)) return Promise.resolve();
-    const now = this.now();
-    // The claim before my latest one (kept by struckFirst): a hit that came before that claim may still answer it. Read
-    // inside the update, as `strikeMissed` does: a strike queued before this hit has moved it by then.
-    return this.scoreFight(h.attacker, `the hit by ${h.attacker}`, (r) => withHit(r, h, now, this.book.scoring, this.struckBefore.get(h.attacker.toLowerCase()) ?? null), (next, delta) => hitRow(next, h, delta));
+    return this.fights.hurt(h);
   }
 
-  /**
-   * The hits, deaths and fight ends of one read, applied in their order, then the settlings that are due; called at
-   * every read, with no event too. It never rejects.
-   */
-  async combat(events: readonly CombatEvent[]): Promise<void> {
-    const previousReadAt = this.readAt;
-    this.readAt = this.now();
-    for (const event of events) {
-      if (event.kind === "hurt") await this.hurt(event.hurt);
-      else if (event.kind === "death") await this.died(event.at);
-      else await this.fought(event);
-    }
-    await this.settleDue(previousReadAt);
+  /** The hits, deaths and fight ends of one read, called at every read (`Fights.combat`). */
+  combat(events: readonly CombatEvent[]): Promise<void> {
+    return this.fights.combat(events);
   }
 
-  /** Whether a death at `diedAt` cut the fight that ended at `endedAt`: the kill window, either side of the end. */
-  private cutByDeath(endedAt: number, diedAt: number): boolean {
-    return Math.abs(diedAt - endedAt) <= this.book.scoring.score.hit.killerSeconds * 1000;
+  /** My fight with this partner begins (`Fights.struckFirst`). */
+  struckFirst(partner: string): Promise<void> {
+    return this.fights.struckFirst(partner);
   }
 
-  /** My death: a fight it cut settles nothing, and whoever hit me last within the kill window, and since my death before it, pays for it. */
-  private async died(at: number): Promise<void> {
-    const since = this.diedAt;
-    this.diedAt = at;
-    for (const [key, settling] of this.pendingSettles) {
-      if (this.cutByDeath(settling.endedAt, at)) this.pendingSettles.delete(key);
-    }
-    const thisLife = this.book.records().filter((r) => r.lastHurt !== null && r.lastHurt > since);
-    const killer = killerOf(thisLife, at, this.book.scoring);
-    if (killer === null) return;
-    await this.scoreFight(killer, `that ${killer} killed me`, (r) => withKill(r, at, this.book.scoring), killRow);
-  }
-
-  /**
-   * The end of a fight of mine: with no hit landed and a living target, the first strike it claimed is taken back. With
-   * one, or the target dead, what they owe now is to be settled, unless my death ended it (one read later says so too).
-   */
-  private async fought(end: FightEnd): Promise<void> {
-    if (end.hitsLanded === 0 && end.outcome !== "target_died") return this.strikeMissed(end.target, end.at);
-    if (end.outcome === "bot_died" || this.cutByDeath(end.at, this.diedAt)) return;
-    const owed = this.book.get(end.target)?.grudge ?? 0;
-    if (owed > 0) this.pendingSettles.set(end.target.toLowerCase(), { partner: end.target, endedAt: end.at, owed });
-  }
-
-  /** Settles the fights whose window for a death had closed by the previous read: this one holds every death inside it. */
-  private async settleDue(previousReadAt: number): Promise<void> {
-    for (const [key, { partner, endedAt, owed }] of this.pendingSettles) {
-      if (previousReadAt - endedAt <= this.book.scoring.score.hit.killerSeconds * 1000) continue;
-      this.pendingSettles.delete(key);
-      const now = this.now();
-      await this.scoreFight(partner, `that I got back at ${partner}`, (r) => withSettle(r, now, this.book.scoring, owed), settleRow);
-    }
-  }
-
-  /** One change a fight makes to the score, saved and journaled with the row `row` makes of it; a failure is logged. */
-  private scoreFight(partner: string, what: string, change: (r: Relation) => { readonly relation: Relation; readonly delta: number }, row: (next: Relation, delta: number) => RelationEvent): Promise<void> {
-    let delta = 0;
-    return this.book.update(partner, (r) => {
-      const scored = change(r);
-      delta = scored.delta;
-      return scored.relation;
-    })
-      .then((next) => this.deps.journal(row(next, delta)))
-      .catch((error: unknown) => this.deps.log(`could not note ${what}: ${String(error)}`));
-  }
-
-  /** My fight with this partner begins: I struck first unless they hit me lately. What stood before is kept for `strikeMissed`. */
-  async struckFirst(partner: string): Promise<void> {
-    const now = this.now();
-    await this.book.update(partner, (r) => {
-      this.struckBefore.set(partner.toLowerCase(), r.struckAt);
-      return withStrike(r, now, this.book.scoring);
-    }).catch((error: unknown) => this.deps.log(`could not note that I struck ${partner}: ${String(error)}`));
-  }
-
-  /** A fight with them ended with no hit landed: the strike it claimed is taken back, a claim made after `endedAt` stays. */
-  async strikeMissed(partner: string, endedAt: number = this.now()): Promise<void> {
-    const key = partner.toLowerCase();
-    if (!this.struckBefore.has(key)) return;
-    await this.book.update(partner, (r) => {
-      const before = this.struckBefore.get(key) ?? null;
-      // A null claim here was cleared by their hit (score.ts withHit): a cleared claim is never brought back.
-      return r.struckAt === before || r.struckAt === null || r.struckAt > endedAt ? r : { ...r, struckAt: before };
-    }).catch((error: unknown) => this.deps.log(`could not take back my strike on ${partner}: ${String(error)}`));
+  /** My fight with them ended with no hit landed (`Fights.strikeMissed`). */
+  strikeMissed(partner: string): Promise<void> {
+    return this.fights.strikeMissed(partner);
   }
 
   /** How many times this partner hit me inside the count window, now. */
   recentHits(partner: string): number {
-    const r = this.book.get(partner);
-    return r === null ? 0 : hitCount(r, this.now(), this.book.scoring);
+    return this.fights.recentHits(partner);
   }
 
   /** Requests that ran out are closed and the ignored ones score, as the clock says (no model call, no brain tick needed). */
@@ -552,18 +474,21 @@ export class AgentRelations {
         return { outcome: "done", detail: "already handed over" };
       }
       const taken: ItemCount[] = [];
-      // A gift (nothing back) is charged by its share of the stock it took: the bag as it was before the hand-off tells that share.
-      // (A failed read leaves the hand-off running; only its stock charge is skipped.)
+      // A gift (nothing back) is charged by its share of the stock it took: the bag as it was before the hand-off, with what
+      // the hand-off then took out of its own chests, tells that share. (A failed read leaves the hand-off running; only its
+      // stock charge is skipped.)
       const gift = h.kind === "give" && this.trades.asksNothing(h.tradeId) ? h : null;
       const bagBefore = gift === null ? null : await readBag(context.runtime);
+      const fromChests: Stacks[number][] = [];
+      const tookStock = (out: readonly ItemCount[]) => void fromChests.push(...out.map(({ item, count }) => ({ name: item, count })));
       if (h.kind === "give") this.trades.giveRunning(h.tradeId, true);
-      const back = { getBackMs: Math.max(0, this.trades.payBackLeftMs(h.tradeId) - GIVE_ALLOWANCE_MS), stillDue: () => this.trades.closedAs(h.tradeId) === null };
+      const back = { getBackMs: Math.max(0, this.trades.payBackLeftMs(h.tradeId) - GIVE_ALLOWANCE_MS), stillDue: () => this.trades.closedAs(h.tradeId) === null, fetching: (items: readonly ItemCount[]) => this.trades.fetching(items), fetched: () => this.trades.fetched() };
       try {
-        end = handoffOutcome(await runHandoff({ ...context, owed: () => this.trades.owed() }, { ...h, items: left }, (credit) => taken.push(credit), back, this.witnessOf(h)));
+        end = handoffOutcome(await runHandoff({ ...context, owed: () => this.trades.owed(), ...(gift !== null && { tookStock }) }, { ...h, items: left }, (credit) => taken.push(credit), back, this.witnessOf(h)));
       } finally {
         // What the partner took counts even when the rest was not taken, an error included: the retake gives only what is left.
         if (taken.length > 0) await this.trades.tookInHandoff(h.tradeId, taken);
-        if (gift !== null) this.settleGift(gift, bagBefore, taken);
+        if (gift !== null) this.settleGift(gift, bagBefore === null ? null : [...bagBefore, ...fromChests], taken);
       }
     } catch (error) {
       // A body the supervisor keeps down is no failed give: the trade keeps its attempts and the work loop retries when it is back.
@@ -584,30 +509,37 @@ export class AgentRelations {
 
   /**
    * What a gift's hand-off gave: what was fetched for the partner costs it nothing and is used up by what it took; the rest
-   * costs by its share of the stock in the bag before (`bagBefore`, null when unread: no cost). A paid trade never comes
-   * here and uses up nothing: the partner paid for what it got, so what was fetched for it stays its own.
+   * costs by its share of the `stock` it came from (the bag before and what its own chests gave; null when the bag was
+   * unread: no cost). A paid trade never comes here and uses up nothing: the partner paid for what it got, so what was
+   * fetched for it stays its own.
    */
-  private settleGift({ partner, tradeId }: Extract<Handoff, { kind: "give" }>, bagBefore: Stacks | null, taken: readonly ItemCount[]): void {
+  private settleGift({ partner, tradeId }: Extract<Handoff, { kind: "give" }>, stock: Stacks | null, taken: readonly ItemCount[]): void {
     const kept = (item: string) => this.keptStock?.keptFor(this.deps.persona, partner, item) ?? 0;
     const totals = new Map<string, number>();
     for (const { item, count } of taken) totals.set(item, (totals.get(item) ?? 0) + count);
-    // Only goods the bag held before are stock: a gift of goods it never held has no share to take (a check refuses such a trade anyway).
+    // Goods it held none of (gathered or crafted for the gift during the hand-off) are no stock: no share to take.
     const charged = [...totals].flatMap(([item, count]) => {
       const beyond = count - Math.min(count, kept(item));
-      return bagBefore !== null && beyond > 0 && carried(bagBefore, item) > 0 ? [{ item, count: beyond }] : [];
+      return stock !== null && beyond > 0 && carried(stock, item) > 0 ? [{ item, count: beyond }] : [];
     });
-    if (bagBefore !== null && charged.length > 0) this.stockGiven(partner, Math.max(...charged.map(({ item, count }) => stockShare(bagBefore, kept, item, count))), sideText(charged), tradeId);
+    if (stock !== null && charged.length > 0) this.stockGiven(partner, Math.max(...charged.map(({ item, count }) => stockShare(stock, kept, item, count))), sideText(charged), tradeId);
     this.keptStock?.handedOver(partner, taken);
   }
 
   /** The fetch of what a partner left in my chest: the trade counted it already, so only the fetch itself is told how it ended. */
   private async fetchLeft(h: Extract<Handoff, { kind: "fetch" }>, context: SkillContext): Promise<HandoffEnd> {
     let end: HandoffEnd = { outcome: "dropped", detail: "stopped" };
+    this.trades.fetching(h.items);
     try {
       end = handoffOutcome(await runHandoff(context, h));
+    } catch (error) {
+      // A body the supervisor keeps down ends no fetch: it stays on the agent's stack, and the work loop takes it up again.
+      if (!(error instanceof BodyDown)) this.trades.fetchEnded(false);
+      throw error;
     } finally {
-      this.trades.fetchEnded(end.outcome === "done");
+      this.trades.fetched();
     }
+    this.trades.fetchEnded(end.outcome === "done");
     return end;
   }
 

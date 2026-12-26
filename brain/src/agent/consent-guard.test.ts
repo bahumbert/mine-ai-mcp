@@ -227,6 +227,24 @@ test("what a stranger has the bot fetch from the stranger's own chest is theirs 
   assert.equal(stepEvents(f.events)[1]?.outcome, "done", stepEvents(f.events)[1]?.detail);
 });
 
+for (const [placedBy, outcome, why] of [["Mia", "done", /./u], ["Ayla", "failed", /^\[NOT_TRUSTED\]/u]] as const) {
+  test(`a fetch that throws once the chest of ${placedBy} gave the items still tells what it brought: the give is ${outcome}`, async (t) => {
+    const f = ayla(t, chestPlacedBy(placedBy));
+    handsOver(f.runtime, 40);
+    const submit = f.runtime.submit.bind(f.runtime);
+    f.runtime.submit = async (...args: Parameters<FakeRuntime["submit"]>) => {
+      if (args[0] !== "use_container") return submit(...args);
+      f.runtime.addItem("oak_log", 40);
+      throw new Error("[CONTAINER_TRANSFER_BROKEN] the link dropped after the withdraw");
+    };
+    await ordered(f, "Mia", "bring me the logs of the chest", FETCH_ALL, give(40), { done: "given" });
+    const steps = stepEvents(f.events);
+    assert.match(steps[0]?.detail ?? "", /the link dropped/u);
+    assert.equal(steps[1]?.outcome, outcome, steps[1]?.detail);
+    assert.match(steps[1]?.detail ?? "", why);
+  });
+}
+
 test("a drop to make room during a stranger's collect order runs for the gathered items", async (t) => {
   const f = ayla(t, carrying(0, [{ name: "dirt", count: 8 }]));
   f.runtime.simulateInventory = true;

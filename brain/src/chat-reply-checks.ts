@@ -79,6 +79,11 @@ export function repeatsOrder(orders: readonly string[], request: string): boolea
   return orders.some((text) => sameWords(text, request));
 }
 
+/** Whether the reply only says again an order it already took from the speaker: nothing new is taken on, so nothing is weighed or judged. A stop ends that order: what comes with it is new. */
+export function takesNothingNew({ route, request }: ChatDecision, { speakerOrders }: Pick<ChatInput, "speakerOrders">): boolean {
+  return (route === "act" || route === "later") && repeatsOrder(speakerOrders?.texts ?? [], request);
+}
+
 /**
  * Whether an open trade, not the roll, decides the order of this reply: with one open only an order for an activity other
  * than trading, or a swap to make with someone else (`errand`), is taken at all (`orderVerdict`).

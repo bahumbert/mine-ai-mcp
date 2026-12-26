@@ -195,6 +195,33 @@ test("what came out of its own chests is told as stock, an aborted leg's too; an
   assert.deepEqual(told, [{ item: "oak_log", count: 7 }, { item: "oak_log", count: 9 }]);
 });
 
+/** A place at y 64, as its x and z. */
+type Spot = readonly [number, number];
+
+/** What a fetch from the chest at the second spot told as stock, with the bot at the third and one own chest at the first (the other half of the same one, or not). */
+async function stockToldOf([ownX, ownZ]: Spot, [x, z]: Spot, [fromX, fromZ]: Spot, knownContainers?: FakeRuntime["knownContainers"]): Promise<unknown[]> {
+  const runtime = chestRuntime([[x, 64, z, "chest", "oak_log", 5]]);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: fromX, y: 64, z: fromZ } };
+  // Asked as the bot data is: from the block the bot stands in, within the range given.
+  runtime.knownContainers = knownContainers ?? (async (_owner, near, within) => (Math.hypot(ownX - Math.floor(near.x), ownZ - Math.floor(near.z)) <= within ? [{ x: ownX, y: 64, z: ownZ, blockName: "chest", slotCount: 27, usedSlots: 1 }] : []));
+  const told: unknown[] = [];
+  const result = await runStep(GET(5), contextFor(runtime, { self: "Ayla", tookStock: (items) => told.push(...items) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  return told;
+}
+
+test("an own chest at the far end of the range is still its own: from the block it stands in, and by its other half", async () => {
+  const five = [{ item: "oak_log", count: 5 }];
+  assert.deepEqual(await stockToldOf([1024, 0], [1024, 0], [0.9, 0.5]), five, "1023.1 blocks away, 1024 from the block it stands in");
+  assert.deepEqual(await stockToldOf([1025, 0], [1024, 0], [0.9, 0.5]), five, "the half it knows is one block farther than the half it opens");
+  assert.deepEqual(await stockToldOf([726, 725], [725, 725], [0.99, 0.99]), five, "across a diagonal the half it knows is 1026.01 from the block it stands in");
+  assert.deepEqual(await stockToldOf([1030, 0], [1024, 0], [0.9, 0.5]), [], "a chest beside no own one is another's");
+});
+
+test("with the list of its own chests unread, what a chest gives is told as stock", async () => {
+  assert.deepEqual(await stockToldOf([10, 0], [10, 0], [0.5, 0.5], async () => { throw new Error("the bot database is locked"); }), [{ item: "oak_log", count: 5 }]);
+});
+
 test("an abort after the first of two stops is stopped and the second stop is not tried", async () => {
   const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 5], [20, 64, 0, "chest", "oak_log", 5]]);
   const controller = new AbortController();

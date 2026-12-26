@@ -54,8 +54,10 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
   const { decision, snapshot, checked, conversation, seenOfferId } = chat;
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
-  // What they said of my requests counts even if the reply below is dropped: it was said.
-  await host.relations?.answered(decision, message.username);
+  // Its speaker went on while the model thought: what they asked may have changed (spec 2026-10-09-chat-handling, A), but it is never left unanswered (ticket 27).
+  const fate = replyFate(host, message, heard, decision, named);
+  // What they said of my requests counts even if the reply below is dropped: it was said. A line put back to be read again is counted at that reading, if it comes.
+  if (fate !== "again") await host.relations?.answered(decision, message.username);
   const { route } = decision;
   const request = route === "act" || route === "later" ? ` ${JSON.stringify(decision.request)}` : "";
   log(`${message.username}: ${JSON.stringify(message.message)} -> ${route}${request}, say ${JSON.stringify(decision.say)}${decision.type === undefined ? "" : ` (${decision.type})`}`);
@@ -66,8 +68,6 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // "release that area" routed stop while idle, and the area stayed; a busy agent dropped it the same way).
   const carriesRequest = decision.route === "stop" && decision.request.trim() !== "";
   const routed = carriesRequest ? "act" : decision.route;
-  // Its speaker went on while the model thought: what they asked may have changed (spec 2026-10-09-chat-handling, A), but it is never left unanswered (ticket 27).
-  const fate = replyFate(host, message, heard, decision, named);
   const superseded = fate !== "say";
   const lineDecision = superseded ? decision : host.relations?.withoutRestatement(decision, message.username, seen.heardAt) ?? decision;
   const unspoken = !superseded && isTurnedDownYes(host, message.username, lineDecision);
@@ -75,7 +75,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(unspoken && { unspoken }), ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
   if (fate !== "say") {
     const kept = await dropSuperseded(host, decision, fate, message.username, snapshot, seen);
-    if (fate === "again" && !kept && heard !== undefined) readAgain(host, heard);
+    if (fate === "again" && (kept || heard === undefined || !readAgain(host, heard))) await host.relations?.answered(decision, message.username);
     return;
   }
   // A line naming nobody, soon after its speaker named another character, is that character's unless the model read

@@ -71,7 +71,8 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
 /** Which of `stops` are the character's own chests, so that what they give is its stock: a chest found beside a known own one is the other half of it, and with the list unread each may be its own (undefined: all of them). */
 async function ownStops({ tookStock, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, stops: readonly ChestStop[]): Promise<((stop: ChestStop) => boolean) | undefined> {
   if (tookStock === undefined || self === undefined || stops.length === 0) return undefined;
-  const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => null);
+  // A little farther than the stops go: the question counts from the block it stands in, and the known half may be the farther one.
+  const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE + 3, dimension).catch(() => null);
   return own === null ? undefined : (stop) => own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1);
 }
 

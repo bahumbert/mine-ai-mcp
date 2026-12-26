@@ -4,6 +4,7 @@ import { manhattan } from "../conversation/state.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { COLLECT_RADIUS, type Handoff } from "./handoff.ts";
 import { carriedOf } from "./items.ts";
+import { OwnFetches, TICKS_AFTER_HANDOFF } from "./own-fetches.ts";
 import { creditTrade, isOpen, owedItems, partnerPosition } from "./trade.ts";
 import type { Clocks, ItemCount, Trade } from "./types.ts";
 
@@ -16,9 +17,6 @@ export const COLLECT_WATCH_MS = 5_000;
  * dropped items these are the turns themselves, from the agreement on.
  */
 const GIFT_LOOK_AGAIN_MS = 15_000;
-
-/** How many ticks a gain still counts as a hand-off's after it ended: the tick that reads its last pick-up may run late. */
-const TICKS_AFTER_HANDOFF = 2;
 
 /**
  * A gift still to come: when its collect may be tried again (never, past its time), the wait after that, when the turns
@@ -215,6 +213,7 @@ export interface CollectView {
 export class CollectFallback {
   readonly arrivals = new Arrivals();
   readonly ground = new GroundGoods();
+  readonly fetches = new OwnFetches();
   /** Trade id -> ticks for which what reaches the bag is still taken by its collect (no end while it runs). */
   private readonly taking = new Map<string, number>();
   /** Trade id -> the monotonic reading when the partner's line started the wait for their payment. */

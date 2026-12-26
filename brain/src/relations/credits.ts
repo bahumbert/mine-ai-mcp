@@ -44,7 +44,10 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
   const { earlier, collects } = host;
   // Seen at every tick, gain or none: her own goods picked up again are no part of what anyone handed over.
   const again = collects.seeGround(host.trades, previous.inventory, snapshot);
-  const gains = lessCounts(inventoryGains(previous.inventory, snapshot.inventory), again);
+  const gained = lessCounts(inventoryGains(previous.inventory, snapshot.inventory), again);
+  const fetched = collects.fetches.take(gained);
+  collects.arrivals.explain(fetched);
+  const gains = lessCounts(gained, fetched);
   if (gains.length === 0) return;
   // A player's gift is paid by its own collect, or by what comes while no step of mine runs: never by my work. A collect
   // of it asked for and not run yet (queued behind an order) takes nothing.

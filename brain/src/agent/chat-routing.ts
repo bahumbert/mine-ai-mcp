@@ -10,7 +10,7 @@ import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, KnownPlace } from "../mind.ts";
 import { shownOrder } from "../chat-place.ts";
-import { withRiskWeighed } from "../order-risk.ts";
+import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
 import { bodyAway } from "../runtime-errors.ts";
@@ -233,11 +233,12 @@ export function replyFate(host: ChatRoutingHost, message: PlayerMessage, heard: 
   return decision.route === "talk" && decision.trade === undefined && !isOtherAgent(host, message.username) ? "say" : "again";
 }
 
-/** Puts a line back in front of what its speaker said since: it leaves the history, where the joined message brings it back. */
-export function readAgain(host: ChatRoutingHost, heard: Heard): void {
-  if (!host.inbox.putBack(heard)) return;
+/** Puts a line back in front of what its speaker said since: it leaves the history, where the joined message brings it back. False when nothing of theirs waits any more: the line is not read again. */
+export function readAgain(host: ChatRoutingHost, heard: Heard): boolean {
+  if (!host.inbox.putBack(heard)) return false;
   const at = host.history.findLastIndex((line) => line.speaker === heard.message.username && line.text === heard.message.message);
   if (at !== -1) host.history.splice(at, 1);
+  return true;
 }
 
 /** The model server gave no answer about a line: whether to give the line up for now, because its speaker went on (it is read again with what they said, unless a stop word came). */
@@ -293,6 +294,44 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
   }
 }
 
+/** A reply once its trades were checked; `checked`: the world its own trade was last checked on. */
+type CheckedReply = Pick<HeardDecision, "decision" | "checked">;
+
+/**
+ * The checked reply with the risk of its order weighed: after the trade checks, which may turn a trade into a plain order;
+ * a reply that will not be said is not weighed. A second answer has its trade or errand checked as the first one's was; it
+ * is not weighed again, and a stop stays one.
+ */
+async function withOrderWeighed(host: ChatRoutingHost, reply: CheckedReply, input: ChatInput, heard: Heard | undefined, heardAt: number): Promise<CheckedReply> {
+  const { decision } = reply;
+  if (replyFate(host, input.message, heard, decision, namedIn(host, input.message)) !== "say") return reply;
+  const { mind, log } = host.options;
+  const weighed = await withRiskWeighed(decision, input, { mind, log, signal: host.runSignal() });
+  if (weighed === decision) return reply;
+  const second = await withTradesChecked(host, weighed, input, heardAt);
+  return { ...reply, ...second, decision: weighed.route === "stop" ? withStopKept(second.decision) : second.decision };
+}
+
+/** `tradesChecked`; a stop whose check fails is kept, with nothing it takes on: what they want ended ends. Any other reply's failure is the caller's. */
+async function withTradesChecked(host: ChatRoutingHost, reply: ChatDecision, input: ChatInput, heardAt: number): Promise<CheckedReply> {
+  return await tradesChecked(host, reply, input, heardAt).catch((error: unknown): CheckedReply => {
+    if (reply.route !== "stop" || host.runSignal().aborted) throw error;
+    host.options.log(`  its trade could not be checked: the stop is kept, nothing it takes on is (${String(error)})`);
+    const { trade: _trade, errand: _errand, ...stop } = reply;
+    return { decision: { ...stop, request: "" } };
+  });
+}
+
+/** A reply as its trades stand: an answer to an offer read out of its words, a swap it is sent to make judged, its own trade checked on the world as it is now. */
+async function tradesChecked({ relations, runSignal }: ChatRoutingHost, reply: ChatDecision, input: ChatInput, heardAt: number): Promise<CheckedReply> {
+  if (relations === null) return { decision: reply };
+  const signal = runSignal();
+  const decision = await relations.withErrandJudged(await relations.withSpokenAnswer(reply, input, signal), input, signal);
+  if (decision.trade === undefined) return { decision };
+  const traded = await relations.checkedTrade(decision, input, { speaker: input.message.username, heardAt: wallTimeOf(heardAt), snapshot: input.snapshot, signal });
+  return { decision: traded.decision, checked: traded.snapshot };
+}
+
 /**
  * The chat tier's decision about `message` (a trade in it checked), with the snapshot and conversation it was made
  * in, or null when there is none to act on. A model server that does not answer is waited for and asked again while
@@ -325,14 +364,9 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const ownStock = await host.relations?.ownStock(snapshot);
       const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, ownStock) }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
-      let decision = await mind.chat(input, host.runSignal());
-      call.made = decision.asked !== false;
-      if (host.relations !== null) decision = await host.relations.withSpokenAnswer(decision, input, host.runSignal());
-      if (host.relations !== null) decision = await host.relations.withErrandJudged(decision, input, host.runSignal());
-      let checked: BotSnapshot | undefined;
-      if (host.relations !== null && decision.trade !== undefined) ({ decision, snapshot: checked } = await host.relations.checkedTrade(decision, input, { speaker: message.username, heardAt: wallTimeOf(heardAt), snapshot, signal: host.runSignal() }));
-      // After the trade checks, which may turn a trade into a plain order; a reply that will not be said is not weighed.
-      if (replyFate(host, message, heard, decision, namedIn(host, message)) === "say") decision = await withRiskWeighed(decision, input, { mind, log, signal: host.runSignal() });
+      const first = await mind.chat(input, host.runSignal());
+      call.made = first.asked !== false;
+      const { decision, checked } = await withOrderWeighed(host, await withTradesChecked(host, first, input, heardAt), input, heard, heardAt);
       host.resetModelFailures();
       return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }) };
     } catch (error) {

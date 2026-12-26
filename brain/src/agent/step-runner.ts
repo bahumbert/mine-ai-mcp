@@ -215,7 +215,7 @@ export class StepRunner {
     } catch (error) {
       // A body the supervisor keeps down is no failed step: nothing is recorded or remembered; the work loop waits.
       if (error instanceof BodyDown) throw error;
-      result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };
+      ({ result, after } = await this.thrown(error, after));
     } finally {
       delete running.requestShelterExit;
       delete running.shelterBegunByDay;
@@ -237,6 +237,13 @@ export class StepRunner {
       ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }) };
     this.starts.set(run, start);
     return run;
+  }
+
+  /** A step that threw failed. What it brought before that is in the bag: read now, so it is told apart from stock as after any step. */
+  private async thrown(error: unknown, after: BotSnapshot | null): Promise<{ result: SkillResult; after: BotSnapshot | null }> {
+    const detail = error instanceof Error ? error.message : String(error);
+    const read = () => this.host.options.runtime.status().then((current) => this.recordReading(current), () => null);
+    return { result: { status: "failed", detail }, after: after ?? await read() };
   }
 
   /** The step runs: its earlier refusals are forgotten (rule 2 counts refusals with no run in between), and what it is out for is wanted. */

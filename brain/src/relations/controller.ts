@@ -409,7 +409,16 @@ export class TradeController implements BoardPeer {
   onlyWatching(): boolean { return this.busy() && !this.busy(false); }
 
   /** No baseline: the next tick counts no gain. The agent's look calls it whenever no tick started on the yields it dropped. */
-  forgetSeen(): void { this.previous = null; }
+  forgetSeen(): void {
+    this.previous = null;
+    this.ledgers.collects.fetches.forget();
+  }
+
+  /** A hand-off goes to get `items` for itself (my own chests, a craft, a gather): that many of what reaches the bag pays no trade. */
+  fetching(items: readonly ItemCount[]): void { this.ledgers.collects.fetches.start(items); }
+
+  /** That fetch ended, whatever it brought. */
+  fetched(): void { this.ledgers.collects.fetches.over(); }
 
   /** How many ticks ran with a baseline (counting gains); a tick after `forgetSeen` does not raise it. */
   countedTicks(): number { return this.ticksCounted; }
