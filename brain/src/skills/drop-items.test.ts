@@ -203,9 +203,9 @@ test("a drop of her own work keeps what the work needs (the best tool of each cl
 });
 
 test("a drop that keeps everything names what may go; with only needed items carried, the needed ones go (run 11: Mira's dead end)", async () => {
-  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone"] });
+  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone", ...FULL_BAG_NAMES] });
   const kept = new FakeRuntime();
-  kept.snapshot = { ...kept.snapshot, inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }] };
+  kept.snapshot = { ...kept.snapshot, inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }, ...FULL_BAG] };
   const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(kept), needed });
   assert.equal(refused.status, "failed");
   assert.match(refused.status === "failed" ? refused.detail : "", /nothing dropped; kept all 64 cobblestone: your current work needs them; .*20 granite/u);
@@ -612,12 +612,16 @@ const HOME_CHEST = { x: 139, y: 64, z: -2, blockName: "chest", slotCount: 27, us
 const STORE_WORDS = /keep them at home first with one store_items step, without counts \(\{"skill":"store_items","items":\[\{"item":"granite"\}\]\}\) \(your home is 140 blocks away\)/u;
 const NO_CHEST_WORDS = /; store_items keeps them at home once a chest is there or carried \(get_items chest\)$/u;
 
+// 34 needed stacks make a bag of 36 rows, so the refusals below are the full-inventory text (no free slot); needed, so never junk.
+const FULL_BAG_NAMES = Array.from({ length: 34 }, (_, i) => `filler_${i}`);
+const FULL_BAG: CarriedStack[] = FULL_BAG_NAMES.map((name): CarriedStack => ({ name, count: 1, location: "main" }));
+
 /** A drop of cobblestone the work needs, with granite to spare, from a bot 140 blocks from `home`; the refusal's text. */
 async function refusalWith(options: { home?: HomeRecord | null; containers?: FakeRuntime["containers"]; carried?: CarriedStack[]; noFreeCellKept?: (chests: readonly KnownContainer[]) => boolean } = {}): Promise<string> {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }, ...(options.carried ?? [])] };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }, ...FULL_BAG.slice(options.carried?.length ?? 0), ...(options.carried ?? [])] };
   runtime.containers = options.containers ?? [];
-  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone"] });
+  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone", ...FULL_BAG_NAMES] });
   const home = options.home === undefined ? HOME_RECORD : options.home;
   const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla", needed, home: () => home, ...(options.noFreeCellKept !== undefined && { noFreeCellKept: options.noFreeCellKept }) });
   assert.equal(refused.status, "failed");
@@ -691,9 +695,9 @@ test("a refused drop with no home, or a home in another dimension, keeps today's
 
 test("a refused drop whose home chests cannot be read keeps today's text: it never claims there is no chest (review 2026-12-12 item 2)", async () => {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }] };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }, ...FULL_BAG] };
   runtime.knownContainers = () => Promise.reject(new Error("the bot data is unreadable"));
-  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone"] });
+  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone", ...FULL_BAG_NAMES] });
   const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla", needed, home: () => HOME_RECORD });
   assert.equal(refused.status, "failed");
   const detail = refused.status === "failed" ? refused.detail : "";
@@ -732,6 +736,24 @@ function takeOut(runtime: FakeRuntime, item: string, count: number): void {
   runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.flatMap((stack) => (stack.name !== item ? [stack] : stack.count - count > 0 ? [{ ...stack, count: stack.count - count }] : [])) };
 }
 const WORN_PIECES = ["head", "torso", "legs", "feet", "off-hand"].map((location): CarriedStack => ({ name: `iron_${location}`, count: 1, location }));
+
+// Red on the old code: with ten carried rows the refusal said "the inventory is full" and named junk; with a free slot it says how many are free (plan 2026-12-26-l7-body-tools Task 4).
+// The worn pieces are no slot: each count of carried rows (10, 35, 36) keeps the five worn rows in the bag, and a full bag of carried rows says the full text.
+test("a refused drop says how many carried slots are free while one is free, worn pieces take none of the 36, and the full text at 36", async () => {
+  for (const { rows, said } of [
+    { rows: 10, said: /; you have 26 of 36 slots free$/u },
+    { rows: 35, said: /; you have 1 of 36 slots free$/u },
+    { rows: 36, said: /; your inventory is full: nothing you are doing needs /u },
+  ]) {
+    const runtime = new FakeRuntime();
+    const junk: CarriedStack[] = Array.from({ length: rows - 1 }, (_, i): CarriedStack => ({ name: `junk_${i}`, count: 1, location: i < 9 ? "hotbar" : "main" }));
+    runtime.snapshot = { ...runtime.snapshot, inventory: [...junk, { name: "white_bed", count: 1, location: "main", families: vanillaItemFamilies("white_bed") }, ...WORN_PIECES] };
+    const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "white_bed" }] }), { ...contextFor(runtime), self: "Ayla", needed: () => new Set(["white_bed"]) });
+    assert.equal(refused.status, "failed", `${rows} carried rows`);
+    assert.deepEqual(runtime.submitted, [], "a refusal acts on nothing");
+    assert.match(refused.status === "failed" ? refused.detail : "", said, `${rows} carried rows`);
+  }
+});
 
 test("T1 a drop leaves 33 carried rows of 36 and 5 worn pieces: the room reads 3 of 36 slots free", async () => {
   const bag: CarriedStack[] = [...Array.from({ length: 32 }, (_, i): CarriedStack => ({ name: `ore_${i}`, count: 1, location: "main" })), { name: "dirt", count: 2, location: "main" }, ...WORN_PIECES];

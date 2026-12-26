@@ -9,14 +9,16 @@ import { FakeRuntime, steppedClocks } from "../testing.ts";
 import { come, follow } from "./follow.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
-test("go_to_player explains an unseen online or offline player without navigating", async () => {
+// Red on the old code: her own name is in no players list, so go_to_player to herself said "not in the world now" (plan 2026-12-26-l7-body-tools Task 4).
+test("go_to_player explains an unseen online or offline player without navigating, and her own name is her", async () => {
   for (const { players, player, detail } of [
     { players: [{ username: "Tester", position: null }], player: "tester", detail: "cannot see tester: Tester is online but too far away for you to know where they are: go_to a place you know, or say so" },
     { players: [], player: "Tom", detail: "cannot see Tom: Tom is not in the world now: offline, or only watching in spectator mode" },
+    { players: [], player: "ayla", detail: "cannot see ayla: Ayla is you" },
   ]) {
     const runtime = new FakeRuntime();
     runtime.snapshot = { ...runtime.snapshot, players };
-    assert.deepEqual(await runStep({ skill: "go_to_player", player }, contextFor(runtime)), { status: "failed", detail });
+    assert.deepEqual(await runStep({ skill: "go_to_player", player }, { ...contextFor(runtime), self: "Ayla" }), { status: "failed", detail });
     assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 0);
   }
 });
@@ -56,6 +58,20 @@ test("a followed player lost from sight inside an order says the give-up reason 
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
   for (let i = 0; i < 8; i++) await clock.advance(750);
   assert.deepEqual(await following, { status: "failed", detail: "lost sight of Tom: Tom is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason" });
+});
+
+// Red on the old code: follow_player of herself polled her own name as absent and said "not in the world now" (plan 2026-12-26-l7-body-tools Task 4).
+test("follow_player of herself fails with her own name after the poll", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const following = runStep({ skill: "follow_player", player: "Ayla", distance: 3, minutes: 2 }, { ...contextFor(runtime, { signal: controller.signal }), self: "Ayla" });
+  await flush();
+  for (let i = 0; i < 8; i++) await clock.advance(750);
+  assert.deepEqual(await following, { status: "failed", detail: "lost sight of Ayla: Ayla is you" });
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 0);
 });
 
 // The remembered hole (plan 2026-12-22-level6-leftovers-runtime T6): a walk that starts in it opens the bot's own plot.

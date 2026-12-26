@@ -15,8 +15,12 @@ export function isInView(runtime: Pick<BotRuntime, "status">, username: string):
   return runtime.status().then((now) => findPlayer(now, username)?.position != null, () => false);
 }
 
-/** Explain why a player cannot be located from this snapshot; inside an order, the give-up words name the asker. */
-export function unseenPlayer(snapshot: BotSnapshot, player: string, requester?: string | null): string {
+/**
+ * Explain why a player cannot be located from this snapshot; inside an order, the give-up words name the asker. Her own name is
+ * in no players list: it answers that it is her (`self`), not that she is out of the world.
+ */
+export function unseenPlayer(snapshot: BotSnapshot, player: string, requester?: string | null, self?: string | null): string {
+  if (isSelf(player, self ?? undefined)) return `${self} is you`;
   const found = findPlayer(snapshot, player);
   if (found === undefined) return `${player} is not in the world now: offline, or only watching in spectator mode`;
   const giveUp = requester ? askerWay(requester) : "say so";

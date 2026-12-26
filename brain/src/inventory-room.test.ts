@@ -140,6 +140,13 @@ test("a seventh junk kind, beyond the six shown, is in neither list", () => {
   assert.match(hint, /^your inventory is full: nothing you are doing needs 1 junk_a \(1 slot\), .*junk_f \(1 slot\): keep them at home first with one store_items step/u);
 });
 
+// Red on the old code: the off-hand shield counted as junk ("1 slot"), and drop_item refuses it with [DROP_WORN] (trade-talk T1 review: the rows of the bag are the main and hotbar slots).
+test("junkStacks leaves out the worn and off-hand rows: they are no slot of the bag", () => {
+  const shield = { name: "shield", count: 1, location: "off-hand" };
+  const carried = snapshot([stack("cobblestone", 64), shield]);
+  assert.deepEqual(junkStacks(carried, new Set()).map((junk) => junk.name), ["cobblestone"]);
+});
+
 test("a carried container is needed: neededItems holds it, junkStacks and junkHint never list it", () => {
   const carried = snapshot([stack("cobblestone", 64), { name: "chest", count: 2, families: vanillaItemFamilies("chest") }, stack("dirt", 5)]);
   const needed = neededItems(carried);

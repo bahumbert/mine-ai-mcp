@@ -140,9 +140,9 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
     if (spare.kept !== null) kept.push(spare.kept);
     return spare.entry === null ? [] : [spare.entry];
   });
-  // What may go instead is said with the refusal, or the same drop came back (run 11: up to 7 times in a row).
+  // A refusal says the room (`refusalRoomHint`), or the same drop came back (run 11: up to 7 times in a row).
   const hinted = new Set([...needed, ...(context.owed?.() ?? []).map((o) => o.item)]);
-  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${junkHint(before, hinted, await storeHintAtHome(context, before))}`}` };
+  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${await refusalRoomHint(context, before, hinted)}`}` };
   const stored = await storeInChest(context, entries, before, why);
   if (stored === "stopped") return { status: "stopped" };
   if (stored === null) return bury(context, entries, kept, why);
@@ -157,6 +157,16 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   const buried = await bury(context, stored.rest, kept, why);
   if (buried.status === "stopped") return buried;
   return { status: "done", detail: buried.status === "done" ? `${stored.head}; ${buried.detail}` : `${stored.head}; could not bury ${stored.rest.map((entry) => entry.item).join(", ")}: ${buried.detail}` };
+}
+
+/**
+ * What a refused drop says of the room: while a slot is free, how many (the drop was refused for what it asked, not for room);
+ * with none, what may go instead (`junkHint`), so the same drop is not sent again (run 11).
+ */
+async function refusalRoomHint(context: SkillContext, before: BotSnapshot, hinted: ReadonlySet<string>): Promise<string> {
+  const free = Math.max(0, INVENTORY_SLOTS - carriedRows(before.inventory).length);
+  if (free > 0) return `you have ${free} of ${INVENTORY_SLOTS} slots free`;
+  return junkHint(before, hinted, await storeHintAtHome(context, before));
 }
 
 /** Buries `entries` as drop_item's own burial (or puts them on the ground where no pit is possible); `kept` is what the step spared, said with the result. */
