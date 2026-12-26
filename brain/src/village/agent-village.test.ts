@@ -968,3 +968,62 @@ test("an opening's proposal the board refuses is not said: the socialising objec
   assert.match(goalInput(ayla, 0), /go and ask them about living together/u);
   assert.doesNotMatch(goalInput(ayla, 1), /go and ask them about living together/u);
 }));
+
+/** Ayla asks Dirk for 4 spruce_log, Dirk answers (`done` yes, `refused` no) and Ayla marks the answer on her record of Dirk. */
+async function askAndAnswer(clock: ReturnType<typeof createFakeClock>, scope: Context, answer: "done" | "refused") {
+  const board = newBoard();
+  const names = ["Ayla", "Dirk"];
+  const wait = (condition: () => boolean) => clockUntil(clock, condition);
+  const dirk = await resident(scope, board, "Dirk", names, { door: DIRK_DOOR, feels: { Ayla: 70 }, wait });
+  const ayla = await resident(scope, board, "Ayla", names, { door: AYLA_DOOR, feels: { Dirk: 70 }, wait });
+  ayla.chat.reply({ spoken_to: ["Ayla"], say: "Dirk, could you spare 4 spruce_log?", route: "talk", request: "", asks_of: ["Dirk"], asks_what: "4 spruce_log" });
+  ayla.chat.reply({ spoken_to: ["Ayla"], say: "Thank you.", route: "talk", request: "", my_request: { n: 1, answer } });
+  dirk.chat.reply({ spoken_to: ["Dirk"], say: answer === "done" ? "Here they are." : "No, I cannot.", route: "talk", request: "" });
+  ayla.runtime.inbox.push(say("Dirk", "Ayla, how are you?"));
+  await wait(() => ayla.runtime.said.length === 1);
+  await wait(() => relationWith(ayla, "Dirk")?.requests.length === 1);
+  dirk.runtime.inbox.push(whisper("Ayla", ayla.runtime.said[0]!));
+  await wait(() => dirk.runtime.said.length === 1);
+  ayla.runtime.inbox.push(whisper("Dirk", dirk.runtime.said[0]!));
+  await wait(() => ayla.runtime.said.length === 2);
+  return { ayla, dirk };
+}
+
+const scoreKinds = (bot: Resident) => bot.events.flatMap((event) => (event.kind === "relation" ? [event.scoreKind] : []));
+
+for (const [answer, score] of [["done", "request_helped"], ["refused", "request_refused"]] as const) {
+  test(`a spoken request asked and answered ${answer === "done" ? "yes" : "no"} leaves no open request on either record and no request_ignored after the answer time (collaboration Task 2)`, onClock(async (clock, scope) => {
+    const { ayla, dirk } = await askAndAnswer(clock, scope, answer);
+    assert.deepEqual(relationWith(ayla, "Dirk")?.requests, []);
+    assert.deepEqual(relationWith(dirk, "Ayla")?.requests ?? [], []);
+    assert.deepEqual(scoreKinds(ayla), [score]);
+    await clock.advance(2 * 60_000 + 1);
+    assert.deepEqual([scoreKinds(ayla), scoreKinds(dirk)].flat().filter((kind) => kind === "request_ignored"), []);
+    assert.deepEqual(relationWith(ayla, "Dirk")?.requests, []);
+  }));
+}
+
+/** Ayla's need for 4 spruce_log, posted to the board for Theo, and Theo's chat answer to it: `help` yes or no. */
+async function needAnsweredInChat(clock: ReturnType<typeof createFakeClock>, scope: Context, help: "yes" | "no") {
+  const board = newBoard();
+  const wait = (condition: () => boolean) => clockUntil(clock, condition);
+  board.join("Ayla", { needEnded: () => undefined, position: () => ({ x: 3, y: 64, z: 3 }) });
+  const theo = await resident(scope, board, "Theo", ["Ayla", "Theo"], { door: DIRK_DOOR, wait });
+  theo.runtime.walkOnNavigate = true;
+  theo.chat.reply({ spoken_to: ["Theo"], say: help === "yes" ? "Sure." : "Sorry, not now.", route: "talk", request: "", help });
+  board.postNeed(logNeed("Ayla", "Theo"));
+  board.whispered("n1", ["Theo"]);
+  theo.runtime.inbox.push(whisper("Ayla", "Could you fetch me 4 spruce logs?"));
+  await wait(() => theo.runtime.said.length === 1);
+  return theo;
+}
+
+for (const help of ["yes", "no"] as const) {
+  test(`a need answered ${help} leaves no open request on Theo's record of Ayla and no request_ignored after the answer time (collaboration Task 2)`, onClock(async (clock, scope) => {
+    const theo = await needAnsweredInChat(clock, scope, help);
+    assert.deepEqual(relationWith(theo, "Ayla")?.requests ?? [], []);
+    await clock.advance(NEED_BOUNDS.answerMs + 1);
+    assert.deepEqual(scoreKinds(theo).filter((kind) => kind === "request_ignored"), []);
+    assert.deepEqual(relationWith(theo, "Ayla")?.requests ?? [], []);
+  }));
+}

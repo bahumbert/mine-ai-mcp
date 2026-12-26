@@ -1215,6 +1215,23 @@ test("a yes when no chest of mine that I know holds the items stays a yes, names
   assert.ok(lines.includes("answered Theo's chest ask: yes (no chest of mine that I know holds 3 bread)"));
 }));
 
+for (const [lend, state] of [["yes", "lent"], ["no", "refused"]] as const) {
+  test(`a chest ask answered ${lend === "yes" ? "yes" : "no"} leaves no open request on my record of the asker and no request_ignored after the answer time (collaboration Task 2)`, onClock(async (clock, scope) => {
+    const { runtime, chestBoard, chat, agent, events, lines } = chestOwner(scope);
+    await clockUntil(clock, () => lines.some((line) => line.startsWith("listening as")));
+    chat.reply(lendReply(lend));
+    runtime.inbox.push(askWhisper);
+    await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === state && runtime.said.length === 1);
+    assert.deepEqual(agent["relations"]?.book.get("Theo")?.requests ?? [], []);
+    await clock.advance(2 * 60_000 + 1);
+    assert.deepEqual(agent["relations"]?.book.get("Theo")?.requests ?? [], []);
+    assert.deepEqual(events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "request_ignored" ? [event.scoreKind] : [])), []);
+    const theo = await theoLooksLate(chestBoard);
+    assert.deepEqual(theo.scores.filter((score) => score.startsWith("request_ignored")), []);
+    assert.deepEqual(theo.logs, []);
+  }));
+}
+
 /** Theo's side of the board once the answer time is over: two looks, with what they scored and logged. */
 async function theoLooksLate(chestBoard: ChestBoard) {
   const scores: string[] = [];
