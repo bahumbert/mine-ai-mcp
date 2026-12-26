@@ -141,6 +141,7 @@ for (const action of ["accept", "refuse"] as const) {
     release();
     await ends(action, ayla, dirk);
     assert.ok(dirk.events.some((event) => event.kind === "chat" && event.superseded), "the first line was superseded");
+    assert.equal(dirk.chat.requests.length, 2, "read once more, and ended by that reading");
   });
 
   test(`${action} just after its speaker named another character still ends the offer`, async (t) => {
