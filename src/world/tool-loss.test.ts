@@ -5,7 +5,7 @@ import { type FakeBot, createFakeBot } from "../test-support/fake-bot/index.js";
 import { WELL_FED, flatWorld, planningStart } from "../test-support/navigation.js";
 import { createMovementCatalogue } from "../navigation/movements/catalogue.js";
 import { createMovementPolicy } from "../navigation/movements/policy.js";
-import { observeToolTierLoss } from "./tool-loss.js";
+import { observeToolTierLoss, toolLossPasses } from "./tool-loss.js";
 import { watchServerTags } from "./server-tags.js";
 
 function select(bot: FakeBot, guard: ReturnType<typeof observeToolTierLoss>, item: string) {
@@ -171,3 +171,37 @@ test("a selected tool moving through Mineflayer's inventory cursor is not lost",
   assert.equal(guard.loss(), null, "destination-slot placement completes the normal equip");
   guard.close();
 });
+
+test("a passed loss is recorded and watching goes on against the new best tool; the first loss that does not pass aborts", async () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" }, 9: { name: "wooden_pickaxe" }, 10: { name: "wooden_axe" } } });
+  const guard = observeToolTierLoss(bot, { passes: (loss) => loss.remaining !== null });
+  select(bot, guard, "stone_pickaxe");
+  clearSlot(bot, 36);
+  await Promise.resolve();
+  assert.equal(guard.signal.aborted, false, "a passed loss does not abort");
+  assert.equal(guard.loss()?.remaining, "wooden_pickaxe");
+  clearSlot(bot, 10);
+  await Promise.resolve();
+  assert.equal(guard.signal.aborted, false, "a loss of another class is not relevant");
+  clearSlot(bot, 9);
+  await Promise.resolve();
+  assert.equal(guard.signal.aborted, true, "the loss that does not pass aborts");
+  assert.deepEqual(guard.losses().map(({ before, remaining }) => [before.item, remaining]), [
+    ["stone_pickaxe", "wooden_pickaxe"], ["wooden_pickaxe", null],
+  ]);
+  guard.close();
+});
+
+test("a loss passes only when the request's blocks need no tool, and never under continue", async () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" }, 9: { name: "wooden_pickaxe" } } });
+  const guard = observeToolTierLoss(bot);
+  select(bot, guard, "stone_pickaxe");
+  clearSlot(bot, 36);
+  await Promise.resolve();
+  const loss = guard.loss()!;
+  guard.close();
+  assert.equal(toolLossPasses(bot, "stop", ["dirt"])(loss), true);
+  assert.equal(toolLossPasses(bot, "stop", ["dirt", "stone"])(loss), false, "one target that needs a tool stops the run");
+  assert.equal(toolLossPasses(bot, "continue", ["dirt"])(loss), false);
+});
+
