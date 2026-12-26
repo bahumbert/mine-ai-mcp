@@ -5,7 +5,8 @@ import { createFakeBot, createFakeClock, type FakeCell } from "../test-support/f
 import { closedHouse, fill, setDoor, smallHomeCells } from "../test-support/home-house.js";
 import { bedSiteAllowed } from "../actions/sleep/bed-site.js";
 import { placeCarriedBed } from "../actions/sleep/bed-placement.js";
-import { placeCarriedBlockNearby } from "./nearby-placement.js";
+import { keptRoomSpot } from "./bed-room.js";
+import { homeGround, placeCarriedBlockNearby } from "./nearby-placement.js";
 import { plotBox } from "./plots.js";
 import { setProtectedRegionsProvider } from "./protected-regions.js";
 
@@ -86,6 +87,8 @@ const BED = { name: "white_bed", properties: { facing: "north", occupied: "false
 const zombieAt = (blocksAway: number): SceneMore["entities"] => ({ 9: { name: "zombie", position: new Vec3(0.5 + blocksAway, 62, 1.5) } });
 const NIGHT = { timeOfDay: 18_000 };
 const BOTH_RATES = [20, 10];
+/** H1: the home's doorway with no door hung. */
+const EMPTY_DOORWAY: Cells = { "0,62,0": "air", "0,63,0": "air" };
 /** A roof over two cells outside the east wall: eaves, roofed and open to the plot (rank 1). */
 const EAVES: Cells = { "3,64,1": "oak_planks", "3,64,2": "oak_planks" };
 /** The body over the room's two free cells (x 0 and 1 at z 2), with the chest in the corner. */
@@ -225,6 +228,10 @@ const AT_HOME_CASES: readonly Case[] = [
   // Mutant (both rows): `takes` refuses the cell (null) instead of ranking it.
   { title: "no walk offered: the pair's cell, never refused", extra: CHEST_IN_CORNER, walk: "none", to: [0, 62, 2] },
   { title: "a walk that throws: the pair's cell, never refused", extra: CHEST_IN_CORNER, walk: "throws", to: [0, 62, 2], walks: 1 },
+  // H1: in the room at night with its doorway empty, as with the door open: no walk to the yard it sees through it.
+  { title: "an empty doorway at night: the room, not the yard in sight", more: NIGHT, extra: { ...CHEST_IN_CORNER, ...EMPTY_DOORWAY }, to: [0, 62, 2], walks: 0, rates: BOTH_RATES },
+  // The doorway counts as wall, so the room's back row is its bed pair: the table leaves a pair of it free.
+  { title: "an empty doorway by day: a table goes into the room and leaves a bed pair", carried: "crafting_table", extra: EMPTY_DOORWAY, to: [-1, 62, 2], rates: BOTH_RATES },
 ];
 
 for (const row of AT_HOME_CASES) {
@@ -255,6 +262,37 @@ for (const row of AT_HOME_CASES) {
       if (row.walks !== undefined) assert.equal(walks.length, row.walks, told);
     });
   }
+}
+
+// H1: the door's cell counts as wall for the room behind it, not for a bot standing in it: that bot is in no room, as
+// before. Its next placement still ends, in the room.
+for (const rate of BOTH_RATES) {
+  test(`at night from the empty doorway: no kept room, and the furnace goes into the room, ${rate} tps`, async () => {
+    const { clock, harness, walks, walk } = scene({ furnace: 1 }, { ...CHEST_IN_CORNER, ...EMPTY_DOORWAY }, rate, { ...NIGHT, feet: new Vec3(0.5, 62, 0.5) });
+    const ground = homeGround(harness.bot, new Vec3(0, 62, 0))!;
+    assert.equal(ground.enclosed(new Vec3(0, 62, 0)), false);
+    const mayStand = keptRoomSpot(harness.bot, ground)!;
+    assert.equal(mayStand(new Vec3(0, 62, 2)), false, "a bot in the doorway keeps to no room");
+    using _timers = clock.install();
+    const placed = await clock.settle(placeCarriedBlockNearby(harness.bot, "furnace", { walk }), 20_000);
+    const told = `${JSON.stringify(placed)}; walks ${walks}`;
+    assert.equal(placed.kind, "placed", told);
+    if (placed.kind === "placed") assert.ok(inRoom(placed.position), told);
+  });
+}
+
+// H1: the bed reads the same rank: the room behind an empty doorway comes before the eaves the bot stands beside.
+for (const rate of BOTH_RATES) {
+  test(`a bed from beside the eaves goes into the room behind the empty doorway, ${rate} tps`, async () => {
+    const { clock, harness, walks, walk } = scene({ white_bed: 1 }, { ...EAVES, ...EMPTY_DOORWAY }, rate, { feet: new Vec3(4.5, 62, 1.5) });
+    using _timers = clock.install();
+    const bed = await clock.settle(placeCarriedBed(harness.bot, undefined, undefined, (foot, head) => bedSiteAllowed(harness.bot, foot, head) !== null, walk), 20_000);
+    const cells = blocksNamed(harness.bot, "white_bed");
+    const told = `${JSON.stringify(bed)}; walks ${walks}; bed ${cells}`;
+    assert.equal(bed.kind, "placed", told);
+    assert.equal(cells.length, 2, told);
+    assert.ok(cells.every(inRoom), told);
+  });
 }
 
 /** A second placement in the same home: the bed, which takes the back row with no furnace over it. */
