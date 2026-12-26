@@ -2,7 +2,7 @@ import { waterableLanding } from "../world/water-landing.js";
 import { admissible, fallDamage } from "../../world/fall-damage.js";
 import {
   holdsCentredBody, isClimbable, isDry, isFalling, isHeadPassable, isLiquid, isPanelTop, isPassable, isSafeSupport,
-  isSolid, isStandableTop, isWater, standsFree,
+  isSolid, isStandableTop, isWater, standsFree, stopsCentredBody,
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";
 import { canOccupyWater } from "./water-admission.js";
@@ -500,8 +500,8 @@ function fall(context: MovementGenerationContext, a: Approach, out: MovementCand
     // Sand or gravel directly over the landing falls in behind the bot once it
     // drops, burying the cell the route just claimed and failing the next
     // step's preconditions. Baritone's MovementFall refuses these landings.
-    const ceiling = look(context, x, landingY + 2, z);
-    const buried = isFalling(ceiling);
+    const ceiling = look(context, x, landingY + 2, z); const buried = isFalling(ceiling);
+    if (distance >= 3 && stopsCentredBody(ceiling)) return;
     // Water at least `WATER_LANDING_DEPTH` deep takes the body in from any
     // height, and Minecraft cancels the fall damage on entering it. Its cells
     // are not support, so this landing is tested on its own.
@@ -531,7 +531,7 @@ function fall(context: MovementGenerationContext, a: Approach, out: MovementCand
     }
     if (landingFeet === NO_CELL) return;
   }
-  fallIntoDeepWater(context, a, y - dryReach - 1, out);
+  if (!stopsCentredBody(look(context, x, y - dryReach, z)) && !stopsCentredBody(look(context, x, y - dryReach + 1, z))) fallIntoDeepWater(context, a, y - dryReach - 1, out);
 }
 
 /** Price the first supported landing, or record its damage refusal. */

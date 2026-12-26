@@ -502,6 +502,14 @@ export function holdsCentredBody(support: BlockObservation, laid: BlockObservati
 }
 
 /**
+ * Whether a body falling through this cell is stopped by it: a loaded cell with a collision box under a centred body.
+ * A fall row stops at such a cell unless it digs or opens it (H5, plan 2026-12-26-l7-homes Task 6).
+ */
+export function stopsCentredBody(block: BlockObservation): boolean {
+  return block.kind === "loaded" && block.collisionShapes.some(underCentredBody);
+}
+
+/**
  * A gravel floor can have a solid shape while hanging over air. A neighbouring
  * dig wakes its gravity, so a route may rely on it only when the whole falling
  * column rests on an observed floor. Ordinary support takes one bit check.

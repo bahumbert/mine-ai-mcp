@@ -1273,3 +1273,97 @@ test("a route to a cell on a farmland field walks around the field and enters it
   const before = entry === 0 ? { x: 3, y: 63, z: 0 } : steps[entry - 1]?.to;
   assert.deepEqual([before?.x, before?.y], [-4, 62], "it enters from the west edge, walking at y 62");
 });
+
+// ── A box that holds a body under a drop (plan 2026-12-26-l7-homes Task 6, H5) ──────────────
+
+/** The `cliff` ledge at y 62 (x <= 0) and a hole east of it, its floor at `floorY`; `cell` is laid at (1, 62, 0) when given. */
+function holeBelow(floorY: number, cell?: { block: Block; trapdoor?: boolean }): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = -2; x <= 3; x += 1)
+    for (let z = -2; z <= 2; z += 1) {
+      world.load({ x, y: 62, z }, x <= 0 ? SOLID : AIR);
+      world.load({ x, y: floorY, z }, x >= 1 ? SOLID : AIR);
+      for (const y of [63, 64, 65]) world.load({ x, y, z }, AIR);
+      if (x >= 1) for (let y = floorY + 1; y <= 61; y += 1) world.load({ x, y, z }, AIR);
+    }
+  if (cell?.trapdoor) loadNamedBlock(world, createFakeBot().bot, { x: 1, y: 62, z: 0 }, "oak_trapdoor");
+  else if (cell) world.load({ x: 1, y: 62, z: 0 }, cell.block);
+  return world;
+}
+const dropTo = (world: MemoryWorld, y: number) =>
+  generateFrom(world, ORIGIN).filter((movement) => movement.step.kind === "drop" && to(1, y, 0)(movement));
+
+test("a closed bottom trapdoor at the ledge's level is no drop past it: over two air cells the body lands on its plate", () => {
+  assert.deepEqual(dropTo(holeBelow(59, { block: AIR, trapdoor: true }), 60), [], "the drop to y 60 passes the trapdoor at y 62");
+});
+
+test("no deeper drop is offered past the trapdoor: three air cells under it and a reach of four", () => {
+  const rows = generateFrom(holeBelow(58, { block: AIR, trapdoor: true }), ORIGIN, { policy: { maximumDrop: 4 } });
+  assert.deepEqual(rows.filter(to(1, 59, 0)).filter((movement) => movement.step.kind === "drop"), [], "the drop to y 59 passes the trapdoor at y 62");
+});
+
+test("a closed trapdoor in the landing's head cell stops the drop onto the floor below it", () => {
+  const world = holeBelow(59);
+  loadNamedBlock(world, createFakeBot().bot, { x: 1, y: 61, z: 0 }, "oak_trapdoor");
+  assert.deepEqual(dropTo(world, 60), [], "the drop to y 60 passes the trapdoor at y 61");
+});
+
+test("a closed trapdoor in a landing's head cell stops the deeper drops below it too, at a reach of four", () => {
+  const world = holeBelow(58);
+  loadNamedBlock(world, createFakeBot().bot, { x: 1, y: 61, z: 0 }, "oak_trapdoor");
+  const rows = generateFrom(world, ORIGIN, { policy: { maximumDrop: 4 } });
+  assert.deepEqual(rows.filter(to(1, 59, 0)).filter((movement) => movement.step.kind === "drop"), [], "the drop to y 59 passes the trapdoor at y 61");
+});
+
+test("a closed trapdoor at the deep-water tail's cells stops the drop into the water below it", () => {
+  for (const trapdoorY of [60, 61]) {
+    const world = holeBelow(52);
+    for (const y of [53, 54]) world.load({ x: 1, y, z: 0 }, water(true));
+    loadNamedBlock(world, createFakeBot().bot, { x: 1, y: trapdoorY, z: 0 }, "oak_trapdoor");
+    assert.deepEqual(dropTo(world, 54), [], `the drop into the water at y 54 passes the trapdoor at y ${trapdoorY}`);
+  }
+});
+
+test("guard: a slab floor two down offers no row onto it, as the base does, and a solid floor there keeps its drop", () => {
+  const slab = holeBelow(60);
+  slab.load({ x: 1, y: 60, z: 0 }, { stateId: 30, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }] });
+  const rows = generateFrom(slab, ORIGIN, { policy: { maximumDrop: 4 } }).filter((movement) => movement.step.to.x >= 1 && movement.step.to.x <= 2);
+  assert.deepEqual(rows, [], "the slab floor at y 60 offers no row to x 1 or 2, as the base does");
+  assert.notEqual(dropTo(holeBelow(60), 61).length, 0, "the solid floor at y 60 keeps its drop to y 61");
+});
+
+/** The `holeBelow(floorY)` world with `block` at (1, y, 0). */
+const cellAt = (floorY: number, y: number, block: Parameters<MemoryWorld["load"]>[1]) => () => {
+  const world = holeBelow(floorY);
+  world.load({ x: 1, y, z: 0 }, block);
+  return world;
+};
+const SNOW = { stateId: 11, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.125, maxZ: 1 }] };
+const PANEL = { stateId: 26, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 0.1875, maxY: 1, maxZ: 1 }], traits: { empty: false } };
+
+/** Each guard: a cell a drop lands on, digs or opens stays a drop; `reads` is the row that must still be offered. */
+const GUARDS: Array<[string, () => MemoryWorld, (movement: GeneratedMovement) => boolean]> = [
+  ["a drop that digs the closed trapdoor one air cell down stays a drop, and breaks it",
+    () => holeBelow(60, { block: AIR, trapdoor: true }),
+    (movement) => movement.step.kind === "drop" && to(1, 61, 0)(movement) && breaksAt(movement, 1, 62)],
+  // Feet at y 63: the carpet at y 62, 61 or 60 is the landing at depth 1, 2 or 3 over a floor one cell lower.
+  ["a carpet on the floor at depth 1 is the landing, so the drop onto it stays", cellAt(61, 62, CARPET), to(1, 62, 0)],
+  ["a carpet on the floor at depth 2 is the landing, so the drop onto it stays", cellAt(60, 61, CARPET), to(1, 61, 0)],
+  ["a carpet on the floor at depth 3 is the landing, so the drop onto it stays", cellAt(59, 60, CARPET), to(1, 60, 0)],
+  ["two layers of snow on the floor at depth 1 are the landing, so the drop onto them stays", cellAt(61, 62, SNOW), to(1, 62, 0)],
+  ["a drop that opens a closed fence gate one air cell down stays a drop, and opens the gate",
+    () => {
+      const world = holeBelow(60);
+      loadNamedBlock(world, createFakeBot().bot, { x: 1, y: 62, z: 0 }, "oak_fence_gate");
+      return world;
+    },
+    (movement) => movement.step.kind === "drop" && to(1, 61, 0)(movement)
+      && movement.step.operations.some((operation) => operation.kind === "activate" && operation.position.y === 62)],
+  ["a thin panel at a cell's west side holds no centred body, so a drop past it stays", cellAt(59, 62, PANEL), (movement) =>
+    movement.step.kind === "drop" && to(1, 60, 0)(movement)],
+];
+for (const [name, world, reads] of GUARDS) {
+  test(`guard: ${name}`, () => {
+    assert.equal(generateFrom(world(), ORIGIN).some(reads), true, "no row offers the drop");
+  });
+}
