@@ -81,10 +81,33 @@ export function protectedTargetRefusal(bot: Bot, request: NavigateRequest, navig
 
 /**
  * What a route that ran out of search adds about the goal: every cell in range needs a dig in a protected region (the
- * route cannot dig it). Empty for any other stop, or a goal no region protects.
+ * route cannot dig it), or else how far above or below it lies. Empty for any other stop, or a goal no region protects
+ * and no height words apply to.
  */
-export function stoppedWords(leg: { readonly bot: Bot; readonly request: NavigateRequest }, route: NavigationResult): string {
+export function stoppedWords(
+  leg: { readonly bot: Bot; readonly request: NavigateRequest; readonly destination: { readonly x: number; readonly y: number; readonly z: number } | null },
+  route: NavigationResult,
+): string {
   if (route.status !== "stopped" || route.calculationFailed !== true) return "";
   const region = protectedGoal(leg.bot, leg.request);
-  return region === null ? "" : `; every cell in range needs a dig in ${describeProtectedRegion(region)}`;
+  if (region !== null) return `; every cell in range needs a dig in ${describeProtectedRegion(region)}`;
+  return heightWords(leg, route.reason);
+}
+
+/**
+ * The height of a time-out: the target lies more than the way across, or the range, above or below the bot, so most of
+ * the way is a climb or a fall that the search did not find. Empty when no destination is known or the stop was no
+ * time-out of the search.
+ */
+function heightWords(
+  leg: { readonly bot: Bot; readonly request: NavigateRequest; readonly destination: { readonly x: number; readonly y: number; readonly z: number } | null },
+  reason: string,
+): string {
+  const { bot, destination } = leg;
+  if (destination === null || !reason.includes("search timed out")) return "";
+  const dy = destination.y - bot.entity.position.y;
+  const across = Math.hypot(destination.x - bot.entity.position.x, destination.z - bot.entity.position.z);
+  if (Math.abs(dy) <= Math.max(across, leg.request.range)) return "";
+  const below = dy < 0;
+  return ` The target is ${Math.round(Math.abs(dy))} blocks ${below ? "below" : "above"} you and ${Math.round(across)} across: most of the way is ${below ? "down" : "up"}.`;
 }

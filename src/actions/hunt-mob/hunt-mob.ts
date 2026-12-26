@@ -608,7 +608,7 @@ class HuntCollection {
     if (pursuit.status === "no_targets") observation.stopReason = "no_loaded_targets";
     if (pursuit.status === "unreachable") observation.stopReason = "targets_unreachable";
     if (pursuit.status === "capability_blocked") observation.stopReason = "capability_blocked";
-    return stoppedResult(pursuitStop(request, pursuit, evidence.gained, youngQuarryCount(bot, mob.id) > 0), observation);
+    return stoppedResult(pursuitStop(bot, request, pursuit, evidence.gained, youngQuarryCount(bot, mob.id) > 0), observation);
   }
 
   private recordTargetChange({ previous, selected, reason }: Parameters<NonNullable<HuntRequest["onTargetChanged"]>>[0]): void {

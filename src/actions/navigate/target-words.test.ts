@@ -10,7 +10,7 @@ import { protectedRegion } from "../../test-support/protected-region.js";
 import { createFakeBot, createFakeClock, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { parseNavigateRequest } from "./contract.js";
 import { createNavigateAction, type NavigateDependencies } from "./navigate.js";
-import { protectedGoal } from "./target-words.js";
+import { protectedGoal, stoppedWords } from "./target-words.js";
 
 const fakeNavigation = { cancel: () => undefined, onEvent: () => () => {} } as unknown as NavigationRuntime;
 
@@ -21,6 +21,21 @@ const TIMED_OUT: NavigationResult = {
   calculationFailed: true,
   elapsedMs: 1,
 } as NavigationResult;
+
+/** The search ran out with no time-out: the same calculation failure, another reason (`describeCalculationFailure`). */
+const NO_PATH: NavigationResult = {
+  status: "stopped",
+  reason: "no path found after 3 ms compute; visited 40 nodes, generated 90; closest node was 0,60,0",
+  calculationFailed: true,
+  elapsedMs: 1,
+} as NavigationResult;
+
+/** A bot standing at `feet` with the leg a navigate built for `goal`; `destination` is the leg's resolved destination. */
+function timedOutLeg(feet: Vec3, goal: { x: number; y: number; z: number }, options: { range?: number; known?: boolean; cells?: Record<string, FakeCell> } = {}) {
+  const { bot } = createFakeBot({ position: feet, groundY: 0, cells: options.cells });
+  const request = parseNavigateRequest({ x: goal.x, y: goal.y, z: goal.z, range: options.range ?? 0 });
+  return { bot, request, destination: options.known === false ? null : goal };
+}
 
 /**
  * A goal cell with air at its feet and stone at its head, on a stone floor one below: supported (the footing check
@@ -182,4 +197,38 @@ test("a completed route from inside the own home succeeds with no dig words", as
   const output = await clock.settle(new ActionRunner().run(action, { x: 0, y: 60, z: 0, range: 0 }), 5_000);
   assert.equal(output.result.status, "succeeded");
   assert.doesNotMatch(JSON.stringify(output.result), /needs a dig/);
+});
+
+// The height is said only once it is more than the way across or the range: the boundary is each side of the bound.
+// The bot stands at y 100 in each row; the goal's height and across say the rest.
+const HEIGHT_BOUNDS: ReadonlyArray<readonly [string, { x: number; y: number; z: number }, number, string]> = [
+  ["40 below and 40 across: not more than the way across", { x: 40, y: 60, z: 0 }, 0, ""],
+  ["41 below and 40 across: more than the way across", { x: 40, y: 59, z: 0 }, 0, " The target is 41 blocks below you and 40 across: most of the way is down."],
+  ["5 below and the range 5: not more than the range", { x: 0, y: 95, z: 0 }, 5, ""],
+  ["6 below and the range 5: more than the range", { x: 0, y: 94, z: 0 }, 5, " The target is 6 blocks below you and 0 across: most of the way is down."],
+  ["51 below and 1 across: most of the way is down", { x: 1, y: 49, z: 0 }, 0, " The target is 51 blocks below you and 1 across: most of the way is down."],
+  ["51 above and 40 across: most of the way is up", { x: 40, y: 151, z: 0 }, 0, " The target is 51 blocks above you and 40 across: most of the way is up."],
+];
+for (const [name, goal, range, expected] of HEIGHT_BOUNDS) {
+  test(`a time-out with ${name}`, () => {
+    const leg = timedOutLeg(new Vec3(0, 100, 0), goal, { range });
+    assert.equal(stoppedWords(leg, TIMED_OUT), expected);
+  });
+}
+
+test("a search that found no path, not timed out, says no height although the target is far below", () => {
+  const leg = timedOutLeg(new Vec3(0, 111, 0), { x: 1, y: 60, z: 0 });
+  assert.equal(stoppedWords(leg, NO_PATH), "");
+});
+
+test("a route with no known destination says no height", () => {
+  const leg = timedOutLeg(new Vec3(0, 111, 0), { x: 1, y: 60, z: 0 }, { known: false });
+  assert.equal(stoppedWords(leg, TIMED_OUT), "");
+});
+
+test("a time-out with a protected goal says the dig words only, not the height", () => {
+  const cells: Record<string, FakeCell> = { "0,60,0": "stone", "0,61,0": "stone" };
+  const leg = timedOutLeg(new Vec3(0, 111, 0), { x: 0, y: 60, z: 0 }, { cells });
+  setProtectedRegionsProvider(leg.bot, () => [homeOf(leg.bot.username)]);
+  assert.equal(stoppedWords(leg, TIMED_OUT), "; every cell in range needs a dig in protected region #1 'home' (owner TestBot)");
 });
