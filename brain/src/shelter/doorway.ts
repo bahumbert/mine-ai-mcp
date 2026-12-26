@@ -48,7 +48,7 @@ async function usesHome(context: SkillContext, step: Step, snapshot: BotSnapshot
       const improved = context.ownHouse?.()?.house;
       return improved === undefined ? isHome : improved.door.x === house.door.x && improved.door.y === house.door.y && improved.door.z === house.door.z;
     }
-    case "sleep": return bedInRoom(context.runtime, layout);
+    case "sleep": return step.home === true ? isHome : bedInRoom(context.runtime, layout);
     default: return false;
   }
 }

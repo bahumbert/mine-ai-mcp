@@ -8,6 +8,8 @@ import { dayPhase } from "../../../src/world/daylight.ts";
 import { plotBox } from "../../../src/world/plots.ts";
 import { SERVER_CLOCK_STOPPED_MS } from "../../../src/world/world-age.ts";
 import type { ShelterHole } from "../shelter/resume.ts";
+import type { Step } from "../actions.ts";
+import { BED_CELL, cellKey, cut, DOOR, homeRig, INNER, intercept, RECORD, ROOM, type RigOptions } from "../shelter/home-shelter-fixtures.test.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { homePlot, shelterRuntime } from "./dig-shelter-fixture.test.ts";
@@ -73,11 +75,11 @@ test("sleep with a result it cannot read keeps the old detail", async () => {
 });
 
 /** Runs one `sleep` step on the mocked clock; nothing of it stays behind. `ended` gets the clock time it took. */
-async function runSleep(runtime: FakeRuntime, extra: Partial<SkillContext> = {}, server?: { end(): void }, ended?: (ms: number) => void) {
+async function runSleep(runtime: FakeRuntime, extra: Partial<SkillContext> = {}, server?: { end(): void }, ended?: (ms: number) => void, step: Extract<Step, { skill: "sleep" }> = { skill: "sleep" }) {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const started = performance.now();
-  const result = await clock.settle(runStep({ skill: "sleep" }, contextFor(runtime, extra)), 120_000);
+  const result = await clock.settle(runStep(step, contextFor(runtime, extra)), 120_000);
   ended?.(performance.now() - started);
   server?.end();
   assert.equal(clock.pendingGlobalTimers(), 0, "no timer left behind");
@@ -470,4 +472,129 @@ test("a stop during the second call answers stopped, with no take-back words", a
   } });
   assert.deepEqual(await runSleep(runtime, { signal: controller.signal }, server), { status: "stopped" });
   assert.equal(sleepCalls(runtime), 2);
+});
+
+// T3 of plan 2026-12-26-l7-homes (H2): `sleep` with `home` walks to the bot's own home first, and leaves its bed standing there.
+type Rig = ReturnType<typeof homeRig>;
+const CARRIED_BED = [{ name: "white_bed", count: 1, families: ["bed"] }];
+const DAY_CLOCK = { phase: "day", minutesUntilChange: 5, timeOfDay: 1_000 } as const;
+const HUNG_RECORD = { ...RECORD, house: { ...RECORD.house, hung: true } };
+const IN_ROOM = { ...INNER, range: 0 };
+const HOME_DOOR_WALK = { ...DOOR, range: 1 };
+const DAY_SET = sleepOutcomes.daytimeRespawnSet(1_000);
+const NO_HOME_YET = 'you have no home of your own yet: {"skill":"sleep"} uses a bed where you are';
+const NO_BED_HERE = 'you carry no bed and none stands in your home: get a bed with get_items, then {"skill":"sleep","home":true}';
+
+/** The rig of a small home, the bot in front of its door by day with a bed carried; a `sleep` that succeeds stands the bed in the room. */
+function homeSleepRig(options: RigOptions = {}, standsBed = true): Rig {
+  const r = homeRig({ outside: true, inventory: CARRIED_BED, clock: DAY_CLOCK, ...options });
+  r.runtime.itemFamilies = { bed: ["white_bed"] };
+  r.runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence(DAY_SET, false) }, effect: () => { if (standsBed) r.runtime.world.set(cellKey(BED_CELL), "white_bed"); } };
+  return r;
+}
+
+const sleepHome = (r: Rig, extra: Partial<SkillContext> = {}) =>
+  runSleep(r.runtime, { body: r.context.body, home: () => RECORD, ...extra }, undefined, undefined, { skill: "sleep", home: true });
+const walkInputs = (r: Rig) => r.runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input);
+const detailOf = (result: Awaited<ReturnType<typeof sleepHome>>) => (result.status === "stopped" ? "" : result.detail);
+
+test("sleep home with no home, another dimension or an unreadable status fails with no body call", async () => {
+  const none = homeSleepRig();
+  assert.deepEqual(await sleepHome(none, { home: () => null }), { status: "failed", detail: NO_HOME_YET });
+  assert.deepEqual(none.runtime.submitted, []);
+  const nether = homeSleepRig();
+  nether.runtime.snapshot = { ...nether.runtime.snapshot, dimension: "minecraft:the_nether" };
+  assert.deepEqual(await sleepHome(nether), { status: "failed", detail: "your home is in minecraft:overworld: go there first" });
+  assert.deepEqual(nether.runtime.submitted, []);
+  const unread = homeSleepRig();
+  unread.runtime.status = async () => { throw new Error("transport closed"); };
+  assert.deepEqual(await sleepHome(unread), { status: "failed", detail: "could not read where you stand: send it again" });
+  assert.deepEqual(unread.runtime.submitted, []);
+});
+
+const SLEPT = ["navigate", "sleep"];
+const WALKED_ONLY = ["navigate"];
+const fillRoom = (r: Rig) => { for (const cell of ROOM) r.runtime.world.set(cellKey(cell), "cobblestone"); };
+/** Each way a walk home ends at a home: the home and the bag, then the calls sent and the step's answer. */
+const AT_HOME: readonly { readonly name: string; readonly rig: () => Rig; readonly record?: typeof RECORD; readonly walk?: typeof IN_ROOM; readonly sent: readonly string[]; readonly result: { readonly status: string; readonly detail: string } }[] = [
+  { name: "my hung home: walks to its inner cell and says the bed stands", rig: () => homeSleepRig(), record: HUNG_RECORD, sent: SLEPT, result: { status: "done", detail: `${DAY_SET}; a bed stands in my room` } },
+  { name: "my unhung home: the same inner cell", rig: () => homeSleepRig(), sent: SLEPT, result: { status: "done", detail: `${DAY_SET}; a bed stands in my room` } },
+  { name: "a sleep that leaves no bed says so", rig: () => homeSleepRig({}, false), sent: SLEPT, result: { status: "done", detail: `${DAY_SET}; no bed stands in my room` } },
+  { name: "a bed already in the room and none carried", rig: () => { const r = homeSleepRig({ inventory: [] }, false); r.runtime.world.set(cellKey(BED_CELL), "white_bed"); return r; }, sent: SLEPT, result: { status: "done", detail: `${DAY_SET}; a bed stands in my room` } },
+  { name: "a full room sends no sleep", rig: () => { const r = homeSleepRig(); fillRoom(r); return r; }, sent: WALKED_ONLY, result: { status: "failed", detail: 'my room has no two free cells side by side for a bed: {"skill":"sleep"} uses a bed where you are' } },
+  { name: "no bed carried and none standing sends no sleep", rig: () => homeSleepRig({ inventory: [] }), sent: WALKED_ONLY, result: { status: "failed", detail: NO_BED_HERE } },
+  { name: "a house that is no starter: its door, and no word about a room", rig: () => homeSleepRig(), record: { ...RECORD, house: { ...RECORD.house, starter: false } }, walk: HOME_DOOR_WALK, sent: SLEPT, result: { status: "done", detail: DAY_SET } },
+];
+for (const c of AT_HOME) test(`sleep home, ${c.name}`, async () => {
+  const r = c.rig();
+  const reached = `reached x=0 y=64 z=${(c.walk ?? IN_ROOM).z}`;
+  assert.deepEqual(await sleepHome(r, { home: () => c.record ?? RECORD }), { ...c.result, detail: `${reached}; ${c.result.detail}` });
+  assert.deepEqual(walkInputs(r), [c.walk ?? IN_ROOM]);
+  assert.deepEqual(tools(r.runtime), c.sent);
+});
+
+test("sleep home whose inner walk is refused and door walk done sends no sleep", async () => {
+  const r = homeSleepRig();
+  r.runtime.failNext.navigate = { error: "[NAVIGATION_FAILED] inner" };
+  assert.deepEqual(await sleepHome(r), { status: "failed", detail: 'reached x=0 y=64 z=0; the walk to the cell inside failed first, this result is the walk to the door; I did not get inside my home: {"skill":"sleep","home":true} tries again' });
+  assert.deepEqual(walkInputs(r), [IN_ROOM, HOME_DOOR_WALK]);
+  assert.deepEqual(tools(r.runtime), ["navigate", "navigate"]);
+});
+
+test("sleep home says what its walk left behind, before the sleep's words", async () => {
+  const r = homeSleepRig();
+  r.runtime.succeedNext.navigate = { result: { status: "succeeded", navigation: { openDoorways: "the door at 0 64 0." } }, effect: () => r.moveTo(INNER) };
+  assert.match(detailOf(await sleepHome(r)), new RegExp(`^reached x=0 y=64 z=1.*the door at 0 64 0.*; ${DAY_SET.replace(/[()]/gu, "\\$&")}; a bed stands in my room$`, "u"));
+});
+
+test("sleep home stopped at a read or as the walk answers is stopped, with nothing more sent", async () => {
+  const stoppedAt = async (arrange: (r: Rig, stop: () => void) => void) => {
+    const r = homeSleepRig();
+    const controller = new AbortController();
+    arrange(r, () => controller.abort());
+    assert.deepEqual(await sleepHome(r, { signal: controller.signal }), { status: "stopped" });
+    return tools(r.runtime);
+  };
+  assert.deepEqual(await stoppedAt((r, stop) => { const read = r.runtime.status.bind(r.runtime); r.runtime.status = async () => { stop(); return read(); }; }), []);
+  assert.deepEqual(await stoppedAt((r, stop) => {
+    const act = r.context.body.act.bind(r.context.body);
+    r.context.body.act = async (tool, input, reason, options) => { const outcome = await act(tool, input, reason, options); if (tool === "navigate") stop(); return outcome; };
+  }), WALKED_ONLY);
+  assert.deepEqual(await stoppedAt((r, stop) => { fillRoom(r); const read = r.runtime.cellsAt.bind(r.runtime); r.runtime.cellsAt = async (cells) => { stop(); return read(cells); }; }), WALKED_ONLY);
+});
+
+test("sleep home whose walk fails, is taken by a reflex or is aborted under way sends no sleep", async () => {
+  const failing = homeSleepRig();
+  failing.runtime.failures.navigate = "[NAVIGATION_FAILED] no path";
+  const failed = await sleepHome(failing);
+  assert.equal(failed.status, "failed");
+  assert.match(detailOf(failed), /\[NAVIGATION_FAILED\] no path/u);
+  assert.deepEqual(tools(failing.runtime), ["navigate", "navigate"]);
+
+  const taken = homeSleepRig();
+  const sent: string[] = [];
+  intercept(taken, (tool) => { sent.push(tool); return tool === "navigate" ? cut() : null; });
+  const cutShort = await sleepHome(taken);
+  assert.equal(cutShort.status, "failed");
+  assert.match(detailOf(cutShort), /a reflex took the body/u);
+  assert.deepEqual(sent, ["navigate"], "no second walk");
+
+  const stopped = homeSleepRig();
+  const controller = new AbortController();
+  stopped.runtime.durations.navigate = 5;
+  const submit = stopped.runtime.submit.bind(stopped.runtime);
+  // The walk is under way (the call answers pending) when the step is aborted.
+  stopped.runtime.submit = async (tool, input) => { const state = await submit(tool, input); if (tool === "navigate") controller.abort(); return state; };
+  assert.deepEqual(await sleepHome(stopped, { signal: controller.signal }), { status: "stopped" });
+  assert.deepEqual(tools(stopped.runtime), ["navigate"]);
+});
+
+test("after a done sleep home by day, a plain sleep at night sends one sleep and no walk", async () => {
+  const r = homeSleepRig();
+  assert.equal((await sleepHome(r)).status, "done");
+  r.runtime.snapshot = { ...r.runtime.snapshot, clock: { phase: "night", minutesUntilChange: 5, timeOfDay: 13_000 } };
+  r.runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence(sleepOutcomes.sleptMorning, true) } };
+  const before = r.runtime.submitted.length;
+  assert.deepEqual(await runSleep(r.runtime, { body: r.context.body, home: () => RECORD }), { status: "done", detail: sleepOutcomes.sleptMorning });
+  assert.deepEqual(r.runtime.submitted.slice(before).map((call) => call.tool), ["sleep"]);
 });

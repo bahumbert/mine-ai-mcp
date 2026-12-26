@@ -224,12 +224,14 @@ const BUSY_WITH: Record<Exclude<SituationKind, "night" | "bedtime">, string> = {
 /**
  * What a trade partner is told while the bot is shut in and can take no goods (a shelter or a sleep, running or planned, a
  * situation's or a plain step), null while it can. A running one counts under a choice pushed over it; a planned one on top
- * only. Low health alone says nothing of reach (vg4: the toss was taken at 2.8).
+ * only. A `sleep` at home starts with the walk there, by day too: its words claim no shelter. Low health alone says nothing
+ * of reach (vg4: the toss was taken at 2.8).
  */
 export function cannotTakeWords(stack: readonly Work[]): string | null {
   const top = stack.at(-1);
-  const shutIn = stack.some((work) => shelters(work.running?.step)) || shelters(top?.running?.step ?? top?.planned?.step);
-  return shutIn ? "is sheltering until day" : null;
+  const shutIn = [...stack.map((work) => work.running?.step), top?.running?.step ?? top?.planned?.step].filter(shelters);
+  if (shutIn.length === 0) return null;
+  return shutIn.every((step) => step?.skill === "sleep" && step.home === true) ? "is going home to sleep" : "is sheltering until day";
 }
 
 const shelters = (step: Step | undefined): boolean => step?.skill === "dig_shelter" || step?.skill === "sleep";

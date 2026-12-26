@@ -128,7 +128,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("eat"), food: minecraftId }),
   z.strictObject({ skill: z.literal("equip"), item: minecraftId.optional(), best: z.literal(true).optional() })
     .refine((step) => (step.item === undefined) !== (step.best === undefined), { message: "equip takes item or best: true" }),
-  z.strictObject({ skill: z.literal("sleep") }),
+  z.strictObject({ skill: z.literal("sleep"), home: z.literal(true).optional() }),
   z.strictObject({ skill: z.literal("dig_shelter"), minutes: z.number().int().min(1).max(15).optional(), home: z.literal(true).optional() }),
   z.strictObject({ skill: z.literal("combat_stance"), stance: z.string().trim().min(1).max(40) }),
   z.strictObject({ skill: z.literal("hunt"), mob: minecraftId, drop: minecraftId, count: z.number().int().min(1).max(16).default(1) }),
@@ -351,7 +351,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel, crafts a furnace); keep carried items, then return here; it first takes what the chests you know of within ${CHEST_FETCH_RANGE} blocks hold; it fetches within ${FETCH_RANGE} blocks, else walks to the nearest places where you saw such blocks (up to ${FAR_TRIES}); when it knows of none, it says so (explore for it); takes minutes; item "food" gets the nearest food there is; optional "caves":"avoid"|"accept" (omit for your own caution; accept goes into caves)`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
     case "equip": return `{"skill":"equip","item":"<carried item id>"} or {"skill":"equip","best":true}  hold or wear a carried item; best: the best carried armour, shield and weapon, each in its slot`;
-    case "sleep": return `{"skill":"sleep"}  sleep in a bed, which makes it your respawn point: a free bed nearby, else the one you carry, placed and left in a protected region; elsewhere at night it digs a shelter for it and leaves with it at dawn (sleeps at night or in thunder; by day sets respawn, but takes back a bed it put outside a region)`;
+    case "sleep": return `{"skill":"sleep"}  sleep in a bed, your respawn point: a free one nearby, else the one you carry, left in a protected region ("home":true walks home, leaves it there); elsewhere at night digs a shelter for it, takes the bed back at dawn (by day: sets respawn, takes back a bed outside a region)`;
     case "dig_shelter": return `{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out of a dug hole; where you already stand in a closed cell you stay in it (inside, health comes back only while food is 18 or more); add "minutes":<1-15> only to hide by day`;
     case "combat_stance": return `{"skill":"combat_stance","stance":"<name>"}  choose your fight reflex until changed (also after death), by your character and last fights: ${stances.map(stanceUsage).join("; ")}. Takes effect at once, even mid-fight.`;
     case "hunt": return `{"skill":"hunt","mob":"<entity id>","drop":"<item id>","count":<1-16>}  hunt nearby mobs for that many drops (hostile mobs need a carried shield; a mob that outmatches your weapon and armour is refused)`;
@@ -430,7 +430,7 @@ export function describeStep(step: Step): string {
     case "get_items": return `get ${describeMaterials(step.items)}`;
     case "eat": return `eat ${step.food}`;
     case "equip": return `equip ${step.best ? "best" : step.item}`;
-    case "sleep": return "sleep";
+    case "sleep": return step.home === true ? "sleep at home" : "sleep";
     case "dig_shelter": return step.home === true ? (step.minutes === undefined ? "shut yourself in your small home until day" : `shut yourself in your small home (${step.minutes} min)`) : step.minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${step.minutes} min if begun by day)`;
     case "combat_stance": return `combat stance ${step.stance}`;
     case "hunt": return `hunt ${step.mob} for ${step.count} ${step.drop}`;

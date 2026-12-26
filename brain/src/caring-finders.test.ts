@@ -27,7 +27,7 @@ const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry)
 test("a bed left in the small home after the move: a home need at 0.45 that always names a next step (spec D4)", () => {
   const moved = (item: string | null, carried = false) => ({ ...facts(), ownHome: true, oldBed: { at: { x: 0, y: 64, z: 2 }, kind: "medieval-medium", item, carried } });
   const fact = "your bed is still in your small home at 0 64 2, so you still respawn there";
-  const sleep = `{"skill":"sleep"} in your medieval-medium`;
+  const sleep = `{"skill":"sleep","home":true}`;
   assert.deepEqual(need(moved("white_bed"), "home_bed"), [{ kind: "home_bed", urgency: 0.45, basic: false, text: `${fact}: {"skill":"get_items","items":[{"item":"white_bed","count":1}]}, then ${sleep}` }]);
   // With one carried there is nothing to fetch, known item or not.
   for (const item of ["white_bed", null]) assert.deepEqual(need(moved(item, true), "home_bed").map((entry) => entry.text), [`${fact}: you carry a bed, ${sleep}`], String(item));

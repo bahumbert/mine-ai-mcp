@@ -324,7 +324,7 @@ const homeMove: CaringFinder = (facts) => {
 const homeBed: CaringFinder = (facts) => {
   const old = facts.oldBed;
   if (!old) return [];
-  const sleep = `{"skill":"sleep"} in your ${old.kind}`;
+  const sleep = '{"skill":"sleep","home":true}';
   const fetch = old.item === null ? "get a bed of any colour with get_items" : JSON.stringify({ skill: "get_items", items: [{ item: old.item, count: 1 }] });
   const step = old.carried ? `you carry a bed, ${sleep}` : `${fetch}, then ${sleep}`;
   return [{ kind: "home_bed", urgency: URGENCY.homeBed, basic: false, text: `your bed is still in your small home at ${old.at.x} ${old.at.y} ${old.at.z}, so you still respawn there: ${step}` }];

@@ -573,7 +573,8 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2) moved the edge down 4 tokens, from 10660 to 10656 (checked at both sides, 10655 red and 10656 green, 2026-12-26).
 // The shorter build line and the steps header's count (plan 2026-12-26-l7-body-tools Task 5) together moved it down 3 more, to 10653 (a scan in steps of 1 from 10000 to 11000 on the merged base, 2026-12-26: red up to 10652, green from 10653).
 // The shorter get_items usage line (plan 2026-12-26-l7-find-words Task 5: "such blocks" for "some", "and gathers there" cut) moved it down 3 more, to 10650 (a scan in steps of 1 from 10600 to 10720, 2026-12-26: red up to 10649, green from 10650).
-const DEATH_TRIP_FACTS_EDGE = 10650;
+// The shorter `sleep` usage line with its "home" option (plan 2026-12-26-l7-homes Task 3) moved it down 8 more, to 10642 (a scan in steps of 1 from 10000 on the merged base, 2026-12-27: red up to 10641, green from 10642).
+const DEATH_TRIP_FACTS_EDGE = 10642;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();
@@ -594,7 +595,8 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 // its trip deaths out one token under. The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2): 10684 -> 10680.
 // The shorter build line and the steps header's count (plan 2026-12-26-l7-body-tools Task 5) together moved it down 3 more, to 10677 (a scan in steps of 1 from 10000 to 11000 on the merged base, 2026-12-26: red up to 10676, green from 10677).
 // The shorter get_items usage line (plan 2026-12-26-l7-find-words Task 5) moved it down 4 more, to 10673 (a scan in steps of 1 from 10600 to 10720, 2026-12-26: red up to 10672, green from 10673).
-const ASKED_AGAIN_WHOLE_EDGE = 10673;
+// The shorter `sleep` usage line (plan 2026-12-26-l7-homes Task 3) moved it down 8 more, to 10665 (a scan in steps of 1 from 10500 on the merged base, 2026-12-27: red up to 10664, green from 10665).
+const ASKED_AGAIN_WHOLE_EDGE = 10665;
 const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();

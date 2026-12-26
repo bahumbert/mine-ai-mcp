@@ -252,6 +252,19 @@ test("sleep opens from inside only with no bed there or carried; from outside, w
   assert.deepEqual(noBed.digs(), [], "outside at night, no bed there");
 });
 
+test("sleep at home opens a doorway shut with blocks from outside, at night close by and by day from 40 blocks", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const step = stepSchema.parse({ skill: "sleep", home: true });
+  for (const r of [shut(NEAR), shut(FAR, { clock: DAY })]) {
+    await doStep(clock, r, step);
+    assert.deepEqual(r.digs().slice(0, 2), BOTH);
+  }
+  // A plain sleep there, with no bed in the room, is no use of the home.
+  const plain = shut(FAR, { clock: DAY });
+  await doStep(clock, plain, { skill: "sleep" });
+  assert.deepEqual(plain.digs(), []);
+});
+
 test("a plain dig_shelter from inside digs the doorway first", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const r = shut();

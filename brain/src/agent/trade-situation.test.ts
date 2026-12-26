@@ -236,6 +236,10 @@ test("a shelter or a sleep, running or planned, as a plain step too, takes no go
     assert.equal(cannotTakeWords([work(step)]), "is sheltering until day", `running ${step.skill}`);
     assert.equal(cannotTakeWords([work(null, step)]), "is sheltering until day", `planned ${step.skill}`);
   }
+  const homeSleep = { skill: "sleep", home: true } as const;
+  assert.equal(cannotTakeWords([work(homeSleep)]), "is going home to sleep", "a walk home, by day too, is no shelter until day");
+  assert.equal(cannotTakeWords([work(null, homeSleep)]), "is going home to sleep");
+  assert.equal(cannotTakeWords([work({ skill: "dig_shelter" }), work(null, homeSleep)]), "is sheltering until day", "a running shelter below says it");
   assert.equal(cannotTakeWords([work({ skill: "go_to", x: 5, z: 5 }, { skill: "dig_shelter" })]), null, "what runs is read before what is planned");
   assert.equal(cannotTakeWords([work(null, { skill: "dig_shelter" }), work({ skill: "go_to", x: 5, z: 5 })]), null, "a shelter only planned below the top is not running");
   assert.equal(cannotTakeWords([work({ skill: "go_to", x: 5, z: 5 })]), null);

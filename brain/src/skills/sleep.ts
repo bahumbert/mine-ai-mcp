@@ -1,28 +1,96 @@
-// The `sleep` skill: one runtime sleep; after an evening day use, a wait for the bed window and one more; and at night
-// where a carried bed has no safe zone, the shelter dug for it.
+// The `sleep` skill: the walk home when asked; one runtime sleep; after an evening day use, a wait for the bed window and
+// one more; and at night where a carried bed has no safe zone, the shelter dug for it.
 import { sleepResultSchema } from "#src/actions/sleep/contract.js";
 import { withoutOwnPlots } from "#src/world/protected-regions.js";
 import { SERVER_CLOCK_STOPPED_MS } from "#src/world/world-age.js";
 import type { Step } from "../actions.ts";
 import { BEDTIME_START_TICK, bedtimeActive } from "../agent/situations.ts";
 import type { ActOutcome } from "../body.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { templateOfHouse } from "../building/templates.ts";
+import { carriesFamily } from "../inventory-room.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import { bedShelterFlow } from "../shelter/bed-shelter.ts";
+import { bedFitsRoom, bedInRoom, homeLayout, type HomeLayout } from "../shelter/home-shelter.ts";
+import { isAt } from "../shelter/home-shut.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { shelterNight } from "./dig-shelter.ts";
+import { goTo } from "./single-action.ts";
 import { answered, stepOf } from "./step-outcome.ts";
 
 /** How often the wait for the bed window reads the status. */
 const BED_WINDOW_POLL_MS = 1_000;
 
 /**
- * Sleeps. An evening day use is not yet the night the step was chosen for: it waits for the bed window and calls once
- * more (review 2026-12-08 shelter-2 S1). A night `[BED_NO_SAFE_ZONE]` digs the bed shelter (owner 2026-12-07), by day it
- * is the step's failure. A take-back other than `taken` in the first answer stays ahead of the second answer's words.
+ * Sleeps. With `home` it first walks to the bot's own home and sleeps there (`sleepAtOwnHome`). An evening day use is not
+ * yet the night the step was chosen for: it waits for the bed window and calls once more (review 2026-12-08 shelter-2
+ * S1). A night `[BED_NO_SAFE_ZONE]` digs the bed shelter (owner 2026-12-07), by day it is the step's failure. A take-back
+ * other than `taken` in the first answer stays ahead of the second answer's words.
  */
-export async function sleep(context: SkillContext, _step: Extract<Step, { skill: "sleep" }>, why: string): Promise<SkillResult> {
+export async function sleep(context: SkillContext, step: Extract<Step, { skill: "sleep" }>, why: string): Promise<SkillResult> {
+  return step.home === true ? await sleepAtOwnHome(context, why) : await sleepInABed(context, why);
+}
+
+const NO_HOME_OF_OWN = 'you have no home of your own yet: {"skill":"sleep"} uses a bed where you are';
+const NOT_INSIDE_HOME = 'I did not get inside my home: {"skill":"sleep","home":true} tries again';
+const NO_PAIR_IN_ROOM = 'my room has no two free cells side by side for a bed: {"skill":"sleep"} uses a bed where you are';
+/** A room with no bed to sleep in: nothing is carried to put there, so no `sleep` is sent from it. */
+const NO_BED_FOR_HOME = 'you carry no bed and none stands in your home: get a bed with get_items, then {"skill":"sleep","home":true}';
+
+/**
+ * Walks to the bot's home, then sleeps as ever: a bed left standing there is not taken back (a home is a safe zone). A
+ * small home with a room is walked into (its inner cell) and the `sleep` is sent only from inside, with a pair of cells
+ * for the bed: the runtime would put a carried bed in the yard otherwise. Another house is walked to its door. What the
+ * walk said (a door left open, a lost tool) stays ahead of the step's words.
+ */
+async function sleepAtOwnHome(context: SkillContext, why: string): Promise<SkillResult> {
+  const home = context.home?.() ?? null;
+  if (home === null) return { status: "failed", detail: NO_HOME_OF_OWN };
+  const status = await context.runtime.status().catch(() => null);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (status === null) return { status: "failed", detail: "could not read where you stand: send it again" };
+  if (!sameDimension(home.dimension, status.dimension)) return { status: "failed", detail: `your home is in ${home.dimension}: go there first` };
+  const template = home.house.starter === true ? templateOfHouse(home.house, context.templates) : undefined;
+  const layout = template === undefined ? null : homeLayout({ template, house: home.house });
+  const { x, y, z } = layout?.inner ?? home.door;
+  const walked = await goTo(context, { skill: "go_to", x, y, z }, why);
+  if (walked.status !== "done") return walked;
+  // Arrived but stopped before the sleep: nothing was slept, so the step is not done.
+  if (context.signal.aborted) return { status: "stopped" };
+  const slept = await sleepInside(context, layout, why);
+  return slept.status === "stopped" ? slept : { ...slept, detail: `${walked.detail}; ${slept.detail}` };
+}
+
+/** The sleep once the walk home is done: with a room, only from inside it and with a bed to sleep in, and what stands after. */
+async function sleepInside(context: SkillContext, layout: HomeLayout | null, why: string): Promise<SkillResult> {
+  if (layout === null) return await sleepInABed(context, why);
+  const refused = await roomRefusal(context, layout);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (refused !== null) return { status: "failed", detail: refused };
+  const slept = await sleepInABed(context, why);
+  return slept.status === "done" ? await withBedInRoom(context, layout, slept) : slept;
+}
+
+/** Why no `sleep` is sent from here: not inside the room, or no bed there and none to put there; null when it can be. */
+async function roomRefusal(context: SkillContext, layout: HomeLayout): Promise<string | null> {
+  const here = await context.runtime.status();
+  if (!layout.room.some((cell) => isAt(here.position, cell))) return NOT_INSIDE_HOME;
+  const carried = carriesFamily(here.inventory, "bed");
+  if (await bedFitsRoom(context.runtime, layout, carried) !== false) return null;
+  return carried ? NO_PAIR_IN_ROOM : NO_BED_FOR_HOME;
+}
+
+/** A done sleep's words with what the room shows after it; the words alone when the room cannot be read. */
+async function withBedInRoom(context: SkillContext, layout: HomeLayout, slept: Extract<SkillResult, { status: "done" }>): Promise<SkillResult> {
+  const standing = await bedInRoom(context.runtime, layout).catch(() => null);
+  if (standing === null) return slept;
+  return { ...slept, detail: `${slept.detail}; ${standing ? "a bed stands in my room" : "no bed stands in my room"}` };
+}
+
+/** One sleep, the wait for the night after an evening day use, and at night the shelter for a carried bed. */
+async function sleepInABed(context: SkillContext, why: string): Promise<SkillResult> {
   const useBed = () => context.body.act("sleep", {}, why, { signal: context.signal });
   const outcome = await useBed();
   const evening = context.signal.aborted ? null : await eveningDayUseStatus(context.runtime, outcome);
