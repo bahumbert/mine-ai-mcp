@@ -1,10 +1,13 @@
 // What a trade controller answers to the board: the partner's answers to a proposal it posted, and the end of an agreed trade.
 import type { BoardPeer } from "./board.ts";
 import type { RelationBook } from "./book.ts";
+import type { Position } from "../runtime-client.ts";
+import { sideText } from "./items.ts";
+import type { Place } from "./partner-chest.ts";
 import { scoredUpdate } from "./record.ts";
 import { answerHeard, type RequestAnswer } from "./requests.ts";
-import { agreeTrade, cancelTrade, endedByPartner } from "./trade.ts";
-import type { RelationEvent, Trade } from "./types.ts";
+import { agreeTrade, cancelTrade, creditTrade, endedByPartner } from "./trade.ts";
+import type { ItemCount, RelationEvent, Trade } from "./types.ts";
 
 /** What the board's answers need of the controller that owns them. */
 export interface PeerHost {
@@ -26,9 +29,15 @@ export interface PeerHost {
   waiting(tradeId: string): boolean;
   /** My wait for that trade walks to the partner, once. */
   comeTo(tradeId: string): void;
+  /** One of my own chests for a giver who cannot see me. */
+  ownChest(from: Place): Promise<Position | null>;
+  /** Saves a trade their side was credited to. */
+  received(trade: Trade): Promise<void>;
+  /** Items to take out of my chest when I can. */
+  toFetch(tradeId: string, chest: Position, items: readonly ItemCount[]): void;
 }
 
-/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, or cannot reach me. */
+/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, cannot reach me, or asks for my chest and leaves its side there. */
 export function boardPeerHandlers(host: PeerHost): BoardPeer {
   return {
     offerAccepted: (tradeId, by) => host.tracked(async () => {
@@ -61,6 +70,16 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       host.comeTo(tradeId);
     }),
     askAnswered: (by, heard, answer, what) => scoreAnswer(host, by, heard, answer, what),
+    ownChest: (from) => host.ownChest(from),
+    // Counted on the giver's word (a character of this brain, its bag read before and after): the items are in my chest, whenever I take them out.
+    leftInChest: (tradeId, by, at, items) => host.tracked(async () => {
+      const trade = host.find(tradeId);
+      const mine = trade?.partner.toLowerCase() === by.toLowerCase() ? trade : undefined;
+      const { trade: next, used } = mine === undefined ? { trade: mine, used: [] } : creditTrade(mine, items, host.wallNow());
+      host.log(`trade: ${by} left ${sideText(items)} in my chest at ${at.x} ${at.y} ${at.z} for ${tradeId}${used.length === 0 ? ", which awaits none of it" : ""}`);
+      host.toFetch(tradeId, at, items);
+      if (next !== undefined && used.length > 0) await host.received(next);
+    }),
   };
 }
 

@@ -192,7 +192,7 @@ const PROPOSE_VEX = { ...ORDER, trade: { action: "propose", give: [{ item: "brea
 
 test("A1: a trade errand whose reply came after the partner walked out of reach is not taken: the order is checked on the world after the model call", onClock(async (clock, t) => {
   const { runtime, events, logs, agent, chat } = chatFromFarAgent(t, 10);
-  chat.reply(PROPOSE_VEX, ORDER);
+  chat.reply(PROPOSE_VEX, ORDER, ORDER); // trading with no terms goes back once
   const release = chat.hold();
   const handling = agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clockUntil(clock, () => chat.requests.length === 1);

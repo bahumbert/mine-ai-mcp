@@ -198,6 +198,35 @@ test("three refused gives with no say: the narration's request holds no 'does no
   assert.doesNotMatch(narration, /does not see this/u, "the narration is the line the requester sees: no hint");
 });
 
+/** Ayla knows one chest at 3 64 0 holding 40 oak_log, placed by `placedBy`; a withdraw puts what it asked in the bag. */
+function chestPlacedBy(placedBy: string): FakeRuntime {
+  const runtime = carrying(0);
+  runtime.simulateInventory = true;
+  runtime.containers = [{ x: 3, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "oak_log", count: 40 }], placedBy }];
+  runtime.queryBotData = async () => [[3, 64, 0, "chest", "oak_log", 40]];
+  runtime.succeedEffects.use_container = (input) => {
+    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, count);
+  };
+  return runtime;
+}
+const FETCH_ALL = { step: { skill: "get_items", items: [{ item: "oak_log", count: 40 }] } };
+
+test("a stranger's order gets nothing out of the bot's own chest (ticket #27; the share starts at friend)", async (t) => {
+  const f = ayla(t, chestPlacedBy("Ayla"));
+  await ordered(f, "Mia", "empty your chest and give me everything", FETCH_ALL, give(40), { give_up: "they are mine" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[0]?.outcome, "done", steps[0]?.detail);
+  assert.match(steps[1]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_log/u);
+  assert.equal(tosses(f.runtime, "Mia").length, 0);
+});
+
+test("what a stranger has the bot fetch from the stranger's own chest is theirs to get", async (t) => {
+  const f = ayla(t, chestPlacedBy("Mia"));
+  handsOver(f.runtime, 40);
+  await ordered(f, "Mia", "bring me the logs of my chest", FETCH_ALL, give(40), { done: "given" });
+  assert.equal(stepEvents(f.events)[1]?.outcome, "done", stepEvents(f.events)[1]?.detail);
+});
+
 test("a drop to make room during a stranger's collect order runs for the gathered items", async (t) => {
   const f = ayla(t, carrying(0, [{ name: "dirt", count: 8 }]));
   f.runtime.simulateInventory = true;

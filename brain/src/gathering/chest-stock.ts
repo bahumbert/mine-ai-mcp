@@ -90,12 +90,13 @@ export interface ChestTaking {
  * Walks to each stop in order (`use_container` walks to its chest itself) and withdraws what it takes there. The no-gain
  * watch is told where the leg heads (a long walk gains no item). A failed leg is skipped: gathering covers the count. What
  * a chest gave is read from the inventory after against before, so a `partial` that moved items counts. An abort stops
- * before the next stop.
+ * before the next stop. `isOwn`: which stops are the character's own chests, whose items are its stock (`tookStock`);
+ * another's chest is a gain like a gathered one. Absent: every stop is its own.
  */
-export async function takeFromChests(context: SkillContext, stops: readonly ChestStop[]): Promise<ChestTaking> {
+export async function takeFromChests(context: SkillContext, stops: readonly ChestStop[], isOwn: (stop: ChestStop) => boolean = () => true): Promise<ChestTaking> {
   const clauses: string[] = [];
   for (const stop of stops) {
-    const gave = await withdrawAt(context, stop);
+    const gave = await withdrawAt(context, stop, isOwn(stop));
     if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}`);
     // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
     if (context.signal.aborted) return { clauses, stopped: true };
@@ -104,11 +105,11 @@ export async function takeFromChests(context: SkillContext, stops: readonly Ches
 }
 
 /**
- * Withdraws what one stop holds and returns what moved (inventory after against before). What moved is told as stock in the
- * `finally`, so a withdraw that throws still reports it, and its error goes on unchanged. A status that cannot be read after
- * it reports the counts the stop asked for.
+ * Withdraws what one stop holds and returns what moved (inventory after against before). What moved out of an own chest is
+ * told as stock in the `finally`, so a withdraw that throws still reports it, and its error goes on unchanged. A status that
+ * cannot be read after it reports the counts the stop asked for.
  */
-async function withdrawAt(context: SkillContext, stop: ChestStop): Promise<{ readonly item: string; readonly count: number }[]> {
+async function withdrawAt(context: SkillContext, stop: ChestStop, own: boolean): Promise<{ readonly item: string; readonly count: number }[]> {
   const before = (await context.runtime.status()).inventory;
   context.heading?.({ x: stop.x, z: stop.z });
   let moved: Moved = { counts: [], read: false };
@@ -118,7 +119,7 @@ async function withdrawAt(context: SkillContext, stop: ChestStop): Promise<{ rea
   } finally {
     context.heading?.(null);
     moved = await movedFrom(context, stop, before);
-    if (moved.counts.length > 0) context.tookStock?.(moved.counts);
+    if (own && moved.counts.length > 0) context.tookStock?.(moved.counts);
   }
   // An unread status says nothing about what moved: the stock gets the asked counts, the clause says nothing.
   return moved.read ? moved.counts : [];

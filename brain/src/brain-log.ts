@@ -130,7 +130,7 @@ export type BrainEvent =
   | { readonly kind: "progress"; readonly objective: string; readonly fact: string; readonly asked: boolean }
   /**
    * A message the chat tier read (spec 2026-10-09-chat-handling): `lines` quick lines of one speaker joined into it;
-   * `superseded`: something said while the model thought overtook the line (`supersededBy`), so the reply was dropped unspoken.
+   * `superseded`: something said while the model thought overtook the line (`replyFate`), so the reply was dropped unspoken.
    */
   | {
     readonly kind: "chat";

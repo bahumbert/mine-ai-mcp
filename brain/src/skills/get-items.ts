@@ -68,13 +68,20 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
   return stops.length === 0 ? fetch() : withMaterialsKept(context.runtime, items.map(({ item }) => item), fetch);
 }
 
+/** Which of `stops` are the character's own chests, so that what they give is its stock: a chest found beside a known own one is the other half of it, and with the list unread each may be its own (undefined: all of them). */
+async function ownStops({ tookStock, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, stops: readonly ChestStop[]): Promise<((stop: ChestStop) => boolean) | undefined> {
+  if (tookStock === undefined || self === undefined || stops.length === 0) return undefined;
+  const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => null);
+  return own === null ? undefined : (stop) => own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1);
+}
+
 async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: FetchOptions, stock: readonly HeldStock[], stops: readonly ChestStop[]): Promise<SkillResult> {
   const { purpose, reserve, means, ignoreClaims, walkKeep = means === true ? await houseScaffoldKeep(context) : NO_KEEP } = options; // a means fetch keeps no bill; its walks keep the house's scaffold
   const { position: start, inventory, dimension: startDimension } = before;
   const targets = items.map(({ item, count }) => ({ item, count: carried(inventory, item) + count }));
   // What it carried stays carried: crafting the new items must not quietly use up the others (the planks for the walls).
   const keep = [...new Set(inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(inventory, item) }));
-  const taking = await takeFromChests(context, stops);
+  const taking = await takeFromChests(context, stops, await ownStops(context, before, stops));
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);
   const note = chestNote(await chestsLeftBehind(context, stock, targets));

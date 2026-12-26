@@ -338,24 +338,27 @@ test("a gift whose bag read fails before the hand-off is still given, and costs 
   assert.deepEqual([failed, drops(runtime), stockGivenRows(events)], [1, 1, []]);
 }));
 
-test("a give to a partner an agreed trade still owes costs nothing up to what is owed, and the rest by its share", onClock(async (clock, t) => {
+test("an own goal's give to a partner an agreed trade still owes runs up to what is owed and costs nothing; more is refused and costs nothing either", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
   runtime.simulateInventory = true;
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 20 }] };
   // The hand-off's toss of the 5 is not taken (all picked back), so the trade stays owed while Ayla's own work runs.
   breadLeft(runtime, 5, 5);
-  breadTaken(runtime, 8);
+  breadTaken(runtime, 5);
   const events: BrainEvent[] = [];
   const { agent, chat, action, planner } = agentFor(t, runtime, { ...NOBODY_TRUSTED, goal: "feed Theo" }, { journal: (event) => events.push(event) });
   // The goal tier answers only once the trade stands.
   const release = planner.hold();
   planner.reply({ objective: "give Theo 8 bread" });
-  action.reply({ step: { skill: "give_item", player: "Theo", item: "bread", count: 8 } }, { done: "Theo has 8 bread" });
+  const giveBread = (count: number) => ({ step: { skill: "give_item", player: "Theo", item: "bread", count } });
+  action.reply(giveBread(8), giveBread(5), { done: "Theo has his bread" });
   chat.reply(ACCEPT);
   await agent.handle(say("Theo", "Ayla, 5 iron_ingot for your 5 bread?"));
   await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "pick_up_items"));
   release();
   await clockUntil(clock, () => events.some((event) => event.kind === "step" && event.outcome === "done"));
-  // 5 of the 8 pay what is owed; the other 3, of 20 held, cost -1.
-  assert.deepEqual(stockGivenRows(events).map((event) => [event.partner, event.delta, event.why]), [["Theo", -1, "you gave 3 bread"]]);
+  const gives = events.flatMap((event) => (event.kind === "step" ? [event] : []));
+  assert.deepEqual(gives.map((event) => event.outcome), ["failed", "done"]);
+  assert.match(gives[0]?.detail ?? "", /^\[GIVE_OUTSIDE_TRADE\] .*which owes 5 bread more/u, "8 is more than the trade owes");
+  assert.deepEqual(stockGivenRows(events), [], "the 5 pay what is owed");
 }));

@@ -18,7 +18,7 @@ test("F10: with Theo 200 blocks away a failed objective draws no trading and sho
 
 test("F10: an order to trade from an agent 200 blocks away is not taken, and the log says why", onClock(async (clock, t) => {
   const { events, logs, agent, chat } = chatFromFarAgent(t, 200);
-  chat.reply(ORDER);
+  chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);
   assert.deepEqual(takenObjectives(events), []);
@@ -27,7 +27,7 @@ test("F10: an order to trade from an agent 200 blocks away is not taken, and the
 
 test("F10: the same order from an agent 10 blocks away is taken as today", onClock(async (clock, t) => {
   const { events, agent, chat } = chatFromFarAgent(t, 10);
-  chat.reply(ORDER);
+  chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clockUntil(clock, () => takenObjectives(events).length > 0);
   assert.deepEqual(takenObjectives(events), ["Vex: bring 5 iron_ingot to Vex"]);
@@ -35,7 +35,7 @@ test("F10: the same order from an agent 10 blocks away is taken as today", onClo
 
 test("F10: a player 200 blocks away is still obeyed for a trading order, and an agent far away for any other purpose", onClock(async (clock, t) => {
   const player = chatFromFarAgent(t, 200);
-  player.chat.reply({ ...ORDER, request: "give Theo 5 bread" });
+  player.chat.reply({ ...ORDER, request: "give Theo 5 bread" }, { ...ORDER, request: "give Theo 5 bread" });
   await player.agent.handle(say("Theo", "Ayla, give me 5 bread"));
   await clockUntil(clock, () => takenObjectives(player.events).length > 0);
   assert.deepEqual(takenObjectives(player.events), ["Theo: give Theo 5 bread"]);

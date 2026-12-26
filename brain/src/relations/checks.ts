@@ -1,9 +1,11 @@
 // The checks a trade decision passes before it becomes a trade: ids, what I carry, limits, room for what I get.
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { BoardOffer } from "./board.ts";
 import { DEFAULT_STACK, stackSizeOf } from "./item-ids.ts";
 import { carriedOf, type OwedItem } from "./items.ts";
+import { storedOf } from "./own-chests.ts";
 import { isOpen } from "./trade.ts";
 import { reachOf } from "./trading.ts";
 import type { ItemCount, Trade } from "./types.ts";
@@ -23,6 +25,8 @@ export interface CheckInput {
   readonly givenOutside?: ReadonlyMap<string, number>;
   /** Payments held for ended trades (`heldOwed`): kept from every partner but the one they came from, as the give itself keeps them. */
   readonly held?: readonly OwedItem[];
+  /** What my own near chests hold (`readOwnStock`): it can be promised, I fetch it before I hand over. */
+  readonly stored?: readonly HeldStock[];
 }
 
 /** What other trades I already promised and have not handed over, per item. */
@@ -40,34 +44,42 @@ function heldPaymentsOf(held: readonly OwedItem[], item: string, speaker: string
 function whatIsWrongWithMySide(i: CheckInput, answered: Trade | undefined): string | null {
   for (const { item, count } of i.decision.give) {
     const carried = carriedOf(i.snapshot.inventory, item) + (i.givenOutside?.get(item) ?? 0);
+    const stored = storedOf(i.stored ?? [], item);
     const promised = promisedOf(i.trades, item, answered?.id);
     const held = heldPaymentsOf(i.held ?? [], item, i.speaker);
-    const free = carried - promised - held.count;
+    const free = carried + stored - promised - held.count;
     if (free < count) {
       // An accept cannot change the offer's terms, so the model is told what it may propose instead (a counter-offer).
       const hint = i.decision.action === "accept" && free > 0 ? `: you may propose ${free} instead` : "";
       const promisedPart = promised > 0 ? `, ${promised} of them promised in other trades` : "";
       const heldPart = held.count > 0 ? `, ${held.count} of them ${held.partners} handed over for a trade that ended, not given back` : "";
-      return `you carry ${carried} ${item}${promisedPart}${heldPart}, not ${count}${hint}`;
+      const storedPart = stored > 0 ? ` and have ${stored} in your own chests near` : "";
+      return `you carry ${carried} ${item}${storedPart}${promisedPart}${heldPart}, not ${count}${hint}`;
     }
   }
   return null;
 }
 
-/** Slots the inventory needs for what I get, against the free ones (plus those the give empties). */
+/** New slots that `count` more of an item takes, after the room left on its carried stacks. */
+function slotsFor(inventory: BotSnapshot["inventory"], { item, count }: ItemCount): number {
+  const stack = stackSizeOf(item) ?? DEFAULT_STACK;
+  const space = inventory.filter((s) => s.name === item).reduce((sum, s) => sum + Math.max(0, stack - s.count), 0);
+  return Math.ceil(Math.max(0, count - space) / stack);
+}
+
+/** Slots the inventory needs for what I fetch from my chests to give, then for what I get, against the free ones (plus those the give empties). */
 function whatIsWrongWithRoom(i: CheckInput): string | null {
   const { inventory } = i.snapshot;
+  const toFetch = i.decision.give.map(({ item, count }) => ({ item, count: Math.max(0, count - carriedOf(inventory, item) - (i.givenOutside?.get(item) ?? 0)) }));
+  const fetchSlots = toFetch.reduce((sum, entry) => sum + slotsFor(inventory, entry), 0);
+  const empty = INVENTORY_SLOTS - inventory.length;
+  if (fetchSlots > empty) return `there is no room in your inventory to fetch what you give from your chest: it needs ${fetchSlots} free slots and you have ${empty}`;
   let freed = 0;
   for (const { item, count } of i.decision.give) {
     if (count >= carriedOf(inventory, item)) freed += inventory.filter((s) => s.name === item).length;
   }
-  let needed = 0;
-  for (const { item, count } of i.decision.get) {
-    const stack = stackSizeOf(item) ?? DEFAULT_STACK;
-    const space = inventory.filter((s) => s.name === item).reduce((sum, s) => sum + Math.max(0, stack - s.count), 0);
-    needed += Math.ceil(Math.max(0, count - space) / stack);
-  }
-  const free = INVENTORY_SLOTS - inventory.length + freed;
+  const needed = i.decision.get.reduce((sum, entry) => sum + slotsFor(inventory, entry), 0);
+  const free = empty + freed;
   return needed > free ? `there is no room in your inventory for what you get: it needs ${needed} free slots and you have ${free}` : null;
 }
 

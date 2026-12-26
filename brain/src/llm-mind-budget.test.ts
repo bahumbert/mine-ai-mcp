@@ -414,9 +414,10 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3) moved the edge up 16 tokens, from 10511 to 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24).
 // The Weigh line's boldness part names the five words or the scale (plan 2026-12-23-temperament-words Task 11) moved the edge up 5 tokens, from 10527 to 10532 (a scan in steps of 1 from 10527, 2026-12-24); the budget rises to the edge, 10532.
 // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
-const DEATH_TRIP_FACTS_EDGE = 10523;
+// The `give_item` field `in_return` (ticket #27, 47 characters longer), joined with the relation-score track, moved the edge up 15 tokens, from 10523 to 10538 (a scan in steps of 1 from 9000 to 11000, 2026-12-26); the budget rises to the edge, 10538.
+const DEATH_TRIP_FACTS_EDGE = 10538;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10523);
+  assert.equal(PROMPT_BUDGET.work, 10538);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

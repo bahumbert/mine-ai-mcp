@@ -139,7 +139,7 @@ test("the situation kinds, the tiers and the repair round are found", () => {
   );
   assert.deepEqual(
     SOURCES.filter((source) => ["sign", "chat", "work", "goal", "narrate"].includes(source)),
-    ["sign", "chat", "work", "goal", "narrate"],
+    ["chat", "sign", "work", "goal", "narrate"],
   );
   assert.ok(SOURCES.includes("REPAIR_ROUNDS"));
 });

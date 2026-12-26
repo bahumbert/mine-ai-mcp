@@ -419,15 +419,27 @@ function coverRevision(threat: SafeFromEntity): string {
 /**
  * Reach a body position in `stance` toward a live entity: within `reach` in the plane and in its height band, so a cell
  * beneath a ledge is no stance for a target on it however near it is in 3-D (a hand-over, `drop-item/hand-over-stance.ts`).
+ * `only` narrows it further (which sides of the target will do): read once per resolve, so one search keeps one answer.
  */
-export function stanceBesideEntityGoal(entity: EntityReference, stance: EntityStance): Goal {
+export function stanceBesideEntityGoal(entity: EntityReference, stance: EntityStance, only?: () => StanceCondition): Goal {
   const kind = `stance:${stance.reach}:${stance.targetAbove}:${stance.targetBelow}`;
-  return followEntityGoal(
-    entity,
-    kind,
-    (feet, target) => inEntityStance(stance, feet, target),
-    (feet, target) => ticksToStance(stance, feet, target),
-  );
+  return {
+    resolve(observation) {
+      const condition = only?.();
+      return followEntityGoal(
+        entity,
+        condition ? `${kind}:${condition.revision}` : kind,
+        (feet, target) => inEntityStance(stance, feet, target) && (condition?.holds(feet, target) ?? true),
+        (feet, target) => ticksToStance(stance, feet, target),
+      ).resolve(observation);
+    },
+  };
+}
+
+/** What a stance must meet besides its cylinder: a test of two feet positions, and a text that changes whenever its answers do. */
+export interface StanceCondition {
+  readonly holds: (feet: BlockPosition, target: BlockPosition) => boolean;
+  readonly revision: string;
 }
 
 /** Reach an actual body position within range of a live entity, planning other cells at their centres. */

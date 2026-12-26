@@ -10,20 +10,22 @@ import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, replySay, withSay, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { answeringOnce, asOneRound, giftWords, withGiftAsked } from "./relations/gift-question.ts";
-import { askFieldsInstructions, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
+import { askFieldsInstructions, parseAsks, parseGistPartners, readSpokenAnswer, readSwap, requestsBlock, spokenAnswerParts, spokenAnswerSystemPrompt, swapParts, swapSystemPrompt, tradeInstructions, type SpokenAnswer, type SpokenAnswerInput, type SwapInput, type SwapJudgement } from "./relations/prompts.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
-import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, RollRefusalHold } from "./chat-reply-checks.ts";
+import { speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
+import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, RequestHold } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
-import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
+import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 export { describePreferences } from "./persona-feelings.ts";
 import { describeTrust } from "./order-consent.ts";
-import { chatSafetyRequestClause, chatSafetyRule, CONSOLE_NAME, personaSkills, type Persona, type Stance } from "./persona.ts";
+import { readRisk, riskLine, riskParts, riskSystemPrompt, type RiskInput, type RiskJudgement } from "./order-risk.ts";
+import { chatSafetyRequestClause, chatSafetyRule, CONSOLE_NAME, personaSkills, type Persona } from "./persona.ts";
+import { STANCE_GUIDE } from "./stance-guide.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { signFlipped } from "./model-reply-checks.ts";
@@ -31,17 +33,10 @@ import { OWN_LAND_REFUSAL } from "./skills/protect-area.ts";
 import { MINECRAFT_FACTS } from "./minecraft-facts.ts";
 import { orderCheckParts, orderCheckSystemPrompt, readOrderCheck, type OrderCheckAnswer, type OrderCheckInput } from "./order-end-check.ts";
 import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchema } from "./mind-reply-schemas.ts";
-import { doneAfterPartSendBack, repeatSendBack } from "./work-send-backs.ts";
+import { doneAfterPartSendBack, doneWithPartLeftSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 import { offeredSkillLines, skillList } from "./work-skill-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
-
-/** A disposition, not a rule: what the character does with a request stays its own call (Rule #0). */
-const STANCE_GUIDE: Readonly<Record<Stance, string>> = {
-  companion: "You are the players' companion: loyal and helpful.",
-  neutral: "You are neutral: polite but independent; you owe players nothing.",
-  rival: "You are a rival: proud and competitive, never cruel; players rarely get you to do anything for them. You go your own way: you never tag along after a player who has not asked you to.",
-};
 
 /** The model behind each tier; they may all be the same model. `action` picks work steps, `planner` own objectives. */
 export interface TierModels {
@@ -78,6 +73,12 @@ export class LlmMind implements Mind {
     // The check writes no chat line: its persona text has no family-safe clause, as the work prompt's (the check's budget was measured without it).
     return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona, true, false)), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
   }
+
+  judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement> { return this.ask("chat", this.models.chat, swapSystemPrompt(personaPrompt(input.persona)), swapParts(input), signal, readSwap, { line: input.line }); }
+
+  judgeRisk(input: RiskInput, signal: AbortSignal): Promise<RiskJudgement> { return this.ask("chat", this.models.chat, riskSystemPrompt(personaPrompt(input.chat.persona), input.chat.message.username), riskParts(input), signal, readRisk, { line: riskLine(input.chat) }); }
+
+  spokenAnswer(input: SpokenAnswerInput, signal: AbortSignal): Promise<SpokenAnswer> { return this.ask("chat", this.models.chat, spokenAnswerSystemPrompt(input), spokenAnswerParts(input), signal, readSpokenAnswer, { line: input.line }); }
 
   async signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]> {
     const width = input.persona.settings.signLineChars;
@@ -117,8 +118,7 @@ export class LlmMind implements Mind {
     // 2026-10-09: "anyone got bread?" is answered). Such a line is still read by the model, told it is not addressed,
     // and only its reading as spoken to everyone and asking them something lets it through.
     const inTalk = input.conversation !== undefined;
-    // A member of her conversation is talking with her: the line is hers without her name (spec 2026-10-18).
-    const open = message.addressed || message.channel === "whisper" || talkingWithHer(input) || (inTalk && input.conversation?.others.some((name) => name.toLowerCase() === message.username.toLowerCase()) === true);
+    const open = openToHer(input);
     const leftAlone = (): ChatDecision => leftAloneDecision(input);
     // Only a line naming nobody, out of anyone else's conversation, may be to everyone; the others are left alone without
     // asking the model (bench 2026-10-09, each read as asking everyone whatever facts were given): it names someone else
@@ -129,9 +129,8 @@ export class LlmMind implements Mind {
     const canWait = input.canWait ?? true;
     const parts = chatParts(input, canWait, this.localizedChat);
     const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
-    let capSentBack = false;
+    const requestHold = new RequestHold(input);
     const typeHold = new MessageTypeHold();
-    const rollHold = new RollRefusalHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
     // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
@@ -173,12 +172,8 @@ export class LlmMind implements Mind {
         typeHold.check(reply.route, reply.type);
       }
       const decision = withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
-      if (acts && !carriesTrade(input, reply) && rollHold.check(input, decision)) return decision;
-      const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
-      if (atCap !== null) {
-        capSentBack = true;
-        throw new SendBack(atCap, "order-cap");
-      }
+      // Returned at once, its line unsaid: nothing after this call reads a promise the agent does not keep.
+      if (requestHold.check(reply, decision)) return { ...decision, say: "" };
       // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
       // though the rule says so). The model judges its own line, in the language it wrote it.
       if (reply.route === "act" && reply.starts_now === false) {
@@ -200,6 +195,8 @@ export class LlmMind implements Mind {
   private finishDone(input: WorkInput, summary: string): WorkDecision {
     const back = doneAfterPartSendBack(input.steps.at(-1), this.resent(input));
     if (back !== null) throw new SendBack(back, "done-after-part");
+    const left = doneWithPartLeftSendBack(input.objective.text, input.partLeft, this.resent(input));
+    if (left !== null) throw new SendBack(left, "done-with-part-left");
     return { kind: "done", summary };
   }
 

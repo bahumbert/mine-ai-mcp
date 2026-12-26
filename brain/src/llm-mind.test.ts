@@ -1936,7 +1936,7 @@ test("at the cap a reply carrying a trade or a stop with a request is not sent b
 
 // The roll turned the speaker's orders down (plan 2026-12-23-relation-score-range-a7 Task 29): a yes goes back once.
 const refusingInput = (message: string, orders: readonly string[] = [], open = orders.length): ChatInput => ({
-  ...chatInput(message), canWait: true, relations: { block: "", tradeOn: true, refusing: true },
+  ...chatInput(message), canWait: true, relations: { block: "", tradeOn: true, refuses: true },
   ...(open > 0 && { speakerOrders: { open, max: 3, texts: orders } }),
 });
 const YES = { spoken_to: ["Ayla"], say: "Sure thing!", route: "act", request: "get 5 sand", starts_now: true };
@@ -1946,8 +1946,8 @@ test("a yes on a turned-down roll is sent back once, before the order cap and st
   chat.reply({ ...YES, starts_now: false }, { ...YES, starts_now: false });
   const decision = await mind.chat(refusingInput("Ayla, 5 sand please", ["build a house"], 3), signal);
   assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /^That was not valid \(you decided not to do what Steve asks: "route" is "talk", say no in your own words \(you may offer a trade when they want items\)\)/u);
-  assert.deepEqual([decision.route, decision.request, decision.say], ["act", "get 5 sand", "Sure thing!"]);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /^That was not valid \("act" is not open to you: you don't feel like doing what Steve asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words\)/u);
+  assert.deepEqual([decision.route, decision.request, decision.say], ["act", "get 5 sand", ""], "the promise is not said: the agent refuses the order");
   chat.reply({ ...YES, route: "later" }, { ...YES, route: "later" });
   assert.equal((await mind.chat(refusingInput("Ayla, 5 sand please"), signal)).route, "later", "later is held as act is, and the flag starts anew on each call");
   assert.equal(chat.requests.length, 4);
@@ -1969,15 +1969,50 @@ test("a talk, a yes repeating an open order, a yes carrying a trade, and a yes w
 test("with a trade open the roll holds back only a yes to an activity: a yes to no activity is the trade's business", async () => {
   const { chat, mind } = scriptedMind();
   const persona = testPersona({ preferences: { loves: ["farming"], likes: ["building"], dislikes: [], hates: [] } });
-  const during = (message: string): ChatInput => ({ ...refusingInput(message), persona, relations: { block: "", tradeOn: true, refusing: true, tradeOpen: true } });
-  for (const work of ["none", "trading"]) {
-    chat.reply({ ...YES, work });
-    await mind.chat(during("Ayla, so, the sand?"), signal);
-  }
-  assert.equal(chat.requests.length, 2, "one call each");
+  const during = (message: string): ChatInput => ({ ...refusingInput(message), persona, relations: { block: "", tradeOn: true, refuses: true, tradeOpen: true } });
+  chat.reply({ ...YES, work: "none" });
+  assert.equal((await mind.chat(during("Ayla, so, the sand?"), signal)).say, "Sure thing!");
+  assert.equal(chat.requests.length, 1, "one call");
+  chat.reply({ ...YES, work: "trading" }, { ...YES, work: "trading" });
+  assert.equal((await mind.chat(during("Ayla, so, the sand?"), signal)).say, "Sure thing!");
+  assert.equal(chat.requests.length, 3);
+  assert.match(chat.requests.at(-1)?.at(-1)?.content ?? "", /but give no "trade"/u, "trading with no terms goes back for them, not for the roll");
   chat.reply({ ...YES, work: "building" }, { ...YES, work: "building" });
-  await mind.chat(during("Ayla, build a hut"), signal);
-  assert.equal(chat.requests.length, 4, "the activity goes back once");
+  assert.equal((await mind.chat(during("Ayla, build a hut"), signal)).say, "");
+  assert.equal(chat.requests.length, 5, "the activity goes back once");
+  assert.match(chat.requests.at(-1)?.at(-1)?.content ?? "", /^That was not valid \("act" is not open to you/u);
+});
+
+// Main's errand (a swap to make with someone else) is an order, never the open trade's own business.
+test("with a trade open the roll holds back a yes to a swap with someone else", async () => {
+  const { chat, mind } = scriptedMind();
+  const errand = { ...YES, say: "On my way!", request: "offer Theo 1 bread for 2 iron", work: "trading", trade: { ...TRADE, with: "Theo" } };
+  const line = chatInput("Ayla, offer Theo 1 bread for 2 iron");
+  const input: ChatInput = { ...line, canWait: true, snapshot: { ...line.snapshot, players: [...line.snapshot.players, { username: "Theo", position: { x: 3, y: 64, z: 0 } }] }, relations: { block: "", tradeOn: true, refuses: true, tradeOpen: true } };
+  chat.reply(errand, errand);
+  const decision = await mind.chat(input, signal);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /^That was not valid \("act" is not open to you/u);
+  assert.deepEqual([chat.requests.length, decision.errand?.partner, decision.say], [2, "Theo", ""]);
+});
+
+test("a stop from a speaker the roll turned down never waits for a second answer, whatever its request says", async () => {
+  // Live t27j (2026-12-22): the model wrote "stop what you are doing" as the request of two plain stops, and both went back.
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: ["Ayla"], say: "Stopping.", type: "request", route: "stop", request: "stop what you are doing" });
+  const decision = await mind.chat(refusingInput("Ayla, stop what you are doing"), signal);
+  assert.equal(chat.requests.length, 1);
+  assert.deepEqual([decision.route, decision.say], ["stop", "Stopping."]);
+});
+
+test("a yes to a request the roll turned down goes back, and the refusal is what is said", async () => {
+  const { chat, mind } = scriptedMind();
+  for (const route of ["act", "later"]) {
+    chat.reply({ ...YES, say: "You got it, boss!", route }, { spoken_to: ["Ayla"], say: "Get it yourself.", route: "talk" });
+    const decision = await mind.chat(refusingInput("Ayla, 5 sand please"), signal);
+    assert.match(chat.requests.at(-1)?.at(-1)?.content ?? "", new RegExp(`^That was not valid \\("${route}" is not open to you: you don't feel like doing what Steve asks right now`, "u"));
+    assert.deepEqual([decision.route, decision.say], ["talk", "Get it yourself."]);
+  }
+  assert.equal(chat.requests.length, 4);
 });
 
 test("on a turned-down roll a remark read as act goes back for its type first, and stays talk", async () => {

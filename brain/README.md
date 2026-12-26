@@ -20,8 +20,10 @@ code gives basic functions, settings and safety checks, the models decide.
    (it takes the request on now) or `later` (only when the player says it can wait, or while it works for someone
    ranked above them), restating what the player asked in one standalone
    sentence. Whether to accept, and when, is its call, guided by the init prompt. Lines of one player less than
-   1.5 seconds apart (`chatBurstMs` in `src/engine-settings.ts`, fixed) are read together as one message; a reply whose
-   speaker said something more while the model thought is dropped unspoken and the newest lines are read next. A
+   1.5 seconds apart (`chatBurstMs` in `src/engine-settings.ts`, fixed) are read together as one message; when the
+   speaker says something more while the model thinks, a plain answer to a player is still said, and a request is read once
+   more together with what they added; a stop word drops the reply. An order it takes on is first weighed for risk
+   (`order-risk.ts`), and a swap judged (`relations/chat-trade.ts`), each in a short model call of its own. A
    whisper is answered by whisper (and so is the order it gives); an answer over 256 characters goes out as two lines.
    The code gives the model facts about the chat (who the speaker just spoke to) before the call and sends a reply
    back only when it contradicts itself; no word list or regex reads what a player wrote (ADR-017).

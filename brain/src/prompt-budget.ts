@@ -76,7 +76,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // facts line is red at 10531 and green from 10532 (a scan in steps of 1 from 10527, 2026-12-24); raise 10527 -> 10532, the smallest budget that keeps it whole.
   // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19): the death-trip facts line is red at 10522 and green from
   // 10523 (checked at both sides by its test, 2026-12-24); lower 10532 -> 10523, the smallest budget that keeps it whole.
-  work: 10523,
+  // The give_item usage field "in_return" (ticket #27, 2026-12-22: 47 more characters in a skill line shown to every bot; 10411 -> 10425 on main alone), joined
+  // with the relation-score track: the death-trip facts line is red from 9000 to 10537 and green from 10538 (estimate 10538) to 11000 (a scan in steps
+  // of 1, 2026-12-26); raise 10523 -> 10538, the smallest budget that keeps it whole.
+  work: 10538,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

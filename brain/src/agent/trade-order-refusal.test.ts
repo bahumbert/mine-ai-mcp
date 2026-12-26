@@ -28,7 +28,7 @@ test("a yes the roll turns down is sent back and the no is spoken: the model is 
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You don't feel like doing what Theo asks right now \(you rate them -8\)\./u);
   assert.match(chat.requests[0]?.[1]?.content ?? "", /A stop is still "stop"\./u, "the line leaves a stop alone");
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /you decided not to do what Theo asks: "route" is "talk"/u);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /"act" is not open to you: you don't feel like doing what Theo asks right now/u);
   assert.deepEqual([takenObjectives(events), runtime.said, chatRows(events).map((row) => row.unspoken)], [[], ["No, not today."], [undefined]]);
 });
 
@@ -38,7 +38,7 @@ test("a second yes is not spoken: no order, no request of mine opened, the log h
   const yes = { ...GIVE_ORDER, asks_of: ["Theo"], asks_what: "iron_ingot" };
   chat.reply(yes, yes);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
-  assert.deepEqual([takenObjectives(events), runtime.said, chatRows(events).map((row) => [row.say, row.unspoken])], [[], [], [["Fine.", true]]]);
+  assert.deepEqual([takenObjectives(events), runtime.said, chatRows(events).map((row) => [row.say, row.unspoken])], [[], [], [["", true]]]);
   assert.deepEqual((agent as unknown as { relations: AgentRelations }).relations.book.get("Theo")?.requests ?? [], []);
   assert.ok(logs.includes(rolledNo(GIVE_ORDER.request)), logs.join("\n"));
   assert.equal(chat.requests.length, 2);
@@ -151,7 +151,8 @@ test("a listed name keeps the trade refusals and skips only the roll", async (t)
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs, rolled } = moodyAgent(t, tradingRuntime(), -8, 0.99, { preferences: PREFS, authority: ["Theo"] }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, BUILD_ORDER);
+  // With his offer waiting, each of her lines is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, BUILD_ORDER, { answer: "none" });
   action.reply({ give_up: "test" });
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
@@ -237,7 +238,8 @@ test("an order from a speaker whose offer is on the board is not taken, whatever
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs } = moodyAgent(t, runtime, 0, 0, { preferences: PREFS }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, { ...GIVE_ORDER, work: "none" });
+  // With his offer waiting, her line is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, { ...GIVE_ORDER, work: "none" });
   action.reply(...GIVE_STEPS);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
@@ -318,7 +320,8 @@ for (const { name, line, reply, request, persona } of NOT_TAKEN_DURING_TRADE) {
     const board = new TradeBoard();
     board.post(THEO_OFFER);
     const { agent, chat, events, logs } = moodyAgent(t, runtime, 0, 0, persona, { tradeBoard: board });
-    chat.reply(reply);
+    // Trading with no terms goes back once; with his offer waiting, her line is then read for an answer to it: none here.
+    chat.reply(...("work" in reply && reply.work === "trading" ? [reply, reply] : [reply]), { answer: "none" });
     await agent.handle(say("Theo", line));
     assert.deepEqual(takenObjectives(events), []);
     assert.ok(logs.includes(NOT_TAKEN_OPEN(request)), logs.join("\n"));

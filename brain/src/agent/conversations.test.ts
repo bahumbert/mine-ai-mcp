@@ -92,6 +92,24 @@ test("close ends the conversation, journaled as goodbye with its gist", async (t
   assert.ok(chatRow?.kind === "chat" && chatRow.conversation !== undefined, "the chat row carries the conversation");
 });
 
+test("a bot's goodbye in answer to hers is not answered: no model call, nothing said; its next line and a player's are", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, chat } = agentFor(t, runtime, {}, talkOptions({}, false));
+  chat.reply({ ...toAyla, say: "Bye, Vex!", close: true }, { ...toAyla, say: "Iron? Where?" });
+  await agent.handle(say("Vex", "Ayla, I must go, bye"));
+  await agent.handle(say("Vex", "Goodbye, Ayla!"));
+  assert.equal(chat.requests.length, 1, "the answer to her goodbye costs no call");
+  assert.deepEqual(runtime.said, ["Bye, Vex!"]);
+  await agent.handle(say("Vex", "Ayla, wait, I found iron"));
+  assert.deepEqual(runtime.said, ["Bye, Vex!", "Iron? Where?"]);
+
+  const withPlayer = agentFor(t, new FakeRuntime(), {}, talkOptions({}, false));
+  withPlayer.chat.reply({ ...toAyla, say: "Bye, Steve!", close: true }, { ...toAyla, say: "See you!" });
+  await withPlayer.agent.handle(say("Steve", "Ayla, bye"));
+  await withPlayer.agent.handle(say("Steve", "Ayla, see you tomorrow"));
+  assert.equal(withPlayer.chat.requests.length, 2, "a player is always answered");
+});
+
 test("an order ends a chance conversation taken_over", async (t) => {
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];

@@ -40,6 +40,8 @@ export class ConversationController {
   private lastOwnKept: ChatLine | null = null;
   private lastCheckAt: number | null = null;
   private readonly cooldownFrom = new Map<string, number>();
+  /** The bots (lower case) whose answer to her goodbye is still to come, with when she said it: see {@link isLastWord}. */
+  private readonly goodbyeTo = new Map<string, number>();
   /** The latest talk with each partner (lower case), at most {@link PARTNERS_KEPT} partners. */
   private readonly talks = new Map<string, Talk>();
   private readonly pending = new Set<Promise<void>>();
@@ -168,7 +170,10 @@ export class ConversationController {
     const deadline = performance.now() + waitMs;
     for (;;) {
       if (signal.aborted) return false;
-      if (this.record !== null && isMember(this.record, partner)) return true;
+      if (this.record !== null && isMember(this.record, partner)) {
+        if (o.takesOver !== true) return true;
+        this.end("taken_over", signal);
+      }
       const blocked = this.openBlocker();
       if (blocked === null) break;
       const left = deadline - performance.now();
@@ -218,7 +223,8 @@ export class ConversationController {
     // Only the names the line holds hear it as spoken to them (a favour of ADR-017's name rule).
     const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, this.limits.talkRange)).filter((name) => namesWord(decision.say, name));
     this.deps.log(`conversation: opening answer open=${decision.open} to=${to.join(",")} length=${decision.length} say=${JSON.stringify(decision.say)}`);
-    // A line heard while the model thought may have opened one already: it is the conversation now.
+    // A line heard while the model thought may have opened one already: it is the conversation now, unless this one takes over.
+    if (o.takesOver === true && decision.open && decision.say !== "" && to.length > 0 && this.record !== null && isMember(this.record, to[0]!)) this.end("taken_over", signal);
     if (!decision.open || decision.say === "" || to.length === 0 || this.record !== null) {
       if (decision.open && decision.say !== "" && to.length === 0) this.deps.log("conversation: opening names nobody it is for");
       this.deps.budget.give();
@@ -241,17 +247,22 @@ export class ConversationController {
     return true;
   }
 
-  /** A line another character or player said, with the names it holds as words; `near`: a player within talk range (their nameless line joins). */
-  heard(speaker: string, text: string, named: readonly string[], channel: "chat" | "whisper", near = false): void {
+  /**
+   * A line another character or player said, with the names it holds as words; `near`: a player within talk range (their
+   * nameless line joins); `far`: who is known to be beyond talk range. A server without Localized Chat carries every line
+   * to everyone: a far speaker joins only by naming her, and a far name joins nothing (live t27o: two camps 90 blocks apart in one talk).
+   */
+  heard(speaker: string, text: string, named: readonly string[], channel: "chat" | "whisper", near = false, far: (name: string) => boolean = () => false): void {
     const { self } = this.deps;
     if (same(speaker, self)) return;
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
     const c = this.record;
     const namesHer = named.some((name) => same(name, self));
+    const around = named.filter((name) => !far(name));
     if (c === null) {
-      if (!namesHer) return;
-      const opened = openConversation({ self, opener: speaker, kind: "chance", members: named, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
+      if (!namesHer || this.isLastWord(speaker, now)) return;
+      const opened = openConversation({ self, opener: speaker, kind: "chance", members: around, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
       this.begin(opened, false);
       this.keep(speaker, text, wallNow);
       lineSaid(opened, now);
@@ -268,17 +279,30 @@ export class ConversationController {
       this.deps.budget.give();
     }
     if (!isMember(c, speaker)) {
-      if (!namesHer && !near && !named.some((name) => isMember(c, name))) return;
+      if (!namesHer && !near && (far(speaker) || !named.some((name) => isMember(c, name)))) return;
       addMembers(c, [speaker]);
       this.touched.add(speaker);
       this.journal("joined", c, { member: speaker, why: "spoke to the conversation" });
     }
     this.keep(speaker, text, wallNow);
     lineSaid(c, now);
-    for (const member of addMembers(c, named)) {
+    for (const member of addMembers(c, around)) {
       this.touched.add(member);
       this.journal("joined", c, { member, why: `named by ${speaker}` });
     }
+  }
+
+  /**
+   * Whether `speaker`'s line is another bot's answer to her goodbye: their first line while the ended talk would still
+   * have been open (`silenceSeconds`). It opens no talk, else two bots answer each other's goodbye without end (run 49
+   * set, 2026-11-25: up to 15 min). Taken once: their next line is heard as any other.
+   */
+  private isLastWord(speaker: string, now: number): boolean {
+    const saidAt = this.goodbyeTo.get(speaker.toLowerCase());
+    this.goodbyeTo.delete(speaker.toLowerCase());
+    if (saidAt === undefined || now - saidAt >= this.limits.silenceSeconds * 1_000) return false;
+    this.deps.log(`conversation: ${speaker} answered my goodbye, no new talk`);
+    return true;
   }
 
   /** Her own line in the conversation: a goodbye ends it, and so does a line after the cap told her to say goodbye. */
@@ -293,6 +317,8 @@ export class ConversationController {
     if (asked?.shown === true && toPartner) this.askedAt.set(asked.partner.toLowerCase(), now);
     this.keepOwnLine(c);
     lineSaid(c, now);
+    // Only a goodbye she said aloud is answered by one: a talk she leaves without a word keeps nobody's next line back.
+    if (close || afterCap) for (const name of c.members) if (this.deps.isAgent?.(name) === true) this.goodbyeTo.set(name.toLowerCase(), now);
     if (close) this.end("goodbye", signal);
     else if (afterCap) this.end("cap", signal);
   }
@@ -370,6 +396,7 @@ export class ConversationController {
     this.lines = [];
     this.holdsBudget = own;
     this.touched = new Set(c.members);
+    for (const name of c.members) this.goodbyeTo.delete(name.toLowerCase());
   }
 
   private journal(event: ConversationEvent["event"], c: Conversation, more: Partial<Omit<ConversationEvent, "kind" | "event" | "id" | "members">>): void {

@@ -399,7 +399,7 @@ test("trade needs come first among the pressing lines, naming the nearest partne
   const facts = settled({ snapshot: snapshot({ food: 2, players }), tradeNeeds: { items: ["iron_ingot", "bread"], partners: ["Far", "Near", "Mid", "Farther"], offer } });
   const found = findOpportunities(facts);
   assert.deepEqual(found[0]?.activities, ["trading"]);
-  assert.equal(found[0]?.text, "trade for iron_ingot, bread you could not get: ask Near, Mid, Far what they would want for it (you carry 1 oak_a, 2 oak_b, 3 oak_c, 4 oak_d, 5 oak_e)");
+  assert.equal(found[0]?.text, "trade for iron_ingot, bread you could not get: ask Near, Mid, Far what they would want for it (you have 1 oak_a, 2 oak_b, 3 oak_c, 4 oak_d, 5 oak_e)");
   // Hunger is a caring need (`findOpportunities`' third argument), no longer a pressing opportunity line: nothing else presses here.
   assert.deepEqual(found.slice(1).filter((line) => line.pressing === true), []);
 });
@@ -413,7 +413,7 @@ test("without trade needs the opportunities are as before", () => {
 test("a heard need is a pressing trading opportunity with the partner and the count, at most three shown", () => {
   const found = texts(settled({ heardNeeds: [{ partner: "Lena", item: "bread", carried: 8, saidAt: NOW - 4 * 60_000 }] }));
   assert.equal(found.length, 1);
-  assert.match(found[0]!, /^\(trading\) Lena said 4 min ago they need bread; you carry 8: you could offer it for something you want/u);
+  assert.match(found[0]!, /^\(trading\) Lena said 4 min ago they need bread; you have 8: you could offer it for something you want/u);
   const heardNeeds = ["A", "B", "C", "D"].map((partner) => ({ partner, item: "bread", carried: 2, saidAt: NOW }));
   assert.equal(findOpportunities(settled({ heardNeeds })).length, 3);
 });
