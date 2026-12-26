@@ -1,10 +1,71 @@
+// check-reads: docs/mcp/tools.md
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BOLDNESS, boldnessLevel, cautionChance, inheritedCaveCaution, nightCautionChance, riskScore } from "./risk-score.js";
+import { readFileSync } from "node:fs";
+import { BOLDNESS, BOLDNESS_SETTING, boldnessLevel, cautionChance, inheritedCaveCaution, nightCautionChance, riskScore } from "./risk-score.js";
 
-test("boldness levels retain their persona order", () => {
-  assert.deepEqual(BOLDNESS, ["cautious", "steady", "bold"]);
-  assert.deepEqual(BOLDNESS.map(boldnessLevel), [1, 2, 3]);
+const OLD = ["cautious", "steady", "bold"] as const;
+
+test("the boldness table: one number and one phrase per word, and the levels rise", () => {
+  const entries = Object.entries(BOLDNESS_SETTING.words);
+  const numbers = entries.map(([, entry]) => entry.number);
+  assert.equal(new Set(numbers).size, numbers.length, "no two words share a number");
+  for (const [word, entry] of entries) {
+    assert.ok(entry.number >= BOLDNESS_SETTING.min && entry.number <= BOLDNESS_SETTING.max, `${word} number in range`);
+    if (word === BOLDNESS_SETTING.byDefault) assert.equal(entry.phrase, null, `${word} has no phrase`);
+    else assert.ok(entry.phrase, `${word} has a phrase`);
+  }
+  const levels = BOLDNESS.map(boldnessLevel);
+  assert.deepEqual(levels, [...levels].sort((a, b) => a - b), "the levels rise");
+  assert.deepEqual([...BOLDNESS].sort(), Object.keys(BOLDNESS_SETTING.words).sort(), "BOLDNESS is the table's words");
+  assert.deepEqual(OLD.map(boldnessLevel), [1, 2, 3]);
+});
+
+test("timid and reckless caution follow their columns at the anchors and between them", () => {
+  const exposures = [0.19, 0.24, 0.38, 0.52, 0.84, 0.89, 0.945, 1];
+  const timid = [0, 0.25, 0.575, 0.90, 1, 1, 1, 1];
+  const reckless = [0, 0, 0, 0, 0, 0.25, 0.525, 0.80];
+  exposures.forEach((exposure, i) => {
+    assert.equal(cautionChance("timid", exposure), timid[i]!, `timid cave ${exposure}`);
+    assert.equal(nightCautionChance("timid", exposure), timid[i]!, `timid night ${exposure}`);
+    assert.equal(cautionChance("reckless", exposure), reckless[i]!, `reckless cave ${exposure}`);
+    assert.equal(nightCautionChance("reckless", exposure), reckless[i]!, `reckless night ${exposure}`);
+  });
+});
+
+test("a number between two levels is between their columns, and a word equals its number", () => {
+  assert.equal(cautionChance(0.5, 0.52), 0.75);
+  assert.equal(cautionChance(2.5, 0.52), 0.175);
+  assert.equal(cautionChance(3.5, 0.89), 0.375);
+  assert.equal(cautionChance(-1, 0.52), 0.9);
+  assert.equal(cautionChance(5, 0.52), 0);
+  const anchors = [0.19, 0.24, 0.52, 0.84, 0.89, 1];
+  for (const word of BOLDNESS) for (const exposure of anchors) {
+    assert.equal(cautionChance(word, exposure), cautionChance(boldnessLevel(word), exposure), `${word} at ${exposure}`);
+  }
+  for (let k = 1; k <= 16; k++) for (let j = 0; j <= 100; j++) {
+    const exposure = j / 100;
+    assert.ok(cautionChance(k / 4, exposure) <= cautionChance((k - 1) / 4, exposure), `level ${k / 4} at ${exposure}`);
+  }
+});
+
+test("the night score and inherited caution take timid, reckless and numbers", () => {
+  for (const exposure of [1, 0.52, 0]) assert.equal(riskScore("timid", exposure), 0, `timid score at ${exposure}`);
+  assert.equal(riskScore("reckless", 1), 0);
+  assert.equal(riskScore("reckless", 0.52), 1.92);
+  assert.equal(riskScore("reckless", 0), 4);
+  assert.equal(riskScore("reckless", 0.15), 3.4);
+  assert.equal(riskScore(2.5, 0.52), 1.2);
+  for (const exposure of [0, 0.52, 1]) assert.equal(inheritedCaveCaution("timid", exposure), 1, `timid inherited at ${exposure}`);
+  assert.equal(inheritedCaveCaution("reckless", 0), 0);
+});
+
+test("the cave_boldness paragraph of the MCP docs names every boldness word and the number range", () => {
+  const doc = readFileSync(new URL("../../docs/mcp/tools.md", import.meta.url), "utf8");
+  const paragraph = doc.split(/\n\s*\n/).find((part) => part.includes("cave_boldness"));
+  assert.ok(paragraph, "a paragraph names cave_boldness");
+  for (const word of BOLDNESS) assert.ok(paragraph.includes(`\`${word}\``), `${word} is named`);
+  assert.ok(paragraph.includes("0 to 4"), "the number range is named");
 });
 
 test("cave and night curves interpolate the approved anchors and reference exposures", () => {
@@ -25,7 +86,7 @@ test("cave and night curves interpolate the approved anchors and reference expos
     [0.63, [0.66875, 0.36875, 0.1015625], [0.66875, 0.36875, 0.1015625]],
     [0.53, [0.60625, 0.30625, 0.0546875], [0.60625, 0.30625, 0.0546875]],
   ] as const;
-  for (const [exposure, caves, nights] of rows) for (const [i, boldness] of BOLDNESS.entries()) {
+  for (const [exposure, caves, nights] of rows) for (const [i, boldness] of OLD.entries()) {
     const cave = cautionChance(boldness, exposure);
     assert.equal(cave, caves[i]!, `${boldness} cave ${exposure}`);
     assert.equal(nightCautionChance(boldness, exposure), nights[i]!, `${boldness} night ${exposure}`);
@@ -79,7 +140,7 @@ test("risk and inherited cave caution share the rounded night score", () => {
     [0, [1, 2, 3], [2 / 3, 1 / 3, 0]],
   ] as const;
   for (const [exposure, scores, cautions] of rows) {
-    BOLDNESS.forEach((boldness, i) => {
+    OLD.forEach((boldness, i) => {
       assert.equal(riskScore(boldness, exposure), scores[i]);
       assert.ok(Math.abs(inheritedCaveCaution(boldness, exposure) - cautions[i]!) < 1e-12);
     });

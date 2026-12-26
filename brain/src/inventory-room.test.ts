@@ -65,6 +65,25 @@ test("junkHint with everything needed says store once, or today's text without a
   assert.equal(junkHint(carried, needed, { distance: 9, room: false, chestItem: null, held: NONE }), "everything you carry is needed: give up something you need least; store_items keeps them at home once a chest is there or carried");
 });
 
+// A drop the consent check would refuse is not offered (review 2026-12-24 slice2 S6): store instead.
+test("junkHint names a drop only for the kinds that may be dropped, and storing for the rest", () => {
+  const carried = snapshot([stack("granite", 64), stack("diorite", 32)]);
+  const needed = neededItems(carried);
+  const nothing = () => false;
+  const graniteOnly = (name: string) => name === "granite";
+  const full = "your inventory is full: nothing you are doing needs 64 granite (1 slot), 32 diorite (1 slot): ";
+  const atHome = "store_items keeps them in a chest at your home (build your house or set_home first if you have none)";
+  assert.equal(junkHint(carried, needed, null, nothing), `${full}you may not drop all your granite, diorite on this order: ${atHome}`);
+  assert.equal(junkHint(carried, needed, { distance: 9, room: false, chestItem: "chest", held: NONE }, nothing), `${full}you may not drop all your granite, diorite on this order: store_items keeps them at home once a chest is there or carried (get_items chest)`);
+  assert.equal(junkHint(carried, needed, null, graniteOnly), `${full}drop granite in one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"granite"}]}); you may not drop all your diorite on this order: ${atHome}`);
+  const home = { distance: 9, room: true, chestItem: null, held: NONE };
+  const store = `${full}keep them at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"granite"},{"item":"diorite"}]}) (your home is 9 blocks away); `;
+  assert.equal(junkHint(carried, needed, home, nothing), `${store}you may not drop all of them on this order`);
+  assert.equal(junkHint(carried, needed, home, graniteOnly), `${store}drop_item buries only granite when you cannot store; you may not drop all your diorite on this order`);
+  const chestsHoldBoth = { ...home, held: new Set(["granite", "diorite"]) };
+  assert.equal(junkHint(carried, needed, chestsHoldBoth, graniteOnly), `${full}keep diorite at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"diorite"}]}) (your home is 9 blocks away); your home chests already hold granite, so drop it with one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"granite"}]})`, "a kind that may not be dropped is stored even when the chests hold a stack of it");
+});
+
 test("storeHintFor: no home gives none; a carried container makes room; the chest item and the held kinds are the status's and the home's", () => {
   const withChest = { inventory: [stack("cobblestone", 64), stack("chest", 1)], chestItem: "chest" };
   const without = { inventory: [stack("cobblestone", 64)], chestItem: "barrel" };

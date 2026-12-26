@@ -1,8 +1,8 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
-import { parseActivity } from "./activities.ts";
+import { offeredActivity, parseActivity } from "./activities.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { namesWord } from "./chat-addressing.ts";
-import type { ChatInput, MessageType, Route } from "./mind.ts";
+import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
 import { itemsNamed } from "./relations/item-ids.ts";
 import { otherPartner } from "./relations/prompts.ts";
@@ -74,6 +74,25 @@ export class ListenerHold {
   }
 }
 
+/** Whether `request` asks again for one of the speaker's open `orders`: such a line is no new order (live 2026-10-04: "thanks, no rush"). */
+export function repeatsOrder(orders: readonly string[], request: string): boolean {
+  return orders.some((text) => sameWords(text, request));
+}
+
+/** Whether the reply only says again an order it already took from the speaker: nothing new is taken on, so nothing is weighed or judged. A stop ends that order: what comes with it is new. */
+export function takesNothingNew({ route, request }: ChatDecision, { speakerOrders }: Pick<ChatInput, "speakerOrders">): boolean {
+  return (route === "act" || route === "later") && repeatsOrder(speakerOrders?.texts ?? [], request);
+}
+
+/**
+ * Whether an open trade, not the roll, decides the order of this reply: with one open only an order for an activity other
+ * than trading, or a swap to make with someone else (`errand`), is taken at all (`orderVerdict`).
+ */
+export function tradeDecides(tradeOpen: boolean, { work, errand }: Pick<ChatDecision, "work" | "errand">): boolean {
+  const activity = offeredActivity(work);
+  return tradeOpen && errand === undefined && (activity === null || activity === "trading");
+}
+
 /**
  * Why an order taken on with no "trade" may lack its terms, else null: the model reads it as trading (ticket #27: 4 of 27
  * orders to go and trade with someone), or its request names another player and two kinds of item (live t28a: "offer Ayla
@@ -108,13 +127,16 @@ export class RequestHold {
    * True when the reply still takes on a request the roll turned down after being told so: its "say" is then a promise
    * nobody keeps (live t27i, 2026-12-22: "You got it, boss!", then nothing) and must not be spoken; the agent refuses
    * the order. Throws {@link SendBack} the first time, and once for the cap on open requests (spec
-   * 2026-11-18-chat-flood-bounds D4).
+   * 2026-11-18-chat-flood-bounds D4). `decision`: what the reply stands for. The roll is not asked about a yes that
+   * repeats one of the speaker's open orders, nor about one their open trade decides ({@link tradeDecides}).
    */
-  check(reply: { readonly route: Route; readonly work: string; readonly request: string; readonly trade?: unknown }, carriesTrade: boolean): boolean {
+  check(reply: { readonly route: Route; readonly work: string; readonly request: string; readonly trade?: unknown }, decision: ChatDecision): boolean {
     const { route } = reply;
     const { relations, speakerOrders, message } = this.input;
+    const carriesTrade = decision.trade !== undefined;
+    const rollDecides = !carriesTrade && !tradeDecides(relations?.tradeOpen === true, decision) && !repeatsOrder(speakerOrders?.texts ?? [], decision.request);
     // A stop never waits for a second answer, also when it carries a request (live t27j: the stop's own words): the agent refuses that request.
-    if (relations?.refuses === true && !carriesTrade && (route === "act" || route === "later")) {
+    if (relations?.refuses === true && rollDecides && (route === "act" || route === "later")) {
       if (this.sent.has("turned down")) return true;
       this.sent.add("turned down");
       throw new SendBack(`"${route}" is not open to you: you don't feel like doing what ${message.username} asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words`, "order-turned-down");

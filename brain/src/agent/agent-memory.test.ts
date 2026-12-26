@@ -433,7 +433,7 @@ test("the goal call draws two activities by their chances and tells the goal tie
   planner.reply({ objective: "build a house", for: "building" }, { objective: "rest" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
   assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like building, or else farming\./u);
-  assert.match(planner.requests[0]?.[0]?.content ?? "", /one of building, reshaping ground, farming, mining, cutting wood, digging out a cellar, a pond or a tunnel, foraging, exploring, crafting, cooking/u);
+  assert.match(planner.requests[0]?.[0]?.content ?? "", /one of building, reshaping ground, farming, mining, cutting wood, digging dirt, sand, gravel and clay, foraging, exploring, crafting, cooking/u);
   assert.match(planner.requests[0]?.[0]?.content ?? "", /What you can do: [^\n]*\bfarm\b/u);
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");

@@ -29,6 +29,8 @@ export const viewStatusSchema = z.object({
       armourCarried: z.array(z.object({ item: z.string(), count: z.number(), slot: z.string().optional() })).nullable().optional(),
       armourNext: z.array(z.strictObject({ slot: z.enum(["head", "torso", "legs", "feet"]), item: z.string(), table: z.boolean(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })), smelt: z.array(z.strictObject({ item: z.string(), count: z.number().int() })).optional() })).optional(),
       gearBetter: z.array(z.strictObject({ slot: gearSlot, item: z.string(), sourceSlot: z.number().int().nullable() })).optional(),
+      gearOutclassed: z.array(z.string()).optional(),
+      gearOutclassedHeld: z.array(z.strictObject({ item: z.string(), betterHeld: z.boolean(), asGood: z.number().int() })).optional(),
       gearCraftable: z.array(z.strictObject({ slot: gearSlot, item: z.string(), table: z.boolean() })).optional(),
       toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int(), ready: z.boolean().optional(), table: z.boolean().optional(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })).optional() }).nullable().optional(),
       light: z.object({ sky: z.number().nullable(), block: z.number().nullable(), openSkyAbove: z.number().nullable() }).nullable().optional(),
@@ -44,6 +46,8 @@ export const viewStatusSchema = z.object({
       foes: z.array(z.string()).optional(),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
+        /** The loaded dropped items, nearest first; unset from an older runtime. */
+        droppedItems: z.array(z.object({ name: z.string(), count: z.number(), distance: z.number() })).optional(),
         mobs: z.array(z.object({
           name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(),
           /** The group's observed age; unset from an older runtime. */

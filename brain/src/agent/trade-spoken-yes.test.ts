@@ -15,7 +15,7 @@ function offered(t: Parameters<typeof agentFor>[0], count = 5) {
   const logs: string[] = [];
   const answers: string[] = [];
   const board = new TradeBoard();
-  board.join("Theo", { offerAccepted: async () => void answers.push("accepted"), offerDeclined: async () => void answers.push("declined"), partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], ownChest: async () => null, leftInChest: async () => undefined });
+  board.join("Theo", { offerAccepted: async () => void answers.push("accepted"), offerDeclined: async () => void answers.push("declined"), partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], askAnswered: async () => undefined, ownChest: async () => null, leftInChest: async () => undefined });
   board.post({ id: OFFER_ID, proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 2 }], get: [{ item: "bread", count }], first: "me", postedAt: 1 });
   const built = agentFor(t, runtime, {}, talkOptions({ log: (line) => logs.push(line), otherAgents: others("Theo"), tradeBoard: board, random: () => 1 }));
   return { runtime, logs, board, answers, ...built };

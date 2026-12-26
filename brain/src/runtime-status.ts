@@ -25,6 +25,10 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   /** With no armour worn: the first armour piece an empty slot could make and what it lacks; unset when none, or from an older runtime. */
   readonly armourNext?: readonly { readonly slot: "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean; readonly missing: readonly { readonly item: string; readonly count: number }[]; readonly smelt?: readonly { readonly item: string; readonly count: number }[] }[];
   readonly gearBetter?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly sourceSlot: number | null }[];
+  /** Carried or worn gear the bot has no use for one more of (a better piece of its family is held, or two as good); unset from an older runtime. */
+  readonly gearOutclassed?: readonly string[];
+  /** The same kinds as `gearOutclassed`, each with whether a better piece is held and how many pieces are as good (itself counted); unset from an older runtime. */
+  readonly gearOutclassedHeld?: readonly { readonly item: string; readonly betterHeld: boolean; readonly asGood: number }[];
   readonly gearCraftable?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean }[];
   readonly light?: { readonly sky: number | null; readonly block: number | null; readonly openSkyAbove: number | null };
   readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number; readonly rangedItems?: { readonly bow: string | null; readonly arrow: string | null } };
@@ -41,6 +45,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly foods: readonly CarriedFood[];
   /** The raw-food rule in force; unset from an older runtime. */
   readonly rawFood?: RawFoodRule;
+  /** Loaded dropped items, nearest first (the runtime lists sixteen at most); unset from an older runtime. */
+  readonly droppedItems?: readonly { readonly name: string; readonly count: number; readonly distance: number }[];
   /** Loaded mob species, nearest first. */
   readonly mobs: readonly NearbyMob[];
   readonly players: readonly NearbyPlayer[];

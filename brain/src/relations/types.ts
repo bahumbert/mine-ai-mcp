@@ -56,7 +56,7 @@ export interface SaidItem {
 }
 
 /** Every kind of event that moves a score: the type, the stored ledger's schema and the tests read this one list. */
-export const SCORE_KINDS = ["trade_done", "kept_late", "promise_broken", "gift_received", "request_helped", "request_refused", "request_ignored", "hurt", "nudge", "earlier"] as const;
+export const SCORE_KINDS = ["trade_done", "kept_late", "promise_broken", "gift_received", "request_helped", "request_refused", "request_ignored", "hurt", "killed", "settled", "nudge", "earlier", "order_followed", "stock_given"] as const;
 export type ScoreKind = (typeof SCORE_KINDS)[number];
 
 /** One thing that moved a score; `delta` is what was actually applied (clamping included). */
@@ -65,7 +65,7 @@ export interface ScoreEvent {
   readonly delta: number;
   readonly why: string;
   readonly at: number;
-  /** The trade a `promise_broken` or `kept_late` belongs to. */
+  /** The trade a `promise_broken`, `kept_late` or `stock_given` belongs to, when it has one. */
   readonly tradeId?: string;
 }
 
@@ -78,6 +78,12 @@ export interface OpenRequest {
   readonly agreed: boolean;
   /** A line from the partner was heard after the ask: it is answered, so silence is never scored (the model still may say agreed / refused / done). */
   readonly heard: boolean;
+  /** Code answered it (the other bot of this brain said so on the board): the model's own answer to it is not counted. */
+  readonly byCode?: true;
+  /** The other bot's agreement opened it: my own ask of that line was not noted (yet), and merges into it once, taking this mark off. */
+  readonly byAnswer?: true;
+  /** My line that asked (`byAnswer`: the text the other bot heard it in), white space made single: the other bot's answer is matched to its request by it. An old note has none. */
+  readonly line?: string;
 }
 
 export type Temperament = Persona["settings"]["relations"]["temperament"];
@@ -97,10 +103,21 @@ export interface ScoreInput {
   readonly why: string;
   readonly nudge?: number;
   readonly tradeId?: string;
+  /** For `stock_given`: the share of the kind's stock that left, 0..1 (a missing or non-finite one scores nothing). */
+  readonly share?: number;
 }
 
-/** Words for a score in prompts only; no code decides by a band (Rule #0). */
+/** Words for a score in prompts; `friend` also sets the trust checks of `order-consent.ts` (`orderShare`, `isFriend`). */
 export type Band = "enemy" | "dislike" | "neutral" | "like" | "friend";
+
+/** Wall clock times (ms) of the scored events that halve on a repeat, newest last; only those inside the repeat window count. */
+export interface Repeats {
+  readonly trade_done: readonly number[];
+  readonly gift_received: readonly number[];
+  readonly order_followed: readonly number[];
+  readonly stock_given: readonly number[];
+  readonly request_helped: readonly number[];
+}
 
 export interface Relation {
   readonly partner: string;
@@ -112,8 +129,16 @@ export interface Relation {
   readonly ledger: readonly ScoreEvent[];
   /** What I asked of them and have no answer to yet (at most 3). */
   readonly requests: readonly OpenRequest[];
-  /** When a hurt by them was last scored (the debounce); null before any. */
+  /** Wall clock ms of their last hit on me; null before any. */
   readonly lastHurt: number | null;
+  /** The score points their hits and kills took from them that are not settled yet. */
+  readonly grudge: number;
+  /** Wall clock ms of their latest hits, oldest first, pruned to the count window when written. */
+  readonly hitTimes: readonly number[];
+  /** Wall clock ms I last struck them first; null when I have not. */
+  readonly struckAt: number | null;
+  /** The times of the repeatable events (a trade, a gift, a help, the two costs of asking) of this partner, pruned to the repeat window when written. */
+  readonly repeats: Repeats;
   readonly facts: RelationFacts;
   /** Open trades plus the last 3 ended ones. */
   readonly trades: readonly Trade[];
@@ -174,4 +199,8 @@ export interface RelationEvent {
   readonly delta: number;
   readonly score: number;
   readonly why: string;
+  /** For a hit or a kill: how many of theirs lie inside the count window. */
+  readonly hits?: number;
+  /** For a hit, a kill or a settled grudge: the unsettled points after it. */
+  readonly grudge?: number;
 }

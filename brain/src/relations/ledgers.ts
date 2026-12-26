@@ -61,11 +61,14 @@ export class TradeLedgers {
   /** A trade was agreed: its bag at agreement is the baseline for items that arrive unseen. */
   agreedWith(trade: Trade, carried: BotSnapshot["inventory"]): void { this.collects.arrivals.start(trade, carried); }
 
-  /** A tick with no baseline: the bag it saw is the new baseline of every agreed trade. */
-  rebase(trades: readonly Trade[], carried: BotSnapshot["inventory"]): void { this.collects.arrivals.rebase(trades, carried); }
+  /** A tick with no baseline: what it saw is the new baseline of every agreed trade and of the ground. */
+  rebase(trades: readonly Trade[], snapshot: BotSnapshot): void {
+    this.collects.seeGround(trades, snapshot.inventory, snapshot);
+    this.collects.arrivals.rebase(trades, snapshot.inventory);
+  }
 
-  /** The collect fallback's turn of a tick: a watch that ran out reads the bag, and a collect that came due is handed to the agent. */
-  startCollects(view: CollectView, now: number, take: (h: Handoff) => void): void { this.collects.start(view, now, take); }
+  /** The collect fallback's turn of a tick: a collect that came due is handed to the agent (`CollectFallback.start`). */
+  startCollects(view: CollectView, now: number, take: (h: Handoff) => void, own: { readonly yields: ReadonlySet<string>; readonly work: boolean }): void { this.collects.start(view, now, take, own.yields, own.work); }
 
   /** A wait or collect ended: it reads the bag once and what reached it unseen is credited. */
   collectEnded(tradeId: string): void { this.collects.collectEnded(tradeId); }

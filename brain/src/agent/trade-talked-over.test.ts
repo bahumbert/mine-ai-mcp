@@ -1,21 +1,23 @@
 // Tests of accepts talked over, hand-offs already given or broken meanwhile, and a payment-first wait.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Agent } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import type { Handoff } from "../relations/handoff.ts";
-import { until } from "../testing.ts";
+import { type FakeRuntime, until } from "../testing.ts";
 import { agentFor, heardOnce, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
 import { ACCEPT, ACCEPT_THEO, THEO_OFFER, moodyAgent, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 /** Ayla talking with the bot Theo, whose offer of 5 iron_ingot for 5 bread is on the board: his next line is held back in the model while he talks again, so her reply to it is talked over. */
-async function talkedOverByTheo(t: Parameters<typeof agentFor>[0], reply: Record<string, unknown>, meanwhile: (board: TradeBoard) => void = () => undefined, speaker = "Theo") {
+async function talkedOverByTheo(t: Parameters<typeof agentFor>[0], reply: Record<string, unknown>, meanwhile: (board: TradeBoard, agent: Agent) => void = () => undefined, speaker = "Theo", before: (relations: AgentRelations, runtime: FakeRuntime) => Promise<void> = async () => undefined) {
   const runtime = tradingRuntime();
   const board = new TradeBoard();
   const built = moodyAgent(t, runtime, 0, 0, {}, talkOptions({ tradeBoard: board, otherAgents: others(speaker) }));
   built.chat.reply({ ...toAyla, say: "Hi." });
   await built.agent.handle(say(speaker, "Ayla, got a minute?"));
+  await before((built.agent as unknown as { relations: AgentRelations }).relations, runtime);
   board.post({ ...THEO_OFFER, proposer: speaker, id: `${speaker}-Ayla-1` });
   const release = built.chat.hold();
   built.chat.reply(reply);
@@ -23,7 +25,7 @@ async function talkedOverByTheo(t: Parameters<typeof agentFor>[0], reply: Record
   const handling = built.agent.handle(line, heardOnce(line));
   await until(() => built.chat.requests.length === 2);
   (built.agent as unknown as { inbox: { push(message: ReturnType<typeof say>): void } }).inbox.push(say(speaker, "and quickly", false));
-  meanwhile(board);
+  meanwhile(board, built.agent);
   release();
   await handling;
   const relations = (built.agent as unknown as { relations: AgentRelations }).relations;
@@ -35,6 +37,21 @@ test("a talked-over accept of a bot's offer is kept: the trade is agreed, the li
   assert.deepEqual(trades.map((trade) => [trade.id, trade.state]), [["Theo-Ayla-1", "agreed"]]);
   assert.ok(logs.includes("  superseded: the line is dropped, its trade accept is kept"), logs.join("\n"));
   assert.deepEqual(runtime.said, ["Hi."]);
+});
+
+/** How often Theo's talked-over line, which refuses a request of hers beside `reply`, was counted as that refusal. */
+async function refusalsCounted(t: Parameters<typeof agentFor>[0], reply: Record<string, unknown>, meanwhile: (agent: Agent) => void = () => undefined): Promise<number> {
+  const { agent } = await talkedOverByTheo(t, { ...reply, my_request: { n: 1, answer: "refused" } }, (_board, built) => meanwhile(built), "Theo", async (relations, runtime) => {
+    relations.asked(["Theo"], "4 coal", null, runtime.snapshot);
+    await until(() => relations.book.get("Theo")?.requests.length === 1);
+  });
+  return (agent as unknown as { relations: AgentRelations }).relations.book.get("Theo")?.ledger.filter((row) => row.kind === "request_refused").length ?? 0;
+}
+
+test("a talked-over line that also refuses a request of hers counts it once: with its accept kept, and when it could not be put back to be read again", async (t) => {
+  assert.equal(await refusalsCounted(t, ACCEPT_THEO), 1, "the accept is kept: the line is not read again");
+  const gone = (agent: Agent) => { (agent as unknown as { inbox: { putBack: () => boolean } }).inbox.putBack = () => false; };
+  assert.equal(await refusalsCounted(t, { ...toAyla, say: "On it.", route: "act", request: "collect 4 oak_log" }, gone), 1, "nothing of his waits any more: it is not read again");
 });
 
 test("a talked-over accept restating the agreed trade while the bot's second offer stands opens no second trade", async (t) => {
@@ -89,6 +106,27 @@ test("a talked-over accept from a player is dropped as before", async (t) => {
   (agent as unknown as { inbox: { push(message: ReturnType<typeof say>): void } }).inbox.push(say("Theo", "and quickly"));
   await agent.handle(line, heardOnce(line));
   assert.deepEqual((agent as unknown as { relations: AgentRelations }).relations.book.get("Theo")?.trades ?? [], []);
+});
+
+test("a player's accept talked over by another bot goes through: the trade is agreed and the line spoken (plan 2026-12-23-relation-score-range-a7 Task 29)", async (t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [...runtime.snapshot.players, { username: "Vex", position: { x: 3, y: 64, z: 0 } }] };
+  const { agent, chat, logs } = moodyAgent(t, runtime, 0, 0, {}, talkOptions({ otherAgents: others("Vex") }));
+  chat.reply({ ...toAyla, say: "Hi." }, { ...toAyla, say: "Hello." });
+  await agent.handle(say("Vex", "Ayla, got a minute?"));
+  await agent.handle(say("Theo", "Ayla, hello"));
+  const release = chat.hold();
+  chat.reply({ ...ACCEPT, trade: { ...ACCEPT.trade, first: "them" } });
+  const line = say("Theo", "Ayla, 5 iron_ingot for your 5 bread, you after me?");
+  const handling = agent.handle(line, heardOnce(line));
+  await until(() => chat.requests.length === 3);
+  (agent as unknown as { inbox: { push(message: ReturnType<typeof say>): void } }).inbox.push(say("Vex", "nice weather", false));
+  release();
+  await handling;
+  const relations = (agent as unknown as { relations: AgentRelations }).relations;
+  await until(() => relations.book.trades().some((trade) => trade.state === "agreed"));
+  assert.ok(runtime.said.includes("Deal."), runtime.said.join());
+  assert.ok(!logs.some((entry) => entry.startsWith("  superseded")), logs.join("\n"));
 });
 
 test("a hand-off already given ends done without a give and the previous objective resumes", async (t) => {

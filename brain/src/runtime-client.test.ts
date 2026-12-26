@@ -981,6 +981,18 @@ function statusClient(situation: Record<string, unknown>, survivalPolicy?: Recor
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
 }
 
+// Plan 2026-12-23-relation-score-range-a6 Task 25 step 2: the names and the detail go end to end; an older runtime leaves the detail unset.
+test("status carries gearOutclassed names and gearOutclassedHeld detail, and an older runtime leaves them unset", async () => {
+  const gearOutclassed = ["wooden_sword"];
+  const gearOutclassedHeld = [{ item: "wooden_sword", betterHeld: true, asGood: 1 }];
+  const now = await runtimeOver(statusClient({ gearOutclassed, gearOutclassedHeld })).status();
+  assert.deepEqual([now.gearOutclassed, now.gearOutclassedHeld], [gearOutclassed, gearOutclassedHeld]);
+  const older = await runtimeOver(statusClient({ gearOutclassed })).status();
+  assert.equal("gearOutclassedHeld" in older, false);
+  const oldest = await runtimeOver(statusClient({})).status();
+  assert.deepEqual(["gearOutclassed" in oldest, "gearOutclassedHeld" in oldest], [false, false]);
+});
+
 test("status keeps cooksInto and rawFood, and an older runtime leaves both unset", async () => {
   const beef = { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } };
   const rawFood = { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 };

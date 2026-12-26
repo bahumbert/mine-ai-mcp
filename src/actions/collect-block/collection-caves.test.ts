@@ -8,14 +8,26 @@ import { caveAdmitRadius, caveCollectionLines, cavePolicyFigures, createCollecti
 test("cave input bounds, exclusivity and defaults are enforced", () => {
   for (const cave_caution of [0, 1]) assert.equal(parseCollectBlockRequest({ block_name: "stone", cave_caution }).caveCaution, cave_caution);
   for (const cave_caution of [-0.01, 1.01]) assert.throws(() => parseCollectBlockRequest({ block_name: "stone", cave_caution }));
-  for (const cave_boldness of ["cautious", "steady", "bold"]) assert.equal(parseCollectBlockRequest({ block_name: "stone", cave_boldness }).caveBoldness, cave_boldness);
-  assert.throws(() => parseCollectBlockRequest({ block_name: "stone", cave_boldness: "invalid" }));
+  for (const cave_boldness of ["cautious", "steady", "bold", "timid", "reckless", 0, 2.5, 4]) assert.equal(parseCollectBlockRequest({ block_name: "stone", cave_boldness }).caveBoldness, cave_boldness);
+  for (const cave_boldness of [4.01, -0.01, 5, -1, "brave"]) assert.throws(() => parseCollectBlockRequest({ block_name: "stone", cave_boldness }));
   assert.throws(() => parseCollectBlockRequest({ block_name: "stone", cave_boldness: "bold", cave_caution: 0 }));
   assert.equal(parseCollectBlockRequest({ block_name: "stone" }).allowSameNeed, true);
   assert.equal(parseCollectBlockRequest({ block_name: "stone", allow_same_need: false, for_item: "oak_planks" }).forItem, "oak_planks");
   assert.equal(parseCollectBlockRequest({ block_name: "stone", allow_same_need: false }).allowSameNeed, false);
   assert.throws(() => parseCollectBlockRequest({ block_name: "stone", allow_same_need: "false" }));
   assert.throws(() => parseCollectBlockRequest({ block_name: "stone", for_item: "not an item" }));
+});
+
+test("a numeric boldness, 0 included, draws and passes the result schema", () => {
+  for (const cave_boldness of [0, 2.5, 4]) {
+    const caves = createCollectionCaves(createFakeBot({ groundY: 63 }).bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness }), undefined, () => 0.1)!;
+    const run = caves.receipt([]);
+    assert.equal(run.mode, "inherited");
+    assert.equal(run.boldness, cave_boldness);
+    const answer = (boldness: unknown) => collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: { requested: 1, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [], caves: { ...run, sameNeed: null, runs: [{ ...run, boldness }] } } }).success;
+    assert.equal(answer(cave_boldness), true);
+    for (const bad of [5, -1, "brave"]) assert.equal(answer(bad), false);
+  }
 });
 
 test("inherited draws choose the whole cave penalty at the precise chance boundary; numeric policy stays deterministic", () => {
