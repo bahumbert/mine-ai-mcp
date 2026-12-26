@@ -8,7 +8,7 @@ import { boatMaterials } from "./boats.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
-import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
+import { INVENTORY_SLOTS, carriedRows, carriesFamily } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -245,7 +245,7 @@ function describeInventory(snapshot: BotSnapshot): string {
   if (snapshot.inventory.length === 0) return "empty";
   const totals = new Map<string, number>();
   for (const stack of snapshot.inventory) totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
-  return `${[...totals].map(([name, count]) => `${count} ${name}`).join(", ")} (${snapshot.inventory.length} of ${INVENTORY_SLOTS} slots used)`;
+  return `${[...totals].map(([name, count]) => `${count} ${name}`).join(", ")} (${carriedRows(snapshot.inventory).length} of ${INVENTORY_SLOTS} slots used)`;
 }
 
 function fixedPart(key: string, text: string, before = "\n"): PromptPart {

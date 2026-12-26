@@ -6,6 +6,11 @@ export const INVENTORY_SLOTS = 36;
 /** How far a remembered own chest may be for a drop to walk to it instead of burying (drop-items). */
 export const CHEST_REACH = 32;
 
+/** The carried rows that take one of the {@link INVENTORY_SLOTS}: the main and hotbar slots (worn armour and the off-hand have their own). */
+export function carriedRows<S extends Pick<CarriedStack, "location">>(inventory: readonly S[]): S[] {
+  return inventory.filter((stack) => stack.location === undefined || stack.location === "main" || stack.location === "hotbar");
+}
+
 /** The families (tool classes, bed, boat) of which the last one carried is never dropped on its own. */
 export const KEPT_KINDS = ["pickaxe", "axe", "shovel", "hoe", "sword", "bed", "boat"] as const;
 /** The kept family of a carried stack as the runtime reports its `families` (an older runtime reports none: null). */

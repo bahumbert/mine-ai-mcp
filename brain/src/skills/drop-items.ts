@@ -4,7 +4,7 @@ import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { bestTool, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
+import { bestTool, carriedRows, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import { carriedOf, heldKinds, owedSentence, spareFor } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -28,7 +28,7 @@ export async function makeRoom(context: SkillContext, inputs: ReadonlySet<string
     if (kind === undefined) return false;
     const dropped = await dropItems(context, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
     if (dropped.status !== "done") return false;
-    if ((await context.runtime.status()).inventory.length < INVENTORY_SLOTS) return true;
+    if (carriedRows((await context.runtime.status()).inventory).length < INVENTORY_SLOTS) return true;
   }
   return false;
 }
@@ -87,7 +87,7 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   const partAbort = context.signal.aborted && outcome.status === "partial";
   if (outcome.status !== "succeeded" && !partAbort) return null;
   const after = await context.runtime.status();
-  const free = Math.max(0, INVENTORY_SLOTS - after.inventory.length);
+  const free = Math.max(0, INVENTORY_SLOTS - carriedRows(after.inventory).length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
   const where = `in your chest at ${placeText(chest)}`;
   // A partial deposit does not say which items moved: the step names no count, and every kind still carried after it is owed a drop.
@@ -180,7 +180,7 @@ async function bury(context: SkillContext, entries: readonly { item: string; cou
   const what = dropped === null ? entries.map((entry) => `${entry.count ?? "all the"} ${entry.item}`).join(", ") : dropped.map((entry) => `${entry.count} ${entry.item}`).join(", ");
   // How much room it made is what a drop is for (live 2026-10-02: 30 of 36 panes dropped freed no slot); say so, or the
   // model does not see the problem solved (owner, live 2026-10-10).
-  const free = Math.max(0, INVENTORY_SLOTS - (await context.runtime.status()).inventory.length);
+  const free = Math.max(0, INVENTORY_SLOTS - carriedRows((await context.runtime.status()).inventory).length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
   const failedPart = outcome.status === "partial" && outcome.error !== null ? ` (${outcome.error})` : "";
   const keptNote = kept.length > 0 ? `; ${kept.join("; ")}` : "";

@@ -521,6 +521,13 @@ test("the speaker, the requester and named players stay when players shrink", ()
   assert.ok(!work.render(0).includes("more"));
 });
 
+test("T1 the inventory line counts carried slots only: 33 main rows and 5 worn pieces read as 33 of 36 slots used", () => {
+  const worn = ["head", "torso", "legs", "feet", "off-hand"].map((location) => ({ name: `iron_${location}`, count: 1, location }));
+  const bag = Array.from({ length: 33 }, (_, i) => ({ name: `ore_${i}`, count: 1, location: "main" }));
+  const input = { ...workP50(), snapshot: { ...workP50().snapshot, inventory: [...bag, ...worn] } };
+  assert.match(part(workParts(input), "inventory").render(0), /\(33 of 36 slots used\)/u);
+});
+
 test("inventory, places, objective, new message and About this message are never shrunk", () => {
   const checks: [MindTier, readonly PromptPart[], string[]][] = [
     ["work", workParts(workWorst()), ["Inventory: ", "Places you know: ", "Objective (an event)"]],

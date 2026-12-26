@@ -5,7 +5,7 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { besideHouseSpots, chestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
 import { templateOfHouse } from "../building/templates.ts";
-import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
+import { carriedRows, INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotSnapshot, CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
@@ -175,7 +175,7 @@ function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly s
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
     return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
   }
-  const free = Math.max(0, INVENTORY_SLOTS - ledger.inventory.length);
+  const free = Math.max(0, INVENTORY_SLOTS - carriedRows(ledger.inventory).length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
   return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, room, ...empty, ...stillCarrying, ...notes].join("; ") };
 }

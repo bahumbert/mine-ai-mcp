@@ -459,3 +459,16 @@ test("a placing that fails after some items went in, a chest placed and left emp
   assert.equal(noCell.status, "failed");
   assert.match(detailOf(noCell), /^no free cell in your home to put the chest on: .*; stored 64 cobblestone in your home chest at x=-1 y=64 z=-1 first; still carrying 64 cobblestone/u);
 });
+
+test("T1 the room a store leaves counts carried slots only: 33 carried rows (one cobblestone row of 2, not emptied) and 5 worn pieces give 3 of 36 free", async () => {
+  const worn = ["head", "torso", "legs", "feet", "off-hand"].map((location): CarriedStack => ({ name: `iron_${location}`, count: 1, location }));
+  const bag: CarriedStack[] = [...Array.from({ length: 32 }, (_, i): CarriedStack => ({ name: `ore_${i}`, count: 1, location: "main" })), { name: "cobblestone", count: 2, location: "main" }, ...worn];
+  const runtime = homeRuntime(bag, [chestAt(1, -2)]);
+  // A deposit takes its count out of the row it is in, a row left with items stays (no merge of rows; unverified: the fake's rule).
+  runtime.succeedEffects.use_container = (input) => {
+    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.map((stack) => (stack.name === item ? { ...stack, count: stack.count - count } : stack)) };
+  };
+  const result = await store(runtime, [{ item: "cobblestone", count: 1 }]);
+  assert.equal(result.status, "done");
+  assert.match(detailOf(result), /the inventory has room again: 3 of 36 slots free/u);
+});

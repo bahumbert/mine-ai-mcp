@@ -109,3 +109,30 @@ test("a gift to me is a propose or accept that gives nothing and gets something"
   assert.equal(isGiftToMe({ ...toMe, give: [{ item: "bread", count: 1 }] }), false);
   assert.equal(isGiftToMe({ ...toMe, get: [] }), false);
 });
+
+// T1 (K1): only carried slots count against the 36 of the main inventory; worn armour sits in its own slots.
+const row = (name: string, count: number, location?: string): BotSnapshot["inventory"][number] => ({ name, count, ...(location === undefined ? {} : { location }) });
+const mainRows = (names: readonly string[], count = 1): BotSnapshot["inventory"] => names.map((name) => row(name, count, "main"));
+const WORN: BotSnapshot["inventory"] = [row("iron_helmet", 1, "head"), row("iron_chestplate", 1, "torso"), row("iron_leggings", 1, "legs"), row("iron_boots", 1, "feet"), row("shield", 1, "off-hand")];
+/** Theo five blocks away, with `inventory` in my bag: the trade check of `decision`'s terms. */
+const checkWith = (inventory: BotSnapshot["inventory"], d: TradeDecision, givenOutside?: ReadonlyMap<string, number>) =>
+  checkTradeDecision({ decision: d, speaker: "Theo", snapshot: { ...new FakeRuntime().snapshot, inventory, players: [{ username: "Theo", position: { x: 5, y: 64, z: 0 } }] }, trades: [], maxOpenTrades: 3, reach: 32, agent: false, told: false, givenOutside });
+const dirts = (n: number) => mainRows(Array.from({ length: n }, (_, i) => `dirt_${i}`));
+
+const NO_ROOM_FOR_ONE_STICK = /there is no room in your inventory for what you get: it needs 1 free slots and you have 0/u;
+/** One trade per case: its bag, its terms, what the partner already took, and the refusal it gets (null: allowed). */
+const T1_ROOM_CASES: readonly { readonly title: string; readonly inventory: BotSnapshot["inventory"]; readonly give: TradeDecision["give"]; readonly get: TradeDecision["get"]; readonly givenOutside?: ReadonlyMap<string, number>; readonly refusal: RegExp | null }[] = [
+  { title: "T1 worn armour takes no slot: 33 main rows and 5 worn pieces, a trade getting 1 new item is allowed", inventory: [row("bread", 10, "main"), ...dirts(32), ...WORN], give: [{ item: "bread", count: 1 }], get: [{ item: "iron_ingot", count: 1 }], refusal: null },
+  { title: "T1 a stack given whole frees its slot: 36 main rows, cobblestone 64,64,64,64,58, give 64 and get 1 stick is allowed", inventory: [...dirts(31), ...[64, 64, 64, 64, 58].map((count) => row("cobblestone", count, "main"))], give: [{ item: "cobblestone", count: 64 }], get: [{ item: "stick", count: 1 }], refusal: null },
+  { title: "T1 a part of a stack frees no slot: 36 main rows, cobblestone 32,32, give 10 and get 1 stick is refused for room", inventory: [...dirts(34), row("cobblestone", 32, "main"), row("cobblestone", 32, "main")], give: [{ item: "cobblestone", count: 10 }], get: [{ item: "stick", count: 1 }], refusal: NO_ROOM_FOR_ONE_STICK },
+  { title: "T1 a stack the partner already took counts as given, so it frees no slot of mine: 36 main rows, cobblestone 64 x5, 64 taken, get 1 stick is refused for room", inventory: [...dirts(31), ...[1, 2, 3, 4, 5].map(() => row("cobblestone", 64, "main"))], give: [{ item: "cobblestone", count: 64 }], get: [{ item: "stick", count: 1 }], givenOutside: new Map([["cobblestone", 64]]), refusal: NO_ROOM_FOR_ONE_STICK },
+  { title: "T1 a give frees only what is emptied whichever row it comes from: cobblestone 10 and 40, give 20, get 1 stick is refused for room", inventory: [...dirts(34), row("cobblestone", 10, "main"), row("cobblestone", 40, "main")], give: [{ item: "cobblestone", count: 20 }], get: [{ item: "stick", count: 1 }], refusal: NO_ROOM_FOR_ONE_STICK },
+  { title: "T1 a worn or off-hand row of the given item frees no main slot: 36 main rows and an off-hand shield, give 1 shield and get 1 stick is refused for room", inventory: [...dirts(36), row("shield", 1, "off-hand")], give: [{ item: "shield", count: 1 }], get: [{ item: "stick", count: 1 }], refusal: NO_ROOM_FOR_ONE_STICK },
+];
+for (const c of T1_ROOM_CASES) {
+  test(c.title, () => {
+    const refusal = checkWith(c.inventory, decision({ give: c.give, get: c.get }), c.givenOutside);
+    if (c.refusal === null) assert.equal(refusal, null);
+    else assert.match(refusal ?? "", c.refusal);
+  });
+}

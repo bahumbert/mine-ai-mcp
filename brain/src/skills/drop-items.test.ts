@@ -726,3 +726,40 @@ test("makeRoom for a craft drops the junk and never the carried chest", async ()
   assert.equal(made, true);
   assert.deepEqual(runtime.submitted.map((call) => call.input.items), [[{ item_name: "dirt", count: 5 }]]);
 });
+
+// T1 (K1): the bag's room counts carried rows only. A drop takes its count out of its row; a row left with items stays (unverified: the fake's rule).
+function takeOut(runtime: FakeRuntime, item: string, count: number): void {
+  runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.flatMap((stack) => (stack.name !== item ? [stack] : stack.count - count > 0 ? [{ ...stack, count: stack.count - count }] : [])) };
+}
+const WORN_PIECES = ["head", "torso", "legs", "feet", "off-hand"].map((location): CarriedStack => ({ name: `iron_${location}`, count: 1, location }));
+
+test("T1 a drop leaves 33 carried rows of 36 and 5 worn pieces: the room reads 3 of 36 slots free", async () => {
+  const bag: CarriedStack[] = [...Array.from({ length: 32 }, (_, i): CarriedStack => ({ name: `ore_${i}`, count: 1, location: "main" })), { name: "dirt", count: 2, location: "main" }, ...WORN_PIECES];
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "dirt", dropped: 1 }], effect: () => takeOut(runtime, "dirt", 1) });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "dirt", count: 1 }] }), contextFor(runtime));
+  assert.equal(result.status, "done");
+  assert.match(result.status === "done" ? result.detail : "", /the inventory has room again: 3 of 36 slots free/u);
+});
+
+test("T1 makeRoom stops once the carried rows are under 36: 32 junk rows and 5 worn pieces need one drop, not three", async () => {
+  const bag: CarriedStack[] = [...Array.from({ length: 32 }, (_, i): CarriedStack => ({ name: `ore_${i}`, count: 1, location: "main" })), { name: "cobblestone", count: 2, location: "main" }, ...WORN_PIECES];
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag };
+  for (let i = 0; i < 3; i++) runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: `ore_${i}`, dropped: 1 }], effect: () => takeOut(runtime, `ore_${i}`, 1) });
+  const made = await makeRoom(contextFor(runtime, { needed: () => new Set(["cobblestone", ...WORN_PIECES.map((stack) => stack.name)]) }), new Set());
+  assert.equal(made, true);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "drop_item").length, 1);
+});
+
+test("T1 a drop into the own chest counts carried rows: 33 carried rows and 5 worn pieces read 3 of 36 slots free", async () => {
+  const bag: CarriedStack[] = [...Array.from({ length: 32 }, (_, i): CarriedStack => ({ name: `ore_${i}`, count: 1, location: "main" })), { name: "dirt", count: 2, location: "main" }, ...WORN_PIECES];
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag };
+  runtime.containers = [OWN_CHEST];
+  runtime.succeedEffects.use_container = () => takeOut(runtime, "dirt", 1);
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "dirt", count: 1 }] }), { ...contextFor(runtime), self: "Ayla" });
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
+  assert.match(result.status === "done" ? result.detail : "", /the inventory has room again: 3 of 36 slots free/u);
+});

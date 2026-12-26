@@ -72,3 +72,13 @@ test("free is the nearest free animal of all age groups, whichever group is list
     assert.deepEqual(sheep?.free, { distance: 10, position: { x: 10, y: 64, z: 0 } });
   }
 });
+
+test("T1 parseStatus keeps where each carried stack is, so worn armour is told from a bag slot; an older runtime sends no location", () => {
+  const stack = (name: string, location: string | undefined, count: number) => ({ slot: 0, ...(location === undefined ? {} : { location }), name, count, held: false, durability: null, families: [] });
+  const stacks = [stack("iron_helmet", "head", 1), stack("cobblestone", "main", 3), stack("stone", undefined, 2)];
+  assert.deepEqual(parseStatus(statusReply({ inventory: { stacks, foods: [] } })).inventory, [
+    { name: "iron_helmet", count: 1, durability: null, families: [], location: "head" },
+    { name: "cobblestone", count: 3, durability: null, families: [], location: "main" },
+    { name: "stone", count: 2, durability: null, families: [] },
+  ]);
+});
