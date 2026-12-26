@@ -65,6 +65,8 @@ interface ZonePlot {
   readonly roundings?: readonly ZonePlot[];
   /** The seen row stored for this plot: its village flag follows its chain (spec D7). */
   readonly seenRow?: ProtectedRegion;
+  /** A loose sign home (spec D7): it judges the rows of its chain but gives no owner to a farm or pen (spec D4). */
+  readonly loose?: boolean;
 }
 
 /** A chain of linked plots holding a signed home, in chain order; `owner`: the signer of its first plot. */
@@ -166,7 +168,7 @@ function looseSignHomes(bot: Bot, toldBoxes: readonly ProtectedRegion[], { claim
     const member = toldBoxes.some((box) => sameOwner(box.owner, owner) && holds(grownByOne(box), sign.position));
     if (!member && sign.placedBy !== self && isDoorSearchLoaded(bot, sign.position)) return [];
     // One block wider than a home plot: it holds the plot of any door beside the sign.
-    return [{ centre: sign.position, box: grownByOne(plotBox("home", sign.position)), signer: owner, member, write: null }];
+    return [{ centre: sign.position, box: grownByOne(plotBox("home", sign.position)), signer: owner, member, write: null, loose: true }];
   });
 }
 
@@ -336,14 +338,36 @@ const isVillage = (chain: ZoneChain): boolean => chain.plots.some((plot) => plot
 const holdsByChain = ({ plot, label }: ProtectedRegion): boolean => plot !== undefined && (plot.kind !== "home" || label === FREE_HOUSE_LABEL);
 
 /**
- * A seen free house, farm or pen whose owner signs no home of its chain any more is written again from its own row, with
- * no world read, for the chain's owner (spec D7). While its box is not all loaded the row stays, so nothing is written over it.
+ * The owner of a farm or pen of a chain (spec D4): the signer of the signed home fewest links away through the chain, ties
+ * by place. A loose sign home gives none; with no signed home beside it, the chain's owner.
+ */
+function nearestSigner(plot: ZonePlot, chain: ZoneChain): string {
+  const reached = new Set<ZonePlot>([plot]);
+  let level: readonly ZonePlot[] = [plot];
+  while (level.length > 0) {
+    // A loose home is skipped: handOver also runs on the judged chains, which hold loose homes (spec D7), and a farm
+    // touching only a loose home must go on to the signed home beyond it, not take the loose home's signer.
+    const signed = level.filter((next) => next.signer !== null && next.loose !== true).sort(byPlace)[0];
+    if (signed?.signer) return signed.signer;
+    const next = chain.plots.filter((candidate) => !reached.has(candidate) && level.some((from) => linked(from, candidate))).sort(byPlace);
+    for (const candidate of next) reached.add(candidate);
+    level = next;
+  }
+  return chain.owner;
+}
+
+/**
+ * A seen free house, farm or pen whose owner is not the one it should have (spec D7, D4) is written again from its own row,
+ * with no world read: a free house for a signed home of its chain, a farm or pen for its nearest signer. While its box is not
+ * all loaded the row stays, so nothing is written over it.
  */
 function handOver(chain: ZoneChain): ZoneChain {
   const signers = new Set(chain.plots.flatMap(({ signer }) => (signer === null ? [] : [signer.toLowerCase()])));
   const plots = chain.plots.map((plot) => {
     const row = plot.seenRow;
-    if (row?.plot === undefined || !holdsByChain(row) || signers.has(row.owner.toLowerCase())) return plot;
+    if (row?.plot === undefined || !holdsByChain(row)) return plot;
+    const right = row.plot.kind === "home" ? signers.has(row.owner.toLowerCase()) : sameOwner(row.owner, nearestSigner(plot, chain));
+    if (right) return plot;
     return { ...plot, write: { kind: row.plot.kind, label: row.label } };
   });
   return { ...chain, plots };
@@ -440,7 +464,8 @@ function zoneAdds(
   for (const chain of chains) {
     const village = chain.plots.some((plot) => villagePlots.has(plot)) ? { village: true } : {};
     for (const plot of chain.plots) {
-      const found = plotRow(plot, chain.owner, known, taken);
+      const owner = plot.write !== null && plot.write.kind !== "home" ? nearestSigner(plot, chain) : chain.owner;
+      const found = plotRow(plot, owner, known, taken);
       if (found === null) continue;
       add.push({ ...found.row, dimension, reason: SEEN_REASON, createdBy: self, seen: true, ...village });
       taken.push(found.box);

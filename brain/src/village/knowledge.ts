@@ -176,7 +176,8 @@ export class VillageKnowledge {
   private memberPlots(dimension: string): LandCard["plots"] {
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
     return this.deps.memory.areas.flatMap((area) => {
-      const plot = area.village === true ? plotOf(area) : undefined;
+      // A seen row is never relayed as told: its owner is what this bot saw, not what the member's card said.
+      const plot = area.village === true && area.seen !== true ? plotOf(area) : undefined;
       if (plot === undefined || plot.kind === "home" || plot.kind === "warehouse" || !members.some((member) => sameOwner(member, area.owner)) || !sameDimension(area, dimension)) return [];
       return [{ kind: plot.kind, centre: plot.centre, owner: area.owner }];
     });

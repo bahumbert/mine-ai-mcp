@@ -1,80 +1,17 @@
 /** The zone pass (collaboration S1c, spec D3, D4, D7): which homes a bot sees, whose they are, and which are village rows. */
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
 import type { ProtectedRegion, ReleasedSeen } from "./protected-regions.js";
 import type { StoredClaim, StoredSign } from "../bot-data/sign-claims.js";
-import { createFakeBot } from "../test-support/fake-bot/index.js";
 import type { FakeCell } from "../test-support/fake-bot/fake-world.js";
+import { createFakeBot } from "../test-support/fake-bot/index.js";
 import { plotBox, type PlotKind } from "./plots.js";
-import { zonePass, type ZonePassInput, type ZonePassResult } from "./zone-plots.js";
-
-const SELF = "TestBot";
-const DIMENSION = "overworld";
-const NOTHING: ZonePassResult = { add: [], drop: [], village: [] };
-
-const p = (x: number, y: number, z: number) => ({ x, y, z });
-type Point = ReturnType<typeof p>;
-
-/** A door with its foot on each of the given cells. */
-function doors(...feet: Point[]): Record<string, FakeCell> {
-  const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
-  return Object.fromEntries(feet.flatMap(({ x, y, z }) => [[`${x},${y},${z}`, half("lower")], [`${x},${y + 1},${z}`, half("upper")]]));
-}
-
-function botIn(cells: Record<string, FakeCell> = {}, feet = new Vec3(0, 64, -20)) {
-  return createFakeBot({ position: feet, groundY: 0, cells }).bot;
-}
-
-/** A sign claim on a door: its box is the room behind, x -2..2, y -1..3 and z -2..4 around the door's foot. */
-function claim(owner: string, door: Point, placedBy: string | null = null, dimension = DIMENSION): StoredClaim {
-  const { x, y, z } = door;
-  return {
-    dimension, owner, kind: "structure", pending: false, min: p(x - 2, y - 1, z - 2), max: p(x + 2, y + 3, z + 4),
-    door, sign: p(x + 1, y, z), placedBy, claimedAt: "2026-12-24T00:00:00Z", checkedAt: "2026-12-24T00:00:00Z",
-  };
-}
-
-function sign(position: Point, front: string[]): StoredSign {
-  const key = `${position.x},${position.y},${position.z}`;
-  return { key, dimension: DIMENSION, position, block: "oak_sign", front, back: ["", "", "", ""], placedBy: null, observedAt: "2026-12-24T00:00:00Z" };
-}
-
-/** The sign of a free house, east of its door: line 1 empty. */
-const freeSign = ({ x, y, z }: Point) => sign(p(x + 1, y, z), ["", "free house", "", ""]);
-
-/** The remembered sign a claim was read from: line 1 names its owner. */
-const signOf = ({ sign: position, owner }: StoredClaim) => sign(position, [owner, "", "", ""]);
-
-/** A stored plot row. */
-function stored(regionId: number, owner: string, centre: Point, extra: Partial<ProtectedRegion> = {}, kind: PlotKind = "home"): ProtectedRegion {
-  const { min, max } = plotBox(kind, centre);
-  return { regionId, dimension: DIMENSION, min, max, owner, label: "stored", plot: { kind, centre }, landId: regionId, ...extra };
-}
-
-/** A stored row with no plot. */
-function storedBox(regionId: number, owner: string, min: Point, max: Point, extra: Partial<ProtectedRegion> = {}): ProtectedRegion {
-  return { regionId, dimension: DIMENSION, min, max, owner, label: "stored", landId: null, ...extra };
-}
-
-const SEEN = { dimension: DIMENSION, reason: "a signed home seen here", createdBy: SELF, seen: true };
-const VILLAGE = { village: true };
-/** The expected row of a claimed home plot. */
-const home = (owner: string, centre: Point, extra: object = {}) => ({ ...SEEN, kind: "home", centre, owner, label: "home", ...extra });
-/** The expected row of a free house. */
-const house = (owner: string, centre: Point, extra: object = {}) => ({ ...home(owner, centre, extra), label: "house" });
-/** The expected row of a claimed home that cannot be a plot: the claim's box, with its door. */
-const box = (owner: string, min: Point, max: Point, door: Point, extra: object = {}) => ({ ...SEEN, min, max, door, owner, label: "home", ...extra });
-
-const pass = (bot: ReturnType<typeof botIn>, input: Partial<ZonePassInput>) =>
-  zonePass(bot, { self: SELF, regions: [], claims: [], signs: [], released: [], ...input });
-
-/** Every block or column the pass read: the door search and any block search. */
-function watchReads(t: TestContext, bot: ReturnType<typeof botIn>): () => number {
-  const cells = t.mock.method(bot, "blockAt");
-  const columns = t.mock.method(bot.world, "getColumns");
-  return () => cells.mock.callCount() + columns.mock.callCount();
-}
+import type { ZonePassInput, ZonePassResult } from "./zone-plots.js";
+import {
+  AYLA, AYLA_HOME, DIMENSION, NOTHING, SELF, VILLAGE, box, botIn, claim, doors, farmAt, field, freeSign, home, house, p, pass,
+  signOf, stored, storedBox, watchReads, ringAt, sign, type Point,
+} from "../test-support/zone-fixtures.js";
 
 test("with no home signed by another and no seen row, nothing is added and no block is read", (t) => {
   const own = claim(SELF, p(0, 64, 0));
@@ -335,30 +272,6 @@ test("a released free house is not added, and the chain goes on through it", () 
   assert.deepEqual(result.add, [home("Ayla", p(0, 64, 0)), house("Ayla", p(42, 64, 0))]);
 });
 
-/** A water cell with tilled soil on its four sides: the middle of a farm. */
-function farmAt({ x, y, z }: Point): Record<string, FakeCell> {
-  const soil: FakeCell = { name: "farmland", properties: { moisture: 7 } };
-  return {
-    [`${x},${y},${z}`]: "water",
-    ...Object.fromEntries([[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]].map(([atX, atZ]) => [`${atX},${y},${atZ}`, soil])),
-  };
-}
-
-/** A closed fence ring from `min` to `max` on the row of `min`, with a gate in the middle of its first z side. */
-function ringAt(min: Point, maxX: number, maxZ: number, post = "oak_fence"): Record<string, FakeCell> {
-  const cells: Record<string, FakeCell> = {};
-  for (let x = min.x; x <= maxX; x++) {
-    for (let z = min.z; z <= maxZ; z++) if (x === min.x || x === maxX || z === min.z || z === maxZ) cells[`${x},${min.y},${z}`] = post;
-  }
-  cells[`${Math.floor((min.x + maxX) / 2)},${min.y},${min.z}`] = "oak_fence_gate";
-  return cells;
-}
-
-/** The expected row of a farm or pen. */
-const field = (kind: "farm" | "pen", owner: string, centre: Point, extra: object = {}) => ({ ...SEEN, kind, centre, owner, label: kind, ...extra });
-
-const AYLA = claim("Ayla", p(0, 64, 0));
-const AYLA_HOME = home("Ayla", p(0, 64, 0));
 
 /** Each case's cells around Ayla's signed home, and the rows the pass adds beside her home plot. */
 function addedBesideAyla(cases: [string, Record<string, FakeCell>, object[]][]): void {
@@ -795,11 +708,16 @@ test("a seen box is replaced when its sign is renamed or claims another door or 
   }
 });
 
-test("a seen box is judged by its door: it stays with its sign standing, claim gone, and keeps the farm linked to it", () => {
+test("a seen box is judged by its door: a farm touching Bo's home is Bo's, and drops with the sign forgotten", () => {
   const water = p(29, 63, 0);
   const regions = [...boxRows(), seen(3, "Ayla", water, "farm")];
   const bot = botIn(farmAt(water));
-  assert.deepEqual(pass(bot, { regions, claims: [AYLA], signs: [signOf(AYLA), signOf(BO)] }), NOTHING);
+  // The farm touches Bo's home (x 2 to 22, shared face of 13 blocks), so it is Bo's, not the stored Ayla row (spec D4).
+  assert.deepEqual(pass(bot, { regions, claims: [AYLA], signs: [signOf(AYLA), signOf(BO)] }), {
+    ...NOTHING,
+    drop: [3],
+    add: [field("farm", "Bo", water)],
+  });
   assert.deepEqual(pass(bot, { regions, ...AYLA_SIGNS }), { ...NOTHING, drop: [2, 3] }, "the sign forgotten");
 });
 

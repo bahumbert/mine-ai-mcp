@@ -157,14 +157,14 @@ test("a released box stays out at the next rescan, and the house of its owner is
 });
 
 for (const placedBy of [null, BOT]) {
-  test(`a farm touching only Bo's home takes the chain's first signer${placedBy === null ? "" : ", Bo's sign placed by the bot"}`, async (t) => {
+  test(`a farm touching only Bo's home takes Bo, the signed home it touches (spec D4)${placedBy === null ? "" : ", Bo's sign placed by the bot"}`, async (t) => {
     const bo = p(21, 64, 0);
     const z = await zoneScene(t, { cells: { ...doors(AYLA_DOOR, bo), ...farmAt(p(38, 63, 0)) } });
     await z.sign("Ayla", AYLA_DOOR);
     await z.sign("Bo", bo, placedBy);
     await z.zones.passNow();
-    assert.deepEqual(z.rows(), [HOME_ROW, ...(placedBy === null ? ["Bo home 21 0 seen"] : []), "Ayla farm 38 0 seen"]);
-    assert.match(z.refusal(p(39, 63, 0)) ?? "", /owner "?Ayla"?\)/);
+    assert.deepEqual(z.rows(), [HOME_ROW, ...(placedBy === null ? ["Bo home 21 0 seen"] : []), "Bo farm 38 0 seen"]);
+    assert.match(z.refusal(p(39, 63, 0)) ?? "", /owner "?Bo"?\)/);
   });
 }
 

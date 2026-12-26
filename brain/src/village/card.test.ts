@@ -2,13 +2,38 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
-import { FakeRuntime } from "../testing.ts";
+import { FakeRuntime, testPersona } from "../testing.ts";
 import { writeCard, type HouseTold, type WarehouseTold } from "./card.ts";
 import { writeMemberHouses, type LandWriter } from "./land.ts";
 import { cardOf, homeAt, plotRow } from "./village-fixtures.test.ts";
+import { ClaimVoting } from "./claim-vote.ts";
+import { VillageBoard } from "./board.ts";
+import type { VillageDeps } from "./controller.ts";
+import { VillageKnowledge } from "./knowledge.ts";
 
 const DIM = "minecraft:overworld";
 const DOOR: Position = { x: 21, y: 64, z: 0 };
+
+/** The knowledge of a bot named Bo over `areas`: its card's plots are the farms and pens its members hold in them. */
+function knowsOver(areas: ProtectedArea[]): VillageKnowledge {
+  const memory = {
+    areas, claims: [], home: null, places: [], villagePlaces: null, villageWarehouseEnded: null,
+    villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => {},
+  };
+  const deps: VillageDeps = {
+    self: "Bo", settings: testPersona().settings.relations, board: new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => 0, log: () => {} }),
+    runtime: new FakeRuntime(), memory, rating: () => 0, otherAgents: () => ["Ayla"], journal: () => {}, log: () => {},
+  };
+  const claimVotes = new ClaimVoting(deps);
+  return new VillageKnowledge(deps, () => ({ online: new Set(), dimension: DIM, note: { pending: null, refusedBy: null }, needs: [], claimVotes }));
+}
+
+test("a member's card tells its told farm and omits its seen farm, which another bot's sight is not to relay", () => {
+  const home = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla", { village: true });
+  const told = plotRow(2, "farm", { x: 60, y: 64, z: 0 }, "Ayla", { village: true });
+  const seen: ProtectedArea = { ...plotRow(3, "farm", { x: 40, y: 64, z: 0 }, "Ayla", { village: true }), seen: true };
+  assert.deepEqual(knowsOver([home, told, seen]).card().plots, [{ kind: "farm", centre: { x: 60, y: 64, z: 0 }, owner: "Ayla" }]);
+});
 
 /** A warehouse of `builder` at `door`, as its card tells it (ready, nothing stored yet). */
 function warehouseOf(builder: string, door: Position = DOOR): WarehouseTold {
