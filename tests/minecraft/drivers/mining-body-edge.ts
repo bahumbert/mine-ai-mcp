@@ -11,7 +11,7 @@ import { useItemAt } from "../../../src/world/item-use.ts";
 import { arenaActionInput } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { forbidDigStraightDown } from "./styled-navigate.ts";
+import { forbidDigStraightDown } from "./styled-navigate-shared.ts";
 
 type Point = { x: number; y: number; z: number };
 type Swing = { target: Point; body: Point; depends: boolean; path: Point[] };
