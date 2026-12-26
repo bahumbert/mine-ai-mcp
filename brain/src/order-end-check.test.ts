@@ -44,7 +44,7 @@ test("the system prompt is the persona and then the check's rules; an own goal's
   assert.equal(orderCheckSystemPrompt("P", true), `P\n\n${OWN_GOAL_CHECK_RULES}`);
   assert.equal(
     OWN_GOAL_CHECK_RULES,
-    'You now check one goal you chose yourself, without taking any step: is every part of it done? You get the goal and the steps you took for it, numbered, each with its result.\n- The parts of a goal are each thing to make, build, level, fetch or place, and each place to be at; why you want it is no part.\n- A part is done only when a step\'s result shows it done. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it; another kind or a smaller thing than the goal names did not either. Never count what no result says.\n- "finished" is true only when every part is done.\nReply with only one JSON object: {"finished": <true or false>}.',
+    'You now check one goal you chose yourself, without taking any step: is every part of it done? You get the goal and the steps you took for it, numbered, each with its result.\n- The parts of a goal are each thing to make, build, level, fetch or place, and each place to be at; why you want it is no part.\n- A part is done only when a step\'s result shows it done. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it. Never count what no result says.\n- "finished" is true only when every part is done.\nReply with only one JSON object: {"finished": <true or false>}.',
   );
   assert.equal(
     ORDER_CHECK_RULES,
