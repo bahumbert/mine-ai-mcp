@@ -263,6 +263,18 @@ export function toChatLines(text: string, limit = MAX_CHAT_LENGTH): string[] {
   return [line.slice(0, at).trim(), cutAtWord(line.slice(at).trim(), limit)];
 }
 
+/** The most room a place takes at the end of a line: the far corner of the world (30 million blocks out, 2048 down). */
+const MOST_PLACE_ROOM = withPlaceSaid("", { x: -30_000_000, y: -2_048, z: -30_000_000 }).length;
+
+/**
+ * The chat lines a long `text` may be cut into when it is said, whispered or shouted, with a place at its end (`Body.say`:
+ * the words leave it room, more for a far one) or none; none when it fits one line whatever the place.
+ */
+export function cutChatLines(text: string): string[] {
+  const limits = [MAX_CHAT_LENGTH, MAX_WHISPER_LENGTH, MAX_SHOUT_LENGTH].flatMap((longest) => Array.from({ length: MOST_PLACE_ROOM + 1 }, (_, room) => longest - room));
+  return [...new Set(limits.map((limit) => toChatLines(text, limit)).filter((lines) => lines.length > 1).flat())];
+}
+
 /** `text` as it is when it fits, else cut at a word and ended with "...". */
 function cutAtWord(text: string, limit: number): string {
   if (text.length <= limit) return text;

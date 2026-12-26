@@ -28,7 +28,7 @@ import { craft, craftAtHome, craftReplacement, namingRefusedFurnace, smeltAtHome
  * about ten (sand, logs, table, pickaxe, stone, furnace and fuel, glass, panes). */
 const MAX_ROUNDS = 24;
 
-export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen" | "herds"> {
+export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen" | "herds" | "crafted" | "takingOut"> {
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;
@@ -283,7 +283,7 @@ async function runRounds(
     const liquids = await context.runtime.toolEnum("use_bucket", "liquid");
     const filling = missing.find((entry) => bucketLiquid(entry.item, liquids) !== null);
     if (filling !== undefined && carried(inventory, EMPTY_BUCKET) > 0) {
-      const refused = await fillBucketRound(context, bucketLiquid(filling.item, liquids)!, state, why);
+      const refused = await fillBucketRound(context, { liquid: bucketLiquid(filling.item, liquids)!, full: filling.item }, state, why);
       if (refused !== null) return refused;
       continue;
     }
@@ -459,10 +459,10 @@ async function failing(context: GatherContext, state: RoundState, result: Gather
   return detail === null ? result : { ...result, detail };
 }
 
-/** Fills the carried bucket at `liquid`; null when filled (the next round goes on), else the result that ends the gathering. */
-async function fillBucketRound(context: GatherContext, liquid: string, state: RoundState, purpose: string): Promise<GatherResult | null> {
+/** Fills the carried bucket at `liquid`, to carry a `full` one; null when filled (the next round goes on), else the result that ends the gathering. */
+async function fillBucketRound(context: GatherContext, { liquid, full }: { readonly liquid: string; readonly full: string }, state: RoundState, purpose: string): Promise<GatherResult | null> {
   context.progress?.(`filling a bucket with ${liquid}, for ${purpose}`);
-  const filled = await act(context, "use_bucket", { action: "fill", liquid }, `Fill a bucket with ${liquid}, for ${purpose}.`);
+  const filled = await act(context, "use_bucket", { action: "fill", liquid }, `Fill a bucket with ${liquid}, for ${purpose}.`, undefined, undefined, full);
   if (filled !== null) return filled.status === "failed" && state.actions.length > 0 ? { status: "failed", detail: `got ${state.actions.join(", ")} so far; ${filled.detail}` } : filled;
   delete state.lastRefusal;
   state.actions.push(`filled a bucket with ${liquid}`);

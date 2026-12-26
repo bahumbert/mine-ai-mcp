@@ -32,7 +32,7 @@ interface Setup {
 async function asking(t: Scope, { known = ["Theo", "Bruno"], partner = "Theo", extra = {}, before }: Setup = {}) {
   const board = new TradeBoard();
   const declined: string[] = [];
-  const peer = (name: string): BoardPeer => ({ offerAccepted: async () => {}, offerDeclined: async (id) => { declined.push(`${name} ${id}`); }, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} });
+  const peer = (name: string): BoardPeer => ({ offerAccepted: async () => {}, offerDeclined: async (id) => { declined.push(`${name} ${id}`); }, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {}, askAnswered: async () => {} });
   board.join("Theo", peer("Theo"));
   board.join("Bruno", peer("Bruno"));
   const bot = await failedIronObjective(t, { tradeBoard: board, otherAgents: others("Theo", "Bruno"), ...extra }, 30, [{ username: "Bruno", position: PLACE_OF_BRUNO }]);

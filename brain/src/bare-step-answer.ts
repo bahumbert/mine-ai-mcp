@@ -1,5 +1,16 @@
-// Reads a bare `{ done }` or `{ give_up }` written inside a work reply's "step", shared by the brain and the benches.
+// Reads what a work reply wrote inside its "step": a bare `{ done }` or `{ give_up }`, and a line (`say`); shared by the brain and the benches.
 import { z } from "zod";
+
+/**
+ * The line a model put inside its "step" (bench 2026-12-24, gemma4:12b: a deciding hit's answer carried it there in 11
+ * of 13 unwarned fights, and the strict step schema refused the whole reply). A plain object with a string `say` gives
+ * that object without the key and the line, a blank one too; any other input comes back unchanged, with no `say`.
+ */
+export function splitNestedSay(step: unknown): { readonly step: unknown; readonly say?: string } {
+  if (typeof step !== "object" || step === null || Array.isArray(step) || !("say" in step) || typeof step.say !== "string") return { step };
+  const { say, ...rest } = step;
+  return { step: rest, say };
+}
 
 /**
  * A "step" that is a bare answer, not a step: exactly `{ done }` or `{ give_up }` with only that text (bench 2026-12-19

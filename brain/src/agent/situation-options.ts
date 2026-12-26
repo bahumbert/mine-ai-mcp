@@ -8,7 +8,7 @@ import { homeLayout, type HomeLayout } from "../shelter/home-shelter.ts";
 import { homeOccupant } from "../shelter/home-shut.ts";
 import { goHomeCell, homeShelterOption, shutsNightOut } from "./shut-in-menu.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
-import { riskScore, type Boldness, type CautionDraw } from "../../../src/world/risk-score.ts";
+import { BOLDNESS, BOLDNESS_SETTING, riskScore, type BoldnessValue, type CautionDraw, wordsOr } from "../../../src/world/risk-score.ts";
 export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -35,7 +35,13 @@ export const HOME_WALK_BLOCKS_PER_SECOND = 3.08;
 export const HOME_CLOSE_MIN_SECONDS = 30;
 export const HOME_CLOSE_SECONDS_PER_SCORE = 10;
 export const HOME_CLOSE_MAX_SECONDS = 60;
-export const nightScore = (boldness: Boldness, snapshot: BotSnapshot): number => riskScore(boldness, snapshot.combat?.exposure);
+export const nightScore = (boldness: BoldnessValue, snapshot: BotSnapshot): number => riskScore(boldness, snapshot.combat?.exposure);
+
+/** The first part of the Weigh line: a word with the five words it can be, a number with the scale's two ends (spec 2026-12-23-temperament-words section 5). */
+export function weighBoldness(boldness: BoldnessValue): string {
+  if (typeof boldness === "string") return `boldness ${boldness} (${wordsOr(BOLDNESS)})`;
+  return `boldness ${boldness} on a scale from ${BOLDNESS_SETTING.min} (${BOLDNESS[0]}) to ${BOLDNESS_SETTING.max} (${BOLDNESS[BOLDNESS.length - 1]})`;
+}
 const round1 = (value: number): number => Math.round(10 * value) / 10;
 /** The farthest straight distance (blocks) that still counts as a close home at this night score (plan Task 6). */
 export const homeCloseBlocks = (score: number): number =>
@@ -98,7 +104,7 @@ export interface HomeCheck {
 
 interface HiddenWalk { readonly at: number; readonly option: SituationOption }
 
-export type SituationCaution = CautionDraw & { readonly boldness: Boldness; readonly exposure: number | null };
+export type SituationCaution = CautionDraw & { readonly boldness: BoldnessValue; readonly exposure: number | null };
 
 export interface SituationViewInput {
   readonly caution?: SituationCaution;
@@ -112,7 +118,7 @@ export interface SituationViewInput {
   /** The fight reflex's current view; absent or malformed, the reflex option is not offered. */
   readonly combatStance?: CombatStanceView;
   readonly skills: readonly SkillName[];
-  readonly boldness: Boldness;
+  readonly boldness: BoldnessValue;
   /** The top ordinary work's objective (situations skipped): whose work. */
   readonly ordinary: Objective | null;
   readonly deaths: { readonly total: number; readonly atNight: number };
@@ -210,7 +216,7 @@ export function withPlainDig(view: SituationView, plainHidden: string | null = v
 }
 
 /** Whether a home at this straight distance is close at the night score: the one test of the menu and the goal prompt's door line. */
-const homeIsClose = (distance: number, boldness: Boldness, snapshot: BotSnapshot): boolean => Math.round(distance) <= homeCloseBlocks(nightScore(boldness, snapshot));
+const homeIsClose = (distance: number, boldness: BoldnessValue, snapshot: BotSnapshot): boolean => Math.round(distance) <= homeCloseBlocks(nightScore(boldness, snapshot));
 
 /** The room and doorway of a small home with no door hung that stands in this dimension, from its template; else null. */
 export function openHomeLayout(house: NonNullable<KnownPlace["house"]>, dimension: string): HomeLayout | null {
@@ -224,7 +230,7 @@ export function openHomeLayout(house: NonNullable<KnownPlace["house"]>, dimensio
  * The small home the shelter step can mean tonight, hung or not: the home record's house (the only one the step reads)
  * when it is a small home, the nearest own house and close; else null.
  */
-function closeSmallHome(places: readonly KnownPlace[], snapshot: BotSnapshot, boldness: Boldness): { readonly layout: HomeLayout; readonly hung: boolean } | null {
+function closeSmallHome(places: readonly KnownPlace[], snapshot: BotSnapshot, boldness: BoldnessValue): { readonly layout: HomeLayout; readonly hung: boolean } | null {
   const record = places.find((place) => place.home === true && place.house !== undefined)?.house;
   const layout = record === undefined ? null : openHomeLayout({ ...record, hung: false }, snapshot.dimension);
   const nearest = nearestOwnHome(places, snapshot);
@@ -237,7 +243,7 @@ function closeSmallHome(places: readonly KnownPlace[], snapshot: BotSnapshot, bo
  * doorway (spec 2026-12-24-small-homes D2a "The offer"). The caller has read the door cell and found no door, so the
  * record's `hung` is not asked; its walls and doorway are `shutRefusal`'s to check, as for the night menu.
  */
-export function shutInLayout(places: readonly KnownPlace[], snapshot: BotSnapshot, boldness: Boldness): HomeLayout | null {
+export function shutInLayout(places: readonly KnownPlace[], snapshot: BotSnapshot, boldness: BoldnessValue): HomeLayout | null {
   const home = closeSmallHome(places, snapshot, boldness);
   return home === null || homeOccupant(home.layout, snapshot) !== null ? null : home.layout;
 }
@@ -534,12 +540,14 @@ function besideList(near: readonly string[]): string {
 }
 
 /**
- * The facts of a hit (spec D7): who hit, how, the hostiles beside, the health, the attacker's relation and the fight the
- * bot is in. `kept` are those a prompt cut to its floor still shows: who hit and how, the hostiles beside and the relation.
+ * The facts of a hit (spec D7): who hit, how, how often inside the count window, the hostiles beside, the health, the
+ * attacker's relation and the fight the bot is in. `kept` are those a prompt cut to its floor still shows: who hit and how,
+ * the count, the hostiles beside and the relation.
  */
 function hitFacts(hit: HitFact | undefined, snapshot: BotSnapshot): Pick<SituationView, "facts" | "kept"> {
   if (hit === undefined) return { facts: [], kept: [] };
   const attack = [`${hit.attacker} hit you (${hit.kind ?? "unknown"}${hit.direct === null ? "" : `, by ${hit.direct}`})`];
+  if (hit.hits > 0) attack.push(`${hit.attacker} has hit you ${hit.hits} ${hit.hits === 1 ? "time" : "times"} in the last ${hit.minutes} minutes`);
   if (hit.near.length > 0) attack.push(`${besideList(hit.near)} ${hit.near.length === 1 ? "was" : "were"} beside you`);
   const health = `your health ${Number(snapshot.health.toFixed(1))}/20`;
   const relation = hit.relation === null ? [] : [hit.relation];
@@ -569,7 +577,7 @@ export function situationView(input: SituationViewInput): SituationView {
   const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
   const menu = options(input, hearing);
   const { facts, kept } = info.kind === "hit" ? hitFacts(info.hit, snapshot) : { facts: eventFacts(input, menu), kept: [] };
-  const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
+  const weigh = [weighBoldness(input.boldness), gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const reflex = fightReflexOption(input);
   const hidden = menu.withheld.map(({ text }) => text);
   return { facts, kept, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), ...menu.tried, ...(menu.homeCheck === undefined ? {} : { homeCheck: menu.homeCheck }), home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };

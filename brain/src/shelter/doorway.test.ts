@@ -321,6 +321,14 @@ test("a refused dig or walk to the doorway leaves the step to run; a cancel or a
   }
 });
 
+test("a fight stopped while the doorway is dug says it landed no hit: no first strike is counted for it", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const r = shut();
+  intercept(r, (tool) => (tool === "raw_action" ? cut() : null));
+  assert.deepEqual(await doStep(clock, r, stepSchema.parse({ skill: "fight_player", player: "Bob" })), { status: "stopped", hitsLanded: 0 });
+  assert.deepEqual(r.runtime.submitted, [], "the fight did not run");
+});
+
 test("standing in the doorway with the upper cell closed: the step opens it", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const r = homeRig();

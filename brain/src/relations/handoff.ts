@@ -137,16 +137,18 @@ async function withLastAction<T>(body: Body, run: () => Promise<T>): Promise<{ r
  * Takes what is short from the bot's own near chests, then runs `get_items` once for the rest (crafts or gathers it, as any
  * fetch), both bounded by the pay-back time left on the wall clock; null when nothing was short afterwards, else the failure
  * that says what is still lacking and what the fetch said: the items are gone, or the reflex had the body at the fetch's last
- * action and the give is taken again.
+ * action and the give is taken again. Each action of it that brings items tells the trades so (`takingOut`).
  */
-async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], getBackMs: number, walksOn: boolean): Promise<SkillResult | null> {
+async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], back: GetBack, walksOn: boolean): Promise<SkillResult | null> {
+  const { getBackMs } = back;
   const timeout = timeoutSignal(getBackMs);
   const bounded = { ...context, signal: AbortSignal.any([context.signal, timeout]) };
   const asked = (of: readonly Short[]): ItemCount[] => of.map(({ item, lacking }) => ({ item, count: lacking }));
   const { value: fetched, last } = await withLastAction(context.body, async () => {
     await fetchFromOwnChests(bounded, partner, asked(short), walksOn);
     const rest = await shortOf(context, partner, short);
-    return rest.length === 0 ? null : runStep({ skill: "get_items", items: asked(rest) }, bounded);
+    if (rest.length === 0) return null;
+    return bounded.signal.aborted ? { status: "stopped" } : runStep({ skill: "get_items", items: asked(rest) }, bounded);
   });
   if (fetched === null) return null;
   const still = await shortOf(context, partner, short);
@@ -320,7 +322,7 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
   const short = await shortOf(context, partner, left);
   if (short.length > 0) {
     // Not before the first look: a give that is not short never fetches. Once only, and only while the trade is open.
-    const lacking: SkillResult | null = back === undefined ? { status: "failed", detail: `I no longer carry ${sideText(short)}`, reason: "items_gone" } : await getBackShort(context, partner, short, back.getBackMs, (witness?.walk?.spot() ?? null) !== null);
+    const lacking: SkillResult | null = back === undefined ? { status: "failed", detail: `I no longer carry ${sideText(short)}`, reason: "items_gone" } : await getBackShort(context, partner, short, back, (witness?.walk?.spot() ?? null) !== null);
     if (context.signal.aborted) return { status: "stopped" };
     if (lacking !== null) return lacking;
   }

@@ -33,6 +33,12 @@ test("parseStatus keeps every hostile the runtime lists with its place: the mob 
   assert.equal(parseStatus(statusReply()).hostiles, undefined, "an older runtime sends none");
 });
 
+test("parseStatus keeps the dropped items lying around, and leaves them unset when the runtime lists none", () => {
+  const droppedItems = [{ name: "cobblestone", count: 64, distance: 1.5, position: { x: 1, y: 64, z: 1 } }];
+  assert.deepEqual(parseStatus(statusReply({ nearby: { players: [], mobs: [], droppedItems } })).droppedItems, [{ name: "cobblestone", count: 64, distance: 1.5 }]);
+  assert.equal(parseStatus(statusReply()).droppedItems, undefined);
+});
+
 test("parseStatus names what is in the bot's hands: the held stack and the off-hand one, nothing else", () => {
   const stack = (name: string, location: string, held: boolean) => ({ slot: 0, location, name, count: 1, held, durability: null, families: [] });
   const stacks = [stack("stone", "main", false), stack("wheat", "hotbar", true), stack("carrot", "off-hand", false)];

@@ -19,7 +19,7 @@ interface Inner {
   relations: { trades: { onDecision(d: unknown, speaker: string, snapshot: BotSnapshot, seen: unknown): Promise<unknown>; onItsWay(id: string, by: string): Promise<void> } };
 }
 
-const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} };
+const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {}, askAnswered: async () => {} };
 const NIGHT = { phase: "night" as const, minutesUntilChange: 9, timeOfDay: 13_500 };
 
 /** Ayla with Theo online and out of sight; a walk goes on until it is cancelled. */
@@ -46,7 +46,7 @@ function trader(t: Scope, o: { readonly night?: boolean } = {}) {
   return { runtime, board, events, inner, deal, handoffRuns, situationWork, handoffWork, situationEvents, ...bot };
 }
 
-const HIT = { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null };
+const HIT = { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null, hits: 1, minutes: 10 };
 const ROWS: readonly { readonly info: SituationInfo; readonly night: boolean; readonly step: Step }[] = [
   { info: { kind: "night", cause: "Night has just fallen", raisedAt: 0 }, night: true, step: { skill: "dig_shelter" } },
   { info: { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: HIT }, night: false, step: { skill: "go_to", x: 5, z: 5 } },

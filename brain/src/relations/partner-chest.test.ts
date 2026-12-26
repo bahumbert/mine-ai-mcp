@@ -227,6 +227,60 @@ test("a stop during the walk to the chest drops the give, still due, with nothin
   assert.deepEqual(ayla.trade().received, []);
 });
 
+test("a fetch the body went down in is still the running one: the agent takes it up again, no second one is asked for", async () => {
+  const { ayla, run } = await walkedOff([chestAt(60)]);
+  await run();
+  await ayla.tick();
+  await handsOver(ayla);
+  await ayla.tick();
+  const [fetch] = fetchOf(ayla.handoffs);
+  const status = ayla.runtime.status;
+  ayla.runtime.status = async () => { throw new BodyDown(null, new Error("the runtime is down")); };
+  await assert.rejects(ayla.relations.runHandoff(fetch!, ayla.context()), BodyDown);
+  ayla.runtime.status = status;
+  ayla.clock.now += 30_000;
+  await ayla.tick();
+  assert.equal(fetchOf(ayla.handoffs).length, 1, "it stands on the agent's stack yet");
+  assert.equal((await ayla.relations.runHandoff(fetch!, ayla.context())).outcome, "done");
+  ayla.clock.now += 30_000;
+  await ayla.tick();
+  assert.equal(fetchOf(ayla.handoffs).length, 1, "fetched: over");
+});
+
+/** Ayla, whose hand-off of `kind` gets items out of her own chest (Finn's 8 bread, or the 4 logs she owes him), while Theo beside her owes her the same item and pays `paid` of it meanwhile; what Theo's trade then counts as received. */
+async function paidDuring(kind: "fetch" | "give", paid: number): Promise<{ readonly end: string; readonly received: readonly ItemCount[] }> {
+  const { ayla, run } = await walkedOff([chestAt(60)]);
+  await run();
+  await ayla.tick();
+  if (kind === "fetch") await handsOver(ayla);
+  await ayla.tick();
+  const handoff = ayla.handoffs.find((h) => h.kind === kind)!;
+  const own = kind === "fetch" ? { item: "bread", count: 8 } : { item: "oak_log", count: 4 };
+  const { runtime, relations } = ayla;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 5 }], players: [{ username: "Theo", position: { x: 88, y: 64, z: 0 } }, { username: "Finn", position: { x: 88, y: 64, z: 2 } }] };
+  if (kind === "give") runtime.containers = [chestAt(60, { usedSlots: 1, items: [own] })];
+  await relations.trades.onDecision({ action: "accept", give: [{ item: "cobblestone", count: 5 }], get: [{ item: own.item, count: 10 }], first: "them" }, "Theo", runtime.snapshot);
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "oak_log", dropped: 4 }], recipient: { collected: true, collectedCount: 4 }, effect: () => runtime.addItem("oak_log", -4) });
+  await ayla.tick();
+  const take = runtime.succeedEffects.use_container!;
+  const status = runtime.status.bind(runtime);
+  let seen = false;
+  runtime.succeedEffects.use_container = (input) => { take(input); if (paid > 0) runtime.addItem(own.item, paid); seen = true; };
+  runtime.status = async () => { if (seen) { seen = false; await ayla.tick(); } return status(); }; // a tick reads the bag before the hand-off does
+  const end = await relations.runHandoff(handoff, ayla.context());
+  await ayla.tick();
+  await ayla.tick();
+  return { end: end.outcome, received: relations.book.get("Theo")?.trades.at(-1)?.received ?? [] };
+}
+
+for (const kind of ["fetch", "give"] as const) {
+  const item = kind === "fetch" ? "bread" : "oak_log";
+  test(`what a ${kind} takes out of her own chest pays no trade that is owed the same item; what the partner of that trade pays meanwhile does`, async () => {
+    assert.deepEqual(await paidDuring(kind, 0), { end: "done", received: [] });
+    assert.deepEqual(await paidDuring(kind, 5), { end: "done", received: [{ item, count: 5 }] });
+  });
+}
+
 type Ayla = ReturnType<typeof character>;
 
 /** Finn's bread lies in Ayla's chest, her own side is given, and her fetch is on her stack. */

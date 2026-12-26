@@ -1,7 +1,7 @@
 /** One character's conversation controller: the gates for opening a talk, its record and how it ends (spec 2026-10-18-conversations-design). */
 import { namesWord } from "../llm-mind.ts";
 import type { ChatLine, ConversationFacts, Nearby, OpeningDecision, OpeningInput } from "../mind.ts";
-import { placedLine } from "../relations/places.ts";
+import { placedLine, withoutAnyPlaceSaid } from "../relations/places.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { wordsCarryAnyDistance } from "../words-carry.ts";
@@ -356,8 +356,9 @@ export class ConversationController {
     lineSaid(c, now);
     const said = this.deps.speak(line.text, to, null, calling && this.deps.localized === true, line.place);
     const asked = (decision.asksOf ?? []).filter((name) => to.some((heard) => same(heard, name)));
-    // Stamped when the line is sent, not when it is decided: a line heard while it was typed is no answer. A say that failed asks nothing.
-    if (asked.length > 0) void said.then(() => this.deps.relations?.asked(asked, decision.asksWhat ?? "something", o.snapshot), () => undefined);
+    // Stamped when the line is sent, not when it is decided: a line heard while it was typed is no answer. A say that failed asks nothing. Kept without its places: a bot's answer names it so.
+    const kept = to.some((name) => this.wordsCarryTo(name)) ? withoutAnyPlaceSaid(decision.say) : decision.say;
+    if (asked.length > 0) void said.then(() => this.deps.relations?.asked(asked, decision.asksWhat ?? "something", o.snapshot, kept), () => undefined);
     if (o.intent !== undefined && partner !== null) this.askedAt.set(partner.toLowerCase(), now);
     this.journal("opened", c, { conversationKind: kind, topic: c.topic, planned: c.planned });
     return true;

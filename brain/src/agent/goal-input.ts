@@ -8,7 +8,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts";
 import { houseMaterials, houseTradeNeeds, type DrawPull } from "./house-trade-needs.ts";
 import { caringFor, opportunitiesFor, type OpportunitySource } from "./house-opportunities.ts";
-import { reservedKinds } from "./step-runner.ts";
+import { reservedKinds } from "./reserved-kinds.ts";
 import { answeringItems } from "./trade-held-back.ts";
 import type { GoalTrade } from "./trade-work.ts";
 

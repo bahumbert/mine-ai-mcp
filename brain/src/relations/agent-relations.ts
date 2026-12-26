@@ -1,9 +1,9 @@
 // What an agent holds for relations: the book (saved as notes), the trade controller, and the calls the agent makes into them.
 import type { Body } from "../body.ts";
-import { orderRefusalNote } from "../chat-reply-checks.ts";
+import { orderRefusalNote, takesNothingNew } from "../chat-reply-checks.ts";
 import type { ConversationRelations } from "../conversation/controller.ts";
 import { manhattan } from "../conversation/state.ts";
-import { monotonicClock, positionOf, realClock, type Clock } from "../conversation/socialise.ts";
+import { positionOf, realClock, type Clock } from "../conversation/socialise.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { memoryNote, relationContextPrefix, relationNotesQuery, type Memory, type Recalled } from "../memory.ts";
 import type { ChatDecision, ChatInput, Mind, TradeDecision } from "../mind.ts";
@@ -11,6 +11,7 @@ import { lineFactsOf } from "../model-lanes.ts";
 import { alwaysObeys } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { BotRuntime, BotSnapshot, HurtBy, Position } from "../runtime-client.ts";
+import type { CombatEvent } from "../runtime-events.ts";
 import type { SkillContext } from "../skills.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { answerAsk } from "./ask-all.ts";
@@ -18,21 +19,23 @@ import type { BoardAsk, BoardOffer, TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
 import { judgedSwap, resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade, type SwapJudge } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
-import { awaitPayment, partnerWitness, type MeetingHost } from "./partner-meeting.ts";
-import { GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd, thrownEnd } from "./handoff.ts";
+import { Fights } from "./fights.ts";
+import type { Handoff, HandoffEnd } from "./handoff.ts";
+import { type HandoffRun, HandoffRunner, type KeptStock } from "./handoff-run.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { NO_STOCK, ownChestsLines, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { ownChestFor } from "./partner-chest.ts";
 import { badErrandNote, notObeyingLine, offerGiver, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
-import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
+import { expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
 import { wordsCarryAnyDistance } from "../words-carry.ts";
 import { type DecisionSeen, reachedBy } from "./checks.ts";
+import { orderTaken, stockGiven } from "./asking-cost.ts";
 import { distanceSentence } from "./places.ts";
-import { newRelation } from "./record.ts";
-import { drifted, newScoredRows, scoringOf, withHurt } from "./score.ts";
-import { overWords } from "./trade.ts";
-import type { ItemCount, Relation, RelationEvent, TradeEvent } from "./types.ts";
+import { newRelation, scoredUpdate } from "./record.ts";
+import { drifted, scoringOf } from "./score.ts";
+import { isOpen } from "./trade.ts";
+import { MINUTE_MS, type RelationEvent, type TradeEvent } from "./types.ts";
 
 /** With only a player's window open (no trade), the tick runs this often at most: it only watches for a payment tossed before the deal. */
 const WATCH_LOOK_MS = 2_000;
@@ -51,14 +54,6 @@ export interface HandMark {
 }
 
 export type LookAnswer = "ticked" | "busy_wait" | "idle";
-
-/** What the agent tells of the hand-off it runs. */
-export interface HandoffRun {
-  /** What a toss and its credit run under: a stop of the hand-off's own signal waits for them. */
-  readonly finishing?: AbortSignal;
-  /** Whether a stopped hand-off stays on the agent's stack, to be taken up again. */
-  readonly keptBelow?: () => boolean;
-}
 
 export interface AgentRelationsDeps {
   readonly persona: Persona;
@@ -111,16 +106,22 @@ export class AgentRelations {
   private readonly moods: ObeyMoods;
   /** The asks to anyone read already: each is answered once. */
   private readonly asksRead = new WeakSet<BoardAsk>();
+  private readonly fights: Fights;
+  private readonly handoffs: HandoffRunner;
+  /** The gift trades whose stock was charged already (asking-cost.ts `stockGiven`): one charge per trade. */
+  private readonly chargedTrades = new Set<string>();
 
   constructor(private readonly deps: AgentRelationsDeps) {
     const { persona, log } = deps;
     this.moods = new ObeyMoods(persona.settings.relations.obey);
     this.book = new RelationBook({ save: (memory) => this.queue(() => this.saveNote(memory)), remove: (context) => this.queue(() => this.forgetNotes(context)), now: () => this.now(), log, scoring: scoringOf(persona.settings.relations) });
+    this.fights = new Fights({ book: this.book, journal: deps.journal, log, now: () => this.now() });
     this.trades = new TradeController({
-      self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => Date.now(),
+      self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => this.now(),
       takeHandoff: deps.takeHandoff, journal: deps.journal, log, anyDistance: (name) => this.reachesAnyDistance(name), told: (name) => this.toldPlaceOf(name), ...(deps.board !== undefined && { board: deps.board }),
       ownChest: (from) => ownChestFor(deps.runtime, persona.username, from),
     });
+    this.handoffs = new HandoffRunner({ trades: this.trades, persona, log, stockGiven: (...of) => void this.stockGiven(...of), ...(deps.board !== undefined && { board: deps.board }), ...(deps.clock !== undefined && { clock: deps.clock }) });
   }
 
   /** Whether a trade reaches `name` at any distance, as words do ({@link wordsCarryAnyDistance}): read by the trades, the chat block and who can be asked. */
@@ -163,7 +164,6 @@ export class AgentRelations {
     const refusing = refused === null ? "" : notObeyingLine(speaker, refused.current);
     if (refused !== null) this.deps.log(`${speaker}'s requests are turned down for now: rated ${Math.round(refused.current)}, chance ${Math.round(refused.mood.chance * 100)} %, rolled no`);
     const offer = this.offerToRead(speaker);
-    const seenOfferId = offer?.id;
     const { near, far } = stock ?? NO_STOCK;
     // What an own chest holds is not lacking: it is fetched, not traded for.
     const lacks = this.deps.lacks(withStored(snapshot.inventory, [...near, ...far]));
@@ -180,7 +180,7 @@ export class AgentRelations {
     return {
       block: [this.trades.block(partners, lacks, snapshot), chests, shownOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
       standing: [this.trades.block([speaker], []), chests].filter((part) => part !== "").join("\n"),
-      tradeOn: true, requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(seenOfferId !== undefined && { seenOfferId }),
+      tradeOn: true, ...(this.swapOpenWith(speaker) && { swapOpen: true as const }), ...(refused !== null && { refuses: true as const, ...(this.tradeOpenWith(speaker) !== null && { tradeOpen: true as const }) }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(offer !== undefined && { seenOfferId: offer.id }),
     };
   }
 
@@ -197,6 +197,14 @@ export class AgentRelations {
     return this.trades.holdings.noted();
   }
 
+  /** Whether something of mine rides on a trade or board offer open with the speaker; a gift they owe me is none. */
+  private swapOpenWith(speaker: string): boolean {
+    const { board, persona } = this.deps;
+    return this.book.trades().some((t) => isOpen(t) && same(t.partner, speaker) && t.give.length > 0)
+      // An offer's sides are its proposer's: theirs asks of me in `get`, mine in `give`.
+      || (board?.offerFrom(speaker, persona.username)?.get.length ?? 0) > 0 || (board?.offerFrom(persona.username, speaker)?.give.length ?? 0) > 0;
+  }
+
   /** Whether the speaker's orders are taken now: the stored roll while it holds, else a new one on the drifted score (the first impression for a stranger). */
   private rollFor(speaker: string): { readonly mood: ObeyMood; readonly current: number } {
     const current = this.rating(speaker);
@@ -207,7 +215,21 @@ export class AgentRelations {
   rating(speaker: string): number {
     const now = this.now();
     const { temperament } = this.book.scoring;
-    return drifted(this.book.get(speaker) ?? newRelation(speaker, now, temperament.firstImpression), now, temperament).score;
+    return drifted(this.book.get(speaker) ?? newRelation(speaker, now, temperament.defaultOpinion), now, temperament).score;
+  }
+
+  /** The character followed an order from `speaker`: its cost is written to their score and journaled; the number is the change (0 for a trusted speaker). */
+  orderTaken(speaker: string): number {
+    return orderTaken(this.askingDeps(), speaker);
+  }
+
+  /** The character gave stock to `partner`: its cost by `share` of the stock, journaled (asking-cost.ts); the number is the change. */
+  stockGiven(partner: string, share: number, what: string, tradeId?: string): number {
+    return stockGiven(this.askingDeps(), partner, share, what, tradeId);
+  }
+
+  private askingDeps() {
+    return { book: this.book, persona: this.deps.persona, journal: this.deps.journal, clock: { now: () => this.now() }, log: this.deps.log, chargedTrades: this.chargedTrades };
   }
 
   /** The proposal of theirs a chat call with them shows me: open on the board, and no yes to my ask to anyone (it carries a place), which is for the pick alone. */
@@ -307,16 +329,18 @@ export class AgentRelations {
 
   /**
    * The reply with the swap its order goes to make with someone else judged, as a swap with the speaker is: one the
-   * character finds bad for itself goes back once, and the second answer stands.
+   * character finds bad for itself goes back once, and the second answer stands. Not judged: the order of a speaker the
+   * roll turned down (it is refused as it is), and one she already took.
    */
   async withErrandJudged(decision: ChatDecision, input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
     const { errand } = decision;
-    if (errand === undefined) return decision;
+    if (errand === undefined || input.relations?.refuses === true || takesNothingNew(decision, input)) return decision;
     const { log, mind } = this.deps;
     const judged = await judgedSwap(errand, input.snapshot, { judge: this.swapJudge(input, signal), log, signal });
     if (judged?.verdict !== "bad") return decision;
     const block = `${input.relations?.block ?? ""}\n\n${badErrandNote(input.message.username, errand, judged)}`;
-    return mind.chat({ ...input, relations: { tradeOn: true, ...input.relations, block } }, signal);
+    // The goods of this swap are its payment: marked open, so the second answer's gift question does not take them for a gift.
+    return mind.chat({ ...input, relations: { tradeOn: true, ...input.relations, swapOpen: true, block } }, signal);
   }
 
   /** How the character judges a swap in the reply to this line. */
@@ -353,31 +377,33 @@ export class AgentRelations {
     const mine = decision.myRequest;
     if (mine === undefined) return;
     const before = this.book.get(speaker);
-    if (before === null || before.requests[mine.n - 1] === undefined) return void this.deps.log(`my_request ${mine.n} (${mine.answer}) from ${speaker} names no open request: ignored`);
-    await this.scoredUpdate(speaker, (r) => answerRequest(r, mine.n, mine.answer, this.now(), this.book.scoring))
+    const codeWindow = this.book.scoring.score.requestAnswerMinutes * MINUTE_MS;
+    if (before === null || !modelAnswerCounts(before, mine.n, mine.answer, this.trades.codeClosedSince(speaker, this.now() - codeWindow))) {
+      return void this.deps.log(`my_request ${mine.n} (${mine.answer}) from ${speaker} names no open request, or code answered it or closed another of my requests to them just before: ignored`);
+    }
+    await scoredUpdate(this.book, speaker, (r) => answerRequest(r, mine.n, mine.answer, this.now(), this.book.scoring), this.deps.journal)
       .catch((error: unknown) => this.deps.log(`could not note ${speaker}'s answer to my request: ${String(error)}`));
   }
 
-  /** One book update that journals a row for each event it added, and only those (rows are told apart inside the update, so a change queued by another writer is not counted twice). */
-  private async scoredUpdate(partner: string, change: (r: Relation) => Relation): Promise<void> {
-    let rows: RelationEvent[] = [];
-    await this.book.update(partner, (r) => {
-      const next = change(r);
-      rows = newScoredRows(r, next);
-      return next;
-    });
-    for (const row of rows) this.deps.journal(row);
+  /** The ask of the other bot of this brain `asker`, in the line I heard as `heard`, is answered: the board tells the asker, which scores it in its own record of me. `what`: my words for the order I agreed to. */
+  askAnswered(asker: string, heard: string, answer: RequestAnswer, what?: string): void {
+    void this.deps.board?.askAnswered(asker, this.deps.persona.username, heard, answer, what);
   }
 
-  /** My own line asked these characters for something: each becomes an open request (heard, or not, when it was said). */
-  asked(names: readonly string[], what: string, whisperTo: string | null, snapshot: BotSnapshot): void {
+  /** Whether `name` is a character of this brain: what its code agreed to stays open until its code reports the end. */
+  private onBoard(name: string): boolean {
+    return this.deps.board?.isLocal(name) === true;
+  }
+
+  /** My own line `line` asked these characters for something: each becomes an open request (heard, or not, when it was said). */
+  asked(names: readonly string[], what: string, whisperTo: string | null, snapshot: BotSnapshot, line?: string): void {
     const now = this.now();
     for (const name of names) {
       const online = snapshot.players.find((p) => same(p.username, name));
       const known = this.book.get(name);
       if (same(name, this.deps.persona.username) || (online === undefined && known === null)) continue;
       const heard = online !== undefined && ((whisperTo !== null && same(whisperTo, name)) || (online.position !== null && manhattan(online.position, snapshot.position) <= this.deps.hearingRange));
-      void this.book.update(online?.username ?? known?.partner ?? name, (r) => openRequest(r, what, now, heard)).catch((error: unknown) => this.deps.log(`could not note my request to ${name}: ${String(error)}`));
+      void this.book.update(online?.username ?? known?.partner ?? name, (r) => openRequest(r, what, now, heard, { doerOnBoard: this.onBoard(name), ...(line !== undefined && { line }) })).catch((error: unknown) => this.deps.log(`could not note my request to ${name}: ${String(error)}`));
     }
   }
 
@@ -388,11 +414,29 @@ export class AgentRelations {
     void this.book.update(name, (r) => heardFrom(r, at)).catch((error: unknown) => this.deps.log(`could not note a line from ${name} against my requests: ${String(error)}`));
   }
 
-  /** A player hit me: it scores as a `hurt` unless this attacker's last hit is inside the debounce window (decided inside the update, so two hits in one tick score once). */
+  /** A player hit me (`Fights.hurt`). */
   hurt(h: HurtBy): Promise<void> {
-    const now = this.now();
-    return this.scoredUpdate(h.attacker, (r) => withHurt(r, h.direct, now, this.book.scoring))
-      .catch((error: unknown) => this.deps.log(`could not note the hit by ${h.attacker}: ${String(error)}`));
+    return this.fights.hurt(h);
+  }
+
+  /** The hits, deaths and fight ends of one read, called at every read (`Fights.combat`). */
+  combat(events: readonly CombatEvent[]): Promise<void> {
+    return this.fights.combat(events);
+  }
+
+  /** My fight with this partner begins (`Fights.struckFirst`). */
+  struckFirst(partner: string): Promise<void> {
+    return this.fights.struckFirst(partner);
+  }
+
+  /** My fight with them ended with no hit landed (`Fights.strikeMissed`). */
+  strikeMissed(partner: string): Promise<void> {
+    return this.fights.strikeMissed(partner);
+  }
+
+  /** How many times this partner hit me inside the count window, now. */
+  recentHits(partner: string): number {
+    return this.fights.recentHits(partner);
   }
 
   /** Requests that ran out are closed and the ignored ones score, as the clock says (no model call, no brain tick needed). */
@@ -403,13 +447,13 @@ export class AgentRelations {
     const now = this.now();
     const { requestAnswerMinutes } = this.book.scoring.score;
     for (const r of this.book.records()) {
-      const o = { waiting: this.deps.waitingFrom(r.partner), offline: !this.deps.isOnline(r.partner) };
+      const o = { waiting: this.deps.waitingFrom(r.partner), offline: !this.deps.isOnline(r.partner), doerOnBoard: this.onBoard(r.partner) };
       if (expireRequests(r, now, requestAnswerMinutes, o).relation === r) continue;
-      void this.scoredUpdate(r.partner, (current) => {
+      void scoredUpdate(this.book, r.partner, (current) => {
         // Read inside the update: a line queued before it may have marked a request heard since this look.
         for (const q of expireRequests(current, now, requestAnswerMinutes, o).heardDropped) this.deps.log(`request to ${r.partner} for ${q.what} dropped: they spoke since`);
         return withExpiredRequests(current, now, this.book.scoring, o);
-      })
+      }, this.deps.journal)
         .catch((error: unknown) => this.deps.log(`could not close my requests to ${r.partner}: ${String(error)}`));
     }
   }
@@ -424,7 +468,7 @@ export class AgentRelations {
     return {
       blocksFor: (names) => names.map((name) => ({ name, block: this.book.summaries([name], (id) => this.trades.giveProgress(id))[0] ?? "" })),
       openingLines: (names) => openingRelationLines(names.map((partner) => ({ partner, relation: this.book.get(partner) })), this.deps.lacks(), Date.now(), this.book.scoring),
-      asked: (names, what, snapshot) => this.asked(names, what, null, snapshot),
+      asked: (names, what, snapshot, line) => this.asked(names, what, null, snapshot, line),
       talked: (names) => names.forEach((name) => void this.book.update(name, (r) => ({ ...r, talkedAt: this.now() })).catch((error: unknown) => this.deps.log(`could not note a talk with ${name}: ${String(error)}`))),
       ended: (partners) => void this.trades.onConversationEnded(partners).catch((error: unknown) => this.deps.log(`could not note a conversation's judgments: ${String(error)}`)),
     };
@@ -494,84 +538,13 @@ export class AgentRelations {
   }
 
   /** Runs one hand-off and tells the controller how it ended. */
-  async runHandoff(h: Handoff, context: SkillContext, o: HandoffRun = {}): Promise<HandoffEnd> {
-    if (h.kind === "await") return awaitPayment(h.tradeId, h.partner, { ...context, ...this.ledgerFacts() }, this.meetingWith(h.partner));
-    if (h.kind === "fetch") return this.fetchLeft(h, context, o);
-    let end: HandoffEnd;
-    try {
-      // A give queued behind a long order may find its trade ended meanwhile (a deadline broke it): nothing is given.
-      const over = h.kind === "give" ? this.trades.closedAs(h.tradeId) : null;
-      if (h.kind === "give" && over !== null) {
-        this.trades.handoffSkipped(h.tradeId);
-        return { outcome: "failed", detail: `the trade with ${h.partner} is over (${over}): nothing given` };
-      }
-      // A give made outside this hand-off (another objective's give_item) counts: only what is left is given.
-      const left = h.kind === "give" ? this.trades.leftToGive(h.tradeId) ?? [] : h.items;
-      if (h.kind === "give" && left.length === 0) {
-        this.trades.handoffSkipped(h.tradeId);
-        return { outcome: "done", detail: "already handed over" };
-      }
-      const taken: ItemCount[] = [];
-      if (h.kind === "give") this.trades.giveRunning(h.tradeId, true);
-      const back = { getBackMs: Math.max(0, this.trades.payBackLeftMs(h.tradeId) - GIVE_ALLOWANCE_MS), stillDue: () => this.trades.closedAs(h.tradeId) === null, closed: this.trades.closing(h.tradeId) };
-      end = handoffOutcome(await runHandoff(this.handingOver(context), { ...h, items: left }, (credit) => taken.push(credit), back, this.witnessOf(h), o.finishing));
-      // What the partner took counts even when the rest was not taken: the retake gives only what is left.
-      if (taken.length > 0) await this.trades.tookInHandoff(h.tradeId, taken);
-    } catch (error) {
-      end = thrownEnd(error);
-    } finally {
-      this.trades.giveRunning(h.tradeId, false);
-    }
-    // A give set aside below a situation stays the agent's: it is not asked for again while it is kept.
-    if (end.outcome !== "dropped") await this.trades.handoffEnded(h.tradeId, end.outcome, end.detail);
-    else if (o.keptBelow?.() !== true) {
-      if (end.cut === true) this.trades.handoffCut(h.tradeId, end.detail);
-      else this.trades.handoffDropped(h.tradeId);
-    }
-    if (h.kind !== "give" || (end.walk !== true && end.outcome !== "not_there")) return end;
-    const said = end.detail.endsWith(".") ? end.detail : `${end.detail}.`;
-    return { outcome: end.outcome, detail: `${said} ${this.afterWalk(h.tradeId, h.partner, end.outcome === "not_there")}` };
-  }
+  runHandoff(h: Handoff, context: SkillContext, o: HandoffRun = {}): Promise<HandoffEnd> { return this.handoffs.run(h, context, o); }
 
-  /** The fetch of what a partner left in my chest: the trade counted it already, so only the fetch itself is told how it ended. */
-  private async fetchLeft(h: Extract<Handoff, { kind: "fetch" }>, context: SkillContext, { keptBelow }: HandoffRun): Promise<HandoffEnd> {
-    const end = await runHandoff(this.handingOver(context), h).then(handoffOutcome, thrownEnd);
-    // One kept below a situation stays the running one: it is taken up again there, or its going from the stack is seen.
-    if (end.outcome !== "dropped" || keptBelow?.() !== true) this.trades.fetchEnded(end.outcome);
-    return end;
-  }
+  /** The step runner's record of what was fetched for each player, which a gift's hand-off reads and uses up. */
+  keepStock(stock: KeptStock): void { this.handoffs.keepStock(stock); }
 
-  /** What a step's or a hand-off's context hears of the trade ledger and tells it: what my trades are owed, and what my own dug doorway gave back. */
-  ledgerFacts(): Required<Pick<SkillContext, "owed" | "dugBack">> {
-    return { owed: () => this.trades.owed(), dugBack: (items, carried) => this.trades.dugBack(items, carried) };
-  }
-
-  /** A give's or a fetch's context: it also tells what it takes out of a chest (a step's gains are its own by kind, `OwnWork`). */
-  private handingOver(context: SkillContext): SkillContext {
-    return { ...context, ...this.ledgerFacts(), takingOut: (asked, carried) => this.trades.takingOut(asked, carried) };
-  }
-
-  /** What is true next after a walk to a waiting partner failed or found nobody, once the controller counted it. */
-  private afterWalk(tradeId: string, partner: string, nobody: boolean): string {
-    const closed = this.trades.closedAs(tradeId);
-    if (closed !== null) return overWords(closed);
-    if (this.trades.leftToGive(tradeId) === null) return "Your side is given: nothing more to hand over.";
-    const busy = this.trades.partnerBusy(tradeId);
-    if (busy !== null) return `The trade stays: ${partner} ${busy}; your give is tried again by itself once they are free.`;
-    return `The trade stays: your give is tried again by itself${nobody ? ` once you see ${partner}` : ""}.`;
-  }
-
-  private meetingWith(partner: string): MeetingHost {
-    const { persona, board, clock = monotonicClock } = this.deps;
-    return { trades: this.trades, persona, clock, meeting: this.trades.walksTo(partner) ? board : undefined };
-  }
-
-  /** The partner's witness for a give ({@link partnerWitness}); undefined for a player. */
-  private witnessOf(h: Exclude<Handoff, { kind: "await" | "fetch" }>): PartnerWitness | undefined {
-    const { board, log } = this.deps;
-    if (h.kind !== "give" || board?.isLocal(h.partner) !== true) return undefined;
-    return partnerWitness(h, { ...this.meetingWith(h.partner), board, log });
-  }
+  /** What a step's or a hand-off's context hears of the trade ledger and tells it (`HandoffRunner.ledgerFacts`). */
+  ledgerFacts(): ReturnType<HandoffRunner["ledgerFacts"]> { return this.handoffs.ledgerFacts(); }
 
   private queue(step: () => Promise<void>): Promise<void> {
     this.writes = this.writes.then(step).catch((error: unknown) => this.deps.log(`could not write a relation note: ${String(error)}`));

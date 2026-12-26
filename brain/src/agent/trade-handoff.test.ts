@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
 import { newRelation, withTrade } from "../relations/record.ts";
 import { agreeTrade } from "../relations/trade.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { agentFor, bodyCalls, clockUntil, onClock, say, steveAt } from "./agent-fixtures.test.ts";
-import { ACCEPT, acquaintanceNotes, failedIronObjective, MIN, savedRelations, shutInSmallHome, smallHomeNote, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+import { ACCEPT, acquaintanceNotes, failedIronObjective, MIN, PREFS, savedRelations, shutInSmallHome, smallHomeNote, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 const OPENING = { open: true, to: ["Theo"], topic: "iron", length: "short", say: "Theo, I need iron: what do you want for it?" };
 /** The calls that move the body or dig with it, in order. */
@@ -319,4 +320,169 @@ test("a stop with a trade still stops", onClock(async (clock, t) => {
   await agent.handle(say("Theo", "Ayla, stop that, 5 iron_ingot for your 5 bread?"));
   await clockUntil(clock, () => runtime.cancelled.length >= 1);
   assert.ok(!takenObjectives(events).some((line) => line.startsWith("Theo:")), "a stop takes no order");
+}));
+
+// Stock that leaves costs the partner of a gift (spec 2026-12-23-relation-score-range section 9, plan a3 Task 14): the hand-off of a
+// gift journals stock_given by its share of the stock, once; a trade with something back costs nothing.
+const stockGivenRows = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "stock_given" ? [event] : []));
+
+/** The next drop of bread hands over `count` of it, all taken by the recipient. */
+function breadTaken(runtime: FakeRuntime, count: number): void {
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: count }], recipient: { collected: true, collectedCount: count }, effect: () => runtime.addItem("bread", -count) });
+}
+
+/** Ayla's persona with an empty trusted list: testPersona trusts everybody, and a trusted partner is never charged. */
+const NOBODY_TRUSTED = { settings: { ...testPersona().settings, safety: { trusted: [], untrustedWindowMinutes: 30 } } };
+
+test("a gift of 16 of the 16 bread held journals stock_given -4 for Theo once", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 16 }] };
+  breadTaken(runtime, 16);
+  const events: BrainEvent[] = [];
+  const { agent, chat } = agentFor(t, runtime, NOBODY_TRUSTED, { journal: (event) => events.push(event) });
+  chat.reply({ ...GIFT_ASKED, request: "give me 16 bread", trade: { ...GIFT_ASKED.trade, give: [{ item: "bread", count: 16 }] } });
+  await agent.handle(say("Theo", "Ayla, could you give me 16 bread?"));
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "drop_item"));
+  await clockUntil(clock, () => agent.activity === "idle");
+  assert.deepEqual(stockGivenRows(events).map((event) => [event.partner, event.delta, event.why]), [["Theo", -4, "you gave 16 bread"]]);
+}));
+
+test("a gift taken out of the bot's own chest costs as one out of the bag: the chest is its stock too", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  runtime.containers = [{ x: 5, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: 16 }], placedBy: "Ayla" }];
+  runtime.succeedEffects.use_container = () => runtime.addItem("bread", 16);
+  breadTaken(runtime, 16);
+  const events: BrainEvent[] = [];
+  const { agent, chat } = agentFor(t, runtime, NOBODY_TRUSTED, { journal: (event) => events.push(event) });
+  chat.reply(GIFT_OF_16);
+  await agent.handle(say("Theo", "Ayla, could you give me 16 bread?"));
+  await clockUntil(clock, () => gaveEvents(events).length === 1);
+  await clockUntil(clock, () => agent.activity === "idle");
+  assert.deepEqual(stockGivenRows(events).map((event) => [event.partner, event.delta, event.why]), [["Theo", -4, "you gave 16 bread"]]);
+}));
+
+test("a hand-off of a trade with something back journals no stock_given", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  breadTaken(runtime, 5);
+  const events: BrainEvent[] = [];
+  const { agent, chat } = agentFor(t, runtime, NOBODY_TRUSTED, { journal: (event) => events.push(event) });
+  chat.reply(ACCEPT);
+  await agent.handle(say("Theo", "Ayla, 5 iron_ingot for your 5 bread?"));
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "drop_item"));
+  await clockUntil(clock, () => events.some((event) => event.kind === "trade" && event.event === "gave"));
+  // I gave first: the agent waits for Theo's iron, which ends the trade (as in "work resumes after a trade hand-off").
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "iron_ingot", count: 5 }] };
+  await clockUntil(clock, () => agent.activity === "idle");
+  assert.deepEqual(stockGivenRows(events), []);
+}));
+
+/** Theo asks for a gift of 16 bread and Ayla agrees. */
+const GIFT_OF_16 = { ...GIFT_ASKED, request: "give me 16 bread", trade: { ...GIFT_ASKED.trade, give: [{ item: "bread", count: 16 }] } };
+
+const drops = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "drop_item").length;
+const tossedCounts = (runtime: FakeRuntime) => runtime.submitted.flatMap((call) => (call.tool === "drop_item" ? (call.input.items as { count: number }[]).map((item) => item.count) : []));
+
+/**
+ * The next drop tosses `count` bread and `left` of them stay on the ground for the pick-back (with `simulateInventory`).
+ * The runtime names a toss not all taken `collected: false`, and a part of a stack picked up sends the giver no packet (0).
+ */
+function breadLeft(runtime: FakeRuntime, count: number, left: number): void {
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: count }], recipient: { collected: false, collectedCount: 0 }, effect: () => { runtime.addItem("bread", -count); runtime.groundItems = [{ item: "bread", count: left }]; } });
+}
+const gaveEvents = (events: BrainEvent[]) => events.filter((event) => event.kind === "trade" && event.event === "gave");
+
+test("a gift taken in part and taken up again journals its cost once, by the share of the first toss", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 16 }] };
+  // Theo takes 10 of the 16; the 6 left on the ground are picked back, so the trade stays due.
+  breadLeft(runtime, 16, 6);
+  breadTaken(runtime, 6);
+  const events: BrainEvent[] = [];
+  const { agent, chat } = agentFor(t, runtime, NOBODY_TRUSTED, { journal: (event) => events.push(event) });
+  chat.reply(GIFT_OF_16);
+  await agent.handle(say("Theo", "Ayla, could you give me 16 bread?"));
+  // The retake comes after RETAKE_AFTER_MS, with Theo near.
+  await clockUntil(clock, () => drops(runtime) === 2, 45_000);
+  await clockUntil(clock, () => gaveEvents(events).length === 1);
+  assert.deepEqual(tossedCounts(runtime), [16, 6], "the retake gives only what is left");
+  assert.deepEqual(stockGivenRows(events).map((event) => [event.partner, event.delta, event.why]), [["Theo", -3, "you gave 10 bread"]]);
+}));
+
+test("a gift covered half by the hand-off and half by an order's give_item journals its cost once", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 32 }] };
+  // Theo takes 8 of the 16; before the retake his order asks for the other 8.
+  breadLeft(runtime, 16, 8);
+  breadTaken(runtime, 8);
+  const events: BrainEvent[] = [];
+  // Theo is at the top of the scale: his order may take up to half of the stock.
+  const { relations } = testPersona().settings;
+  const top = { ...NOBODY_TRUSTED.settings, relations: { ...relations, temperament: { ...relations.temperament, defaultOpinion: 100 } } };
+  const { agent, chat, action } = agentFor(t, runtime, { settings: top, preferences: PREFS }, { journal: (event) => events.push(event) });
+  // During a trade, only an order read as an activity other than trading is taken (preferences keep the reading).
+  chat.reply(GIFT_OF_16, { say: "Sure.", route: "act", request: "give me 8 bread", work: "building" });
+  action.reply({ step: { skill: "give_item", player: "Theo", item: "bread", count: 8 } }, { done: "Theo has them" });
+  await agent.handle(say("Theo", "Ayla, could you give me 16 bread?"));
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "pick_up_items"));
+  await agent.handle(say("Theo", "Ayla, give me 8 bread"));
+  await clockUntil(clock, () => gaveEvents(events).length === 1);
+  await clockUntil(clock, () => agent.activity === "idle");
+  assert.equal(drops(runtime), 2, "the order's give, no retake");
+  assert.deepEqual(stockGivenRows(events).map((event) => [event.partner, event.delta, event.why]), [["Theo", -2, "you gave 8 bread"]]);
+}));
+
+test("a gift whose bag read fails before the hand-off is still given, and costs nothing", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 16 }] };
+  breadTaken(runtime, 16);
+  const events: BrainEvent[] = [];
+  const { agent, chat } = agentFor(t, runtime, NOBODY_TRUSTED, { journal: (event) => events.push(event) });
+  // Only the read before the gift fails: it is the first the hand-off makes. The read just before it in the work loop is
+  // unguarded, so a status that fails for all of them only delays the hand-off (the step is tried again).
+  const relations = (agent as unknown as { relations: AgentRelations }).relations;
+  const handoff = relations.runHandoff.bind(relations);
+  let failed = 0;
+  relations.runHandoff = (h, context) => {
+    const status = runtime.status;
+    runtime.status = async () => {
+      runtime.status = status;
+      failed += 1;
+      throw new Error("status unavailable");
+    };
+    return handoff(h, context);
+  };
+  chat.reply(GIFT_OF_16);
+  await agent.handle(say("Theo", "Ayla, could you give me 16 bread?"));
+  await clockUntil(clock, () => gaveEvents(events).length === 1);
+  await clockUntil(clock, () => agent.activity === "idle");
+  assert.deepEqual([failed, drops(runtime), stockGivenRows(events)], [1, 1, []]);
+}));
+
+test("an own goal's give to a partner an agreed trade still owes runs up to what is owed and costs nothing; more is refused and costs nothing either", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 20 }] };
+  // The hand-off's toss of the 5 is not taken (all picked back), so the trade stays owed while Ayla's own work runs.
+  breadLeft(runtime, 5, 5);
+  breadTaken(runtime, 5);
+  const events: BrainEvent[] = [];
+  const { agent, chat, action, planner } = agentFor(t, runtime, { ...NOBODY_TRUSTED, goal: "feed Theo" }, { journal: (event) => events.push(event) });
+  // The goal tier answers only once the trade stands.
+  const release = planner.hold();
+  planner.reply({ objective: "give Theo 8 bread" });
+  const giveBread = (count: number) => ({ step: { skill: "give_item", player: "Theo", item: "bread", count } });
+  action.reply(giveBread(8), giveBread(5), { done: "Theo has his bread" });
+  chat.reply(ACCEPT);
+  await agent.handle(say("Theo", "Ayla, 5 iron_ingot for your 5 bread?"));
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "pick_up_items"));
+  release();
+  await clockUntil(clock, () => events.some((event) => event.kind === "step" && event.outcome === "done"));
+  const gives = events.flatMap((event) => (event.kind === "step" ? [event] : []));
+  assert.deepEqual(gives.map((event) => event.outcome), ["failed", "done"]);
+  assert.match(gives[0]?.detail ?? "", /^\[GIVE_OUTSIDE_TRADE\] .*which owes 5 bread more/u, "8 is more than the trade owes");
+  assert.deepEqual(stockGivenRows(events), [], "the 5 pay what is owed");
 }));

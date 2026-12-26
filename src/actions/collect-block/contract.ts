@@ -7,10 +7,15 @@ import type { BlockColour } from "@aibengineering/minecraft-block-highlighter";
 import { actionOutputSchema, actionResultSchema, type ActionOutput } from "../action.js";
 import { asVec3, type Position3 } from "../../utils/index.js";
 import { isLiquid } from "../../world/block-classification.js";
-import { BOLDNESS, CAUTION_CURVE_VERSION } from "../../world/risk-score.js";
+import { BOLDNESS, BOLDNESS_SETTING, CAUTION_CURVE_VERSION, type BoldnessValue, wordsOr } from "../../world/risk-score.js";
 import { sealWallWords } from "../../navigation/processes/mining/sealed-group.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────────────────
+
+/** The boldness words from the table, for the MCP description: "timid, cautious, steady, bold or reckless". */
+const BOLDNESS_WORDS = wordsOr(BOLDNESS);
+/** A word of the table or a number from its range (0 is a value). */
+const boldnessInput = z.union([z.enum(BOLDNESS), z.number().min(BOLDNESS_SETTING.min).max(BOLDNESS_SETTING.max)]);
 
 export const COLLECT_BLOCK = "collect_block" as const;
 export const COLLECT_BLOCK_DESCRIPTION =
@@ -226,8 +231,8 @@ export const collectBlockInputSchema = z
       .describe("Without x/y/z, blocks inside a place claimed by another's sign are passed over; set ignore_claims: true to take them anyway."),
     cave_caution: z.number().min(0).max(1).optional()
       .describe("Numeric cave caution (0 to 1) that ranks known cave targets against distance and weighs cave-only breaks. Not with cave_boldness."),
-    cave_boldness: z.enum(BOLDNESS).optional()
-      .describe("Draw one cave preference per invocation from persona and gear: cautious, steady or bold. A resume draws again. On a play-safe draw, cave blocks are taken only within a radius set by gear exposure; none within it, the call refuses with CAVE_TARGETS_TOO_FAR."),
+    cave_boldness: boldnessInput.optional()
+      .describe(`Draw one cave preference per invocation from persona and gear: ${BOLDNESS_WORDS}, or a number from ${BOLDNESS_SETTING.min} to ${BOLDNESS_SETTING.max}. A resume draws again. On a play-safe draw, cave blocks are taken only within a radius set by gear exposure; none within it, the call refuses with CAVE_TARGETS_TOO_FAR.`),
     for_item: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log").optional()
       .describe("The recipe result the same-need search serves, such as oak_log. Omit to consider all interchangeable recipes."),
     allow_same_need: z.boolean().default(true)
@@ -261,7 +266,7 @@ export interface CollectBlockRequest {
   /** Take blocks inside others' sign claims too; false: a search passes them over (an exact target never is). */
   ignoreClaims: boolean;
   caveCaution?: number;
-  caveBoldness?: (typeof BOLDNESS)[number];
+  caveBoldness?: BoldnessValue;
   forItem?: string;
   allowSameNeed?: boolean;
   /**
@@ -314,7 +319,7 @@ const cellNearestSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.nu
 
 const caveReceiptSchema = z.strictObject({
   mode: z.enum(["inherited", "numeric"]),
-  boldness: z.enum(BOLDNESS).optional(),
+  boldness: boldnessInput.optional(),
   caution: z.number().min(0).max(1).optional(),
   exposure: z.number().min(0).max(1),
   effectiveCaution: z.number().min(0).max(1),

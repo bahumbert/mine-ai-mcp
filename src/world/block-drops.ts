@@ -43,6 +43,16 @@ export function likeliestOrdinaryDrop(block: string, version: string): string | 
   return best?.item ?? null;
 }
 
+/**
+ * What breaking `block` may drop with any tool in any shipped version, and how many of each one break gives at most, at no
+ * fortune: for a caller that knows neither the version nor the tool (the brain). Empty for a block no table names.
+ */
+export function mostDrops(block: string): ReadonlyMap<string, number> {
+  const most = new Map<string, number>();
+  for (const drop of SHIPPED.flatMap(({ blocks }) => blocks[block] ?? [])) most.set(drop.item, Math.max(most.get(drop.item) ?? 0, drop.most ?? 1));
+  return most;
+}
+
 /** What a break had in hand and in front of it: the facts the loot table's conditions ask about. */
 export interface BreakConditions {
   /** The held item's name, null with an empty hand. */
@@ -109,8 +119,10 @@ export function sourcesOf(item: string, version: string): readonly DropSource[] 
 /** One possible drop of a block, in loot order. */
 export interface BlockDrop {
   readonly item: string;
-  /** How likely, with no fortune; counts are not modelled. */
+  /** How likely, with no fortune. */
   readonly chance: number;
+  /** How many of it one break gives at most, with no fortune; none when that is one. */
+  readonly most?: number;
   /** The tool the drop needs (`silk_touch`, `shears`, `shears or silk_touch`, an item); none for an ordinary break. */
   readonly tool?: string;
   /** The block state the drop needs, such as a crop's ripe `{ age: "7" }`. */

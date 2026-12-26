@@ -4,5 +4,6 @@
   "traits": ["calm", "thrifty", "shy"],
   "preferences": { "loves": "farming", "likes": "foraging", "dislikes": "mob_combat", "hates": "mining" },
   "style": "rustic",
-  "goal": "Keep a good farm and animals near a home in your own style, so there is always food and wool."
+  "goal": "Keep a good farm and animals near a home in your own style, so there is always food and wool.",
+  "temperament": { "trustfulness": "wary" }
 }

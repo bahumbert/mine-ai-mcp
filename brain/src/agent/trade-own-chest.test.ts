@@ -107,8 +107,8 @@ test("bread she takes from her own chest for Theo pays nothing of the bread Brun
   assert.deepEqual([bruno()?.state, bruno()?.received], ["agreed", []]);
 }));
 
-/** A call of 3 s on the fake clock: ticks read the bag while it runs. */
-const THREE_SECONDS = 3_000;
+/** A call of 3 s on the fake clock, in polls (one per step of 50 ms): ticks read the bag while it runs. */
+const THREE_SECONDS = 3_000 / 50;
 const FIVE_BREAD = [{ item: "bread", count: 5 }];
 
 for (const [how, ends] of [

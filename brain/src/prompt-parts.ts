@@ -10,20 +10,20 @@ import { shownOrder } from "./chat-place.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
-import { RECOVER_OPTION_LABEL, SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBillText } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { describeActivity } from "./activities.ts";
-import { MAX_STEP_FAILURES, PROMPT_STEPS, stepDetailWithHint, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
+import { MAX_STEP_FAILURES, PROMPT_STEPS, stepDetailWithHint, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { isOwnPlot } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
+import { situationEventPart } from "./prompt-parts-event.ts";
 
 /**
  * The user message of the work, goal and narrate tiers (and the situation block of the chat tier) as parts with shrink
@@ -383,49 +383,6 @@ function carriedNote(input: WorkInput): string {
   const refused = input.steps.findLast((record) => record.outcome === "failed" && /^missing .+ for .+ \(the rest is carried\)/u.test(record.detail));
   if (shortfall(refused?.stageBill ?? refused?.bill ?? [], input.snapshot.inventory).length > 0) return "";
   return nowCarried(input);
-}
-
-/** The objective as a situation event shows it: JSON text of at most 120 characters (spec D5). */
-function eventObjectiveText(objective: Objective): string {
-  return JSON.stringify(cut(objective.text, 120));
-}
-
-/** The event's first line: the cause, then what runs now (deciding) or what is set aside (a later call), when there is one. */
-function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
-  const { info, objective, running, deciding, chosen } = situation;
-  let clause = "";
-  if (deciding && running !== null) clause = ` Running now: ${running}${objective === null ? "" : ` for ${eventObjectiveText(objective)}`}.`;
-  if (!deciding && objective !== null) clause = ` Set aside: ${eventObjectiveText(objective)}.`;
-  if (chosen !== undefined) clause += ` Chosen just before, not started yet: ${chosen}. Another step replaces it; carry on lets it run.`;
-  return `- Event: ${info.cause}.${clause}`;
-}
-
-/** The options as the model answers them: `label: form` each; the stop sentence only while a running step can be stopped. */
-function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>, shortened: boolean): string {
-  const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
-  const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
-  const notRecover = (shortened ? situation.view.notRecoverShort : undefined) ?? situation.view.notRecover;
-  const notListed = (situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`) + (notRecover === undefined ? "" : ` Not listed: ${RECOVER_OPTION_LABEL}: ${notRecover}.`);
-  const { refused } = situation;
-  const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${notRecover !== undefined && refused.reason.startsWith(`${RECOVER_OPTION_LABEL}: `) ? 'see "Not listed" above' : refused.reason}. Choose one of the options listed above.`;
-  return `- What you can do now (your choice): ${forms}.${notListed}${stop}${askedAgain}`;
-}
-
-/**
- * The situation event of the work tier (spec D5): its cause and what runs or is set aside, its facts, its `Weigh` line and
- * the options as bare forms. The last level cuts the facts line to the view's kept facts, or drops it when it keeps none; a
- * hidden go back that names trip deaths has a level before it, where its reason loses them. `Weigh` and every form stay.
- */
-export function situationEventPart(situation: NonNullable<WorkInput["situation"]>): PromptPart {
-  const { view } = situation;
-  const factsKeptTo = view.notRecoverShort === undefined ? 0 : 1;
-  const render = (level: number): string => {
-    const facts = level <= factsKeptTo ? view.facts : view.kept;
-    return [eventLine(situation), ...(facts.length > 0 ? [`- Facts: ${facts.join("; ")}`] : []), `- Weigh: ${view.weigh.join("; ")}`, eventOptionsLine(situation, level > 0)].join("\n");
-  };
-  const factsLabel = view.kept.length > 0 ? "situation-event: facts cut to the kept ones" : "situation-event: facts line dropped";
-  const label = (level: number) => (level <= factsKeptTo ? "situation-event: trip deaths left out of Not listed" : factsLabel);
-  return { key: "situation-event", render, maxLevel: factsKeptTo + 1, label, before: "\n" };
 }
 
 /**

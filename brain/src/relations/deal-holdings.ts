@@ -1,7 +1,7 @@
 // What a deal counts as mine: the bag less what is given, held or offered, plus what my own chests held when last read.
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { answeredWith, type HoldsInput, holdsOf } from "./checks.ts";
+import { answeredWith, type HoldsInput, holdsOf, isAwaitedGift } from "./checks.ts";
 import type { TradeControllerDeps } from "./controller-deps.ts";
 import { heldOwed } from "./held.ts";
 import { NO_STOCK, type OwnStock } from "./own-chests.ts";
@@ -35,9 +35,12 @@ export class DealHoldings {
    * mine, made when they were near (the give fetches it).
    */
   input(speaker: string, inventory: BotSnapshot["inventory"], standing = false): HoldsInput {
+    const { board } = this.host.deps;
     const trades = this.host.deps.book.trades();
     const stored = standing ? [...this.stock.near, ...this.stock.far] : this.stock.near;
-    return { speaker, snapshot: { inventory }, trades, givenOutside: this.host.creditedTo(speaker), held: heldOwed(trades, this.host.heldWindow()), offered: offeredToPlayers(this.host.deps.board, trades, speaker), stored };
+    // Players' gifts still to come count in no one's open trades (`AwaitedGifts.cap` bounds them).
+    const counted = trades.filter((t) => !isAwaitedGift(t, (name) => board?.isLocal(name) === true));
+    return { speaker, snapshot: { inventory }, trades: counted, givenOutside: this.host.creditedTo(speaker), held: heldOwed(trades, this.host.heldWindow()), offered: offeredToPlayers(board, trades, speaker), stored };
   }
 
   /** What the decision check counts as mine, per item, for an offer of the speaker: the offer line shows it (`offerLine`), so both read one count. */

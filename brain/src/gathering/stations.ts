@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { ActOutcome } from "../body.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
+import { consumedBy } from "../inventory-room.ts";
 import type { FoundBlock, ItemCount, Position, BotRuntime } from "../runtime-client.ts";
 import { NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
 import { act, keptWalk, SURVIVAL_SETBACKS } from "./gather-action.ts";
@@ -224,7 +225,7 @@ async function smeltNow(context: GatherContext, job: SmeltJob, purpose: string, 
   if (now === null) return null;
   const count = now.load;
   context.progress?.(`smelting ${count} ${job.input} into ${job.output} for ${purpose}`);
-  const result = await act(context, "smelt_item", { item_name: job.input, count, fuel_item_name: job.fuel, ...station }, `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`, undefined, observe);
+  const result = await act(context, "smelt_item", { item_name: job.input, count, fuel_item_name: job.fuel, ...station }, `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`, undefined, observe, job.output);
   // The job's last load is in: a later failure is not a refused furnace's.
   if (result === null && count >= job.count) delete context.wear?.furnaceRefusal;
   return result ?? { status: "done", detail: `smelted ${count} ${job.output} from ${job.input} with ${job.fuel}` };
@@ -281,6 +282,15 @@ export async function craft(context: GatherContext, items: readonly ItemCount[],
   const materials = describeMaterials(now.load);
   context.progress?.(`crafting ${materials} for ${purpose}`);
   const step = await act(context, "craft_item", input, `Craft ${materials} for ${purpose}.`, undefined, observe);
-  if (step?.status !== "stopped") spent(before, (await context.runtime.status()).inventory);
+  // The bag after the craft, read once: what it took and made is told as stock when its materials are (plan 2026-12-23-relation-score-range-a3 Task 6).
+  // A read that fails after a stop tells nothing; otherwise it is the error it always was.
+  const after = await context.runtime.status().then((status) => status.inventory, (error: unknown) => {
+    if (step?.status !== "stopped") throw error;
+    return null;
+  });
+  if (after !== null && context.crafted !== undefined) {
+    context.crafted(before, after, await consumedBy(context.runtime, "craft_item", input).catch(() => new Set<string>()));
+  }
+  if (after !== null && step?.status !== "stopped") spent(before, after);
   return step ?? { status: "done", detail: `crafted ${materials}` };
 }

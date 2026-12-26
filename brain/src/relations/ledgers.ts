@@ -4,7 +4,7 @@ import type { Handoff } from "./handoff.ts";
 import { type Arrivals, CollectFallback, type CollectView } from "./collects.ts";
 import { EarlierLedger, NearLedger } from "./earlier.ts";
 import type { GiveBook } from "./gives.ts";
-import { creditTrade } from "./trade.ts";
+import { creditTrade, owedItems } from "./trade.ts";
 import type { Clocks, ItemCount, Trade } from "./types.ts";
 
 /** What the ledgers need of the controller: the credits of gives, the book's trades, and the write of a received payment. */
@@ -62,20 +62,26 @@ export class TradeLedgers {
   /** A trade was agreed: its bag at agreement is the baseline for items that arrive unseen. */
   agreedWith(trade: Trade, carried: BotSnapshot["inventory"]): void { this.collects.arrivals.start(trade, carried); }
 
-  /** A tick with no baseline: the bag it saw is the new baseline of every agreed trade. */
-  rebase(trades: readonly Trade[], carried: BotSnapshot["inventory"]): void { this.collects.arrivals.rebase(trades, carried); }
+  /** A tick with no baseline: what it saw is the new baseline of every agreed trade and of the ground. */
+  rebase(trades: readonly Trade[], snapshot: BotSnapshot): void {
+    this.collects.seeGround(trades, snapshot.inventory, snapshot);
+    this.collects.arrivals.rebase(trades, snapshot.inventory);
+  }
 
   /** Gains are counted from this bag on: what it already holds of my doorway's drops, or of what I took out of a chest, will be no gain. */
   countingFrom(carried: BotSnapshot["inventory"]): void { this.collects.arrivals.foundBack(carried); }
 
-  /** The collect fallback's turn of a tick: a watch that ran out reads the bag, and a collect that came due is handed to the agent. */
-  startCollects(view: CollectView, now: number, take: (h: Handoff) => void): void { this.collects.start(view, now, take); }
+  /** The collect fallback's turn of a tick: a collect that came due is handed to the agent (`CollectFallback.start`). */
+  startCollects(view: CollectView, now: number, take: (h: Handoff) => void, own: { readonly yields: ReadonlySet<string>; readonly work: boolean }): void { this.collects.start(view, now, take, own.yields, own.work); }
 
   /** My doorway was dug: what it gives back is no payment. `carried`: the bag before the dig. */
   dugBack(items: readonly ItemCount[], carried: BotSnapshot["inventory"], now: number): void { this.collects.arrivals.dugBack(items, carried, now); }
 
-  /** I take items out of a chest: no payment ({@link ChestTakings.begin}). */
+  /** An action of mine brings items: no payment ({@link OwnTakings.begin}). */
   takingOut(...of: Parameters<Arrivals["takingOut"]>): ReturnType<Arrivals["takingOut"]> { return this.collects.arrivals.takingOut(...of); }
+
+  /** Whether something the partner owes came in, with them near, while an action of mine that has not answered yet may have brought it. */
+  mayBePaid(trade: Trade): boolean { return owedItems(trade).some(({ item }) => this.collects.arrivals.mayPay(item, trade.partner)); }
 
   /** A wait or collect ended: it reads the bag once and what reached it unseen is credited. */
   collectEnded(tradeId: string): void { this.collects.collectEnded(tradeId); }

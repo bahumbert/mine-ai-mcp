@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { agentFor, say, talkOptions } from "./agent/agent-fixtures.test.ts";
-import { takenObjectives } from "./agent/trade-fixtures.test.ts";
+import { heldTrade, takenObjectives } from "./agent/trade-fixtures.test.ts";
 import type { BrainEvent } from "./brain-log.ts";
-import { FakeRuntime, testPersona, type ScriptedModel } from "./testing.ts";
+import { FakeRuntime, testPersona, until, type ScriptedModel } from "./testing.ts";
 
 const WORDS = { spoken_to: ["Ayla"], asks: "", language: "English" };
 const LINE = "Ayla, bring me 5 diamonds from the cave";
@@ -74,6 +74,73 @@ test("an order judged too risky that the character still takes on stands: the ch
   await agent.handle(say("Steve", LINE));
   assert.equal(takenObjectives(events).length, 1);
   assert.deepEqual(runtime.said, ["For you, I will risk it."]);
+});
+
+const TALK = { ...WORDS, say: "Then trade me for them.", route: "talk", request: "" };
+const DIAMONDS_FOR_DIRT = { action: "accept", give: [{ item: "diamond", count: 6 }], get: [{ item: "dirt", count: 2 }], first: "me" };
+
+test("a trade in the second answer is checked as a first reply's is: one she cannot pay goes back and is not made", async (t) => {
+  const { agent, chat, logs } = ordered(t);
+  chat.reply(YES, TOO_RISKY, { ...TALK, trade: DIAMONDS_FOR_DIRT }, NO);
+  await agent.handle(say("Steve", LINE));
+  assert.ok(logs.some((line) => /trade refused: .*diamond/u.test(line)), logs.join("\n"));
+  assert.equal(heldTrade(agent), undefined);
+});
+
+test("a gift read in the second answer is checked too: one of no Minecraft item is not made", async (t) => {
+  const { agent, chat, logs } = ordered(t);
+  chat.reply(YES, TOO_RISKY, TALK).giftReply({ gift: [{ item: "shiny_sword", count: 1 }] });
+  await agent.handle(say("Steve", LINE));
+  assert.equal(chat.giftAsks.length, 1);
+  assert.ok(logs.some((line) => line.includes("\"shiny_sword\" is not a Minecraft item id")), logs.join("\n"));
+  assert.equal(heldTrade(agent), undefined);
+});
+
+test("a stop whose second answer carries a trade the checks send back stays a stop", async (t) => {
+  const { agent, chat, events, logs } = ordered(t);
+  chat.reply(STOP_AND_GO, TOO_RISKY, { ...TALK, trade: DIAMONDS_FOR_DIRT }, NO);
+  await agent.handle(say("Steve", "Ayla, stop that and bring me 5 diamonds from the cave"));
+  assert.ok(logs.some((line) => /-> stop, /u.test(line)), logs.join("\n"));
+  assert.deepEqual([heldTrade(agent), takenObjectives(events)], [undefined, []]);
+});
+
+test("a stop whose second answer's trade cannot be checked, the model giving nothing usable, still stops the work under way", async (t) => {
+  const { agent, chat, action, events, logs } = ordered(t);
+  const { stack } = agent as unknown as { stack: unknown[] };
+  const chooseStep = action.hold();
+  chat.reply({ ...WORDS, say: "Sure.", route: "act", request: "get 4 wood", starts_now: true }, { danger: "none", ready: "yes", verdict: "safe" });
+  await agent.handle(say("Steve", "Ayla, get 4 wood"));
+  assert.equal(stack.length, 1, "the order runs");
+  chat.reply(STOP_AND_GO, TOO_RISKY, { ...TALK, trade: DIAMONDS_FOR_DIRT }, ...Array.from({ length: 8 }, () => ({ route: 1 })));
+  await agent.handle(say("Steve", "Ayla, stop that and bring me 5 diamonds from the cave"));
+  chooseStep();
+  assert.equal(stack.length, 0, logs.join("\n"));
+  assert.deepEqual([heldTrade(agent), takenObjectives(events).length], [undefined, 1]);
+});
+
+test("a stop whose own trade cannot be checked, the model giving nothing usable, still stops the work under way", async (t) => {
+  const { agent, chat, action, events, logs } = ordered(t);
+  const { stack } = agent as unknown as { stack: unknown[] };
+  const chooseStep = action.hold();
+  chat.reply({ ...WORDS, say: "Sure.", route: "act", request: "get 4 wood", starts_now: true }, { danger: "none", ready: "yes", verdict: "safe" });
+  await agent.handle(say("Steve", "Ayla, get 4 wood"));
+  assert.equal(stack.length, 1, "the order runs");
+  chat.reply({ ...TALK, route: "stop", type: "request", trade: DIAMONDS_FOR_DIRT }, ...Array.from({ length: 8 }, () => ({ route: 1 })));
+  await agent.handle(say("Steve", "Ayla, stop that, 6 diamonds for 2 dirt?"));
+  chooseStep();
+  assert.equal(stack.length, 0, logs.join("\n"));
+  assert.deepEqual([heldTrade(agent), takenObjectives(events).length], [undefined, 1]);
+});
+
+test("a line that repeats an order she already took is not weighed again", async (t) => {
+  const { agent, chat, action, runtime, events } = ordered(t);
+  const chooseStep = action.hold(); // the order stays open: its first step is not chosen yet
+  // The gist is of the talk the order ended.
+  chat.reply(YES, TOO_RISKY, YES, { gist: "Off to the cave." }, { ...YES, say: "No rush!", route: "later" }, TOO_RISKY, NO);
+  await agent.handle(say("Steve", LINE));
+  await agent.handle(say("Steve", "Ayla, thanks, no rush"));
+  await until(() => runtime.said.length === 2).finally(chooseStep);
+  assert.deepEqual([runtime.said.slice(0, 2), weighings(chat), takenObjectives(events).length], [["On my way!", "No rush!"], 1, 1]);
 });
 
 for (const verdict of ["safe", "risky"]) {

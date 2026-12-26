@@ -30,7 +30,7 @@ import { supplyOf, supplyReadsOf } from "../building/supply.ts";
 import { shutInLayout } from "./situation-options.ts";
 import { breachWords, shutRefusal } from "../shelter/home-shut.ts";
 import { shelterNightOf } from "./situations.ts";
-import type { Boldness } from "../persona.ts";
+import type { BoldnessValue } from "../../../src/world/risk-score.ts";
 import { freeInventory, type OwedItem } from "../relations/items.ts";
 
 /** What the opportunities are worked out from: what the agent knows, the game facts, the runtime, the persona's style. */
@@ -43,7 +43,7 @@ export interface OpportunitySource {
    * Set when the persona may `dig_shelter`, so shut itself in its small home at night: its boldness and the carried kinds
    * the step keeps back. Absent: no night ending.
    */
-  readonly shutIn?: { readonly boldness: Boldness; reserved(snapshot: BotSnapshot): ReadonlySet<string> };
+  readonly shutIn?: { readonly boldness: BoldnessValue; reserved(snapshot: BotSnapshot): ReadonlySet<string> };
   /** Whether a shut-in failed this night (`FailedSteps.homeShutInFailed`): the door line then names the plain dig too. */
   readonly shutInFailed?: (snapshot: BotSnapshot) => boolean;
   /** The items its trades still owe; absent without relations. */

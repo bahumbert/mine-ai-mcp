@@ -1,9 +1,9 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
-import { parseActivity } from "./activities.ts";
+import { offeredActivity, parseActivity } from "./activities.ts";
 import { namesWord } from "./chat-addressing.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { carriesTrade, type ChatReply } from "./chat-reply.ts";
-import type { ChatInput, MessageType, Route } from "./mind.ts";
+import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
 import { itemsNamed } from "./relations/item-ids.ts";
 import { otherPartner } from "./relations/prompts.ts";
@@ -88,6 +88,25 @@ export class ListenerHold {
   }
 }
 
+/** Whether `request` asks again for one of the speaker's open `orders`: such a line is no new order (live 2026-10-04: "thanks, no rush"). */
+export function repeatsOrder(orders: readonly string[], request: string): boolean {
+  return orders.some((text) => sameWords(text, request));
+}
+
+/** Whether the reply only says again an order it already took from the speaker: nothing new is taken on, so nothing is weighed or judged. A stop ends that order: what comes with it is new. */
+export function takesNothingNew({ route, request }: ChatDecision, { speakerOrders }: Pick<ChatInput, "speakerOrders">): boolean {
+  return (route === "act" || route === "later") && repeatsOrder(speakerOrders?.texts ?? [], request);
+}
+
+/**
+ * Whether an open trade, not the roll, decides the order of this reply: with one open only an order for an activity other
+ * than trading, or a swap to make with someone else (`errand`), is taken at all (`orderVerdict`).
+ */
+export function tradeDecides(tradeOpen: boolean, { work, errand }: Pick<ChatDecision, "work" | "errand">): boolean {
+  const activity = offeredActivity(work);
+  return tradeOpen && errand === undefined && (activity === null || activity === "trading");
+}
+
 /**
  * Why an order taken on with no "trade" may lack its terms, else null: the model reads it as trading (ticket #27: 4 of 27
  * orders to go and trade with someone), or its request names another player and two kinds of item (live t28a: "offer Ayla
@@ -116,28 +135,26 @@ function faultySwap(reply: { readonly work: string; readonly request: string; re
 export class RequestHold {
   private readonly sent = new Set<"turned down" | "at the cap" | "faulty swap">();
 
-  constructor(private readonly input: ChatInput, private readonly typeHold: MessageTypeHold) {}
-
-  /** The mood roll turned this speaker's orders down (plan 2026-12-25-vg1-talk T7). */
-  get turnsDown(): boolean {
-    return this.input.orderRefusal !== undefined;
-  }
+  constructor(private readonly input: ChatInput) {}
 
   /**
-   * True when the reply still takes on a request the roll turned down after being told so: its "say" is then a promise
-   * nobody keeps (live t27i, 2026-12-22: "You got it, boss!", then nothing) and must not be spoken; the agent refuses
-   * the order. Throws {@link SendBack} the first time, and once for the cap on open requests (spec
-   * 2026-11-18-chat-flood-bounds D4).
+   * True when the reply still takes on a request the roll turned down (`ChatInput.orderRefusal`) after being told so: its
+   * "say" is then a promise nobody keeps (live t27i, 2026-12-22: "You got it, boss!", then nothing) and must not be
+   * spoken; the agent refuses the order. Throws {@link SendBack} the first time, and once for the cap on open requests
+   * (spec 2026-11-18-chat-flood-bounds D4), which a refused order is not held to. `decision`: what the reply stands for.
+   * The roll is not asked about a yes that repeats one of the speaker's open orders, nor about one their open trade
+   * decides ({@link tradeDecides}).
    */
-  check(reply: { readonly route: Route; readonly type?: MessageType; readonly work: string; readonly request: string; readonly trade?: unknown }, carriesTrade: boolean): boolean {
-    const { route, type } = reply;
+  check(reply: { readonly route: Route; readonly work: string; readonly request: string; readonly trade?: unknown }, decision: ChatDecision): boolean {
+    const { route } = reply;
     const { relations, orderRefusal, speakerOrders, message } = this.input;
     const takesOn = route === "act" || route === "later";
+    const carriesTrade = decision.trade !== undefined;
+    const rollDecides = !carriesTrade && !tradeDecides(relations?.tradeOpen === true, decision) && !repeatsOrder(speakerOrders?.texts ?? [], decision.request);
     // A stop never waits for a second answer, also when it carries a request (live t27j: the stop's own words): the agent refuses that request.
-    if (orderRefusal !== undefined && !carriesTrade && takesOn) {
+    if (orderRefusal !== undefined && rollDecides && takesOn) {
       if (this.sent.has("turned down")) return true;
       this.sent.add("turned down");
-      this.typeHold.note(route, type); // retyped "request" after this, it takes no order, as after a type send-back
       throw new SendBack(orderRefusal, "order-refusal");
     }
     if (relations?.tradeOn === true && takesOn && !this.sent.has("faulty swap")) {
@@ -147,8 +164,7 @@ export class RequestHold {
         throw new SendBack(fault, "faulty-swap");
       }
     }
-    // A refused order is not held to the cap: it is refused whatever its count.
-    const atCap = this.turnsDown || this.sent.has("at the cap") ? null : orderCapSendBack(route, carriesTrade, speakerOrders, message.username);
+    const atCap = this.sent.has("at the cap") ? null : orderCapSendBack(route, carriesTrade, speakerOrders, message.username);
     if (atCap === null) return false;
     this.sent.add("at the cap");
     throw new SendBack(atCap, "order-cap");

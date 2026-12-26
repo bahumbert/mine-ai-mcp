@@ -10,13 +10,25 @@ import { countLateToss, giveToHeldTrades } from "./held.ts";
 import { sideText } from "./items.ts";
 import type { PartnerRecord } from "./partner-record.ts";
 import { cancelTrade, failTrade, isOpen, markGave } from "./trade.ts";
+import type { OutclassedKind } from "./trade-score.ts";
 import { type TradeEventName, type ViewHost } from "./views.ts";
 
 /** A give is tried this many times (the second only with the partner in talk range) before it counts as failed. */
 const GIVE_ATTEMPTS = 2;
 
-/** What the last tick saw: my inventory and where each player stood. */
-export interface Seen { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null> }
+/** The bag, the players and the gear kinds the bot has no use for one more of, as the last tick (or the first status read) saw them. */
+export interface Seen { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null>; readonly outclassed: readonly OutclassedKind[] }
+
+/** What `snapshot` shows of them. */
+export function seenIn(snapshot: BotSnapshot): Seen {
+  return { inventory: snapshot.inventory, partners: new Map(snapshot.players.map((p) => [p.username, p.position])), outclassed: outclassedKinds(snapshot) };
+}
+
+/** The gear kinds the status lists with their detail; a runtime that gives names only leaves `asGood` null (the name alone refuses, as before). */
+function outclassedKinds(snapshot: BotSnapshot): readonly OutclassedKind[] {
+  if (snapshot.gearOutclassedHeld !== undefined) return snapshot.gearOutclassedHeld;
+  return (snapshot.gearOutclassed ?? []).map((item) => ({ item, betterHeld: false, asGood: null }));
+}
 
 /** The controller's live state a hand-off step reads and writes: each call answers what it holds now, so a step that runs after a tick sees that tick's bag. */
 export interface HandoffHost extends ViewHost {

@@ -1,10 +1,13 @@
-// What a trade controller answers to the board: the partner's answers to a proposal it posted, the end of an agreed trade, what its hand-off says, and what it leaves in my chest.
+// What a trade controller answers to the board: the partner's answers to a proposal it posted, the end of an agreed trade, what its hand-off says, its answer to an ask of mine, and what it leaves in my chest.
 import type { Position } from "../runtime-client.ts";
 import type { BoardPeer, TradeEndWhy } from "./board.ts";
+import type { RelationBook } from "./book.ts";
 import { sideText } from "./items.ts";
 import type { Place } from "./partner-chest.ts";
+import { scoredUpdate } from "./record.ts";
+import { answerHeard, type RequestAnswer } from "./requests.ts";
 import { agreeTrade, cancelTrade, creditTrade, endedByPartner, isOpen } from "./trade.ts";
-import type { ItemCount, Trade } from "./types.ts";
+import type { ItemCount, RelationEvent, Trade } from "./types.ts";
 
 /** What the board's answers need of the controller that owns them. */
 export interface PeerHost {
@@ -12,6 +15,11 @@ export interface PeerHost {
   /** Wall time: what a trade's own times are written on. */
   readonly wallNow: () => number;
   readonly log: (line: string) => void;
+  /** My records (their scoring too), and the journal the rows a score change adds go to. */
+  readonly book: RelationBook;
+  readonly journal: (e: RelationEvent) => void;
+  /** Code closed one of my requests to `partner` at `now`: the model's own answer to it is not counted for a while. */
+  codeClosed(partner: string, now: number): void;
   find(tradeId: string): Trade | undefined;
   /** An exclusive controller step that `settled()` and `busy()` see. */
   tracked(step: () => Promise<void>): Promise<void>;
@@ -109,6 +117,7 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       // An end comes to a trade that may be over here already: its pause is closed all the same.
       if (trade !== undefined && (why === null || isOpen(trade))) await host.partnerPause(trade, why);
     }),
+    askAnswered: (by, heard, answer, what) => scoreAnswer(host, by, heard, answer, what),
     ownChest: (from) => host.ownChest(from),
     // Counted on the giver's word (a character of this brain, its bag read before and after): the items are in my chest, whenever I take them out.
     leftInChest: (tradeId, by, at, items) => host.tracked(async () => {
@@ -120,4 +129,18 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       if (next !== undefined && used.length > 0) await host.received(next);
     }),
   };
+}
+
+/** The other bot of this brain answered my ask, `heard` being the text it heard: my record of it takes the answer in one update, the rows it scores are journalled, and an answer that closed a request is noted for the model's own answer. `what`: as `answerHeard`. */
+async function scoreAnswer(host: PeerHost, by: string, heard: string, answer: RequestAnswer, what?: string): Promise<void> {
+  // An agreement can open a request (my line was not marked as asking), so a partner with no record yet gets one, as `asked` does.
+  if (answer !== "agreed" && host.book.get(by) === null) return void host.log(`trade: ${by} answered my ask, but I hold no record of it: nothing to score`);
+  const now = host.wallNow();
+  let closed = false;
+  await scoredUpdate(host.book, by, (r) => {
+    const next = answerHeard(r, heard, answer, now, host.book.scoring, what);
+    closed = next.requests.length < r.requests.length;
+    return next;
+  }, host.journal);
+  if (closed) host.codeClosed(by, now);
 }

@@ -262,6 +262,13 @@ test("heldPayment: nothing for a trade I gave, a done one, one nothing was paid 
   assert.deepEqual(heldPayment(held, { now: t0 + 2 * MIN + 60 * MIN, ms: 60 * MIN }), [], "gone at the end of the window");
 });
 
+test("heldPayment: a gift is no debt, however it ends with part of it handed over", () => {
+  const part = creditTrade(deal("them", { give: [] }), [{ item: "iron_ingot", count: 3 }], t0 + MIN).trade;
+  for (const why of ["they gave only 3 of 5 iron_ingot", "replaced by a newer gift", "I cancelled"]) {
+    assert.deepEqual(heldPayment(cancelTrade(part, t0 + 2 * MIN, why)), [], why);
+  }
+});
+
 test("giverFirst: a one-sided trade's giver goes first; both sides keep the model's first", () => {
   assert.equal(giverFirst(bread, [], "them"), "me");
   assert.equal(giverFirst([], bread, "me"), "them");

@@ -18,6 +18,9 @@ import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
+import type { Answered } from "./relations/own-takings.ts";
+import type { Stacks } from "./gathering/stacks.ts";
+import type { DeathAt } from "./stock-log.ts";
 import type { BotRuntime, BotSnapshot, ItemCount, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
@@ -60,6 +63,12 @@ export interface SkillContext {
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   /** The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its own trip. */
   readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip">;
+  /** Told what a step took from its own chests: stock, not fetched work (plan 2026-12-23-relation-score-range-a2 Task 4). */
+  readonly tookStock?: (taken: readonly { readonly item: string; readonly count: number }[]) => void;
+  /** Told what a recovered death pile brought back, with the death it came from. */
+  readonly recoveredPile?: (taken: readonly { readonly item: string; readonly count: number }[], deathAt: DeathAt) => void;
+  /** Told what one craft took out of the bag and made in it, the bag before and after and the recipe materials it consumes (`madeBy`, stock-log.ts). */
+  readonly crafted?: (before: Stacks, after: Stacks, consumed: ReadonlySet<string>) => void;
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;
@@ -109,8 +118,6 @@ export interface SkillContext {
   readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
-  /** Told what a fetch took out of the character's own chests: it owned those already, so they are no gain of the order (`order-consent.ts`). */
-  readonly tookOwn?: (items: readonly ItemCount[]) => void;
   /**
    * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
    * `true` (a body stopped a build) and `{ now: true }` (a fact that asks something of a player) are narrated at once
@@ -155,8 +162,8 @@ export interface SkillContext {
   readonly owed?: () => readonly OwedItem[];
   /** Told what her own dug doorway gives back and the bag before the dig: no trade counts its return as paid. */
   readonly dugBack?: (items: readonly ItemCount[], carried: BotSnapshot["inventory"]) => void;
-  /** In a hand-off: told, at the chest, what she is about to take out of it and the bag before; what it returns is told what is known to have come out. No trade counts that as paid. */
-  readonly takingOut?: (asked: readonly ItemCount[], carried: BotSnapshot["inventory"]) => (gave: readonly ItemCount[]) => void;
+  /** In a hand-off: told, as one action that brings items starts (a withdrawal at its chest, a gather, a craft), what it may bring and the bag before; what it returns is told what is known to have come of it, and the bag then. No trade counts that as paid. */
+  readonly takingOut?: (asked: readonly ItemCount[], carried: BotSnapshot["inventory"]) => Answered;
   /**
    * The place a `level_area` around a player was first aimed at in this objective, by the player's lower-case name: later
    * steps around the same player level the same place, wherever the player has gone since (run 13: Brea's second level
@@ -283,13 +290,15 @@ export type SkillResult =
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
     readonly site?: string;
     readonly light?: LightOutcome;
+    /** For a `fight_player` whose fight began (a failed result too): the hits it landed; absent when none began. */
+    readonly hitsLanded?: number;
   }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
   /** `bill`: a refused build or improve gives its whole bill (and sign), which the step's record keeps; its work keeps the items' names until a build is done (`Work.billed`). `stageBill`: the bill of the stage a staged build was refused for (and its sign): the build starts once this is carried. */
-  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[] }
-  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
-  | { readonly status: "stopped"; readonly light?: LightOutcome };
+  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[]; readonly hitsLanded?: number }
+  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). `hitsLanded` 0: a `fight_player` stopped before any fight began. */
+  | { readonly status: "stopped"; readonly light?: LightOutcome; readonly hitsLanded?: 0 };
 
 type BuildStep = Extract<Step, { skill: "build" }>;
 
@@ -302,15 +311,17 @@ const BUILDERS: Readonly<Record<StructureId, (context: SkillContext, step: Build
  * `follow_entity` action (backlog).
  */
 export async function runStep(step: Step, context: SkillContext): Promise<SkillResult> {
+  // A fight stopped at the doorway, or whose send threw, never began as far as anyone knows: no first strike is counted.
+  const unfought = { status: "stopped", ...(step.skill === "fight_player" && { hitsLanded: 0 as const }) } as const;
   try {
     // Never shut in: the step's first move may be to open her own small home's doorway.
     const opening = openHomeDoorway(context, step);
     const doorway = opening === null ? null : await opening;
-    if (doorway === "stopped") return { status: "stopped" };
+    if (doorway === "stopped") return unfought;
     const result = await runSkill(step, context);
     return doorway === "opened" && result.status !== "stopped" ? { ...result, detail: `${result.detail}; I opened my small home's doorway first` } : result;
   } catch (error) {
-    if (context.signal.aborted) return { status: "stopped" };
+    if (context.signal.aborted) return unfought;
     throw error;
   }
 }

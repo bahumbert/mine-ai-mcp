@@ -33,10 +33,17 @@ const calls = (runtime: FakeRuntime, tool: string) => runtime.submitted.filter((
 const carried = (runtime: FakeRuntime, item: string) => runtime.snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
 const detailOf = (result: { status: string; detail?: string }) => result.detail ?? "";
 const moveTo = (runtime: FakeRuntime, x: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } }; };
+/** The stock reports a step makes, in order (plan 2026-12-23-relation-score-range-a2 Task 4). */
+function reports() {
+  const took: { item: string; count: number }[][] = [];
+  return { took, tookStock: (taken: readonly { item: string; count: number }[]) => took.push([...taken]) };
+}
 
 test("a chest 100 blocks away holding the item is withdrawn from: no navigate of its own, no gathering", async () => {
   const runtime = chestRuntime([[100, 64, 0, "chest", "oak_log", 74]]);
-  const result = await runStep(GET(20), contextFor(runtime));
+  const { took, tookStock } = reports();
+  const result = await runStep(GET(20), contextFor(runtime, { tookStock }));
+  assert.deepEqual(took, [[{ item: "oak_log", count: 20 }]], "the 20 taken are stock, reported once");
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"], "the runtime's own reach walks to the chest");
   assert.deepEqual(calls(runtime, "use_container"), [{ operation: "withdraw", x: 100, y: 64, z: 0, items: [{ item_name: "oak_log", count: 20 }] }]);
@@ -61,21 +68,32 @@ test("a chest with less than asked is emptied and gathering covers the rest", as
   assert.equal(carried(runtime, "oak_log"), 20);
 });
 
-test("a withdraw that fails is skipped: gathering gets all 20 and no `took` is said", async () => {
+test("a withdraw that fails is skipped: gathering gets all 20 and no `took` is said or reported", async () => {
   const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
   runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_FAILED] Could not withdraw: the chest holds none now" };
-  const result = await runStep(GET(20), contextFor(runtime));
+  const { took, tookStock } = reports();
+  const result = await runStep(GET(20), contextFor(runtime, { tookStock }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [20]);
   assert.doesNotMatch(detailOf(result), /took/u);
+  assert.deepEqual(took, []);
 });
 
-test("a partial withdraw counts what it moved", async () => {
-  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
-  runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_INCOMPLETE] Observed withdraw transfer 3/20.", status: "partial", effect: () => runtime.addItem("oak_log", 3) };
-  const result = await runStep(GET(20), contextFor(runtime));
+test("a partial withdraw counts what it moved; a second stop that then fails reports nothing and says nothing", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74], [20, 64, 0, "chest", "oak_log", 74]]);
+  runtime.failNext.use_container = {
+    error: "[CONTAINER_TRANSFER_INCOMPLETE] Observed withdraw transfer 3/20.",
+    status: "partial",
+    effect: () => {
+      runtime.addItem("oak_log", 3);
+      runtime.failures.use_container = "[CONTAINER_TRANSFER_FAILED] Could not withdraw: the chest holds none now";
+    },
+  };
+  const { took, tookStock } = reports();
+  const result = await runStep(GET(20), contextFor(runtime, { tookStock }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.match(detailOf(result), /^took 3 oak_log from the chest at x=10 y=64 z=0; /u);
+  assert.deepEqual(took, [[{ item: "oak_log", count: 3 }]]);
   assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [17]);
 });
 
@@ -132,9 +150,11 @@ test("a withdraw that meets the count and then a stop: done with the took clause
     withdraw(input);
     controller.abort();
   };
-  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal }));
+  const { took, tookStock } = reports();
+  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal, tookStock }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.match(detailOf(result), /^took 20 oak_log from the chest at x=10 y=64 z=0; got 20 oak_log, now carrying 20 oak_log/u);
+  assert.deepEqual(took, [[{ item: "oak_log", count: 20 }]], "reported once, though the stop came right after");
   assert.deepEqual(calls(runtime, "collect_block"), []);
   assert.equal(carried(runtime, "oak_log"), 20);
   // The next action from that end state finishes: a fresh get_items for 20 more withdraws them from the same chest, and is done.
@@ -158,7 +178,7 @@ test("a withdraw that meets the count, then a death and a stop: stopped, nothing
   assert.equal(carried(runtime, "oak_log"), 0);
 });
 
-test("what came out of its own chests is told, an aborted leg's too; another's chest is not", async () => {
+test("what came out of its own chests is told as stock, an aborted leg's too; another's chest is not", async () => {
   const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 5], [20, 64, 0, "chest", "oak_log", 7], [31, 64, 0, "chest", "oak_log", 9]]);
   const known = { y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1 };
   // 10 is another's; 20 its own; 30 its own, opened by its other half (31).
@@ -170,9 +190,36 @@ test("what came out of its own chests is told, an aborted leg's too; another's c
     if (input.x === 31) controller.abort();
   };
   const told: unknown[] = [];
-  const result = await runStep(GET(21), contextFor(runtime, { signal: controller.signal, self: "Ayla", tookOwn: (items) => told.push(...items) }));
+  const result = await runStep(GET(21), contextFor(runtime, { signal: controller.signal, self: "Ayla", tookStock: (items) => told.push(...items) }));
   assert.equal(result.status, "done", "the aborted leg met the count");
   assert.deepEqual(told, [{ item: "oak_log", count: 7 }, { item: "oak_log", count: 9 }]);
+});
+
+/** A place at y 64, as its x and z. */
+type Spot = readonly [number, number];
+
+/** What a fetch from the chest at the second spot told as stock, with the bot at the third and one own chest at the first (the other half of the same one, or not). */
+async function stockToldOf([ownX, ownZ]: Spot, [x, z]: Spot, [fromX, fromZ]: Spot, knownContainers?: FakeRuntime["knownContainers"]): Promise<unknown[]> {
+  const runtime = chestRuntime([[x, 64, z, "chest", "oak_log", 5]]);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: fromX, y: 64, z: fromZ } };
+  // Asked as the bot data is: from the block the bot stands in, within the range given.
+  runtime.knownContainers = knownContainers ?? (async (_owner, near, within) => (Math.hypot(ownX - Math.floor(near.x), ownZ - Math.floor(near.z)) <= within ? [{ x: ownX, y: 64, z: ownZ, blockName: "chest", slotCount: 27, usedSlots: 1 }] : []));
+  const told: unknown[] = [];
+  const result = await runStep(GET(5), contextFor(runtime, { self: "Ayla", tookStock: (items) => told.push(...items) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  return told;
+}
+
+test("an own chest at the far end of the range is still its own: from the block it stands in, and by its other half", async () => {
+  const five = [{ item: "oak_log", count: 5 }];
+  assert.deepEqual(await stockToldOf([1024, 0], [1024, 0], [0.9, 0.5]), five, "1023.1 blocks away, 1024 from the block it stands in");
+  assert.deepEqual(await stockToldOf([1025, 0], [1024, 0], [0.9, 0.5]), five, "the half it knows is one block farther than the half it opens");
+  assert.deepEqual(await stockToldOf([726, 725], [725, 725], [0.99, 0.99]), five, "across a diagonal the half it knows is 1026.01 from the block it stands in");
+  assert.deepEqual(await stockToldOf([1030, 0], [1024, 0], [0.9, 0.5]), [], "a chest beside no own one is another's");
+});
+
+test("with the list of its own chests unread, what a chest gives is told as stock", async () => {
+  assert.deepEqual(await stockToldOf([10, 0], [10, 0], [0.5, 0.5], async () => { throw new Error("the bot database is locked"); }), [{ item: "oak_log", count: 5 }]);
 });
 
 test("an abort after the first of two stops is stopped and the second stop is not tried", async () => {
@@ -318,4 +365,56 @@ test("an abort during the withdraw clears the heading it set (the watch is not l
   const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal, heading: (target) => headings.push(target) }));
   assert.equal(result.status, "stopped");
   assert.deepEqual(headings, [{ x: 10, z: 0 }, null]);
+});
+
+// Stock reports (plan 2026-12-23-relation-score-range-a2 Task 4): what a withdraw gives is told once as stock, not as fetched work.
+test("a withdraw that moves 3 and is then aborted: stopped, and the 3 are reported once", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const controller = new AbortController();
+  runtime.succeedEffects.use_container = () => {
+    runtime.addItem("oak_log", 3);
+    controller.abort();
+  };
+  const took: { item: string; count: number }[][] = [];
+  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal, tookStock: (taken) => took.push([...taken]) }));
+  assert.equal(result.status, "stopped", JSON.stringify(result));
+  assert.deepEqual(took, [[{ item: "oak_log", count: 3 }]]);
+  assert.deepEqual(calls(runtime, "collect_block"), []);
+});
+
+test("a withdraw whose status cannot be read after it says no `took`, and reports the asked count as stock", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  // One read fails, the one right after the withdraw (the walk's own reads are not this stop's).
+  let failRead = false;
+  const status = runtime.status.bind(runtime);
+  runtime.status = async () => {
+    if (failRead) {
+      failRead = false;
+      throw new Error("status link down");
+    }
+    return status();
+  };
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw(input);
+    failRead = true;
+  };
+  const { took, tookStock } = reports();
+  const result = await runStep(GET(20), contextFor(runtime, { tookStock }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.doesNotMatch(detailOf(result), /took/u, "the count the read could not confirm is not said as taken");
+  assert.deepEqual(took, [[{ item: "oak_log", count: 20 }]], "the asked count still counts as stock");
+});
+
+test("a submit that moves 3 and then throws reports the 3, and its error is the one that comes out", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (...args: Parameters<FakeRuntime["submit"]>) => {
+    if (args[0] !== "use_container") return submit(...args);
+    runtime.addItem("oak_log", 3);
+    throw new Error("[CONTAINER_TRANSFER_BROKEN] the link dropped after the withdraw moved 3");
+  };
+  const { took, tookStock } = reports();
+  await assert.rejects(runStep(GET(20), contextFor(runtime, { tookStock })), /the link dropped after the withdraw moved 3/u);
+  assert.deepEqual(took, [[{ item: "oak_log", count: 3 }]]);
 });

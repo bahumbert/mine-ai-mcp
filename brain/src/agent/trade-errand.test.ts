@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
 import type { ConversationController } from "../conversation/controller.ts";
+import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
+import { testPersona } from "../testing.ts";
 import { agentFor, clockUntil, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
 import { takeMessage } from "./chat-routing.ts";
 import { heldTrade, MIN, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
@@ -30,7 +32,7 @@ function sentToTheo(t: Parameters<typeof agentFor>[0], theoX = 3, persona: Parti
   const events: BrainEvent[] = [];
   const logs: string[] = [];
   const board = new TradeBoard();
-  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [], ownChest: async () => null, leftInChest: async () => undefined });
+  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [], askAnswered: async () => undefined, ownChest: async () => null, leftInChest: async () => undefined });
   const built = agentFor(t, runtime, persona, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line), otherAgents: others("Theo"), tradeBoard: board, random: () => 1 }));
   const ended = () => events.find((event) => event.kind === "objective" && event.event === "finished" && event.requester === "Steve");
   const talks = (built.agent as unknown as { talks: ConversationController }).talks;
@@ -100,6 +102,31 @@ test("an ordered swap the character judges bad for itself goes back once, and it
   assert.match(JSON.stringify(chat.requests[2]), /Steve's order to propose this swap to Theo/u);
   assert.deepEqual([takenObjectives(events), runtime.said], [[], ["Eight breads for that? No."]]);
 }));
+
+/** The judging of an ordered swap alone: the reply that takes it on, a verdict of "bad", then what is answered. */
+async function judgedErrand(t: Parameters<typeof agentFor>[0], more: Partial<NonNullable<ChatInput["relations"]>>, open: Partial<ChatInput> = {}) {
+  const { agent, chat, runtime } = sentToTheo(t);
+  chat.reply({ hand_over: "all my food", receive: "two bars", verdict: "bad" }, { ...WORDS, say: "Eight breads for that? No.", route: "talk", request: "" }).giftReply({ gift: [{ item: "bread", count: 3 }] });
+  const { relations } = agent as unknown as { relations: AgentRelations };
+  const first: ChatDecision = { say: "On it.", route: "act", request: ORDER.request, errand: { partner: "Theo", give: bread, get: iron, first: "me" } };
+  const input: ChatInput = { persona: testPersona(), message: say("Steve", LINE), history: [], snapshot: runtime.snapshot, activity: "idle", places: [], areas: [], relations: { block: "", tradeOn: true, ...more }, ...open };
+  return { first, chat, decision: await relations.withErrandJudged(first, input, new AbortController().signal) };
+}
+
+test("an ordered swap answered again draws no gift question: what was spoken of is its payment", async (t) => {
+  const { chat, decision } = await judgedErrand(t, {});
+  assert.deepEqual([chat.requests.length, chat.giftAsks.length, decision.trade], [2, 0, undefined]);
+});
+
+test("an ordered swap of a speaker whose orders are turned down is not judged: the order is refused as it is", async (t) => {
+  const { first, chat, decision } = await judgedErrand(t, { refuses: true });
+  assert.deepEqual([chat.requests.length, decision], [0, first]);
+});
+
+test("an ordered swap she already took on is not judged again when the line repeats the order", async (t) => {
+  const { first, chat, decision } = await judgedErrand(t, {}, { speakerOrders: { open: 1, max: 3, texts: [ORDER.request] } });
+  assert.deepEqual([chat.requests.length, decision], [0, first]);
+});
 
 test("Theo's yes to the ordered terms, already on offer before the order, ends the order done", onClock(async (clock, t) => {
   const { agent, chat, board, ended, runtime } = sentToTheo(t);

@@ -124,7 +124,7 @@ test("a night during the wait ends the ask at once, and the night's question is 
 }));
 
 /** A bot of the board that only hears what it is told. */
-const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} };
+const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {}, askAnswered: async () => {} };
 
 test("a yes picked after the 90 s ends the objective as agreed, and the agreed trade starts its hand-off", onClock(async (clock, t) => {
   const bot = await ayla(t);
@@ -161,7 +161,7 @@ test("a bot in a talk that an acquaintance asks everyone says its yes aloud, and
 
 test("an ask to anyone offers nothing that an agreed trade is owed", onClock(async (clock, t) => {
   const board = new TradeBoard();
-  const peer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} } satisfies BoardPeer;
+  const peer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {}, askAnswered: async () => {} } satisfies BoardPeer;
   for (const name of ["Theo", "Bruno"]) board.join(name, peer);
   const bot = await failedIronObjective(t, { tradeBoard: board, otherAgents: others("Theo", "Bruno") }, 30, [{ username: "Bruno", position: { x: 40, y: 64, z: 0 } }]);
   bot.runtime.notes.push(...acquaintanceNotes("Theo", "Bruno"));

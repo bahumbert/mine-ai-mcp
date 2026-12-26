@@ -5,6 +5,7 @@ import type { ActOutcome } from "../body.ts";
 import { MAX_STEP_TOOL_LOSSES, MAX_TOOL_LOSSES } from "../building/tool-loss.ts";
 import { consumedBy, FULL_INVENTORY } from "../inventory-room.ts";
 import { NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
+import { bringing, type BringingTool } from "./action-yields.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
 import { errorCode } from "../runtime-client.ts";
 import type { Knowledge } from "./how-to-get.ts";
@@ -85,9 +86,9 @@ function toolRefusal(outcome: ActOutcome): { readonly toolRefused?: true; readon
 
 /**
  * Runs one action; null when it succeeded. A tool the runtime says broke during it (`toolLost`, succeeded or not) is
- * added to `wear.lost` and counted in `wear.losses`; `observe` sees each outcome.
+ * added to `wear.lost` and counted in `wear.losses`; `observe` sees each outcome. `makes`: the item a smelt or a filled bucket gives.
  */
-export async function act(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear" | "toolRemakes" | "makeRoom" | "onCollectEvidence">, tool: "collect_block" | "collect_mob_drop" | "craft_item" | "smelt_item" | "navigate" | "use_bucket", input: Record<string, unknown>, rationale: string, wear?: Knowledge, observe?: (outcome: ActOutcome) => void): Promise<GatherResult | null> {
+export async function act(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear" | "toolRemakes" | "makeRoom" | "onCollectEvidence" | "takingOut">, tool: BringingTool | "navigate", input: Record<string, unknown>, rationale: string, wear?: Knowledge, observe?: (outcome: ActOutcome) => void, makes?: string): Promise<GatherResult | null> {
   if (context.signal.aborted) return { status: "stopped" };
   const knowledge = wear ?? context.wear;
   const worn = wornOutTool(knowledge, context.toolRemakes);
@@ -95,7 +96,9 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   const seal = tool === "collect_block" ? knowledge?.sealedBy.get(String(input.block_name)) : undefined;
   const inventory = seal === undefined ? [] : (await context.runtime.status()).inventory;
   const retrying = seal !== undefined && seal.tools.some((item) => carried(inventory, item) > 0);
-  let outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
+  const once = () => context.body.act(tool, input, rationale, { signal: context.signal });
+  const run = tool === "navigate" ? once : () => bringing(context, { tool, input, ...(makes !== undefined && { makes }) }, once);
+  let outcome = await run();
   if (tool === "collect_block") context.onCollectEvidence?.(outcome.result);
   if (knowledge !== undefined) countLosses(knowledge, tool, input, outcome.result);
   // A succeeded action answers even when a stop came with it: its goal is met, the stop is read by the round (plan 2026-12-20-goal-met-reads-done Task 6b).
@@ -103,7 +106,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   const sealedBlock = tool === "collect_block" ? recordSeal(knowledge, String(input.block_name), outcome, retrying) : undefined;
   // A craft or a smelt with no room for its result or its workstation: room is made once, then it runs again (run 12).
   if (outcome.status !== "succeeded" && (tool === "craft_item" || tool === "smelt_item") && FULL_INVENTORY.test(outcome.error ?? "") && context.makeRoom !== undefined && (await context.makeRoom(await consumedBy(context.runtime, tool, input)))) {
-    outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
+    outcome = await run();
     if (context.signal.aborted && outcome.status !== "succeeded") return { status: "stopped" };
   }
   // Once stopped the observer stays silent, except for a succeeded action: its breaks and gains are counted, and it answers below.

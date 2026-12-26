@@ -5,7 +5,7 @@ import { createFakeClock, flush, type FakeClock } from "../../../src/test-suppor
 import { describeStep, type Step } from "../actions.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { WorkDecision, WorkInput } from "../mind.ts";
-import { situationEventPart } from "../prompt-parts.ts";
+import { situationEventPart } from "../prompt-parts-event.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { scriptedMind } from "../testing.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";

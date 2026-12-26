@@ -9,7 +9,7 @@ import { describeNoSpot } from "../shelter/spot.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { KnownPlace, WorkInput } from "../mind.ts";
 import { SKILL_NAMES, stepSchema } from "../actions.ts";
-import { situationEventPart } from "../prompt-parts.ts";
+import { situationEventPart } from "../prompt-parts-event.ts";
 import type { BlockArea, BotSnapshot, Position } from "../runtime-client.ts";
 import { centre, DOOR, HOUSE, homeRig, INNER, OUTER, RECORD } from "../shelter/home-shelter-fixtures.test.ts";
 import { runStep } from "../skills.ts";

@@ -28,11 +28,42 @@ interface Entry {
   readonly name?: string;
   readonly conditions?: readonly Condition[];
   readonly children?: readonly Entry[];
+  readonly functions?: readonly LootFunction[];
 }
 
 interface Pool {
   readonly conditions?: readonly Condition[];
   readonly entries: readonly Entry[];
+}
+
+/** What a table does to the stack it drops, as far as its size goes. */
+interface LootFunction {
+  readonly function: string;
+  readonly count?: number | { readonly max?: number; readonly n?: number };
+  readonly add?: boolean;
+  readonly parameters?: { readonly extra?: number };
+  readonly limit?: number | { readonly max?: number };
+}
+
+/**
+ * The largest stack the functions leave of one item, at no fortune (a bonus counts only what it adds without the
+ * enchantment). Functions that ask for a block state (a candle's count, a snow layer's) are all taken: the most of any state.
+ */
+function mostOf(functions: readonly LootFunction[] = []): number {
+  let most = 1;
+  let added = 0;
+  for (const { function: name, count, add, parameters, limit } of functions) {
+    if (name === "minecraft:set_count") {
+      const size = typeof count === "number" ? count : count?.max ?? count?.n ?? 1;
+      if (add === true) added += size;
+      else most = Math.max(most, size);
+    } else if (name === "minecraft:apply_bonus") added += parameters?.extra ?? 0;
+    else if (name === "minecraft:limit_count") {
+      const cap = typeof limit === "number" ? limit : limit?.max ?? Infinity;
+      return Math.min(cap, most + added);
+    }
+  }
+  return most + added;
 }
 
 /** What a set of conditions asks of a break, as far as gathering cares: how likely, which tool, which block state. */
@@ -83,7 +114,8 @@ function itemDrops(entries: readonly Entry[], outer: Requirement): BlockDrop[] {
   return entries.flatMap((entry): BlockDrop[] => {
     const requirement = requirementOf(entry.conditions, outer);
     if (entry.type === "minecraft:item" && entry.name !== undefined) {
-      return [{ item: shortId(entry.name), chance: Number(requirement.chance.toFixed(6)), ...(requirement.tool !== undefined && { tool: requirement.tool }), ...(requirement.state !== undefined && { state: requirement.state }) }];
+      const most = mostOf(entry.functions);
+      return [{ item: shortId(entry.name), chance: Number(requirement.chance.toFixed(6)), ...(most > 1 && { most }), ...(requirement.tool !== undefined && { tool: requirement.tool }), ...(requirement.state !== undefined && { state: requirement.state }) }];
     }
     return itemDrops(entry.children ?? [], requirement);
   });

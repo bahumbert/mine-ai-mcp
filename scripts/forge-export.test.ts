@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { FEELINGS, personaPreferencesSchema, personaSchema } from "../brain/src/persona.ts";
+import { WORD_SETTINGS } from "../brain/src/persona-words.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "../brain/src/activities.ts";
 import { SKILL_NAMES } from "../brain/src/actions.ts";
 import { STYLES } from "../brain/src/building/styles.ts";
@@ -169,6 +170,21 @@ test("the export is format 2 and has no boldness, username pattern or refused-na
   expect(exported.format).toBe(2);
   for (const key of ["boldness", "usernamePattern", "refusedNames"]) expect(key in exported, key).toBe(false);
   expect(propertiesOf(exported.schema as JsonObject).boldness).toBeDefined();
+});
+
+test("a word-or-number key is exported with its words, their numbers and its default; the old firstImpression is not offered", () => {
+  const offered = propertiesOf(forgeExport().schema as unknown as JsonObject);
+  const temperament = propertiesOf(offered.temperament as JsonObject);
+  expect("firstImpression" in temperament).toBe(false);
+  for (const [name, setting] of Object.entries(WORD_SETTINGS)) {
+    const property = (offered[name] ?? temperament[name]) as JsonObject;
+    expect(property.words, name).toEqual(Object.fromEntries(Object.entries(setting.words).map(([word, { number }]) => [word, number])));
+    expect(property.byDefault, name).toBe(setting.byDefault);
+    expect(property.anyOf, name).toEqual([
+      { type: "string", enum: Object.keys(setting.words) },
+      { type: "whole" in setting ? "integer" : "number", minimum: setting.min, maximum: setting.max },
+    ]);
+  }
 });
 
 test("the exported personas hold each feeling as a list", () => {
