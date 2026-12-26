@@ -785,13 +785,25 @@ export class FakeRuntime implements BotRuntime {
     return this.containers.filter((known) => bare(known.dimension ?? "overworld") === bare(dimension) && (known.placedBy ?? owner) === owner);
   }
 
+  /**
+   * The chests this bot has opened, whoever owns them, as its last look showed them (`observed_containers`): what a read of the
+   * contents of one answers (`seenContentsSql`), matched by its block position only (the dimension is not simulated).
+   */
+  observedChests: KnownContainer[] = [];
+
   /** Every SQL statement asked of `queryBotData`. */
   readonly queries: string[] = [];
 
-  /** Answers any query with every saved note as `[note_id, context]`, newest first (the SQL is not run). */
+  /** Answers a contents read of `observed_containers` from `observedChests`; any other query with every saved note as `[note_id, context]`, newest first (the SQL is not run). */
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
     this.answer();
     this.queries.push(sql);
+    const opened = /^SELECT contents_json FROM observed_containers WHERE block_x = (-?\d+) AND block_y = (-?\d+) AND block_z = (-?\d+) /u.exec(sql);
+    if (opened !== null) {
+      const [x, y, z] = opened.slice(1).map(Number);
+      const chest = this.observedChests.find((known) => known.x === x && known.y === y && known.z === z);
+      return chest?.items === undefined ? [] : [[JSON.stringify(chest.items.map(({ item, count }, slot) => ({ slot, item, count })))]];
+    }
     return this.notes.map((note, index) => [index + 1, note.context]).reverse();
   }
 
@@ -978,6 +990,7 @@ export class FakeRuntime implements BotRuntime {
     const once = this.failNext[action.tool];
     if (once !== undefined) {
       delete this.failNext[action.tool];
+      if (once.status === "partial") this.opened(action);
       once.effect?.();
       return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }), ...(once.status === "cancelled" && { result: { kind: "runtime_failure", status: once.status, error: once.error } }) };
     }
@@ -987,6 +1000,7 @@ export class FakeRuntime implements BotRuntime {
       return { state: "settled", actionId, status: "failed", error: failure, ...(result !== undefined && { result }) };
     }
     const success = this.succeedNext[action.tool];
+    this.opened(action);
     if (success !== undefined) {
       delete this.succeedNext[action.tool];
       success.effect?.();
@@ -1007,5 +1021,18 @@ export class FakeRuntime implements BotRuntime {
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };
     }
     return { state: "settled", actionId, status: "succeeded", error: null, ...(result !== undefined && { result }) };
+  }
+
+  /**
+   * A container call that opened its chest leaves this bot's record of it, as the runtime writes it before it answers
+   * (`observeAgain`, src/actions/use-container/use-container.ts, at the opening and after a transfer): my chest at that
+   * position, else what was already seen there (the fake moves nothing inside a chest), else an empty chest. A cut test
+   * sets its own.
+   */
+  private opened({ tool, input }: { readonly tool: ForegroundTool; readonly input: Readonly<Record<string, unknown>> }): void {
+    if (tool !== "use_container") return;
+    const here = (chest: KnownContainer): boolean => chest.x === input.x && chest.y === input.y && chest.z === input.z;
+    const record = this.containers.find(here) ?? this.observedChests.find(here) ?? { x: Number(input.x), y: Number(input.y), z: Number(input.z), blockName: "chest", slotCount: 27, usedSlots: 0, items: [] };
+    this.observedChests = [...this.observedChests.filter((chest) => !here(chest)), record];
   }
 }

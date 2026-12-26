@@ -4,6 +4,7 @@ import test from "node:test";
 import { Body } from "../body.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { partialDeposits } from "../testing-containers.ts";
 import type { Clock } from "../conversation/socialise.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { AgentRelations } from "./agent-relations.ts";
@@ -978,14 +979,21 @@ for (const { name, told, theoAt, chestAt, walkFails, outcome, state, detail } of
 }
 
 // The owner's rule of 2026-12-26: the closer of the spot the partner told and its chest first, the other when that one misses.
+// A chest is looked into first (`inspect`), then the deposit goes in: each is a `use_container` in `goes`.
 const goesTo = (w: Walker): string[] => w.runtime.submitted.filter((call) => call.tool === "navigate" || call.tool === "use_container").map((call) => `${call.tool} ${Number(call.input.x)}`);
+/** Advances the fake clock until `tool` has been submitted `count` times: the call a test cuts is running then. */
+async function advanceUntilSubmitted(clock: FakeClock, runtime: FakeRuntime, tool: string, count: number): Promise<void> {
+  const submitted = (): number => runtime.submitted.filter((call) => call.tool === tool).length;
+  for (let step = 0; step < 20_000 && submitted() < count; step++) await clock.advance(10);
+  assert.equal(submitted(), count, `${tool} submitted ${count} times`);
+}
 const NOBODY_AND_NO_WAY = (spot: number, chest: number): string => `Theo is not where they said (${spot} 0); could not leave my side in Theo's chest at ${chest} 64 0: [CONTAINER_UNREACHABLE] no path. The trade is over (cancelled): nothing more to do for it.`;
 for (const { name, told, theoAt, chestAt, chestFails, goes, outcome, detail } of [
-  { name: "the chest is closer: my side goes into it, no walk to the spot", told: 100, theoAt: 100, chestAt: 50, goes: ["use_container 50"], outcome: "done", detail: "left 5 bread in Theo's chest at 50 64 0" },
+  { name: "the chest is closer: my side goes into it, no walk to the spot", told: 100, theoAt: 100, chestAt: 50, goes: ["use_container 50", "use_container 50"], outcome: "done", detail: "left 5 bread in Theo's chest at 50 64 0" },
   { name: "the chest is closer and out of reach: on to the spot, handed over there", told: 100, theoAt: 100, chestAt: 50, chestFails: true, goes: ["use_container 50", "navigate 100", "navigate 100"], outcome: "done", detail: /^gave 5 bread to Theo$/u },
   { name: "the chest is closer and out of reach, nobody at the spot: both reasons, nobody blamed", told: 200, theoAt: 110, chestAt: 50, chestFails: true, goes: ["use_container 50", "navigate 200"], outcome: "not_there", detail: NOBODY_AND_NO_WAY(200, 50) },
-  { name: "the spot is closer and nobody there: into the chest", told: 40, theoAt: 110, chestAt: 60, goes: ["navigate 40", "use_container 60"], outcome: "done", detail: /^left 5 bread in Theo's chest at 60 64 0/u },
-  { name: "the spot is as close as the chest: the spot first, then the chest, though it lies 100 blocks behind by then", told: 50, theoAt: -110, chestAt: -50, goes: ["navigate 50", "use_container -50"], outcome: "done", detail: /^left 5 bread in Theo's chest at -50 64 0/u },
+  { name: "the spot is closer and nobody there: into the chest", told: 40, theoAt: 110, chestAt: 60, goes: ["navigate 40", "use_container 60", "use_container 60"], outcome: "done", detail: /^left 5 bread in Theo's chest at 60 64 0/u },
+  { name: "the spot is as close as the chest: the spot first, then the chest, though it lies 100 blocks behind by then", told: 50, theoAt: -110, chestAt: -50, goes: ["navigate 50", "use_container -50", "use_container -50"], outcome: "done", detail: /^left 5 bread in Theo's chest at -50 64 0/u },
   { name: "the spot is closer, nobody there and the chest out of reach: both reasons, nobody blamed", told: 40, theoAt: 110, chestAt: 60, chestFails: true, goes: ["navigate 40", "use_container 60"], outcome: "not_there", detail: NOBODY_AND_NO_WAY(40, 60) },
 ]) {
   test(`a give to a partner out of sight, ${name}`, async () => {
@@ -1053,8 +1061,11 @@ test("the partner comes into view when a part of my side lies in its chest alrea
   t.theo.runtime.containers = [{ x: 50, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
   t.ayla.runtime.durations.use_container = 60;
   const giving = run(t.ayla, "give");
-  await clock.advance(10_000);
+  // The look is done and the deposit runs: a part of my side is in the chest, then the partner comes into view.
+  await advanceUntilSubmitted(clock, t.ayla.runtime, "use_container", 2);
   t.ayla.runtime.addItem("bread", -3);
+  // The runtime sees the chest again before a cut deposit's window closes.
+  t.ayla.runtime.observedChests = [{ x: 50, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: 3 }] }];
   t.move(t.theo, 15);
   const cut = await clock.settle(giving, 20_000);
   assert.equal(cut.outcome, "dropped", cut.detail);
@@ -1080,7 +1091,7 @@ test("a reflex on the way to a closer chest drops the give, which is taken again
   await clock.advance(31_000);
   await look(t.ayla);
   assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "done");
-  assert.deepEqual(goesTo(t.ayla), ["use_container 50", "use_container 50"]);
+  assert.deepEqual(goesTo(t.ayla), ["use_container 50", "use_container 50", "use_container 50"], "the look the reflex cut, then the look and the deposit");
 });
 
 // The approach to a partner in view ends with the trade: nothing is tossed for a trade that is over.
@@ -1134,10 +1145,31 @@ test("nobody is where the partner said and the partner's chest takes a part: the
   const t = await agreedPair(clock, { told: 200 });
   t.move(t.theo, 300);
   t.theo.runtime.containers = [{ x: 250, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
-  t.ayla.runtime.failNext.use_container = { error: "chest full", status: "partial", effect: () => t.ayla.runtime.addItem("bread", -3) };
+  // The look answers as usual; the deposit takes 3 of the 5 and settles as the game answers a part.
+  partialDeposits(t.ayla.runtime, 3);
   const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
   assert.equal(ended.outcome, "failed", ended.detail);
-  assert.match(ended.detail, /^left only 3 bread in Theo's chest at 250 64 0: chest full/u);
+  assert.match(ended.detail, /^left only 3 bread in Theo's chest at 250 64 0: \[CONTAINER_BATCH_INCOMPLETE\] Observed item transfers: bread 3\/5 \(\[CONTAINER_TRANSFER_INCOMPLETE\] Observed deposit transfer 3\/5\.\)\.$/u);
+});
+
+test("after the chest took 3 of my 5, the give is taken again once I see the partner: only the 2 left are owed and given", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock, { told: 200 });
+  t.move(t.theo, 300);
+  t.theo.runtime.containers = [{ x: 250, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+  partialDeposits(t.ayla.runtime, 3);
+  assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "failed");
+  assert.deepEqual(t.ayla.relations.trades.leftToGive(tradeOf(t.ayla).id), [{ item: "bread", count: 2 }]);
+  t.ayla.runtime.dropOutcomes.length = 0;
+  t.ayla.runtime.dropOutcomes.push({ ...tossed("bread", 2, 2), effect: () => t.ayla.runtime.addItem("bread", -2) });
+  t.move(t.theo, t.ayla.runtime.snapshot.position.x + 15);
+  await clock.advance(31_000);
+  await look(t.ayla);
+  assert.equal(t.ayla.handoffs.filter((h) => h.kind === "give").length, 2, "taken again");
+  assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "done");
+  assert.deepEqual(tossesOf(t.ayla).map((call) => call.input.items), [[{ item_name: "bread", count: 2 }]]);
+  assert.equal(tradeOf(t.ayla).gaveAt !== null, true);
 });
 
 // A trade that ends while the deposit runs cuts it: with a walk (words carry) and without one (the chat mod).
@@ -1155,12 +1187,19 @@ for (const { how, options, near: standsNear, inFirst, detail } of [
     if (standsNear) t.move(t.ayla, 300);
     t.move(t.theo, 400);
     t.theo.runtime.containers = [{ x: 350, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
-    t.ayla.runtime.durations.use_container = 400;
+    // The look takes no time; the deposit takes 400 slices, and the cut comes while it runs.
+    const submitted = t.ayla.runtime.submit.bind(t.ayla.runtime);
+    t.ayla.runtime.submit = async (tool, input) => {
+      if (tool === "use_container" && input.operation === "deposit") t.ayla.runtime.durations.use_container = 400;
+      return submitted(tool, input);
+    };
     t.ayla.runtime.succeedEffects.use_container = () => t.ayla.runtime.addItem("bread", -5);
     const giving = run(t.ayla, "give");
-    await clock.advance(10_000);
-    assert.equal(t.ayla.runtime.submitted.filter((call) => call.tool === "use_container").length, 1, "the deposit runs");
-    if (inFirst > 0) t.ayla.runtime.addItem("bread", -inFirst);
+    await advanceUntilSubmitted(clock, t.ayla.runtime, "use_container", 2); // the look, then the deposit runs
+    if (inFirst > 0) {
+      t.ayla.runtime.addItem("bread", -inFirst);
+      t.ayla.runtime.observedChests = [{ x: 350, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: inFirst }] }];
+    }
     await t.theo.relations.trades.onDecision({ action: "cancel", give: [], get: [], first: "me" }, "Ayla", t.theo.runtime.snapshot);
     const ended = await clock.settle(giving, WALK_MAX_MS);
     assert.equal(ended.detail, detail);
