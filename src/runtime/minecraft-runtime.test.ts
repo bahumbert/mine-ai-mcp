@@ -894,7 +894,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
 
   assert.equal(added(bot, "chunkColumnLoad"), 3, "the frontier owns two, the sign watch one");
   assert.equal(added(bot, "chunkColumnUnload"), 1);
-  assert.equal(added(bot, "blockUpdate"), 3, "world observation, fire sensing and the driver's cleanup retry each own one listener");
+  assert.equal(added(bot, "blockUpdate"), 4, "world observation, fire sensing, the driver's cleanup retry and the sign watch each own one listener");
   assert.equal(
     added(bot, "physicsTick"),
     9,

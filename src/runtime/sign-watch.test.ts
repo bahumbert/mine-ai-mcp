@@ -143,30 +143,17 @@ test("no scan while the server is stopped, the bot moving", async (t) => {
 test("no scan while standing still", async (t) => {
   const w = watched(t);
   const firstAge = w.harness.bot.time.age;
+  let heard = 0;
   await w.harness.clock.advance(50);
-  w.putSign(new Vec3(12, 1, -12), ["Tom", "", "", ""]);
+  w.watch.onScan(() => { heard += 1; });
   await untilAge(w.harness, firstAge + 60);
-  assert.equal(w.signs().length, 0, "40 ticks on, no move, no chunk: no scan");
+  assert.equal(heard, 0, "40 ticks on, no move, no chunk, no sign change: no scan");
   w.moveBy(3);
   await w.harness.clock.advance(50);
-  assert.equal(w.signs().length, 0, "3 blocks is short of scanMove 4");
+  assert.equal(heard, 0, "3 blocks is short of scanMove 4");
   w.moveBy(1);
   await w.harness.clock.advance(50);
-  assert.equal(w.signs().length, 1, "4 blocks moved: one scan");
-});
-
-test("a chunk loaded within the distance triggers a scan", async (t) => {
-  const w = watched(t, { loadedColumns: [[0, 0], [0, -1], [-1, 0], [-1, -1]] });
-  const firstAge = w.harness.bot.time.age;
-  await w.harness.clock.advance(50);
-  await untilAge(w.harness, firstAge + 40);
-  // A sign in a chunk past the distance loads its chunk: no scan for it.
-  w.putSign(new Vec3(100, 1, -10), ["Far", "", "", ""]);
-  await w.harness.clock.advance(50);
-  assert.equal(w.signs().length, 0, "a chunk 90 blocks off does not trigger a scan");
-  w.putSign(new Vec3(20, 1, -10), ["Tom", "", "", ""]);
-  await w.harness.clock.advance(50);
-  assert.deepEqual(w.signs().map((row) => row.key), [key(new Vec3(20, 1, -10))]);
+  assert.equal(heard, 1, "4 blocks moved: one scan");
 });
 
 test("a chunk triggers a scan when its nearest edge is within the distance, not one block past", async (t) => {
@@ -174,12 +161,15 @@ test("a chunk triggers a scan when its nearest edge is within the distance, not 
   for (const [scanDistance, scans] of [[38, true], [37, false]] as const) {
     const w = watched(t, { loadedColumns: [[0, 0], [0, -1], [-1, 0], [-1, -1]], settings: { ...DEFAULT_SIGN_SETTINGS, scanDistance } });
     const firstAge = w.harness.bot.time.age;
+    let heard = 0;
     await w.harness.clock.advance(50);
-    w.putSign(new Vec3(12, 1, -12), ["Tom", "", "", ""]);
-    await untilAge(w.harness, firstAge + 40);
+    w.watch.onScan(() => { heard += 1; });
+    // The count starts after the first scan, at tick 40, so the warm-up's own scan is not counted.
+    await untilAge(w.harness, firstAge + 60);
+    const before = heard;
     w.harness.world.setCell(new Vec3(48, 1, -10), "stone"); // the server sends chunk (3, -1)
-    await w.harness.clock.advance(50);
-    assert.equal(w.signs().length, scans ? 1 : 0, `scanDistance ${scanDistance}`);
+    await w.harness.clock.advance(3_000);
+    assert.equal(heard - before, scans ? 1 : 0, `scanDistance ${scanDistance}`);
   }
 });
 
@@ -534,8 +524,170 @@ test("dimension change: rows keep theirs, scans read the new one", async (t) => 
   assert.deepEqual(w.memory.others("the_nether").map((claim) => claim.owner), ["Ann"]);
 });
 
-/** The events the watch listens to: its own chunk loads, and the body tick pacer's (`body-ticks.ts`). */
-const WATCH_EVENTS = ["chunkColumnLoad", "physicsTick", "mount", "dismount", "death", "end"] as const;
+/** Each cell of `cells` set on the fake world, as one tick's changes. */
+function setCells(w: Watched, cells: Record<string, FakeCell>): void {
+  for (const [cell, block] of Object.entries(cells)) {
+    const [x, y, z] = cell.split(",").map(Number) as [number, number, number];
+    w.harness.world.setCell(new Vec3(x, y, z), block);
+  }
+}
+
+/** The bot moved so a sign is read on the cadence: after the caller's first tick (at `firstAge`), a scan has run when this returns. */
+async function readAfterMove(w: Watched, firstAge: number): Promise<void> {
+  w.moveBy(4);
+  await untilAge(w.harness, firstAge + 40);
+  await w.harness.clock.advance(50);
+}
+
+const SIGN_CLAIM = { key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 };
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a change beside a sign already read is seen with no move, within 80 ticks: a door set gives a claim, a sign removed or a door broken drops it (${ticksPerSecond} tps)`, async (t) => {
+    // Row: the cells the world starts with, the sign read before the change, the change, and what the next scan leaves.
+    const rows = [
+      { name: "a door set beside the sign", cells: { "0,1,0": "oak_planks", "0,2,0": "oak_planks" }, change: (w: Watched) => setCells(w, door(0, 1, 0)), claimsBefore: 0, signsAfter: 1, claimsAfter: [SIGN_CLAIM] },
+      { name: "a sign removed", cells: {}, change: (w: Watched) => w.harness.world.setCell(SIGN, "air"), claimsBefore: 1, signsAfter: 0, claimsAfter: [] },
+      { name: "a door broken beside the sign", cells: {}, change: (w: Watched) => setCells(w, { "0,1,0": "air", "0,2,0": "air" }), claimsBefore: 1, signsAfter: 1, claimsAfter: [] },
+    ] as const;
+    for (const row of rows) {
+      const w = watched(t, { server: { ticksPerSecond }, cells: row.cells });
+      const firstAge = w.harness.bot.time.age;
+      await w.harness.clock.advance(50);
+      w.putSign(SIGN, ["Tom", "", "", ""]);
+      await readAfterMove(w, firstAge);
+      assert.deepEqual([w.signs().length, w.claims().length], [1, row.claimsBefore], `${row.name}: the sign and its claim before the change`);
+      row.change(w);
+      await untilAge(w.harness, firstAge + 80);
+      await w.harness.clock.advance(50);
+      assert.equal(w.signs().length, row.signsAfter, `${row.name}: the sign is ${row.signsAfter ? "kept" : "forgotten"}`);
+      assert.deepEqual(w.claims(), row.claimsAfter, `${row.name}: the bot stood still, the next scan gave or dropped the claim`);
+    }
+  });
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`words written on a sign already seen are read with no move, within 40 ticks (${ticksPerSecond} tps)`, async (t) => {
+    const w = watched(t, { server: { ticksPerSecond } });
+    const firstAge = w.harness.bot.time.age;
+    w.harness.world.setCell(SIGN, "oak_sign"); // no words yet: the text is unknown
+    await w.harness.clock.advance(50);
+    assert.equal(w.signs().length, 0, "the unknown text is not written");
+    const block = w.harness.bot.blockAt(SIGN)!;
+    block.setSignText("Tom\n\n\n", "\n\n\n");
+    w.harness.bot._client.emit("tile_entity_data", { location: SIGN, nbtData: block.entity });
+    await untilAge(w.harness, firstAge + 40);
+    await w.harness.clock.advance(50);
+    assert.deepEqual(w.signs().map((row) => row.front), [JSON.stringify(["Tom", "", "", ""])], "the words the server sent are written");
+    assert.deepEqual(w.claims(), [{ key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 }]);
+  });
+}
+
+test("a door opened and shut beside the standing bot starts no scan: only a door that appears or goes does", async (t) => {
+  // The bot's feet at x 10, the door at x 0: 10 blocks off, inside the default distance, so a scan would be started by a change that counts.
+  const w = watched(t);
+  const firstAge = w.harness.bot.time.age;
+  let heard = 0;
+  w.watch.onScan(() => { heard += 1; });
+  await w.harness.clock.advance(50);
+  const before = heard;
+  const open = (half: string) => ({ name: "oak_door", properties: { facing: "north", half, open: true, hinge: "left", powered: false } });
+  setCells(w, { "0,1,0": open("lower"), "0,2,0": open("upper") });
+  await untilAge(w.harness, firstAge + 120);
+  await w.harness.clock.advance(50);
+  setCells(w, door(0, 1, 0));
+  await untilAge(w.harness, firstAge + 240);
+  await w.harness.clock.advance(50);
+  assert.equal(heard - before, 0, "the door opened and shut: no scan");
+});
+
+test("a block change that is neither a sign nor a door causes no scan", async (t) => {
+  const w = watched(t);
+  const firstAge = w.harness.bot.time.age;
+  let scans = 0;
+  w.watch.onScan(() => { scans += 1; });
+  await w.harness.clock.advance(50);
+  const before = scans;
+  w.harness.world.setCell(new Vec3(11, 1, -10), "dirt");
+  await untilAge(w.harness, firstAge + 120);
+  await w.harness.clock.advance(50);
+  assert.equal(scans, before, "dirt beside the bot: no scan");
+});
+
+test("a door changed within scanDistance causes a scan, one block past it none", async (t) => {
+  // The bot's feet at x 10 and scanDistance 10: a door at x 20 is 10 off (inside), one at x 21 is 11 off (outside).
+  for (const [x, scans] of [[20, 1], [21, 0]] as const) {
+    const w = watched(t, { settings: { ...DEFAULT_SIGN_SETTINGS, scanDistance: 10 } });
+    const firstAge = w.harness.bot.time.age;
+    let heard = 0;
+    w.watch.onScan(() => { heard += 1; });
+    await w.harness.clock.advance(50);
+    const before = heard;
+    setCells(w, door(x, 1, -10));
+    await untilAge(w.harness, firstAge + 120);
+    await w.harness.clock.advance(50);
+    assert.equal(heard - before, scans, `a door at x ${x}`);
+  }
+});
+
+test("two doors changed in one tick make one scan", async (t) => {
+  const w = watched(t);
+  const firstAge = w.harness.bot.time.age;
+  let heard = 0;
+  w.watch.onScan(() => { heard += 1; });
+  await w.harness.clock.advance(50);
+  const before = heard;
+  setCells(w, { ...door(20, 1, -10), ...door(20, 1, -9) });
+  await untilAge(w.harness, firstAge + 120);
+  await w.harness.clock.advance(50);
+  assert.equal(heard - before, 1, "the two changes: one scan");
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a change 20 ticks after a scan waits for tick 40 of it (${ticksPerSecond} tps)`, async (t) => {
+    const w = watched(t, { server: { ticksPerSecond } });
+    const ages: number[] = [];
+    w.watch.onScan(() => { ages.push(w.harness.bot.time.age); });
+    await w.harness.clock.advance(50);
+    assert.equal(ages.length, 1, "the first tick's scan");
+    const first = ages[0]!;
+    await untilAge(w.harness, first + 20);
+    setCells(w, door(20, 1, -10));
+    await w.harness.clock.advance(50);
+    assert.equal(ages.length, 1, "20 ticks after the scan: not yet");
+    await untilAge(w.harness, first + 40);
+    await w.harness.clock.advance(50);
+    assert.deepEqual(ages, [first, first + 40], "the scan came at tick 40 of the last one");
+  });
+}
+
+test("words set on a sign within scanDistance cause a scan; one block past it, or a chest, none", async (t) => {
+  // The bot's feet at x 10 and scanDistance 10: the sign at x 20 is 10 off (inside), at x 21 11 off; a chest at x 11 is inside but holds no words.
+  const rows: readonly [cell: Vec3, block: string, scans: number][] = [
+    [new Vec3(20, 1, -10), "oak_sign", 1],
+    [new Vec3(21, 1, -10), "oak_sign", 0],
+    [new Vec3(11, 1, -10), "chest", 0],
+  ];
+  for (const [cell, block, scans] of rows) {
+    const w = watched(t, { settings: { ...DEFAULT_SIGN_SETTINGS, scanDistance: 10 } });
+    const firstAge = w.harness.bot.time.age;
+    let heard = 0;
+    w.watch.onScan(() => { heard += 1; });
+    await w.harness.clock.advance(50);
+    w.harness.world.setCell(cell, block);
+    await untilAge(w.harness, firstAge + 40);
+    await w.harness.clock.advance(50);
+    const before = heard;
+    const placed = w.harness.bot.blockAt(cell)!;
+    if (block === "oak_sign") placed.setSignText("Tom\n\n\n", "\n\n\n");
+    w.harness.bot._client.emit("tile_entity_data", { location: cell, nbtData: placed.entity ?? { type: "compound", name: "", value: {} } });
+    await untilAge(w.harness, firstAge + 80);
+    await w.harness.clock.advance(50);
+    assert.equal(heard - before, scans, `${block} at x ${cell.x}`);
+  }
+});
+
+/** The events the watch listens to: its chunk loads and the block changes near it, and the body tick pacer's (`body-ticks.ts`). */
+const WATCH_EVENTS = ["chunkColumnLoad", "blockUpdate", "blockEntityData", "physicsTick", "mount", "dismount", "death", "end"] as const;
 
 test("disposed, the watch scans no more and leaves no listener", async (t) => {
   const w = watched(t);

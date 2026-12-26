@@ -2,9 +2,10 @@
  * The sign watch (spec 2026-11-25-sign-claims D4): a bot passing signs reads them without being asked, remembers each
  * with what it claims (the room behind the door beside it, else an area) and forgets the ones it sees gone. Passive:
  * no action, no body; it runs on body ticks (a seated bot too), paced by world age so a slow server is read as often
- * per game time as a fast one, and only when the bot moved or a chunk came in.
+ * per game time as a fast one, and only when the bot moved, a chunk came in, or a sign or door near it changed.
  */
 import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
 import { Vec3 } from "vec3";
 import type { SignReading } from "../actions/read-signs/contract.js";
 import { readSignAt } from "../actions/read-signs/read-signs.js";
@@ -21,7 +22,10 @@ export interface SignSettings {
   readonly scanDistance: number;
   /** The most signs read per scan, nearest first; as many remembered ones are judged. */
   readonly scanCap: number;
-  /** Blocks the bot moves before the next scan (a chunk loaded within the distance also starts one). */
+  /**
+   * Blocks the bot moves before the next scan (a chunk loaded, or a sign or door changed, within the distance also starts
+   * one).
+   */
   readonly scanMove: number;
   /** An unchanged sign is written again, its claim recomputed, once its last sighting is this old. */
   readonly refreshMinutes: number;
@@ -208,9 +212,48 @@ function columnWithin(corner: Vec3, feet: Vec3, distance: number): boolean {
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
+ * Calls `mark` when a sign block changes, a door appears or goes, or a sign's text is set, within `settings.scanDistance` of the feet
+ * (horizontally). The sign and door state ids are read once, at the first event. Returns the detach.
+ */
+function attachChangeListeners(bot: Bot, settings: SignSettings, mark: () => void): () => void {
+  let families: { readonly sign: ReadonlySet<number>; readonly door: ReadonlySet<number> } | null = null;
+  const stateIds = () => {
+    families ??= { sign: blockFamilyStates(bot, "sign"), door: blockFamilyStates(bot, "door") };
+    return families;
+  };
+  /** Whether a cell lies within `scanDistance` of the feet, horizontally (as `columnWithin` for a chunk). */
+  const nearFeet = (cell: Vec3): boolean => {
+    if (!bot.entity) return false;
+    const feet = bot.entity.position;
+    const dx = cell.x - feet.x;
+    const dz = cell.z - feet.z;
+    return dx * dx + dz * dz <= settings.scanDistance * settings.scanDistance;
+  };
+  const isSign = (block: Block | null): boolean => block !== null && stateIds().sign.has(block.stateId);
+  const isDoor = (block: Block | null): boolean => block !== null && stateIds().door.has(block.stateId);
+  const onBlockUpdate = (before: Block | null, after: Block | null) => {
+    const cell = (after ?? before)?.position;
+    // A door that opens or shuts stays a door: only one that appears or goes is a change the scan needs.
+    const signChanged = isSign(before) || isSign(after);
+    const doorAppearsOrGoes = isDoor(before) !== isDoor(after);
+    if (cell && (signChanged || doorAppearsOrGoes) && nearFeet(cell)) mark();
+  };
+  const onBlockEntityData = (block: Block | null) => {
+    if (block && stateIds().sign.has(block.stateId) && nearFeet(block.position)) mark();
+  };
+  bot.on("blockUpdate", onBlockUpdate);
+  bot.on("blockEntityData", onBlockEntityData);
+  return () => {
+    bot.off("blockUpdate", onBlockUpdate);
+    bot.off("blockEntityData", onBlockEntityData);
+  };
+}
+
+/**
  * Watch the signs around `bot`: on a body tick, once the world age moved {@link SIGN_SCAN_TICKS} since the last scan and
- * the bot moved `scanMove` blocks or a chunk loaded within `scanDistance` (or no scan ran yet), scan synchronously. A
- * scan's error is logged and the next one runs at the cadence; a slow scan is logged.
+ * the bot moved `scanMove` blocks, or a chunk loaded, or a sign or door changed (a block update or a sign's text) within
+ * `scanDistance` (or no scan ran yet), scan synchronously. A scan's error is logged and the next one runs at the cadence;
+ * a slow scan is logged.
  */
 export function attachSignWatch(
   bot: Bot,
@@ -221,14 +264,14 @@ export function attachSignWatch(
 ): SignWatch {
   let lastAge: number | null = null;
   let lastFeet: Vec3 | null = null;
-  let chunkLoaded = false;
+  let nearbyChanged = false;
   const slowLogDue = oncePerMinute();
   const failureLogDue = oncePerMinute();
   const scanListeners = new Set<() => void>();
   const scanNow = (): SignScanReport => {
     lastAge = bot.time?.age ?? null;
     lastFeet = bot.entity.position.clone();
-    chunkLoaded = false;
+    nearbyChanged = false;
     const started = clock.now();
     // One reload after the scan's writes, not one per write (`SignMemory.batch`).
     const report = memory.batch(() => scanSigns(bot, memory, settings, clock.wallNow()));
@@ -242,8 +285,9 @@ export function attachSignWatch(
     const age = bot.time?.age;
     if (typeof age !== "number" || !bot.entity) return false;
     if (lastAge !== null && age >= lastAge && age - lastAge < SIGN_SCAN_TICKS) return false;
-    return lastFeet === null || chunkLoaded || bot.entity.position.distanceTo(lastFeet) >= settings.scanMove;
+    return lastFeet === null || nearbyChanged || bot.entity.position.distanceTo(lastFeet) >= settings.scanMove;
   };
+  const detachChanges = attachChangeListeners(bot, settings, () => { nearbyChanged = true; });
   const stopTicks = onBodyTick(bot, () => {
     if (!due()) return;
     try {
@@ -253,7 +297,7 @@ export function attachSignWatch(
     }
   });
   const onChunk = (corner: Vec3) => {
-    if (bot.entity && columnWithin(corner, bot.entity.position, settings.scanDistance)) chunkLoaded = true;
+    if (bot.entity && columnWithin(corner, bot.entity.position, settings.scanDistance)) nearbyChanged = true;
   };
   bot.on("chunkColumnLoad", onChunk);
   return {
@@ -263,6 +307,7 @@ export function attachSignWatch(
       scanListeners.clear();
       stopTicks();
       bot.off("chunkColumnLoad", onChunk);
+      detachChanges();
     },
   };
 }
