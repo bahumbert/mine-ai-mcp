@@ -24,11 +24,11 @@ import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
-import { ownHousesOf } from "../skills/set-home.ts";
 import { errandStep, isHandOver } from "../village/errand.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { failureWindowOf, type FailedSteps } from "./failed-steps.ts";
-import { herdsOf, learnFromStep } from "./herd-store.ts";
+import { learnFromStep } from "./herd-store.ts";
+import { memoryContext } from "./memory-context.ts";
 import { censusNow } from "./pen-census.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import { LandSurvey } from "../land/survey.ts";
@@ -436,37 +436,16 @@ export class StepRunner {
       ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...moveContext(this.host),
       style: persona.style,
       lightBlock: persona.settings.light.block,
-      homeLightStale: () => memory.markHomeLightStale(),
-      noFreeCellKept: (chests) => memory.noFreeCellKept(chests),
+      ...memoryContext(memory),
       signLines: async (input, signal) => {
         try { return await options.mind.signLines({ ...input, persona }, signal); }
         catch { return []; }
       },
-      remember: (place) => memory.learnPlace(place),
-      ownHouse: () => memory.houseToImprove(),
-      ownHouses: () => ownHousesOf(memory.places, memory.home),
-      home: () => memory.home,
-      setHome: (home) => memory.setHome(home),
-      farms: memory.farms,
-      nearMinutes: (farm) => memory.nearMinutes(farm),
-      rememberFarm: (farm) => memory.learnFarm(farm),
       pen: () => this.penOf(pick),
-      pens: () => memory.pens,
-      herds: () => herdsOf(memory),
       rememberPen: (kept) => this.rememberPen(pick, kept),
       penCensus: () => censusNow(memory, runtime, options.log, this.penOf(pick)),
-      rememberAnimalUse: (use) => memory.learnAnimalUse(use),
-      animalUseNotes: () => memory.animalUses,
-      rememberShelter: (hole) => memory.rememberShelter(hole),
-      shelter: () => memory.shelter,
       soil: this.host.soil,
-      building: memory.building,
-      saveUnfinished: () => memory.memorizeUnfinishedHouse(),
-      saveBuilding: () => memory.memorizeUnfinishedHouse(),
-      places: () => memory.places,
-      areas: memory.areas,
       landSurvey: this.landSurvey,
-      claims: memory.claims,
       levelSites: work.levelSites,
       toolsLost: work.toolsLost,
       toldPlaces: work.toldPlaces,

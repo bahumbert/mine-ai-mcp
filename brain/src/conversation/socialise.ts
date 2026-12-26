@@ -156,7 +156,12 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     await deps.opened?.(snapshot);
   }
   if (signal.aborted) return stopped;
-  // Stay with them until the conversation ends: the follow step is aborted as soon as the record is gone.
+  return stayWith(deps, clock);
+}
+
+/** Stays with the partner until the conversation ends: the follow step is aborted as soon as the record is gone. */
+async function stayWith(deps: SocialiseDeps, clock: Clock): Promise<SkillResult> {
+  const { signal, partner, talks, context, limits } = deps;
   const follow = new AbortController();
   const joined = AbortSignal.any([signal, follow.signal]);
   const watching = (async () => {
@@ -171,7 +176,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const result = await runStep({ skill: "follow_player", player: partner, distance: FOLLOW_DISTANCE, minutes: Math.max(1, Math.ceil(limits.maxMinutes)) }, { ...context, signal: joined });
   follow.abort();
   await watching;
-  if (signal.aborted) return stopped;
+  if (signal.aborted) return { status: "stopped" };
   if (result.status === "failed" && talks.current !== null) return result;
   return reportedTalk(talks, partner, clock, signal);
 }

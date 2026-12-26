@@ -49,7 +49,7 @@ interface LineOutcome {
 export async function handleLine(host: HandleHost, message: PlayerMessage, heard?: Heard): Promise<void> {
   const heardAt = monotonicNow();
   host.lastHeard.set(message.username.toLowerCase(), heardAt);
-  const { persona, log } = host.options;
+  const { log } = host.options;
   const line = host.remember(message.username, message.message);
   const talkedTo = host.whoWasNamed.note(message, heardAt);
   const named = namedIn(host, message);
@@ -57,22 +57,12 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
   const { decision: read, snapshot, checked, conversation, seenOfferId, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const count = (): Promise<ChatDecision> => countAnswers(host, chat, message.username);
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
   // Its speaker went on while the model thought: what they asked may have changed (spec 2026-10-09-chat-handling, A), but it is never left unanswered (ticket 27).
   const fate = replyFate(host, message, heard, read, named);
   // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their
   // offer, chest ask, need or vote. A line put back to be read again is counted at that reading, if it comes.
-  // As it goes on from here: an accept the village code does not agree is said as nothing.
-  const count = async (): Promise<ChatDecision> => {
-    await host.relations?.answered(read, message.username);
-    const answered = await host.village?.talk.answer(read, message.username, villageSeenOfferId, snapshot) ?? read;
-    const errand = answerNeed(host.help, answered.help, need, log);
-    if (errand !== null) takeErrand(host, errand);
-    // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
-    if (castShownVote(host.help, answered.vote, seenVoteId, message.username, log)) await host.village?.atStatus(snapshot);
-    if (answered.lend !== undefined) host.relations?.chests?.answer(message.username, answered.lend, chestAsk);
-    return answered;
-  };
   const decision = fate === "again" ? read : await count();
   const { route } = decision;
   const request = route === "act" || route === "later" ? ` ${JSON.stringify(decision.request)}` : "";
@@ -96,14 +86,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
     if (fate === "again" && (kept || heard === undefined || !readAgain(host, heard))) await count();
     return;
   }
-  // A line naming nobody, soon after its speaker named another character, is that character's unless the model read
-  // it as spoken to her or to everyone (owner, 2026-10-11, L6: Ayla answered "thanks, no rush" meant for Vex although
-  // the fact was in her input).
-  if (talkedTo !== undefined && (decision.to ?? []).every((name) => name.toLowerCase() !== persona.username.toLowerCase() && name.toLowerCase() !== "everyone")) {
-    log(`  ignored: ${message.username} was talking to ${talkedTo.name} ${talkedTo.secondsAgo} s ago, the line names nobody and is not read as spoken to ${persona.username} or everyone`);
-    return;
-  }
-  if (routed === "ignore") return;
+  if (isForOneNamedBefore(host, message.username, decision, talkedTo) || routed === "ignore") return;
   // An unspoken yes is no line of hers: it opens no request and counts for nothing in the talk; its goodbye still ends it.
   // It is told to nobody, so it proposes and cancels no move either.
   const unsaid = unspoken ? { ...decision, say: "" } : decision;
@@ -137,6 +120,35 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   }
   if (routed !== "act" && routed !== "later") return tellAskerOfTalkedNo(host, message, lineDecision);
   takeRequest(host, message, { decision: going, lineDecision, routed, tradeId, unspoken }, whisperTo, checked ?? snapshot);
+}
+
+/**
+ * Counts what the line says of my requests, and its answer to an offer, chest ask, need or vote. Returns the decision as it
+ * goes on from here: an accept the village code does not agree is said as nothing.
+ */
+async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string): Promise<ChatDecision> {
+  const { decision: read, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const { log } = host.options;
+  await host.relations?.answered(read, speaker);
+  const answered = await host.village?.talk.answer(read, speaker, villageSeenOfferId, snapshot) ?? read;
+  const errand = answerNeed(host.help, answered.help, need, log);
+  if (errand !== null) takeErrand(host, errand);
+  // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
+  if (castShownVote(host.help, answered.vote, seenVoteId, speaker, log)) await host.village?.atStatus(snapshot);
+  if (answered.lend !== undefined) host.relations?.chests?.answer(speaker, answered.lend, chestAsk);
+  return answered;
+}
+
+/**
+ * A line naming nobody, soon after its speaker named another character, is that character's unless the model read it as
+ * spoken to her or to everyone (owner, 2026-10-11, L6: Ayla answered "thanks, no rush" meant for Vex although the fact
+ * was in her input).
+ */
+function isForOneNamedBefore(host: HandleHost, speaker: string, decision: ChatDecision, talkedTo: ReturnType<HandleHost["whoWasNamed"]["note"]>): boolean {
+  const { persona, log } = host.options;
+  if (talkedTo === undefined || (decision.to ?? []).some((name) => name.toLowerCase() === persona.username.toLowerCase() || name.toLowerCase() === "everyone")) return false;
+  log(`  ignored: ${speaker} was talking to ${talkedTo.name} ${talkedTo.secondsAgo} s ago, the line names nobody and is not read as spoken to ${persona.username} or everyone`);
+  return true;
 }
 
 /** Whether the roll made for the speaker's line turned their orders down (never for a name in `authority`) and decides this line: an open trade decides its own (`tradeDecides`). */
