@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeStep, describeStepError, endOfWorkReply, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, endOfWorkReply, stepKey, stepSchema } from "./actions.ts";
 import { bareStepAnswer, splitNestedSay } from "./bare-step-answer.ts";
 import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
 import { styleOrDefault } from "./building/plan.ts";
@@ -16,6 +16,7 @@ import { parseVillage } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
 import { withVillageRooms } from "./village/move.ts";
+import { stepFault } from "./village/move-owner.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
@@ -242,7 +243,7 @@ export class LlmMind implements Mind {
       if (bare !== null) return bare.kind === "done" ? this.finishDone(input, bare.text) : { kind: "give_up", reason: bare.text };
       if (replyStep !== undefined && replyStep !== null) {
         const step = stepSchema.safeParse(replyStep);
-        if (!step.success) throw new Error(`step: ${describeStepError(replyStep, step.error, offeredUsage)}`);
+        if (!step.success) throw new Error(stepFault(input, replyStep, step.error, offeredUsage));
         if (!skills.includes(step.data.skill)) throw new Error(`you cannot use ${step.data.skill}: pick one of the listed skills`);
         // A sign dropped from a coordinate (live 2026-10-04: "go to 499 76 109" for a log at -499 76 109 walked Ayla
         // 750 blocks east, over the ocean): far away, yet close once a sign is turned, it goes back once.

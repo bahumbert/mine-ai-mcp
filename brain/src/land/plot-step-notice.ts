@@ -14,6 +14,7 @@ import { farmLand, type LandPlot } from "./farm-land.ts";
 import { namesPlot, plotName } from "./places.ts";
 import { horizontal, landOutOfReach, sameCentre } from "./plots.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
+import { houseForPartnerNotice } from "../village/move-owner.ts";
 
 type FarmStep = Extract<Step, { skill: "farm" }>;
 
@@ -24,8 +25,9 @@ interface Land {
   readonly farms: readonly KnownFarm[];
 }
 
-/** The send-back `step` gets before it runs, or null: it does what it says. */
+/** The send-back `step` gets before it runs, or null: it does what it says. A `build` for the partner is told what its house is (plan 2026-12-23-collab-s1-move-in Task 9p). */
 export function plotStepNotice(step: Step, input: WorkInput): SendBack | null {
+  if (step.skill === "build") return houseForPartnerNotice(step, input);
   return step.skill === "farm" ? farmNotice(step, input) : null;
 }
 

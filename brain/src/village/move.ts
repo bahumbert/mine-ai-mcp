@@ -402,6 +402,8 @@ export async function moveBuildSite(
 export interface MoveLines {
   readonly partner: string;
   readonly room: string | null;
+  /** The partner's own house is begun here, not built as a warehouse: a `build` for them goes on with it when near its door or inside it (build-house.ts `resumable`; plan 2026-12-23-collab-s1-move-in Task 9p). */
+  readonly partnerBegun?: true;
 }
 
 /** The move's end of the `build` usage line, only while a move is pending with places to name (spec 2026-12-23-collab-s1-move-in D5). */
@@ -436,8 +438,9 @@ export function villageMoveLines(state: VillageMoveState | undefined, facts: Mov
   if (move === null || !move.partnerOnline || moveHouse(move, facts, facts.houses) !== null) return undefined;
   const begun = facts.unfinished;
   if (begun?.owner !== undefined && begun.as === undefined && sameOwner(begun.owner, facts.self) &&begun.dimension !== undefined && sameDimensionName(begun.dimension, facts.dimension) && besideLand(move, facts, begun.site.door)) return undefined;
+  const partnerBegun = begun?.owner !== undefined && sameOwner(begun.owner, move.partner) && begun.as === undefined && begun.dimension !== undefined && sameDimensionName(begun.dimension, facts.dimension) ? { partnerBegun: true as const } : {};
   const land = partnerLand(move, facts);
-  if (land === null) return { partner: move.partner, room: null };
+  if (land === null) return { partner: move.partner, room: null, ...partnerBegun };
   const places = homePlaces(land, facts, facts.position)
     .map((place) => ({ ...place, spots: place.spots.filter((spot) => claimsOver(facts.claims.filter((claim) => sameDimensionName(claim.dimension, facts.dimension)), plotBox("home", spot)).length === 0) }))
     .filter((place) => place.spots.length > 0);
@@ -446,5 +449,5 @@ export function villageMoveLines(state: VillageMoveState | undefined, facts: Mov
   const ordered = lineOrder(work);
   const first = ordered.find((place) => sameOwner(land.owners.get(place.beside.regionId) ?? land.partner, land.partner)) ?? ordered[0];
   const room = first === undefined ? null : placesLine(moveRoomLead(move.partner, theirPlotName(land, first.beside), first.side), work, (plot) => theirPlotName(land, plot), () => "");
-  return { partner: move.partner, room };
+  return { partner: move.partner, room, ...partnerBegun };
 }
