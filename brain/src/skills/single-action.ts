@@ -90,6 +90,17 @@ export const resultOf = stepOf;
 /** The end of a walk as `navigate` reports it (`navigationEvidenceSchema.end`, src/actions/navigate/contract.ts:115); loose, as gather-action.ts `navigationLossSchema`. */
 const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x: z.number(), y: z.number(), z: z.number() }) }) });
 
+/** The words a done go_to gets when it ended on the cell it began on (plan 2026-12-26-l7-find-words T3): nothing was walked. */
+const STOOD_WORDS = "; you already stood there: nothing was walked";
+
+/** {@link STOOD_WORDS} when the status read `start` and the walk's end in `result` are one cell (x, y, z floored); else "" (no start read or no end: no words). */
+function stoodWords(start: BotSnapshot | null, result: unknown): string {
+  const end = navigationEndSchema.safeParse(result);
+  if (start === null || !end.success) return "";
+  const cell = (at: { readonly x: number; readonly y: number; readonly z: number }) => `${Math.floor(at.x)},${Math.floor(at.y)},${Math.floor(at.z)}`;
+  return cell(start.position) === cell(end.data.navigation.end) ? STOOD_WORDS : "";
+}
+
 /**
  * A go_to with y walks to that block. Without y (spec D1) it walks to the open floor at x z (`open_floor`: never a cave floor
  * under it; `near_y`, the bot's own height, only picks among the open floors, say a roof or the ground under it), which is
@@ -123,17 +134,20 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
     }, isNoPath);
     // The inner cell of her own small home is walked to at range 0 (T2 of plan 2026-12-25-vg1-homes): the room's cell beside the door.
     const cell: Position = { x: step.x, y: step.y, z: step.z };
-    const home = ownHomeInner(context, cell, start);
-    const outcome = await walkTo(home?.inner ?? cell, home === null ? GO_TO_RANGE : 0, holeField(context, start));
+    // A hung door's column at its height (or one block above) is walked to inside (T2 of plan 2026-12-26-l7-homes, H4): the cell walked is then the inner one.
+    const home = ownHomeInner(context, cell, start) ?? ownHomeOfDoorColumn(context, cell, start);
+    const walked = home?.inner ?? cell;
+    const outcome = await walkTo(walked, home === null ? GO_TO_RANGE : 0, holeField(context, start));
     if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-    if (home === null || outcome.status !== "failed") return walkResult(context, cell, outcome, words(), start, startNote);
+    if (home === null || outcome.status !== "failed") return walkResult(context, walked, outcome, words(), start, startNote);
     // A failed inner walk goes to the door cell instead, and the result is that walk's. A reflex that took the body (a cover
     // refusal, a cancel) sends no second walk: the body is not free to walk again.
-    if (bodyTaken(outcome)) return walkResult(context, cell, outcome, words(), start, startNote);
+    if (bodyTaken(outcome)) return walkResult(context, walked, outcome, words(), start, startNote);
     // The door walk starts where the inner walk left the bot: its field is read again (RF4b #1, review r4 #2).
     const second = await walkTo(home.door, GO_TO_RANGE, holeField(context, await statusOrNull(context)));
     if (context.signal.aborted && !answered(second)) return { status: "stopped" };
-    return walkResult(context, home.door, second, `${words()}; the walk to the cell inside failed first, this result is the walk to the door`, start, startNote);
+    // No standing words: the inner walk may have moved the bot, so the door walk's end says nothing of whether this step walked.
+    return walkResult(context, home.door, second, `${words()}; the walk to the cell inside failed first, this result is the walk to the door`, start, startNote, null);
   }
   let here: BotSnapshot;
   try {
@@ -160,7 +174,7 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   };
   const doneDetail = (result: unknown): string => {
     const end = navigationEndSchema.safeParse(result);
-    return end.success ? `reached ${placeText({ x: Math.floor(end.data.navigation.end.x), y: Math.floor(end.data.navigation.end.y), z: Math.floor(end.data.navigation.end.z) })}` : `reached the ground at ${step.x} ${step.z}`;
+    return end.success ? `reached ${placeText({ x: Math.floor(end.data.navigation.end.x), y: Math.floor(end.data.navigation.end.y), z: Math.floor(end.data.navigation.end.z) })}${stoodWords(here, result)}` : `reached the ground at ${step.x} ${step.z}`;
   };
   // The house's blocks are read after the status read: a failed or stopped read sends no walk and asks nothing else.
   const outcome = await walkRelaxing(context, (await houseReserve(context)).keep, [], walk, isNoPath);
@@ -198,9 +212,12 @@ function worded(result: SkillResult, words: string): SkillResult {
   return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${words}` };
 }
 
-/** The step result of a walk to `at` with `words` after it, and the start note on a failure. A go_to with y whose block has no footing gets the x z offer (spec D1). */
-async function walkResult(context: SkillContext, at: Position, outcome: ActOutcome, words: string, start: BotSnapshot | null, startNote: boolean): Promise<SkillResult> {
-  const result = await noted(context, worded(resultOf("navigate", outcome, `reached ${placeText(at)}`), words), start, startNote);
+/**
+ * The step result of a walk to `at` with `words` after it, and the start note on a failure. A go_to with y whose block has no footing gets the x z offer (spec D1).
+ * `from` is the status the walk began at, read before it (`stoodWords`); null when the walk's start proves nothing about the step, so a done walk says no more.
+ */
+async function walkResult(context: SkillContext, at: Position, outcome: ActOutcome, words: string, start: BotSnapshot | null, startNote: boolean, from: BotSnapshot | null = start): Promise<SkillResult> {
+  const result = await noted(context, worded(resultOf("navigate", outcome, (answer) => `reached ${placeText(at)}${stoodWords(from, answer)}`), words), start, startNote);
   // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
   // decides, never its text (as claim-sign.ts `signOutcome`).
   if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
@@ -216,6 +233,15 @@ async function walkResult(context: SkillContext, at: Position, outcome: ActOutco
  */
 function ownHomeInner(context: SkillContext, at: Position, start: BotSnapshot | null): { readonly inner: Position; readonly door: Position } | null {
   const home = ownSmallHomes(context, start).find(({ inner }) => inner.x === at.x && inner.y === at.y && inner.z === at.z);
+  return home === undefined ? null : { inner: home.inner, door: home.door };
+}
+
+/**
+ * The own hung small home whose door column `at` is: the door's x and z, at the door's height or one block above (T2 of plan
+ * 2026-12-26-l7-homes, H4); its inner cell and door, else null. An unhung door, or another height, is no column of the home.
+ */
+function ownHomeOfDoorColumn(context: SkillContext, at: Position, start: BotSnapshot | null): { readonly inner: Position; readonly door: Position } | null {
+  const home = ownSmallHomes(context, start).find(({ door, hung }) => hung && door.x === at.x && door.z === at.z && (at.y === door.y || at.y === door.y + 1));
   return home === undefined ? null : { inner: home.inner, door: home.door };
 }
 
