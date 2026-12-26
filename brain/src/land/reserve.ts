@@ -6,7 +6,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { noteArea } from "../skills/protected-areas.ts";
 import { plotOf, type Plot } from "./plots.ts";
 
-/** Reserves the plot on a chosen centre; `noteArea` on created or existing. */
+/** Reserves the plot on a chosen centre (`small`: a starter house's 9 x 9 home plot); `noteArea` on created or existing. */
 export async function protectPlot(
   context: SkillContext,
   kind: PlotKind,
@@ -14,8 +14,9 @@ export async function protectPlot(
   label: string,
   reason: string,
   owner?: string,
+  small?: true,
 ): Promise<{ readonly plot: Plot; readonly created: boolean } | { readonly refused: string }> {
-  const outcome = await context.runtime.protectPlot({ kind, centre, label, reason, ...(owner !== undefined && { owner }) });
+  const outcome = await context.runtime.protectPlot({ kind, centre, label, reason, ...(owner !== undefined && { owner }), ...(small === true && { small: true }) });
   if (outcome.status === "failed") return { refused: outcome.error };
   const plot = plotOf(outcome.area);
   if (plot === undefined) return { refused: `the store kept no plot for ${label}` };

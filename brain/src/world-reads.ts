@@ -32,8 +32,9 @@ export interface WorldReadsRuntime {
 const replyEnvelopeSchema = z.object({ result: z.unknown() });
 
 /** A `view_block_drops` reply (`result.drops`), read loosely: only the fields the brain uses; unknown keys are ignored. */
-export const blockDropsSchema = z.object({
+const blockDropsSchema = z.object({
   result: z.object({
+    error: z.string().optional(),
     drops: z.object({
       items: z.array(z.object({
         item: z.string(),
@@ -47,6 +48,16 @@ export const blockDropsSchema = z.object({
     }).optional(),
   }),
 });
+
+/**
+ * The drop data a `view_block_drops` reply holds. A read that ended as a runtime failure holds none and throws: an empty
+ * answer would say nothing drops what was asked (review 2026-12-26). A "failed" one for an unknown name still holds the rest.
+ */
+export function answeredDrops(reply: unknown) {
+  const { result } = blockDropsSchema.parse(reply);
+  if (result.drops === undefined) throw new Error(`could not read what drops (${result.error ?? "no data"}): try again`);
+  return result.drops;
+}
 
 const foodSchema = z.object({ name: z.string(), points: z.number(), cooksInto: z.object({ name: z.string(), points: z.number() }).nullable() });
 const foodsReplySchema = z.object({ result: z.object({ drops: z.object({ foods: z.array(foodSchema) }) }) });

@@ -171,21 +171,29 @@ test("a full inventory with no room for the drop leaves it out of reach, as coll
     Array.from({ length: 36 }, (_, index) => [9 + index, index === 0 ? first : { name: "oak_log", count: 64 }]),
   );
   const cells = bridge(PLANK_WALL);
-  assert.equal(factsOf({ cells, slots: slots({ name: "oak_log", count: 64 }) }).facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+  assert.equal(factsOf({ cells, slots: slots({ name: "oak_log", count: 64 }) }).facts(), `Carried to build with: 2304 oak_log. ${NOTHING_IN_REACH}`);
   assert.equal(
     factsOf({ cells, slots: slots({ name: "oak_planks", count: 10 }) }).facts(),
     "Carried to build with: 10 oak_planks. In reach for collect_block: 3 oak_planks (nearest 0 64 1).",
   );
 });
 
-test("the carried build block is named with its whole count, the scaffold list first, a log never", () => {
+test("the carried build block is named with its whole count: the scaffold list first, the common stock next, the logs last (the one carried most of, dirt before logs)", () => {
   const carried = (slots: FakeBotOptions["slots"]) => factsOf({ cells: { "0,63,0": "barrier" }, slots }).facts();
   assert.equal(
     carried({ 36: { name: "cobblestone", count: 8 }, 37: { name: "cobblestone", count: 4 }, 38: { name: "oak_planks", count: 30 } }),
     `Carried to build with: 12 cobblestone. ${NOTHING_IN_REACH}`,
   );
   assert.equal(carried({ 36: { name: "oak_planks", count: 3 } }), `Carried to build with: 3 oak_planks. ${NOTHING_IN_REACH}`);
-  assert.equal(carried({ 36: { name: "oak_log", count: 5 } }), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+  assert.equal(carried({ 36: { name: "oak_log", count: 5 } }), `Carried to build with: 5 oak_log. ${NOTHING_IN_REACH}`);
+  assert.equal(
+    carried({ 36: { name: "oak_log", count: 5 }, 37: { name: "dark_oak_log", count: 12 } }),
+    `Carried to build with: 12 dark_oak_log. ${NOTHING_IN_REACH}`,
+  );
+  assert.equal(
+    carried({ 36: { name: "dark_oak_log", count: 12 }, 37: { name: "dirt", count: 3 } }),
+    `Carried to build with: 3 dirt. ${NOTHING_IN_REACH}`,
+  );
 });
 
 test("the escape's first move runs from a supported stance: nothing to leave, nothing sent", async () => {

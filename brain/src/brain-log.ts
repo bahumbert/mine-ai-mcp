@@ -41,7 +41,7 @@ export interface ModelCall {
   readonly model: string;
   /** The whole call, the time held by the brain's model queue included. */
   readonly ms: number;
-  /** Of `ms`, the time the attempts waited for a model slot (`ModelQueue`, spec 2026-10-19), the rounds' waits summed; absent when the queue holds nothing or the slots are unknown. */
+  /** Of `ms`, the time the attempts waited for a model slot (`ModelQueue`, spec 2026-10-19; a slot taken back adds the model time thrown away), the rounds' waits summed; absent when the queue holds nothing or the slots are unknown. */
   readonly waitMs?: number;
   /** The turns sent, repair round included. */
   readonly turns: readonly ChatTurn[];
@@ -108,6 +108,8 @@ export type BrainEvent =
     readonly thought: string;
     readonly outcome: "done" | "failed" | "interrupted";
     readonly detail: string;
+    /** The trade hint a short fetch was given (`StepRecord.hint`): the monitor shows it after the detail; absent when none. */
+    readonly hint?: string;
     /** A `done` step that got part of what it was asked (plan 2026-12-20-goal-met-reads-done): the monitor shows it as part done. */
     readonly partly?: true;
     /** A `done` step that only answered (`SkillResult` `told`): no step done. A get_items fetched nothing; an explore named a kept place without walking, or stopped on its way for an animal. */
@@ -145,6 +147,8 @@ export type BrainEvent =
     readonly route: Route;
     readonly say: string;
     readonly superseded: boolean;
+    /** A plain line to a bot, dropped unspoken: a hand-over with it moved while the model thought (absent otherwise). */
+    readonly overtaken?: true;
     /** The reply took the order on although the roll turned the speaker's orders down: `say` was not spoken. */
     readonly unspoken?: true;
     readonly to?: readonly string[];

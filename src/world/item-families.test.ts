@@ -296,3 +296,11 @@ test("the storage item family: the chests, the barrel and the shulker box, not t
   assert.ok(index.itemFamilies("chest").includes("chest"), "the chest family is unchanged");
   assert.ok(index.itemFamilies("chest").includes("container"), "the chest stays in container");
 });
+
+// Production change that turns this red: no `wooden_door` family in the item map (the family is empty, the first includes fails).
+test("the wooden door item family holds the shipped wooden doors and not the iron door", () => {
+  const members = familyMembers(watchedBot("1.21.4").bot, "wooden_door");
+  assert.ok(members.includes("oak_door"));
+  assert.ok(members.includes("spruce_door"));
+  assert.equal(members.includes("iron_door"), false, "an iron door is no wooden door");
+});

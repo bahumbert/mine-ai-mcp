@@ -28,11 +28,50 @@ interface Entry {
   readonly name?: string;
   readonly conditions?: readonly Condition[];
   readonly children?: readonly Entry[];
+  readonly functions?: readonly LootFunction[];
 }
 
+/** A number a table gives, or draws: evenly up to `max`, or `n` times (binomial). */
+type LootNumber = number | { readonly max?: number; readonly n?: number };
+
 interface Pool {
+  readonly rolls?: LootNumber;
   readonly conditions?: readonly Condition[];
   readonly entries: readonly Entry[];
+  readonly functions?: readonly LootFunction[];
+}
+
+/** What a table does to the stack it drops, as far as its size goes. */
+interface LootFunction {
+  readonly function: string;
+  readonly count?: LootNumber;
+  readonly add?: boolean;
+  readonly parameters?: { readonly extra?: number };
+  readonly limit?: number | { readonly max?: number };
+}
+
+function mostNumber(drawn: LootNumber | undefined): number {
+  return typeof drawn === "number" ? drawn : drawn?.max ?? drawn?.n ?? 1;
+}
+
+/**
+ * The largest stack the functions leave of one item, at no fortune (a bonus counts only what it adds without the
+ * enchantment). Functions that ask for a block state (a candle's count, a snow layer's) are all taken: the most of any state.
+ */
+function mostOf(functions: readonly LootFunction[]): number {
+  let most = 1;
+  let added = 0;
+  for (const { function: name, count, add, parameters, limit } of functions) {
+    if (name === "minecraft:set_count") {
+      if (add === true) added += mostNumber(count);
+      else most = Math.max(most, mostNumber(count));
+    } else if (name === "minecraft:apply_bonus") added += parameters?.extra ?? 0;
+    else if (name === "minecraft:limit_count") {
+      const cap = typeof limit === "number" ? limit : limit?.max ?? Infinity;
+      return Math.min(cap, most + added);
+    }
+  }
+  return most + added;
 }
 
 /** What a set of conditions asks of a break, as far as gathering cares: how likely, which tool, which block state. */
@@ -78,21 +117,49 @@ function requirementOf(conditions: readonly Condition[] | undefined, outer: Requ
   return { chance, ...(tool !== undefined && { tool }), ...(state !== undefined && { state }) };
 }
 
+type State = Readonly<Record<string, string>>;
+
+/** One drop of a pool: the most the pool gives of it, and the block states in which an alternative listed before it drops instead. */
+interface PoolDrop {
+  readonly drop: BlockDrop;
+  readonly most: number;
+  readonly unless: readonly State[];
+}
+
+/** The states in which one of these entries is sure to drop: those that ask for nothing but a state of the block. */
+function certainStates(entries: readonly Entry[]): State[] {
+  return entries.flatMap(({ conditions = [] }) => conditions.length > 0 && conditions.every(({ condition }) => condition === "minecraft:block_state_property")
+    ? [requirementOf(conditions, { chance: 1 }).state ?? {}] : []);
+}
+
 /** The item entries of a pool in loot order, nested alternatives and groups flattened under their conditions. */
-function itemDrops(entries: readonly Entry[], outer: Requirement): BlockDrop[] {
-  return entries.flatMap((entry): BlockDrop[] => {
+function itemDrops(pool: Pool, entries: readonly Entry[], outer: Requirement, unless: readonly State[] = []): PoolDrop[] {
+  return entries.flatMap((entry): PoolDrop[] => {
     const requirement = requirementOf(entry.conditions, outer);
     if (entry.type === "minecraft:item" && entry.name !== undefined) {
-      return [{ item: shortId(entry.name), chance: Number(requirement.chance.toFixed(6)), ...(requirement.tool !== undefined && { tool: requirement.tool }), ...(requirement.state !== undefined && { state: requirement.state }) }];
+      const drop = { item: shortId(entry.name), chance: Number(requirement.chance.toFixed(6)), ...(requirement.tool !== undefined && { tool: requirement.tool }), ...(requirement.state !== undefined && { state: requirement.state }) };
+      return [{ drop, most: mostNumber(pool.rolls) * mostOf([...entry.functions ?? [], ...pool.functions ?? []]), unless }];
     }
-    return itemDrops(entry.children ?? [], requirement);
+    const children = entry.children ?? [];
+    return children.flatMap((child, i) => itemDrops(pool, [child], requirement, entry.type === "minecraft:alternatives" ? [...unless, ...certainStates(children.slice(0, i))] : unless));
   });
+}
+
+/** The most of `item` the pools give together in one break: at most one entry of each, all in one state of the block. */
+function mostTogether(pools: readonly (readonly PoolDrop[])[], item: string, state: State = {}, unless: readonly State[] = []): number {
+  const [pool, ...others] = pools;
+  if (pool === undefined) return unless.some((other) => Object.entries(other).every(([key, value]) => state[key] === value)) ? -Infinity : 0;
+  const possible = pool.filter(({ drop }) => drop.item === item && Object.entries(drop.state ?? {}).every(([key, value]) => (state[key] ?? value) === value));
+  return Math.max(mostTogether(others, item, state, unless), ...possible.map((one) => one.most + mostTogether(others, item, { ...state, ...one.drop.state }, [...unless, ...one.unless])));
 }
 
 /** The drops of one loot table file (its JSON text), every pool in loot order. */
 export function tableDrops(json: string): BlockDrop[] {
-  const pools = (JSON.parse(json) as { pools?: readonly Pool[] }).pools ?? [];
-  return pools.flatMap((pool) => itemDrops(pool.entries, requirementOf(pool.conditions, { chance: 1 })));
+  const pools = ((JSON.parse(json) as { pools?: readonly Pool[] }).pools ?? []).map((pool) => itemDrops(pool, pool.entries, requirementOf(pool.conditions, { chance: 1 })));
+  return pools.flat().map(({ drop: { item, chance, ...asks } }) => {
+    const most = mostTogether(pools, item);
+    return { item, chance, ...(most > 1 && { most }), ...asks };
+  });
 }
 
 /** Every block's drops, by block id, sorted by id. */

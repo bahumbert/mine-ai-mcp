@@ -1,7 +1,8 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
 import { offeredActivity, parseActivity } from "./activities.ts";
-import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { namesWord } from "./chat-addressing.ts";
+import { orderCapSendBack } from "./chat-limit-notes.ts";
+import { carriesTrade, type ChatReply } from "./chat-reply.ts";
 import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
 import { itemsNamed } from "./relations/item-ids.ts";
@@ -46,6 +47,19 @@ export class MessageTypeHold {
     if ((route === "act" || route === "later") && typeSendBack(route, type) !== null) this.held = type ?? null;
   }
 }
+
+/**
+ * The reply as it is read: an "act" or "later" on a remark is the same line said as talk, with no second call (plan
+ * 2026-12-25-vg1-talk T6, vg1 set: 37 second calls, all ending "talk"). A reply carrying a trade is the trade path's,
+ * and one whose type is held goes on to {@link MessageTypeHold.check}.
+ */
+export function remarkSaidAsTalk(input: ChatInput, reply: ChatReply, held: MessageType | null): ChatReply {
+  if (held !== null || reply.type !== "remark" || (reply.route !== "act" && reply.route !== "later") || carriesTrade(input, reply)) return reply;
+  return { ...reply, route: "talk", request: "" };
+}
+
+/** What a yes to the speaker's order goes back with when the mood roll turned their orders down (plan 2026-12-25-vg1-talk T7). */
+export const orderRefusalNote = (speaker: string): string => `you do not follow ${speaker}'s orders now, so "act" and "later" would start nothing: say so in your own way, or offer something else, with "route" "talk"`;
 
 /**
  * The first reading of a reply that answered a line it read as spoken to others only: sent back once, then held. A
@@ -115,8 +129,8 @@ function faultySwap(reply: { readonly work: string; readonly request: string; re
 }
 
 /**
- * Holds a reply to the requests the character does not take from this speaker: each reason goes back once per line. A
- * trade is no order: the trade path decides it.
+ * Holds a reply to the requests the character does not take from this speaker: each reason goes back once per line, and
+ * the reply after one stands as written. A trade is no order: the trade path decides it.
  */
 export class RequestHold {
   private readonly sent = new Set<"turned down" | "at the cap" | "faulty swap">();
@@ -124,24 +138,26 @@ export class RequestHold {
   constructor(private readonly input: ChatInput) {}
 
   /**
-   * True when the reply still takes on a request the roll turned down after being told so: its "say" is then a promise
-   * nobody keeps (live t27i, 2026-12-22: "You got it, boss!", then nothing) and must not be spoken; the agent refuses
-   * the order. Throws {@link SendBack} the first time, and once for the cap on open requests (spec
-   * 2026-11-18-chat-flood-bounds D4). `decision`: what the reply stands for. The roll is not asked about a yes that
-   * repeats one of the speaker's open orders, nor about one their open trade decides ({@link tradeDecides}).
+   * True when the reply still takes on a request the roll turned down (`ChatInput.orderRefusal`) after being told so: its
+   * "say" is then a promise nobody keeps (live t27i, 2026-12-22: "You got it, boss!", then nothing) and must not be
+   * spoken; the agent refuses the order. Throws {@link SendBack} the first time, and once for the cap on open requests
+   * (spec 2026-11-18-chat-flood-bounds D4), which a refused order is not held to. `decision`: what the reply stands for.
+   * The roll is not asked about a yes that repeats one of the speaker's open orders, nor about one their open trade
+   * decides ({@link tradeDecides}).
    */
   check(reply: { readonly route: Route; readonly work: string; readonly request: string; readonly trade?: unknown }, decision: ChatDecision): boolean {
     const { route } = reply;
-    const { relations, speakerOrders, message } = this.input;
+    const { relations, orderRefusal, speakerOrders, message } = this.input;
+    const takesOn = route === "act" || route === "later";
     const carriesTrade = decision.trade !== undefined;
     const rollDecides = !carriesTrade && !tradeDecides(relations?.tradeOpen === true, decision) && !repeatsOrder(speakerOrders?.texts ?? [], decision.request);
     // A stop never waits for a second answer, also when it carries a request (live t27j: the stop's own words): the agent refuses that request.
-    if (relations?.refuses === true && rollDecides && (route === "act" || route === "later")) {
+    if (orderRefusal !== undefined && rollDecides && takesOn) {
       if (this.sent.has("turned down")) return true;
       this.sent.add("turned down");
-      throw new SendBack(`"${route}" is not open to you: you don't feel like doing what ${message.username} asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words`, "order-turned-down");
+      throw new SendBack(orderRefusal, "order-refusal");
     }
-    if (relations?.tradeOn === true && (route === "act" || route === "later") && !this.sent.has("faulty swap")) {
+    if (relations?.tradeOn === true && takesOn && !this.sent.has("faulty swap")) {
       const fault = faultySwap(reply, this.input);
       if (fault !== null) {
         this.sent.add("faulty swap");

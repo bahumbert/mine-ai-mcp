@@ -1,7 +1,9 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { z } from "zod";
-import { createMovements, exactBlockGoal, type NavigationRuntime } from "../navigation/index.js";
+import { centerBodyOnCell, createMovements, exactBlockGoal, type NavigationRuntime } from "../navigation/index.js";
+import { enclosedInPlace, shelterFeet } from "../survival/responses/shelter-cells.js";
+import { blockedBeside, openingAdvice } from "./opening-advice.js";
 import { carriedCount } from "../world/inventory-count.js";
 import { awaitOwnPlacement, forgetPlacement, recordPlacementSent, startOwnPlacement, type OwnPlacement } from "../world/own-placement.js";
 import {
@@ -14,6 +16,7 @@ import { homePlotAt } from "../world/protected-regions.js";
 import type { WorldBlock } from "../world/placement.js";
 import { SMELTING_STATION } from "../world/workstations.js";
 import { collectBlock } from "./collect-block/collect-block.js";
+import { createCollectionMovements, ownRegionOptions } from "./collect-block/collection-movements.js";
 import { parseCollectBlockRequest } from "./collect-block/contract.js";
 import type { ActionContext, ActionResult } from "./action.js";
 import { approachInSight, sightWalkWith, type SightApproach } from "./block-in-sight.js";
@@ -52,6 +55,12 @@ export interface WorkstationOperations {
     context: ActionContext,
   ): Promise<ActionResult>;
   /**
+   * Digs the niche beside a walled-in spot (`openingAdvice`'s `cell`) from where the body stands, that one block and no other,
+   * so the spot stays closed on the niche's other sides. Optional: without it a walled-in spot is refused with the words that
+   * name no niche.
+   */
+  open?(cell: WorldBlock, context: ActionContext): Promise<ActionResult>;
+  /**
    * Walks the bot to see a standing block of this name that it may use (a station left at home); true when the walk ends in
    * sight of it. `fresh` is a choice made for this call (not a block this request already used): then a furnace that holds
    * any item is not taken, since a stranger's items refuse the load. Without it no standing station is used. `note`, when
@@ -67,7 +76,7 @@ export interface WorkstationOperations {
 const standingKept = new WeakMap<OwnPlacement, Vec3>();
 
 /** Whether the bot stands in its own home plot: a station it sets down there stays for later (Task 14a). */
-function atHomePlot(bot: Bot): boolean {
+export function atHomePlot(bot: Bot): boolean {
   return homePlotAt(bot, bot.entity.position.floored()) !== null;
 }
 
@@ -130,22 +139,9 @@ export function workstationOperations(
           }
         }
       }
-      const carriedBefore = carriedCount(bot, name);
-      const collected = await collectBlock(
-        bot,
-        navigation,
-        // It set the workstation down itself a moment ago, possibly inside a region of its own: pick it up regardless.
-        { ...parseCollectBlockRequest({ block_name: name, ...position, scaffold: false }), ignoreOwnRegions: true },
-        context,
-      );
-      if (collected.status === "succeeded") return collected;
-      // Broken but not picked up (run 14b: the drop spawned after the mining wait ended, on a server far behind):
-      // wait for the drop and walk onto it. A block still standing is a different failure and keeps its message.
-      if (bot.blockAt(new Vec3(position.x, position.y, position.z))?.name === name) return collected;
-      context.signal?.throwIfAborted();
-      const drop = await recoverWorkstationDrop(bot, navigation, name, position, carriedBefore, context, { clock: dropClock });
-      return drop.status === "succeeded" ? drop : { ...drop, error: `${drop.error} (${collected.error})` };
+      return takeStation(bot, navigation, name, position, context, dropClock);
     },
+    open: (cell, context) => digBeside(bot, navigation, cell.position, context),
     seeStanding: async (block, context, fresh, note) => {
       const walk = sightWalkWith(bot, { navigate: (options) => navigation.navigate(options), createMovements }, context.signal);
       let failed = WALK_DID_NOT_GET_THERE;
@@ -170,6 +166,81 @@ export function workstationOperations(
     },
   };
 }
+
+/** Breaks the station at `position` and takes its item back. */
+async function takeStation(
+  bot: Bot,
+  navigation: NavigationRuntime,
+  name: WorkstationName,
+  position: WorkstationEvidence["position"],
+  context: ActionContext,
+  dropClock: DropClock | undefined,
+): Promise<ActionResult> {
+  const carriedBefore = carriedCount(bot, name);
+  const cell = new Vec3(position.x, position.y, position.z);
+  // Walled in with the station beside, `collect_block` would open the box: its routes dig other blocks to reach a drop (one
+  // out of reach, late or lost). The station is dug from here instead, and the walk onto its drop digs nothing.
+  const walledIn = isBeside(bot, cell) && enclosedInPlace(bot);
+  const collected = walledIn
+    ? await digBeside(bot, navigation, cell, context, { ignoreOwnRegions: true })
+    : await collectBlock(
+        bot,
+        navigation,
+        // It set the workstation down itself a moment ago, possibly inside a region of its own: pick it up regardless.
+        { ...parseCollectBlockRequest({ block_name: name, ...position, scaffold: false }), ignoreOwnRegions: true },
+        context,
+      );
+  if (collected.status === "succeeded" && !walledIn) return collected;
+  // Broken but not picked up (run 14b: the drop spawned after the mining wait ended, on a server far behind):
+  // wait for the drop and walk onto it. A block still standing is a different failure and keeps its message.
+  if (bot.blockAt(cell)?.name === name) return collected;
+  context.signal?.throwIfAborted();
+  const movements = walledIn ? createMovements(bot, { allowDigging: false, scaffolding: false }) : undefined;
+  const drop = await recoverWorkstationDrop(bot, navigation, name, position, carriedBefore, context, { clock: dropClock, movements });
+  if (drop.status === "succeeded" || collected.status === "succeeded") return drop;
+  return { ...drop, error: `${drop.error} (${collected.error})` };
+}
+
+/** Whether `cell` is one of the eight cells beside the body's spot (`shelterFeet`): the four sides at feet and head height. */
+function isBeside(bot: Bot, cell: Vec3): boolean {
+  const offset = cell.minus(shelterFeet(bot));
+  return Math.abs(offset.x) + Math.abs(offset.z) === 1 && (offset.y === 0 || offset.y === 1);
+}
+
+/**
+ * Breaks the one block beside the body from where it stands: no route, no scaffold. The body is first stepped to the near
+ * side of its own cell (the cell beside still holds its block, so it cannot go further): from there a drop anywhere in the
+ * dug cell is in pickup reach.
+ */
+async function digBeside(
+  bot: Bot,
+  navigation: NavigationRuntime,
+  cell: Vec3,
+  context: ActionContext,
+  ownRegions: { readonly ignoreOwnRegions?: boolean } = {},
+): Promise<ActionResult> {
+  const stateId = bot.blockAt(cell)?.stateId;
+  // `collect_block`'s own policy for one asked block: its tool rule, its liquid and region refusals.
+  const movements = createCollectionMovements(bot, {
+    protectedBlockNames: [],
+    protectedScaffoldNames: [],
+    scaffolding: false,
+    exactTarget: cell,
+    matchingStateIds: new Set(stateId === undefined ? [] : [stateId]),
+    ...ownRegionOptions(ownRegions, bot.username),
+  });
+  const feet = shelterFeet(bot);
+  const side = new Vec3(cell.x - feet.x, 0, cell.z - feet.z);
+  const signal = context.signal ?? new AbortController().signal;
+  const near = () => bot.entity.position.minus(feet.offset(0.5, 0, 0.5)).dot(side) >= -NEAR_SIDE_SLACK;
+  // A step that does not arrive (knocked, frozen) leaves the drop to the pick-up's own wait and walk.
+  await centerBodyOnCell(bot, feet, signal, near);
+  const dug = await navigation.breakBlockInPlace({ movements, position: cell, retainSupport: true, signal });
+  return dug.status === "broken" ? { status: "succeeded" } : { status: "failed", error: dug.reason };
+}
+
+/** How far short of its cell's middle, toward the cell beside, the body still reaches a drop at that cell's far end. */
+const NEAR_SIDE_SLACK = 0.04;
 
 interface WorkstationSetDown {
   readonly position: Vec3;
@@ -273,6 +344,48 @@ function noCarriedRefusal(name: string, tried: readonly TriedStanding[]): string
   return `${base} Standing ${name} at home not used: ${cells}. ${advice}`;
 }
 
+/** Whether digging this block brings an item that no carried stack has room for. */
+function dropNeedsSlot(bot: Bot, blockName: string): boolean {
+  const drops = bot.registry.blocksByName[blockName]?.drops ?? [];
+  return drops.length > 0 && !bot.inventory.items().some((item) => drops.includes(item.type) && item.count < item.stackSize);
+}
+
+/**
+ * The placement of a spot walled in away from home (plan 2026-12-25-vg1-work Task 11): the niche beside it (`openingAdvice`'s
+ * `cell`) is dug, and the station is set down in it. Solid blocks the carried tools cannot open are refused as before (plan
+ * 2026-12-24-r64-words D5). A string is the refusal: no niche, a dig that failed, or a niche with no cell in sight after it.
+ */
+async function placeWalledIn(
+  bot: Bot,
+  name: WorkstationName,
+  context: ActionContext,
+  operations: WorkstationOperations,
+  place: () => Promise<NearbyPlacement>,
+): Promise<NearbyPlacement | string> {
+  const advice = openingAdvice(bot);
+  const walkFirst = `walk to open ground first (go_to or explore${advice.byHand ? "; a walk digs by hand" : ""}), then try again`;
+  const refusal = (way: string) => `[WORKSTATION_PLACEMENT_FAILED] ${name}: closed_in (you are walled in and see no free cell for it: ${way}).`;
+  if (advice.blocked) return refusal(`${blockedBeside(advice)}: ${walkFirst}`);
+  const niche = advice.cell;
+  if (!niche || !operations.open) return refusal(`opening a block beside you would open a way in from outside: ${walkFirst}`);
+  const at = `${niche.name} at ${niche.position.x} ${niche.position.y} ${niche.position.z}`;
+  // The niche's drop would take the one free slot the pick-up needs once the craft's result fills the station's.
+  // Two or more stations in one stack leave that stack for the pick-up.
+  const stationStacks = bot.inventory.items().some((item) => item.name === name && item.count > 1);
+  if (!stationStacks && bot.inventory.emptySlotCount?.() === 1 && dropNeedsSlot(bot, niche.name)) {
+    return `[WORKSTATION_NO_ROOM] ${name}: one free inventory slot, and the ${niche.name} dug to make room for the ${name} would take it, leaving none to pick the ${name} back up; free a second slot first.`;
+  }
+  const dug = await operations.open(niche, context);
+  // An abort in the dig throws here, before anything is placed.
+  context.signal?.throwIfAborted();
+  // A dig that reports a failure though the block is gone still leaves the cell free: place there.
+  const standing = bot.blockAt(niche.position)?.name === niche.name;
+  if (dug.status !== "succeeded" && standing) return refusal(`opening ${at} did not help (${dug.error}): ${walkFirst}`);
+  const placement = await place();
+  if (placement.kind === "no_cell") return refusal(`opening ${at} did not help (still no free cell in sight): ${walkFirst}`);
+  return placement;
+}
+
 /** Reuse the held workstation, or place the carried one (once walking to open ground if there is no cell); a string is the refusal. */
 async function setWorkstationDown(
   bot: Bot,
@@ -317,6 +430,13 @@ async function setWorkstationDown(
   }
   const sent = (cells: readonly Vec3[]) => recordPlacementSent(hold, cells, bot.time?.age);
   let placement = await operations.place(name, context.signal, sent);
+  // Walled in away from home (plan 2026-12-23-r62-fixes D1): no cell beside the bot is in its sight, so a walk to open
+  // ground does not help. A niche beside is dug and the station set down there; otherwise the refusal says why.
+  if (placement.kind === "no_cell" && !atHomePlot(bot) && enclosedInPlace(bot)) {
+    const walled = await placeWalledIn(bot, name, context, operations, () => operations.place(name, context.signal, sent));
+    if (typeof walled === "string") return walled;
+    placement = walled;
+  }
   // A player standing in water, or in a tunnel too tight to set anything down, takes a few steps first (live
   // 2026-10-02: a bot logged in standing in water; 2026-10-10 run 9: Yuki, no_cell twice). Once.
   if (placement.kind === "no_cell" && (await operations.moveToOpenGround(name, context))) {
@@ -328,9 +448,9 @@ async function setWorkstationDown(
     if (placement.foreignArea) {
       return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (the only free cells are ${placement.foreignArea}: the ${name} could not be picked up again there).`;
     }
-    // At home a station goes only where the bot sees it: a free cell behind a wall is none.
-    const [sight, inside] = atHomePlot(bot) ? [" in sight", " or step inside"] : ["", ""];
-    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (no dry, clear cell${sight} within ${STANDING_SPOT_RADIUS} blocks: in water, a tunnel or a crowded spot); move to open dry ground${inside} first.`;
+    // A station goes only where the bot sees it, at home and away: a free cell behind a wall is none (plan 2026-12-23-r62-fixes D1).
+    const inside = atHomePlot(bot) ? " or step inside" : "";
+    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (no dry, clear cell in sight within ${STANDING_SPOT_RADIUS} blocks: in water, a tunnel or a crowded spot); move to open dry ground${inside} first.`;
   }
   // A placement may report unsettled inventory even though the block appeared.
   // That cell is still ours to recover, but no crafting/cooking may begin.

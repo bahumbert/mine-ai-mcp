@@ -97,6 +97,14 @@ export function expectedDropName(bot: Bot, blockName: string, tool = bot.heldIte
   return (itemId === null ? null : bot.registry.items[itemId]?.name) ?? blockName;
 }
 
+/**
+ * Whether a carried tool has fortune: a break with it may give more than the loot table's most (`BlockDrop.most`). Read before
+ * the first break, as the tool may wear out on the way.
+ */
+export function carriesFortune(bot: Bot): boolean {
+  return bot.inventory.items().some((item) => enchantmentsOf(bot, item).some((enchantment) => enchantment.name === "fortune"));
+}
+
 /** Refuse an ordinary drop when every policy-selected carried tool instead gives its source block through silk touch. */
 export function silkTouchDropStop(bot: Bot, selector: string, names: readonly string[], drop: string): string | null {
   if (names.length === 0 || names.includes(drop)) return null;

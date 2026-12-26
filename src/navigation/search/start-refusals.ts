@@ -5,9 +5,8 @@
  * Asked once, after a search is exhausted, of the cells a first move could dig: the four sides at feet and head height,
  * the block over the head and the block under the feet. Never part of the search itself.
  */
-import { standsFree } from "../movements/catalogue.js";
 import { LAVA_SPREAD_REASON, breakRefusalCause, type MovementPolicy } from "../movements/policy.js";
-import { isPassable } from "../world/block-geometry.js";
+import { isPassable, standsFree } from "../world/block-geometry.js";
 import type { BlockPosition, WorldView } from "../world/world.js";
 import type { SearchEvidence } from "./search-result.js";
 

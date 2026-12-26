@@ -14,9 +14,11 @@ import type { ShelterSpot } from "./spot.ts";
 /** A hole three deep from the surface cell 0 64 0: its floor is at feet y 61, its bed pocket to the east. */
 const SPOT: ShelterSpot = { x: 0, y: 64, z: 0, support: { x: 1, y: 63, z: 0 }, face: "west", dug: 0, cost: 0, bed: { dx: 1, dz: 0 } };
 
-function contextAt(position: Position): ShelterContext {
+/** A bot at `position` in the fake's dirt (ground up to 63), the `air` cells opened. */
+function contextAt(position: Position, air: readonly string[] = []): ShelterContext {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { ...position } };
+  for (const cell of air) runtime.world.set(cell, "air");
   return { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal, areas: [], dayCame: async () => false };
 }
 
@@ -49,6 +51,49 @@ test("a go_to the agent runs from the hole it dug opens its own plot: the step g
   await clock.settle(runner.runChosenStep(work, decision, await runtime.status()), 10_000);
   assert.equal(runtime.submitted.find((call) => call.tool === "navigate")?.input.open_own_plots, true);
 });
+
+/** The cell at 0 60 0 opened in the dirt is closed: its walls and its top (62) stay dirt. */
+const CELL_UNDER = ["0,60,0", "0,61,0"];
+/** The same cell with one wall open: a cave, not a closed cell. */
+const CAVE_UNDER = [...CELL_UNDER, "1,60,0"];
+
+/** A resume from `position` in a world with the `air` cells opened; the walks it sends and how it ended. */
+async function resumeFrom(position: Position, air: readonly string[], options: { readonly depth: number; readonly dug?: number; readonly causes?: readonly string[] }) {
+  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
+  const context = contextAt(position, air);
+  const walks: Readonly<Record<string, unknown>>[] = [];
+  const act: ShelterAct = async (_tool, input) => { walks.push(input); return { status: "succeeded", error: null, code: null, preempted: false }; };
+  const state = { spot: { ...SPOT, dug: options.dug ?? 0 }, depth: options.depth, landed: true, roof: null, causes: [...(options.causes ?? [])] };
+  let checks = 0;
+  const resumed = await clock.settle(resumeShelter({ ...context, dayCame: async () => ++checks >= 4 }, act, state, "hit", "could not stay in the hole"), 100_000, 1_000);
+  return { walks, resumed, detail: typeof resumed === "string" || !("detail" in resumed) ? "" : resumed.detail ?? "" };
+}
+
+// The held closed cell under the hole: `dig-in.test.ts` "hidden under her hole at the second dig".
+for (const [what, position, air, depth, dug, walks] of [
+  ["in an open cave four under: walked back", { x: 0.5, y: 60, z: 0.5 }, CAVE_UNDER, 1, 0, [{ x: 0, y: 63, z: 0, range: 0 }]],
+  ["on the floor reached, one deep: there already", { x: 0.5, y: 63, z: 0.5 }, ["0,63,0"], 1, 0, []],
+  ["under the depth reached, in cells already open: walked back", { x: 0.5, y: 62, z: 0.5 }, ["0,62,0", "0,63,0"], 1, 2, [{ x: 0, y: 63, z: 0, range: 0, open_own_plots: true }]],
+] as const) {
+  test(`a return ${what}`, async () => {
+    const result = await resumeFrom(position, air, { depth, dug });
+    assert.deepEqual(result.walks, walks);
+    assert.equal(result.resumed, "returned");
+  });
+}
+
+for (const [where, position, air, depth, dug, hint] of [
+  ["in the walled shaft as dug", { x: 0.5, y: 61, z: 0.5 }, ["0,61,0", "0,62,0"], 3, 0, "go_to a spot on the surface nearby (0 64 0) to get out"],
+  ["in cells already open below the depth reached", { x: 0.5, y: 62, z: 0.5 }, ["0,62,0", "0,63,0"], 1, 2, "go_to a spot on the surface nearby (0 64 0) to get out"],
+  ["in a closed cell under the hole", { x: 0.5, y: 60, z: 0.5 }, CELL_UNDER, 1, 0, "you are in a walled cell here: call dig_shelter again, do not walk out"],
+  ["in an open cave under the hole", { x: 0.5, y: 60, z: 0.5 }, CAVE_UNDER, 1, 0, "go_to a spot on the surface nearby (0 64 0) to get out"],
+] as const) {
+  test(`the resumes spent ${where}: the next step named fits where she is`, async () => {
+    const result = await resumeFrom(position, air, { depth, dug, causes: ["a", "b", "c", "d"] });
+    assert.deepEqual(result.walks, []);
+    assert.ok(result.detail.endsWith(`; now at 0 ${position.y} 0; ${hint}`), result.detail);
+  });
+}
 
 // The flow's "in the hole" has no floor: a bot whose floor went is still down there, and the day climbs her out.
 test("a floor gone under her: at day she is still in her hole, not gone from it", async () => {

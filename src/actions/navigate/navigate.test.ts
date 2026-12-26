@@ -12,15 +12,9 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { parseNavigateRequest } from "./contract.js";
 import { createNavigateAction, formatNavigateResult, navigate, toolLossObserverOf, type NavigateDependencies } from "./navigate.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions, type FakeCell } from "../../test-support/fake-bot/index.js";
+import { cellsIn } from "../../test-support/cell-box.js";
 
 const goalTestWorld = new GoalTestWorld();
-
-/** Every cell of the box from `from` to `to` (corners included) holding `block`. */
-function cellsIn(from: readonly [number, number, number], to: readonly [number, number, number], block: FakeCell): Record<string, FakeCell> {
-  const cells: Record<string, FakeCell> = {};
-  for (let x = from[0]; x <= to[0]; x++) for (let y = from[1]; y <= to[1]; y++) for (let z = from[2]; z <= to[2]; z++) cells[`${x},${y},${z}`] = block;
-  return cells;
-}
 
 interface Scene {
   readonly cells?: Record<string, FakeCell>;
@@ -928,7 +922,8 @@ test("a route with no path is planned once more with the common block the bot ca
     hurtingRetries.push(options.hurtingDropRetry);
     attempts++;
     if (attempts === 1) {
-      readAtFirstEnd = (options.hurtingDropRetry as () => boolean)();
+      const retry = options.hurtingDropRetry;
+      readAtFirstEnd = typeof retry === "function" ? retry({ held: false }) : retry;
       return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
     }
     bot.entity.position.set(5.5, 64, 0.5);
@@ -953,7 +948,7 @@ async function retryOptOutAfterPreferredSpent(carried: Record<string, number>) {
   const action = createNavigateAction(bot, fakeNavigation, dependencies(async (options) => {
     useUntil(preferred, 0);
     const option = options.hurtingDropRetry;
-    reads.push(typeof option === "function" ? option() : option);
+    reads.push(typeof option === "function" ? option({ held: false }) : option);
     return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
   }));
   await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });
@@ -1439,6 +1434,19 @@ test("navigate reports confirmed hurting landings alongside digs and retains the
     assert.match(text, /Dug down out of a pocket/);
     assert.doesNotMatch(text, /flowing water/);
   }
+});
+
+test("a walk that arrives with a doorway left open succeeds, names the doorway in the receipt and in the text", async () => {
+  const doorway = "Doorway at 1,63,2: An entity occupies the doorway.";
+  const { bot } = flatGroundBot();
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+    bot.entity.position.set(5.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 1, openDoorways: doorway };
+  }));
+  const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 0 });
+  assert.equal(output.result.status, "succeeded");
+  assert.equal((output.result as { navigation?: { openDoorways?: string } }).navigation?.openDoorways, doorway);
+  assert.ok(formatNavigateResult(output.result as never).includes(`- Left open: ${doorway}`));
 });
 
 test("a refused drop uses its terminal health and danger line without inferring either from the budget", async () => {

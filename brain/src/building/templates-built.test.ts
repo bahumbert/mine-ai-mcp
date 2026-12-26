@@ -10,20 +10,24 @@ import type { SignReading } from "../runtime-client.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { houseBox } from "./house-site.ts";
-import { planTemplate } from "./plan.ts";
-import { TEMPLATES, type Template } from "./templates.ts";
+import { type HousePlan, planTemplate } from "./plan.ts";
+import { nonStarters, TEMPLATES, type Template } from "./templates.ts";
 
 type Cell = { x: number; y: number; z: number; block_name: string };
+/** `afterBuild`: told each block list the runtime settled as built, so a test can cut the call right after a part. */
+type Hooks = { afterBuild?: (blocks: Cell[]) => void };
 
 /** A runtime that keeps what the game keeps: a block placed is in the world and off the inventory, a sign placed is read standing by the next call. */
-function gameLike(): { runtime: FakeRuntime; placed: Cell[]; give: (items: readonly { item: string; count: number }[]) => void } {
+function gameLike(hooks: Hooks = {}): { runtime: FakeRuntime; placed: Cell[]; give: (items: readonly { item: string; count: number }[]) => void } {
   const runtime = new FakeRuntime();
   runtime.walkOnNavigate = true;
   runtime.blockTags = { ...runtime.blockTags, air: ["air", "replaceable"], oak_sign: ["standing_signs"], oak_wall_sign: ["wall_signs"] };
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [], policy: { revision: "r1", digStraightDown: false, scaffoldBlocks: ["dirt"] } };
+  runtime.placesBuiltBlocks();
   const placed: Cell[] = [];
   const submit = runtime.submit.bind(runtime);
   runtime.submit = async (tool, input, ...rest) => {
+    const asked = tool === "build_structure" ? (input as { blocks: Cell[] }).blocks.filter((cell) => cell.block_name !== "air" && runtime.world.get(`${cell.x},${cell.y},${cell.z}`) !== cell.block_name) : [];
     const settled = await submit(tool, input, ...rest);
     if (settled.state !== "settled" || settled.status !== "succeeded") return settled;
     if (tool === "place_sign") {
@@ -33,14 +37,8 @@ function gameLike(): { runtime: FakeRuntime; placed: Cell[]; give: (items: reado
       runtime.world.set(`${at.x},${at.y},${at.z}`, "oak_sign");
     }
     if (tool !== "build_structure") return settled;
-    for (const cell of (input as { blocks: Cell[] }).blocks) {
-      const key = `${cell.x},${cell.y},${cell.z}`;
-      if (runtime.world.get(key) === cell.block_name) continue;
-      runtime.world.set(key, cell.block_name);
-      if (cell.block_name === "air") continue;
-      placed.push(cell);
-      runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.map((stack) => (stack.name === cell.block_name ? { ...stack, count: stack.count - 1 } : stack)).filter((stack) => stack.count > 0) };
-    }
+    placed.push(...asked);
+    hooks.afterBuild?.((input as { blocks: Cell[] }).blocks);
     return settled;
   };
   const give = (items: readonly { item: string; count: number }[]) => {
@@ -55,14 +53,50 @@ function gameLike(): { runtime: FakeRuntime; placed: Cell[]; give: (items: reado
   return { runtime, placed, give };
 }
 
-/** Builds `template` with each stage's bill handed over before its step; the list of what went wrong, empty when the build is right. */
-async function buildThrough(template: Template): Promise<string[]> {
+/**
+ * The calls the skill makes. The skill stops between stages only for a shortfall of what the next stage bills, so a stage
+ * that bills nothing (the finish that only clears air) runs in the call of the stage before it.
+ */
+function callsOf(plan: HousePlan): number[][] {
+  const calls: number[][] = [];
+  plan.stages.forEach((stage, index) => {
+    if (index > 0 && plan.stageBill(stage).length === 0) calls.at(-1)!.push(index);
+    else calls.push([index]);
+  });
+  return calls;
+}
+
+/** What a call that ends before the last stage leaves: the note names the next stage's first part, saved at once, and the answer goes on. */
+function afterCallProblems(
+  template: Template, plan: HousePlan, last: number, detail: string, goesOn: string | undefined,
+  building: { unfinished: UnfinishedHouse | null }, saved: (UnfinishedHouse | null)[],
+): string[] {
   const problems: string[] = [];
-  const { runtime, placed, give } = gameLike();
+  const note = building.unfinished;
+  if (note === null) problems.push(`no note after stage ${last + 1}`);
+  else {
+    if (note.template !== template.id) problems.push(`the note's template is ${note.template}`);
+    if (note.stage !== last + 1) problems.push(`the note says stage ${note.stage} after stage ${last + 1}`);
+    if (note.part !== plan.stages[last + 1]!.first) problems.push(`the note says part ${note.part}, the next stage starts at ${plan.stages[last + 1]!.first}`);
+    if (JSON.stringify(saved.at(-1)) !== JSON.stringify(note)) problems.push(`the note of stage ${last + 1} is not saved at once`);
+  }
+  if (goesOn === undefined) problems.push(`stage ${last + 1} is done with no goesOn: ${detail.slice(0, 200)}`);
+  return problems;
+}
+
+/**
+ * Builds `template` call after call, each call's bill handed over before its step; the list of what went wrong, empty when
+ * the build is right. `interrupt`: the call that runs an air-only finish is cut right after the part before that finish,
+ * and the note it leaves is taken up again with nothing carried.
+ */
+async function buildThrough(template: Template, interrupt = false): Promise<string[]> {
+  const problems: string[] = [];
+  const hooks: Hooks = {};
+  const { runtime, placed, give } = gameLike(hooks);
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   const places: KnownPlace[] = [];
   const saved: (UnfinishedHouse | null)[] = [];
-  const context: SkillContext = {
+  let context: SkillContext = {
     runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, style: "medieval", self: "Ayla", building,
     saveUnfinished: () => saved.push(structuredClone(building.unfinished)), remember: (place) => places.push(place), ownHouses: () => places.filter((place) => place.house !== undefined),
   };
@@ -77,31 +111,62 @@ async function buildThrough(template: Template): Promise<string[]> {
   const facing = house ? /facing (north|south|east|west)/u.exec(refused.detail)?.[1] ?? "north" : "east";
   let plan = planTemplate(template, { door: { x, y, z }, facing: facing as "north" });
   let step = first;
-  for (const [index, stage] of plan.stages.entries()) {
-    give([...plan.stageBill(stage), { item: "dirt", count: 64 }, ...(plan.sign !== null && index === 0 ? [{ item: "oak_sign", count: 1 }] : [])]);
+  let interrupted = false;
+  const calls = callsOf(plan);
+  for (const [callIndex, members] of calls.entries()) {
+    const head = plan.stages[members[0]!]!, finish = members.length > 1;
+    const last = members.at(-1)!;
+    give([...plan.stageBill(head), { item: "dirt", count: 64 }, ...(plan.sign !== null && members[0] === 0 ? [{ item: "oak_sign", count: 1 }] : [])]);
+    if (interrupt && finish && !interrupted) {
+      // The part before the finish: its last batch settling is the cut, so the finish is never started in this call.
+      const keys = new Set(plan.batches[head.last]!.map((cell) => `${cell.x},${cell.y},${cell.z}`));
+      const controller = new AbortController();
+      hooks.afterBuild = (blocks) => {
+        if (!blocks.some((cell) => keys.has(`${cell.x},${cell.y},${cell.z}`))) return;
+        hooks.afterBuild = undefined;
+        controller.abort();
+      };
+      context = { ...context, signal: controller.signal };
+    }
     const result = await runStep(step, context);
-    if (index === 0 && building.unfinished !== null) plan = planTemplate(template, building.unfinished.site, building.unfinished.materials ?? {});
-    if (result.status !== "done") return [...problems, `stage ${index + 1} (${stage.name}): ${JSON.stringify(result).slice(0, 400)}`];
-    if (index === plan.stages.length - 1) {
+    if (callIndex === 0 && building.unfinished !== null) plan = planTemplate(template, building.unfinished.site, building.unfinished.materials ?? {});
+    if (interrupt && finish && !interrupted) {
+      if (result.status !== "stopped") return [...problems, `the cut did not stop the call before its finish: ${JSON.stringify(result).slice(0, 300)}`];
+      interrupted = true;
+      context = { ...context, signal: new AbortController().signal };
+      const note = building.unfinished, next = plan.stages[members[1]!]!;
+      if (note === null) problems.push("no note after the cut before the finish");
+      else {
+        if (note.stage !== members[1]) problems.push(`the note says stage ${note.stage}, the finish is stage ${members[1]}`);
+        if (note.part !== next.first) problems.push(`the note says part ${note.part}, the finish starts at ${next.first}`);
+        if (JSON.stringify(saved.at(-1)) !== JSON.stringify(note)) problems.push("the note of the cut is not saved at once");
+      }
+      runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+      const resumed = await runStep(first, context);
+      if (resumed.status !== "done") return [...problems, `taken up again with nothing carried: ${JSON.stringify(resumed).slice(0, 400)}`];
+      if (!/the build is complete/u.test(resumed.detail)) problems.push(`the answer taken up again: ${resumed.detail.slice(0, 200)}`);
+      if (building.unfinished !== null) problems.push("the note is not cleared after the finish taken up again");
+      break;
+    }
+    if (result.status !== "done") return [...problems, `stage ${members[0]! + 1} (${head.name}): ${JSON.stringify(result).slice(0, 400)}`];
+    if (last === plan.stages.length - 1) {
       if (building.unfinished !== null) problems.push("the note is not cleared at the end");
       if (saved.at(-1) !== null) problems.push("the cleared note is not saved");
       if (!/the build is complete/u.test(result.detail)) problems.push(`the last answer: ${result.detail.slice(0, 200)}`);
       break;
     }
-    const note = building.unfinished;
-    if (note === null) problems.push(`no note after stage ${index + 1}`);
-    else {
-      if (note.template !== template.id) problems.push(`the note's template is ${note.template}`);
-      if (note.stage !== index + 1) problems.push(`the note says stage ${note.stage} after stage ${index + 1}`);
-      if (note.part !== plan.stages[index + 1]!.first) problems.push(`the note says part ${note.part}, the next stage starts at ${plan.stages[index + 1]!.first}`);
-      if (JSON.stringify(saved.at(-1)) !== JSON.stringify(note)) problems.push(`the note of stage ${index + 1} is not saved at once`);
-    }
-    if (result.goesOn === undefined) problems.push(`stage ${index + 1} is done with no goesOn: ${result.detail.slice(0, 200)}`);
+    problems.push(...afterCallProblems(template, plan, last, result.detail, result.goesOn, building, saved));
     const again = /\{"skill":"build"[^}]*\}/u.exec(result.detail)?.[0];
-    if (again === undefined) problems.push(`stage ${index + 1} names no step to go on with`);
+    if (again === undefined) problems.push(`stage ${last + 1} names no step to go on with`);
     else step = stepSchema.parse(JSON.parse(again));
   }
-  // The land: a house of her own stands in its home plot (on its door), its box protected in it; a wall has its box alone.
+  return [...problems, ...landProblems(template, plan, runtime, placed, places)];
+}
+
+/** What the build leaves standing: a house of her own in its home plot (on its door) with its box protected in it; a wall with its box alone. */
+function landProblems(template: Template, plan: HousePlan, runtime: FakeRuntime, placed: Cell[], places: KnownPlace[]): string[] {
+  const problems: string[] = [];
+  const house = template.structure === "house";
   const plots = runtime.areas.filter((area) => area.plot !== undefined);
   const boxes = runtime.areas.filter((area) => area.plot === undefined);
   const box = houseBox(plan.batches.flat());
@@ -131,13 +196,34 @@ async function buildThrough(template: Template): Promise<string[]> {
 }
 
 test("the folder's templates are all here: houses and walls", () => {
-  assert.ok(TEMPLATES.size >= 17, `${TEMPLATES.size} templates loaded`);
-  assert.ok([...TEMPLATES.values()].some((template) => template.structure !== "house"), "a wall template is loaded");
+  const shipped = nonStarters(TEMPLATES);
+  assert.ok(shipped.length >= 17, `${shipped.length} templates loaded`);
+  assert.ok(shipped.some((template) => template.structure !== "house"), "a wall template is loaded");
 });
 
-for (const template of [...TEMPLATES.values()].sort((left, right) => left.id.localeCompare(right.id))) {
+const shipped = nonStarters(TEMPLATES).sort((left, right) => left.id.localeCompare(right.id));
+/** A house whose last stage bills nothing: its finish only clears air, so the skill runs it in the call before it. Derived from the plan. */
+const airOnlyFinish = (template: Template) => {
+  const plan = planTemplate(template, { door: { x: 10, y: 64, z: 3 }, facing: "north" });
+  return plan.stages.length > 1 && plan.stageBill(plan.stages.at(-1)!).length === 0;
+};
+
+for (const template of shipped) {
   const what = template.structure === "house" ? "inside its home plot, its box protected, one claim sign" : "its box protected, no plot";
   test(`${template.id} is built stage after stage to its end: ${what}, its note right after each stage and cleared at the end`, async () => {
     assert.deepEqual(await buildThrough(template), []);
+  });
+}
+
+/** One such house of each stage kind, declared and derived: the cut is taken up by the skill the same way for every template of a kind. */
+const cutBeforeFinish = [true, false].flatMap((declared) => shipped.filter((template) => (template.stages !== undefined) === declared && airOnlyFinish(template)).slice(0, 1));
+
+test("a shipped template ends in an air-only stage, so the cut before it is tested", () => {
+  assert.ok(cutBeforeFinish.length > 0);
+});
+
+for (const template of cutBeforeFinish) {
+  test(`${template.id} cut right before its air-only finish is taken up again with nothing carried and ends complete, its note at the finish`, async () => {
+    assert.deepEqual(await buildThrough(template, true), []);
   });
 }

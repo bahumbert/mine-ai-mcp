@@ -1,6 +1,6 @@
 // Emergency withdrawal: one clock of server ticks across committed routes, cover waits and projectile guards.
 import type { Bot } from "mineflayer";
-import { createEscapeMovements, type NavigationRuntime } from "../../navigation/index.js";
+import { createEscapeMovements, type NavigationRuntime, type RouteCarry } from "../../navigation/index.js";
 import { isHeadPassable, isPassable, isSafeSupport, navigationFeet } from "../../navigation/world/block-geometry.js";
 import { monotonicNow } from "../../utils/index.js";
 import { PhysicsStoppedError, waitForPhysicsTicks } from "../../utils/physics-ticks.js";
@@ -34,6 +34,8 @@ interface Flight {
   readonly phase: AbortSignal;
   projectileGuards: number;
   knocks: number;
+  /** The route a stop cut, for the next call: a knock never restarts the way out from a search (r62). */
+  readonly carry: RouteCarry;
   /** The caller's fresh reading of the combat decision (hostile reflex, on foot only); absent for every other caller. */
   readonly reconsider: EvadeReconsideration | undefined;
   /** The request's own threat ids: a contact outside them joined the flight. */
@@ -177,6 +179,7 @@ async function navigateEvade(flight: Flight): Promise<{ route: Route; reached: b
           scaffolding: context.policy.terrain.place }),
         goal: { resolve: (observation) => observed.goal.resolve(observation) },
         signal, stopSignal: AbortSignal.any([footing.signal, incoming.signal, reached.signal, handoff.signal, clock.signal]),
+        routeCarry: flight.carry,
         // An evade is walked at the old prices: speed first, no dark cost.
         darkCost: false,
         // The step field prices a cell by its 3D distance to a threat: a guardian at the surface made a swimmer take the floor.
@@ -308,7 +311,7 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     wall: { limitMs: clock.wallMs, measure: monotonicNow, startedAt: clock.startedAtMs },
     exhaustion: "Return observed separation or an exhausted escape; route changes and projectile guards cannot renew it." });
   const flight: Flight = { bot, navigation, context, observed, clock, signal, phase: AbortSignal.any([signal, clock.signal]),
-    projectileGuards: 0, knocks: 0, reconsider: request.reconsider, selected: new Set(request.threats.map((threat) => threat.id)),
+    projectileGuards: 0, knocks: 0, carry: {}, reconsider: request.reconsider, selected: new Set(request.threats.map((threat) => threat.id)),
     reconsiderFault: null };
   let explosions = 0;
   const explosion = () => { explosions++; };
@@ -320,6 +323,7 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     return { ...encounterBaseline(bot, { ...request, threats: observed.threats() }, healthBefore),
       response: "evade" as const, ...melee, combatStyles: melee.attacks ? ["melee" as const] : [],
       shieldRaisedSwings: 0, projectileGuards: flight.projectileGuards, explosions, knocks: flight.knocks,
+      ...(flight.carry.taken ? { routesCarried: flight.carry.taken } : {}),
       elapsedMs: monotonicNow() - observed.startedAtMs, elapsedTicks: clock.elapsedTicks(), startPosition: observed.startPosition,
       goalRefreshes: observed.goalRefreshes, ends: observed.ends() };
   };

@@ -10,6 +10,16 @@ import { isOpen } from "./trade.ts";
 import { reachOf } from "./trading.ts";
 import type { ItemCount, Trade } from "./types.ts";
 
+/**
+ * Whether a speaker counts as in reach (and how far, as `reachOf`): a bot of this brain seen at any distance does, or one
+ * unseen whose told place is held (the trade is made where it stands, by a hand-off: task 3b and 8b of plan
+ * 2026-12-24-wild-trade); anyone else only at most `reach` blocks away.
+ */
+export function reachedBy(name: string, snapshot: BotSnapshot, reach: number, agent: boolean, told: boolean): { readonly inReach: boolean; readonly away: number | null } {
+  const { inReach, away } = reachOf(name, snapshot, reach);
+  return { inReach: inReach || (agent && (away !== null || told)), away };
+}
+
 const MAX_SIDE_ENTRIES = 4;
 const INVENTORY_SLOTS = 36;
 
@@ -19,12 +29,18 @@ export interface CheckInput {
   readonly snapshot: BotSnapshot;
   readonly trades: readonly Trade[];
   readonly maxOpenTrades: number;
-  /** The speaker counts only when seen and at most this many blocks away (`relations.tradeReach`). */
+  /** The speaker counts only when seen and at most this many blocks away (`relations.tradeReach`), unless it is an agent (`reachedBy`). */
   readonly reach: number;
+  /** The speaker is a bot of this brain on the board, and the chat is not localized (`reachedBy`). */
+  readonly agent: boolean;
+  /** The speaker's place was told in its lines and is still held (task 8b): an agent counts in reach then, seen or not. */
+  readonly told?: boolean;
   /** Items of my side the partner already took (a give outside a hand-off), per item: they count as carried. */
   readonly givenOutside?: ReadonlyMap<string, number>;
   /** Payments held for ended trades (`heldOwed`): kept from every partner but the one they came from, as the give itself keeps them. */
   readonly held?: readonly OwedItem[];
+  /** What my unanswered offers to players name: a player pays on what was said, so a bot is not promised the same items. */
+  readonly offered?: readonly OwedItem[];
   /** What my own near chests hold (`readOwnStock`): it can be promised, I fetch it before I hand over. */
   readonly stored?: readonly HeldStock[];
 }
@@ -35,26 +51,49 @@ function promisedOf(trades: readonly Trade[], item: string, except: string | und
     .flatMap((t) => t.give).filter((g) => g.item === item).reduce((sum, g) => sum + g.count, 0);
 }
 
-/** The payments held for ended trades of an item, kept from every partner but the speaker: a count and who handed them over. */
-function heldPaymentsOf(held: readonly OwedItem[], item: string, speaker: string): { readonly count: number; readonly partners: string } {
-  const kept = held.filter((h) => h.item === item && h.partner.toLowerCase() !== speaker.toLowerCase());
+/** Of the entries of an item, those of every partner but the speaker: a count and whose they are. */
+function othersOf(entries: readonly OwedItem[], item: string, speaker: string): { readonly count: number; readonly partners: string } {
+  const kept = entries.filter((h) => h.item === item && h.partner.toLowerCase() !== speaker.toLowerCase());
   return { count: kept.reduce((sum, h) => sum + h.count, 0), partners: [...new Set(kept.map((h) => h.partner))].join(", ") };
 }
 
-function whatIsWrongWithMySide(i: CheckInput, answered: Trade | undefined): string | null {
-  for (const { item, count } of i.decision.give) {
-    const carried = carriedOf(i.snapshot.inventory, item) + (i.givenOutside?.get(item) ?? 0);
-    const stored = storedOf(i.stored ?? [], item);
-    const promised = promisedOf(i.trades, item, answered?.id);
-    const held = heldPaymentsOf(i.held ?? [], item, i.speaker);
-    const free = carried + stored - promised - held.count;
+/** The inputs that say what I hold of an item for a deal with the speaker: the check's own, and the offer line's. */
+export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered" | "stored"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
+
+/** My open trade with the speaker when it is a proposal I made that they have not answered: an accept or a propose replaces it. */
+export function answeredWith(trades: readonly Trade[], speaker: string): Trade | undefined {
+  const mine = trades.filter(isOpen).find((t) => t.partner.toLowerCase() === speaker.toLowerCase());
+  return mine?.state === "proposed" ? mine : undefined;
+}
+
+/**
+ * What I hold of one item for a deal with the speaker. `free` is what I may hand over now: carried, plus what the partner
+ * took outside a hand-off and what my own near chests hold (`stored`), less what other trades promised, held payments and
+ * what I offered a player; the one count of the decision check and of the offer line (`offerLine`), so the two never
+ * disagree. `carried` includes `given`: what the partner took outside a hand-off.
+ */
+export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly stored: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly offered: { readonly count: number; readonly partners: string }; readonly free: number } {
+  const given = i.givenOutside?.get(item) ?? 0;
+  const carried = carriedOf(i.snapshot.inventory, item) + given;
+  const stored = storedOf(i.stored ?? [], item);
+  const promised = promisedOf(i.trades, item, answered?.id);
+  const held = othersOf(i.held ?? [], item, i.speaker);
+  const offered = othersOf(i.offered ?? [], item, i.speaker);
+  return { carried, given, stored, promised, held, offered, free: carried + stored - promised - held.count - offered.count };
+}
+
+/** Why `give` is more than what is free for the speaker, in the words the model reads; null when every item of it is free. */
+export function sideShortfall(i: HoldsInput, give: readonly ItemCount[], answered: Trade | undefined, accepting: boolean): string | null {
+  for (const { item, count } of give) {
+    const { carried, stored, promised, held, offered, free } = holdsOf(i, item, answered);
     if (free < count) {
       // An accept cannot change the offer's terms, so the model is told what it may propose instead (a counter-offer).
-      const hint = i.decision.action === "accept" && free > 0 ? `: you may propose ${free} instead` : "";
+      const hint = accepting && free > 0 ? `: you may propose ${free} instead` : "";
       const promisedPart = promised > 0 ? `, ${promised} of them promised in other trades` : "";
       const heldPart = held.count > 0 ? `, ${held.count} of them ${held.partners} handed over for a trade that ended, not given back` : "";
       const storedPart = stored > 0 ? ` and have ${stored} in your own chests near` : "";
-      return `you carry ${carried} ${item}${storedPart}${promisedPart}${heldPart}, not ${count}${hint}`;
+      const offeredPart = offered.count > 0 ? `, ${offered.count} of them offered to ${offered.partners} and not answered yet` : "";
+      return `you carry ${carried} ${item}${storedPart}${promisedPart}${heldPart}${offeredPart}, not ${count}${hint}`;
     }
   }
   return null;
@@ -89,7 +128,7 @@ const unknownItem = (side: readonly ItemCount[]): string | undefined => side.fin
 export function checkTradeDecision(i: CheckInput): string | null {
   const { decision: d } = i;
   if (d.action === "decline" || d.action === "cancel") return null;
-  const { inReach, away } = reachOf(i.speaker, i.snapshot, i.reach);
+  const { inReach, away } = reachedBy(i.speaker, i.snapshot, i.reach, i.agent, i.told === true);
   if (!inReach) return `${i.speaker} is too far away to trade with (${away === null ? "out of sight" : `${away} blocks away`}): no trade from here; say they can come to you`;
   if (d.give.length > MAX_SIDE_ENTRIES || d.get.length > MAX_SIDE_ENTRIES) return `a side has at most ${MAX_SIDE_ENTRIES} entries`;
   const badId = unknownItem(d.give) ?? unknownItem(d.get);
@@ -97,10 +136,10 @@ export function checkTradeDecision(i: CheckInput): string | null {
   const open = i.trades.filter(isOpen);
   const mine = open.find((t) => t.partner.toLowerCase() === i.speaker.toLowerCase());
   // My own proposal to them is answered by an accept, and replaced by a propose; any later state blocks both.
-  const answered = mine?.state === "proposed" ? mine : undefined;
+  const answered = answeredWith(i.trades, i.speaker);
   if (mine !== undefined && answered === undefined) return `you already have a trade open with ${i.speaker} (${mine.state}): finish or cancel it first`;
   if (open.length - (answered === undefined ? 0 : 1) >= i.maxOpenTrades) return `you already have ${open.length} trades open, the most at once`;
-  return whatIsWrongWithMySide(i, answered) ?? whatIsWrongWithRoom(i);
+  return sideShortfall(i, d.give, answered, d.action === "accept") ?? whatIsWrongWithRoom(i);
 }
 
 export interface ProposalState {

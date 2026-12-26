@@ -38,6 +38,8 @@ export interface BedDirection {
 export interface SpotOptions {
   /** Also dig a one-cell-wide bed pocket beside the hole (2 cells long, 2 high), in a direction the pocket rules pass. */
   readonly bed?: boolean;
+  /** The column under the bot comes first when a hole fits it (a bot in a walled cell: the one spot that takes no walk out). */
+  readonly ownColumnFirst?: boolean;
 }
 
 export interface ShelterSpot extends Position {
@@ -312,7 +314,8 @@ function spotOrReason(input: SearchInput, x: number, z: number, bed: boolean): S
 
 /**
  * The best places within {@link SEARCH_RADIUS} of `from` to dig a hole {@link DEPTH} deep that stays closed, cheapest
- * first (estimated seconds, then distance), and for the columns that do not qualify the first rule each failed.
+ * first (estimated seconds, then distance; `options.ownColumnFirst` puts the column under `from` ahead), and for the
+ * columns that do not qualify the first rule each failed.
  * `occupants`: where players and mobs stand, from the status (two bots never share a 1x1 hole). `options.bed`: a
  * column only qualifies with a bed pocket beside its hole (`no_bed_room` when none does).
  */
@@ -335,7 +338,8 @@ export function shelterSpots(
     }
   }
   const distance = (spot: ShelterSpot) => Math.hypot(spot.x - fx, spot.z - fz);
-  spots.sort((a, b) => a.cost - b.cost || distance(a) - distance(b));
+  const isAhead = (spot: ShelterSpot) => Number(options.ownColumnFirst === true && spot.x === fx && spot.z === fz);
+  spots.sort((a, b) => isAhead(b) - isAhead(a) || a.cost - b.cost || distance(a) - distance(b));
   return { spots: spots.slice(0, MAX_CANDIDATES), reasons, columns: (2 * SEARCH_RADIUS + 1) ** 2 };
 }
 
@@ -370,14 +374,21 @@ export function describeNoSpot(search: SpotSearch, call: "dig_shelter" | "sleep"
  * runtime's block kinds of the carried names.
  */
 export function roofBlock(inventory: readonly CarriedStack[], kinds: Readonly<Record<string, BlockKind>>, needed: ReadonlySet<string> = new Set()): string | null {
+  return roofKinds(inventory, kinds, needed)[0]?.name ?? null;
+}
+
+/**
+ * Every carried kind that can roof or plug a hole, most carried first (ties by name): `roofBlock` is its first. A small home's
+ * doorway may take two kinds, so it reads the whole list.
+ */
+export function roofKinds(inventory: readonly CarriedStack[], kinds: Readonly<Record<string, BlockKind>>, needed: ReadonlySet<string> = new Set(), unused: ReadonlySet<string> = new Set()): readonly { readonly name: string; readonly count: number }[] {
   const counts = new Map<string, number>();
   for (const stack of inventory) {
     const kind = kinds[stack.name];
     const roofs = kind?.solid === true && kind.fullCube === true && stack.families?.includes(FALLING_BLOCK_FAMILY) !== true;
-    if (roofs && !needed.has(stack.name)) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
+    if (roofs && !needed.has(stack.name) && !unused.has(stack.name)) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
   }
-  const ranked = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  return ranked[0]?.[0] ?? null;
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => ({ name, count }));
 }
 
 /**
@@ -450,4 +461,41 @@ export function isInPocket(position: Position, spot: ShelterSpot): boolean {
  */
 export function isInHole(position: Position, spot: ShelterSpot): boolean {
   return isUnderSurface(position, spot) || isInPocket(position, spot);
+}
+
+/** A bot's box rests on the block under it up to this far above that block's top (navigation's own allowance: a path block, farmland). */
+const FEET_LIFT = 0.125;
+
+/** The cell a bot's feet are in: a bot on a path block or farmland is read in the cell above the block it rests on. */
+export function feetCell(position: Position): Position {
+  return { x: Math.floor(position.x), y: Math.floor(position.y + FEET_LIFT), z: Math.floor(position.z) };
+}
+
+/** A solid block that fills its cell: a full cube, or a block whose shape is not stated (not a slab or a stair). */
+const isFullSolid = (area: BlockArea, x: number, y: number, z: number) => cellState(area, x, y, z) === "solid" && kindAt(area, x, y, z)?.fullCube !== false;
+
+/** A closed cell: the cell a bot stands in, whether a solid full cube closes its top, and the block a roof can be set against. */
+export interface ClosedCell {
+  readonly cell: Position;
+  readonly capped: boolean;
+  readonly support: { readonly support: Position; readonly face: Face } | null;
+}
+
+/**
+ * The closed cell her feet stand in, read from the box: the four side cells at feet and head height are full solid
+ * blocks, and the feet and head cells are open (neither solid, fluid nor unknown). `capped`: a full solid cube over
+ * the head. `support`: the first neighbour of the cell over the head that is solid, the block a roof is set against
+ * when the top is open. Null when the cell is not closed or a cell of it was not read.
+ */
+export function closedCell(area: BlockArea, at: Position): ClosedCell | null {
+  const cell = feetCell(at);
+  const { x, y, z } = cell;
+  const walls = NEIGHBOURS.every(([dx, dz]) => [y, y + 1].every((height) => isFullSolid(area, x + dx, height, z + dz)));
+  if (!walls || cellState(area, x, y, z) !== "open" || cellState(area, x, y + 1, z) !== "open") return null;
+  const support = NEIGHBOURS.find(([dx, dz]) => cellState(area, x + dx, y + 2, z + dz) === "solid");
+  return {
+    cell,
+    capped: isFullSolid(area, x, y + 2, z),
+    support: support === undefined ? null : { support: { x: x + support[0], y: y + 2, z: z + support[1] }, face: support[2] },
+  };
 }

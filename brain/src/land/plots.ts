@@ -1,12 +1,13 @@
 // The brain's land (ADR-035): the plots a bot keeps and the rows they are kept in: which are its own, which lie near it, and
 // which stored row a home plot's door clashes with. The plot rule itself is the store's (`src/world/plots.ts`); this file only
 // asks it. Where a plot may go is `places.ts`, its reservation `reserve.ts`, its levelling `build-level.ts`.
-import { decidePlot, insideColumns, plotGap, sameOwner, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { decidePlot, insideColumns, plotBox, plotGap, plotHalfOf, sameOwner, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { HOME_LIGHT_RANGE } from "./light-range.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { isLevelingMargin } from "../skills/protected-areas.ts";
 import { placeText } from "../../../src/world/place-text.ts";
+import { templateOfHouse, type Template } from "../building/templates.ts";
 
 /** The eight sectors, clockwise from north (north is -z): the one list of side words; `PlotSide` and the step schemas take it. */
 export const PLOT_SIDES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"] as const;
@@ -88,18 +89,39 @@ export function ownPlots(areas: readonly ProtectedArea[], self: string, dimensio
 
 /**
  * The stored row a home plot on `door` would overlap (the plot rule's `plot_overlap`), or undefined when it is free: the
- * home plot is 21 x 21 around the door, and any plot, or another owner's box, in its way refuses it.
+ * home plot is 21 x 21 around the door (9 x 9 when `small`, a starter house's), and any plot, or another owner's box, in
+ * its way refuses it.
  */
-export function homePlotClash(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position): ProtectedArea | undefined {
-  const decision = homeDecision(areas, owner, dimension, door);
+export function homePlotClash(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position, small?: true): ProtectedArea | undefined {
+  const decision = homeDecision(areas, owner, dimension, door, small);
   if (decision.kind !== "plot_overlap") return undefined;
   return areas.find((area) => area.regionId === decision.row.regionId);
 }
 
+/**
+ * The blocks a new home plot must be from a stored plot to clear it: the two halves and one block between (21 beside a
+ * normal plot, 15 beside a small one, 9 when both are small). `small` is the new plot's.
+ */
+export function homeClearance(clashing: Pick<PlotBox, "min" | "max">, small?: true): number {
+  return plotHalfOf(clashing) + plotHalfOf(plotBox("home", { x: 0, y: 0, z: 0 }, small)) + 1;
+}
+
+/** `true` when a template is a starter house (its home plot is 9 x 9; spec 2026-12-24-small-homes D7), else undefined. */
+export function smallOf(template: Pick<Template, "starter">): true | undefined {
+  return template.starter === true ? true : undefined;
+}
+
+/** `smallOf` of the template a house's record stands for, else undefined. */
+export function starterPlot(house: Parameters<typeof templateOfHouse>[0] | undefined, templates?: ReadonlyMap<string, Template>): true | undefined {
+  if (house === undefined) return undefined;
+  const template = templateOfHouse(house, templates);
+  return template === undefined ? undefined : smallOf(template);
+}
+
 /** The store's decision on a home plot on `door` for `owner`, run on the rows of `areas` in `dimension`. */
-function homeDecision(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position): ReturnType<typeof decidePlot> {
+function homeDecision(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position, small?: true): ReturnType<typeof decidePlot> {
   const rows = areas.filter((area) => sameDimension(area, dimension)).map((area) => ruleRow(area, dimension));
-  return decidePlot(rows, { dimension: bareDimension(dimension), owner, kind: "home", centre: door });
+  return decidePlot(rows, { dimension: bareDimension(dimension), owner, kind: "home", centre: door, ...(small === true && { small: true }) });
 }
 
 /** The plot of `plots` nearest to `at` horizontally (the first one on a tie), or undefined when there is none. */

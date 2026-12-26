@@ -5,9 +5,9 @@ import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
 import { READING_GAP_MS, type Near } from "../farming/growth.ts";
 import { unfinishedName } from "../building/house-facts.ts";
+import { placeToImprove, swappableRoles } from "../building/house-swap.ts";
 import { STRUCTURE_WORDS } from "../building/structures.ts";
-import { resumeStep, templateOfHouse } from "../building/templates.ts";
-import { temporaryRoles } from "../building/materials.ts";
+import { resumeStep } from "../building/templates.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
 import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
@@ -16,6 +16,7 @@ import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
+import { keptPlaces, newestFirst } from "../memory-places.ts";
 import { memoryNote, recall, recallQuery, recallShelter, shelterNotesQuery, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { withPeerAreas } from "../protected-areas.ts";
@@ -30,6 +31,7 @@ import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
 import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
+import { readMemoryRows, readOnce, recallProtectedAreas, type StartReader } from "./start-reads.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
@@ -342,7 +344,7 @@ export class AgentMemory {
    * free slot or never opened; `chests` the inside count; `held` the kinds the inside chests hold a full stack of. Null with no home, no read yet, or the bot in another dimension
    * than the home (nothing to store there).
    */
-  homeStoreRoom(at?: Pick<BotSnapshot, "position" | "dimension">): { distance: number; room: boolean; chests: number; held: ReadonlySet<string> } | null {
+  homeStoreRoom(at?: Pick<BotSnapshot, "position" | "dimension">): { distance: number; room: boolean; chests: number; held: ReadonlySet<string>; stored: ReadonlyMap<string, number> } | null {
     const read = this.homeRead;
     if (this.home === null || read?.home !== this.home || read.chests === null) return null;
     const bot = at ?? read.bot;
@@ -384,31 +386,24 @@ export class AgentMemory {
     return ownHousesOf(this.places, this.home).length > 0 || this.farms.length > 0;
   }
 
-  /**
-   * The house `improve_house` works on: the home when its house still has temporary parts, else the latest own house
-   * that does ({@link temporaryHouse}).
-   */
-  houseToImprove(): KnownPlace | null {
-    const home = this.homePlace();
-    const house = home?.house;
-    const template = house === undefined ? undefined : templateOfHouse(house);
-    if (house !== undefined && template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0) return home;
-    return this.temporaryHouse();
-  }
+  /** The house `improve_house` works on: the home or the latest temporary own house (`placeToImprove`). */
+  houseToImprove(): KnownPlace | null { return placeToImprove(this.homePlace(), this.temporaryHouse()); }
 
-  /** Its latest own house that still has temporary parts: the latest note of each place name counts, an improved one no longer. */
+  /**
+   * Its latest own house that can still be improved: the latest note of each place name counts, an improved one no longer. A
+   * small home is improved only as the home (spec D3): after a move it is not offered.
+   */
   temporaryHouse(): KnownPlace | null {
     const record = this.home;
     const latest = new Map<string, KnownPlace>();
     // The home record's own house is the home, never a temporary house of its own: its learned copy is left out.
     for (const place of this.places) if (record === null || !isHomePlace(place, record)) latest.set(place.name, place);
-    return [...latest.values()].reverse().find((place) => place.own === true && Object.keys(place.house?.materials ?? {}).length > 0) ?? null;
+    return [...latest.values()].reverse().find((place) => place.own === true && place.house !== undefined && place.house.starter !== true && swappableRoles(place.house).length > 0) ?? null;
   }
 
   learnPlace(place: KnownPlace): void {
     this.options.log(`known place: ${place.name} (${place.detail})`);
-    this.places.push(place);
-    if (this.places.length > KNOWN_PLACES) this.places.splice(0, this.places.length - KNOWN_PLACES);
+    this.places.splice(0, this.places.length, ...keptPlaces([...this.places, place], KNOWN_PLACES));
     this.memorize({ kind: "place", place });
   }
 
@@ -517,13 +512,8 @@ export class AgentMemory {
   }
 
   /** The areas protected in this world's bot data, so the models know them from the first prompt. */
-  async recallAreas(): Promise<void> {
-    try {
-      this.areas.push(...await this.options.runtime.protectedRegions());
-      this.options.log(`knows ${this.areas.length} protected area(s)`);
-    } catch (error) {
-      this.options.log(`could not read its protected areas: ${String(error)}`);
-    }
+  async recallAreas(reads: StartReader): Promise<void> {
+    await recallProtectedAreas(reads, this.options.runtime, this.areas, this.options.log);
   }
 
   /**
@@ -545,12 +535,14 @@ export class AgentMemory {
     return [...this.claims];
   }
 
-  /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed. */
-  async recallMemory(): Promise<Recalled | null> {
+  /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed or the brain was stopped. */
+  async recallMemory(reads: StartReader = readOnce): Promise<Recalled | null> {
     const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
+    const { username } = this.options.persona;
     try {
-      const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
-      const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
+      const read = await readMemoryRows(reads, this.options.runtime, { notes: recallQuery(username, limits), shelter: shelterNotesQuery(username) }, this.options.log);
+      if (!read.done) return null;
+      const recalled = recall(newestFirst(read.value.notes), limits);
       this.places.push(...recalled.places);
       [this.home, this.pens] = [recalled.home, recalled.pens];
       this.lately.push(...recalled.lately);
@@ -561,7 +553,7 @@ export class AgentMemory {
       this.building.unfinished = recalled.unfinished;
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
-      this.shelter = recallShelter(await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username)));
+      this.shelter = recallShelter(read.value.shelter);
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);
       this.lately.push(...recalled.gone); // what the model reads about its own past: a house it can no longer finish

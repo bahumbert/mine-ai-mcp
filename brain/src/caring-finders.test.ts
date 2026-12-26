@@ -2,13 +2,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
-import { caringNeeds } from "./caring.ts";
+import { caringNeeds, chooseShown } from "./caring.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { vanillaItemFamilies } from "./testing.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringFor } from "./agent/house-opportunities.ts";
+import { moveInLine, noHouseLine, offerLine } from "./agent/normal-house-offer.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
@@ -20,8 +21,38 @@ test("the weapon and first-tool families are named once, in the order the finder
   assert.deepEqual(FIRST_TOOL_FAMILIES, ["pickaxe", "axe"]);
 });
 
-const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
+const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, ranged: null });
 const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry) => entry.kind === kind);
+
+test("a bed left in the small home after the move: a home need at 0.45 that always names a next step (spec D4)", () => {
+  const moved = (item: string | null, carried = false) => ({ ...facts(), ownHome: true, oldBed: { at: { x: 0, y: 64, z: 2 }, kind: "medieval-medium", item, carried } });
+  const fact = "your bed is still in your small home at 0 64 2, so you still respawn there";
+  const sleep = `{"skill":"sleep"} in your medieval-medium`;
+  assert.deepEqual(need(moved("white_bed"), "home_bed"), [{ kind: "home_bed", urgency: 0.45, basic: false, text: `${fact}: {"skill":"get_items","items":[{"item":"white_bed","count":1}]}, then ${sleep}` }]);
+  // With one carried there is nothing to fetch, known item or not.
+  for (const item of ["white_bed", null]) assert.deepEqual(need(moved(item, true), "home_bed").map((entry) => entry.text), [`${fact}: you carry a bed, ${sleep}`], String(item));
+  assert.deepEqual(need(moved(null), "home_bed").map((entry) => entry.text), [`${fact}: get a bed of any colour with get_items, then ${sleep}`]);
+  assert.deepEqual(need(facts(), "home_bed"), []);
+});
+
+test("the normal house offer and moving in are home needs at 0.45: under weapon and armour, over the show line (spec 2026-12-24-small-homes D4)", () => {
+  const step = `{"skill":"build","template":"medieval-small","own":true,"x":4,"y":64,"z":-9}`;
+  const offer = { id: "medieval-small", materials: ["cobblestone"], step };
+  const grow = { ...facts(), ownHome: true, normalHouse: { qualifying: [offer], best: null, beside: true } };
+  assert.deepEqual(need(grow, "home_grow"), [{ kind: "home_grow", urgency: 0.45, basic: false, text: offerLine([offer]) }]);
+  const none = { ...facts(), ownHome: true, normalHouse: { qualifying: [], best: { id: "medieval-small", family: "medieval", missing: ["sand"], short: 1 }, beside: true } };
+  assert.deepEqual(need(none, "home_grow").map((entry) => entry.text), [noHouseLine({ id: "medieval-small", family: "medieval", missing: ["sand"], short: 1 })]);
+  const move = { ...facts(), ownHome: true, moveIn: { kind: "medieval-small", at: { x: 4, y: 64, z: -9 } } };
+  assert.deepEqual(need(move, "home_move"), [{ kind: "home_move", urgency: 0.45, basic: false, text: moveInLine("medieval-small", { x: 4, y: 64, z: -9 }) }]);
+  // Under a day weapon (3.1 minutes to the change: 0.77) and armour carried but not worn (0.8), the offer sits between the show line and both.
+  const day = { ...facts(), snapshot: { ...facts().snapshot, clock: { phase: "day" as const, minutesUntilChange: 3.1 } } };
+  const weapon = need(day, "weapon")[0]!.urgency;
+  const slots = ["head", "torso", "legs", "feet"];
+  const full = { worn: slots.map((slot) => ({ slot, item: null })), carried: slots.map((slot) => ({ item: slot, count: 1, slot })) };
+  const armour = need({ ...day, snapshot: { ...day.snapshot, armour: full } }, "armour_unworn")[0]!.urgency;
+  const growUrgency = need(grow, "home_grow")[0]!.urgency;
+  assert.ok(CARING_SHOW_AT < growUrgency && growUrgency < weapon && growUrgency < armour, `grow ${growUrgency}, weapon ${weapon}, armour ${armour}`);
+});
 
 test("tool upgrades need a home unless ready from what is carried, and say their reach", () => {
   // Registry-backed gain: src/actions/view-status/tool-upgrade.test.ts.
@@ -64,8 +95,11 @@ test("a tool upgrade is said ready from what is carried, or its missing items na
   assert.deepEqual(need(homed({ ready: true, table: true, missing: [] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text: "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe; ready from what you carry: get_items iron_pickaxe makes it (needs a crafting table)" }]);
 });
 
-test("bare hands favour the bed and home pair and defer tools until an own home", () => {
-  assert.deepEqual(findCaringNeeds(facts()).map(({ kind, urgency }) => [kind, urgency]), [["weapon", 0.7], ["food", 0.35], ["bed", 0.75], ["home", 0.75]]);
+test("bare hands favour the home and bed pair and defer tools until an own home", () => {
+  const kinds = findCaringNeeds(facts()).map(({ kind }) => kind);
+  assert.deepEqual(findCaringNeeds(facts()).map(({ kind, urgency }) => [kind, urgency]), [["weapon", 0.77], ["food", 0.35], ["home", 0.75], ["bed", 0.75]]);
+  // Both fire at 0.75: the home line comes first (finder order, the home-text trial of plan 2026-12-13-l6fix-home-texts).
+  assert.ok(kinds.indexOf("home") < kinds.indexOf("bed"), `order: ${kinds.join(", ")}`);
   assert.deepEqual(need({ ...facts(), ownHome: true }, "tools")[0], { kind: "tools", urgency: 0.5, basic: true, text: "no pickaxe, no axe: stone and logs break slowly by hand; get_items makes them" });
   assert.equal(need({ ...facts(snapshotWith([{ name: "kit", count: 1, families: ["pickaxe", "axe"] }])), ownHome: true }, "tools").length, 0);
 });
@@ -74,7 +108,7 @@ test("weapon follows combat, danger and old family data", () => {
   const base = facts();
   assert.equal(need({ ...base, prefersRanged: true }, "weapon").length, 0);
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, clock: { phase: "day", minutesUntilChange: 3 } } }, "weapon")[0]?.urgency, 1);
-  assert.equal(need({ ...base, snapshot: { ...base.snapshot, clock: { phase: "day", minutesUntilChange: 3.1 } } }, "weapon")[0]?.urgency, 0.7);
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, clock: { phase: "day", minutesUntilChange: 3.1 } } }, "weapon")[0]?.urgency, 0.77);
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, inventory: [{ name: "tool", count: 1, families: ["axe"] }] } }, "weapon").length, 0);
   assert.match(need({ ...base, snapshot: { ...base.snapshot, combat: { melee: null, bow: "bow", arrows: 0, shield: null } } }, "weapon")[0]?.text ?? "", /your bow has no arrows/);
   const armed = { melee: "weapon", bow: null, arrows: 0, shield: null };
@@ -92,7 +126,10 @@ test("ranged needs distinguish missing bow, low arrows and sufficient arrows", (
   const combat = { melee: null, bow: null, arrows: 0, shield: null };
   const ranged = { bow: { item: "bow-item", ingredients: ["wood", "string"] }, arrow: { item: "arrow-item", ingredients: ["flint", "stick"], droppedBy: ["skeleton"] }, arrows: 0 };
   const archer = { ...base, prefersRanged: true, ranged, snapshot: { ...base.snapshot, combat } };
-  assert.deepEqual(need(archer, "ranged")[0], { kind: "ranged", urgency: 0.7, basic: true, text: "no bow: your stance prefers ranged; get_items bow-item (from wood, string); arrows (you carry 0) from flint, stick, or dropped by skeleton" });
+  assert.deepEqual(need(archer, "ranged")[0], { kind: "ranged", urgency: 0.77, basic: true, text: "no bow: your stance prefers ranged; get_items bow-item (from wood, string); arrows (you carry 0) from flint, stick, or dropped by skeleton" });
+  // With a melee weapon the missing bow waits behind the home, as before: she is not bare-handed.
+  const blade = { ...archer, snapshot: { ...archer.snapshot, combat: { ...combat, melee: "stone_sword" } } };
+  assert.equal(need(blade, "ranged")[0]?.urgency, 0.7);
   const low = { ...archer, snapshot: { ...archer.snapshot, combat: { ...combat, bow: "bow-item", arrows: 15 } } };
   assert.deepEqual(need(low, "ranged")[0], { kind: "ranged", urgency: 0.5, basic: false, text: "your bow-item has 15 arrows; get_items arrow-item (from flint, stick), or dropped by skeleton" });
   assert.equal(need({ ...low, snapshot: { ...low.snapshot, combat: { ...low.snapshot.combat, arrows: 16 } } }, "ranged").length, 0);
@@ -174,7 +211,7 @@ test("bed reports actual respawn and omits unknown distance", () => {
   const base = facts();
   const position = { x: 0, y: 64, z: 0 };
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, respawn: { kind: "world_spawn", position, distance: 912 } } }, "bed")[0]?.text, "you carry no bed; your respawn point is world spawn 912 blocks away");
-  assert.equal(need({ ...base, snapshot: { ...base.snapshot, respawn: { kind: "last_wake", position, distance: null } } }, "bed")[0]?.text, "you carry no bed; your respawn point is last wake");
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, respawn: { kind: "last_wake", position, distance: null } } }, "bed")[0]?.text, "you carry no bed; your respawn point is where you last respawned");
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, respawn: { kind: "world_spawn", position, distance: null } } }, "bed")[0]?.text, "you carry no bed; your respawn point is world spawn");
   assert.equal(need(base, "bed")[0]?.text, "you carry no bed");
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, respawn: { kind: "bed", position, distance: 5 } } }, "bed").length, 0);
@@ -228,45 +265,40 @@ test("home urgency stays high after basics and carried bed suppresses bed", () =
   const base = facts(snapshot);
   assert.equal(need(base, "home")[0]?.urgency, 0.75);
   assert.equal(need(base, "bed").length, 0);
-  assert.equal(need({ ...base, unfinished: true }, "home").length, 0);
+  // Unfinished: the no-house hint still fires (spec D2: a normal unfinished house does not hide it).
+  assert.equal(need({ ...base, unfinished: true }, "home")[0]?.urgency, 0.75);
   assert.equal(need({ ...base, ownHome: true }, "home").length, 0);
   const noBed = { ...snapshot, inventory: snapshot.inventory.map((stack) => ({ ...stack, families: ["sword", "pickaxe", "axe"] })) };
   assert.equal(need(facts(noBed), "bed")[0]?.urgency, 0.75);
-  assert.equal(need({ ...base, smallHouse: [{ role: "wall", count: 2 }], carriedBlocks: [{ name: "block", count: 3 }] }, "home")[0]?.text, "you have no house of your own yet; a small house takes 2 wall blocks; build can use other blocks per role: you carry 3 block");
+  assert.equal(need({ ...base, starter: starter(3) }, "home")[0]?.text, `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 3: fetch 22 more (soil or stone), then ${STEP()}`);
+});
+
+// What the home line says is dug first (N5, T10): the count and the layers of the dig, and liquid filled first.
+test("the home line says what is dug before a home where the bot stands", () => {
+  const home = (starterFacts: NonNullable<CaringFacts["starter"]>) => need({ ...facts(), starter: starterFacts }, "home")[0]?.text;
+  const digged = "; with no x y z it is built where you stand: 180 blocks are dug first over 18 layers, and liquid there is filled first";
+  assert.equal(home({ ...starter(31), dig: { blocks: 180, layers: 18, liquid: true } }), `${enoughLine(31, STEP())}${digged}`);
+  // With a site named the same clause follows the step that names it: the clause is conditional on no x y z.
+  const at = { x: 120, y: 70, z: -44 };
+  assert.equal(home({ ...starter(31, at), dig: { blocks: 180, layers: 18, liquid: true } }), `${enoughLine(31, STEP(at))}${digged}`);
+  assert.equal(home({ ...starter(18), dig: { blocks: 4, layers: 2, liquid: false } }), `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 18: fetch 7 more (soil or stone), then ${STEP()}; with no x y z it is built where you stand: 4 blocks are dug first over 2 layers`);
+  // No blocks dug, no dig read, or a dig with no liquid: the line stays as it was, or says no liquid.
+  assert.equal(home({ ...starter(31), dig: { blocks: 0, layers: 0, liquid: false } }), enoughLine(31, STEP()));
+  assert.equal(home({ ...starter(31), dig: null }), enoughLine(31, STEP()));
 });
 
 const HOME_HEAD = "you have no house of your own yet";
-const LIST_STEP = (blocks: readonly string[]) => JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: blocks });
+/** The home line of a bot that carries the small home's 25 full blocks. */
+const enoughLine = (carried: number, step: string) => `${HOME_HEAD}, and you carry the 25 full blocks a small home takes (${carried} usable): ${step} builds it, for safe nights on land of your own`;
 
-test("the home hint offers the list step only when it covers every role", () => {
-  const home = (cheapHouse: CaringFacts["cheapHouse"]) => need({ ...facts(), cheapHouse }, "home")[0]?.text;
-  const styleDoor = "oak_door";
-  assert.equal(home({ blocks: ["cobblestone", "dirt"], door: false, styleDoor }),
-    `${HOME_HEAD}; a temporary house from what you carry: ${LIST_STEP(["cobblestone", "dirt"])} (improve_house swaps in your style's blocks later); it also takes 1 oak_door (you carry no door)`);
-  assert.equal(home({ blocks: ["cobblestone", "dirt"], door: true, styleDoor }),
-    `${HOME_HEAD}; a temporary house from what you carry: ${LIST_STEP(["cobblestone", "dirt"])} (improve_house swaps in your style's blocks later)`);
-  assert.equal(home({ role: "roof", need: 49, most: { name: "cobblestone", count: 48 } }),
-    `${HOME_HEAD}; a temporary house takes one kind of full block per part: the roof alone takes 49 (your most: 48 cobblestone)`);
-  assert.equal(home({ role: "floor", need: 9, most: { name: "cobblestone", count: 8 } }),
-    `${HOME_HEAD}; a temporary house takes one kind of full block per part: the floor alone takes 9 (your most: 8 cobblestone)`);
-  assert.equal(home({ role: "roof", need: 49, most: null }),
-    `${HOME_HEAD}; a temporary house takes one kind of full block per part: the roof alone takes 49 (you carry no full block)`);
-  assert.equal(home(undefined), HOME_HEAD, "no facts: the hint keeps its old text");
-  // The clauses follow the old ones, and a house of its own or an unfinished one has no home hint at all.
-  const both = need({ ...facts(), smallHouse: [{ role: "wall", count: 2 }], carriedBlocks: [{ name: "dirt", count: 3 }], cheapHouse: { blocks: ["dirt"], door: true, styleDoor } }, "home")[0]?.text;
-  assert.equal(both?.startsWith(`${HOME_HEAD}; a small house takes 2 wall blocks; build can use other blocks per role: you carry 3 dirt; a temporary house from what you carry: `), true);
-  assert.deepEqual(need({ ...facts(), ownHome: true, cheapHouse: { blocks: ["dirt"], door: true, styleDoor } }, "home"), []);
-});
-
-test("the home hint names the best known sites, and its list step carries the first one's coordinates", () => {
+test("the home hint names the best known sites after the small home's step, and the step carries the first one's coordinates", () => {
   const sites: HomeSite[] = [
     { door: { x: 120, y: 70, z: -44 }, spread: 1, wet: 0, trees: 3, room: 3, known: 8 },
     { door: { x: 8, y: 64, z: 5 }, spread: 0, wet: 4, trees: 0, room: 1, known: 2 },
   ];
   const snapshot = { ...snapshotWith([]), position: { x: 0, y: 64, z: 0 } };
-  const text = need({ ...facts(snapshot), cheapHouse: { blocks: ["cobblestone", "dirt"], door: true, styleDoor: "oak_door" }, homeSites: sites }, "home")[0]?.text;
-  const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: ["cobblestone", "dirt"], x: 120, y: 70, z: -44 });
-  assert.equal(text, `${HOME_HEAD}; a temporary house from what you carry: ${step} (improve_house swaps in your style's blocks later); best known sites: `
+  const text = need({ ...facts(snapshot), starter: starter(31, { x: 120, y: 70, z: -44 }), homeSites: sites }, "home")[0]?.text;
+  assert.equal(text, `${enoughLine(31, STEP({ x: 120, y: 70, z: -44 }))}; best known sites: `
     + "128 blocks east at x=120 y=70 z=-44 (flat within 1, dry, 3 of 100 columns under trees, room to grow on 3 of 8 sides, 0 unexplored); "
     + "9 blocks south-east at x=8 y=64 z=5 (flat within 0, water in 4 of 100 columns, 0 of 100 columns under trees, room to grow on 1 of 8 sides, 6 unexplored)");
 });
@@ -286,20 +318,16 @@ async function homeHint(inventory: BotSnapshot["inventory"]): Promise<string | u
   return needs.find((entry) => entry.kind === "home")?.text;
 }
 
-test("caringFor hands the home hint the shortest list of carried full blocks that covers the house, most carried first", async () => {
+test("caringFor gives the home hint the small home's full blocks and the blocks she carries, the fetch named only when short", async () => {
+  // Dirt and cobblestone count, sand falls and is no full block for a house: 37 + 107 carried.
   const covered = await homeHint([{ name: "dirt", count: 37 }, { name: "cobblestone", count: 107 }, { name: "sand", count: 500 }]);
-  assert.ok(covered?.endsWith(`a temporary house from what you carry: ${LIST_STEP(["cobblestone", "dirt"])} (improve_house swaps in your style's blocks later); it also takes 1 oak_door (you carry no door)`), String(covered));
+  assert.equal(covered, enoughLine(144, STEP()), String(covered));
+  // A door she carries is no full block: 140 cobblestone is all she counts.
   const withDoor = await homeHint([{ name: "cobblestone", count: 140 }, { name: "oak_door", count: 1 }]);
-  assert.ok(withDoor?.endsWith(`${LIST_STEP(["cobblestone"])} (improve_house swaps in your style's blocks later)`), String(withDoor));
-  // 48 of each of three blocks sum past 125 but no one covers the roof's 49.
-  const split = await homeHint([{ name: "cobblestone", count: 48 }, { name: "dirt", count: 48 }, { name: "stone", count: 48 }]);
-  assert.ok(split?.endsWith("a temporary house takes one kind of full block per part: the roof alone takes 49 (your most: 48 cobblestone)"), String(split));
-  // 100 cobblestone and 30 dirt cover 125 cells in all, but the floor is left with 8 and 6: the hint names the floor, not the roof.
-  const unlucky = await homeHint([{ name: "cobblestone", count: 100 }, { name: "dirt", count: 30 }]);
-  assert.ok(unlucky?.endsWith("a temporary house takes one kind of full block per part: the floor alone takes 9 (your most: 8 cobblestone)"), String(unlucky));
-  // A falling block is no full block for a house.
+  assert.equal(withDoor, enoughLine(140, STEP()), String(withDoor));
+  // A falling block is no full block for a house: none carried, so the fetch is named.
   const falling = await homeHint([{ name: "sand", count: 200 }]);
-  assert.ok(falling?.endsWith("the roof alone takes 49 (you carry no full block)"), String(falling));
+  assert.equal(falling, `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 0: fetch 25 more (soil or stone), then ${STEP()}`, String(falling));
 });
 
 /** A shared fake runtime whose bot-data reads answer the survey's two shapes and count the survey reads: the sites (`homeSitesSql`: x, z, ground y, spread, wet, trees, room, known) and the here row (`homeHereSql`: room, known). */
@@ -324,6 +352,8 @@ test("caringFor reads the site survey into the home hint only while the hint can
   const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined, self: "self" }, snapshot, 1);
   // The sites clause, then the here clause for the bot's own chunk (room 2, known 5).
   assert.ok(needs.find((entry) => entry.kind === "home")?.text.endsWith("; best known sites: 20 blocks south at x=56 y=70 z=37 (flat within 1, dry, 4 of 100 columns under trees, room to grow on 5 of 8 sides, 2 unexplored); here: room to grow on 2 of 8 sides, 3 unexplored"), String(needs.find((entry) => entry.kind === "home")?.text));
+  // The step builds at the first site's door.
+  assert.ok(needs.find((entry) => entry.kind === "home")?.text.includes(`then ${STEP({ x: 56, y: 70, z: 37 })}; `), String(needs.find((entry) => entry.kind === "home")?.text));
   assert.equal(homeless.reads(), 1);
 
   const housed = surveyedHome();
@@ -342,6 +372,161 @@ test("caringFor names no best known site when the only known site holds the bot'
   const home = needs.find((entry) => entry.kind === "home")?.text;
   assert.ok(home !== undefined, "the home hint still fires");
   assert.ok(!home.includes("best known sites"), home);
+});
+
+/** The items of a temporary home's shortfall with no source seen near, as `caringFor` reads them: `carried` planks and `logs` (four planks each) in the bag, `stored` planks in the home's chest. */
+async function planksNotSeen(carried: number, stored: number, logs = 0): Promise<{ readonly short: number; readonly notSeen: readonly string[] | undefined }> {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] } };
+  const inventory = [{ name: "oak_planks", count: carried }, { name: "oak_log", count: logs }].filter((stack) => stack.count > 0);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 2, y: 64, z: 2 }, inventory };
+  runtime.containers = [{ x: 1, y: 64, z: 1, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "oak_planks", count: stored }] }];
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const door = { x: 0, y: 64, z: 0 };
+  memory.setHome({ name: "your home", door, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", door, facing: "north", materials: { wall: "dirt" } } });
+  const { houseFacts } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: testPersona().username }, await runtime.status(), 1);
+  const house = houseFacts.temporaryHouse;
+  return { short: house?.shortfall.find(({ item }) => item === "oak_planks")?.count ?? 0, notSeen: house?.notSeen };
+}
+
+test("a temporary house's planks are counted once: the carried ones off the shortfall, the home chest's exact count against what is left", async () => {
+  const none = await planksNotSeen(0, 0);
+  assert.ok(none.short > 1, `the wall takes planks: ${none.short}`);
+  assert.deepEqual(none.notSeen, ["oak_planks"]);
+  // More than half is carried: what is left is less than what is carried, and still has no source.
+  const carried = Math.ceil(none.short / 2) + 1;
+  const half = await planksNotSeen(carried, 0);
+  assert.equal(half.short, none.short - carried);
+  assert.deepEqual(half.notSeen, ["oak_planks"]);
+  // Under a full stack in the home's chest: counted as it is, enough for what is left, not for one more.
+  const enough = await planksNotSeen(carried, none.short - carried);
+  assert.deepEqual(enough.notSeen, []);
+  const oneShort = await planksNotSeen(carried, none.short - carried - 1);
+  assert.deepEqual(oneShort.notSeen, ["oak_planks"]);
+});
+
+test("planks are not said not seen near while the logs that make them are carried", async () => {
+  assert.deepEqual((await planksNotSeen(0, 0, 64)).notSeen, []);
+});
+
+// Small home hints (spec 2026-12-24-small-homes D2, D5): the four states, the urgencies and the weights.
+const SMALL_TEMPLATE = "small-home-europe";
+const STEP = (at?: { readonly x: number; readonly y: number; readonly z: number }) => JSON.stringify({ skill: "build", template: SMALL_TEMPLATE, own: true, ...at });
+const starter = (carried: number, at: { readonly x: number; readonly y: number; readonly z: number } | null = null) => ({ template: SMALL_TEMPLATE, blocks: 25, carried, at });
+const night = (snapshot = snapshotWith([])): BotSnapshot => ({ ...snapshot, clock: { phase: "night", minutesUntilChange: null } } as BotSnapshot);
+
+test("the no-house hint: a small home's blocks, the fetch when short, then its step (spec D2 table)", () => {
+  const text = (carried: number) => need({ ...facts(), starter: starter(carried) }, "home")[0]?.text;
+  assert.equal(text(31), enoughLine(31, STEP()));
+  assert.equal(text(18), `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 18: fetch 7 more (soil or stone), then ${STEP()}`);
+  // The boundary of the fetch: 24 carried is one short (fetch 1 more), 25 is enough (the step only).
+  assert.equal(text(24), `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 24: fetch 1 more (soil or stone), then ${STEP()}`);
+  assert.equal(text(25), enoughLine(25, STEP()));
+});
+
+test("a small home's door line says what tonight takes: the shut-in step, or the blocks still missing (spec D2a)", () => {
+  const line = (tonightShort?: number | null) => need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null, tonightShort } }, "home_door")[0]?.text;
+  const day = `your small home has no door: get_items oak_door, then ${STEP()}`;
+  assert.equal(line(), day);
+  assert.equal(line(null), day);
+  assert.equal(line(0), `${day}; tonight {"skill":"dig_shelter","home":true} closes it`);
+  assert.equal(line(1), `${day}; tonight you need 1 more block to close it`);
+  assert.equal(line(2), `${day}; tonight you need 2 more blocks to close it`);
+});
+
+test("the small home's door and sign hints name the item to get, then its step (spec D2 table)", () => {
+  const door = need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: { x: 1, y: 64, z: 2 }, door: "oak_door", sign: null } }, "home_door");
+  assert.deepEqual(door, [{ kind: "home_door", urgency: 0.75, basic: false, text: `your small home has no door: get_items oak_door, then ${STEP({ x: 1, y: 64, z: 2 })}` }]);
+  const sign = need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: "oak_sign" } }, "home_sign");
+  assert.deepEqual(sign, [{ kind: "home_sign", urgency: 0.65, basic: false, text: `your small home has no sign, so nobody else knows it is yours: get_items oak_sign, then ${STEP()}` }]);
+  // A finished small home (door hung, sign hung) and a normal house of her own: no house hint.
+  assert.deepEqual(need({ ...facts(), ownHome: true, smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: null } }, "home_door"), []);
+  assert.deepEqual(need({ ...facts(), ownHome: true }, "home"), []);
+});
+
+test("the small home's door and sign rank by urgency: a day weapon over the door, the sign under it, armour over all", () => {
+  const day = snapshotWith([]);
+  const withDoor = { ...facts(day), smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null } };
+  const withSign = { ...facts(day), smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: "oak_sign" } };
+  assert.equal(need(withDoor, "weapon")[0]?.urgency, 0.77, "a weapon by day");
+  assert.equal(need(withDoor, "home_door")[0]?.urgency, 0.75);
+  assert.equal(need(withSign, "home_sign")[0]?.urgency, 0.65);
+  assert.equal(need({ ...withDoor, snapshot: night() }, "weapon")[0]?.urgency, 1, "a weapon at night is the first");
+  // Armour worn short, with the door hint also showing: the armour hint (0.8 by day with a home) comes over the door (0.75).
+  const armour = { ...day, gearBetter: [{ item: "iron_chestplate", slot: "torso" as const, sourceSlot: null }] } as BotSnapshot;
+  const withArmour = { ...facts(armour), ownHome: true, smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null } };
+  assert.equal(need(withArmour, "armour_unworn")[0]?.urgency, 0.8, "armour worn short by day");
+  assert.equal(need(withArmour, "home_door")[0]?.urgency, 0.75);
+});
+
+test("a small home's door leads the bed on the house line, as the home does (spec D5)", () => {
+  const kinds = findCaringNeeds({ ...facts(), ownHome: true, smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null } }).map((entry) => entry.kind);
+  assert.ok(kinds.indexOf("home_door") >= 0 && kinds.indexOf("home_door") < kinds.indexOf("bed"), `order: ${kinds.join(", ")}`);
+});
+
+test("the small home counts as a home for the armour and gear urgencies: 0.4 before it, 0.6 by day and 0.8 at night with it, shown", () => {
+  const armour = { ...snapshotWith([]), gearCraftable: [{ item: "iron_chestplate", slot: "torso", table: false }] } as BotSnapshot;
+  const gear = (f: CaringFacts) => caringNeeds(f, 1).filter((entry) => entry.kind === "gear_craftable").map(({ urgency, shown }) => [urgency, shown]);
+  assert.deepEqual(gear(facts(armour)), [[0.4, true]], "no home: an armour piece is 0.4");
+  assert.deepEqual(gear({ ...facts(armour), ownHome: true }), [[0.6, true]], "a home by day: 0.6");
+  assert.deepEqual(gear({ ...facts(night(armour)), ownHome: true }), [[0.8, true]], "a home at night: 0.8");
+});
+
+test("at weight 0.5 the home's door is hidden (0.75 x 0.5 < 0.4) and a weapon at night still shows", () => {
+  const door = { ...facts(), smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null } };
+  const half = (f: CaringFacts, kind: string) => caringNeeds(f, 0.5).filter((entry) => entry.kind === kind).map((entry) => entry.shown);
+  assert.deepEqual(half(door, "home_door"), [false]);
+  assert.deepEqual(half({ ...facts(night()), smallHome: door.smallHome }, "weapon"), [true]);
+});
+
+// Owner: weapons and armour are never dropped for the home (measured: weapon first 79 % choose it, home first 74 %).
+const SWORD = { name: "stone_sword", count: 1, families: ["sword"] };
+const NO_BOW = { melee: null, bow: null, arrows: 0, shield: null };
+const DOOR_NEEDED = { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null };
+const SIGN_NEEDED = { template: SMALL_TEMPLATE, at: null, door: null, sign: "oak_sign" };
+const said = (f: CaringFacts, weight = 1) => caringNeeds(f, weight).filter((entry) => entry.shown).map((entry) => entry.kind);
+
+test("a missing weapon by day is said before the home, its door and its sign, and the home still before the bed; a ranged bot with a sword keeps its bow line behind the home", () => {
+  const rows: [string, CaringFacts, string[]][] = [
+    ["no house", facts(), ["weapon", "home", "bed"]],
+    ["a door missing", { ...facts(), ownHome: true, smallHome: DOOR_NEEDED }, ["weapon", "home_door", "bed", "tools"]],
+    ["a sign missing", { ...facts(), ownHome: true, smallHome: SIGN_NEEDED }, ["weapon", "bed", "home_sign", "tools"]],
+    ["a ranged bot with no weapon at all", { ...facts({ ...snapshotWith([]), combat: NO_BOW }), prefersRanged: true }, ["ranged", "home", "bed"]],
+    ["a ranged bot with a sword and no bow", { ...facts({ ...snapshotWith([SWORD]), combat: { ...NO_BOW, melee: "stone_sword" } }), prefersRanged: true }, ["home", "bed", "ranged"]],
+  ];
+  for (const [name, f, order] of rows) assert.deepEqual(said(f), order, name);
+});
+
+test("the weapon's new place takes no need's slot: what else was said still is, and at a low caring weight the home is not said without it", () => {
+  const armour = { ...snapshotWith([]), food: 12, gearBetter: [{ item: "iron_chestplate", slot: "torso" as const, sourceSlot: null }] };
+  assert.deepEqual(said(facts(armour)), ["armour_unworn", "weapon", "home", "bed"], "armour stays over the weapon, whose second slot was the weapon's before the hunger's too");
+  // 0.53 is where 0.77 reaches the show line and 0.75 does not: the weapon is said, never the home alone.
+  assert.deepEqual(said(facts(), 0.53), ["weapon"]);
+  assert.deepEqual(said(facts(), 0.54), ["weapon", "home", "bed"]);
+});
+
+test("the non-home needs shown are the same with and without the home, door and sign needs, for every subset of five", () => {
+  const isOther = (kind: string) => !["home", "home_door", "home_sign", "bed", "chest", "home_light"].includes(kind);
+  const shownOther = (f: CaringFacts) => caringNeeds(f, 1).filter((entry) => entry.shown && isOther(entry.kind)).map((entry) => entry.kind);
+  // The home need fires with no own house, so "without" is the same needs with no house need among them.
+  const shownWithNoHouseNeed = (f: CaringFacts) => chooseShown(findCaringNeeds(f).filter((entry) => isOther(entry.kind)), 1).filter((entry) => entry.shown).map((entry) => entry.kind);
+  for (let mask = 0; mask < 32; mask += 1) {
+    const hasWeapon = (mask & 1) !== 0, hasArmour = (mask & 2) !== 0, hasGear = (mask & 4) !== 0, hasFood = (mask & 8) !== 0, hasTool = (mask & 16) !== 0;
+    const base = { ...snapshotWith(hasWeapon ? [{ name: "stone_sword", count: 1, families: ["sword"] }] : []), foods: hasFood ? [{ name: "bread", count: 10, points: 5, saturation: 1 }] : [] } as BotSnapshot;
+    const snapshot = {
+      ...base,
+      gearBetter: hasArmour ? [{ item: "iron_helmet", slot: "head" as const, sourceSlot: null }] : [],
+      gearCraftable: hasGear ? [{ item: "iron_leggings", slot: "legs", table: false }] : [],
+      ...(hasTool && { inventory: [{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }] }),
+    } as BotSnapshot;
+    const plain = { ...facts(snapshot), ownHome: true };
+    const expected = shownOther(plain);
+    assert.deepEqual(shownOther({ ...plain, smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null } }), expected, `subset ${mask}: door`);
+    assert.deepEqual(shownOther({ ...plain, smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: "oak_sign" } }), expected, `subset ${mask}: sign`);
+    const homeless = { ...facts(snapshot), starter: starter(25) };
+    assert.ok(findCaringNeeds(homeless).some((entry) => entry.kind === "home"), `subset ${mask}: the home need fires`);
+    assert.deepEqual(shownOther(homeless), shownWithNoHouseNeed(homeless), `subset ${mask}: home`);
+  }
 });
 
 test("gearBetter entries fire armour_unworn with the equip best text, off-hand included, the hand entry left out", () => {

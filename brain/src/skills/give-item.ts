@@ -1,11 +1,12 @@
 // Giving an item to a player (give_item): walk up to them, then drop it at them, keeping what an agreed trade owes to someone else.
+import type { ActOutcome } from "../body.ts";
 import { handedOver, othersWhoTook, recipientSettled, recipientTook, tossSpot } from "../give-result.ts";
 import { carriedOf, owedSentence, spareFor } from "../relations/items.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { come } from "./follow.ts";
 import { findPlayer } from "./positions.ts";
-import { answered, stepOf } from "./step-outcome.ts";
+import { answered, bodyTaken, stepOf } from "./step-outcome.ts";
 
 /** The code `drop_item` answers with when the recipient never stood still: nothing was tossed. */
 const RECIPIENT_MOVING_CODE = "[DROP_RECIPIENT_MOVING]";
@@ -37,29 +38,48 @@ export async function giveItem(context: SkillContext, player: string, item: stri
   return result.status === "done" && taken !== null ? { ...result, taken } : result;
 }
 
-/** The reason a refused hand-over tells the code that must act on it (a recipient to try again later, or one out of reach by height). */
-function failedGiveReason(error: string | null | undefined): { readonly reason: "recipient_busy" | "recipient_unreachable" } | Record<string, never> {
-  if (error?.startsWith(RECIPIENT_MOVING_CODE) || error?.startsWith(RECIPIENT_CROWDED_CODE)) return { reason: "recipient_busy" };
-  if (error?.startsWith(RECIPIENT_OUT_OF_REACH_CODE)) return { reason: "recipient_unreachable" };
-  return {};
+/** The reason a hand-over that did not happen tells the code that must act on it (a recipient to try again later, one out of reach by height, or the body taken by the reflex). */
+function failedGiveReason(outcome: ActOutcome): { readonly reason: "recipient_busy" | "recipient_unreachable" | "body_taken" } | Record<string, never> {
+  if (outcome.error?.startsWith(RECIPIENT_MOVING_CODE) || outcome.error?.startsWith(RECIPIENT_CROWDED_CODE)) return { reason: "recipient_busy" };
+  if (outcome.error?.startsWith(RECIPIENT_OUT_OF_REACH_CODE)) return { reason: "recipient_unreachable" };
+  return bodyTaken(outcome) ? { reason: "body_taken" } : {};
+}
+
+/** What ends a hand-over early, where the stop of its context alone does not say it (a trade's hand-off). */
+export interface GiveBounds {
+  /** What cuts the drop itself: not every stop of the context may. */
+  readonly dropSignal?: AbortSignal;
+  /** Aborted when the items are not due any more: the walk up to the player stops. */
+  readonly closed?: AbortSignal;
+  /** Read once beside the player: false, and nothing is dropped (the answer is "stopped"). */
+  readonly stillDue?: () => boolean;
 }
 
 /**
  * A hand-over to a player: how it went, how many of the items the recipient took (null when the runtime says nothing of a
  * recipient), and whether the answer is settled: false when the server had not said yet (late or stopped), so the count
  * may be short of what happened. An old runtime names no `settled`: read as settled. `others`: who else picked some of it up.
+ * `droppedAt`: where the toss landed; for a toss the reflex cut that left the bag short of the item, where I stood before it.
  */
-export async function giveTo(context: SkillContext, player: string, item: string, count: number): Promise<{ readonly result: SkillResult; readonly taken: number | null; readonly settled: boolean; readonly droppedAt: Position | null; readonly others?: readonly string[] }> {
-  const approach = await come(context, player);
+export async function giveTo(context: SkillContext, player: string, item: string, count: number, { dropSignal = context.signal, closed, stillDue }: GiveBounds = {}): Promise<{ readonly result: SkillResult; readonly taken: number | null; readonly settled: boolean; readonly droppedAt: Position | null; readonly others?: readonly string[] }> {
+  const approach = await come(closed === undefined ? context : { ...context, signal: AbortSignal.any([context.signal, closed]) }, player);
+  if (stillDue?.() === false) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
   // A walk that failed beside the player is not the end: the drop's own approach knows the stance and names a recipient out of reach by height (F3: a pillar made `come` fail with a plain navigation error, hiding recipient_unreachable). A walk that failed far away keeps its own error: the drop would call distance or water a ledge.
   // A part-done walk (a tool lost in a portal) left the bot short of the player: nothing is dropped at them.
   const short = approach.status === "done" ? approach.partly === true : !(approach.status === "failed" && await endedBeside(context, player));
   if (short) return { result: approach, taken: null, settled: true, droppedAt: null };
+  if (context.signal.aborted) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
+  const before = await context.runtime.status();
   // A player's request is the consent allow_equipped stands for: the item may be the one held (worn armour stays refused by the runtime).
-  const outcome = await context.body.act("drop_item", { items: [{ item_name: item, count }], to_player: player, allow_equipped: true }, `${player} asked me for ${item}.`, { signal: context.signal });
+  const outcome = await context.body.act("drop_item", { items: [{ item_name: item, count }], to_player: player, allow_equipped: true }, `${player} asked me for ${item}.`, { signal: dropSignal });
   // The answer first: a drop that answered (succeeded or partial) before the stop is the step's answer.
-  if (context.signal.aborted && !answered(outcome)) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
-  if (!answered(outcome)) return { result: { status: "failed", detail: outcome.error ?? `drop_item ${outcome.status}`, ...failedGiveReason(outcome.error) }, taken: null, settled: true, droppedAt: null };
+  if (!answered(outcome)) {
+    // A cut toss names no spot: with less of the item in the bag than before it, what was thrown lies around where I stood.
+    // A stop that does not cut the drop (`dropSignal`: a situation's) waits for this look; an order's stop is read first.
+    const short = !dropSignal.aborted && bodyTaken(outcome) && carriedOf((await context.runtime.status()).inventory, item) < carriedOf(before.inventory, item);
+    if (context.signal.aborted && !short) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
+    return { result: { status: "failed", detail: outcome.error ?? `drop_item ${outcome.status}`, ...failedGiveReason(outcome) }, taken: null, settled: true, droppedAt: short ? before.position : null };
+  }
   const unconfirmed = handedOver(outcome.result) === false;
   const taken = recipientTook(outcome.result);
   const others = othersWhoTook(outcome.result);

@@ -6,7 +6,7 @@ import test from "node:test";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply, type ChatTurn } from "./chat-model.ts";
 import { ModelQueue, startStaggered, type QueueSnapshot } from "./model-queue.ts";
-import { controlledModel, steppedClocks, tick } from "./testing.ts";
+import { controlledModel, listenerCounted, steppedClocks, tick } from "./testing.ts";
 
 const REPLY: ChatReply = { text: "{}", promptTokens: null, contextTokens: null };
 
@@ -469,23 +469,6 @@ test("held calls get the slot in the order they asked", async () => {
   await Promise.all(calls);
   assert.deepEqual(fake.entered, ["first", "second", "third", "fourth"]);
 });
-
-/** An abort controller that counts the listeners on its signal (a `{ once: true }` one leaves when the event fires). */
-function listenerCounted(): { abort: AbortController; listeners: () => number } {
-  const abort = new AbortController();
-  let listeners = 0;
-  const { addEventListener, removeEventListener } = abort.signal;
-  abort.signal.addEventListener = ((...args: Parameters<typeof addEventListener>) => {
-    listeners += 1;
-    if (typeof args[2] === "object" && args[2].once === true) addEventListener.call(abort.signal, args[0], () => (listeners -= 1), { once: true });
-    return addEventListener.apply(abort.signal, args);
-  }) as typeof addEventListener;
-  abort.signal.removeEventListener = ((...args: Parameters<typeof removeEventListener>) => {
-    listeners -= 1;
-    return removeEventListener.apply(abort.signal, args);
-  }) as typeof removeEventListener;
-  return { abort, listeners: () => listeners };
-}
 
 test("a held call whose signal aborts leaves the line; the next one gets the slot; no listener is left on either signal", async () => {
   const queue = new ModelQueue({ slots: 1, file: null });

@@ -13,7 +13,7 @@ import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
-import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
+import { controlledModel, FakeRuntime, ScriptedModel, scriptedMind, testPersona, tick, untrustingPersona } from "./testing.ts";
 import { hitSituation } from "./prompt-fixtures-hit.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
@@ -173,7 +173,7 @@ test("the chat tier reads a fenced JSON reply as an answer plus a route", async 
   assert.match(chat.requests[0]?.[1]?.content ?? "", /Steve says in chat, naming you: "yo Ayla stick with me"/u);
 });
 
-test("the chat tier asks in the chat lane at 0 for a person's addressed line, 1 for a person's line to everyone, and in the shared lane at 2 for an agent's line", async () => {
+test("the chat tier asks in the chat lane at 0 for a person's addressed line (urgent), 1 for a person's line to everyone (urgent), and in the chat lane at 2 for an agent's line", async () => {
   const { chat, mind } = scriptedMind();
   const reply = { say: "", route: "ignore", request: "", spoken_to: ["everyone"], asks: "anything" };
   chat.reply(reply, reply, reply, reply);
@@ -181,7 +181,13 @@ test("the chat tier asks in the chat lane at 0 for a person's addressed line, 1 
   await mind.chat(chatInput("anyone got bread?", false), signal);
   await mind.chat({ ...chatInput("Ayla, hello", true), message: { username: "Steve", channel: "whisper", message: "psst", addressed: false } }, signal);
   await mind.chat({ ...chatInput("Ayla, hello", true), fromAgent: true }, signal);
-  assert.deepEqual(chat.options, [{ lane: "chat", priority: 0 }, { lane: "chat", priority: 1 }, { lane: "chat", priority: 0 }, { lane: "shared", priority: 2 }]);});
+  assert.deepEqual(chat.options, [
+    { lane: "chat", priority: 0, urgent: true },
+    { lane: "chat", priority: 1, urgent: true },
+    { lane: "chat", priority: 0, urgent: true },
+    { lane: "chat", priority: 2 },
+  ]);
+});
 
 test("the chat tier sees her pen's census as a line, and no line without a pen note", async () => {
   const { chat, mind } = scriptedMind();
@@ -1145,13 +1151,15 @@ test("\"act\" whose own line does not start now goes back; later and talk are no
 const COMPLAINT_ACT = { spoken_to: ["Ayla"], type: "complaint", say: "On it.", route: "act", request: "level 5 blocks around Steve", starts_now: true };
 const complaintLine = (): ChatInput => chatInput("Ayla, you're destroying someone else's house here");
 
-test("a complaint sent back from act answers as talk", async () => {
-  const { chat, mind } = scriptedMind();
-  chat.reply(COMPLAINT_ACT, { spoken_to: ["Ayla"], type: "complaint", say: "Sorry!", route: "talk", request: "" });
-  const decision = await mind.chat(complaintLine(), signal);
-  assert.deepEqual(decision, { to: ["Ayla"], say: "Sorry!", route: "talk", request: "", type: "complaint" });
-  assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /"type" is "complaint": a complaint is not a request, so "act" and "later" are not routes for it; answer it \("talk"\), or "stop" if they object to what you are doing/u);
+test("a complaint or a question sent back from act answers as talk", async () => {
+  for (const type of ["complaint", "question"]) {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...COMPLAINT_ACT, type }, { spoken_to: ["Ayla"], type, say: "Sorry!", route: "talk", request: "" });
+    const decision = await mind.chat(complaintLine(), signal);
+    assert.deepEqual(decision, { to: ["Ayla"], say: "Sorry!", route: "talk", request: "", type });
+    assert.equal(chat.requests.length, 2);
+    assert.ok((chat.requests[1]?.at(-1)?.content ?? "").includes(`"type" is "${type}": a ${type} is not a request, so "act" and "later" are not routes for it; answer it ("talk"), or "stop" if they object to what you are doing`), type);
+  }
 });
 
 test("a reply retyped request after a type send-back takes no order", async () => {
@@ -1162,12 +1170,37 @@ test("a reply retyped request after a type send-back takes no order", async () =
   assert.equal(chat.requests.length, 2);
 });
 
-test("later with type remark goes back", async () => {
+// Plan 2026-12-25-vg1-talk T6 (vg1 set: 37 second calls for "act" on a remark, all ending "talk"). One reply is scripted
+// in each case below, so a second model call fails the test.
+const REMARK_ACT = { spoken_to: ["Ayla"], type: "remark", say: "That wall leans a bit.", route: "act", request: "fix the wall", starts_now: true };
+const remarkLine = (): ChatInput => chatInput("Ayla, that wall looks crooked");
+
+test("act on a remark is said as talk with one model call", async () => {
+  // Also "later", offered or not, a line that does not start now, and a speaker at the order cap.
+  for (const [route, canWait, startsNow] of [["act", true, true], ["act", true, false], ["later", true, false], ["later", false, false]] as const) {
+    const label = `${route}, canWait ${canWait}, starts_now ${startsNow}`;
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...REMARK_ACT, route, starts_now: startsNow });
+    const decision = await mind.chat({ ...remarkLine(), canWait, speakerOrders: { open: 3, max: 3 } }, signal);
+    assert.deepEqual(decision, { to: ["Ayla"], say: "That wall leans a bit.", route: "talk", request: "", type: "remark" }, label);
+    assert.equal(chat.requests.length, 1, label);
+  }
+});
+
+test("a remark said as talk is held to the checks of a talk line", async () => {
   const { chat, mind } = scriptedMind();
-  chat.reply({ ...COMPLAINT_ACT, type: "remark", route: "later", starts_now: false }, { spoken_to: ["Ayla"], type: "remark", say: "Thanks.", route: "talk", request: "" });
-  const decision = await mind.chat(chatInput("Ayla, that wall looks crooked"), signal);
-  assert.deepEqual([decision.route, decision.type, decision.request], ["talk", "remark", ""]);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /"type" is "remark": a remark is not a request/u);
+  chat.reply(REMARK_ACT, { spoken_to: ["Opus"], type: "remark", say: "", route: "ignore", request: "" });
+  const decision = await mind.chat({ ...chatInput("Opus, I told you Ayla's wall is crooked"), knownNames: ["Opus"] }, signal);
+  assert.equal(decision.route, "ignore");
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /names you without calling you/u);
+});
+
+test("a remark after a type send-back takes no order and says nothing, with the first type", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply(COMPLAINT_ACT, REMARK_ACT);
+  const decision = await mind.chat(complaintLine(), signal);
+  assert.deepEqual(decision, { to: ["Ayla"], say: "", route: "talk", request: "", type: "complaint" });
+  assert.equal(chat.requests.length, 2);
 });
 
 test("an act without a type goes back; typed request it is taken", async () => {
@@ -1934,19 +1967,71 @@ test("at the cap a reply carrying a trade or a stop with a request is not sent b
   assert.equal(stop.route, "stop");
 });
 
-// The roll turned the speaker's orders down (plan 2026-12-23-relation-score-range-a7 Task 29): a yes goes back once.
+// Plan 2026-12-25-vg1-talk T7: the agent sets `orderRefusal` when the mood roll turned the speaker's orders down.
+const REFUSAL = "you do not follow Steve's orders now";
+const YES_TO_STEVE = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 sand", starts_now: true };
+const refusedLine = (): ChatInput => ({ ...chatInput("Ayla, 5 sand please"), orderRefusal: REFUSAL });
+const lastTurn = (request: readonly { readonly content: string }[] | undefined) => request?.at(-1)?.content ?? "";
+
+test("under an order refusal an act or later goes back once, then stands with nothing said: no cap or starts_now send-back", async () => {
+  for (const route of ["act", "later"]) {
+    const { chat, mind } = scriptedMind();
+    const yes = { ...YES_TO_STEVE, route, starts_now: false };
+    chat.reply(yes, yes);
+    const decision = await mind.chat({ ...refusedLine(), speakerOrders: { open: 3, max: 3 } }, signal);
+    assert.ok(lastTurn(chat.requests[1]).startsWith(`That was not valid (${REFUSAL})`), lastTurn(chat.requests[1]));
+    assert.equal(chat.requests.length, 2, route);
+    assert.deepEqual([decision.route, decision.say], [route, ""]);
+  }
+});
+
+test("under an order refusal a remark, a talk, a stop and a trade take one call", async () => {
+  const oneCall = [
+    { ...YES_TO_STEVE, type: "remark" },
+    { spoken_to: ["Ayla"], say: "Hi.", route: "talk", request: "" },
+    { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" },
+    { ...TALK, route: "act", request: "give Steve 5 oak_log", starts_now: true, trade: TRADE },
+  ];
+  for (const reply of oneCall) {
+    const { chat, mind } = scriptedMind();
+    chat.reply(reply);
+    await mind.chat({ ...withRelations(true), orderRefusal: REFUSAL }, signal);
+    assert.equal(chat.requests.length, 1, JSON.stringify(reply));
+  }
+});
+
+test("under an order refusal a trade reply that does not start now still goes back", async () => {
+  const { chat, mind } = scriptedMind();
+  const deal = { ...TALK, route: "act", request: "give Steve 5 oak_log", starts_now: false, trade: TRADE };
+  chat.reply(deal, { ...deal, starts_now: true });
+  const decision = await mind.chat({ ...withRelations(true), orderRefusal: REFUSAL }, signal);
+  assert.match(lastTurn(chat.requests[1]), /"starts_now" is false/u);
+  assert.equal(decision.startsNow, true);
+});
+
+test("a complaint sent back under an order refusal keeps its type: retyped request, it takes no order", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply(COMPLAINT_ACT, { ...COMPLAINT_ACT, type: "request", say: "On it!" });
+  const decision = await mind.chat({ ...complaintLine(), orderRefusal: REFUSAL }, signal);
+  assert.deepEqual(decision, { to: ["Ayla"], say: "", route: "talk", request: "", type: "complaint" });
+  assert.equal(chat.requests.length, 2);
+});
+
+// The roll turned the speaker's orders down (plan 2026-12-23-relation-score-range-a7 Task 29; live t27i, 2026-12-22: "You got it, boss!", then nothing): a yes goes back once.
 const refusingInput = (message: string, orders: readonly string[] = [], open = orders.length): ChatInput => ({
-  ...chatInput(message), canWait: true, relations: { block: "", tradeOn: true, refuses: true },
+  ...chatInput(message), canWait: true, relations: { block: "", tradeOn: true, refuses: true }, orderRefusal: REFUSAL,
   ...(open > 0 && { speakerOrders: { open, max: 3, texts: orders } }),
 });
 const YES = { spoken_to: ["Ayla"], say: "Sure thing!", route: "act", request: "get 5 sand", starts_now: true };
+/** Whether the last call was sent back for the roll. */
+const refusedForTheRoll = (request: Parameters<typeof lastTurn>[0]) => lastTurn(request).startsWith(`That was not valid (${REFUSAL})`);
 
 test("a yes on a turned-down roll is sent back once, before the order cap and starts_now, and a second yes is returned at once", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply({ ...YES, starts_now: false }, { ...YES, starts_now: false });
   const decision = await mind.chat(refusingInput("Ayla, 5 sand please", ["build a house"], 3), signal);
   assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /^That was not valid \("act" is not open to you: you don't feel like doing what Steve asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words\)/u);
+  assert.ok(refusedForTheRoll(chat.requests[1]), lastTurn(chat.requests[1]));
   assert.deepEqual([decision.route, decision.request, decision.say], ["act", "get 5 sand", ""], "the promise is not said: the agent refuses the order");
   chat.reply({ ...YES, route: "later" }, { ...YES, route: "later" });
   assert.equal((await mind.chat(refusingInput("Ayla, 5 sand please"), signal)).route, "later", "later is held as act is, and the flag starts anew on each call");
@@ -1962,7 +2047,7 @@ test("a talk, a yes repeating an open order, a yes carrying a trade, and a yes w
   chat.reply({ ...YES, trade: TRADE });
   await mind.chat(refusingInput("Ayla, 5 sand please"), signal);
   chat.reply(YES);
-  await mind.chat({ ...refusingInput("Ayla, 5 sand please"), relations: { block: "", tradeOn: true } }, signal);
+  await mind.chat({ ...chatInput("Ayla, 5 sand please"), canWait: true, relations: { block: "", tradeOn: true } }, signal);
   assert.equal(chat.requests.length, 4, "one call each");
 });
 
@@ -1980,7 +2065,7 @@ test("with a trade open the roll holds back only a yes to an activity: a yes to 
   chat.reply({ ...YES, work: "building" }, { ...YES, work: "building" });
   assert.equal((await mind.chat(during("Ayla, build a hut"), signal)).say, "");
   assert.equal(chat.requests.length, 5, "the activity goes back once");
-  assert.match(chat.requests.at(-1)?.at(-1)?.content ?? "", /^That was not valid \("act" is not open to you/u);
+  assert.ok(refusedForTheRoll(chat.requests.at(-1)), lastTurn(chat.requests.at(-1)));
 });
 
 // Main's errand (a swap to make with someone else) is an order, never the open trade's own business.
@@ -1988,10 +2073,10 @@ test("with a trade open the roll holds back a yes to a swap with someone else", 
   const { chat, mind } = scriptedMind();
   const errand = { ...YES, say: "On my way!", request: "offer Theo 1 bread for 2 iron", work: "trading", trade: { ...TRADE, with: "Theo" } };
   const line = chatInput("Ayla, offer Theo 1 bread for 2 iron");
-  const input: ChatInput = { ...line, canWait: true, snapshot: { ...line.snapshot, players: [...line.snapshot.players, { username: "Theo", position: { x: 3, y: 64, z: 0 } }] }, relations: { block: "", tradeOn: true, refuses: true, tradeOpen: true } };
+  const input: ChatInput = { ...line, canWait: true, snapshot: { ...line.snapshot, players: [...line.snapshot.players, { username: "Theo", position: { x: 3, y: 64, z: 0 } }] }, relations: { block: "", tradeOn: true, refuses: true, tradeOpen: true }, orderRefusal: REFUSAL };
   chat.reply(errand, errand);
   const decision = await mind.chat(input, signal);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /^That was not valid \("act" is not open to you/u);
+  assert.ok(refusedForTheRoll(chat.requests[1]), lastTurn(chat.requests[1]));
   assert.deepEqual([chat.requests.length, decision.errand?.partner, decision.say], [2, "Theo", ""]);
 });
 
@@ -2009,17 +2094,18 @@ test("a yes to a request the roll turned down goes back, and the refusal is what
   for (const route of ["act", "later"]) {
     chat.reply({ ...YES, say: "You got it, boss!", route }, { spoken_to: ["Ayla"], say: "Get it yourself.", route: "talk" });
     const decision = await mind.chat(refusingInput("Ayla, 5 sand please"), signal);
-    assert.match(chat.requests.at(-1)?.at(-1)?.content ?? "", new RegExp(`^That was not valid \\("${route}" is not open to you: you don't feel like doing what Steve asks right now`, "u"));
+    assert.ok(refusedForTheRoll(chat.requests.at(-1)), lastTurn(chat.requests.at(-1)));
     assert.deepEqual([decision.route, decision.say], ["talk", "Get it yourself."]);
   }
   assert.equal(chat.requests.length, 4);
 });
 
-test("on a turned-down roll a remark read as act goes back for its type first, and stays talk", async () => {
+// A remark needs no such answer: it is said as talk at once ("act on a remark is said as talk with one model call").
+test("on a turned-down roll a question read as act goes back for its type first, and stays talk", async () => {
   const { chat, mind } = scriptedMind();
-  chat.reply({ ...YES, type: "remark" }, YES);
-  const decision = await mind.chat(refusingInput("Ayla, nice sand"), signal);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /a remark is not a request/u);
+  chat.reply({ ...YES, type: "question" }, YES);
+  const decision = await mind.chat(refusingInput("Ayla, is that sand?"), signal);
+  assert.match(lastTurn(chat.requests[1]), /a question is not a request/u);
   assert.deepEqual([chat.requests.length, decision.route, decision.say], [2, "talk", ""]);
 });
 
@@ -2083,16 +2169,16 @@ test("a model that reports no wait leaves waitMs out of the row", async () => {
   assert.equal(calls[0]?.waitMs, undefined);
 });
 
-test("each tier asks the model queue with its lane and priority: chat on a person's line 0 or 1, conversation and narrate 3, goal and work 4 (all shared)", async () => {
+test("each tier asks the model queue with its lane and priority: a person's line urgent at 0 or 1, conversation 3 and narrate 1 in the chat lane, goal and work 4 (shared)", async () => {
   const models = scriptedMind();
   models.chat.reply({ say: "Hi!", route: "talk", request: "" });
   await models.mind.chat(chatInput("hello"), signal);
-  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0 }]);
+  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0, urgent: true }]);
 
   models.chat.reply({ gist: "They talked." }, { say: "" });
   await models.mind.sumUpConversation({ persona: testPersona(), others: ["Theo"], topic: "the mine", lines: [] }, signal);
   await models.mind.narrate({ persona: testPersona(), objective: "make a farm", outcome: "progress", detail: "tilling", history: [] }, signal);
-  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0 }, { lane: "shared", priority: 3 }, { lane: "shared", priority: 3 }]);
+  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0, urgent: true }, { lane: "chat", priority: 3 }, { lane: "chat", priority: 1 }]);
 
   models.action.reply({ done: "ok" });
   await models.mind.next(workInput("give Steve 5 oak_log"), signal);
@@ -2259,7 +2345,7 @@ test("a talk reply with no trade draws the gift question: the chat call's own te
   assert.deepEqual(question?.map((turn) => turn.role), ["system", "user"]);
   assert.equal(question?.[0]?.content, reply?.[0]?.content);
   assert.equal(question?.[1]?.content, `${reply?.[1]?.content}\n\n${GIFT_QUESTION}`);
-  assert.deepEqual([chat.options, chat.giftAsks.map((ask) => ask.options)], [[{ lane: "chat", priority: 0 }], [{ lane: "chat", priority: 0 }]]);
+  assert.deepEqual([chat.options, chat.giftAsks.map((ask) => ask.options)], [[{ lane: "chat", priority: 0, urgent: true }], [{ lane: "chat", priority: 0, urgent: true }]]);
   assert.deepEqual(calls.map((call) => [call.tier, call.event]), [["chat", undefined], ["chat", "gift-question"]]);
   assert.equal(calls[1]?.result, "gift: 3 bread", "words, as the monitor shows them");
   assert.deepEqual(logs, []);
@@ -2272,6 +2358,7 @@ for (const [what, reply, input, asked] of [
   ["trading off", THANKS, offering({}, { tradeOn: false }), false],
   ["no relations", THANKS, chatInput("Ayla, 3 bread for you"), false],
   ["an order", { ...THANKS, route: "act", request: "dig" }, offering(), false],
+  ["an order on a remark, said as talk", { ...THANKS, type: "remark", route: "act", request: "take the bread" }, offering(), true],
   ["a blank line", { ...THANKS, say: "  " }, offering(), false],
   ["a reply with a trade", { ...THANKS, trade: TRADE }, offering(), false],
   ["a line to everyone", { ...THANKS, spoken_to: ["everyone"], asks: "bread" }, offering(), false],
@@ -2465,16 +2552,45 @@ function timedModel(name: string, replies: { readonly text: string; readonly wai
   };
 }
 
+/** A work call of a bedtime situation: the one that decides it, or a later step of the work it pushed. */
+function bedtimeInput(deciding: boolean): WorkInput {
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  return workInput("sleep", { situation: { info, view, objective: null, running: null, deciding } });
+}
+
+test("a person's line takes back a later step of a situation's work, never the call that decides the situation", async () => {
+  for (const [deciding, takeBacks] of [[true, 0], [false, 1]] as const) {
+    const logs: string[] = [];
+    const queue = new ModelQueue({ slots: 2, chatSlots: 1, file: null, log: (line) => logs.push(line) });
+    const server = controlledModel();
+    const models = scriptedMind();
+    const mind = new LlmMind({ chat: models.chat, action: queue.track(server.model, "bo"), planner: models.planner });
+    const ada = queue.track(server.model, "ada");
+    const busy = ada.complete([], signal, { keep: true });
+    const stop = new AbortController();
+    const step = assert.rejects(mind.next(bedtimeInput(deciding), stop.signal), /done with it/u);
+    const line = ada.complete([], signal, { lane: "chat", priority: 0, urgent: true });
+    await tick();
+    assert.equal(logs.length, takeBacks, `deciding ${deciding}`);
+    stop.abort(new Error("done with it"));
+    await step;
+    await server.drain();
+    await Promise.all([busy, line]);
+    assert.equal(queue.inFlight(), 0, `deciding ${deciding}`);
+  }
+});
+
 test("a work call raised by a situation records its event and rounds", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
   const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
   models.action.reply("not json", { done: "slept" });
-  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
-  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
-  await mind.next(workInput("sleep", { situation: { info, view, objective: null, running: null, deciding: true } }), signal);
+  await mind.next(bedtimeInput(true), signal);
   assert.equal(calls[0]?.event, "bedtime");
   assert.deepEqual(calls[0]?.rounds, { repairs: 1, sendBacks: 0, reasons: [] });
+  const keptShared = { lane: "shared", priority: 4, keep: true } as const;
+  assert.deepEqual(models.action.options, [keptShared, keptShared], "a situation question is never taken back, in any of its rounds");
 });
 
 test("an own-goal call answered at once has no event, rounds or waitMs", async () => {

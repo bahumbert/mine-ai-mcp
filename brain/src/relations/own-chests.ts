@@ -20,11 +20,12 @@ export const NO_STOCK: OwnStock = { near: [], far: [] };
 
 /**
  * The stock of the bot's own chests: the ones it placed, and the ones it opened inside a protected region it owns
- * (`knownContainers`), never another's. A failed read counts as no chest.
+ * (`knownContainers`), never another's. Null when the read failed: that says nothing of the chests.
  */
-export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers">, self: string, snapshot: BotSnapshot): Promise<OwnStock> {
+export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers">, self: string, snapshot: BotSnapshot): Promise<OwnStock | null> {
   const { position, dimension } = snapshot;
-  const known: readonly KnownContainer[] = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => []);
+  const known: readonly KnownContainer[] | null = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => null);
+  if (known === null) return null;
   const rows = known.flatMap(({ x, y, z, blockName, items = [] }) => {
     const distance = Math.hypot(x - position.x, z - position.z);
     return items.filter(({ count }) => count > 0).map(({ item, count }): HeldStock => ({ x, y, z, blockName, item, count, distance }));
@@ -45,9 +46,12 @@ function listed(rows: readonly HeldStock[]): { readonly item: string; readonly c
     .sort((a, b) => b.count - a.count).slice(0, MAX_SHOWN);
 }
 
+/** What the rows hold as a prompt lists it: "12 bread, 3 coal". */
+export const storedText = (rows: readonly HeldStock[]): string => listed(rows).map((s) => `${s.count} ${s.item}`).join(", ");
+
 /** The chat input's lines on the bot's own chests; empty when they hold nothing. */
 export function ownChestsLines(stock: OwnStock): string {
-  const near = stock.near.length === 0 ? [] : [`Your own chests within ${TRADE_CHEST_REACH} blocks hold, as you last saw them: ${listed(stock.near).map((s) => `${s.count} ${s.item}`).join(", ")}. In a trade these count as carried: once it is agreed you fetch them yourself, then hand them over.`];
+  const near = stock.near.length === 0 ? [] : [`Your own chests within ${TRADE_CHEST_REACH} blocks hold, as you last saw them: ${storedText(stock.near)}. In a trade these count as carried: once it is agreed you fetch them yourself, then hand them over.`];
   const far = stock.far.length === 0 ? [] : [`Your own chests farther away hold: ${listed(stock.far).map((s) => `${s.count} ${s.item} (${s.nearest} blocks away)`).join(", ")}. You can speak of these, but not promise them in a trade from here.`];
   return [...near, ...far].join("\n");
 }

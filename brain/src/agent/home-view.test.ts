@@ -73,6 +73,15 @@ test("the temporary clause names each temporary part in build order with its blo
   assert.equal(homeDetail(finishedHome, undefined, null), DOOR_TEXT);
 });
 
+test("a small home (a starter) gives its temporary clause once its door hangs and its sign stands, not before (spec 2026-12-24-small-homes D3)", () => {
+  const starter = { ...finishedHome.house, template: "small-home-europe", starter: true, materials: { wall: "dirt" } };
+  const claim = { position: { x: 1, y: 64, z: 1 }, facing: "north" as const, attach: "ground" as const, placed: true };
+  const detail = (house: HomeRecord["house"]) => homeDetail({ ...finishedHome, house }, undefined, null);
+  assert.equal(detail({ ...starter, hung: true, claim }), `${DOOR_TEXT}; temporary: wall dirt`);
+  assert.equal(detail({ ...starter, claim }), DOOR_TEXT, "no door");
+  assert.equal(detail({ ...starter, hung: true }), DOOR_TEXT, "no sign");
+});
+
 test("the home's detail puts the temporary clause, the bed and the chests in that order", () => {
   const bedInside: Respawn = { kind: "bed", position: { x: 0, y: 64, z: 3 }, distance: 2 };
   assert.equal(

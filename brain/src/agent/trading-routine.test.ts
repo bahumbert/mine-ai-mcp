@@ -4,21 +4,26 @@ import test from "node:test";
 import { Agent } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { ConversationBudget, type ConversationController } from "../conversation/controller.ts";
+import { memoryNote } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
+import { withoutPlaceSaid } from "../relations/places.ts";
+import { newRelation, withSaid } from "../relations/record.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import { FakeRuntime } from "../testing.ts";
-import { agentFor, clockUntil, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
-import { ACCEPT, failedIronObjective, MIN, savedRelations, tradingRuntime } from "./trade-fixtures.test.ts";
+import { agentFor, clockUntil, noChanceTalkSettings, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
+import { ACCEPT, acquaintanceNotes, failedIronObjective, MIN, savedRelations, tradedFor, tradeFinished, tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("a failed own get_items objective draws trading and shows the trade-needs line to the next goal call", onClock(async (clock, t) => {
-  const { planner } = await failedIronObjective(t);
+  const { runtime, planner } = await failedIronObjective(t);
+  runtime.notes.push(...acquaintanceNotes("Theo"));
   planner.reply({ objective: "ask Theo for iron", for: "trading" });
   await clockUntil(clock, () => planner.requests.length >= 2);
   const prompt = JSON.stringify(planner.requests[1]);
   assert.match(prompt, /feel most like [^.]*trading items with someone/u);
-  assert.match(prompt, /trade for iron_ingot you could not get: ask Theo what they would want for it \(you have 10 bread\)/u);
+  // The house's materials follow, for no place is known for them in this world.
+  assert.match(prompt, /trade for 3 iron_ingot \(you could not get it\)[^:]*: ask Theo \(you have no strong feeling about Theo; 30 blocks away, talked 0 min ago; not known whether they have iron_ingot\); you could give 10 bread/u);
 }));
 
 test("without anyone to trade with, a failed objective draws no trading", onClock(async (clock, t) => {
@@ -68,7 +73,9 @@ test("a trading objective that ends refused is not asked again: the next goal ca
   planner.reply({ objective: "trade Theo for 3 iron ingots", for: "trading" }, { objective: "gather wood" });
   chat.reply({ open: true, to: ["Theo"], topic: "iron", length: "short", say: "Theo, want to swap for iron?" }, { gist: "He said no." });
   await clockUntil(clock, () => agent.conversation?.kind === "social");
-  (agent as unknown as { talks: ConversationController }).talks.end("out_of_range");
+  const { talks } = agent as unknown as { talks: ConversationController };
+  talks.heard("Theo", "no, sorry", [], "chat");
+  talks.end("out_of_range");
   await clockUntil(clock, () => planner.requests.length >= 3);
   assert.ok(events.some((event) => event.kind === "objective" && event.event === "finished" && event.text.startsWith("trade Theo") && event.outcome === "failed"));
   const situation = planner.requests[2]?.[1]?.content ?? "";
@@ -97,11 +104,11 @@ test("F7: a second trading objective that fails before any ask pauses trading: t
   await clockUntil(clock, () => events.some((event) => event.kind === "objective" && event.event === "finished" && /already carry bread/u.test(event.detail ?? "")));
   await clockUntil(clock, () => planner.requests.length >= 3);
   assert.equal(asks.paused(monotonicNow()), true);
-  asks.needs.set(["iron_ingot"], monotonicNow());
+  asks.needs.set([{ item: "iron_ingot", count: 1 }], monotonicNow());
   planner.reply({ objective: "gather wood" });
   await clockUntil(clock, () => planner.requests.length >= 4);
   assert.doesNotMatch(JSON.stringify(planner.requests[3]), /trading items with someone|trade for/u, "paused: no trading though a need is set");
-  asks.failed(["bucket"], [], monotonicNow());
+  asks.failed(new Map([["bucket", 1]]), [], monotonicNow());
   assert.equal(asks.paused(monotonicNow()), false, "a new need ends the pause");
 }));
 
@@ -114,6 +121,105 @@ test("an order during a trading objective aborts the routine and runs", onClock(
   await agent.handle(say("Steve", "Ayla, collect 5 dirt"));
   await clockUntil(clock, () => action.requests.length >= 3);
   assert.match(action.requests[2]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u);
+}));
+
+test("a deal another bot agreed since the objective began is not this ask's: Theo is still asked", onClock(async (clock, t) => {
+  const { events, agent, planner, chat } = await failedIronObjective(t, { otherAgents: others("Theo", "Bruno") });
+  // Bruno's deal, made after the trading objective begins.
+  const trade = { id: "Ayla-Bruno-1", partner: "Bruno", give: [{ item: "bread", count: 1 }], get: [{ item: "oak_log", count: 1 }], first: "me" as const, state: "done" as const, createdAt: Date.now() + 60_000, agreedAt: Date.now() + 60_000, receivedAt: null, gaveAt: Date.now() + 60_000, received: [], endedAt: Date.now() + 60_000, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [] };
+  (agent as unknown as { relations: AgentRelations }).relations.book.load([{ ...newRelation("Bruno", Date.now(), 0), trades: [trade] }]);
+  planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  chat.reply(OPENING);
+  await clockUntil(clock, () => agent.conversation?.kind === "social" || tradeFinished(events).length > 0);
+  assert.deepEqual(tradeFinished(events), [], "not met by Bruno's deal");
+  assert.equal(agent.conversation?.members.includes("Theo"), true);
+}));
+
+/** Runs `came` while the first status read `step` makes is out: what comes then finds no step of the ask to end. */
+function duringStatusRead(runtime: FakeRuntime, step: string, came: () => Promise<void>): void {
+  const read = runtime.status.bind(runtime);
+  let held = false;
+  runtime.status = async () => {
+    if (held || !(new Error().stack ?? "").includes(step)) return read();
+    held = true;
+    const answer = runtime.holdNextStatus();
+    const snapshot = read();
+    await answer.started;
+    await came();
+    answer.release();
+    return snapshot;
+  };
+}
+
+test("an order that comes during a trade's or a chat's status read runs first: the routine has not started", onClock(async (clock, t) => {
+  for (const [step, objective] of [["tradeStep", { objective: "ask Theo for iron", for: "trading" }], ["socialiseStep", { objective: "chat with Theo", for: "socialising" }]] as const) {
+    const logs: string[] = [];
+    const { runtime, agent, planner, chat, action } = await failedIronObjective(t, { log: (line) => logs.push(line) });
+    duringStatusRead(runtime, step, () => agent.handle(say("Steve", "Ayla, collect 5 dirt")));
+    planner.reply(objective);
+    chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { gist: "An order came." });
+    // The two calls of the failed get, then the order's, held so the objective set aside has not run again.
+    action.hold()();
+    action.hold()();
+    const answer = action.hold();
+    action.reply({ done: "got the dirt" });
+    await clockUntil(clock, () => action.requests.length >= 3, 30_000);
+    assert.match(action.requests[2]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u, step);
+    assert.deepEqual(logs.filter((line) => /^(?:trading|socialising): /u.test(line)), [], `${step}: no routine ran before the order`);
+    answer();
+  }
+}));
+
+// Wild trade Task 6: a bot is asked however far once it is an acquaintance (or while in view), and the answer is waited for.
+// A walk and a follow are both `navigate` calls.
+const bodySteps = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "navigate");
+
+test("a bot is asked for a trade when it is an acquaintance out of view or in view at 100, never walked to; an unknown one out of view is not", onClock(async (clock, t) => {
+  for (const [name, position, known, asked] of [["acquaintance out of view", null, true, true], ["stranger out of view", null, false, false], ["stranger in view", { x: 100, y: 64, z: 0 }, false, true]] as const) {
+    const { runtime, agent, planner, chat } = await failedIronObjective(t);
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position }] };
+    if (known) (agent as unknown as { relations: AgentRelations }).relations.book.load([{ ...newRelation("Theo", Date.now(), 0), talkedAt: Date.now() }]);
+    planner.reply({ objective: "ask Theo for iron", for: "trading" });
+    chat.reply(OPENING);
+    await clockUntil(clock, () => planner.requests.length >= 2);
+    const prompt = JSON.stringify(planner.requests[1]);
+    // Only an acquaintance is named by the goal's hint; a stranger in view can still be asked.
+    if (known) assert.match(prompt, /trade for 3 iron_ingot \(you could not get it\)[^:]*: ask Theo \(/u, name);
+    else assert.doesNotMatch(prompt, /trade for/u, name);
+    if (!asked) continue;
+    await clockUntil(clock, () => agent.conversation?.kind === "social");
+    assert.deepEqual(bodySteps(runtime), [], `${name}: said from where it stands`);
+  }
+}));
+
+test("an ask nobody answers fails as no answer, a miss; the second is a refusal, and another bot is asked next", onClock(async (clock, t) => {
+  const bruno = { username: "Bruno", position: { x: 60, y: 64, z: 0 } };
+  const { agent, events, planner, chat } = await failedIronObjective(t, { otherAgents: others("Theo", "Bruno") }, 30, [bruno]);
+  const { asks } = agent as unknown as { asks: TradeAsks };
+  planner.reply({ objective: "ask Theo for iron", for: "trading" }, { objective: "ask Theo for iron again", for: "trading" }, { objective: "ask Bruno for iron", for: "trading" });
+  chat.reply(OPENING, OPENING, { ...OPENING, to: ["Bruno"], say: "Bruno, want to trade?" });
+  await clockUntil(clock, () => tradeFinished(events).length >= 1, 90_000);
+  assert.deepEqual(tradeFinished(events), ["failed: Theo did not answer"]);
+  assert.equal(asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), false, "one silence is a miss");
+  await clockUntil(clock, () => tradeFinished(events).length >= 2, 90_000);
+  assert.equal(asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), true, "the second is a refusal");
+  await clockUntil(clock, () => agent.conversation?.members.includes("Bruno") === true, 90_000);
+}));
+
+test("an order while an answer is waited for records no refusal: the trade resumes and asks again", onClock(async (clock, t) => {
+  const { runtime, agent, events, planner, chat, action } = await failedIronObjective(t);
+  const { asks } = agent as unknown as { asks: TradeAsks };
+  planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  // Steve's order joins the talk, so it has a gist; then the dirt is reported; then the ask is made again.
+  chat.reply(OPENING, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { gist: "An order came." }, { say: "Got it." }, OPENING);
+  action.reply({ done: "got the dirt" });
+  await clockUntil(clock, () => agent.conversation?.kind === "social");
+  await agent.handle(say("Steve", "Ayla, collect 5 dirt"));
+  assert.equal(agent.conversation, null);
+  // The ask ends with where she stands, which the work between the two asks may have moved.
+  await clockUntil(clock, () => runtime.said.filter((line) => withoutPlaceSaid(line) === OPENING.say).length >= 2, 30_000);
+  assert.equal(asks.refused.refusedAnything("Theo", monotonicNow()), false);
+  assert.deepEqual(tradeFinished(events), [], "the trade is still on");
 }));
 
 test("every partner refused lately: the next goal call draws no trading, though a need is set", onClock(async (clock, t) => {
@@ -260,13 +366,6 @@ test("two bots of one brain: the trading routine waits for its turn, opens, and 
   assert.deepEqual([mine.give, mine.get, theirs.give, theirs.get], [sideOf("bread", 4), sideOf("iron_ingot", 4), sideOf("iron_ingot", 4), sideOf("bread", 4)], "Ayla's terms on both sides");
 }));
 
-type ShareInside = { startedAt: number; memory: { times: { activity: string; purpose: string; ended: string; minutes: number }[] } };
-/** The agent has been up `sinceStart` minutes and spent `minutes` of them on trading steps that ended `endedAgo` minutes ago. */
-function tradedFor(agent: Agent, sinceStart: number, minutes: number, endedAgo = 0): void {
-  const inside = agent as unknown as ShareInside;
-  inside.startedAt = Date.now() - sinceStart * MIN;
-  inside.memory.times.push({ activity: "trading", purpose: "trading", ended: new Date(Date.now() - endedAgo * MIN).toISOString(), minutes });
-}
 const ownDrawn = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "objective" && event.event === "own" ? [event.drawn ?? []] : []));
 
 test("F9: 16 min of trading in the 30 min since the start: the next goal call draws no trading though a need is set; time passing without trading brings it back", onClock(async (clock, t) => {
@@ -278,7 +377,7 @@ test("F9: 16 min of trading in the 30 min since the start: the next goal call dr
   assert.ok(ownDrawn(events).every((drawn) => !drawn.includes("trading")), "the journal's drawn has no trading");
   // Edge 4: the wall clock moves, no step runs; the trading minutes fall out of the hour.
   clock.stepWallClock(61 * MIN);
-  (agent as unknown as { asks: TradeAsks }).asks.needs.set(["iron_ingot"], monotonicNow());
+  (agent as unknown as { asks: TradeAsks }).asks.needs.set([{ item: "iron_ingot", count: 1 }], monotonicNow());
   planner.reply({ objective: "gather wood again" });
   await clockUntil(clock, () => planner.requests.length >= 3);
   assert.match(String(planner.requests[2]?.[1]?.content), /feel most like[^.]*trading/u, "trading capped, then drawn again");
@@ -300,4 +399,158 @@ test("F9: while trading is capped a partner's proposal in chat is still answered
   await agent.handle(say("Theo", "Ayla, 5 iron_ingot for your 5 bread?"));
   await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "drop_item"));
   assert.equal((agent as unknown as { relations: AgentRelations }).relations.book.trades().length, 1, "the trade was made");
+}));
+
+/**
+ * Ayla (`carried` oak logs, Theo 30 blocks away) whose own objective opens with a get_items for 25 oak_log and ends
+ * failed: the goal tier is asked again. `after` steps run between that get and the give-up; `extra` options go to the agent.
+ */
+function failedLogObjective(t: Parameters<typeof agentFor>[0], carried: number, extra: Parameters<typeof talkOptions>[0] = {}, after: readonly object[] = []) {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: carried === 0 ? [] : [{ name: "oak_log", count: carried }], players: [{ username: "Theo", position: { x: 30, y: 64, z: 0 } }] };
+  runtime.durations.navigate = 5;
+  const built = agentFor(t, runtime, { goal: "Build a small house." }, talkOptions({ otherAgents: others("Theo"), random: () => 0, ...extra }));
+  built.planner.reply({ objective: "get 25 oak_log" });
+  built.action.reply({ step: { skill: "get_items", items: [{ item: "oak_log", count: 25 }] } }, ...after, { give_up: "no logs anywhere near" });
+  return { runtime, ...built };
+}
+
+const logsAsked = (built: { agent: unknown }, carried: number): string[] => (built.agent as unknown as { asks: TradeAsks }).asks.needs.current(monotonicNow(), [{ name: "oak_log", count: carried }]);
+
+// Task 17, the real path: a fetching step asks so many more than it starts with, so a second get needs what is carried then plus its count.
+test("after 15 of 25 logs, a failed get_items for 10 more needs 25: asked for with 15 and 24 carried, not with 25", onClock(async (clock, t) => {
+  const built = failedLogObjective(t, 0, {}, [{ step: { skill: "get_items", items: [{ item: "oak_log", count: 10 }] } }]);
+  built.action.hold()();
+  const answer = built.action.hold();
+  await clockUntil(clock, () => built.action.requests.length >= 2);
+  // The bag changes while the model answers: the step starts from 15, not from the none the model saw.
+  built.runtime.snapshot = { ...built.runtime.snapshot, inventory: [{ name: "oak_log", count: 15 }] };
+  answer();
+  await clockUntil(clock, () => built.planner.requests.length >= 2);
+  assert.deepEqual([15, 24, 25].map((carried) => logsAsked(built, carried)), [["oak_log"], ["oak_log"], []]);
+}));
+
+test("a get_items step told done (25 logs carried already) releases its count: the failed objective leaves no ask", onClock(async (clock, t) => {
+  const built = failedLogObjective(t, 25);
+  await clockUntil(clock, () => built.planner.requests.length >= 2);
+  assert.deepEqual(logsAsked(built, 25), []);
+}));
+
+test("a hunt done only in part keeps its count: 2 of 5 leather still asks for leather", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 30, y: 64, z: 0 } }] };
+  runtime.durations.navigate = 5;
+  runtime.failNext.collect_mob_drop = { status: "partial", error: "collect_mob_drop partial", effect: () => runtime.addItem("leather", 2) };
+  const built = agentFor(t, runtime, { goal: "Make leather boots." }, talkOptions({ otherAgents: others("Theo"), random: () => 0 }));
+  built.planner.reply({ objective: "get 5 leather" });
+  built.action.reply({ step: { skill: "hunt", mob: "cow", drop: "leather", count: 5 } }, { give_up: "no more cows" });
+  await clockUntil(clock, () => built.planner.requests.length >= 2);
+  assert.deepEqual((built.agent as unknown as { asks: TradeAsks }).asks.needs.current(monotonicNow(), [{ name: "leather", count: 2 }]), ["leather"]);
+}));
+
+test("a collect_block for logs after the failed get does not lower the count: 3 carried still asks for logs", onClock(async (clock, t) => {
+  const built = failedLogObjective(t, 3, {}, [{ step: { skill: "collect_block", block: "oak_log", count: 1 } }]);
+  await clockUntil(clock, () => built.planner.requests.length >= 2);
+  assert.deepEqual(logsAsked(built, 3), ["oak_log"], "the mined logs are wanted one each, not the 28");
+}));
+
+test("with localized chat, a 25-log get that fails with 3 carried leaves no ask: carried at all meets the need, as today", onClock(async (clock, t) => {
+  const built = failedLogObjective(t, 3, { localizedChat: { range: 16 } });
+  await clockUntil(clock, () => built.planner.requests.length >= 2);
+  assert.deepEqual(logsAsked(built, 3), [], "today's rule: carried at all drops the need");
+}));
+
+test("the need met by the hand-over is gone from the next goal input", onClock(async (clock, t) => {
+  const { runtime, planner, action } = await failedIronObjective(t);
+  runtime.notes.push(...acquaintanceNotes("Theo"));
+  planner.reply({ objective: "gather wood" }, { objective: "gather stone" });
+  action.reply({ give_up: "no trees" });
+  action.hold()();
+  action.hold()();
+  const answer = action.hold();
+  await clockUntil(clock, () => action.requests.length >= 3);
+  assert.match(JSON.stringify(planner.requests[1]), /trade for 3 iron_ingot \(you could not get it\)/u, "needed before the hand-over");
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "iron_ingot", count: 3 }] };
+  answer();
+  await clockUntil(clock, () => planner.requests.length >= 3);
+  assert.doesNotMatch(JSON.stringify(planner.requests[2]), /trade for \d+ iron_ingot/u);
+}));
+
+/** Ayla with a house under construction whose bill keeps cobblestone, 10 bread and 64 cobblestone carried plus `also`, Theo 30 blocks away. */
+function builderWithCobblestone(t: Parameters<typeof agentFor>[0], also: { name: string; count: number }[] = [], extra: Parameters<typeof talkOptions>[0] = {}) {
+  const house = { kind: "small japanese house", template: "japanese-small", site: { door: { x: 5, y: 64, z: 5 }, facing: "north" as const }, part: 2, prepared: true, stage: 1, stages: 4, stageName: "walls" };
+  const runtime = tradingRuntime();
+  runtime.notes = [memoryNote({ kind: "unfinished_house", house })];
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }, { name: "cobblestone", count: 64 }, ...also], players: [{ username: "Theo", position: { x: 30, y: 64, z: 0 } }] };
+  runtime.durations.navigate = 5;
+  // Theo stands in view: a chance opening would take the scripted line before the routine does.
+  return { runtime, ...agentFor(t, runtime, { goal: "Forge an iron kit.", settings: noChanceTalkSettings() }, talkOptions({ otherAgents: others("Theo"), random: () => 0, ...extra })) };
+}
+
+const OPENING = { open: true, to: ["Theo"], topic: "trade", length: "short", say: "Theo, want to trade?" };
+
+test("a house's bill is not offered: the cobblestone its unfinished house needs stays out of the trade-needs line", onClock(async (clock, t) => {
+  const built = builderWithCobblestone(t);
+  built.runtime.notes.push(...acquaintanceNotes("Theo"));
+  built.planner.reply({ objective: "get 3 iron_ingot" });
+  built.action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
+  built.planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  await clockUntil(clock, () => built.planner.requests.length >= 2);
+  assert.match(JSON.stringify(built.planner.requests[1]), /talked 0 min ago; not known whether they have iron_ingot\); you could give 10 bread\\n/u, "the bill's cobblestone is kept for the house");
+}));
+
+test("a need a partner said for an item of the house's bill is not put forward as an offer; another is", onClock(async (clock, t) => {
+  const built = builderWithCobblestone(t);
+  built.runtime.notes.push(memoryNote({ kind: "relation", relation: withSaid(newRelation("Theo", Date.now(), 0), [], [{ item: "cobblestone", count: 8 }, { item: "bread", count: 3 }], Date.now() - MIN) }));
+  built.planner.reply({ objective: "gather wood" });
+  await clockUntil(clock, () => built.planner.requests.length >= 1);
+  const prompt = JSON.stringify(built.planner.requests[0]);
+  assert.match(prompt, /they need bread; you have 10: you could offer it/u);
+  // The relation line keeps what Theo said; only the hint that would offer it is left out.
+  assert.doesNotMatch(prompt, /they need cobblestone; you have/u);
+}));
+
+test("with localized chat the house's bill is offered, as today", onClock(async (clock, t) => {
+  const built = builderWithCobblestone(t, [], { localizedChat: { range: 64 } });
+  built.planner.reply({ objective: "get 3 iron_ingot" });
+  built.action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
+  built.planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  await clockUntil(clock, () => built.planner.requests.length >= 2);
+  assert.match(JSON.stringify(built.planner.requests[1]), /\(you have 64 cobblestone, 10 bread\)/u);
+}));
+
+test("the trading routine's opening offers neither the house's bill nor a need it does not ask for", onClock(async (clock, t) => {
+  const built = builderWithCobblestone(t, [{ name: "iron_ingot", count: 2 }]);
+  built.planner.reply({ objective: "get 3 iron_ingot" });
+  built.action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
+  // It asks for an apple only: the part-carried iron it needs is still no offer.
+  built.planner.reply({ objective: "ask Theo for an apple", for: "trading" });
+  built.chat.reply(OPENING);
+  await clockUntil(clock, () => built.agent.conversation?.kind === "social");
+  const opening = JSON.stringify(built.chat.requests[0]);
+  assert.match(opening, /ask for apple, offer some of 10 bread/u);
+  assert.doesNotMatch(opening, /offer some of[^.]*(?:cobblestone|iron_ingot)/u);
+}));
+
+test("a player partner is asked for the missing count too, and offered neither the house's bill nor the need", onClock(async (clock, t) => {
+  const built = builderWithCobblestone(t, [{ name: "iron_ingot", count: 2 }], { otherAgents: others() });
+  // Theo is no bot of this brain: a player who spoke lately.
+  (built.agent as unknown as { lastHeard: Map<string, number> }).lastHeard.set("theo", monotonicNow());
+  built.planner.reply({ objective: "get 3 iron_ingot" });
+  built.action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
+  built.planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  built.chat.reply(OPENING);
+  await clockUntil(clock, () => built.agent.conversation?.kind === "social");
+  assert.match(JSON.stringify(built.chat.requests[0]), /ask for iron_ingot, offer some of 10 bread;/u);
+}));
+
+test("a heard need for the house's cobblestone is passed over: the bread Theo asked for before is offered", onClock(async (clock, t) => {
+  const built = builderWithCobblestone(t);
+  const relations = (built.agent as unknown as { relations: AgentRelations }).relations;
+  const bread = withSaid(newRelation("Theo", Date.now(), 0), [], [{ item: "bread", count: 3 }], Date.now() - 2 * MIN);
+  relations.book.load([withSaid(bread, [], [{ item: "cobblestone", count: 8 }], Date.now() - MIN)]);
+  built.planner.reply({ objective: "see what Theo wants", for: "trading" });
+  built.chat.reply(OPENING);
+  await clockUntil(clock, () => built.agent.conversation?.kind === "social");
+  assert.match(JSON.stringify(built.chat.requests[0]), /offer them your bread: they said they need it/u);
 }));

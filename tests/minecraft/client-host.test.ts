@@ -325,6 +325,7 @@ for (const rate of [20, 10]) {
       const file = readdirSync(root, { recursive: true }).find(file => String(file).endsWith("bot-data.sqlite"));
       assert.ok(file, "the actual runtime persisted its evidence");
       using db = new DatabaseSync(join(root, String(file)), { readOnly: true });
+      db.exec("PRAGMA busy_timeout = 5000"); // the runtime's checkpoint thread may still be closing its connection
       const responses = db.prepare("SELECT response_json FROM action_responses").all() as { response_json: string }[];
       assert.equal(responses.length, 1);
       assert.match(responses[0]!.response_json, /use_container.*container connection lost/u);

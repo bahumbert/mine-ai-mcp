@@ -5,11 +5,13 @@ import { planTemplate, type HousePlan, type Materials, type Site } from "../buil
 import { templateOfHouse } from "../building/templates.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownPlace } from "../mind.ts";
-import type { BotSnapshot, Position } from "../runtime-client.ts";
+import { areaKey, BodyDown, type BotSnapshot, type Position } from "../runtime-client.ts";
 import type { SkillContext, UnfinishedHouse } from "../skills.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
 import { ensureClaimSign, type ClaimResult } from "../skills/claim-sign.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { isHomeHouse } from "../skills/set-home.ts";
+import { DOORS_TAG } from "../skills/house-parts.ts";
 
 export interface VisitHouse {
   readonly door: Position;
@@ -17,6 +19,8 @@ export interface VisitHouse {
   readonly owner: string;
   readonly what: string;
   readonly claim: ClaimResult["claim"];
+  /** A starter home is claimed only once its door stands at its door cell (task 2c; spec D2). */
+  readonly starter: boolean;
   /** The house's plan from its template (null when nobody has a template for it any more: nothing to claim a sign for). */
   readonly plan: () => HousePlan | null;
   readonly remember: (claim: NonNullable<ClaimResult["claim"]>) => void;
@@ -28,6 +32,18 @@ function planOfHouse(house: { readonly template?: string; readonly kind?: string
   return template === undefined ? null : planTemplate(template, site, materials ?? {}, shapes ?? {});
 }
 
+/** Whether a door hangs at a starter's door cell; an unknown or unloaded cell does not count (no claim is made for it). */
+async function doorStands(context: SkillContext, at: Position): Promise<boolean> {
+  try {
+    const { blocks, kinds } = await context.runtime.blocksIn(at, at);
+    const kind = kinds[blocks.get(areaKey(at.x, at.y, at.z)) ?? ""];
+    return kind !== undefined && kind.known !== false && (kind.tags ?? []).includes(DOORS_TAG);
+  } catch (error) {
+    if (error instanceof BodyDown) throw error;
+    return false;
+  }
+}
+
 /** Keep only the newest house notes; legacy ownership is safe only for an explicitly own house. */
 export function visitHouses(context: SkillContext, places: readonly KnownPlace[]): VisitHouse[] {
   const houses: VisitHouse[] = [];
@@ -36,16 +52,21 @@ export function visitHouses(context: SkillContext, places: readonly KnownPlace[]
     const owner = house?.owner ?? (place.own === true ? context.self : undefined);
     if (house === undefined || owner === undefined || house.dimension === undefined) continue;
     houses.push({
-      door: house.door, dimension: house.dimension, owner, what: place.name, claim: house.claim ?? null,
+      door: house.door, dimension: house.dimension, owner, what: place.name, claim: house.claim ?? null, starter: house.starter === true,
       plan: () => planOfHouse(house, house, house.materials, house.shapes),
-      remember: (claim) => context.remember?.({ ...place, house: { ...house, owner, claim } }),
+      remember: (claim) => {
+        context.remember?.({ ...place, house: { ...house, owner, claim } });
+        // The home is read from its own record, so a claim of the home's sign is written there too.
+        const home = context.home?.() ?? null;
+        if (home !== null && isHomeHouse(home, house.door, house.dimension)) context.setHome?.({ ...home, house: { ...home.house, owner, claim } });
+      },
     });
   }
   const unfinished = context.building?.unfinished;
   if (unfinished?.owner !== undefined && unfinished.dimension !== undefined) houses.push({
     door: unfinished.site.door, dimension: unfinished.dimension, owner: unfinished.owner, what: unfinished.kind,
     // The same blueprint as build, without surveying the world between visits.
-    claim: unfinished.claim ?? null, plan: () => unfinishedHousePlan(unfinished),
+    claim: unfinished.claim ?? null, starter: unfinishedHousePlan(unfinished)?.template.starter === true, plan: () => unfinishedHousePlan(unfinished),
     remember: (claim) => { context.building!.unfinished = { ...unfinished, claim }; },
   });
   return houses;
@@ -75,6 +96,7 @@ export class ClaimVisits {
       }
     }
     if (arriving === undefined || context.signal.aborted) return null;
+    if (arriving.starter && !(await doorStands(context, arriving.door))) return null;
     const spot = arriving.plan()?.sign ?? null;
     if (spot === null) return null;
     const result = await ensureClaimSign(context, { spot, door: arriving.door, owner: arriving.owner, dimension: arriving.dimension, what: arriving.what }, {

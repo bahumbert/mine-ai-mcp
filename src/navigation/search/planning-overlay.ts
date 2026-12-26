@@ -182,15 +182,18 @@ const NO_ENTRIES: FlattenedEntries = Object.freeze({
 });
 
 /**
- * The opened form of a door or gate's observation, made once per state: the
- * world's observations are shared per state, and every expansion under an
- * overlay that opens a door reads the opened cell again.
+ * The opened form of a door or gate's observation: the registry's open state, read where the observation was made
+ * (`LoadedBlock.opened`), never this closed cell's boxes, whose panel lies on another side. A closed observation with
+ * no opened form (a fixture) assumes no boxes (unverified: no open boxes were read), made once per observation: the
+ * world's observations are shared per state, and every expansion under an overlay that opens a door reads it again.
  */
 const OPENED = new WeakMap<LoadedBlock, LoadedBlock>();
-function openedObservation(original: LoadedBlock, stateId: number): LoadedBlock {
+function openedObservation(original: LoadedBlock): LoadedBlock {
+  if (original.traits.open) return original;
+  if (original.opened !== undefined) return original.opened;
   const known = OPENED.get(original);
-  if (known !== undefined && known.stateId === stateId) return known;
-  const opened = loadedObservation(stateId, original.collisionShapes, { ...original.traits, open: true }, original.horizontalOffset);
+  if (known !== undefined) return known;
+  const opened = loadedObservation(original.stateId, [], { ...original.traits, open: true }, original.horizontalOffset);
   OPENED.set(original, opened);
   return opened;
 }
@@ -246,7 +249,7 @@ export class PlanningOverlay {
     if (entry.kind === "activate") {
       const original = world.blockAt(x, y, z);
       if (original.kind === "unloaded") return original;
-      return openedObservation(original, entry.stateId);
+      return openedObservation(original);
     }
     return placedObservation(entry.stateId);
   }

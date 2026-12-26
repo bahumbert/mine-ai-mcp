@@ -34,8 +34,8 @@ async function aylaOwesTheo() {
   const theoHandoffs: Handoff[] = [];
   const theo = new TradeController({ self: "Theo", persona: testPersona({ username: "Theo" }), book: theoBook, settings, now: () => performance.now(), wallNow: () => Date.now(), takeHandoff: (h) => theoHandoffs.push(h), journal: () => undefined, log: (l) => theoLines.push(l), board });
   const relations = new AgentRelations({
-    persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [],
-    journal: () => undefined, log: () => undefined, clock, board, hearingRange: 32, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
+    persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
+    journal: () => undefined, log: () => undefined, clock, board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
   });
   const theoSnapshot = { ...runtime.snapshot, inventory: [{ name: "iron_ingot", count: 1 }], players: [{ username: "Ayla", position: { x: 2, y: 64, z: 0 } }] };
   await theo.onDecision({ action: "propose", give: iron, get: table, first: "them" }, "Ayla", theoSnapshot);

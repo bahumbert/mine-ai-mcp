@@ -15,9 +15,12 @@ export function playersNear(snapshot: BotSnapshot, self: string, distance: numbe
   return near;
 }
 
-/** The names an opening speaks to, as spelled by the players online; ["everyone"] is all within `talkRange`. */
-export function addressed(to: readonly string[], snapshot: BotSnapshot, self: string, talkRange: number): string[] {
-  if (to.some((name) => name.toLowerCase() === "everyone")) return playersNear(snapshot, self, talkRange).map((player) => player.username);
+/**
+ * The names an opening speaks to, as spelled by the players online; ["everyone"] is all of `asked`, those the model was
+ * told of (as `LlmMind` reads it), near or far.
+ */
+export function addressed(to: readonly string[], snapshot: BotSnapshot, self: string, asked: readonly string[]): string[] {
+  if (to.some((name) => name.toLowerCase() === "everyone")) return [...asked];
   const online = snapshot.players.map((player) => player.username);
   return to.flatMap((name) => online.filter((known) => same(known, name) && !same(known, self)));
 }

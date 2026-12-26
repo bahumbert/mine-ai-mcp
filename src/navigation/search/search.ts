@@ -82,7 +82,7 @@ const PROGRESS_COEFFICIENTS = [1.5, 2, 2.5, 3, 4, 5, 10] as const;
  * step toward a target it cannot actually reach, and committing to it spends a
  * movement to arrive somewhere no better.
  */
-const MINIMUM_PARTIAL_ROUTE_BLOCKS = 5;
+export const MINIMUM_PARTIAL_ROUTE_BLOCKS = 5;
 
 interface ProgressSelection {
   readonly node: number;

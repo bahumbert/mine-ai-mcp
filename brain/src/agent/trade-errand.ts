@@ -4,9 +4,10 @@ import { manhattan } from "../conversation/state.ts";
 import type { TradeDecision, TradeErrand } from "../mind.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { AGREED_STATES } from "../relations/trade.ts";
-import { agreedDetail, tradeRoutine, type TradeRoutineDeps } from "../relations/trading.ts";
+import { tradeRoutine, type TradeRoutineDeps } from "../relations/trading.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
+import { madeTrade } from "./fetch-trade.ts";
 import { routineStep, type TradeWorkHost } from "./trade-work.ts";
 import type { Work } from "./work.ts";
 
@@ -24,13 +25,15 @@ export async function errandStep(host: TradeWorkHost, work: Work, errand: TradeE
   if (talks === null || relations === null) return host.finish(work, "failed", "trading is off");
   const { partner } = errand;
   // Another swap with the partner, an older offer of theirs taken meanwhile, is not the one ordered (live t27z). My own offer of these terms, still open from before the order, is: it stands since it was made.
-  const trades: TradeRoutineDeps["trades"] = { latestWith: (name) => work.proposedAt === null ? null : relations.trades.latestWith(name, work.proposedAt) };
-  // The hand-off of the agreed trade set this step aside: the errand is done.
-  const trade = trades.latestWith(partner, work.startedAt);
-  if (trade !== null && AGREED_STATES.has(trade.state)) return host.finish(work, "done", agreedDetail(partner, trade));
-  for (const { item } of errand.get) work.wanted.add(item);
+  const trades: TradeRoutineDeps["trades"] = { tradeOfAskWith: (name) => work.proposedAt === null ? null : relations.trades.tradeOfAskWith(name, work.proposedAt), owed: () => relations.trades.owed() };
+  // The hand-off of the agreed trade set this step aside: the errand is done, or over when that trade came to nothing.
+  const made = madeTrade(trades.tradeOfAskWith(partner, work.startedAt));
+  if (made !== null) return host.finish(work, made.outcome, made.detail);
+  for (const { item, count } of errand.get) work.wanted.set(item, Math.max(count, work.wanted.get(item) ?? 0));
   const openFacts = { activity: host.activity(), lately: [...host.memory.lately], lastFailed: host.lastFailed() };
-  return routineStep(host, work, "trading", `trade with ${partner}`, { skill: "trade", partner }, (base) => runErrand(relations, work, errand, {
+  // A night or a hit stops the errand as it stops a step: the walk to the partner stands for it.
+  const own = { activity: "trading" as const, label: `trade with ${partner}`, input: { skill: "trade", partner }, running: { skill: "go_to_player" as const, player: partner } };
+  return routineStep(host, work, own, (base) => runErrand(relations, work, errand, {
     ...base, partner, want: errand.get.map(({ item }) => item), terms: { give: errand.give, get: errand.get }, asks: host.asks, trades, openFacts,
   }));
 }
@@ -40,7 +43,9 @@ async function runErrand(relations: AgentRelations, work: Work, errand: TradeErr
   const { give, get, first } = errand;
   const before = await runtime.status();
   const at = positionOf(before, partner);
-  if (at === null || manhattan(before.position, at) > limits.openingDistance) {
+  // A bot out of view whose told place is held is offered the swap from here, as my own trading goal does: the give walks to it.
+  const toldAway = at === null && relations.reachesAnyDistance(partner) && relations.toldPlaceOf(partner) !== null;
+  if (!toldAway && (at === null || manhattan(before.position, at) > limits.openingDistance)) {
     const walked = await runStep({ skill: "go_to_player", player: partner }, context);
     if (walked.status !== "done") return walked;
   }
@@ -71,13 +76,14 @@ async function whyNotNow(relations: AgentRelations, trade: TradeDecision, { part
   }
 }
 
-/** The talk is over with the offer still open: the partner has a while to answer it, the errand's end is told after that. */
+/** The talk is over: with the offer still open the partner has a while to answer it, and the errand's end is told after that. A trade it had agreed says how it ended itself. */
 async function answerAfterTalk({ partner, trades, since, signal, clock = monotonicClock }: TradeRoutineDeps, unanswered: SkillResult): Promise<SkillResult> {
   const deadline = clock.now() + ANSWER_WAIT_MS;
   for (;;) {
     if (signal.aborted) return { status: "stopped" };
-    const trade = trades.latestWith(partner, since);
-    if (trade !== null && AGREED_STATES.has(trade.state)) return { status: "done", detail: agreedDetail(partner, trade) };
+    const trade = trades.tradeOfAskWith(partner, since);
+    const made = madeTrade(trade);
+    if (made !== null) return { status: made.outcome, detail: made.detail };
     if (trade?.state !== "proposed" || clock.now() >= deadline) return unanswered;
     await clock.sleep(POLL_MS, signal);
   }

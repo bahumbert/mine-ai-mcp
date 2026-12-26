@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
 import { readBlockBox } from "./building/read-block-box.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
-import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
+import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, seenMaterialsSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
+import { untilHostStarts, type FirstContact } from "./first-contact.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
 import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
@@ -22,9 +21,10 @@ import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-s
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
 import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runtime-surface.ts";
+import { newToolClient } from "./runtime-tool-client.ts";
 import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds as CoreCraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool as CoreForegroundTool, ItemCount, PlayerMessage as CorePlayerMessage, PlotRequest, Position, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
-import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
+import { answeredDrops, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
 export { BodyDown, type BodyRestart } from "./body-down.ts";
 export type { KnownContainer } from "./bot-data-sql.ts";
@@ -40,7 +40,6 @@ export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 export type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, DropSource, FoundBlock, ForegroundState, ItemCount, NearbyPlayer, PlotRequest, Position, SmeltingKnowledge, SmeltingRecipe, WaterShare } from "./runtime-types.ts";
 export { areaKey } from "./runtime-types.ts";
 export type { CarriedStack };
-
 export type { BotSnapshot } from "./runtime-status.ts";
 
 export type { BlockCell, BlockKind, ToolClass } from "./runtime-blocks.ts";
@@ -108,6 +107,12 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]>;
   /** Source places with transport and SQL-limit evidence; an explicit dimension reuses the caller's snapshot. */
   readSeenPlaces(block: string, from: Position, beyond: number, limit: number, dimension?: string): Promise<KnowledgeRead<SeenBlock>>;
+  /**
+   * Which of these blocks the frontier map saw in the explored chunks of `dimension` (default: the one she is in) within
+   * `within` blocks of `from`, by name; null when the read failed or an id is no Minecraft id, never "none seen" (a failed
+   * read must not read as an absence).
+   */
+  seenMaterials(blocks: readonly string[], from: Position, within: number, dimension?: string): Promise<readonly string[] | null>;
   /**
    * The explored chunks (in the dimension she is in) a straight line from `from` to `to` crosses, and their mean surface water share
    * (0..1, the bot data's frontier map); null when it crosses none it has explored.
@@ -191,25 +196,7 @@ export const BOX_HALF_HEIGHT = 3;
 /** The runtime contract's longest rationale (`rationaleSchema` in src/server/mcp.ts); a longer one fails the whole call. */
 const MAX_RATIONALE = 200;
 
-/**
- * An output-schema validator that accepts every reply. The SDK client builds one AJV validator per listed tool's
- * output schema at `listTools` (`client/index.js:535`, used only by `callTool`, `:108`): ~1.2 GB and 13 s per Client for
- * the runtime's catalog (spec 2026-10-25-memory-per-bot, measured with `.agent/scripts/ops/mcp-tools-mem.ts`). The
- * server already checks each output against its schema (`McpServer.validateToolOutput`, `sdk/dist/esm/server/mcp.js:132,185`)
- * and the brain reads every reply through its own zod schemas (`callOnce` and each method's schema). The SDK's other
- * check, a tool with an output schema answering without structured content, does not use the validator and stays.
- * `src/server/mcp-client-options.ts` holds the same three lines for `src/` (the brain imports nothing from there).
- */
-const ACCEPT_ANY_OUTPUT: jsonSchemaValidator = {
-  getValidator<T>(): JsonSchemaValidator<T> {
-    return (input) => ({ valid: true, data: input as T, errorMessage: undefined });
-  },
-};
-
-/** The MCP client every brain connection uses (a first connection and each reconnect): no output-schema validators. */
-export function newToolClient(clientName: string): Client {
-  return new Client({ name: clientName, version: "0.1.0" }, { jsonSchemaValidator: ACCEPT_ANY_OUTPUT });
-}
+export { newToolClient } from "./runtime-tool-client.ts";
 
 /** {@link BotRuntime} over one mine-ai-mcp host's Streamable HTTP endpoint (ADR-002: one MCP connection per bot). */
 /** The part of the MCP client the runtime client uses; tests give a fake. */
@@ -236,13 +223,13 @@ export class McpBotRuntime implements BotRuntime {
   /** The tools' input schemas, listed once per session (empty when the listing cannot be read). */
   private toolSchemas: Map<string, unknown> | null = null;
 
-  static async connect(url: string, clientName: string, username: string): Promise<McpBotRuntime> {
+  static async connect(url: string, clientName: string, username: string, contact: FirstContact = {}): Promise<McpBotRuntime> {
     const open = async (): Promise<ToolClient> => {
       const client = newToolClient(clientName);
-      await client.connect(new StreamableHTTPClientTransport(new URL(url)));
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), { fetch: contact.fetch }));
       return client;
     };
-    return new McpBotRuntime(await open(), open, username);
+    return new McpBotRuntime(await untilHostStarts("the connection", open, contact), open, username);
   }
 
   /** A runtime client over a given tool client, `reopen` giving the next one after a lost session (tests). */
@@ -334,7 +321,7 @@ export class McpBotRuntime implements BotRuntime {
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
     const { result } = smeltingRecipesSchema.parse(await this.call("view_smelting_recipes", { items: [...items] }, "Work out what a furnace can make."));
     const smelting = result.smelting;
-    const known = result.status === "succeeded" && smelting !== undefined;
+    const known = smelting !== undefined && (result.status === "succeeded" || smelting.items.length < items.length); // an item the server does not know is left out of a "failed" answer: no failed read
     return {
       status: known ? "known" : "unknown",
       recipes: Object.fromEntries((smelting?.items ?? []).map(({ item, recipes }) => [item, recipes])),
@@ -343,19 +330,19 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async blockSources(items: readonly string[]): Promise<Readonly<Record<string, readonly DropSource[]>>> {
-    const { result } = blockDropsSchema.parse(await this.call("view_block_drops", { items: [...items] }, "Work out which blocks drop what I need."));
-    return Object.fromEntries((result.drops?.items ?? []).map(({ item, sources }) => [item, sources]));
+    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which blocks drop what I need."));
+    return Object.fromEntries(read.map(({ item, sources }) => [item, sources]));
   }
 
   async mobSources(items: readonly string[]): Promise<Readonly<Record<string, readonly MobSource[]>>> {
-    const { result } = blockDropsSchema.parse(await this.call("view_block_drops", { items: [...items] }, "Work out which animals drop what I need."));
-    return Object.fromEntries((result.drops?.items ?? []).map(({ item, mobs }) => [item, mobs]));
+    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which animals drop what I need."));
+    return Object.fromEntries(read.map(({ item, mobs }) => [item, mobs]));
   }
 
   async blockDrops(blocks: readonly string[]): Promise<Readonly<Record<string, readonly string[]>>> {
-    const { result } = blockDropsSchema.parse(await this.call("view_block_drops", { blocks: [...blocks] }, "Work out what breaking a block gives."));
+    const { blocks: read } = answeredDrops(await this.call("view_block_drops", { blocks: [...blocks] }, "Work out what breaking a block gives."));
     // A drop that needs a tool (silk touch, shears) is not what an ordinary break gives.
-    return Object.fromEntries((result.drops?.blocks ?? []).map(({ block, drops }) => [block, [...new Set(drops.filter((drop) => drop.tool === undefined).map((drop) => drop.item))]]));
+    return Object.fromEntries(read.map(({ block, drops }) => [block, [...new Set(drops.filter((drop) => drop.tool === undefined).map((drop) => drop.item))]]));
   }
 
   async blocksIn(min: Position, max: Position): Promise<BlockArea> {
@@ -407,6 +394,17 @@ export class McpBotRuntime implements BotRuntime {
 
   async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
     return readSeenPlaces((sql) => this.readQueryBotData(sql), block, from, beyond, limit, dimension ?? await this.dimensionNow());
+  }
+
+  async seenMaterials(blocks: readonly string[], from: Position, within: number, dimension?: string): Promise<readonly string[] | null> {
+    try {
+      const sql = seenMaterialsSql(blocks, from, within, dimension ?? await this.dimensionNow());
+      if (sql === null) return null;
+      const read = await this.readQueryBotData(sql);
+      return read.complete ? read.values.map((row) => String(row[0])) : null;
+    } catch {
+      return null;
+    }
   }
 
   async waterAlong(from: Position, to: Position, dimension?: string): Promise<WaterShare | null> {
@@ -491,7 +489,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
-    const input = { plot: { kind: request.kind, center: request.centre }, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }) };
+    const input = { plot: { kind: request.kind, center: request.centre, ...(request.small === true && { small: true }) }, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }) };
     return regionOutcome(this.call("protect_region", input, request.reason));
   }
 

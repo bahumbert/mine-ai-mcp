@@ -1,0 +1,42 @@
+template: ../../templates/flat-single-action.yaml
+name: evade-dig-out-under-blows
+tags: [regression, reliability]
+description: >-
+  Run r62 (Oskar): a bot with a stone pickaxe in a pocket of a rock mass, a zombie in contact, the only way out one stone
+  in the side wall into a gallery. In this rock the evade's search runs to its 500 ms bound. A knock stopped the route, and
+  the next run searched again and started the same dig from nothing: with a hit a second the dig never finished.
+  Passes when the bot is 16 blocks from the zombie within the bound, counted from the first hit; a run with no blow after
+  the flight is allowed proves nothing and fails. For the knock: the zombie
+  cannot walk, so it always knocks toward the back cell, and that cell's magma floor makes the landing unsafe, which is
+  what owes a footing recovery and stops the route. Resistance 4 keeps the bot alive to be measured.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true, randomTickSpeed: 0 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/evade-dig-out.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -24 -60 -24 24 -44 8 stone"
+  - "fill -24 -60 9 24 -44 40 stone"
+  - "fill -1 -60 0 1 -59 0 air"
+  - "fill 0 -60 1 0 -60 1 air"
+  - "fill 0 -60 2 0 -59 20 air"
+  - "fill -1 -61 0 -1 -61 0 magma_block"
+setup:
+  - "difficulty normal"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], op: true, inventory: [{ item: stone_pickaxe, count: 1 }] }
+params:
+  zombie: [1.3, -60, 0.5]
+  plug: { x: 0, y: -59, z: 1 }
+  # Twice the slowest green run with the carried route: 121 ticks of 15 runs at 20 tps, 84 of 15 at 10 tps (2026-12-23,
+  # 1-minute load 11 to 15). Without the carried route no run of 8 got out.
+  withinTicks: 242
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

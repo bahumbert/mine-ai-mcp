@@ -4,7 +4,7 @@ import test from "node:test";
 import { beyondTalkRange, FAR_NO_POSITION_MS } from "../conversation/state.ts";
 import type { ChatInput } from "../mind.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
-import { agentFor, say, talk, talkOptions, toAyla } from "./agent-fixtures.test.ts";
+import { agentFor, noChanceTalkSettings, others, say, talk, talkOptions, toAyla } from "./agent-fixtures.test.ts";
 
 const signal = new AbortController().signal;
 /** The test persona's talk range without Localized Chat (`conversation.stayingDistance`). */
@@ -18,8 +18,8 @@ function worldWith(...players: { username: string; position: { x: number; y: num
 }
 
 /** The agent with its positions read once, as its conversation look does every 2 s. */
-function lookedAgent(t: Parameters<typeof agentFor>[0], runtime: FakeRuntime) {
-  const made = agentFor(t, runtime, {}, talkOptions());
+function lookedAgent(t: Parameters<typeof agentFor>[0], runtime: FakeRuntime, persona: Parameters<typeof agentFor>[2] = {}, options: Parameters<typeof agentFor>[3] = {}) {
+  const made = agentFor(t, runtime, persona, talkOptions(options));
   const { state } = made.agent as unknown as { state: { lastLook: unknown; onlineNames: readonly string[] } };
   state.lastLook = runtime.snapshot;
   state.onlineNames = runtime.snapshot.players.map((player) => player.username);
@@ -59,6 +59,23 @@ test("a line from beyond talk range that names her is answered; the others it na
   await agent.handle(say("Vex", "Ayla, Bruno and Theo are over there"));
   assert.deepEqual([runtime.said, agent.conversation?.members], [["I see you."], ["Ayla", "Vex", "Theo"]]);
 });
+
+// Words carry to a bot of this brain at any distance, so its line in a talk with me is no far talk about someone else.
+for (const [blocks, others6] of [[30, true], [200, true], [200, false]] as const) {
+  test(`a bot member ${blocks} blocks away, ${others6 ? "six lines of other bots between" : "no line between"}: its line naming nobody is answered`, async (t) => {
+    const runtime = worldWith(at("Vex", blocks), at("Bruno", 300), at("Theo", 310));
+    const { agent, chat } = lookedAgent(t, runtime, { settings: noChanceTalkSettings() }, { otherAgents: others("Vex", "Bruno", "Theo") });
+    chat.reply({ ...toAyla, say: "Iron? What would you give, Vex?" }, { ...toAyla, say: "Deal." });
+    await agent.handle(say("Vex", "Ayla, do you have iron?"));
+    for (let i = 0; others6 && i < 3; i += 1) {
+      await agent.handle(say("Bruno", `Theo, nice wall ${i}`, false));
+      await agent.handle(say("Theo", `Bruno, thanks ${i}`, false));
+    }
+    assert.equal(agent.conversation?.members.includes("Vex"), true, "still in the talk");
+    await agent.handle(say("Vex", "I can give 5 oak logs for it.", false));
+    assert.deepEqual([chat.requests.length, runtime.said.length], [2, 2]);
+  });
+}
 
 test("the chat tier is told that a line came from beyond talk range; a whisper never does", async (t) => {
   const seen: (boolean | undefined)[] = [];

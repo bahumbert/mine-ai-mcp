@@ -180,6 +180,32 @@ test("a way sailed without finding land is not sailed again from near there", as
   assert.doesNotMatch(east.status === "failed" ? east.detail : "", /open sea/u);
 });
 
+test("the ways listed after a sailed sea refusal mark those that begin with water", async () => {
+  // Live 2026-10-04: Vex rode north out to sea; the refusal lists the other ways, and the one east begins on water.
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
+  runtime.water = { "0,0": 1, "1,0": 1 };
+  runtime.failNext.navigate = { error: "[NAVIGATION_BOAT_FAILED] Crossing deep water by boat failed: rode 200 blocks by boat and stays at sea in its boat at 0 -192 (no land within 200 blocks that way).", effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 63, z: -192 } }; } };
+  await runStep(stepSchema.parse({ skill: "explore", toward: "north" }), contextFor(runtime));
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
+  const again = await runStep(stepSchema.parse({ skill: "explore", toward: "north" }), contextFor(runtime));
+  const detail = again.status === "failed" ? again.detail : "";
+  assert.match(detail, /^north from here is open sea: you sailed it and found no land within 200 blocks: explore another way \(/u);
+  assert.match(detail, /east \d+ blocks \(water first\)/u);
+});
+
+test("the report of a walk that is done lists unseen land without the water mark", async () => {
+  // Water north of her, the walk goes east: the unseen-land list in the report is not refusal text, so it is not marked.
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
+  runtime.water = { "0,-1": 1, "0,-2": 1 };
+  runtime.walkOnNavigate = true;
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east" }), contextFor(runtime));
+  assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
+  assert.match(result.status === "done" ? result.detail : "", /unseen land from here: /u);
+  assert.doesNotMatch(result.status === "done" ? result.detail : "", /water first/u);
+});
+
 test("from the boat where a ride ended at sea, going on the same way is not refused: no one has sailed past it (run 14 review SF5)", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
@@ -319,6 +345,19 @@ test("explore names only blocks she may take: a log in a wall of her protected h
   assert.equal(fetchablePlace(result.status === "done" ? result.detail : "", "oak_log_x"), null);
 });
 
+test("the ways listed after a refusal mark those that begin with water", async () => {
+  // Water known north of her: the first 32 blocks north are sea, the land beyond is unseen; east is all seen.
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
+  runtime.explored = new Set(Array.from({ length: 40 }, (_, i) => `${i},0`));
+  // South: its first 32 blocks are half water (not marked, at the threshold), its 512 blocks mostly water (the length counts).
+  runtime.water = { "0,-1": 1, "0,-2": 1, "0,1": 0.5, "0,2": 0.5, "0,4": 1, "0,5": 1, "0,6": 1, "0,7": 1, "0,8": 1 };
+  const refused = await runStep(stepSchema.parse({ skill: "explore", toward: "east" }), contextFor(runtime));
+  const detail = refused.status === "failed" ? refused.detail : "";
+  assert.match(detail, /north \d+ blocks \(water first\)/u);
+  assert.match(detail, /south 48 blocks(?! \(water first\))/u);
+});
+
 test("explore does not set off toward ground she knows to be mostly water, and says how much water she crossed", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
@@ -354,6 +393,62 @@ test("the boat is a carried item of the boat family (B6: a bamboo_raft is one), 
   assert.equal((await sail([{ name: "bamboo_raft", count: 1, families: ["boat"] }])).status, "done");
   const none = await sail([{ name: "paper_boat", count: 1, families: [] }]);
   assert.match(none.status === "failed" ? none.detail : "", /^north is water as far as you have seen/u);
+});
+
+// A bridge at her feet (cobblestone under air, bot at y 62) on the sea: the first liquid under the bridge decides "over".
+const BRIDGE_ROWS: readonly { readonly name: string; readonly water: number; readonly air: readonly number[]; readonly cave: number | null; readonly over: boolean }[] = [
+  { name: "the water 13 blocks down", water: 49, air: [50, 60], cave: null, over: true },
+  { name: "the water 2 blocks down, under the floor", water: 60, air: [], cave: null, over: true },
+  { name: "the water 32 blocks down, the last the read reaches", water: 30, air: [30, 60], cave: null, over: true },
+  { name: "the water 33 blocks down, beyond the read", water: 29, air: [30, 60], cave: null, over: false },
+  { name: "cave air between the bridge and the water", water: 49, air: [50, 59], cave: 60, over: true },
+];
+
+for (const row of BRIDGE_ROWS) {
+  test(`over the sea on a bridge, with ${row.name}, explore ${row.over ? "names the nearest land" : "keeps the shore text"}`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 62, z: 8 } };
+    runtime.water = { "0,0": 1, "-1,0": 1, "1,0": 1, "2,0": 1, "0,-1": 1, "0,-2": 1, "-3,0": 0.1 };
+    runtime.world.set("8,62,8", "air");
+    runtime.world.set("8,61,8", "cobblestone");
+    for (let y = row.air[0] ?? 0; y <= (row.air[1] ?? -1); y++) runtime.world.set(`8,${y},8`, "air");
+    if (row.cave !== null) runtime.world.set(`8,${row.cave},8`, "cave_air");
+    runtime.world.set(`8,${row.water},8`, "water");
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east" }), contextFor(runtime));
+    const detail = result.status === "failed" ? result.detail : "";
+    if (row.over) {
+      assert.match(detail, /^you are over the water, and /u);
+      assert.match(detail, /the nearest land you have seen is /u);
+    } else {
+      assert.match(detail, /^east is water as far as you have seen .*: explore another way, carry a boat to cross it, or say so$/u);
+    }
+  });
+}
+
+test("over the sea on a bridge, a failed read of the column below gives no \"over\" and keeps the shore text", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 62, z: 8 } };
+  runtime.water = { "0,0": 1, "-1,0": 1, "1,0": 1, "2,0": 1, "0,-1": 1, "0,-2": 1, "-3,0": 0.1 };
+  runtime.world.set("8,62,8", "air");
+  runtime.world.set("8,61,8", "cobblestone");
+  for (let y = 50; y <= 60; y++) runtime.world.set(`8,${y},8`, "air");
+  runtime.world.set("8,49,8", "water");
+  // Only the read of the column below her (from y - 32) fails; the one at her feet answers.
+  const read = runtime.blocksIn.bind(runtime);
+  runtime.blocksIn = (min, max) => (min.y === 30 ? Promise.reject(new Error("view_blocks failed")) : read(min, max));
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east" }), contextFor(runtime));
+  assert.match(result.status === "failed" ? result.detail : "", /^east is water as far as you have seen .*: explore another way, carry a boat to cross it, or say so$/u);
+});
+
+test("on a hill by the sea with water under the dirt, the shore text stays", async () => {
+  // Dirt at her feet and under them (the flat ground by default), water 14 blocks under: the first block under is dirt, not water.
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
+  runtime.water = { "0,0": 1, "-1,0": 1, "1,0": 1, "2,0": 1, "0,-1": 1, "0,-2": 1, "-3,0": 0.1 };
+  runtime.world.set("8,50,8", "water");
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east" }), contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /^east is water as far as you have seen .*: explore another way, carry a boat to cross it, or say so$/u);
 });
 
 test("out on the water, explore names the nearest land instead of another way", async () => {
@@ -937,6 +1032,42 @@ test("explore keeps the area its first walk opened when the relaxed second walk 
   assert.equal(navigates(runtime).length, 2, "the relaxed walk ran");
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.match("detail" in result ? result.detail : "", /; opened Ayla's protected area #4 \(owner Someone\) to leave it$/u);
+});
+
+test("explore says the doorway its last leg left open, and not one an earlier leg left (plan 2026-12-23-doorway-end T3)", async () => {
+  const LEFT_OPEN = "Doorway at 1,63,2: An entity occupies the doorway.";
+  const cases: { readonly legs: readonly Record<string, unknown>[]; readonly said: boolean }[] = [
+    { legs: [{ navigation: { openDoorways: LEFT_OPEN } }, { navigation: {} }], said: false },
+    { legs: [{ navigation: {} }, { navigation: { openDoorways: LEFT_OPEN } }], said: true },
+  ];
+  for (const { legs, said } of cases) {
+    const runtime = new FakeRuntime();
+    walkWithEvidence(runtime, legs.map((result) => ({ status: "succeeded" as const, error: null, result })));
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "pig" }), contextFor(runtime));
+    assert.equal(navigates(runtime).length, 2, "two legs were walked");
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const detail = "detail" in result ? result.detail : "";
+    if (said) assert.match(detail, /; left open after this walk: Doorway at 1,63,2: An entity occupies the doorway\. A later walk shuts a door or gate it can reach\.$/u);
+    else assert.doesNotMatch(detail, /left open after this walk/u);
+  }
+});
+
+test("explore says the walk ended on the water when its last leg ended afloat, and not when an earlier leg did (plan 2026-12-24-r64-body T4)", async () => {
+  const AFLOAT = { afloat: true, end: { x: 3.4, y: 62, z: -1.2 } };
+  const cases: { readonly legs: readonly Record<string, unknown>[]; readonly said: boolean }[] = [
+    { legs: [{ navigation: AFLOAT }, { navigation: {} }], said: false },
+    { legs: [{ navigation: {} }, { navigation: AFLOAT }], said: true },
+  ];
+  for (const { legs, said } of cases) {
+    const runtime = new FakeRuntime();
+    walkWithEvidence(runtime, legs.map((result) => ({ status: "succeeded" as const, error: null, result })));
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "pig" }), contextFor(runtime));
+    assert.equal(navigates(runtime).length, 2, "two legs were walked");
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const detail = "detail" in result ? result.detail : "";
+    if (said) assert.match(detail, /; you are on the water at 3 -2$/u);
+    else assert.doesNotMatch(detail, /you are on the water/u);
+  }
 });
 
 test("explore stopped by its signal during a leg is stopped, as before", async () => {

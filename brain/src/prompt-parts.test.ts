@@ -8,9 +8,9 @@ import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, per
 import { ACTIVITIES } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
-import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
-import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
+import type { ChatInput, GoalInput, KnownPlace, Objective, StepRecord, WorkInput } from "./mind.ts";
+import { cut, HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
+import { describeStepLines, goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
 import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { hitSituation, workHitWorst } from "./prompt-fixtures-hit.ts";
@@ -25,6 +25,7 @@ import { StayWatch } from "./agent/stay.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
+import { opportunityLine, type Opportunity } from "./opportunities.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -232,7 +233,7 @@ test("the chest hint enters the goal prompt only when it fires", () => {
   // A carried bed takes the bed need off, so the chest (0.7) is one of the two shown with the weapon (0.7, earlier in the order).
   const snapshot = { ...goalP50().snapshot, inventory: [...goalP50().snapshot.inventory, { name: "white_bed", count: 1, families: ["bed"] }] };
   const promptWith = (chest: CaringFacts["chest"]) => {
-    const needs = caringNeeds({ snapshot, ownHome: true, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, chest }, 1);
+    const needs = caringNeeds({ snapshot, ownHome: true, unfinished: false, ranged: null, chest }, 1);
     return unlimited(goalParts({ ...goalP50(), opportunities: caringHints(needs) }), "goal").text;
   };
   const chest = { item: "chest", homeChests: 0, craft: { status: "ready" as const } };
@@ -248,15 +249,15 @@ test("reachable caring combinations fit the goal room with and without a stance"
   const cases = [
     ["bed upgrade", { ...equipped, toolUpgrade }, true, 1, ["bed", "tool_upgrade"]],
     ["armour upgrade", { ...equipped, ...armour, toolUpgrade, inventory: [...equipped.inventory, { name: "bed", count: 1, families: ["bed"] }] }, true, 1, ["armour_unworn", "tool_upgrade"]],
-    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "bed", "home"]],
-    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["bed", "home", "gear_craftable"]],
-    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "bed", "home"]],
+    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "home", "bed"]],
+    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["home", "bed", "gear_craftable"]],
+    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "home", "bed"]],
     // The bed is a house kind: it shows beside the two places (food, armour) without taking one.
     ["starving armour", { ...equipped, ...armour, food: 5, foods: [] }, true, 1, ["food", "armour_unworn", "bed"]],
   ] as const;
   const room = PROMPT_BUDGET.goal - reservedTokens("goal");
   for (const [name, snapshot, ownHome, weight, expected] of cases) {
-    const needs = caringNeeds({ snapshot, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }, weight);
+    const needs = caringNeeds({ snapshot, ownHome, unfinished: false, ranged: null }, weight);
     assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), expected, name);
     for (const stance of [false, true]) {
       const input = { ...goalWorst(), opportunities: [...caringHints(needs), ...goalWorst().opportunities.filter((opportunity) => opportunity.pressing !== true)], ...(stance ? { combatStance: stanceWorst() } : {}) };
@@ -558,6 +559,36 @@ test("the hint part keeps pressing lines when it shrinks: level 0 keeps 6 lines 
   assert.equal(part(goalParts(long), "hints").render(0).split("\n").filter((line) => line.startsWith("- ")).length, 3);
 });
 
+/** The house line at its longest with no own house (three sites, the room here, the bed) and with a small home that has no door (the bed, the chest, the light). */
+function worstSmallHomeLines(): Opportunity[] {
+  const at = { x: -12_345, y: 100, z: -12_345 };
+  const template = "small-home-north-america";
+  const base: CaringFacts = { snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null };
+  const site = { door: at, spread: 1, wet: 100, trees: 100, room: 8, known: 0 };
+  const noHouse: CaringFacts = { ...base, starter: { template, blocks: 25, carried: 0, at }, homeSites: [site, site, site], homeHere: site };
+  const three = ["dark_oak_planks", "cobbled_deepslate", "smooth_sandstone"].map((item) => ({ item, count: 8 }));
+  const noDoor: CaringFacts = {
+    ...base, ownHome: true, smallHome: { template, at, door: "dark_oak_door", sign: null },
+    chest: { item: "chest", homeChests: 0, craft: { status: "missing_materials", missing: three } },
+    homeLight: { interiorUncovered: 3, areaUncovered: null, block: null, lightBlock: "torch", craft: `{"skill":"get_items","items":[{"item":"torch","count":8}]} gets the 8 coal, 8 dark_oak_planks and makes them` },
+  };
+  return [noHouse, noDoor].map((facts) => caringHints(caringNeeds(facts, 2).filter((need) => need.kind.startsWith("home") || need.kind === "bed" || need.kind === "chest"))[0]!);
+}
+
+test("the worst house line and the two worst gear lines stay under the hint cap, and every level holds them whole (plan 2026-12-24-small-homes Task 5, plan test 9)", () => {
+  const [, armour, craftable] = goalWorst().opportunities;
+  for (const house of worstSmallHomeLines()) {
+    const pressing = [house, armour!, craftable!];
+    assert.ok(pressing.every((hint) => hint.pressing), "three pressing hints");
+    const characters = pressing.reduce((sum, hint) => sum + opportunityLine(hint).length, 0);
+    assert.ok(characters <= HINTS.chars, `${characters} of ${HINTS.chars} characters`);
+    const hintPart = part(goalParts({ ...goalP50(), opportunities: [...pressing, ...hints(3, 0, 300)] }), "hints");
+    for (let level = 0; level <= hintPart.maxLevel!; level += 1) {
+      for (const hint of pressing) assert.ok(hintPart.render(level).includes(opportunityLine(hint)), `level ${level}: ${hint.text.slice(0, 40)}`);
+    }
+  }
+});
+
 test("the worst house line takes one place, and a drawn farm line still survives at level 0", () => {
   // Call 1 of the recorded light need: the house line, armour, craftable and four farm hints of 230 characters at the worst.
   const worst = goalWorst();
@@ -649,6 +680,43 @@ test("a withheld dig's reason is on the options line at both shrink levels, befo
   assert.ok(withheld.view.hidden.includes(`${SHELTER_OPTION_LABEL}: ${reason}`));
 });
 
+// Spec D1: a hidden go-back trip is told under Not listed; a pick of it is answered with a pointer to that clause, not the reason twice.
+test("a hidden go back is told under Not listed, and a pick of it is asked again with a pointer to that clause", () => {
+  const tried = nightSituation({ noHome: true });
+  const reason = "already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time in the last 20 game minutes, the last 0.7 game min ago";
+  const hidden = { ...tried, view: { ...tried.view, notRecover: reason } };
+  const optionsLine = (situation: typeof tried, level: number): string => situationEventPart(situation).render(level).split("\n").find((line) => line.startsWith("- What you can do now"))!;
+  for (const level of [0, 1]) {
+    assert.ok(optionsLine(hidden, level).includes(` Not listed: go back for your things: ${reason}. Any other answer stops the running step at a safe place first.`), `level ${level}: ${optionsLine(hidden, level)}`);
+    assert.doesNotMatch(situationEventPart(tried).render(level), /Not listed/u);
+  }
+  const pickedTrip = { ...hidden, refused: { pick: '{"skill":"recover_items"}', reason: `go back for your things: ${reason}` } };
+  const askedAgain = optionsLine(pickedTrip, 0);
+  assert.ok(askedAgain.includes(' Your last answer {"skill":"recover_items"} was not offered: see "Not listed" above. Choose one of the options listed above.'), askedAgain);
+  assert.equal(askedAgain.split(reason).length - 1, 1, "the reason is printed once, under Not listed");
+  const pickedDig = { ...hidden, refused: { pick: SHELTER_FORM, reason: `${SHELTER_OPTION_LABEL}: no ground near here` } };
+  assert.ok(optionsLine(pickedDig, 0).includes(` Your last answer ${SHELTER_FORM} was not offered: ${SHELTER_OPTION_LABEL}: no ground near here. Choose one of the options listed above.`), "another hidden step keeps its reason");
+  // No hidden go back (no `notRecover`): a pick of the hidden step prints its reason, as before.
+  const pickedNothingLost = { ...tried, refused: { pick: '{"skill":"recover_items"}', reason: "go back for your things: you lost nothing" } };
+  assert.ok(optionsLine(pickedNothingLost, 0).includes(' Your last answer {"skill":"recover_items"} was not offered: go back for your things: you lost nothing. Choose one of the options listed above.'), "no Not listed clause: the reason is printed");
+});
+
+// The budget's room for a hidden go back (plan 2026-12-24-r64-words-and-measures T1): the trip deaths go before the facts line.
+test("a prompt over budget leaves the trip deaths out of the hidden go back's reason before it cuts the facts line", () => {
+  const tried = nightSituation({ noHome: true });
+  const notRecoverShort = "already tried from here with the same things; it is offered again when where you stand or what you carry changes";
+  const notRecover = `${notRecoverShort}; you died during or within 10 min after 1 of your 1 trip for lost things in the last 30 min`;
+  const part = situationEventPart({ ...tried, view: { ...tried.view, notRecover, notRecoverShort } });
+  const factsCut = situationEventPart({ ...tried, view: { ...tried.view, notRecover: notRecoverShort } }).render(1);
+  assert.equal(part.maxLevel, 2);
+  assert.ok(part.render(0).includes(` Not listed: go back for your things: ${notRecover}.`), part.render(0));
+  assert.equal(part.render(1), part.render(0).replace(notRecover, notRecoverShort), "level 1 changes the reason only");
+  assert.equal(part.render(2), factsCut);
+  assert.notEqual(part.render(2), part.render(1), "level 2 cuts the facts");
+  assert.equal(part.label?.(1), "situation-event: trip deaths left out of Not listed");
+  assert.equal(part.label?.(2), situationEventPart(tried).label?.(1), "level 2 is named as the facts cut");
+});
+
 test("a hit's options line says the model may add a say line; no other situation's line and no ordinary work prompt says it", () => {
   const sayLine = 'You may add "say": one short chat line, spoken now.';
   for (const level of [0, 1]) {
@@ -667,7 +735,10 @@ test("a later call of a hit's work offers no say sentence: its line would be spo
 test("worst situation keeps all four options for the budget ledger", () => {
   const options = situationWorst().view.options;
   assert.equal(options[0]?.form, '{"done":"carry on"}');
-  assert.deepEqual(options.slice(1).map((o) => o.label), ["go home", "dig an emergency shelter here", "go back for your things"]);
+  assert.deepEqual(options.slice(1, 3).map((o) => o.label), ["go home", "dig an emergency shelter here"]);
+  // The go-back label is the longest one (its trip part is the worst case the budget is measured on, `prompt-budget.ts`).
+  assert.ok(options[3]?.label.startsWith("go back for your things (you lost 999 items there"), options[3]?.label);
+  assert.ok(options[3]?.label.includes("you died during or within 10 min after 8 of your 8 trips for lost things in the last 30 min"), options[3]?.label);
 });
 
 test("the worst respawn menu keeps the fight reflex option with its stance and fights", () => {
@@ -938,4 +1009,14 @@ test("the room part follows the places and is shed first; no room line, no part 
   assert.equal(withRoom[withRoom.findIndex((candidate) => candidate.key === "places") + 1]?.key, "room");
   assert.equal(part(withRoom, "room").render(0), `- Room: ${ROOM}.`);
   assert.equal(workParts(workP50()).some((candidate) => candidate.key === "room"), false, "no room line: no part");
+});
+
+test("a step's trade hint reads after its detail in the step lines, and is cut with it", () => {
+  const failed: StepRecord = { step: "get 3 oak_log", outcome: "failed", detail: "[NAVIGATION_FAILED] no way to the oak logs" };
+  const hinted: StepRecord = { ...failed, hint: "trading may get oak_log instead" };
+  const whole = "[NAVIGATION_FAILED] no way to the oak logs; trading may get oak_log instead";
+  assert.deepEqual(describeStepLines([failed], Infinity), ["1. get 3 oak_log -> failed: [NAVIGATION_FAILED] no way to the oak logs"]);
+  assert.deepEqual(describeStepLines([hinted], Infinity), [`1. get 3 oak_log -> failed: ${whole}`]);
+  // Three steps: the oldest is cut to 20 characters with its hint, the last two are whole.
+  assert.deepEqual(describeStepLines([hinted, failed, failed], 20)[0], `1. get 3 oak_log -> failed: ${cut(whole, 20)}`);
 });

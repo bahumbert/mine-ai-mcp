@@ -17,6 +17,15 @@ function procFields(pid: number): string[] {
   return stat === "" ? [] : stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
 }
 
+/**
+ * Whether every thread of the process has exited (`num_threads`, stat field 20), not only its first one, whose state the
+ * `Z` is: until the last has, the process keeps its descriptors (a flock stays held) and its children keep it as parent (2026-12-24).
+ */
+function hasExited(pid: number): boolean {
+  const fields = procFields(pid);
+  return fields.length === 0 || (fields[0] === "Z" && fields[17] === "1");
+}
+
 /** Empty until an atomic checkpoint is published, or after a proc file disappears. */
 function readText(path: string, read: (file: string) => string = file => readFileSync(file, "utf8")): string {
   try {
@@ -308,9 +317,9 @@ test("a queued run with an unreaped dead requester starts nothing and frees the 
   let waiter: number | undefined;
   await waitUntil(() => (waiter = queuedFlock(requester)) !== undefined, "the requesting process's flock waiter", CHECKPOINT_MS);
   signal(requester, "SIGKILL");
-  await waitUntil(() => procFields(requester)[0] === "Z", "the unreaped requester", CHECKPOINT_MS);
+  await waitUntil(() => hasExited(requester), "the unreaped requester", CHECKPOINT_MS);
   signal(holder, "SIGTERM");
-  await waitUntil(() => procFields(waiter!)[0] === "Z" || !existsSync(`/proc/${waiter}`), "the queued waiter to exit", DRAIN_MS);
+  await waitUntil(() => hasExited(waiter!), "the queued waiter to exit", DRAIN_MS);
   expect(existsSync(join(fixture.dir, "started"))).toBe(false);
   expect(readText(fixture.err)).toContain("the run that asked for the slot is gone, nothing run");
   await waitUntil(() => lockStatus(fixture) === 0, "the freed lock", DRAIN_MS);

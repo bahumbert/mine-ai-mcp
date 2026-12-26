@@ -7,6 +7,8 @@ export type PlotKind = "home" | "farm" | "pen";
 
 /** Side of each plot on x and z, odd so that every plot has a middle block (ADR-035). */
 export const PLOT_SIDE: Readonly<Record<PlotKind, number>> = { home: 21, farm: 13, pen: 15 };
+/** Side of a small home's plot (owner 2026-12-24, spec D7): the first house gets 9 x 9 round its door, not 21 x 21. */
+export const SMALL_HOME_PLOT_SIDE = 9;
 /** Rows of a plot below and above its centre's row (the door, the water, the pen's middle). */
 export const PLOT_BELOW = 4;
 export const PLOT_ABOVE = 10;
@@ -43,6 +45,8 @@ export interface PlotAsk {
   readonly owner: string;
   readonly kind: PlotKind;
   readonly centre: PlotCentre;
+  /** A home only: its plot is `SMALL_HOME_PLOT_SIDE` square, not the home's full side. */
+  readonly small?: true;
 }
 
 export type PlotDecision =
@@ -57,9 +61,18 @@ export function plotHalf(kind: PlotKind): number {
   return (PLOT_SIDE[kind] - 1) / 2;
 }
 
-/** The box a plot of `kind` covers around its centre: its side on x and z, PLOT_BELOW and PLOT_ABOVE rows on y. */
-export function plotBox(kind: PlotKind, centre: PlotCentre): PlotBox {
-  const half = plotHalf(kind);
+/** A stored plot's own reach from its centre column, read from its box (a small home's 4, a normal home's 10). */
+export function plotHalfOf(row: Pick<PlotBox, "min" | "max">): number {
+  return (row.max.x - row.min.x) / 2;
+}
+
+/**
+ * The box a plot of `kind` covers around its centre: its side on x and z, PLOT_BELOW and PLOT_ABOVE rows on y. `small`:
+ * a home's 9 x 9 plot (SMALL_HOME_PLOT_SIDE); only a home can be small.
+ */
+export function plotBox(kind: PlotKind, centre: PlotCentre, small?: true): PlotBox {
+  if (small === true && kind !== "home") throw new Error("Only a home plot can be small.");
+  const half = small === true ? (SMALL_HOME_PLOT_SIDE - 1) / 2 : plotHalf(kind);
   return {
     min: { x: centre.x - half, y: centre.y - PLOT_BELOW, z: centre.z - half },
     max: { x: centre.x + half, y: centre.y + PLOT_ABOVE, z: centre.z + half },
@@ -140,7 +153,7 @@ function isTouchablePlot(row: LandRow, ask: PlotAsk): boolean {
 export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision {
   const existing = rows.find((row) => isSamePlot(row, ask));
   if (existing !== undefined) return { kind: "existing", row: existing };
-  const askBox = plotBox(ask.kind, ask.centre);
+  const askBox = plotBox(ask.kind, ask.centre, ask.small);
   const blocking = rows.find(
     (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner) && plotGap(row, askBox) === -1,
   );

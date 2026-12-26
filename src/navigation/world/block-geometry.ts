@@ -419,12 +419,35 @@ function standsOnDryGroundWith(read: WorldView["blockAt"], feet: BlockPosition, 
     isSafeSupport(support);
 }
 
+/**
+ * Whether the block at this cell stands free in open air: nothing solid or liquid beside it at its own height.
+ * Digging straight down is switched off for fear of dropping into a cave, which starts where the ground does; a
+ * column with air on all four sides (a pillar top) is not ground, and without this rule it has no way down but a
+ * long placed staircase (live 2026-10-10: Tom, a 21 block pillar, no path for a whole run). Unloaded cells count
+ * as solid: nothing is known about them.
+ */
+export function standsFree(blockAt: WorldView["blockAt"], x: number, y: number, z: number): boolean {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    const side = blockAt(x + dx, y, z + dz);
+    if (side.kind !== "loaded" || !isPassable(side) || side.traits.liquid !== null) return false;
+  }
+  return true;
+}
+
 export function isFalling(block: BlockObservation): boolean {
   return (block.bits & TRAIT_FALLING) !== 0;
 }
 
 export function isClimbable(block: BlockObservation): boolean {
   return (block.bits & TRAIT_CLIMBABLE) !== 0;
+}
+
+/**
+ * A door or fence gate with a collision box: open or shut, it takes part of its cell's width or all of it. An open fence
+ * gate has no box. Iron doors and trapdoors are never `openable` (`mineflayer/world.ts`).
+ */
+export function isOpenablePanel(block: BlockObservation): boolean {
+  return block.kind === "loaded" && block.traits.openable && block.collisionShapes.length > 0;
 }
 
 export function isThin(block: BlockObservation): boolean {

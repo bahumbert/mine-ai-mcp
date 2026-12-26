@@ -30,6 +30,11 @@ test("a proposal takes the partner's earlier gives and remembers them; they go b
   ledgers.tradeEnded(cancelTrade(proposed, t0 + 2 * SEC, "replaced"), t0 + 2 * SEC);
   assert.equal(ledgers.carriedOver(proposed.id), undefined);
   assert.deepEqual(ledgers.earlier.givesTo("Owner", t0 + 3 * SEC), [{ item: "cobblestone", count: 20 }]);
+  const unpayable = proposeTrade({ ...deal, partner: "Bruno" });
+  ledgers.earlier.gave("Bruno", "cobblestone", 5, t0);
+  await ledgers.claimEarlier(unpayable, at(t0 + SEC), []);
+  ledgers.tradeEnded({ ...cancelTrade(unpayable, t0 + 2 * SEC, "x"), agreedAt: t0 + 2 * SEC }, t0 + 2 * SEC);
+  assert.deepEqual(ledgers.earlier.givesTo("Bruno", t0 + 3 * SEC), [{ item: "cobblestone", count: 5 }], "agreed and over in one moment: never stood");
   const agreedLater = proposeTrade({ ...deal, partner: "Theo" });
   ledgers.earlier.gave("Theo", "cobblestone", 5, t0 + 4 * SEC);
   await ledgers.claimEarlier(agreedLater, at(t0 + 5 * SEC), []);

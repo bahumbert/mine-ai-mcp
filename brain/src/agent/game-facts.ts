@@ -8,6 +8,7 @@ import { penBill, carriedParts, type PenBill } from "../building/pen-parts.ts";
 import { animalMobs } from "../animals-nearby.ts";
 import { breedChoice, openNeeds, penClause, usesOf, type MobDrops } from "../animal-uses.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { FixedGameData } from "../gathering/fixed-game-data.ts";
 import { bedNeedFires, type BedSources } from "../caring-finders.ts";
 import { bedSources } from "../caring.ts";
 import { foodWay, obtainedBy, type FoodWay } from "../gathering/how-to-get.ts";
@@ -103,7 +104,8 @@ export class GameFacts {
   /** `foodWay` answers by food and the sorted names of the carried items (a new item carried reads again); a failed read is not kept. */
   private readonly foodWays = new Map<string, FoodWay>();
 
-  constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly ranch: () => RanchFacts = () => ({ home: null, pens: [], places: [], self: "" })) {}
+  /** `data`: the recipes and drops no world changes, one for every character of the process (`main.ts`). */
+  constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly ranch: () => RanchFacts = () => ({ home: null, pens: [], places: [], self: "" }), readonly data: FixedGameData = new FixedGameData()) {}
 
   /**
    * The pen a bring of this kind uses (`penForStep`), left out when that pen is for another kind and does not hold this kind:
@@ -357,7 +359,7 @@ export class GameFacts {
       if (activity === undefined) {
         const how = await obtainedBy(this.runtime, item);
         activity = how.way === "gather"
-          ? gatheringActivity(how.block, { tags: await this.tagsOf([how.block]), hostile: new Set(), foods: this.foods })
+          ? gatheringActivity(how.block, { tags: await this.tagsOf([how.block]) })
           : how.way === "craft" || how.way === "smelt" ? "crafting" : how.way === "farm" ? "farming" : how.way === "hunt" ? "hunting" : null;
         itemActivities.set(item, activity);
       }

@@ -20,8 +20,10 @@ import { silentTelemetry, type TelemetrySink } from "../telemetry/index.js";
 import type { BlockPosition, WorldView } from "../world/world.js";
 import { NavigationRun, type RunContext } from "./navigation-run.js";
 import { createRunScopedBot } from "./run-scoped-bot.js";
+import type { RouteCarry } from "./route-carry.js";
 import type { NavigationOutcome, NavigationStatus } from "./outcome.js";
 import type {
+  HurtingDropRetry,
   NavigationArrival,
   NavigationArrivalResult,
   NavigationCalculationFailureEvent,
@@ -69,9 +71,9 @@ export interface NavigationRequest {
   /**
    * The run's costly last resorts: after an escape's ordinary searches fail, one surviving dry fall per segment, and beside
    * farmland one landing on it, unless disabled. A function is read when one would arm, so a caller can decide from the
-   * state its first searches left.
+   * state its first searches left; it is given the failure's `held` (`process-events.ts` `isHeld`).
    */
-  readonly hurtingDropRetry?: boolean | (() => boolean);
+  readonly hurtingDropRetry?: boolean | HurtingDropRetry;
   /** Stops the run; the abort reason becomes the stopped outcome's reason. */
   readonly signal?: AbortSignal;
   /** Search budget used while the bot is waiting for its first route or a replan. */
@@ -103,6 +105,11 @@ export interface NavigationRequest {
    * the ones it cannot.
    */
   readonly closeLeftOpen?: false;
+  /**
+   * A holder the caller shares across the runs of one attempt: a run stopped with a route committed leaves it there, and the
+   * next walks what is left of it without a search when `takeCarried` allows. Absent, every run searches.
+   */
+  readonly routeCarry?: RouteCarry;
 }
 
 export interface NavigationHandle {

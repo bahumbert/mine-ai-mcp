@@ -33,7 +33,8 @@ function house(): Record<string, FakeCell> {
 }
 
 const SIGN = new Vec3(1, 1, -1);
-const HOUSE_BOX = { min: { x: -2, y: 0, z: 0 }, max: { x: 2, y: 4, z: 4 } };
+/** The house's box: its walls united with the 9 x 9 plot on its door (sign-claim.ts `claimOfSign`). */
+const HOUSE_BOX = { min: { x: -4, y: -3, z: -4 }, max: { x: 4, y: 11, z: 4 } };
 
 interface Watched {
   readonly harness: FakeHarness;
@@ -57,9 +58,9 @@ interface Watched {
 }
 
 /** A bot at (10,1,-10) on stone with the plan's house; the watch on injected clocks, its lines collected. */
-function watched(t: TestContext, options: Partial<FakeBotOptions> & { settings?: SignSettings; memory?: (data: SqlBotData, bot: string) => SignMemory } = {}): Watched {
+function watched(t: TestContext, options: Partial<FakeBotOptions> & { settings?: SignSettings; memory?: (data: SqlBotData, bot: string) => SignMemory; data?: SqlBotData } = {}): Watched {
   const harness = createFakeBot({ position: new Vec3(10, 1, -10), groundY: 0, ...options, cells: { ...house(), ...options.cells } });
-  const data = temporaryBotData({ closeAfter: t });
+  const data = options.data ?? temporaryBotData({ closeAfter: t });
   const memory = (options.memory ?? ((store, bot) => new SignMemory(store, bot)))(data, harness.bot.username);
   const logs: string[] = [];
   const wall = { at: START };
@@ -379,6 +380,87 @@ test("walls removed turn the claim into an area at the refresh", async (t) => {
   w.wall.at = minutes(11);
   (await w.scan());
   assert.equal(w.claims()[0]?.kind, "area");
+});
+
+const ROOF_HOLE = { "0,4,2": "air" };
+
+test("an area claim becomes the house at the next scan once its roof hole is filled, owner and claimed_at kept", async (t) => {
+  const w = watched(t, { cells: ROOF_HOLE });
+  w.putSign(SIGN, ["Tom", "", "", ""]);
+  (await w.scan());
+  assert.equal(w.claims()[0]?.kind, "area", "the open house is an area");
+  const claimedAt = (data: SqlBotData) => data.read("SELECT claimed_at AS claimedAt FROM observed_claims") as { claimedAt: string }[];
+  const before = claimedAt(w.data);
+  w.harness.world.setCell(new Vec3(0, 4, 2), "oak_planks");
+  w.wall.at = minutes(1);
+  const report = await w.scan();
+  assert.deepEqual({ written: report.written, claims: report.claims }, { written: 1, claims: 1 });
+  assert.deepEqual(w.claims(), [{ key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 }]);
+  assert.deepEqual(w.memory.others("overworld").map(({ min, max }) => ({ min, max })), [HOUSE_BOX]);
+  assert.deepEqual(claimedAt(w.data), before, "claimed_at is the first claim's");
+});
+
+test("an area claim stays while its house is open or partly unloaded, and is the house once the hole is filled", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const open = watched(t, { data, cells: ROOF_HOLE });
+  open.putSign(SIGN, ["Tom", "", "", ""]);
+  (await open.scan());
+  const area = open.memory.others("overworld").map(({ min, max }) => ({ min, max }));
+  open.wall.at = minutes(1);
+  const still = await open.scan();
+  assert.deepEqual({ written: still.written, claims: still.claims }, { written: 0, claims: 1 }, "the open house: no write");
+  assert.deepEqual(open.memory.others("overworld").map(({ min, max }) => ({ min, max })), area, "same box");
+  // A bot whose chunk west of the house is not loaded: the room cannot be closed, so the area is not rewritten.
+  const partly = watched(t, { data, cells: ROOF_HOLE, loadedColumns: [[0, 0], [0, -1]] });
+  partly.putSign(SIGN, ["Tom", "", "", ""]);
+  partly.wall.at = minutes(2);
+  const unloaded = await partly.scan();
+  assert.deepEqual({ written: unloaded.written, pending: partly.claims()[0]?.pending }, { written: 0, pending: 0 }, "part unloaded: no write, not pending");
+  // Loaded again, the hole filled: the next scan makes it the house.
+  const whole = watched(t, { data });
+  whole.putSign(SIGN, ["Tom", "", "", ""]);
+  whole.wall.at = minutes(3);
+  const closed = await whole.scan();
+  assert.deepEqual({ written: closed.written }, { written: 1 });
+  assert.deepEqual(whole.claims(), [{ key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 }]);
+});
+
+test("an area claim whose door is removed before the refresh is dropped, the sign kept", async (t) => {
+  const w = watched(t, { cells: ROOF_HOLE });
+  w.putSign(SIGN, ["Tom", "", "", ""]);
+  (await w.scan());
+  assert.equal(w.claims()[0]?.kind, "area");
+  w.harness.world.setCell(new Vec3(0, 1, 0), "air");
+  w.harness.world.setCell(new Vec3(0, 2, 0), "air");
+  w.wall.at = minutes(1);
+  (await w.scan());
+  assert.equal(w.signs().length, 1, "the sign stays");
+  assert.deepEqual(w.claims(), []);
+});
+
+test("an area claim takes the new owner when read_signs wrote the row first", async (t) => {
+  const w = watched(t, { cells: ROOF_HOLE });
+  w.putSign(SIGN, ["Tom", "", "", ""]);
+  (await w.scan());
+  assert.equal(w.claims()[0]?.kind, "area");
+  w.putSign(SIGN, ["Ann", "", "", ""]);
+  readSignsWrites(w, ["Ann", "", "", ""], minutes(1));
+  w.wall.at = minutes(2);
+  const report = await w.scan();
+  assert.deepEqual({ written: report.written, owners: w.claims().map((claim) => claim.owner) }, { written: 1, owners: ["Ann"] });
+});
+
+test("a pending area claim is no longer pending once its chunk is loaded, the house still open", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const partly = watched(t, { data, cells: ROOF_HOLE, loadedColumns: [[0, 0], [0, -1]] });
+  partly.putSign(SIGN, ["Tom", "", "", ""]);
+  (await partly.scan());
+  assert.deepEqual(partly.claims().map((claim) => claim.pending), [1]);
+  const whole = watched(t, { data, cells: ROOF_HOLE });
+  whole.putSign(SIGN, ["Tom", "", "", ""]);
+  whole.wall.at = minutes(1);
+  (await whole.scan());
+  assert.deepEqual(whole.claims().map((claim) => [claim.kind, claim.pending]), [["area", 0]]);
 });
 
 test("a pending claim is recomputed at the next sighting", async (t) => {

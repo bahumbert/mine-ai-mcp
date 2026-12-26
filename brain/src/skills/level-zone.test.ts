@@ -185,6 +185,109 @@ test("a shovel that breaks with no digging left in the level is not made again, 
   assert.deepEqual(runtime.submitted.filter((call) => call.tool === "build_structure" || call.tool === "craft_item").map(describeCall), ["build_structure", "build_structure", "build_structure"]);
 });
 
+test("a tool lost in a layer that succeeded is made again before the next layer", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "oak_planks", count: 8 }, { name: "crafting_table", count: 1 }] };
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  // Two dig layers: the first is above the level (dug first), the second is at it.
+  runtime.world.set("4,65,3", "grass_block");
+  runtime.world.set("4,64,3", "grass_block");
+  // The first layer succeeds, its answer says the shovel wore out after the goal.
+  runtime.succeedNext.build_structure = { result: { afterGoal: "[TOOL_TIER_LOST] wooden_shovel was lost at 4,65,3; family: shovel; no shovel remains." }, effect: () => runtime.addItem("wooden_shovel", -1) };
+  const toolsLost = new Set<string>();
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], toolsLost }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const calls = runtime.submitted.filter((call) => call.tool === "build_structure" || call.tool === "craft_item").map(describeCall);
+  // The layer above is built once, its shovel is made again, then the layer at the level is built: no layer is built twice.
+  assert.deepEqual(calls, ["build_structure", "craft wooden_shovel at table", "craft oak_planks at table", "build_structure"], calls.join(" | "));
+  assert.deepEqual([...toolsLost], [], "a remade class is not left lost");
+});
+
+test("a tool lost after the last layer's goal, with no digging after it, is not made again", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "oak_planks", count: 8 }, { name: "crafting_table", count: 1 }] };
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  runtime.world.set("4,64,3", "grass_block");
+  runtime.succeedNext.build_structure = { result: { afterGoal: "[TOOL_TIER_LOST] wooden_shovel was lost at 4,64,3; family: shovel; no shovel remains." }, effect: () => runtime.addItem("wooden_shovel", -1) };
+  const toolsLost = new Set<string>();
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], toolsLost }));
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 (x 2..6, z 2..5) at y 64: dug 1, filled 0" });
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "build_structure" || call.tool === "craft_item").map(describeCall), ["build_structure"]);
+  assert.deepEqual([...toolsLost], ["shovel"], "the class with no digging after it is noted as lost");
+});
+
+test("a tool lost after a layer's goal whose remake fails ends the leveling with both texts", async () => {
+  const runtime = new FakeRuntime();
+  // The shovel has its recipe, but no planks or sticks are carried and no log is in reach: the remake fails.
+  runtime.recipes = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+  runtime.failures.collect_block = "[NO_LOADED_MATCHING_TARGETS] Observed 0 loaded oak_log blocks.";
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "crafting_table", count: 1 }] };
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  runtime.world.set("4,65,3", "grass_block");
+  runtime.world.set("4,64,3", "grass_block");
+  runtime.succeedNext.build_structure = { result: { afterGoal: "[TOOL_TIER_LOST] wooden_shovel was lost at 4,65,3; family: shovel; no shovel remains." }, effect: () => runtime.addItem("wooden_shovel", -1) };
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [] }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.ok(result.detail.startsWith("leveling stopped at 1/2: [TOOL_TIER_LOST] wooden_shovel was lost at 4,65,3; family: shovel; no shovel remains.; "), result.detail);
+  assert.ok(result.detail.includes("making a new wooden_shovel failed"), result.detail);
+});
+
+test("a seventh tool loss, in the last layer's answer with no digging after it, ends done", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "oak_planks", count: 40 }, { name: "crafting_table", count: 1 }] };
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  // Seven dig layers, one grass cell each: y 70 (first) down to y 64 (last).
+  for (let y = 64; y <= 70; y += 1) runtime.world.set(`4,${y},3`, "grass_block");
+  // Six losses on the first layer's attempts (each counted, each shovel made again), then that layer goes through.
+  const lose = (left: number): void => {
+    runtime.failNext.build_structure = { error: "[TOOL_TIER_LOST] wooden_shovel was lost at 4,70,3; family: shovel; no shovel remains.", status: "partial", effect: () => { runtime.addItem("wooden_shovel", -1); if (left > 1) lose(left - 1); } };
+  };
+  lose(6);
+  // Seven layers succeed in turn (y 70 down to 64); the last one (y 64) is the seventh loss, in its answer's afterGoal:
+  // nothing is dug after it, so it is not made again.
+  const pass = (left: number): void => {
+    runtime.succeedNext.build_structure = left > 1
+      ? { result: {}, effect: () => pass(left - 1) }
+      : { result: { afterGoal: "[TOOL_TIER_LOST] wooden_shovel was lost at 4,64,3; family: shovel; no shovel remains." }, effect: () => runtime.addItem("wooden_shovel", -1) };
+  };
+  pass(7);
+  const toolsLost = new Set<string>();
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], toolsLost }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  // Six failed attempts on the first layer, then seven answers: 13 builds, so the seventh loss was read from the last one.
+  assert.equal(builds(runtime).length, 13);
+  assert.equal(runtime.succeedNext.build_structure, undefined, "every queued success was used");
+  assert.deepEqual([...toolsLost], ["shovel"], "the last loss had no digging after it: noted, not made again");
+});
+
+test("a tool lost in a layer and a stop during its remake ends stopped, with the layer not built again", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "oak_planks", count: 8 }, { name: "crafting_table", count: 1 }] };
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  runtime.world.set("4,65,3", "grass_block");
+  runtime.world.set("4,64,3", "grass_block");
+  runtime.succeedNext.build_structure = { result: { afterGoal: "[TOOL_TIER_LOST] wooden_shovel was lost at 4,65,3; family: shovel; no shovel remains." }, effect: () => runtime.addItem("wooden_shovel", -1) };
+  const stop = new AbortController();
+  runtime.succeedNext.craft_item = { result: {}, effect: () => stop.abort() };
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], signal: stop.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+  assert.equal(builds(runtime).length, 1, "the layer at the level is not reached");
+});
+
 test("the dirt a level's holes lack is fetched with its purpose on each progress line, a string purpose kept whole", async () => {
   const runtime = new FakeRuntime();
   // Two grass cells dug give two dirt; three holes need three: the fill fetches the one missing (a string purpose, T5 guard).

@@ -76,7 +76,7 @@ export const engineSettingsSchema = z.strictObject({
   safety: z.strictObject({
     untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
   }).prefault({}),
-  /** Conversations with the characters and players in talk range (spec 2026-10-18-conversations-design). */
+  /** Conversations with the characters and players (spec 2026-10-18-conversations-design): players in talk range, our bots at any distance when words carry to them (`words-carry.ts`). */
   conversation: z.strictObject({
     /** Seconds between two checks for an opening. */
     checkEverySeconds: z.number().int().min(1).max(3_600).default(30),
@@ -86,16 +86,16 @@ export const engineSettingsSchema = z.strictObject({
     maxLines: z.number().int().min(2).max(500).default(24),
     /** Minutes after which the conversation is wound up. */
     maxMinutes: z.number().min(1).max(240).default(6),
-    /** A member out of talk range this long leaves the conversation. */
+    /** A member out of talk range this long leaves the conversation; never one of our bots words carry to, once it spoke or her opening spoke to it. */
     outOfRangeSeconds: z.number().int().min(1).max(3_600).default(20),
-    /** No line from anyone this long ends the conversation. */
+    /** No line from anyone this long ends the conversation; also how long a partner bot whose talk we closed must stay quiet before its next line may open one. */
     silenceSeconds: z.number().int().min(1).max(3_600).default(60),
     /** In a group, a line naming nobody is answered after a random wait between these two ms values. */
     groupReplyJitterMs: z.tuple([z.number().int().min(0).max(30_000), z.number().int().min(0).max(30_000)])
       .refine(([from, to]) => from <= to, "the first value must not exceed the second").default([1_000, 4_000]),
-    /** A conversation opens between characters at most this many blocks apart (Manhattan). */
+    /** Near enough, in blocks (Manhattan): a chance conversation opens with those (else with the nearest of our bots words carry to); a deliberate one walks or waits to within it, unless held from where she stands. */
     openingDistance: z.number().int().min(1).max(512).default(16),
-    /** Vanilla servers (no localized chat): the distance a member may stay at (Manhattan). */
+    /** Vanilla servers (no localized chat): the distance a member may stay at in a talk (Manhattan); a bot of ours that spoke or was spoken to stays at any. */
     stayingDistance: z.number().int().min(1).max(512).default(32),
     /** The most lines of one conversation its gist reads (its last ones when it ran longer). */
     gistLines: z.number().int().min(12).max(200).default(60),

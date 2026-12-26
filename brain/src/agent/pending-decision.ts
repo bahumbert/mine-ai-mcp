@@ -4,7 +4,8 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import type { LastDeath } from "../last-death.ts";
 import type { KnownPlace, WorkInput } from "../mind.ts";
-import type { BotSnapshot, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import type { OwedItem } from "../relations/items.ts";
+import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SituationView } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { Work } from "./work.ts";
@@ -16,6 +17,10 @@ export interface DecisionsHost {
   farmOffered(): boolean;
   /** Others' sign claims at the last read (a situation is raised at once, so it reads none of its own). */
   claims(): readonly SignClaimFact[];
+  /** The carried kinds the small home's doorway is not shut with: the ones the shut-in step keeps back (`reservedKinds`). */
+  reservedKinds(snapshot: BotSnapshot): ReadonlySet<string>;
+  /** What agreed and held trades keep back: not counted for the doorway. */
+  owed(): readonly OwedItem[];
   /** The protected areas the shelter search keeps out of (the same the dig flow reads). */
   areas(): readonly ProtectedArea[];
   /** The attacker's relation line as the relations write it (spec D7); null without relations. */
@@ -36,6 +41,12 @@ export interface DecisionsHost {
   combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
   /** Whether a trip to this pile was tried from here with the same things carried (`FailedSteps.pileTried`): the respawn menu hides the offer then. */
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  /** How the bot's recent pile trips went (`FailedSteps.tripOutcomes`): the go-back offer's label names them; absent: none. */
+  readonly tripOutcomes?: (snapshot: BotSnapshot) => { readonly trips: number; readonly died: number };
+  /** Whether a shut-in of the small home failed this night (`FailedSteps.homeShutInFailed`): the plain dig is offered beside it. */
+  readonly shutInFailed?: (snapshot: BotSnapshot) => boolean;
+  /** Whether the small home's door hangs, as a read found it, to be written so (`markHomeHung`). */
+  readonly homeHung?: (door: Position, dimension: string, hung: boolean) => void;
 }
 
 export interface PendingDecision {

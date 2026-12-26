@@ -67,8 +67,9 @@ export const WORD_SETTINGS = {
     byDefault: "approachable", min: 0, max: 1,
     words: {
       solitary: { number: 0.05, phrase: "keeps to oneself" },
-      reserved: { number: 0.15, phrase: "reserved" },
-      approachable: { number: 0.3, phrase: null },
+      // The default is 0.15, half of what it was: chance talks took 72 % of talk's model time (plan 2026-12-25-vg1-talk Task 1). `reserved` stays below it.
+      reserved: { number: 0.1, phrase: "reserved" },
+      approachable: { number: 0.15, phrase: null },
       talkative: { number: 0.5, phrase: "talkative" },
       gregarious: { number: 0.75, phrase: "loves company" },
     },

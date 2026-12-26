@@ -63,8 +63,8 @@ for (const rate of [20, 10]) {
     const first = navigator.startRun({ goal: exactBlockGoal({ x: 1, y: 63, z: 0 }), policy });
     if (first.kind !== "started") assert.fail("busy");
     const firstOutcome = await clock.settle(first.handle.outcome, 60_000);
-    if (firstOutcome.kind !== "failed") assert.fail(`the first run should fail in its doorway, got ${firstOutcome.kind}`);
-    assert.equal(firstOutcome.failure.kind, "restoration_incomplete", "the first run ends in its doorway, unable to close the gate");
+    if (firstOutcome.kind !== "completed") assert.fail(`the first run reaches its goal in the doorway, got ${firstOutcome.kind}`);
+    assert.deepEqual(firstOutcome.evidence.unrestoredPassages.map(({ observation }) => observation), ["The bot still occupies the doorway."], "the run reads arrived and names the doorway it left open");
     assert.equal(doorOpen(world), true, "the first run left the gate open");
 
     bot.current = observation(-1, 63, 0);
@@ -76,6 +76,37 @@ for (const rate of [20, 10]) {
     assert.deepEqual(outcome.evidence.unrestoredPassages, [], "the next run left no passage unrestored");
     assert.equal(doorOpen(world), false, "the gate is closed in the world");
     assert.equal(navigator.active, null);
+  });
+
+  test(`an entity standing in the doorway the bot has passed: the run reads arrived with the door open, and the next run shuts it, at ${rate} tps`, async () => {
+    const { clock, world, bot, navigator, policy } = startDoorNavigation(rate);
+    using _timers = clock.install();
+    // A wall two high either side of the door, so the door is the only way through.
+    for (let z = -5; z <= 5; z += 1) if (z !== 0) for (const y of [63, 64]) world.load({ x: 1, y, z }, { stateId: 1 });
+    let entityInDoorway = true;
+    const observed = bot.observe.bind(bot);
+    // Once the feet stand at x 2 or more, a 0.6 by 1.8 entity stands in the doorway cell (1,63,0).
+    bot.observe = () => {
+      const now = observed();
+      if (!entityInDoorway || now.position.x < 2) return now;
+      return { ...now, entities: new Map([[42, { id: 42, position: { x: 1.5, y: 63, z: 0.5 }, width: 0.6, height: 1.8 }]]) };
+    };
+    bot.current = observation(-1, 63, 0);
+    const first = navigator.startRun({ goal: exactBlockGoal({ x: 3, y: 63, z: 0 }), policy });
+    if (first.kind !== "started") assert.fail("busy");
+    const firstOutcome = await clock.settle(first.handle.outcome, 60_000);
+    if (firstOutcome.kind !== "completed") assert.fail(`the bot is past the entity: the goal is reached, got ${firstOutcome.kind}`);
+    assert.deepEqual(firstOutcome.evidence.unrestoredPassages.map(({ observation }) => observation), ["An entity occupies the doorway."]);
+    assert.equal(doorOpen(world), true, "the entity holds the door open");
+
+    entityInDoorway = false;
+    bot.current = observation(-1, 63, 0);
+    const second = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy });
+    if (second.kind !== "started") assert.fail("busy after the first run");
+    const outcome = await clock.settle(second.handle.outcome, 60_000);
+    assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.evidence.inheritedClosed, 1, "the next run closed the door the first run left open");
+    assert.equal(doorOpen(world), false, "the door is shut in the world");
   });
 
   test(`a run that asks not to close inherited gates leaves the gate open, and the next run still closes it, at ${rate} tps`, async () => {
@@ -229,8 +260,8 @@ for (const rate of [20, 10]) {
     const first = navigator.startRun({ goal: exactBlockGoal({ x: 1, y: 63, z: 0 }), policy, closeLeftOpen: false });
     if (first.kind !== "started") assert.fail("busy");
     const firstOutcome = await clock.settle(first.handle.outcome, 60_000);
-    if (firstOutcome.kind !== "failed") assert.fail(`the first run should fail in its doorway, got ${firstOutcome.kind}`);
-    assert.equal(firstOutcome.failure.kind, "restoration_incomplete", "the first run ends in its doorway, unable to close its own gate");
+    if (firstOutcome.kind !== "completed") assert.fail(`the first run reaches its goal in the doorway, got ${firstOutcome.kind}`);
+    assert.deepEqual(firstOutcome.evidence.unrestoredPassages.map(({ observation }) => observation), ["The bot still occupies the doorway."], "the run reads arrived and names the doorway it did not close");
     assert.equal(doorOpen(world), true, "the first run left the gate open");
     bot.current = observation(-1, 63, 0);
     const second = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy, closeLeftOpen: false });

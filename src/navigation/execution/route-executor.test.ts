@@ -183,6 +183,11 @@ test("hurting landing receipt survives airborne cancellation and restoration fai
 
 /** Let the executor's pending microtasks and immediates run. */
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** Lets event-loop turns pass until `done` holds, at most `limit` of them: a state that never comes is a `false`, not a hang. */
+async function untilTurns(done: () => boolean, limit: number): Promise<boolean> {
+  for (let turn = 0; turn < limit && !done(); turn++) await nextTurn();
+  return done();
+}
 const walkStep = (id: string, fromX: number, toX: number) =>
   movementStep("walk", { x: fromX, y: 63, z: 0 }, { x: toX, y: 63, z: 0 }, { id, expectedTicks: 4 });
 
@@ -237,7 +242,7 @@ class TickDrivenBot extends FakeNavigationBot {
       velocity,
       onGround: this.current.stance === "supported",
       isInWater: false,
-      climbing: false,
+      climbing: this.current.stance === "climbing",
       yaw: 0,
     };
   }
@@ -271,6 +276,11 @@ class TickDrivenBot extends FakeNavigationBot {
   tickAt(x: number, velocity: Position3 = STILL) {
     this.current = observation(x);
     this.nextVelocity = velocity;
+    for (const tick of [...this.ticks]) tick();
+  }
+  /** One physics tick with the body at cell `(x, y)` in `stance`: a vine hang is `climbing`, a landing `supported`. */
+  stanceAt(x: number, y: number, stance: NavigationObservation["stance"]) {
+    this.current = { ...observation(x, y), stance };
     for (const tick of [...this.ticks]) tick();
   }
   /** One physics tick with the body thrown airborne to `(x, y)` at `velocity`, as a hit would. */
@@ -555,6 +565,36 @@ test("one physics-tick subscription advances a complete movement-only route", as
   assert.equal(bot.ticks.size, 0);
   assert.equal(bot.ownedControlCount, 0);
   assert.deepEqual(bot.executions, [{ end: "continuous" }, { end: "settled" }]);
+});
+
+test("a walk that fell below its target after a vine hang is searched again from below and ends", async () => {
+  const world = flatWorld();
+  const bot = new TickDrivenBot();
+  bot.current = observation(0, 63, 0);
+  const started = createNavigator({ world, bot }).startRun({
+    goal: exactBlockGoal({ x: 1, y: 63, z: 0 }), policy: createMovementPolicy(),
+  });
+  assert.equal(started.kind, "started");
+  if (started.kind !== "started") return;
+  let outcome: string | undefined;
+  void started.handle.outcome.then((settled) => { outcome = settled.kind; });
+  assert.ok(await untilTurns(() => bot.lastIntent !== null, 500), "the walk got its first controls");
+  const beforeHang = bot.lastIntent;
+  bot.stanceAt(0, 63, "climbing"); // the walk hangs on a vine: the route still runs, with a new tick's controls
+  assert.notEqual(bot.lastIntent, beforeHang);
+  // The landing cell is air and the floor one block lower: the body fell out of the column.
+  world.load({ x: 0, y: 62, z: 0 }, { stateId: 0 });
+  world.load({ x: 0, y: 61, z: 0 }, { stateId: 1 });
+  bot.stanceAt(0, 62, "supported");
+  // The route is searched again from below: its new controller is prepared before the body moves on.
+  assert.ok(await untilTurns(() => bot.preparations >= 2 || outcome !== undefined, 500), "the route was planned again from below");
+  // Then the body reaches the target: the new route ends, with no control left owned.
+  for (let turn = 0; turn < 500 && outcome === undefined; turn++) {
+    bot.tickAt(1);
+    await nextTurn();
+  }
+  assert.equal(outcome, "completed");
+  assert.equal(bot.ownedControlCount, 0);
 });
 
 test("a step-up carries its sprint only into a walk, sprint or step-up the same way on", () => {

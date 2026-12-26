@@ -9,12 +9,13 @@ import { z } from "zod";
 import { liveBlockReader, standsOnDryGround } from "../../../src/navigation/index.ts";
 import { isInWater } from "../../../src/survival/perception/body.ts";
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
-import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
+import { waitForWorldAge } from "../../../src/world/world-age.ts";
 import { arenaPoint } from "../arena/params.ts";
 import type { ArenaFrame } from "../arena/frame.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { observeDeaths } from "./deaths.ts";
 import { flightEvents, setFlightPolicy, waitForNavigationStart } from "./evade-flight-policy.ts";
+import { giveEffect } from "./fixture-effect.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
 
 /** Resistance level 4 (amplifier 3): damage falls to a fifth, so a mob's hits do not end the measured evade by a death. */
@@ -170,19 +171,6 @@ export function pathMetrics(samples: readonly PathSample[], start: { x: number; 
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;
-
-async function waitUntil(context: ScenarioContext, until: () => boolean, what: string): Promise<void> {
-  const result = await waitForWorldAge(context.bot, SERVER_ANSWER_TICKS, { wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS, signal: context.signal, until });
-  if (result !== "until") throw new Error(`${what}: ${result}`);
-}
-
-/** An effect on the actor, read back before any mob exists: resistance keeps it alive through the measured evade. */
-async function giveEffect(context: ScenarioContext, name: string, amplifier: number): Promise<void> {
-  const { bot } = context;
-  bot.chat(`/effect give ${bot.username} minecraft:${name} 180 ${amplifier} true`);
-  await waitUntil(context, () => Object.values(bot.entity.effects).some((effect) =>
-    bot.registry.effects[effect.id]?.name?.toLowerCase() === name && effect.amplifier === amplifier), `${name} effect`);
-}
 
 function observePath(bot: Bot, mob: string, samples: PathSample[], startedAtMs: () => number) {
   let n = 0;

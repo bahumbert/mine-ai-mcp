@@ -1,7 +1,9 @@
 // The work tier's send-backs that a step or a `done` is sent back once per objective: a repeat of a step that just
 // succeeded, a `done` right after a part that goes on (plan 2026-12-10-order-completion T2), and a `done` on an order with
-// a part left (ticket #27).
-import type { StepRecord } from "./mind.ts";
+// a part left (ticket #27). And one sent back every time: an `explore` for what it cannot look for.
+import { knownByEarlierExplore } from "./chat-addressing.ts";
+import type { StepRecord, WorkInput } from "./mind.ts";
+import { SendBack } from "./model-ask.ts";
 
 /** The key of the once-per-objective send-back of a `done` right after a part (shares the `resent` set). */
 const DONE_AFTER_PART = "done after part";
@@ -17,6 +19,22 @@ export function repeatSendBack(label: string, last: StepRecord | undefined, rese
     return `"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`;
   }
   return null;
+}
+
+/**
+ * `explore` looks for blocks and mobs (live 2026-10-11, improve test: "for player" x3, "for air" x7): other things go back
+ * before they run, every time. The runtime's own refusal stays for the rest. Throws {@link SendBack}.
+ */
+export function checkExploreTarget(wanted: string, { snapshot, objective, steps }: Pick<WorkInput, "snapshot" | "objective" | "steps">): void {
+  const player = snapshot.players.find((entry) => entry.username.toLowerCase() === wanted.toLowerCase());
+  if (player !== undefined || wanted === "player") {
+    throw new SendBack(`"${player?.username ?? wanted}" is a player: go_to_player reaches a player you can see; if you cannot see them, ${objective.requester !== null ? "give it up saying where you looked: whoever asked hears it" : "say so"}`, "explore-a-player");
+  }
+  if (wanted === "air") throw new SendBack("air is everywhere: to find a clear site, use the coordinates the last failure gave", "explore-air");
+  // A block the last explore already found known is fetched, not explored for again (live 2026-10-11 run 10: Kenji and
+  // Theo, "explore for oak_log" over and over, each result naming one 2-6 blocks away). Every time, from the records only.
+  const known = knownByEarlierExplore(steps, wanted);
+  if (known !== null) throw new SendBack(`your explore for ${wanted} found one known ${known}: get_items ${wanted} gathers it`, "explore-known");
 }
 
 /** A `done` right after a step that ended done and said it goes on is sent back once per objective (seen once in the

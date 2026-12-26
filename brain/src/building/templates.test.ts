@@ -9,7 +9,7 @@ import { recipesFor } from "#src/world/smelting.ts";
 import { billOfMaterials, placeBlueprint, STRUCTURAL_ROLES, type Facing, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import { catalogueLine, chooseSite, planTemplate } from "./plan.ts";
 import { supportGroups, TEMPLATE_REGISTRY_VERSION, validateBlueprint } from "./support.ts";
-import { STAGE_STACKS, classicTemplate, familiesOf, housesOf, loadTemplates, resumeStep, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
+import { STAGE_STACKS, classicTemplate, familiesOf, loadTemplates, resumeStep, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 
 const PALETTE = { foundation: "cobblestone", floor: "oak_planks", wall: "oak_planks", pillar: "oak_log", trim: "oak_log", roof: "spruce_planks", window: "glass_pane", door: "oak_door" };
@@ -27,6 +27,12 @@ const STILT_LAYERS = [
   [".....", "wwDww", "w___w", "w___w", "w___w", "wwwww"],
   [".....", "ww.ww", "w___w", "w___w", "w___w", "wwwww"],
   [".....", "rrrrr", "rrrrr", "rrrrr", "rrrrr", "rrrrr"],
+];
+
+/** A house of floor and door only: the door stands on the floor, nothing walls it. */
+const FLOOR_AND_DOOR_LAYERS = [
+  [".....", "fffff", "fFFFf", "fFFFf", "fFFFf", "fffff"],
+  [".....", ".....", "..D..", ".....", ".....", "....."],
 ];
 
 /** The sign cell beside the doorstep of `layers`: the door's layer, one row in front, the column right of it. */
@@ -104,7 +110,7 @@ test("a sign cell that is malformed, not beside the doorstep or inside the house
 });
 
 test("every shipped template declares a sign cell beside its doorstep, outside its house, against a solid cell", () => {
-  const houses = housesOf(TEMPLATES);
+  const houses = [...TEMPLATES.values()].filter((template) => template.structure === "house");
   assert.ok(houses.length >= 15, `${houses.length} shipped houses`);
   for (const template of houses) {
     const { blueprint } = template;
@@ -224,6 +230,12 @@ test("derived stages of a classic small house are floor, walls, roof, finish, co
   plan.stages.slice(1).forEach((stage, index) => assert.equal(stage.first, plan.stages[index]!.last + 1));
 });
 
+test("a hand-written house of floor and door only builds in one stage, and that stage is not the finish", () => {
+  const plan = planTemplate(loadOne({}, FLOOR_AND_DOOR_LAYERS).get("hut")!, site);
+  assert.equal(plan.stages.length, 1);
+  assert.notEqual(plan.stages[0]!.name, "finish");
+});
+
 test("an empty stage is dropped: a house on pillars has no floor stage", () => {
   const stilts = withFolder({ "stilts.json": templateFile("stilts", {}, STILT_LAYERS) }, (directory) => loadTemplates(directory)).get("stilts")!;
   assert.deepEqual(planTemplate(stilts, site).stages.map((stage) => stage.name), ["walls", "roof", "finish"]);
@@ -234,7 +246,7 @@ test("declared stages are kept, the doorway and the door going with the last one
   const plan = planTemplate(loadOne({ stages }).get("hut")!, site);
   assert.deepEqual(plan.stages.map((stage) => stage.name), ["base", "shell", "lid"]);
   assert.equal(plan.stages.at(-1)!.last, plan.batches.length - 1);
-  assert.equal(plan.stages[0]!.last, 0);
+  assert.equal(plan.stages[0]!.last, 2, "the floor's call, the side walls' and the door's");
 });
 
 test("a ladder built with another block asks no facing, as a block built with another block asks no axis", () => {
@@ -258,6 +270,15 @@ function bareTemplate(): Template {
   return { id: "bare", structure: "house", family: "test-land", name: "bare", description: "d", kind: "bare", palette: {}, variants: {}, blueprint: { name: "bare", size: { x: 1, y: 1, z: 1 }, cells: [{ x: 0, y: 0, z: 0, role: "door" }] } };
 }
 const cellOf = (role: WorldCell["role"], block: string, x: number, y: number): WorldCell => ({ x, y, z: 0, role, block });
+
+test("the hand door's call is floor work only when it is at most one call past a floor call", () => {
+  const door = [cellOf("door", "oak_door", 0, 1)];
+  const roof = [cellOf("roof", "spruce_planks", 0, 3)];
+  const wall = (x: number, y: number) => [cellOf("wall", "oak_planks", x, y)];
+  const stages = (batches: WorldCell[][]) => stagesOf(bareTemplate(), batches, new Map()).map((stage) => `${stage.name}:${stage.first}-${stage.last}`);
+  assert.deepEqual(stages([[cellOf("floor", "oak_planks", 0, 0)], wall(1, 1), wall(2, 1), door, roof]), ["floor:0-0", "walls:1-3", "roof:4-4"]);
+  assert.deepEqual(stages([wall(1, 0), door, roof]), ["walls:0-1", "roof:2-2"]);
+});
 
 test("a stage counts each cell once: the stage bills add up to the house's bill", () => {
   const plan = planTemplate(templateFor("medieval-small")!, site);
@@ -292,7 +313,7 @@ test("every stage of every shipped template fits in STAGE_STACKS stacks at every
 test("a stage of exactly STAGE_STACKS stacks stays whole, one stack more is cut at a call boundary", () => {
   // Shulker boxes stack to 1: each cell is a stack. The walls sit at z 1, beside the door's column (z 0), so no two cells share a place.
   const walls = (y: number, count: number): WorldCell[] => Array.from({ length: count }, (_, x) => ({ x, y, z: 1, role: "wall", block: "shulker_box" }));
-  const houseOf = (topWalls: number) => [[cellOf("floor", "oak_planks", 0, 0)], walls(1, 9), walls(2, topWalls), [0, 1, 2].map((x) => cellOf("roof", "spruce_planks", x, 3)), [cellOf("door", "oak_door", 0, 1)]];
+  const houseOf = (topWalls: number) => [[cellOf("floor", "oak_planks", 0, 0)], walls(1, 9), walls(2, topWalls), [0, 1, 2].map((x) => cellOf("roof", "spruce_planks", x, 3)), [cellOf("door", "iron_door", 0, 1)]];
   // The far side of the bound (the `<=` of fitsStage): 18 stacks fit, 19 do not.
   assert.equal(stacksOfBill(billOfMaterials([...walls(1, 9), ...walls(2, 9)])), STAGE_STACKS);
   assert.ok(fitsStage(billOfMaterials([...walls(1, 9), ...walls(2, 9)])));

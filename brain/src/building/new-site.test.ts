@@ -2,7 +2,7 @@
 // the claim and the nearest site clear of it, and the steps it names start.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeSiteBlocker, earlierProtections, newSiteNote, overlapsBox, PEER_AREA_RADIUS, type Box } from "../protected-areas.ts";
+import { describeSiteBlockers, earlierProtections, newSiteNote, overlapsBox, PEER_AREA_RADIUS, type Box } from "../protected-areas.ts";
 import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
@@ -58,6 +58,8 @@ test("a house site overlapping a claim is refused with the claim named and the n
     const stopped = failure(await runStep(step, contextFor(next, { style: "medieval", self: "Ayla", claims: [claim] })));
     assert.doesNotMatch(stopped, /^the site of/u, `${JSON.stringify(step)}: ${stopped}`);
     assert.match(stopped, /get_items/u, `${JSON.stringify(step)} stops at the first stage's shortfall`);
+    // The step it is told to repeat keeps `ignore_claims` when the step carried it.
+    assert.equal(stopped.includes('"ignore_claims":true'), "ignore_claims" in step, stopped);
     assert.deepEqual(next.submitted, [], "nothing protected or dug before the blocks are carried");
   }
 });
@@ -134,6 +136,9 @@ test("a refusal's nearest clear site is measured from the asked site, not from t
   }
 });
 
+/** One area in the way, as the refusal says it alone. */
+const describeSiteBlocker = (houses: Parameters<typeof describeSiteBlockers>[0], area: ProtectedArea): string => describeSiteBlockers(houses, [area])[0]!;
+
 // T9: a wall's record, in the note of a new site and in the blocker's heading, is named by its start.
 test("a new site over an unfinished wall names its start in the note and the blocker", () => {
   const wall: UnfinishedHouse = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {}, owner: "Ayla", dimension: "minecraft:overworld" };
@@ -142,7 +147,7 @@ test("a new site over an unfinished wall names its start in the note and the blo
   assert.match(newSiteNote(wall, "2 blocks east", "Ayla", "house"), /^; this would be a new house here: your unfinished stone wall is 2 blocks east \(start 10 64 3\), and .* a new house here leaves it untracked$/u);
   const area = { regionId: 7, label: "stone wall", owner: "Ayla", min: { x: 9, y: 63, z: 2 }, max: { x: 11, y: 65, z: 4 } };
   assert.match(describeSiteBlocker({ self: "Ayla", unfinished: wall, places: [] }, area), /^an area of yours, that is your unfinished stone wall \(area #7, start at 10 64 3\): /u);
-  // T19: a gone wall's template is named as a wall, not a house, in the blocker (protected-areas.ts `describeSiteBlocker`).
+  // T19: a gone wall's template is named as a wall, not a house, in the blocker (protected-areas.ts `describeSiteBlockers`).
   const gone: UnfinishedHouse = { ...wall, template: "no-such-wall" };
   assert.match(describeSiteBlocker({ self: "Ayla", unfinished: gone, places: [] }, area), /^an area of yours, that is your unfinished stone wall \(area #7, start at 10 64 3\): its template is no longer a wall you know how to build: \{"skill":"abandon_house"\} gives it up$/u);
 });
@@ -253,6 +258,17 @@ test("an area in both lists (shared scope) is named once, as another bot's", asy
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno" })));
   assert.equal(detail.split("of another bot").length - 1, 1, detail);
   assert.doesNotMatch(detail, /#7/u);
+});
+
+test("a house of its own that holds two areas in the way is named once, with both numbers", async () => {
+  const box = await defaultHouseBox();
+  const runtime = botAtOrigin();
+  const kind = classicTemplate("medieval", "small")!.kind;
+  runtime.areas = [7, 8].map((regionId) => ({ ...box, regionId, label: kind, owner: "Ayla" }));
+  const door = { x: 0, y: 64, z: 2 };
+  const places = [{ name: "home", detail: "", own: true, house: { template: "medieval-small", door, facing: "north" as const, materials: {} } }];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla", places: () => places })));
+  assert.match(detail, /overlaps an area of yours, your small medieval house, door at 0 64 2 \(areas #7, #8\): build somewhere else; the nearest site/u);
 });
 
 test("another bot's leveling margin over the site does not refuse it", async () => {

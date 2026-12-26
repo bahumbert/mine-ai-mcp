@@ -120,6 +120,11 @@ export type Rig = ReturnType<typeof rig>;
 export function slabFloors(r: Rig) {
   for (let x = -9; x <= 9; x += 1) for (let z = -9; z <= 9; z += 1) r.runtime.world.set(`${x},60,${z}`, "oak_slab");
 }
+/** Closes the cell whose feet are at `feet`: dirt on its four sides at feet and head height, and over its head. */
+export function closeCellAround(r: Rig, { x, y, z }: Position) {
+  for (const height of [y, y + 1]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) r.runtime.world.set(`${x + dx},${height},${z + dz}`, "dirt");
+  r.runtime.world.set(`${x},${y + 2},${z}`, "dirt");
+}
 export const detailOf = (result: { readonly status: string; readonly detail?: string }) => result.detail ?? "";
 export const failure = (error: string): ActOutcome => ({ status: "failed", error, code: null, preempted: false });
 const NOT_OBSERVED: ActOutcome = { status: "failed", error: "[RAW_DIG_NOT_OBSERVED] the target block did not change", code: "RAW_DIG_NOT_OBSERVED", preempted: false };

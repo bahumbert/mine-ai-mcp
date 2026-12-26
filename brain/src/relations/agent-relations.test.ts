@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
-import { FakeRuntime, movedClocks, scriptedMind, testPersona, until } from "../testing.ts";
+import { orderRefusalNote } from "../chat-reply-checks.ts";
+import { FakeRuntime, movedClocks, scriptedMind, testPersona, until, untrustingPersona } from "../testing.ts";
 import { answersTo, clockUntil } from "../agent/agent-fixtures.test.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { OrderStock } from "../agent/order-stock.ts";
@@ -39,8 +40,8 @@ function relationsWithClock(timers: FakeClock, over: Partial<AgentRelationsDeps>
   const time = { at: 1_000_000 };
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {},
-    isAgent: () => false, lacks: () => [], journal: (event) => { if (event.kind === "relation") rows.push(event); }, log: () => {}, clock, monotonic: () => time.at,
-    hearingRange: 32, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, ...over,
+    isAgent: () => false, lacks: () => [], shortOfObjective: () => [], journal: (event) => { if (event.kind === "relation") rows.push(event); }, log: () => {}, clock, monotonic: () => time.at,
+    hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, ...over,
   });
   const look = async () => { relations.look(new Set(), new Set(), new AbortController().signal); await timers.advance(5); };
   return { relations, time, look, rows, calls: () => statusCalls, timers };
@@ -50,7 +51,7 @@ const MIN = 60_000;
 const IRON_TRADE = { action: "accept" as const, give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "them" as const };
 
 /** Relations over a runtime whose two clocks (the wall `Date.now` and the monotonic `performance.now`) are moved by hand: `time.offset` moves both, `clocks` each alone. */
-function relationsOverTime(t: TestContext) {
+function relationsOverTime(t: TestContext, persona = testPersona()) {
   const runtime = new FakeRuntime();
   const logs: string[] = [];
   const clocks = movedClocks(t);
@@ -58,8 +59,8 @@ function relationsOverTime(t: TestContext) {
   /** Armed, the journal throws on the next `received` event: a tick that fails after it credited a payment. */
   const journal = { failOnReceived: false };
   const relations = new AgentRelations({
-    persona: testPersona(), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {},
-    isAgent: () => false, lacks: () => [], log: (line) => logs.push(line), hearingRange: 32, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
+    persona, mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {},
+    isAgent: () => false, lacks: () => [], shortOfObjective: () => [], log: (line) => logs.push(line), hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
     journal: (event) => {
       if (journal.failOnReceived && event.kind === "trade" && event.event === "received") {
         journal.failOnReceived = false;
@@ -594,14 +595,17 @@ function relationsRating(timers: FakeClock, score: number, rolls: number[], over
 
 mockedTest("the chat block tells the model it does not feel like obeying when the roll says no, and not when it says yes", (timers) => {
   const no = relationsRating(timers,-15, [0.99]);
-  const told = no.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
-  assert.match(told.block, MOOD_LINE);
-  assert.equal(told.refuses, true, "the reply is held to it");
+  const told = no.relations.chatFields("Bruno", [], around({ Bruno: 2 }));
+  assert.match(told.relations?.block ?? "", MOOD_LINE);
+  assert.match(told.relations?.block ?? "", /say no in your own words/u);
+  assert.equal(told.orderRefusal, orderRefusalNote("Bruno"), "the reply is held to it");
+  assert.equal(told.relations?.refuses, true, "and the checks after it read it");
   assert.deepEqual(no.relations.obeys("Bruno"), { obeys: false, chance: obeyChance(-15, OBEY_CURVE), score: -15 });
   const yes = relationsRating(timers,-15, [0]);
-  const willing = yes.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
-  assert.doesNotMatch(willing.block, /don't feel like|say no in your own words/u);
-  assert.equal("refuses" in willing, false);
+  const willing = yes.relations.chatFields("Bruno", [], around({ Bruno: 2 }));
+  assert.doesNotMatch(willing.relations?.block ?? "", /don't feel like|say no in your own words/u);
+  assert.equal("orderRefusal" in willing, false);
+  assert.equal("refuses" in willing.relations!, false);
   assert.equal(yes.relations.obeys("Bruno")?.obeys, true);
 });
 
@@ -670,12 +674,70 @@ mockedTest("a speaker with no record is rolled at the first impression, a player
   }
 });
 
-mockedTest("the chat block keeps the id of the offer the speaker made me", (timers) => {
+mockedTest("the chat block adds the speaker's offer to me as a line after the trade block, keeps its id and logs it", (timers) => {
   const board = new TradeBoard();
-  const h = relationsRating(timers,0, [], { board });
-  assert.equal(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).seenOfferId, undefined);
+  const logs: string[] = [];
+  const h = relationsRating(timers, 0, [], { board, log: (line) => logs.push(line) });
+  const carrying = { ...around({ Bruno: 2 }), inventory: [{ name: "cobblestone", count: 10 }] };
+  const before = h.relations.chatBlock("Bruno", [], carrying);
+  assert.equal(before.seenOfferId, undefined);
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  const { block, seenOfferId } = h.relations.chatBlock("Bruno", [], carrying);
+  assert.equal(block, `${before.block}\nBruno has offered you a trade that waits for your answer: they give 1 cooked_beef, you give 10 cobblestone (you carry 10), you first. Put your answer in "trade": accept, decline, or propose your own. A yes in words alone agrees nothing.`);
+  assert.equal(seenOfferId, "Bruno-Ayla-1");
+  assert.deepEqual(logs.filter((line) => line.startsWith("trade:")), ["trade: offer of Bruno shown"]);
+});
+
+mockedTest("with the chat mod the chat block shows the offer too, with nothing about a place or a walk", (timers) => {
+  const board = new TradeBoard();
+  const logs: string[] = [];
+  const h = relationsRating(timers, 0, [], { board, localized: true, log: (line) => logs.push(line), told: () => ({ x: 300, y: 64, z: 0 }) });
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  const { block, seenOfferId } = h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+  const line = block.split("\n").find((text) => text.includes("has offered you a trade")) ?? "";
+  assert.match(line, /^Bruno has offered you a trade that waits for your answer: they give 1 cooked_beef, you give 10 cobblestone/u);
+  assert.match(line, /A yes in words alone agrees nothing\.$/u, "nothing after it: no distance, no walk");
+  assert.equal(seenOfferId, "Bruno-Ayla-1");
+  assert.deepEqual(logs.filter((text) => text.startsWith("trade:")), ["trade: offer of Bruno shown"]);
+});
+
+mockedTest("after I decline a board offer the next chat block has no line for it", async (timers) => {
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { board });
   board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "bread", count: 1 }], get: [], first: "me", postedAt: 1 });
-  assert.equal(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).seenOfferId, "Bruno-Ayla-1");
+  assert.match(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, /has offered you a trade/u);
+  await h.relations.trades.onDecision({ action: "decline", give: [], get: [], first: "me" }, "Bruno", around({ Bruno: 2 }));
+  assert.doesNotMatch(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, /has offered you a trade/u);
+});
+
+mockedTest("after I decline an offer I cannot pay, the offer is gone and the next chat block has no line for it", async (timers) => {
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { board });
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  const broke = around({ Bruno: 2 });
+  assert.match(h.relations.chatBlock("Bruno", [], broke).block, /you give 10 cobblestone \(you carry 0, not enough\), you first\. You cannot pay this now\./u);
+  await h.relations.trades.onDecision({ action: "decline", give: [], get: [], first: "me" }, "Bruno", broke);
+  assert.doesNotMatch(h.relations.chatBlock("Bruno", [], broke).block, /has offered you a trade/u);
+  assert.equal(h.relations.chatBlock("Bruno", [], broke).seenOfferId, undefined);
+});
+
+mockedTest("the offer line counts what another agreed trade holds back of my cobblestone", async (timers) => {
+  const board = new TradeBoard();
+  const h = relationsWithClock(timers, { board });
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  await h.relations.trades.onDecision({ action: "accept", give: [{ item: "cobblestone", count: 5 }], get: [{ item: "bread", count: 1 }], first: "me" }, "Theo", around({ Theo: 2 }));
+  const twelve = { ...around({ Bruno: 2 }), inventory: [{ name: "cobblestone", count: 12 }] };
+  assert.match(h.relations.chatBlock("Bruno", [], twelve).block, /you give 10 cobblestone \(you carry 12, 7 of them free, not enough\)/u, "5 of 12 are promised to Theo");
+});
+
+mockedTest("the chat block shows no offer of a third bot to me, nor one I made", (timers) => {
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { board });
+  board.post({ id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: [{ item: "bread", count: 1 }], get: [], first: "me", postedAt: 1 });
+  board.post({ id: "Ayla-Bruno-2", proposer: "Ayla", partner: "Bruno", give: [{ item: "bread", count: 1 }], get: [], first: "me", postedAt: 2 });
+  const { block, seenOfferId } = h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+  assert.doesNotMatch(block, /has offered you a trade/u);
+  assert.equal(seenOfferId, undefined);
 });
 
 // Plan a7 Task 41: with something of mine riding on a trade, goods the speaker hands over are its payment, so no gift is asked about.
@@ -708,20 +770,20 @@ mockedTest("the chat block states the speaker's open offer from my side, who goe
   const board = new TradeBoard();
   const h = relationsRating(timers, 0, [], { board });
   const read = (planks = 12) => h.relations.chatBlock("Bruno", [], { ...around({ Bruno: 2 }), inventory: [{ name: "oak_planks", count: planks }] }).block;
-  assert.doesNotMatch(read(), /offers you/u);
+  assert.doesNotMatch(read(), /offered you/u);
   const offer = { id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "oak_log", count: 10 }], get: [{ item: "oak_planks", count: 12 }], first: "me" as const, postedAt: 1 };
   board.post(offer);
-  assert.match(read(), /Bruno offers you a trade that waits for your answer: you give 12 oak_planks, you get 10 oak_log, Bruno first\./u);
-  assert.match(read(), /"accept"/u);
-  assert.doesNotMatch(read(), /You carry only/u);
-  assert.match(read(11), /You carry only 11 oak_planks: you cannot accept these terms now\./u, "one short");
+  assert.match(read(), /Bruno has offered you a trade that waits for your answer: they give 10 oak_log, you give 12 oak_planks \(you carry 12\), they first\./u);
+  assert.match(read(), /"trade": accept/u);
+  assert.doesNotMatch(read(), /cannot pay/u);
+  assert.match(read(11), /12 oak_planks \(you carry 11, not enough\).*You cannot pay this now\./u, "one short");
   board.post({ ...offer, get: [], first: "them" });
-  assert.match(read(), /you give nothing, you get 10 oak_log, Bruno first\./u, "a gift has one giver, whoever the offer says goes first");
+  assert.match(read(), /they give 10 oak_log, you give nothing, they first\./u, "a gift has one giver, whoever the offer says goes first");
   board.post({ ...offer, first: "them" });
   assert.match(read(), /you first\./u);
-  assert.doesNotMatch(h.relations.chatBlock("Theo", ["Bruno"], around({ Bruno: 2, Theo: 2 })).block, /offers you/u, "an accept answers the speaker's offer only");
+  assert.doesNotMatch(h.relations.chatBlock("Theo", ["Bruno"], around({ Bruno: 2, Theo: 2 })).block, /offered you/u, "an accept answers the speaker's offer only");
   board.withdraw(offer.id);
-  assert.doesNotMatch(read(), /offers you/u);
+  assert.doesNotMatch(read(), /offered you/u);
 });
 
 mockedTest("tradeOpenWith names my open trade, else a board offer either way, else null", async (timers) => {
@@ -804,6 +866,32 @@ mockedTest("an accept is judged on the terms of the offer on the board, with wha
   assert.match(asked, /You carry: 6 diamond\./u);
   assert.match(asked, /lacks: bread/u);
   assert.equal(decision.trade?.action, "decline");
+});
+
+mockedTest("a swap is judged with what my own chests hold, and a whisper's judging waits in the queue as its reply does", async (timers) => {
+  const { chat, mind } = scriptedMind();
+  const runtime = new FakeRuntime();
+  const chestAt = (x: number, item: string) => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item, count: 10 }], placedBy: "Ayla" });
+  runtime.containers = [chestAt(10, "bread"), chestAt(20, "bread"), chestAt(65, "coal")];
+  runtime.snapshot = { ...around({ Steve: 2 }), inventory: [] };
+  const { snapshot } = runtime;
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { mind, runtime, board, lacks: (inventory) => ["bread", "coal", "iron_ingot"].filter((item) => !(inventory ?? []).some((held) => held.name === item)) });
+  await h.relations.ownStock(snapshot);
+  const trade = { action: "propose" as const, give: [{ item: "bread", count: 8 }], get: [{ item: "iron_ingot", count: 2 }], first: "me" as const };
+  for (const [channel, addressed, priority] of [["whisper", false, 0], ["chat", true, 0], ["chat", false, 1]] as const) {
+    chat.reply({ hand_over: "easy", receive: "useful", verdict: "fair" });
+    const input = { persona: testPersona(), message: { username: "Steve", channel, message: "8 bread for 2 iron?", addressed }, history: [], snapshot, activity: "idle", places: [], areas: [], relations: { block: "", tradeOn: true } };
+    await h.relations.checkedTrade({ say: "Deal.", route: "talk", request: "", trade }, input, { speaker: "Steve", heardAt: Date.now(), snapshot, signal: new AbortController().signal });
+    assert.equal(chat.options.at(-1)?.priority, priority, `${channel}, addressed ${addressed}`);
+  }
+  const asked = chat.requests[0]?.map((turn) => turn.content).join("\n") ?? "";
+  assert.match(asked, /You carry: nothing\. Food \d+\/20\.\nYour own chests within 64 blocks hold 20 bread: in a trade these count as carried\.\nYour current objective lacks: iron_ingot\./u);
+  // The same for the reading of a line that answers an offer in words only.
+  board.post({ id: "Steve-Ayla-1", proposer: "Steve", partner: "Ayla", give: [{ item: "iron_ingot", count: 2 }], get: [{ item: "bread", count: 8 }], first: "me", postedAt: 1 });
+  chat.reply({ answer: "none" });
+  await h.relations.withSpokenAnswer({ say: "Hm.", route: "talk", request: "" }, { persona: testPersona(), message: { username: "Steve", channel: "whisper", message: "ready?", addressed: false }, history: [], snapshot, activity: "idle", places: [], areas: [], relations: { block: "", tradeOn: true, seenOfferId: "Steve-Ayla-1" } }, new AbortController().signal);
+  assert.deepEqual([chat.requests.length, chat.options.at(-1)?.priority], [4, 0]);
 });
 
 const TABLE_TRADE = { action: "accept" as const, give: [{ item: "crafting_table", count: 1 }], get: [{ item: "iron_ingot", count: 1 }], first: "me" as const };
@@ -916,6 +1004,23 @@ for (const { how, failure } of [
     assert.equal(stock.keptFor(testPersona(), "Theo", "bread"), 3, "5 of the 8 kept for Theo are used up, once");
   });
 }
+
+test("a gift paid out of my own chest is charged by what the chest says it gave, with an empty bag before", async (t) => {
+  const h = relationsOverTime(t, untrustingPersona());
+  const runtime = h.runtime;
+  runtime.walkOnNavigate = true;
+  runtime.simulateInventory = true;
+  runtime.containers = [{ x: 10, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: 8 }], placedBy: "Ayla" }];
+  runtime.succeedEffects.use_container = () => runtime.addItem("bread", 5);
+  await h.relations.trades.onDecision({ action: "accept", give: [{ item: "bread", count: 5 }], get: [], first: "me" }, "Theo", runtime.snapshot);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5 }, effect: () => runtime.addItem("bread", -5) });
+  const context = { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, self: "Ayla" };
+  const end = await h.relations.runHandoff({ kind: "give", tradeId: h.trade()!.id, partner: "Theo", items: [{ item: "bread", count: 5 }] }, context);
+  assert.equal(end.outcome, "done", end.detail);
+  await until(() => (h.relations.book.get("Theo")?.ledger ?? []).length > 0);
+  assert.ok(h.relations.book.get("Theo")!.ledger.some((e) => e.kind === "stock_given"), JSON.stringify(h.relations.book.get("Theo")!.ledger));
+});
 
 /** An agreed trade with Theo in which I give 5 bread (and get 5 iron ingots), and the refusal text `giveOutsideTrade` gives for it. */
 async function agreedBreadTrade(t: TestContext) {

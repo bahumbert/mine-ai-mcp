@@ -2,8 +2,10 @@
 // character of this brain, names the chest itself (nobody reads its files), counts what was left, and fetches it.
 import { takeFromChests } from "../gathering/chest-stock.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
+import { openHomeDoorway } from "../shelter/doorway.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { findPlayer } from "../skills/positions.ts";
+import { findPlayer, isInView } from "../skills/positions.ts";
+import { bodyTaken } from "../skills/step-outcome.ts";
 import { RETAKE_AFTER_MS } from "./gives.ts";
 import type { Handoff, TakenCredit } from "./handoff.ts";
 import { carriedOf, sideText } from "./items.ts";
@@ -38,17 +40,35 @@ export interface ChestOfPartner {
   readonly left: (at: Position, items: readonly ItemCount[]) => void;
 }
 
+/** How a deposit ended; `tookNothing`: it failed with all of my side still in the bag, so what was true before it still is. */
+export type ChestResult = SkillResult | { readonly status: "failed"; readonly detail: string; readonly tookNothing: true };
+
+/** What a deposit in a partner's chest is told beside the items. */
+export interface DepositBounds {
+  /** The chest the partner named earlier in this give, for when it names none from where I stand now; null: none. */
+  readonly known: Position | null;
+  /** Hears what went in. */
+  readonly credit?: TakenCredit;
+  /** Aborted when the trade ends, which cuts the deposit. */
+  readonly closed?: AbortSignal;
+}
+
 /**
- * Puts my side into the chest a partner out of sight names; null when that is no way (the partner is in sight, or names no
- * chest), so the give goes on as ever. What went in is read from the bag and credited; a rest leaves the give failed and due.
+ * Puts my side into the chest a partner out of sight names; null when it names none. The way there ends once the partner is
+ * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in is read from the bag
+ * and credited; a rest leaves the give failed and due.
  */
-export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, credit?: TakenCredit): Promise<SkillResult | null> {
+export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed }: DepositBounds): Promise<ChestResult | "in_view" | null> {
   const before = await context.runtime.status();
-  if ((findPlayer(before, partner)?.position ?? null) !== null) return null;
-  const at = await chest.find(before);
+  if ((findPlayer(before, partner)?.position ?? null) !== null) return "in_view";
+  const at = await chest.find(before) ?? known;
   if (context.signal.aborted) return { status: "stopped" };
+  // Read at each look: the trade may end at any await.
+  const over = (): boolean => closed?.aborted === true;
+  if (over()) return { status: "failed", detail: "the trade is over: nothing given" };
   if (at === null) return null;
-  const outcome = await context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal: context.signal });
+  const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
+  const outcome = await context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) });
   const { inventory } = await context.runtime.status();
   const left = items.map(({ item, count }) => ({ item, count: Math.min(count, carriedOf(before.inventory, item) - carriedOf(inventory, item)) })).filter(({ count }) => count > 0);
   // Counted even when the step was stopped after the deposit: the items are in their chest.
@@ -57,50 +77,96 @@ export async function leaveInChest(context: SkillContext, partner: string, items
     chest.left(at, left);
   }
   const whole = items.every(({ item, count }) => left.some((entry) => entry.item === item && entry.count === count));
-  if (whole) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest at ${cellText(at)}, ${partner} being out of sight` };
-  if (context.signal.aborted || outcome.preempted || outcome.status === "refused" || outcome.status === "cancelled") return { status: "stopped" };
-  return { status: "failed", detail: `${left.length === 0 ? "could not leave my side" : `left only ${sideText(left)}`} in ${partner}'s chest at ${cellText(at)}: ${outcome.error ?? "it has no more room"}` };
+  if (whole) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest at ${cellText(at)}` };
+  if (context.signal.aborted) return { status: "stopped" };
+  if (over()) {
+    return { status: "failed", detail: left.length === 0 ? "the trade is over: nothing given" : `the trade is over: nothing more given (${sideText(left)} had gone into ${partner}'s chest at ${cellText(at)})` };
+  }
+  if (outcome.preempted && left.length === 0) return "in_view";
+  // The reflex had the body, or the partner came into view with a part of it in: no try counted, the give is taken again.
+  if (outcome.preempted || bodyTaken(outcome)) return { status: "failed", detail: `the deposit in ${partner}'s chest was cut: ${outcome.preempted ? `${partner} came into view, with ${sideText(left)} in it` : outcome.error ?? `use_container ${outcome.status}`}`, reason: "body_taken" };
+  const why = `in ${partner}'s chest at ${cellText(at)}: ${outcome.error ?? "it has no more room"}`;
+  return left.length === 0 ? { status: "failed", detail: `could not leave my side ${why}`, tookNothing: true } : { status: "failed", detail: `left only ${sideText(left)} ${why}` };
 }
 
 type Fetch = Extract<Handoff, { kind: "fetch" }>;
 
-/** Takes what a partner left in my chest: done when any of it came out (the bag may be full). */
+/**
+ * Takes what a partner left in my chest: done when any of it came out (the bag may be full), also when a stop came with it:
+ * taken a second time it would be my own stock.
+ */
 export async function fetchLeft(context: SkillContext, h: Fetch): Promise<SkillResult> {
-  const { clauses, stopped } = await takeFromChests(context, [{ ...h.chest, blockName: "container I own", takes: h.items }]);
+  // The walk is no skill step: my small home's closed doorway opens here, as `runStep` would open it.
+  if (await openHomeDoorway(context, { skill: "get_items", items: [...h.items] }) === "stopped") return { status: "stopped" };
+  const { clauses, stopped, cut } = await takeFromChests(context, [{ ...h.chest, blockName: "container I own", takes: h.items }]);
+  if (clauses.length > 0) return { status: "done", detail: clauses.join("; ") };
   if (stopped) return { status: "stopped" };
-  return clauses.length > 0 ? { status: "done", detail: clauses.join("; ") } : { status: "failed", detail: `took nothing of the ${sideText(h.items)} left in my chest at ${cellText(h.chest)}` };
+  const detail = `took nothing of the ${sideText(h.items)} left in my chest at ${cellText(h.chest)}`;
+  return cut === undefined ? { status: "failed", detail } : { status: "failed", detail: `${detail}: ${cut}`, reason: "body_taken" };
+}
+
+/** A fetch still to make; `until`: when one that ends with nothing is given up, whatever ended it. */
+interface Waiting {
+  readonly fetch: Fetch;
+  readonly until: number;
+  tries: number;
+  notBefore: number;
+  running: boolean;
+}
+
+/** What {@link LeftForMe} is given: the monotonic clock, how long a fetch is tried after its deposit was told, and where fetches and log lines go. */
+interface FetchHost {
+  readonly now: () => number;
+  readonly triedForMs: number;
+  readonly take: (h: Handoff) => void;
+  readonly log: (line: string) => void;
 }
 
 /** What partners left in my chests and I have not fetched. Memory only: after a restart the items simply lie in my chest. */
 export class LeftForMe {
-  private readonly waiting: { readonly fetch: Fetch; tries: number; notBefore: number; running: boolean }[] = [];
+  private readonly waiting: Waiting[] = [];
 
-  constructor(private readonly now: () => number, private readonly take: (h: Handoff) => void) {}
+  constructor(private readonly host: FetchHost) {}
 
   get size(): number { return this.waiting.length; }
 
   add(tradeId: string, chest: Position, items: readonly ItemCount[]): void {
-    this.waiting.push({ fetch: { kind: "fetch", tradeId, chest, items }, tries: 0, notBefore: this.now(), running: false });
+    const now = this.host.now();
+    this.waiting.push({ fetch: { kind: "fetch", tradeId, chest, items }, until: now + this.host.triedForMs, tries: 0, notBefore: now, running: false });
   }
 
   /** Hands the agent the next fetch that is due, one at a time. */
   start(): void {
     if (this.waiting.some((w) => w.running)) return;
-    const due = this.waiting.find((w) => this.now() >= w.notBefore);
+    const due = this.waiting.find((w) => this.host.now() >= w.notBefore);
     if (due === undefined) return;
     due.running = true;
-    due.tries += 1;
-    this.take(due.fetch);
+    this.host.take(due.fetch);
   }
 
   /** The running fetch ended: done, it is over; else it is taken again after a wait, {@link FETCH_TRIES} times at the most. */
   ended(done: boolean): void {
-    const at = this.waiting.findIndex((w) => w.running);
-    const ran = this.waiting[at];
+    const ran = this.waiting.find((w) => w.running);
     if (ran === undefined) return;
-    if (done || ran.tries >= FETCH_TRIES) return void this.waiting.splice(at, 1);
+    ran.tries += 1;
+    if (done) this.waiting.splice(this.waiting.indexOf(ran), 1);
+    else this.againOrGivenUp(ran);
+  }
+
+  /** The running fetch was stopped, or the reflex took the body: taken again after a wait, no try counted. */
+  dropped(): void {
+    const ran = this.waiting.find((w) => w.running);
+    if (ran !== undefined) this.againOrGivenUp(ran);
+  }
+
+  /** What is given up stays in my chest, as my own. */
+  private againOrGivenUp(ran: Waiting): void {
+    const now = this.host.now();
     ran.running = false;
-    ran.notBefore = this.now() + RETAKE_AFTER_MS;
+    ran.notBefore = now + RETAKE_AFTER_MS;
+    if (ran.tries < FETCH_TRIES && now < ran.until) return;
+    this.waiting.splice(this.waiting.indexOf(ran), 1);
+    this.host.log(`trade: gave up fetching ${sideText(ran.fetch.items)} left in my chest at ${cellText(ran.fetch.chest)}: they stay there`);
   }
 
   /** The key of the running fetch, for the look at the agent's stack; null when none runs. */

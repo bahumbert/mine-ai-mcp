@@ -111,6 +111,37 @@ test("each chat witness is scoped to its step and listeners are released on ever
   assert.equal(added("messagestr"), 0);
 });
 
+// The server moves an operator and drops the command of anyone else, with no error the client's own call sees.
+for (const op of [true, false]) test(`a step's teleport is sent before its wait, and ${op ? "the action runs once it has moved the actor" : "a refused one fails the step before its action"}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, server } = createFakeBot({ clock });
+  const sent: [string, number][] = [];
+  // The server's answer to the `/tp`, one tick on; the fake's own chat reads no `/tp`.
+  bot.chat = (message) => {
+    sent.push([message, bot.time.age]);
+    if (op) server.answer(() => { bot.entity.position.translate(14.8, -0.9, -0.2); });
+  };
+  const calledAt: number[] = [];
+  const context = scenarioTestContext({
+    bot,
+    scenario: scenarioDefinitionSchema.parse({
+      params: { actions: [{ teleport: [14.8, -0.9, -0.2], waitServerTicks: 20, action: "navigate", input: {} }] },
+      goal: { kind: "completion" },
+    }),
+    call: async (action) => {
+      calledAt.push(bot.time.age);
+      return { action, durationMs: 0, summary: action, result: { status: "succeeded" } };
+    },
+  });
+  const completion = await clock.settle(run(context), 12_000);
+  assert.deepEqual(sent, [["/tp @s ~14.8 ~-0.9 ~-0.2", 24_000]]);
+  assert.equal(completion.status, op ? "succeeded" : "failed", completion.detail ?? "");
+  assert.equal(calledAt.length, op ? 1 : 0);
+  if (op) assert.ok(calledAt[0]! >= 24_020, `the action ran at world age ${calledAt[0]}`);
+  else assert.match(completion.detail ?? "", /1\. the teleport did not move the actor.*op: true/u);
+});
+
 for (const { ticksPerSecond, firstMs, secondMs } of [
   { ticksPerSecond: 20, firstMs: 2_000, secondMs: 4_000 },
   { ticksPerSecond: 10, firstMs: 4_000, secondMs: 8_000 },

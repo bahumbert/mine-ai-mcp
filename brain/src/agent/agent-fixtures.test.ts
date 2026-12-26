@@ -6,6 +6,7 @@ import { ConversationBudget } from "../conversation/controller.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { Heard } from "../inbox.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { Persona } from "../persona.ts";
 import { BodyDown } from "../runtime-client.ts";
 import type { PersonaOverrides } from "../testing-model.ts";
 import { OtherAgents } from "../other-agents.ts";
@@ -53,6 +54,15 @@ export const talk = (spoken: string) => ({ spoken_to: ["Ayla"], say: spoken, rou
 // Conversations (spec 2026-10-18-conversations-design).
 export function talkOptions(extra: Partial<AgentOptions> = {}, modelFree = true): Partial<AgentOptions> {
   return { conversations: { budget: new ConversationBudget(2), modelFree: () => modelFree }, otherAgents: others("Vex", "Bruno"), ...extra };
+}
+
+/**
+ * The test persona's settings with no chance opening: for a test whose bot partner stands in view (a chance opening may
+ * take it at any distance) and whose talk only its routine is to open.
+ */
+export function noChanceTalkSettings(): Persona["settings"] {
+  const { settings } = testPersona();
+  return { ...settings, conversation: { ...settings.conversation, sociability: 0 } };
 }
 
 // Plan 2026-11-08-runtime-restart-recovery Task 3: a body the supervisor keeps down shows in the journal state.
@@ -110,7 +120,7 @@ export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = 
 /** A board peer for `name` that records each answer the board tells it (a bot of this brain is not needed to hear them). */
 export function answersTo(board: TradeBoard, name: string): string[] {
   const answers: string[] = [];
-  board.join(name, { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], ownChest: async () => null, leftInChest: async () => undefined, askAnswered: async (_by, _heard, answer) => { answers.push(answer); } });
+  board.join(name, { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [], ownChest: async () => null, leftInChest: async () => undefined, askAnswered: async (_by, _heard, answer) => { answers.push(answer); } });
   return answers;
 }
 

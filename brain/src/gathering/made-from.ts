@@ -11,13 +11,19 @@ interface RecipeRegistry {
   }[] | undefined>>;
 }
 
+/** The shipped data with what a whole recipe needs: each item's name, and how many a recipe makes. */
+interface NewestRecipes extends RecipeRegistry {
+  readonly items: Readonly<Record<number, { readonly name: string } | undefined>>;
+  readonly recipes: Readonly<Record<string, readonly (NonNullable<RecipeRegistry["recipes"][string]>[number] & { readonly result: { readonly count: number } })[] | undefined>>;
+}
+
 /** The newest shipped crafting data, as with the brain's boat recipe lookup. */
-function newestRecipes(): RecipeRegistry {
-  return minecraftData(NEWEST_REGISTRY_VERSION) as unknown as RecipeRegistry;
+export function newestRecipes(): NewestRecipes {
+  return minecraftData(NEWEST_REGISTRY_VERSION) as unknown as NewestRecipes;
 }
 
 /** Asked items reachable from any input through crafting ingredients only, never smelting. */
-export function itemsNeeding(inputs: readonly string[], wanted: readonly ItemCount[], registry = newestRecipes()): ItemCount[] {
+export function itemsNeeding(inputs: readonly string[], wanted: readonly ItemCount[], registry: RecipeRegistry = newestRecipes()): ItemCount[] {
   const sources = new Set(inputs.flatMap((input) => {
     const item = registry.itemsByName[input];
     return item === undefined ? [] : [item.id];

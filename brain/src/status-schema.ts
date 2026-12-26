@@ -46,6 +46,8 @@ export const viewStatusSchema = z.object({
       foes: z.array(z.string()).optional(),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
+        /** Every hostile the combat policy counts within its range, one entry each; unset from an older runtime. */
+        hostiles: z.array(z.object({ name: z.string(), position: positionSchema })).optional(),
         /** The loaded dropped items, nearest first; unset from an older runtime. */
         droppedItems: z.array(z.object({ name: z.string(), count: z.number(), distance: z.number() })).optional(),
         mobs: z.array(z.object({

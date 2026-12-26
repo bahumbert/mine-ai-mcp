@@ -7,7 +7,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { holeWalkField } from "../shelter/resume.ts";
 import { openedWords } from "../walks.ts";
 import { distanceBetween, findPlayer, navigateInput, unseenPlayer } from "./positions.ts";
-import { answered, stepOf } from "./step-outcome.ts";
+import { answered, bodyTaken, stepOf } from "./step-outcome.ts";
 
 /** Pause between follow checks while already close enough. */
 const FOLLOW_POLL_MS = 750;
@@ -100,6 +100,8 @@ export async function come(context: SkillContext, player: string): Promise<Skill
   // The answer first: a walk that arrived (or lost its tool in a portal, `partial`) is read before the stop that came after it.
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const step = stepOf("navigate", outcome, `reached ${player}`);
+  if (step.status === "stopped") return step;
   // What the walk opened to leave protected areas is said after the result.
-  return step.status === "stopped" ? step : { ...step, detail: `${step.detail}${openedWords(outcome)}` };
+  const said = { ...step, detail: `${step.detail}${openedWords(outcome)}` };
+  return said.status === "failed" && bodyTaken(outcome) ? { ...said, reason: "body_taken" } : said;
 }

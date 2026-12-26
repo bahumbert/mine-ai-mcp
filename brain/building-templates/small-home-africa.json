@@ -1,0 +1,72 @@
+{
+  "id": "small-home-africa",
+  "family": "africa",
+  "name": "small africa home",
+  "starter": true,
+  "description": "Small home of sandstone with a cut sandstone roof.",
+  "palette": {
+    "floor": "cobblestone",
+    "wall": "sandstone",
+    "roof": "cut_sandstone",
+    "door": "acacia_door"
+  },
+  "sign": {
+    "x": 3,
+    "y": 1,
+    "z": 0,
+    "facing": "north"
+  },
+  "key": {
+    "g": {
+      "role": "floor"
+    },
+    "w": {
+      "role": "wall"
+    },
+    "r": {
+      "role": "roof"
+    },
+    "D": {
+      "role": "door"
+    },
+    "_": {
+      "role": "air"
+    }
+  },
+  "stages": [
+    {
+      "name": "home",
+      "top": 3
+    }
+  ],
+  "layers": [
+    [
+      ".....",
+      "..g..",
+      ".....",
+      ".....",
+      "....."
+    ],
+    [
+      ".....",
+      ".wDw.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".w.w.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".....",
+      "rrrr.",
+      ".rrr.",
+      "....."
+    ]
+  ]
+}

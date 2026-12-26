@@ -88,7 +88,7 @@ const feelingFixed = (name: keyof EngineSettings["feelingMultipliers"]) => repea
 
 const MODELS_GONE = "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot";
 
-/** Chance, at each check with someone near, that the character opens a conversation (solitary 0.05 to gregarious 0.75, a number 0 to 1; the model may still say no): one try on average after 10 min, 3.3 min, 1.7 min, 1 min, 40 s. */
+/** Chance, at each check with someone near, that the character opens a conversation (solitary 0.05 to gregarious 0.75, a number 0 to 1; the model may still say no): one try on average after 10 min, 5 min, 3.3 min, 1 min, 40 s. */
 const sociabilitySchema = wordOrNumber("sociability", WORD_SETTINGS.sociability);
 /** The refusal text of a word-or-number setting: its words, then its number range (`a whole number` when whole). */
 function wordOrNumberMessage(label: string, setting: WordSetting): string {
@@ -235,7 +235,7 @@ export const personaSchema = z.strictObject({
   /** Skills this character's body can use at all; default: the whole catalog. */
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional().meta({ description: "The only things it may choose to do. Waiting is always allowed, and building a house also allows looking after it. Choose none to allow everything.", group: "Behaviour" }),
   // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `trusted` and `lightBlock` are read only so that an old file parses or is told why not; the others set something.
-  /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
+  /** Chance, at each check with someone near, that the character opens a conversation (default 0.15). */
   sociability: sociabilitySchema.optional().meta({ description: "How likely it is to start a conversation.", group: "Behaviour" }),
   /** How this character takes what happens with someone. */
   temperament: temperamentSchema.optional().meta({ description: "How it takes what happens between it and someone else.", group: "Behaviour" }),

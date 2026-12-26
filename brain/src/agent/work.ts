@@ -1,5 +1,5 @@
 // One objective on the agent's stack (Work), the step decision and run it is worked with, and the kinds of work that end an objective.
-import type { Step } from "../actions.ts";
+import { describeStep, type Step, targetItems } from "../actions.ts";
 import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
@@ -20,8 +20,35 @@ export interface SituationState {
   canStart?: (snapshot: BotSnapshot | null, dispatch?: boolean) => boolean;
 }
 
+/** The trade a step hint offered this objective, until an ask of it is agreed, refused or unanswered (`fetch-trade.ts`). */
+export interface HintedTrade {
+  readonly item: string;
+  /** The bots the hint named. */
+  readonly names: readonly string[];
+  /** The hinted fetch: what an event that stops a step finds running while the ask is made. */
+  readonly step: Step;
+  /** A walk to a named bot is read as the trade: until another answer came or something went above the objective. */
+  next: boolean;
+}
+
+/** An ask a step made whose trade may still be agreed or come to nothing. */
+export interface MadeAsk {
+  readonly partner: string;
+  /** The ask's own start: a talk or a deal from before it is not its own. */
+  readonly since: number;
+  readonly sinceMonotonic: number;
+  /** The hint the ask took: reading its trade later uses up this one only, never a newer one. */
+  readonly hint: HintedTrade;
+  /** The record of `Work.steps` that says what became of it. */
+  record: StepRecord;
+}
+
 /** One objective on the stack and what was done for it. */
 export interface Work {
+  /** The unused step hint of this objective, null with none. */
+  hint: HintedTrade | null;
+  /** Its last ask, while what became of the trade is still to be read; null with none. */
+  asked: MadeAsk | null;
   readonly objective: Objective;
   /** When it was taken on: wall ms for the socialising routine (a talk ended since then is the one it came for), and the same moment monotonic for the conversation controller's ask stamps. */
   readonly startedAt: number;
@@ -45,7 +72,9 @@ export interface Work {
   /** Aborts the step running now: the objective is set aside or stopped, the agent goes on. */
   step: AbortController | null;
   /** The step running now and its controller, for the monitor and the situation events (null when none runs). */
-  running: { readonly step: Step; readonly controller: AbortController; requestShelterExit?: (requested: boolean) => void; shelterBegunByDay?: boolean; shelterPhase?: boolean } | null;
+  running: { readonly step: Step; readonly controller: AbortController; /** What a situation is told is running, where the step's own words would say otherwise. */ readonly words?: string; requestShelterExit?: (requested: boolean) => void; shelterBegunByDay?: boolean; shelterPhase?: boolean } | null;
+  /** The bot a trading objective asked: a deal with it since the objective began meets it. */
+  askedPartner: string | null;
   /** A situation's state, or null for an objective the character or a player took on. */
   situation: SituationState | null;
   /** The step a situation chose already, run next without a model call (its decision was made when it was raised). */
@@ -61,8 +90,8 @@ export interface Work {
   readonly refused: Map<string, number>;
   /** One-time validation corrections already sent back for this objective. */
   readonly sentBackSteps: Set<string>;
-  /** The items its get_items and craft_item steps went out to obtain: not junk when a full inventory is cleared. */
-  readonly wanted: Set<string>;
+  /** The items its get_items, craft_item, hunt and trade steps went out to obtain, each with the count it wants to carry (`wantFromStep`): not junk when a full inventory is cleared. */
+  readonly wanted: Map<string, number>;
   /** A step of this work has made a farm, a pen or a house: the work turn no longer says the order's place. */
   built: boolean;
   /** The items of a refused build's or improve's bill: kept while the work goes on, cleared when a build or improve is done (a full inventory spares them). */
@@ -148,12 +177,50 @@ export function carriedOf(snapshot: BotSnapshot): string {
   return [...inventoryTotals(snapshot.inventory)].map(([name, count]) => `${name}:${count}`).sort().join(",");
 }
 
+/** What a situation and its journal are told is running. */
+export const runningWords = (running: NonNullable<Work["running"]>): string => running.words ?? describeStep(running.step);
+
+/** What a step stopped before its end says. */
+export const SET_ASIDE = "set aside for something more urgent, or stopped";
+
+/** Steps kept per objective for the work tier. */
+const STEP_MEMORY = 20;
+
+/** Drops the oldest records past {@link STEP_MEMORY}, each with what was carried after it. */
+export function trimSteps(work: Work): void {
+  if (work.steps.length <= STEP_MEMORY) return;
+  work.steps.splice(0, work.steps.length - STEP_MEMORY);
+  work.carried.splice(0, work.carried.length - STEP_MEMORY);
+}
+
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
 export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "building"], ["improve_house", "building"], ["farm", "farming"]]);
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
+  return { objective, hint: null, asked: null, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, askedPartner: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
+}
+
+/**
+ * Records what a step wants to carry, item by item (`Work.wanted`): `get_items`, `hunt` and `craft_item` each ask so many
+ * more, so the want is what `inventory` (the bag at the step's start) holds plus the count. The same item twice in one step
+ * adds up; the latest step's count for an item wins. Not `counted` (a chat mod's bot, `localizedChat`): every item is
+ * wanted one each, as before counts.
+ */
+export function wantFromStep(work: Work, step: Step, inventory: BotSnapshot["inventory"], counted = true): void {
+  const carried = inventoryTotals(inventory);
+  const perItem = new Map<string, number>();
+  for (const { item, count } of targetItems(step)) perItem.set(item, (perItem.get(item) ?? 0) + count);
+  for (const [item, count] of perItem) work.wanted.set(item, counted ? (carried.get(item) ?? 0) + count : 1);
+}
+
+/**
+ * A step done in full has its items: each wanted one, as before counts (a full inventory and a failed objective then say
+ * no more than that). A part-done step (`partly`) has not: its counts stay.
+ */
+export function releaseWanted(work: Work, step: Step, done: { readonly partly?: boolean }): void {
+  if (done.partly === true) return;
+  for (const { item } of targetItems(step)) work.wanted.set(item, 1);
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

@@ -143,6 +143,22 @@ export function supportGroups(cells: readonly WorldCell[]): SupportGroups {
   return { groups, unsupported: pending };
 }
 
+/**
+ * The cells `cell` waits for inside its own call, nearest first: none when it rests on what stands before that call (round
+ * 0), else the neighbour of the earliest round it can be placed against, and what that one waits for. So the shortest chain.
+ */
+export function waitedFor(cell: WorldCell, cells: readonly WorldCell[], groups: ReadonlyMap<string, SupportGroup>): WorldCell[] {
+  const entry = groupEntryOf(cell, groups);
+  if (entry === undefined || entry.round === 0) return [];
+  const roundOf = (other: WorldCell) => groupEntryOf(other, groups)!.round;
+  const [nearest] = cells
+    .filter((other) => other.role !== "door" && placeAgainst(other.block) && SUPPORT_OFFSETS.some(([dx, dy, dz]) =>
+      other.x === cell.x + dx && other.y === cell.y + dy && other.z === cell.z + dz && faceFits({ x: -dx, y: -dy, z: -dz }, cell, clingsBehindFacing(cell.block))))
+    .filter((other) => groupEntryOf(other, groups)?.group === entry.group && roundOf(other) < entry.round)
+    .sort((a, b) => roundOf(a) - roundOf(b));
+  return nearest === undefined ? [] : [nearest, ...waitedFor(nearest, cells, groups)];
+}
+
 /** Footprint plus overhang a leveled site takes (the leveling box adds a ring, at most 32), layers the leveling clears above the floor (`terrain.ts`), cells `build_structure` keeps (`src/actions/build-structure/contract.ts` `MAX_KEEP_CELLS`). */
 const MAX_FOOTPRINT = 30;
 const MAX_LAYERS = 17;
@@ -193,11 +209,22 @@ function isAirAt(cells: ReadonlyMap<string, WorldCell>, layout: Layout, x: numbe
   return x >= x0 && x <= x1 && z >= z0 && z <= z1;
 }
 
-/** Whether the cell at `x,y,z` is air with air above it over a full block (a listed one, or the leveled ground): a place a bot can walk to. */
-function isWalkableAt(cells: ReadonlyMap<string, WorldCell>, layout: Layout, x: number, y: number, z: number): boolean {
+/** Whether the cell under `x,y,z` is a full block: a listed one, or the leveled ground. */
+function hasFullBlockUnder(cells: ReadonlyMap<string, WorldCell>, layout: Layout, x: number, y: number, z: number): boolean {
   const floor = cells.get(key(x, y - 1, z));
-  const solidBelow = floor === undefined ? isGround(layout, x, y - 1, z) : !isDug(floor) && fullCube(floor.block);
-  return solidBelow && isAirAt(cells, layout, x, y, z) && isAirAt(cells, layout, x, y + 1, z);
+  return floor === undefined ? isGround(layout, x, y - 1, z) : !isDug(floor) && fullCube(floor.block);
+}
+
+/** Whether a cell of the placed structure `cells` stands on a full block, its own or the ground. */
+export function standsOnFullBlock(cells: readonly WorldCell[]): (cell: WorldCell) => boolean {
+  const byKey = new Map(cells.map((cell) => [key(cell.x, cell.y, cell.z), cell]));
+  const layout = layoutOf(cells, cells.filter((cell) => cell.role !== "door" && !isDug(cell)));
+  return (cell) => hasFullBlockUnder(byKey, layout, cell.x, cell.y, cell.z);
+}
+
+/** Whether the cell at `x,y,z` is air with air above it over a full block: a place a bot can walk to. */
+function isWalkableAt(cells: ReadonlyMap<string, WorldCell>, layout: Layout, x: number, y: number, z: number): boolean {
+  return hasFullBlockUnder(cells, layout, x, y, z) && isAirAt(cells, layout, x, y, z) && isAirAt(cells, layout, x, y + 1, z);
 }
 
 /** What the door needs around it, read on the template placed with its front facing north (coordinates as in the file): its support, its upper half, its doorstep, a room behind it. */

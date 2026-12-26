@@ -5,7 +5,9 @@ import { sleepOutcomes } from "#src/actions/sleep/contract.ts";
 import type { ActOutcome } from "../body.ts";
 import {
   answerNoMorning,
+  BEDTIME,
   BUSY,
+  closeCellAround,
   detailOf,
   FLOOR,
   intercept,
@@ -48,6 +50,31 @@ test("a later shelter at a hole where a bed still stands sleeps without digging 
   assert.equal(result.status, "done", detailOf(result));
   assert.equal(r.calls("sleep").length, 1);
   assert.deepEqual(r.digs().filter((cell) => cell.x !== 0), []);
+});
+
+test("a hide during the bedtime wait: the closed cell is held, and the result says the bed was not used", async () => {
+  const r = rig({ timeOfDay: 12_100 }); r.answerSleep();
+  let slices = 0;
+  const result = await run({ ...r.context, alive: () => {
+    slices += 1;
+    if (slices === 2) { r.moveTo(3.5, 64, 0.5); closeCellAround(r, { x: 3, y: 64, z: 0 }); r.setTime(BEDTIME); }
+    if (slices === 8) r.night.over = true;
+  } });
+  assert.match(detailOf(result), /waited in the closed cell I already stood in at 3 64 0.*; the bed: not used: I held a closed cell instead of sleeping$/u);
+  assert.deepEqual(r.calls("sleep"), []);
+});
+
+test("a cut sleep left the bed, then a closed cell is held: the result says how to take the bed back", async () => {
+  const r = rig(); answerNoMorning(r, "failed", "[HOSTILE_CONTACT] hit in bed");
+  let cut = false, slices = 0;
+  const original = r.context.body.act.bind(r.context.body);
+  r.context.body.act = async (tool, input, reason, options) => {
+    const outcome = await original(tool, input, reason, options);
+    if (tool === "sleep" && !cut) { cut = true; r.moveTo(3.5, 64, 0.5); closeCellAround(r, { x: 3, y: 64, z: 0 }); }
+    return outcome;
+  };
+  const result = await run({ ...r.context, alive: () => { if (cut && ++slices === 4) r.night.over = true; } });
+  assert.match(detailOf(result), /the bed: sleep interrupted \(\[HOSTILE_CONTACT\] hit in bed\); the bed stays at 1 61 0 \(go back and call sleep by day to take it back\)$/u);
 });
 
 test("a cooperative exit asked during the step to the shaft floor: no sleep call, she climbs out", async () => {
@@ -221,7 +248,8 @@ for (const [name, cut, x, hide, what] of [
     if (cut) cutSleep(r, CANCELLED, () => { r.placeBed(); push(); }); else refusedBed(r);
     let searches = 0;
     const blocksIn = r.runtime.blocksIn.bind(r.runtime);
-    r.runtime.blocksIn = async (min, max) => { searches += 1; return blocksIn(min, max); };
+    // A search reads a wide box; the 3 by 3 by 3 read of the cell she stands in (the closed-cell hold) is no search.
+    r.runtime.blocksIn = async (min, max) => { if (max.x - min.x > 2) searches += 1; return blocksIn(min, max); };
     const result = await run({ ...r.context, ...(!cut && { alive: afterTheSleep(r, push) }) });
     assert.equal(result.status, "failed", detailOf(result));
     assert.ok(detailOf(result).startsWith(`${what}; now at ${x} 64 0; resumes: 1 (`), detailOf(result));

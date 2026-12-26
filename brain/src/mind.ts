@@ -5,13 +5,13 @@ import type { BlockRole, Facing, MaterialCount, Variants } from "./building/blue
 import type { ClassicSize } from "./building/templates.ts";
 import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
-import type { ConversationKind, PlannedLength } from "./conversation/state.ts";
 import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { MadeSoFar } from "./agent/made-so-far.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
+import type { ConversationFacts, Gist, GistInput, OpeningDecision, OpeningInput } from "./mind-talk.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
 import type { RiskInput, RiskJudgement } from "./order-risk.ts";
@@ -23,6 +23,7 @@ import type { BotSnapshot, PlayerMessage, Position, ProtectedArea, SignClaimFact
 import { isStockRefusal } from "./order-consent.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
+export type { ConversationFacts, Gist, GistInput, GistPartner, Nearby, OpeningDecision, OpeningInput, PastTalk } from "./mind-talk.ts";
 
 export interface ChatLine {
   readonly speaker: string;
@@ -88,6 +89,9 @@ export interface KnownPlace {
     readonly shapes?: Variants;
     /** The roles built as plain full blocks even with the style's own block (a house from a list of blocks); older notes have none. */
     readonly plainRoles?: readonly BlockRole[];
+    /** A small first home (a starter template), and whether its door hangs; older notes have neither. */
+    readonly starter?: boolean;
+    readonly hung?: boolean;
     readonly owner?: string;
     readonly dimension?: string;
     readonly claim?: NonNullable<ClaimResult["claim"]>;
@@ -118,6 +122,8 @@ export interface ChatInput {
   readonly snapshot: BotSnapshot;
   /** The line carries no distance and its speaker is not listed (a spectator, or just left) or has been listed with no position for 3 s: heard from beyond talk range. */
   readonly heardFarAway?: boolean;
+  /** A bot speaker's place, as its lines told it (task 8a2): where a request of it says it is when the speaker cannot be seen. */
+  readonly heardPlace?: Position;
   /** The line was said in chat from beyond talk range (a server without Localized Chat carries it anyway): hers only when it names her or goes on with her. */
   readonly beyondTalk?: boolean;
   /** The speaker is another agent of the project, not a person: its line waits behind a person's for a model slot (spec 2026-11-18 D2). */
@@ -126,6 +132,8 @@ export interface ChatInput {
   readonly unreadLines?: number;
   /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. `texts`: what each asks, so a line repeating one is told from a new request. */
   readonly speakerOrders?: { readonly open: number; readonly max: number; readonly texts?: readonly string[] };
+  /** Set when the mood roll turned the speaker's orders down (plan 2026-12-25-vg1-talk T7): what an "act" or "later" reply that takes a new one on goes back with, once. */
+  readonly orderRefusal?: string;
   /** What the agent is doing now, e.g. `idle` or `follow StarOr1 at 3 blocks`. */
   readonly activity: string;
   /** Places the agent knows, oldest first. */
@@ -149,7 +157,7 @@ export interface ChatInput {
   /** For a line to everyone that asks nothing: true for the one bot that answers it (the nearest the speaker); absent: none does. */
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
-  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** How I stand with the speaker and what my own chests hold: what the risk of an order is weighed with. */ readonly standing?: string; /** The roll turned the speaker's requests down: a reply that takes a new one on goes back once. */ readonly refuses?: true; /** Set with `refuses` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true; /** Something of mine rides on a trade or offer open with the speaker, or on the one just refused for this line: goods they hand over are its payment, so no gift is asked about. */ readonly swapOpen?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** How I stand with the speaker and what my own chests hold: what the risk of an order is weighed with. */ readonly standing?: string; /** The roll turned the speaker's requests down (`orderRefusal` is what the reply is held to). */ readonly refuses?: true; /** Set with `refuses` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true; /** Something of mine rides on a trade or offer open with the speaker, or on the one just refused for this line: goods they hand over are its payment, so no gift is asked about. */ readonly swapOpen?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
 }
 
 /** The chat tier's trade decision on a line: propose, accept, decline or cancel a swap; sides are item ids with counts. */
@@ -256,8 +264,15 @@ export interface StepRecord {
   readonly sendAgain?: true;
   readonly unconfirmed?: true;
   readonly site?: string;
-  /** The skill the step ran; not shown to the model. */
-  readonly skill?: Step["skill"];
+  /** The skill the step ran (`trade`: the ask a step hint offered); not shown to the model. */
+  readonly skill?: Step["skill"] | "trade";
+  /** The trade hint a short fetch was given (`trade-step-hint.ts`): shown to the model after the detail, never part of it. */
+  readonly hint?: string;
+}
+
+/** A step's detail as the model reads it: its own text, then its trade hint when it has one (`describeStepLines`, the log). */
+export function stepDetailWithHint(record: Pick<StepRecord, "detail" | "hint">): string {
+  return record.hint === undefined ? record.detail : `${record.detail}; ${record.hint}`;
 }
 
 /** How long a failed step is remembered, and how many failures in that time refuse it (owner, 2026-10-10: one retry). */
@@ -359,16 +374,27 @@ export interface WorkInput {
   readonly refused?: Map<string, number>;
   /** Caller-owned one-time corrections; omitted by direct callers that use the mind's objective memory. */
   readonly sentBackSteps?: Set<string>;
+  /** The objective's unused step hint: what makes a `trade` answer (`trade-answer.ts`); absent: there is none. */
+  readonly tradeHint?: TradeHintOpen;
   /** A part of the order is known to be left (`partLeft`, `agent/order-end.ts`): a `done` is sent back once. */
   readonly partLeft?: boolean;
 }
 
+/** The bots a step hint named, and whether the next answer is the first since. */
+export interface TradeHintOpen {
+  readonly names: readonly string[];
+  readonly next: boolean;
+}
+
 /**
- * The work tier's answer: the next step, or the objective is over. `say` is one chat line, on a deciding hit situation's
- * answer (spec 2026-12-23-relation-score-range section 5) or on an order's answer after a stock refusal (`replySay`); absent otherwise.
+ * The work tier's answer: the next step, a trade asked in its place, or the objective is over. `say` is one chat line, on a
+ * deciding hit situation's answer (spec 2026-12-23-relation-score-range section 5) or on an order's answer after a stock
+ * refusal (`replySay`); absent otherwise.
  */
 export type WorkDecision =
   | { readonly kind: "step"; readonly step: Step; readonly thought: string; readonly say?: string }
+  /** The trade a step hint offered, asked of `player` in place of the fetch; `walk`: written as a walk to them. */
+  | { readonly kind: "trade"; readonly player: string; readonly walk: boolean; readonly thought: string; readonly say?: string }
   | { readonly kind: "done"; readonly summary: string; readonly say?: string }
   /** Impossible, unclear, or it does not know how: the character says why. */
   | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true; readonly say?: string };
@@ -455,92 +481,43 @@ export interface NarrateInput {
   readonly history: readonly ChatLine[];
 }
 
-/** What the code knows of a past conversation with someone, for the prompts. */
-export interface PastTalk {
-  readonly with: readonly string[];
-  readonly topic: string;
-  readonly gist: string;
-  readonly minutesAgo: number;
-}
-
-/** The facts of the conversation a chat request is in (the "This conversation" block). */
-export interface ConversationFacts {
-  readonly kind: ConversationKind;
-  /** The other members. */
-  readonly others: readonly string[];
-  /** Who opened it (this character or one of the others). */
-  readonly opener: string;
-  readonly topic: string;
-  readonly planned: PlannedLength | null;
-  readonly lines: number;
-  readonly minutes: number;
-  readonly iAmOpener: boolean;
-  /** The cap is reached: it says goodbye now. */
-  readonly sayGoodbye: boolean;
-  readonly lastGists: readonly PastTalk[];
-  /** A trade the routine came to ask for, while this talk is with its partner and the ask has not been made. */
-  readonly intent?: NonNullable<OpeningInput["intent"]> & { readonly partner: string };
-}
-
-/** Someone near enough to talk to. */
-export interface Nearby {
-  readonly username: string;
-  /** Blocks (Manhattan); null when out of sight. */
-  readonly distance: number | null;
-  readonly lastTalk: PastTalk | null;
-}
-
-export interface OpeningInput {
+/** What a bot asked by another's ask to anyone is told (plan 2026-12-24-wild-trade Task 15b). */
+export interface AskAnswerInput {
   readonly persona: Persona;
-  readonly kind: ConversationKind;
-  readonly near: readonly Nearby[];
-  readonly activity: string;
-  readonly lately: readonly string[];
-  readonly lastFailed: { readonly objective: string; readonly reason: string } | null;
-  /** Social, partner out of earshot: the line is shouted to call them over. */
-  readonly calling: boolean;
-  /** One summary line per nearby partner, with what they said they have against what the objective lacks. */
-  readonly relations?: readonly string[];
-  /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. `terms`: it was sent to propose exactly this swap. */
-  readonly intent?: { readonly kind: "trade"; readonly want: readonly string[]; readonly offer: readonly ItemCount[]; readonly terms?: Pick<TradeDecision, "give" | "get"> };
+  readonly asker: string;
+  readonly want: readonly string[];
+  readonly offer: readonly ItemCount[];
+  readonly bag: BotSnapshot["inventory"];
+  /** What the answering bot's own running objective lacks. */
+  readonly lacks: readonly string[];
+  /** Its record of the asker, as the relations write it. */
+  readonly opinion: string;
+  /** How far the asker is, by sight or by the place on the ask. */
+  readonly where: string;
 }
 
-export interface OpeningDecision {
-  readonly open: boolean;
-  readonly to: readonly string[];
-  readonly topic: string;
-  readonly length: PlannedLength;
-  readonly say: string;
-  /** The names the opening line asks for items or help and what; only read when the opening was given relations. */
-  readonly asksOf?: readonly string[];
-  readonly asksWhat?: string;
+/** Yes or no to an ask to anyone; the items and who hands over first from the answering bot's side. */
+export interface AskAnswer {
+  readonly yes: boolean;
+  readonly give: readonly ItemCount[];
+  readonly get: readonly ItemCount[];
+  readonly first: "me" | "them";
 }
 
-export interface GistInput {
+/** The yeses to my ask to anyone, each written out: its terms, my record of the bot and how far it is (Task 15c). */
+export interface PickOfferInput {
   readonly persona: Persona;
-  readonly others: readonly string[];
-  readonly topic: string;
-  readonly lines: readonly ChatLine[];
-  /** Each other member's record text; given: the gist also scores them and notes what they said they have or need. */
-  readonly relations?: readonly { readonly name: string; readonly block: string }[];
-}
-
-/** What the model took from one member of a finished conversation: how it changed what it thinks of them, and what they said they have or need. */
-export interface GistPartner {
-  readonly name: string;
-  /** How the talk changed the opinion (whole number, clamped by the score settings) and why; null when the model gave none. */
-  readonly nudge: { readonly value: number; readonly why: string } | null;
-  readonly has: readonly string[];
-  readonly needs: readonly string[];
-}
-
-export interface Gist {
-  readonly gist: string;
-  readonly partners: readonly GistPartner[];
+  /** What I asked for. */
+  readonly want: readonly string[];
+  readonly offers: readonly { readonly name: string; readonly line: string; readonly opinion: string; readonly where: string }[];
 }
 
 /** The thinking part of an agent (ADR-008, ADR-011). Code around it only runs the skills it picks. */
 export interface Mind {
+  /** Chat tier: whether this bot wants the trade another asks everyone for, and on what terms. */
+  answerAsk(input: AskAnswerInput, signal: AbortSignal): Promise<AskAnswer>;
+  /** Chat tier: which of the yeses to my ask to accept: its bot's name, or "" for none. */
+  pickOffer(input: PickOfferInput, signal: AbortSignal): Promise<{ readonly pick: string }>;
   signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]>;
   /** Chat tier: fast, in character; answers and routes every message it hears. */
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;

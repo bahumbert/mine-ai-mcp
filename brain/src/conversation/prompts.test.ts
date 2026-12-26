@@ -38,6 +38,23 @@ test("the opening says who is out of sight and who it never talked with", () => 
   assert.doesNotMatch(text, /- a$/mu);
 });
 
+test("a partner spoken to out of sight is not called near: the line reaches them, and nobody is said to go to them", () => {
+  const unseen: OpeningInput = {
+    persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: null, lastTalk: null }], activity: "trading", lately: [], lastFailed: null, calling: false,
+  };
+  const text = describeOpening(unseen);
+  assert.match(text, /^You want to talk to:\n- Theo, out of sight; never talked\n\nYou cannot see them; your line still reaches them\./u);
+  assert.match(text, /You chose to talk with them\./u);
+  assert.doesNotMatch(text, /Near you|go and talk|out of earshot/u);
+  const seen = describeOpening({ ...unseen, near: [{ username: "Theo", distance: 90, lastTalk: null }] });
+  assert.match(seen, /^Near you:\n- Theo, 90 blocks away/u);
+  assert.match(seen, /You chose to go and talk with them\./u);
+  assert.doesNotMatch(seen, /cannot see/u);
+  const called = describeOpening({ ...unseen, calling: true });
+  assert.match(called, /^You want to call over:/u);
+  assert.doesNotMatch(called, /cannot see/u);
+});
+
 test("the block names the real opener, not the first other member", () => {
   const block = conversationBlock(facts({ iAmOpener: false, planned: null, topic: "", others: ["Theo", "Bruno"], opener: "Bruno" }));
   assert.match(block, /Bruno opened it/u);
@@ -93,6 +110,19 @@ test("the block with a trade intent adds one line after the opener line; without
   assert.equal(block.split("\n").filter((line) => !plain.split("\n").includes(line)).join("\n"), "- You came to trade: ask Theo for iron_ingot now, offer some of 32 oak_log; say what you would give.");
   assert.equal(block.split("\n")[3], "- You came to trade: ask Theo for iron_ingot now, offer some of 32 oak_log; say what you would give.", "right after the opener line");
   assert.equal(conversationBlock(facts({})), plain);
+});
+
+test("a trade intent with nothing to offer has no offer clause in the opening or the block; with one item it has", () => {
+  const input: OpeningInput = { persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 7, lastTalk: null }], activity: "trading", lately: [], lastFailed: null, calling: false };
+  const opening = (offer: { item: string; count: number }[]): string => describeOpening({ ...input, intent: { kind: "trade", want: ["iron_ingot"], offer } }).split("\n").at(-1)!;
+  const block = (offer: { item: string; count: number }[]): string => conversationBlock(facts({ intent: { kind: "trade", partner: "Theo", want: ["iron_ingot"], offer } })).split("\n")[3]!;
+  const bread = [{ item: "bread", count: 1 }];
+  assert.deepEqual([opening([]), opening(bread), block([]), block(bread)], [
+    "You came to trade: ask for iron_ingot; say what you would give.",
+    "You came to trade: ask for iron_ingot, offer some of 1 bread; say what you would give.",
+    "- You came to trade: ask Theo for iron_ingot now; say what you would give.",
+    "- You came to trade: ask Theo for iron_ingot now, offer some of 1 bread; say what you would give.",
+  ]);
 });
 
 test("the gist prompt marks what was known as already counted and asks for this conversation's nudge only", () => {

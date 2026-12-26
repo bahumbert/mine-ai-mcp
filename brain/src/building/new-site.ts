@@ -3,7 +3,7 @@
 import { placeText } from "#src/world/place-text.js";
 import { askerWay } from "../asker-words.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
+import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlockers, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import type { Facing } from "./blueprint.ts";
@@ -26,7 +26,7 @@ export async function siteRefusal(context: SkillContext, site: { template: Templ
   const blocked = overlapsOf(areas, box);
   const claimed = claimsOver(claims, box);
   if (blocked.length === 0 && claimed.length === 0) return null;
-  // The unfinished house's own area among the blockers is described with its step already (`describeSiteBlocker`): no second note.
+  // The unfinished house's own area among the blockers is described with its step already (`describeSiteBlockers`): no second note.
   const ownArea = unfinished !== null && unfinished !== undefined && earlierProtections(context, unfinished.kind, unfinished.site.door, -1, blocked).length > 0;
   // `fits`: the site named must also be one its home plot fits (a bot's own house; none for a wall or another player's house).
   const found = nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, facing, fits);
@@ -35,7 +35,7 @@ export async function siteRefusal(context: SkillContext, site: { template: Templ
     ? `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ${context.requester ? `${askerWay(context.requester)}, or ` : ""}build somewhere else`
     : `the nearest site clear of them has its ${entry} ${describeWay(plan.site.door, clear)} of this one's ${entry}, at ${placeText(clear)}: build there with those coordinates${context.requester ? `, or ${askerWay(context.requester)}` : ""}`;
   const houses = { self: context.self, unfinished, places: context.places?.() ?? [], templates: context.templates };
-  const blockers = [...blocked.map((area) => describeSiteBlocker(houses, area)), ...claimed.map(describeClaimBlocker)].join("; ");
+  const blockers = [...describeSiteBlockers(houses, blocked), ...claimed.map(describeClaimBlocker)].join("; ");
   const override = blocked.length === 0 ? ignoreClaimsClause("build here") : "";
   return { status: "failed", detail: `the site of ${what} (${entry} at ${placeText(plan.site.door)}) overlaps ${blockers}${ownArea ? "" : untracked}; ${where}${override}` };
 }

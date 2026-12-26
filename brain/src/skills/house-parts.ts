@@ -1,14 +1,14 @@
 // Sending a planned house to the runtime part by part, shared by build and improve_house.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { cellIntersectsPlayerBody } from "#src/utils/geometry.ts";
-import { billOfMaterials, type MaterialCount } from "../building/blueprint.ts";
+import { billOfMaterials, cellsCountedOnce, isHandDoor, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
 import { BUILD_REACH } from "../../../src/navigation/index.ts";
 import { isAir } from "../../../src/world/block-classification.ts";
 import type { ActOutcome } from "../body.ts";
 import { inAnyVersionTag } from "../../../src/world/block-tags.ts";
-import type { Release } from "../gathering/gather-materials.ts";
+import type { Release } from "../gathering/materials-kept.ts";
 import { carried } from "../gathering/stacks.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { areaKey, type ItemCount, type NearbyPlayer, type Position } from "../runtime-client.ts";
@@ -19,6 +19,9 @@ import { auditSuffix, bodyRefusalDetail, endedForWantOfRoute, entityRefusedCells
 
 /** The game's door blocks, every wood and metal (iron doors included). */
 export const DOORS_TAG = "doors";
+
+/** The game's sign blocks, standing and wall-mounted: a sign on a claim's cell (the claim's sign spot). */
+export const SIGN_BLOCK_TAGS: readonly string[] = ["standing_signs", "wall_signs"];
 
 /** The game's blocks a placement replaces (air, water, lava, fire, grass): a light block in it is built over, not kept. */
 const REPLACEABLE_TAG = "replaceable";
@@ -121,14 +124,6 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   }
   // The first pass builds the parts `from`..`to` (a stage's); the second, the final check of every part, runs unless `audit` is false.
   const inPasses = (index: number) => (index < plan.batches.length ? index >= (options.from ?? 0) && index <= (options.to ?? plan.batches.length - 1) : options.audit !== false);
-  // Each cell is built with its final intent only: the doorway is listed as air in an early part and as the door in
-  // the last one, and checking the parts again must not dig the hung door out (live 2026-10-02).
-  const lastPart = new Map<string, number>();
-  plan.batches.forEach((batch, part) => batch.forEach((cell) => {
-    lastPart.set(`${cell.x},${cell.y},${cell.z}`, part);
-    // A door fills the cell above its own too.
-    if (inAnyVersionTag(cell.block, DOORS_TAG)) lastPart.set(`${cell.x},${cell.y + 1},${cell.z}`, part);
-  }));
   // A tool worn out mid-build is made again once per kind, and the part is built again (live 2026-10-09: Tom's house
   // stopped at part 1/9, "stone_pickaxe was lost").
   const toolLosses = new ToolLosses();
@@ -144,8 +139,8 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   // The bot's own chests and the lights it placed inside the house are never dug out: an air cell on one is left out of every part and the final check.
   const spare = [...(options.spare ?? []), ...(await placedLightCells(context, plan))];
   const spared = (cell: { readonly x: number; readonly y: number; readonly z: number; readonly block: string }) => cell.block === DIG_CLEAR_BLOCK && spare.some((at) => sameCell(at, cell));
-  // The cells each part sends.
-  const sent = plan.batches.map((batch, part) => batch.filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === part && !spared(cell)));
+  const { sent: planned, lastPart } = partCells(plan.batches);
+  const sent = planned.map((batch) => batch.filter((cell) => !spared(cell)));
   // A resumed house is checked again from its first part: `build_structure` skips the cells already right, and anything
   // dug out since (the doorstep under the door, by the gathering next to it: live 2026-10-01) is put back. The second
   // pass is the final check: anything a later part disturbed is put back before the house counts as built.
@@ -164,7 +159,7 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     context.progress?.(auditing ? `checking every block of ${options.told ?? what} is right` : `building ${options.told ?? what}, ${part}`);
     // A bill block is spare to climb with when the bot carries what this part and the later ones place of it and, on top,
     // this part's climb (one at least): climbing does not eat what the house still needs. The final check counts as the last part.
-    const toPlace = new Map(billOfMaterials(sent.slice(Math.min(index, plan.batches.length - 1)).flat()).map(({ item, count }) => [item, count]));
+    const toPlace = new Map(billOfMaterials(cellsCountedOnce(sent).slice(Math.min(index, plan.batches.length - 1)).flat()).map(({ item, count }) => [item, count]));
     const stock = Math.max(climbStock(sent[partIndex] ?? [], plan.site.door.y), 1);
     const withheld = await options.release?.(new Map([...toPlace].map(([block, count]) => [block, count + stock])));
     // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug). A house
@@ -319,6 +314,26 @@ async function claimSupportConflict(context: SkillContext, plan: HousePlan, keep
   const cell = observed[targets.indexOf(conflict)];
   const why = cell?.loaded === true ? `would need replacement by ${conflict.block}` : "is not loaded; move closer to inspect it";
   return `the claim sign's support at ${conflict.x} ${conflict.y} ${conflict.z} ${why}`;
+}
+
+/**
+ * The cells each part of a plan sends (`sent`), and the part from which each cell counts as built (`lastPart`). A cell
+ * goes with its final intent only: the doorway of a door no hand opens is listed as air in an early part and as the door
+ * in the last one, and checking the parts again must not dig the hung door out (live 2026-10-02). The block under a hand
+ * door is the same in both parts that list it: it goes with each, so a build cut between the two has it standing, and
+ * counts as built from its layer's part on, which the door's part keeps.
+ */
+export function partCells(batches: readonly (readonly WorldCell[])[]): { readonly sent: WorldCell[][]; readonly lastPart: ReadonlyMap<string, number> } {
+  const underHandDoor = new Set(batches.flat().filter(isHandDoor).map((door) => `${door.x},${door.y - 1},${door.z}`));
+  const lastPart = new Map<string, number>();
+  batches.forEach((batch, part) => batch.forEach((cell) => {
+    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (!(underHandDoor.has(key) && lastPart.has(key))) lastPart.set(key, part);
+    // A door fills the cell above its own too.
+    if (inAnyVersionTag(cell.block, DOORS_TAG)) lastPart.set(`${cell.x},${cell.y + 1},${cell.z}`, part);
+  }));
+  const sentWith = (key: string, part: number) => lastPart.get(key) === part || underHandDoor.has(key);
+  return { sent: batches.map((batch, part) => batch.filter((cell) => sentWith(`${cell.x},${cell.y},${cell.z}`, part))), lastPart };
 }
 
 /** The non-air cells of the parts before `index`: what a later part's routes must keep. */

@@ -111,7 +111,7 @@ const CHUNK_SURFACE_CELLS = CHUNK_WIDTH * CHUNK_WIDTH;
 const AIR_BLOCKS = new Set(["air", "cave_air", "void_air"]);
 const SURFACE_WATER_BLOCKS = new Set(["water", "bubble_column"]);
 
-const ROUTINE_MATERIALS = new Set([
+export const ROUTINE_MATERIALS = new Set([
   "air",
   "cave_air",
   "void_air",

@@ -49,6 +49,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly droppedItems?: readonly { readonly name: string; readonly count: number; readonly distance: number }[];
   /** Loaded mob species, nearest first. */
   readonly mobs: readonly NearbyMob[];
+  /** Every hostile near her with its place (the combat policy's range): `mobs` keeps only the nearest of a species. */
+  readonly hostiles?: readonly { readonly name: string; readonly position: Position }[];
   readonly players: readonly NearbyPlayer[];
   /** The survival policy's revision and the setting the brain manages; null when the runtime did not report it. */
   readonly policy: BotPolicy | null;

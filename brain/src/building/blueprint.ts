@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { inAnyVersionTag } from "#src/world/block-tags.ts";
 import type { Plot } from "../land/plots.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
-import { groupEntryOf, supportGroups, type SupportGroup } from "./support.ts";
+import { fullCube, groupEntryOf, standsOnFullBlock, supportGroups, waitedFor, type SupportGroup } from "./support.ts";
 
 /**
  * Material roles (ADR-006): a blueprint says what each cell is for, a style says which block plays that role. `air`
@@ -239,14 +240,57 @@ export function chestSpots(blueprint: Blueprint, door: Position, facing: Facing,
   const anchor = anchorOf(blueprint);
   if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
   const inFront = worldSpot({ x: anchor.x, y: anchor.y, z: anchor.z + 1 }, anchor, door, facing);
-  const inside = blueprint.cells.filter((cell) => cell.role === "air" && cell.y === anchor.y && cell.x > 0 && cell.x < blueprint.size.x - 1 && cell.z > anchor.z && cell.z < blueprint.size.z - 1);
-  const spots = inside
-    .map((cell) => worldSpot(cell, anchor, door, facing))
+  const spots = roomCells(blueprint, door, facing)
     .filter((spot) => spot.x !== inFront.x || spot.z !== inFront.z)
     .filter((spot) => isOpenColumn(area, spot))
     .filter((spot) => !isBesideTaken(spot, taken));
   const distance = (spot: Position) => (spot.x - door.x) ** 2 + (spot.z - door.z) ** 2;
   return spots.sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
+}
+
+/** The blueprint's `air` cells at the door's height, strictly inside its walls, in the world frame: the room of a home. */
+function roomCells(blueprint: Blueprint, door: Position, facing: Facing): Position[] {
+  const anchor = anchorOf(blueprint);
+  if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
+  return blueprint.cells
+    .filter((cell) => cell.role === "air" && cell.y === anchor.y && cell.x > 0 && cell.x < blueprint.size.x - 1 && cell.z > anchor.z && cell.z < blueprint.size.z - 1)
+    .map((cell) => worldSpot(cell, anchor, door, facing));
+}
+
+/**
+ * The pairs of the room a bed fits (plan 2026-12-25-vg1-homes T12b): two cells side by side at the door's height, outside
+ * the door's 3 x 3 columns, both free as `isFree` reads them.
+ */
+export function freeBedPairs(blueprint: Blueprint, door: Position, facing: Facing, isFree: (cell: Position) => boolean): [Position, Position][] {
+  const free = roomCells(blueprint, door, facing).filter((cell) => (Math.abs(cell.x - door.x) > 1 || Math.abs(cell.z - door.z) > 1) && isFree(cell));
+  const pairs: [Position, Position][] = [];
+  for (const first of free) {
+    for (const second of free) {
+      const beside = first.y === second.y && Math.abs(first.x - second.x) + Math.abs(first.z - second.z) === 1;
+      if (beside && (first.x < second.x || first.z < second.z)) pairs.push([first, second]);
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Whether a chest at `spot` takes the room's last bed pair (plan 2026-12-25-vg1-homes T12b): no bed stands in the room's
+ * columns, `area` reads at least one pair of the room as `air` (`freeBedPairs`), and every such pair holds `spot`. Then a
+ * chest there leaves no pair a bed fits.
+ */
+export function takesLastBedPair(blueprint: Blueprint, door: Position, facing: Facing, spot: Position, area: BlockArea): boolean {
+  const columns = new Set(roomCells(blueprint, door, facing).map((cell) => `${cell.x},${cell.z}`));
+  for (const [key, block] of area.blocks) {
+    const [x, , z] = key.split(",").map(Number);
+    if (columns.has(`${x},${z}`) && inAnyVersionTag(block, "beds")) return false;
+  }
+  const pairs = freeBedPairs(blueprint, door, facing, (cell) => area.blocks.get(areaKey(cell.x, cell.y, cell.z)) === "air");
+  const holds = (cell: Position) => pairs.every(([first, second]) => sameCell(first, cell) || sameCell(second, cell));
+  return pairs.length > 0 && holds(spot);
+}
+
+function sameCell(a: Position, b: Position): boolean {
+  return a.x === b.x && a.y === b.y && a.z === b.z;
 }
 
 /**
@@ -338,24 +382,83 @@ export function batchCells(cells: readonly WorldCell[], max = MAX_BATCH_CELLS, g
   return batches;
 }
 
+/** The game's tag of the doors a hand opens (`src/navigation/mineflayer/world.ts` `openable` reads it): every door but the iron one. */
+export const HAND_DOOR_TAG = "mob_interactable_doors";
+
+/** Whether a cell is a door a hand opens: it can stand in the call of the block under it (no iron door: nothing opens it). */
+export function isHandDoor(cell: WorldCell): boolean {
+  return cell.role === "door" && inAnyVersionTag(cell.block, HAND_DOOR_TAG);
+}
+
+/**
+ * Whether `cell` is beside a door's lower half, at its level. Only its left and right can hold a block: the cells before
+ * and behind a door are open in a valid house (`validateBlueprint`). No facing is read: a door of another block asks none.
+ */
+function isBesideDoor(cell: WorldCell, door: WorldCell): boolean {
+  return door.role === "door" && cell.y === door.y && Math.abs(cell.x - door.x) + Math.abs(cell.z - door.z) === 1;
+}
+
+/**
+ * What goes in before the hand doors: the full blocks left and right of each door's lower half (a door standing with no
+ * wall beside it traps a bot: measured, plan 2026-12-24-door-first), each with the blocks it waits for (a log lying along
+ * the wall is placed against the next one). A block that rests on something above its own level stays in its layer.
+ */
+function doorSides(cells: readonly WorldCell[], doors: readonly WorldCell[], groups: ReadonlyMap<string, SupportGroup>): ReadonlySet<WorldCell> {
+  const firm = standsOnFullBlock(cells);
+  const sides = new Set<WorldCell>();
+  for (const door of doors) {
+    for (const side of cells.filter((other) => isBesideDoor(other, door) && fullCube(other.block) && firm(other))) {
+      if (groupEntryOf(side, groups)?.group !== side.y) continue;
+      for (const cell of [side, ...waitedFor(side, cells, groups)]) sides.add(cell);
+    }
+  }
+  return sides;
+}
+
+/** The cells of `cells` directly under one of the `doors`: what each door stands on. */
+function underDoors(cells: readonly WorldCell[], doors: readonly WorldCell[]): WorldCell[] {
+  return cells.filter((cell) => doors.some((door) => cell.x === door.x && cell.y === door.y - 1 && cell.z === door.z));
+}
+
+/**
+ * `batches` (without `sides`) with two calls put in right after the last one that lays a block under a door or a side: the
+ * sides' call, then each hand door with the block under it. The runtime orders the cells of one call itself, so only the
+ * calls put the walls first. The floor's call stays one level: walls in it went up while the floor behind them still held
+ * earth, hid it from outside, and the builder walked to and fro until it stopped (scenario template-builds-adobe-pueblo, 2026-12-24).
+ */
+function withDoorCalls(batches: WorldCell[][], cells: readonly WorldCell[], doors: readonly WorldCell[], sides: ReadonlySet<WorldCell>, max: number, groups: ReadonlyMap<string, SupportGroup>): WorldCell[][] {
+  if (doors.length === 0) return batches;
+  const footing = underDoors(cells, [...doors, ...sides]);
+  const last = batches.findLastIndex((batch) => batch.some((cell) => footing.includes(cell)));
+  return [...batches.slice(0, last + 1), ...batchCells([...sides], max, groups), [...underDoors(cells, doors), ...doors], ...batches.slice(last + 1)];
+}
+
 /**
  * The `build_structure` calls for a placed blueprint: everything but the door, one layer at a time, with the doorway
  * dug clear so the bot can walk in and out while it works; then every air cell of the blueprint again, because reaching
  * the roof the bot pillars up on scaffold blocks and leaves them in the room it had already cleared (the first live house
- * kept four dirt blocks inside); then the door alone, last, with the block it stands on: Minecraft drops a door that
- * has nothing under it, and a doorstep dug out after the first layer (live 2026-10-01) left it refused for good. The
- * doorway is not cleared again: a finished house's door stands there, which navigation will not break.
+ * kept four dirt blocks inside). A door a hand opens goes in with the block it stands on (spec D1 of
+ * 2026-12-24-door-first), in a call of its own right after that block's layer and then a call of the full blocks beside
+ * its lower half (`doorSides`, `withDoorCalls`): it is placed with the house's first stage, and no doorway air or clearing touches its
+ * two cells. Any other door (iron) is placed last, alone with the block under it: Minecraft drops a door that has
+ * nothing under it, and a doorstep dug out after the first layer (live 2026-10-01) left it refused for good; the doorway
+ * is not cleared again then, as a finished house's door stands there, which navigation will not break.
  */
 export function buildBatches(cells: readonly WorldCell[], max = MAX_BATCH_CELLS): WorldCell[][] {
-  const doors = cells.filter((cell) => cell.role === "door");
-  const doorway = doors.flatMap((door): WorldCell[] => [
+  const lateDoors = cells.filter((cell) => cell.role === "door" && !isHandDoor(cell));
+  const handDoors = cells.filter(isHandDoor);
+  const doorway = lateDoors.flatMap((door): WorldCell[] => [
     { x: door.x, y: door.y, z: door.z, block: DIG_CLEAR_BLOCK, role: DIG_ROLE },
     { x: door.x, y: door.y + 1, z: door.z, block: DIG_CLEAR_BLOCK, role: DIG_ROLE },
   ]);
-  const supports = cells.filter((cell) => doors.some((door) => cell.x === door.x && cell.y === door.y - 1 && cell.z === door.z));
-  const body = batchCells([...cells.filter((cell) => cell.role !== "door"), ...doorway], max, supportGroups(cells).groups);
-  const air = cells.filter((cell) => cell.role === DIG_ROLE);
+  // Air at a hand door's two cells would dig the door out: the body and the clearing pass leave them out.
+  const dug = (cell: WorldCell) => cell.role === DIG_ROLE && handDoors.some((door) => cell.x === door.x && cell.z === door.z && (cell.y === door.y || cell.y === door.y + 1));
+  const { groups } = supportGroups(cells);
+  const sides = doorSides(cells, handDoors, groups);
+  const rest = cells.filter((cell) => cell.role !== "door" && !dug(cell) && !sides.has(cell));
+  const body = withDoorCalls(batchCells([...rest, ...doorway], max, groups), cells, handDoors, sides, max, groups);
+  const air = cells.filter((cell) => cell.role === DIG_ROLE && !dug(cell));
   const clearing: WorldCell[][] = [];
   for (let start = 0; start < air.length; start += max) clearing.push(air.slice(start, start + max));
-  return [...body, ...clearing, ...(doors.length === 0 ? [] : [[...supports, ...doors]])];
+  return [...body, ...clearing, ...(lateDoors.length === 0 ? [] : [[...underDoors(cells, lateDoors), ...lateDoors]])];
 }

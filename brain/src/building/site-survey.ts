@@ -9,7 +9,7 @@ import { homePlotClash } from "../land/plots.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
 import type { Style } from "./styles.ts";
-import { classicTemplate } from "./templates.ts";
+import { starterFor } from "./templates.ts";
 
 /** How far from the bot a known site may lie, in blocks (the survey's radius, O3). */
 export const SURVEY_RADIUS = 256;
@@ -47,21 +47,21 @@ export interface HomeSurveyRead {
 }
 
 /**
- * The best sites within {@link SURVEY_RADIUS} blocks, best first, at most `limit`: a site whose house box (the one `build`
- * plans for a door facing north) overlaps a protected area, or whose home plot (21 x 21 around the door, for `self`) would
- * overlap a plot, is dropped. Reads the bot data only, no block and no walk.
+ * The best sites for a small home within {@link SURVEY_RADIUS} blocks, best first, at most `limit`: a site whose house box
+ * (the starter `build` plans for a door facing north) overlaps a protected area, or whose 9 x 9 home plot (`self`'s, spec
+ * 2026-12-24-small-homes D7) would overlap a plot, is dropped. Reads the bot data only, no block and no walk.
  */
 export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, self: string, limit = 3): Promise<HomeSite[]> {
   const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS);
   if (sql === null) return [];
   const sites: HomeSite[] = [];
-  // The style's small house; a style that ships none has no box to test, so no site is dropped for a claim.
-  const template = classicTemplate(style.id, "small");
+  // The style family's starter; with no starter shipped there is no box to test, so no site is dropped for a claim.
+  const template = starterFor(style.family);
   for (const row of await runtime.queryBotData(sql)) {
     const site = siteFromRow(row);
     if (site === null) continue;
     if (template !== undefined && overlapsOf(areas, siteBox(planTemplate(template, siteAt(site.door, null)))).length > 0) continue;
-    if (homePlotClash(areas, self, snapshot.dimension, site.door) !== undefined) continue;
+    if (homePlotClash(areas, self, snapshot.dimension, site.door, true) !== undefined) continue;
     sites.push(site);
     if (sites.length === limit) break;
   }

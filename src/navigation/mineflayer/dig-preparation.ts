@@ -68,13 +68,12 @@ export async function putAwayHeldTool(bot: Bot): Promise<void> {
 /** The point to aim at on the block at `position` within dig reach of the eyes, or null when no face is in view. */
 export function visibleDigAim(bot: Bot, position: Position3): Position3 | null {
   const eyeHeight = (bot.entity as { readonly eyeHeight?: number }).eyeHeight ?? STANDING_EYE_HEIGHT;
+  return digAimFrom(bot, bot.entity.position.offset(0, eyeHeight, 0), position);
+}
+
+/** `visibleDigAim` from an eye the body may not be at yet, for a caller that chooses a stance by the swing's aim. */
+export function digAimFrom(bot: Bot, eye: Position3, position: Position3): Position3 | null {
   const target = bot.blockAt(new Vec3(position.x, position.y, position.z));
   if (!target) return null;
-  return visibleBlockAim(
-    bot.world,
-    bot.entity.position.offset(0, eyeHeight, 0),
-    position,
-    DIG_REACH,
-    observeMineflayerBlock(target).collisionShapes,
-  );
+  return visibleBlockAim(bot.world, eye, position, DIG_REACH, observeMineflayerBlock(target).collisionShapes);
 }

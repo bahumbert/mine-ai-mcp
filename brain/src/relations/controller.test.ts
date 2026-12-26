@@ -6,10 +6,13 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, scriptedMind, testPersona, testScoring } from "../testing.ts";
 import { RelationBook } from "./book.ts";
+import { type BoardPeer, TradeBoard } from "./board.ts";
 import { TradeController } from "./controller.ts";
 import type { Handoff } from "./handoff.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
-import { cancelTrade, proposeTrade, sameDealTerms } from "./trade.ts";
+import { agreeTrade, cancelTrade, newestTrade, proposeTrade, sameDealTerms } from "./trade.ts";
+import type { Body } from "../body.ts";
+import { AgentRelations } from "./agent-relations.ts";
 import type { ItemCount, RelationEvent, Trade, TradeEvent, TradeSettings } from "./types.ts";
 
 const MIN = 60_000;
@@ -32,7 +35,7 @@ interface Harness {
   readonly state: { now: number; wallOffset: number };
 }
 
-function harness(over: { settings?: Partial<TradeSettings> } = {}): Harness {
+function harness(over: { settings?: Partial<TradeSettings>; board?: TradeBoard; anyDistance?: (name: string) => boolean; told?: (name: string) => Position | null } = {}): Harness {
   const state = { now: t0, wallOffset: 0 };
   const handoffs: Handoff[] = [];
   const awaits: Handoff[] = [];
@@ -45,6 +48,7 @@ function harness(over: { settings?: Partial<TradeSettings> } = {}): Harness {
     self: "Ayla", persona: testPersona(), book, settings: { ...settings, ...over.settings }, now: () => state.now, wallNow: () => state.now + state.wallOffset,
     takeHandoff: (h) => (h.kind === "await" ? awaits : handoffs).push(h),
     journal: (e) => events.push(e), log: (l) => logs.push(l),
+    ...(over.board !== undefined && { board: over.board }), ...(over.anyDistance !== undefined && { anyDistance: over.anyDistance }), ...(over.told !== undefined && { told: over.told }),
   });
   return { c, book, handoffs, awaits, events, logs, chat, state };
 }
@@ -577,20 +581,20 @@ test("handoffSkipped forgets the pending hand-off so the trade is not given twic
   assert.equal(h.handoffs.length, 1, "no second give hand-off");
 });
 
-test("latestWith: the newest trade with that partner since a time, any case, no other partner", async () => {
+test("the trade of an ask: that partner's since a time, done before a later cancelled one, agreed before a later proposal, else the newest", async () => {
   const h = harness();
-  const s = snapshot();
-  await h.c.onDecision(decision({ action: "propose", give: bread(1) }), "Bruno", s);
-  await h.c.onDecision(decision({ action: "propose", give: bread(2) }), "Theo", s);
-  h.state.now += MIN;
-  await h.c.onDecision(decision({ action: "decline", give: [], get: [] }), "Theo", s);
-  h.state.now += MIN;
-  await h.c.onDecision(decision({ action: "propose", give: bread(3) }), "Theo", s);
-  assert.deepEqual(h.c.latestWith("THEO", 0)?.give, bread(3), "the newest of two");
-  assert.equal(h.c.latestWith("theo", h.state.now + 1), null, "none proposed since then");
-  assert.deepEqual(h.c.latestWith("bruno", 0)?.give, bread(1), "another partner's trade is its own");
-  assert.equal(h.c.latestWith("Zed", 0), null);
-  assert.equal(h.book.trades().length, 3, "a read writes nothing");
+  const at = (partner: string, state: Trade["state"], createdAt: number, agreedAt: number | null) =>
+    ({ ...proposeTrade({ self: "Ayla", partner, give: bread(createdAt), get: ingots(1), first: "me", now: createdAt }), state, agreedAt });
+  h.book.load([
+    { ...newRelation("Theo", 0, 0), trades: [at("Theo", "done", 1, 1), at("Theo", "cancelled", 2, null)] },
+    { ...newRelation("Bruno", 0, 0), trades: [at("Bruno", "broken", 3, 3), at("Bruno", "proposed", 4, null)] },
+    { ...newRelation("Zed", 0, 0), trades: [at("Zed", "agreed", 5, 5), at("Zed", "cancelled", 6, 6), at("Zed", "done", 7, 7)] },
+    { ...newRelation("Cleo", 0, 0), trades: [at("Cleo", "proposed", 8, null), at("Cleo", "proposed", 9, null)] },
+  ]);
+  assert.deepEqual([h.c.tradeOfAskWith("THEO", 0)?.state, h.c.tradeOfAskWith("bruno", 0)?.state, h.c.tradeOfAskWith("Zed", 0)?.createdAt], ["done", "broken", 7]);
+  assert.equal(h.c.tradeOfAskWith("Theo", 2)?.state, "cancelled", "a done one from before the ask is none of it");
+  assert.deepEqual([h.c.tradeOfAskWith("Cleo", 0)?.createdAt, h.c.tradeOfAskWith("Cleo", 10), h.c.tradeOfAskWith("Vex", 0)], [9, null, null], "none agreed: the newest");
+  assert.equal(h.book.trades().length, 9, "a read writes nothing");
 });
 
 const withIron = (s: BotSnapshot, count: number): BotSnapshot => ({ ...s, inventory: [...s.inventory, { name: "iron_ingot", count }] });
@@ -953,24 +957,6 @@ test("F9: a proposal while a trade is still open answers the old 'still open' li
   assert.ok(!h.logs.some((l) => /it repeats/u.test(l)));
 });
 
-test("F9 agreedSince: the newest trade with anyone created at or after the time and agreed or further; proposed, cancelled, broken and older ones do not count", async () => {
-  const h = harness();
-  assert.equal(h.c.agreedSince(t0), null, "no trade");
-  await h.c.onDecision(decision({ action: "propose" }), "Theo", snapshot());
-  assert.equal(h.c.agreedSince(t0), null, "proposed only");
-  await h.c.onDecision(decision({ action: "decline", give: [], get: [] }), "Theo", snapshot());
-  assert.equal(h.c.agreedSince(t0), null, "cancelled");
-  h.state.now += 1_000;
-  await h.c.onDecision(decision({ first: "them", give: bread(2) }), "Bruno", snapshot());
-  assert.equal(h.c.agreedSince(t0)?.partner, "Bruno", "agreed with a partner the plan would not pick");
-  assert.equal(h.c.agreedSince(h.state.now + 1), null, "agreed before the objective started: does not count");
-  const agreed = h.book.get("Bruno")!.trades.at(-1)!;
-  await h.book.update("Bruno", (r) => withTrade(r, { ...agreed, state: "broken", brokenBy: "them", endedAt: h.state.now }));
-  assert.equal(h.c.agreedSince(t0), null, "agreed, then broken before the resume");
-  await h.book.update("Bruno", (r) => withTrade(r, { ...agreed, state: "done", endedAt: h.state.now }));
-  assert.equal(h.c.agreedSince(t0)?.state, "done");
-});
-
 test("F10: an accept from a partner who walked out of reach is refused; my proposal stays proposed and is cancelled 'no answer' by the timer", async () => {
   const h = harness();
   await h.c.onDecision(decision({ action: "propose" }), "Theo", snapshot());
@@ -1071,14 +1057,78 @@ const away = (inventory: BotSnapshot["inventory"] = snapshot().inventory) => sna
 const bagWith = (iron: number) => withIron(snapshot(), iron).inventory;
 
 /** An agreed trade where Theo pays first, a collect started for it (he spoke, stands near, 5 s passed), and the ticks around it. */
-async function collecting(h: Harness, get: ItemCount[] = ingots(5)): Promise<void> {
-  await h.c.onDecision(decision({ first: "them", get }), "Theo", away());
-  await h.c.tick(away(), new Set(), signal);
+async function collecting(h: Harness, get: ItemCount[] = ingots(5), inventory = snapshot().inventory): Promise<void> {
+  await h.c.onDecision(decision({ first: "them", get }), "Theo", away(inventory));
+  await h.c.tick(away(inventory), new Set(), signal);
   h.c.heardLine("Theo", h.state.now, 2);
   h.state.now += 6_000;
-  await h.c.tick(snapshot(), new Set(), signal);
+  await h.c.tick(snapshot({ inventory }), new Set(), signal);
   assert.deepEqual(kinds(h), ["collect"]);
 }
+
+const cobble = (count: number): ItemCount[] => [{ item: "cobblestone", count }];
+const cobbleBag = (count: number): BotSnapshot["inventory"] => [...snapshot().inventory, ...(count > 0 ? [{ name: "cobblestone", count }] : [])];
+/** An agreed trade where Theo pays 5 cobblestone first, seen by one tick with the partner near and `carried` in the bag. */
+async function owedCobble(h: Harness, carried = 0): Promise<void> {
+  await h.c.onDecision(decision({ first: "them", get: cobble(5) }), "Theo", snapshot({ inventory: cobbleBag(carried) }));
+  await h.c.tick(snapshot({ inventory: cobbleBag(carried) }), new Set(), signal);
+}
+
+test("my own doorway blocks dug and picked up are no payment; the partner's after them is", async () => {
+  const h = harness();
+  await owedCobble(h);
+  h.c.dugBack(cobble(2), cobbleBag(0));
+  await h.c.tick(snapshot({ inventory: cobbleBag(2) }), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, [], "the 2 in the bag are my doorway's");
+  await h.c.tick(snapshot({ inventory: cobbleBag(5) }), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, cobble(3));
+});
+
+test("doorway drops never picked up take nothing from the partner's payment once the game has taken them away", async () => {
+  const h = harness();
+  await collecting(h, cobble(5));
+  h.c.dugBack(cobble(2), cobbleBag(0));
+  await h.c.handoffEnded(theirTrade(h).id, "failed", "[NO_ITEMS] nothing to pick up");
+  h.state.now += 6 * 60_000;
+  await h.c.tick(away(cobbleBag(0)), new Set(), signal);
+  await h.c.tick(away(cobbleBag(5)), new Set(), signal);
+  h.state.now += 5 * 60_000; // past the pay-back minutes: the bag is read
+  await h.c.tick(away(cobbleBag(5)), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, cobble(5));
+});
+
+test("doorway blocks found back in the bag are no payment, those I put there after the agreement being already counted in it; the partner's unseen ones are paid", async () => {
+  // Carried at the agreement, and in the bag when the collect has ended; the doorway holds 2 of mine.
+  for (const [agreed, found, paid] of [[0, 2, []], [0, 5, cobble(3)], [2, 5, cobble(3)]] as const) {
+    const h = harness();
+    await collecting(h, cobble(5), cobbleBag(agreed));
+    h.state.now += 31_000;
+    await h.c.tick(away(cobbleBag(0)), new Set(), signal);
+    h.c.dugBack(cobble(2), cobbleBag(0));
+    await h.c.handoffEnded(theirTrade(h).id, "failed", "[NO_ITEMS] nothing to pick up");
+    h.state.now += 1_000;
+    await h.c.tick(away(cobbleBag(found)), new Set(), signal);
+    assert.deepEqual(theirTrade(h).received, paid, `${agreed} carried at the agreement, ${found} at the end`);
+  }
+});
+
+test("a drop is no payment while it can still lie, for a trade agreed after the dig too; one the bag held at the agreement, or older than the game keeps it, takes nothing", async () => {
+  for (const [atAgreement, paid] of [[0, []], [2, cobble(2)]] as const) {
+    const h = harness();
+    h.c.dugBack(cobble(2), cobbleBag(0));
+    await owedCobble(h, atAgreement);
+    await h.c.tick(snapshot({ inventory: cobbleBag(atAgreement + 2) }), new Set(), signal);
+    assert.deepEqual(theirTrade(h).received, paid, `${atAgreement} carried at the agreement`);
+  }
+  for (const [age, paid] of [[5 * 60_000 - 1, []], [5 * 60_000, cobble(2)]] as const) {
+    const h = harness();
+    await owedCobble(h);
+    h.c.dugBack(cobble(2), cobbleBag(0));
+    h.state.now += age;
+    await h.c.tick(snapshot({ inventory: cobbleBag(2) }), new Set(), signal);
+    assert.deepEqual(theirTrade(h).received, paid, `${age} ms after the dig`);
+  }
+});
 
 /** The partner has walked off, the collect ends, and the next tick finds `iron` ingots in the bag. */
 async function collectEndsWithBag(h: Harness, iron: number, yields: ReadonlySet<string> = new Set()): Promise<void> {
@@ -1350,14 +1400,14 @@ test("journal order: a full trade is proposed, agreed, gave, received, done", as
   assert.deepEqual(h.events.filter((e) => e.kind === "trade").map((e) => e.event), ["proposed", "agreed", "gave", "received", "done"]);
 });
 
-test("agreedSince: on equal creation times the later trade in the book wins", async () => {
+test("newestTrade: on equal creation times the later trade in the book wins", async () => {
   const h = harness();
   const s = snapshot();
   await h.c.onDecision(decision({ action: "accept", give: bread(2), first: "them" }), "Theo", s);
   await h.c.onDecision(decision({ action: "accept", give: bread(3), first: "them" }), "Bruno", s);
   const [first, second] = h.book.trades();
   assert.equal(first!.createdAt, second!.createdAt, "created in the same millisecond");
-  assert.deepEqual(h.c.agreedSince(0)?.give, bread(3));
+  assert.deepEqual(newestTrade(h.book.trades(), () => true)?.give, bread(3));
 });
 
 test("a give handed over keeps the note the trade already holds", async () => {
@@ -1757,6 +1807,212 @@ test("T3: a partner who paid part before my give is still waited for, for the re
   await h.c.tick(withIron(s, 3), new Set(), signal);
   assert.equal(h.awaits.length, 1);
   assert.equal(h.c.awaits(id), true, "2 of 5 are still owed");
+});
+
+// Task 3b (plan 2026-12-24-wild-trade): a bot of the other-agents list in view is traded with at any distance; a player and an
+// unseen agent keep the reach. The one switch is `anyDistance` (the relations' rule: an agent, unless the chat is localized).
+const boardPeer: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, askAnswered: async () => {}, ownChest: async () => null, leftInChest: async () => {} };
+const at = (x: number): Position => ({ x, y: 64, z: 0 });
+
+/** Theo as a bot of this brain on the board, with his offer to me: his iron for my bread; `first` is the order of his offer. */
+function theoOnBoard(first: "me" | "them" = "them"): TradeBoard {
+  const board = new TradeBoard();
+  board.join("Theo", boardPeer);
+  board.post({ id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: ingots(5), get: bread(5), first, postedAt: 1 });
+  return board;
+}
+
+/** Theo is a bot of the other-agents list: reached at any distance while he is in view. */
+const theoHarness = (first: "me" | "them" = "them"): Harness => harness({ board: theoOnBoard(first), anyDistance: (name) => name === "Theo" });
+
+test("3b an agent of the other-agents list unseen is refused as out of sight; a player seen at 100 is refused with the distance", () => {
+  assert.match(theoHarness().c.checkDecision(decision({ action: "accept" }), "Theo", snapshot({ theo: "absent" })) ?? "", /too far away to trade with \(out of sight\)/u);
+  assert.match(harness().c.checkDecision(decision({ action: "accept" }), "Theo", snapshot({ theo: at(100) })) ?? "", /too far away to trade with \(100 blocks away\)/u);
+});
+
+test("3b next action: an agreed trade whose partner left view fails its give once, and is retried only with the partner near", async () => {
+  const h = theoHarness();
+  const seen = snapshot({ theo: at(100) });
+  const gone = snapshot({ theo: "absent" });
+  assert.equal(h.c.checkDecision(decision(), "Theo", seen), null, "the agreement is reachable: the check passes at 100 blocks");
+  assert.notEqual(await h.c.onDecision(decision(), "Theo", seen), null, h.logs.join("\n"));
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(h.handoffs.length, 1, "my give goes out at once: I go first, with Theo out of view");
+  await h.c.handoffEnded(h.handoffs[0]!.tradeId, "failed", "Theo is out of reach");
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(h.handoffs.length, 1, "not retried while Theo is away");
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  assert.equal(h.handoffs.length, 2, "retried once Theo is near");
+  assert.equal(h.handoffs[1]?.kind, "give");
+});
+
+test("3b next action: an agreed trade whose give failed and whose partner stayed away is closed at pay-back, with no hand-off left", async () => {
+  const h = theoHarness();
+  const seen = snapshot({ theo: at(100) });
+  const gone = snapshot({ theo: "absent" });
+  assert.equal(h.c.checkDecision(decision(), "Theo", seen), null, "the agreement is reachable: the check passes at 100 blocks");
+  await h.c.onDecision(decision(), "Theo", seen);
+  await h.c.tick(gone, new Set(), signal);
+  const tradeId = h.handoffs[0]!.tradeId;
+  await h.c.handoffEnded(tradeId, "failed", "Theo is out of reach");
+  h.state.now += 11 * MIN;
+  h.state.wallOffset += 11 * MIN;
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(theirTrade(h).state, "cancelled");
+  const [gives, waits] = [h.handoffs.length, h.awaits.length];
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  assert.equal(h.handoffs.length, gives, "no give for a closed trade");
+  assert.equal(h.awaits.length, waits, "no wait for a closed trade");
+  assert.equal(h.c.awaits(tradeId), false);
+});
+
+test("3b next action: the side that waits for a partner who left view closes the deal at pay-back and ends its wait", async () => {
+  const h = theoHarness("me");
+  const seen = snapshot({ theo: at(100) });
+  const gone = snapshot({ theo: "absent" });
+  assert.equal(h.c.checkDecision(decision(), "Theo", seen), null, "the agreement is reachable: the check passes at 100 blocks");
+  await h.c.onDecision(decision(), "Theo", seen);
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(h.awaits.length, 1, "I go second: I wait for Theo's payment");
+  const tradeId = h.awaits[0]!.tradeId;
+  assert.equal(h.c.awaits(tradeId), true);
+  h.state.now += 11 * MIN;
+  h.state.wallOffset += 11 * MIN;
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(theirTrade(h).state, "cancelled");
+  assert.equal(h.c.awaits(tradeId), false);
+  assert.notEqual(h.c.awaitOver(tradeId), null);
+});
+
+// Task 9 (plan 2026-12-24-wild-trade): what the controller keeps of a walk to the waiting partner.
+
+/** An agreed trade with Theo of the board, I give second (`them`) or first (`me`); Theo's end messages are kept in `told`. */
+async function agreedWithTheo(first: "me" | "them") {
+  const board = new TradeBoard();
+  const told: string[] = [];
+  board.join("Theo", { ...boardPeer, partnerEnded: async (_id, _by, why) => void told.push(why) });
+  board.post({ id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: ingots(5), get: bread(5), first: first === "me" ? "them" : "me", postedAt: 1 });
+  const h = harness({ board, anyDistance: () => true });
+  await h.c.onDecision(decision({ first }), "Theo", snapshot({ theo: null }));
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  return { h, board, told, id: theirTrade(h).id };
+}
+/** The wall time is `now` plus an offset, so moving `now` moves both clocks together. */
+const pass = (h: Harness, ms: number): void => { h.state.now += ms; };
+const idleLine = (h: Harness): boolean => /Nobody has given yet/u.test(h.c.block(["Theo"], []));
+
+test("T9: a waiter told the giver is on its way has the pay-back time and no 'nobody has given yet' line", async () => {
+  const { h, board, id } = await agreedWithTheo("them");
+  assert.equal(h.c.comingLeftMs(id), null);
+  pass(h, 4 * MIN);
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(idleLine(h), true, "nobody on the way: the line is there");
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  assert.equal(idleLine(h), false);
+  assert.equal(h.c.comingLeftMs(id), 6 * MIN);
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(idleLine(h), false, "a later tick does not bring it back");
+});
+
+test("T9: a wait that ended is taken again when the giver says it comes; one on the stack is not taken twice", async () => {
+  const { h, board, id } = await agreedWithTheo("them");
+  assert.equal(h.awaits.length, 1);
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(h.awaits.length, 1, "still on the stack");
+  h.c.awaitEnded(id, "failed");
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(h.awaits.length, 1, "a wait that ended is not taken again by itself");
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(h.awaits.length, 2);
+});
+
+test("T9: the spot a partner told is where the walk goes; another bot's word and a trade not mine are ignored", async () => {
+  const { h, board, id } = await agreedWithTheo("me");
+  assert.equal(h.c.waitSpot(id), null);
+  await h.c.waitsAt(id, "Bruno", at(99));
+  await h.c.onItsWay(id, "Bruno");
+  assert.equal(h.c.waitSpot(id), null);
+  assert.equal(h.c.comingLeftMs(id), null);
+  await h.c.waitsAt("no-such-trade", "Theo", at(99));
+  board.waitsAt(id, "Theo", "Ayla", at(150));
+  await h.c.settled();
+  assert.deepEqual(h.c.waitSpot(id), at(150));
+  assert.equal(h.c.waitSpot("no-such-trade"), null);
+});
+
+test("T9: nobody there after I was paid: the trade stays, no try is counted, and the give waits to see them again", async () => {
+  const { h, told, id } = await agreedWithTheo("them");
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  await h.c.tick(snapshot({ theo: at(2), inventory: [{ name: "bread", count: 10 }, { name: "iron_ingot", count: 5 }] }), new Set(), signal);
+  assert.equal(theirTrade(h).state, "they_gave");
+  assert.equal(h.handoffs.length, 1);
+  const paid = [{ name: "bread", count: 10 }, { name: "iron_ingot", count: 5 }];
+  await h.c.waitsAt(id, "Theo", at(300));
+  await h.c.handoffEnded(id, "failed", "could not walk to where Theo said they are (300 0)");
+  for (let turn = 0; turn < 3; turn += 1) await h.c.handoffEnded(id, "not_there", "Theo is not where they said (300 0)");
+  assert.equal(theirTrade(h).state, "they_gave", "not cancelled, not broken after three times");
+  pass(h, MIN);
+  await h.c.tick(snapshot({ theo: null, inventory: paid }), new Set(), signal);
+  assert.equal(h.handoffs.length, 1, "no walk to the place found empty, though an earlier walk there had failed");
+  assert.match(h.c.block(["Theo"], []), /it is tried again once you see Theo\)/u, "no distance is promised: a walking give is tried as soon as they are seen");
+  await h.c.tick(snapshot({ theo: at(40), inventory: paid }), new Set(), signal);
+  assert.equal(h.handoffs.length, 2, "taken again once seen, farther than the opening distance");
+  assert.deepEqual(told, []);
+});
+
+test("T9 B3: a spot told after the miss in another block makes the give due again after the retake wait; the same block does not", async () => {
+  for (const outcome of ["not_there", "busy"] as const) {
+    const { h, id } = await agreedWithTheo("them");
+    const paid = [{ name: "bread", count: 10 }, { name: "iron_ingot", count: 5 }];
+    await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+    await h.c.tick(snapshot({ theo: at(2), inventory: paid }), new Set(), signal);
+    await h.c.waitsAt(id, "Theo", at(300));
+    await h.c.handoffEnded(id, outcome, "Theo is not where they said (300 0)");
+    const tick = () => h.c.tick(snapshot({ theo: null, inventory: paid }), new Set(), signal);
+    await h.c.waitsAt(id, "Theo", { x: 300.5, y: 64, z: 0 });
+    pass(h, MIN);
+    await tick();
+    assert.equal(h.handoffs.length, 1, `${outcome}: the same block found empty is not walked to again`);
+    await h.c.handoffEnded(id, outcome, "Theo is not where they said (300 0)");
+    await h.c.waitsAt(id, "Theo", at(350));
+    pass(h, 29_000);
+    await tick();
+    assert.equal(h.handoffs.length, 1, `${outcome}: not before the retake wait`);
+    pass(h, 1_000);
+    await tick();
+    assert.equal(h.handoffs.length, 2, `${outcome}: walked to the new spot`);
+  }
+});
+
+test("T9: nobody there after part of my side was taken: the trade stays", async () => {
+  const { h, told, id } = await agreedWithTheo("me");
+  await h.c.tookInHandoff(id, [{ item: "bread", count: 2 }]);
+  await h.c.handoffEnded(id, "not_there", "Theo is not where they said (300 0)");
+  assert.equal(theirTrade(h).state, "agreed");
+  assert.deepEqual(told, []);
+});
+
+test("T9 next action: at the pay-back time no hand-off is left on a waiter whose giver never arrived, and its walk signal is aborted", async () => {
+  const { h, board, id } = await agreedWithTheo("them");
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  const closed = h.c.closing(id);
+  assert.equal(closed.aborted, false);
+  pass(h, 11 * MIN);
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(theirTrade(h).state, "cancelled");
+  assert.equal(closed.aborted, true);
+  assert.equal(h.c.closing(id).aborted, true, "asked after the end too");
+  assert.equal(h.c.awaits(id), false);
+  assert.equal(h.c.comingLeftMs(id), null);
+  const gives = h.handoffs.length;
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  assert.equal(h.handoffs.length, gives);
 });
 
 // B1 (plan 2026-11-01-trading-tickets-2-6): a board accept with no baseline is claimed at the next tick.
@@ -2347,6 +2603,80 @@ test("B6: a gift of two items, one taken, then not taken twice, ends cancelled w
   await endGive(h, id, "not_taken");
   assert.equal(theirTrade(h).state, "cancelled");
   assert.deepEqual(theirTrade(h).gaveSome, bread(1));
+});
+
+// Plan 2026-12-25-vg1-talk T3: the goodbye line asks this, and the book keeps trades in the order they were made.
+test("endedSince reads this partner's trade that ended last, not the one the book holds first", async () => {
+  const h = harness();
+  const done = (id: string, endedAt: number): Trade => ({
+    ...agreeTrade(null, { self: "Ayla", partner: "Theo", give: bread(5), get: ingots(5), first: "me", now: endedAt - MIN }), id, state: "done", endedAt,
+  });
+  for (const trade of [done("Ayla-Theo-1", t0 - 20 * MIN), done("Ayla-Theo-2", t0 - MIN)]) await h.book.update("Theo", (r) => withTrade(r, trade));
+  assert.equal(h.c.endedSince("Theo", t0 - 5 * MIN), true, "the newer end counts");
+  assert.equal(h.c.endedSince("Zed", t0 - 5 * MIN), false, "Theo's trade is not Zed's");
+});
+
+/** Ayla's relations on `board`, Theo a bot of her brain that told it is at `told`. */
+const aylaRelations = (board: TradeBoard, told: Position | null = null): AgentRelations => new AgentRelations({
+  persona: testPersona({ username: "Ayla" }), mind: scriptedMind().mind, runtime: new FakeRuntime(), body: {} as Body, takeHandoff: () => {},
+  isAgent: () => true, lacks: () => [], shortOfObjective: () => [], journal: () => {}, log: () => {}, board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, told: () => told,
+});
+
+test("the offer line gives the players list's distance for a partner seen", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const board = new TradeBoard();
+  board.post({ id: "offer-1", proposer: "Theo", partner: "Ayla", give: ingots(5), get: bread(5), first: "me", postedAt: Date.now() });
+  const { block } = aylaRelations(board, at(300)).chatBlock("Theo", [], snapshot({ theo: { x: 7, y: 64, z: 10 } }));
+  assert.match(block, /has offered you a trade .* Theo is 12 blocks away \(at 7 64 10\)\./u);
+});
+
+// Plan 2026-12-25-vg1-talk T16: the sentence about an ended trade missed its bar in the trial and went out again.
+test("with no trade open, the chat block is the record alone: a trade just done adds nothing", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const relations = aylaRelations(new TradeBoard());
+  const done: Trade = { ...agreeTrade(null, { self: "Ayla", partner: "Theo", give: bread(5), get: ingots(5), first: "me", now: Date.now() }), state: "done", gaveAt: Date.now(), received: ingots(5), endedAt: Date.now() };
+  relations.load({ relations: [withTrade(newRelation("Theo", Date.now(), 0), done)], skipped: 0 });
+  // The expected text is what this call gives on the branch before the sentence, letter for letter.
+  assert.equal(relations.chatBlock("Theo", [], snapshot()).block, "Your relations:\nHow you feel about someone shows in how you talk to them and in what you do for them; how much is yours, from your traits.\nYou and Theo: 0, you have no strong feeling about Theo. 0 trades done, 0 kept late, 0 broken.");
+});
+
+// Plan 2026-12-25-vg1-talk T5: one place (where the partner is seen) and one printed measure (straight, as the players list).
+/** Ayla agreed a trade with Theo, who told it is at `told`; the block over a snapshot that sees it at `seen`, `waited` later. */
+async function agreedBlock(seen: Position | null, told: Position | null = at(300), o: { readonly first?: "me" | "them"; readonly waited?: number } = {}): Promise<string> {
+  const h = harness({ told: () => told });
+  await h.c.onDecision(decision({ first: o.first ?? "me" }), "Theo", snapshot({ theo: seen }));
+  h.state.now += o.waited ?? 0;
+  const now = snapshot({ theo: seen });
+  await h.c.tick(now, new Set(), signal);
+  return h.c.block(["Theo"], [], now);
+}
+const awayOf = (block: string): string[] => block.match(/Theo is \d+ blocks away \(at [^)]*\)/gu) ?? [];
+
+test("an open trade gives the partner's seen place, not the place it told before", async () => {
+  const block = await agreedBlock(at(40));
+  assert.match(block, /^You and Theo.* Theo is 40 blocks away \(at 40 64 0\)\. You give first, so you would walk there: about 9 seconds each way\.$/mu);
+  assert.deepEqual(awayOf(block), ["Theo is 40 blocks away (at 40 64 0)"]);
+});
+
+test("the distance is straight, from the told place only when unseen; none without a told place or within the hand-over distance", async () => {
+  const rows: readonly (readonly [seen: Position | null, told: Position | null, said: string[]])[] = [
+    [null, at(300), ["Theo is 300 blocks away (at 300 64 0)"]],
+    [at(40), null, []],
+    [null, null, []],
+    [{ x: 7, y: 64, z: 10 }, at(300), ["Theo is 12 blocks away (at 7 64 10)"]],
+    [at(4), at(300), []],
+    [at(5), at(300), ["Theo is 5 blocks away (at 5 64 0)"]],
+  ];
+  for (const [seen, told, said] of rows) assert.deepEqual(awayOf(await agreedBlock(seen, told)), said, JSON.stringify({ seen, told }));
+});
+
+test("the line of a trade nobody started places the partner the same way, once", async () => {
+  // Past `startMinutes` with nothing handed over.
+  const block = await agreedBlock(at(40), at(300), { first: "them", waited: 3 * MIN });
+  assert.match(block, /^Nobody has given yet.* Theo is 40 blocks away \(at 40 64 0\)\. They give first/mu);
+  assert.deepEqual(awayOf(block), ["Theo is 40 blocks away (at 40 64 0)"]);
 });
 
 // Plan 2026-12-23-relation-score-range-a3 Task 11: a gift from Theo taken over ticks scores only when a kind of it counts (spec section 8).

@@ -21,6 +21,14 @@ test("a home is remembered as a sentence and as data the brain reads back", () =
   assert.equal(recall([], LIMITS).home, null);
 });
 
+test("recall keeps its own houses past newer places, at most eight places in all", () => {
+  const house = (x: number) => ({ name: "the small medieval house you built", detail: `door ${x} 64 2 facing north`, own: true, house: { ...HOME.house, door: { x, y: 64, z: 2 } } });
+  const huts = Array.from({ length: 9 }, (_, index) => ({ name: `hut ${index}`, detail: "north" }));
+  const contexts = [house(0), house(40), ...huts].map((place) => memoryNote({ kind: "place", place }).context);
+  const { places } = recall(contexts.toReversed(), LIMITS);
+  assert.deepEqual(places.map((place) => place.own === true ? place.house?.door.x : place.name), [0, 40, ...[3, 4, 5, 6, 7, 8].map((index) => `hut ${index}`)]);
+});
+
 test("the home note comes back through recallQuery, past nine newer place notes", (t) => {
   const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
   const older = { ...HOME, name: "the old house" };

@@ -56,6 +56,44 @@ test("table bonus counts at no fortune, an inverted tool condition is an ordinar
   ]);
 });
 
+test("a drop that can be several items says how many at most, at no fortune; a drop of one says nothing", () => {
+  const several = (name: string, functions: unknown[]) => [{ rolls: 1, entries: [{ ...item(name), functions }] }];
+  const set = (count: unknown, add = false) => ({ function: "minecraft:set_count", count, add });
+  const drops = extractBlockDrops(zip({
+    ...table("copper_ore", several("raw_copper", [set({ type: "minecraft:uniform", min: 2, max: 5 }), { function: "minecraft:apply_bonus", formula: "minecraft:ore_drops" }])),
+    ...table("clay", several("clay_ball", [set(4), { function: "minecraft:explosion_decay" }])),
+    ...table("potatoes", several("potato", [{ function: "minecraft:apply_bonus", formula: "minecraft:binomial_with_bonus_count", parameters: { extra: 3, probability: 0.57 } }])),
+    ...table("candle", several("candle", [set(2), set(3), set(4)])),
+    ...table("pumpkin_stem", several("pumpkin_seeds", [set({ type: "minecraft:binomial", n: 3, p: 0.07 })])),
+    ...table("glow_lichen", several("glow_lichen", [set(1, true), set(1, true), set(-1, true)])),
+    ...table("melon", several("melon_slice", [set({ type: "minecraft:uniform", min: 3, max: 12 }), { function: "minecraft:limit_count", limit: { max: 9 } }])),
+    ...table("coal_ore", several("coal", [{ function: "minecraft:apply_bonus", formula: "minecraft:ore_drops" }])),
+  }));
+  assert.deepEqual(Object.fromEntries(Object.entries(drops).map(([block, [drop]]) => [block, drop!.most])), {
+    candle: 4, clay: 4, coal_ore: undefined, copper_ore: 5, glow_lichen: 2, melon: 9, potatoes: 4, pumpkin_stem: 3,
+  });
+});
+
+test("the most of an item is over the whole table: pools add up in one state of the block, a pool's own functions count", () => {
+  const aged = (age: string) => ({ condition: "minecraft:block_state_property", properties: { age } });
+  const seeds = { function: "minecraft:apply_bonus", formula: "minecraft:binomial_with_bonus_count", parameters: { extra: 3, probability: 0.57 } };
+  const berries = (age: string, most: number) => ({ rolls: 1, conditions: [aged(age)], entries: [item("sweet_berries")], functions: [{ function: "minecraft:set_count", count: { type: "minecraft:uniform", min: 1, max: most } }] });
+  const drops = extractBlockDrops(zip({
+    ...table("carrots", [{ rolls: 1, entries: [item("carrot")] }, { rolls: 1, conditions: [aged("7")], entries: [{ ...item("carrot"), functions: [seeds] }] }]),
+    ...table("wheat", [
+      { rolls: 1, entries: [alternatives([item("wheat", [aged("7")]), item("wheat_seeds")])] },
+      { rolls: 1, conditions: [aged("7")], entries: [{ ...item("wheat_seeds"), functions: [seeds] }] },
+    ]),
+    ...table("sweet_berry_bush", [berries("3", 3), berries("2", 2)]),
+    ...table("sack", [{ rolls: { type: "minecraft:uniform", min: 1, max: 3 }, entries: [{ ...item("nugget"), functions: [{ function: "minecraft:set_count", count: 2 }] }] }]),
+  }));
+  const most = (block: string) => Object.fromEntries(drops[block]!.map((drop) => [drop.item, drop.most ?? 1]));
+  assert.deepEqual(most("carrots"), { carrot: 5 }, "one always, one to four when ripe");
+  assert.deepEqual(most("wheat"), { wheat: 1, wheat_seeds: 4 }, "the lone seed is what an unripe one gives instead of wheat");
+  assert.deepEqual(most("sweet_berry_bush"), { sweet_berries: 3 }, "one bush is of one age");
+  assert.deepEqual(most("sack"), { nugget: 6 });
+});
+
 test("a block with an empty table drops nothing, and entity tables are not blocks", () => {
   const drops = extractBlockDrops(JAR);
   assert.deepEqual(drops.air, []);

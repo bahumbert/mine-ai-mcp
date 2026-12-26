@@ -9,6 +9,7 @@ import { mobNotItemAnswer } from "#src/world/mob-drops.ts";
 import { livingWaysOf } from "#src/world/protected-animals.ts";
 import { breedChoice } from "../animal-uses.ts";
 import type { BotSnapshot, CraftingNeeds, DropSource, ItemCount, MobSource } from "../runtime-client.ts";
+import { planted, WHEAT_DROPS, wild } from "../test-support/drop-fixtures.ts";
 import { type FakeRecipe, FakeRuntime } from "../testing.ts";
 import { FOOD_WAY_DEPTH, type FoodWay, foodWay, unknownItem } from "./how-to-get.ts";
 
@@ -69,10 +70,6 @@ function gameRuntime({ recipes = {}, unplannable = [], needs = {}, drops = {}, m
   return runtime;
 }
 
-const wild = (block: string, chance = 1): DropSource => ({ block, chance, planted: false });
-const planted = (block: string, seed: string): DropSource => ({ block, chance: 1, planted: true, seed });
-/** Wheat is planted from wheat_seeds, which a short grass drops; a farm needs the seed fetched. */
-const WHEAT_DROPS: Readonly<Record<string, readonly DropSource[]>> = { wheat: [planted("wheat", "wheat_seeds")], wheat_seeds: [wild("short_grass", 0.125)] };
 /** A planner answer for a craft whose recipe takes these items once each. */
 const readyFrom = (result: string, ingredients: readonly string[]): CraftingNeeds =>
   ({ status: "ready", missing: [], recipes: [{ result, ingredients: ingredients.map((item) => ({ item, count: 1 })) }] });

@@ -1,23 +1,22 @@
 // The home's detail in the places list (plan 2026-12-11-l5-home-record Task 4): its temporary parts, its bed and its chests, read inside its box.
-import { temporaryRoles } from "../building/materials.ts";
+import { swappableRoles } from "../building/house-swap.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { heldKinds } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 
 /** Whether a position lies inside the home's box, its edges included. */
-export function insideHome(home: HomeRecord, at: Position): boolean {
+export function insideHome(home: Pick<HomeRecord, "min" | "max">, at: Position): boolean {
   return at.x >= home.min.x && at.x <= home.max.x && at.y >= home.min.y && at.y <= home.max.y && at.z >= home.min.z && at.z <= home.max.z;
 }
 
 /** The temporary parts with their blocks, in build order (`temporary: wall cobblestone, window open`); null when none. */
 function temporaryClause(home: HomeRecord): string | null {
   const { house } = home;
-  // A house nobody has a template for any more has nothing to swap back: no temporary parts to tell.
+  // Only what `improve_house` can swap now is told (`swappableRoles`).
   const template = templateOfHouse(house);
-  if (template === undefined) return null;
-  const parts = temporaryRoles(house.materials, template, house.plainRoles).map((role) => {
-    const block = house.materials[role] ?? template.palette[role];
+  const parts = swappableRoles(house).map((role) => {
+    const block = house.materials[role] ?? template?.palette[role];
     return `${role} ${block === "air" ? "open" : block}`;
   });
   return parts.length === 0 ? null : `temporary: ${parts.join(", ")}`;
@@ -31,11 +30,14 @@ function bedClause(home: HomeRecord, respawn: BotSnapshot["respawn"]): string {
 
 /**
  * The chests inside the home's box: how many, whether one can take items (a free slot, or never opened: its room is unknown),
- * and the kinds they hold a full stack of (`held`, summed over them; none when no inside chest was opened).
+ * the kinds they hold a full stack of (`held`, summed over them; none when no inside chest was opened), and the exact count
+ * of each kind they hold (`stored`).
  */
-export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[]): { readonly room: boolean; readonly chests: number; readonly held: ReadonlySet<string> } {
+export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[]): { readonly room: boolean; readonly chests: number; readonly held: ReadonlySet<string>; readonly stored: ReadonlyMap<string, number> } {
   const inside = chests.filter((chest) => insideHome(home, chest));
-  return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length, held: heldKinds(inside) };
+  const stored = new Map<string, number>();
+  for (const { item, count } of inside.flatMap((chest) => chest.items ?? [])) stored.set(item, (stored.get(item) ?? 0) + count);
+  return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length, held: heldKinds(inside), stored };
 }
 
 /** Most kinds a chest clause names; the others are only counted. */

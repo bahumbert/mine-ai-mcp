@@ -46,7 +46,8 @@ export function builtBoxLand(areas: readonly ProtectedArea[], request: AreaReque
   if (plot?.plot === undefined || !sameOwner(plot.owner, owner) || !inDimension(plot, dimension)) {
     return { error: protectRegionOutcomes.landNotPlot(request.land) };
   }
-  if (!insideColumns(request, plotBox(plot.plot.kind, plot.plot.centre))) {
+  // The stored row's own box (a small home's 9 x 9, a normal home's 21 x 21): never the kind's box.
+  if (!insideColumns(request, plot)) {
     return { error: protectRegionOutcomes.builtBoxOutsidePlot(request.land) };
   }
   return { landId: plot.landId ?? plot.regionId };
@@ -54,7 +55,9 @@ export function builtBoxLand(areas: readonly ProtectedArea[], request: AreaReque
 
 /** The store's answer to a plot request: its refusal, the row it already holds, or the row to store (`created`). */
 export function plotAnswer(areas: readonly ProtectedArea[], request: PlotRequest, owner: string, dimension: string, regionId: number): AreaOutcome {
-  const decision = decidePlot(areas.map((area) => ruleRow(area, dimension)), { dimension, owner, kind: request.kind, centre: request.centre });
+  const decision = decidePlot(areas.map((area) => ruleRow(area, dimension)), {
+    dimension, owner, kind: request.kind, centre: request.centre, ...(request.small === true && { small: true as const }),
+  });
   const stored = (id: number): ProtectedArea => {
     const area = areas.find((known) => known.regionId === id);
     if (area === undefined) throw new Error(`no protected area #${id} in the fake`);

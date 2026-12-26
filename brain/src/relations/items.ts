@@ -6,8 +6,11 @@ import type { ItemCount } from "./types.ts";
 /** "2 oak_log, 1 iron_ingot": one side of a trade, as the model and the logs read it. */
 export const sideText = (items: readonly ItemCount[]): string => items.map((i) => `${i.count} ${i.item}`).join(", ");
 
+/** What a stack is counted by. */
+type Stacks = readonly { readonly name: string; readonly count: number }[];
+
 /** How many of an item the inventory holds, over all its stacks. */
-export const carriedOf = (inventory: BotSnapshot["inventory"], item: string): number => inventory.filter((s) => s.name === item).reduce((sum, s) => sum + s.count, 0);
+export const carriedOf = (inventory: Stacks, item: string): number => inventory.filter((s) => s.name === item).reduce((sum, s) => sum + s.count, 0);
 
 /** My side not yet given of one agreed trade, as `SkillContext.owed` lists it; or, with `held`, their payment I hold for a trade that ended (`heldOwed`). */
 export interface OwedItem extends ItemCount {
@@ -35,7 +38,7 @@ export const spareFor = (carried: number, owed: readonly OwedItem[], item: strin
   Math.max(0, carried - heldTotal(owed, item, partner));
 
 /** The owed items the bag holds back, per item: the owed count cut to what is carried (an item not carried is absent). */
-export function heldCounts(owed: readonly OwedItem[], inventory: BotSnapshot["inventory"], partner?: string): Map<string, number> {
+export function heldCounts(owed: readonly OwedItem[], inventory: Stacks, partner?: string): Map<string, number> {
   const held = new Map<string, number>();
   for (const item of new Set(owed.map((o) => o.item))) {
     const count = Math.min(heldTotal(owed, item, partner), carriedOf(inventory, item));
@@ -58,6 +61,13 @@ export function freeStacks<S extends { readonly name: string; readonly count: nu
   });
   return free.filter((stack) => stack.count > 0).reverse();
 }
+
+/**
+ * The blocks and items free to use: the bag without what agreed or held trades keep back, by count. Steps, offers and
+ * goal lines count with this one rule, so none promises what another keeps.
+ */
+export const freeInventory = <S extends { readonly name: string; readonly count: number }>(inventory: readonly S[], owed: readonly OwedItem[]): S[] =>
+  freeStacks(inventory, heldCounts(owed, inventory));
 
 /**
  * What a step did to the owed items: for each item that fell during it (`before` to `after`) below what the other
@@ -109,7 +119,7 @@ export function holdsBack(owed: readonly OwedItem[], items: readonly string[], p
  * that are owed ones (the bag held them but a trade owes them); the note is empty when the owed items made no difference.
  */
 export function billShortfall(bill: readonly MaterialCount[], inventory: BotSnapshot["inventory"], owed: readonly OwedItem[]): { readonly missing: MaterialCount[]; readonly owedNote: string } {
-  const missing = shortfall(bill, freeStacks(inventory, heldCounts(owed, inventory)));
+  const missing = shortfall(bill, freeInventory(inventory, owed));
   const plain = shortfall(bill, inventory);
   const notes = missing.flatMap(({ item, count }) => {
     const owedPart = count - (plain.find((entry) => entry.item === item)?.count ?? 0);

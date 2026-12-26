@@ -11,7 +11,7 @@ import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnosti
 import type { BotDataScope } from "./bot-data-identity.js";
 import { closeSqlDatabase, SQL_BOT_DATA_SCHEMA_VERSION, SqlBotData, sqlWrite } from "./sql-bot-data.js";
 import { ProtectedRegionStore } from "./protected-regions.js";
-import { persistentBotData, persistentFile, recordChunk, tmpfsDirectory } from "../test-support/bot-data.js";
+import { commitGate, persistentBotData, persistentFile, recordChunk, tmpfsDirectory } from "../test-support/bot-data.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
 import { queryBotData } from "../actions/query-bot-data/query-bot-data.js";
 
@@ -402,38 +402,31 @@ test("a held commit holds this thread until another thread releases it", async (
   assert.deepEqual(data.read("SELECT COUNT(*) AS n FROM notes WHERE note = 'held'"), [{ n: 1 }]);
 });
 
-/** `Atomics.waitAsync` (ES2024) is not in the project's lib; this is its standard signature, used as is. */
-const waitAsync = (Atomics as unknown as {
-  waitAsync(array: Int32Array, index: number, value: number, timeout: number): { value: Promise<string> | string };
-}).waitAsync;
-
 test("a held commit does not hold this thread", async (t) => {
   // tmpfs: the subject is what the thread does while a commit waits, not durability (test-writing T3).
   const root = mkdtempSync(path.join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "sql-worker-hold-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  // Word 0: the hold (the releaser clears it); word 1: "in hold" (the commit sets it before it waits).
-  const flag = new Int32Array(new SharedArrayBuffer(8));
+  const gate = commitGate();
   const data = await SqlBotData.open({
     storage: { kind: "persistent", root },
     identity: { worldId: "worker-hold", scope: { kind: "shared" } },
-    commitHold: { flag, maxMs: 10_000 },
+    commitHold: gate.commitHold,
   });
   t.after(() => data.close());
   const marks: string[] = [];
-  flag[0] = 1;
+  gate.arm();
+  // This thread's timer and the store's thread get there in either order. A commit that held this thread would end (at
+  // the hold's bound) and be marked before the timer could run (suite red 2026-12-24).
   setTimeout(async () => {
-    await waitAsync(flag, 1, 0, 10_000).value;
-    // The timer may run before or after the commit reaches the hold: the commit sets word 1 before it waits on word 0,
-    // and only this callback clears word 0, so both words at 1 mean the commit has not been released (or `maxMs` ran out).
-    marks.push(Atomics.load(flag, 1) === 1 && Atomics.load(flag, 0) === 1 ? "timer in hold" : "timer outside hold");
-    Atomics.store(flag, 0, 0);
-    Atomics.notify(flag, 0);
+    await gate.held();
+    marks.push("timer while held");
+    gate.release();
   }, 0);
   await data.run(sqlWrite, {
     sql: "INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z) VALUES ('b', 'held', '', '2026-12-21T00:00:00Z', 'overworld', 0, 0, 0)",
     parameters: [],
   }).then(() => marks.push("committed"));
-  assert.deepEqual(marks, ["timer in hold", "committed"]);
+  assert.deepEqual(marks, ["timer while held", "committed"]);
 });
 
 test("a fresh database has the sky column on frontier_chunk_materials", (t) => {

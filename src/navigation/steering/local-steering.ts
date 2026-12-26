@@ -46,12 +46,13 @@ export async function centerOnCell(
   port: HorizontalSteeringPort,
   cell: Position3,
   signal: AbortSignal,
+  arrivedWhen?: () => boolean,
 ): Promise<boolean> {
   const center = { x: cell.x + 0.5, z: cell.z + 0.5 };
-  const arrived = () => {
+  const arrived = arrivedWhen ?? (() => {
     const { position } = port.observe();
     return Math.hypot(position.x - center.x, position.z - center.z) <= 0.17;
-  };
+  });
   const result = await driveHorizontalSteering(port, {
     target: () => ({ ...center, y: port.observe().position.y }),
     arrived,
@@ -78,13 +79,14 @@ export function steeringPortFor(
   };
 }
 
-/** Centre the body on a cell's column with the bot's own controls (the gate's edge centring, `use_gate`). */
+/** Centre the body on a cell's column with the bot's own controls (the gate's edge centring, `use_gate`; a build's stance). */
 export function centerBodyOnCell(
   bot: Parameters<typeof steeringPortFor>[0] & { setControlState(control: HorizontalSteeringControl, state: boolean): void },
   cell: Position3,
   signal: AbortSignal,
+  arrivedWhen?: () => boolean,
 ): Promise<boolean> {
-  return centerOnCell(steeringPortFor(bot, (control, state) => bot.setControlState(control, state)), cell, signal);
+  return centerOnCell(steeringPortFor(bot, (control, state) => bot.setControlState(control, state)), cell, signal, arrivedWhen);
 }
 
 /** Resolve a world-space correction into controls without changing the look direction. */

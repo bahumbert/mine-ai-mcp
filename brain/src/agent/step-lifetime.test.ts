@@ -55,7 +55,7 @@ for (const underlying of ["goal", "respawn"] as const) test(`nested situations p
   try {
     const state = (kind: "respawn" | "night" | "low_health") => ({ info: { kind, cause: kind, raisedAt: 0 }, order: null, told: false });
     const base = newWork({ text: "gather supplies", requester: null, purpose: null }, null, underlying === "respawn" ? state("respawn") : null);
-    base.wanted.add("oak_planks");
+    base.wanted.set("oak_planks", 1);
     const planned: StepDecision = { kind: "step", thought: "", step: { skill: "collect_block", block: "stone", count: 5 } };
     const health = newWork({ text: "health", requester: null, purpose: null }, null, state("low_health"), planned);
     stackOf(agent).push(base, ...(underlying === "goal" ? [newWork({ text: "night", requester: null, purpose: null }, null, state("night"))] : []), health);

@@ -14,9 +14,10 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { recordPlacedContainer, type SqlBotData } from "../../bot-data/index.js";
 import { createMovements, packKey, type NavigationRuntime } from "../../navigation/index.js";
-import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { navigationFeet } from "../../navigation/world/block-geometry.js";
-import { DIG_REACH, withinDigReach } from "../../navigation/movements/excavation.js";
+import { stanceSight } from "../../navigation/movements/excavation.js";
+import { digAimFrom } from "../../navigation/mineflayer/dig-preparation.js";
+import { STANDING_EYE_HEIGHT } from "../../world/block-visibility.js";
 import { preferredScaffoldItem, scaffoldBlockNames } from "../../navigation/mineflayer/movement-policy.js";
 import {
   build,
@@ -32,7 +33,6 @@ import { digsClear, holdsCell, singleOfDouble, takesTwoSlabs } from "../../navig
 import { blockRangeOf, eyeOver, withinBlockReach } from "../../navigation/processes/building/build-reach.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
-import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../world/block-visibility.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { isAir, placeBlock } from "../../world/index.js";
 import type { ObserveRequest } from "../../session/request.js";
@@ -113,12 +113,14 @@ export function productionPhysics(
     }),
     route: navigation.navigate,
     breakInPlace: navigation.breakBlockInPlace,
+    // A stance must pass both sight checks of the break, or the break fails there and the cell is refused for the build:
+    // the admission (reach and face in view on navigation's view, `breakBlockInPlace`) and the swing's aim
+    // (`visibleDigAim`, `bot.world.raycast`, which misplaces what the eye's own cell holds: alone it saw through a door).
     canSeeDig: (target, standing) => {
-      const block = bot.blockAt(asVec3(target));
-      // The break the build asks for next is Mineflayer's own `canDigBlock` (centre within reach), not only a face in view.
-      if (block === null || !withinDigReach(target, standing)) return false;
+      const blockAt = (x: number, y: number, z: number) => navigation.world.blockAt(x, y, z);
       const eye = { x: standing.x, y: standing.y + STANDING_EYE_HEIGHT, z: standing.z };
-      return visibleBlockAim(bot.world, eye, target, DIG_REACH, observeMineflayerBlock(block).collisionShapes) !== null;
+      return blockAt(target.x, target.y, target.z).kind === "loaded" && stanceSight(blockAt, standing).canSee({ position: target }, [])
+        && digAimFrom(bot, eye, target) !== null;
     },
     place: (placement) => placeBlock(bot, placement),
   };
@@ -426,7 +428,7 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
   if (structure.complete) return { status: "succeeded", structure, ...(lost && request.onToolLoss !== "continue" && { afterGoal: lost.reason }) };
   if (lost && request.onToolLoss !== "continue") return { status: "partial", error: lost.reason, structure };
   const error = result.reason
-    ? buildStructureOutcomes.stopped(result.reason, result.routeStop ? noScaffoldCarried(bot, request, result) : undefined)
+    ? buildStructureOutcomes.stopped(result.walkLoop ? buildStructureOutcomes.walkLoop(result.reason) : result.reason, result.routeStop ? noScaffoldCarried(bot, request, result) : undefined)
     : buildStructureOutcomes.incomplete(
         structure.wrong,
         structure.left.map(describeLeft).join("; "),

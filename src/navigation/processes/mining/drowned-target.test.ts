@@ -32,6 +32,50 @@ test("a log with no wet face is dry, including the lower log drowned only at its
     assert.deepEqual(verdict(cells), { kind: "dry" });
 });
 
+/** A log at the water's surface: water below and on every side out to two blocks, air above. */
+function openWaterCells(extra: Record<string, FakeCell> = {}): Record<string, FakeCell> {
+  const cells: Record<string, FakeCell> = {};
+  for (let x = -2; x <= 2; x++)
+    for (let z = -2; z <= 2; z++) {
+      cells[`${x},63,${z}`] = "water";
+      cells[`${x},64,${z}`] = "water";
+    }
+  cells["0,64,0"] = "oak_log";
+  return { ...cells, ...extra };
+}
+
+test("a floating log in open water has no dry stance: the cell over it is no drain stance", () => {
+  assert.deepEqual(verdict(openWaterCells()), {
+    kind: "refused", reason: "in water: no dry ground beside it to drain it from",
+  });
+});
+
+test("a floating log with one dry bank beside it drains from the bank, and the cell over the log stays wet", () => {
+  // The bank is the air cell at 1,64,0 on the stone floor at 1,63,0: a dry stance the bot can stand in.
+  const cells: Record<string, FakeCell> = {
+    "0,63,0": "water", "-1,64,0": "water", "0,64,-1": "water", "0,64,1": "water", "0,64,0": "oak_log",
+  };
+  const result = verdict(cells, 16);
+  assert.equal(result.kind, "drainable");
+  if (result.kind !== "drainable") throw new Error("expected the bank to drain from");
+  assert.ok(contains(result.wetStances, 0, 65, 0), "the cell on the log is wet, never a stance");
+  assert.ok(!contains(result.wetStances, 1, 64, 0), "the dry bank stays a stance");
+});
+
+test("two touching floating logs drain each other: the cell on the other log is dry, the cell on itself is not", () => {
+  const cells: Record<string, FakeCell> = { "0,64,0": "oak_log", "1,64,0": "oak_log" };
+  for (let x = -1; x <= 2; x++)
+    for (let z = -1; z <= 1; z++) {
+      if (!(x >= 0 && x <= 1 && z === 0)) cells[`${x},64,${z}`] = "water";
+      cells[`${x},63,${z}`] = "water";
+    }
+  const result = verdict(cells, 16);
+  assert.equal(result.kind, "drainable");
+  if (result.kind !== "drainable") throw new Error("expected the other log to drain from");
+  assert.ok(contains(result.wetStances, 0, 65, 0), "the cell on itself is not a stance");
+  assert.ok(!contains(result.wetStances, 1, 65, 0), "the cell on the other log is dry");
+});
+
 test("a pond face is drainable with one block and excludes its wet stance", () => {
   const result = verdict({ "0,64,0": "oak_log", "-1,64,0": "water" }, 1);
   assert.equal(result.kind, "drainable");

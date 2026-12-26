@@ -1,5 +1,6 @@
 // Shapes of the relations and trading feature (no logic): a relationship record per partner and the trades in it.
 import type { Persona } from "../persona.ts";
+import type { Position } from "../runtime-client.ts";
 
 export interface ItemCount {
   readonly item: string;
@@ -37,6 +38,10 @@ export interface Trade {
   readonly handedBack: readonly ItemCount[];
   /** What of my side I had handed over when the trade ended (or since, late), while `gaveAt` is null. */
   readonly gaveSome: readonly ItemCount[];
+  /** How long its pay-back clock has waited for a situation of either side (`pay-back-pause.ts`); absent: never. */
+  readonly pausedMs?: number;
+  /** When the pause running now began, null or absent with none. */
+  readonly pausedSince?: number | null;
 }
 
 export interface RelationFacts {
@@ -145,14 +150,18 @@ export interface Relation {
   readonly saidHas: readonly SaidItem[];
   readonly saidNeeds: readonly SaidItem[];
   readonly lastDealt: number;
+  /** Wall ms the last talk with them ended, in which each side said a line; null before any. Ask `acquaintance` (record.ts), not this. */
+  readonly talkedAt: number | null;
 }
 
 /** What of my side is already given, and why a due give waits (null: it is not waiting). */
 export interface GiveProgress {
   readonly given: readonly ItemCount[];
   readonly waits: "partner_away" | "retake" | null;
-  /** The opening distance a failed give waits for (`persona.settings.conversation.openingDistance`). */
-  readonly nearWithin: number;
+  /** The opening distance a failed give waits for (`persona.settings.conversation.openingDistance`); null: the give walks to them, so seeing them is enough. */
+  readonly nearWithin: number | null;
+  /** The situation that holds my give back, as the partner told it (`is sheltering until day`). */
+  readonly busy?: string;
 }
 
 /** Trade times are set in minutes. */
@@ -188,6 +197,8 @@ export interface TradeEvent {
   readonly get: readonly ItemCount[];
   readonly first: "me" | "them";
   readonly note: string;
+  /** The partner's place as its lines told it, when it was held at the event (task 8b; the monitor reads it). */
+  readonly place?: Position;
 }
 
 /** Journal row for an event that moved a score (read by the monitor). */

@@ -8,6 +8,8 @@ import { STRUCTURE_IDS } from "./building/structures.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { CHEST_FETCH_RANGE } from "./gathering/limits.ts";
+import { placeWords, plotName } from "./land/places.ts";
+import { PLOT_SIDES, type Plot } from "./land/plots.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
 
@@ -43,10 +45,24 @@ test("a direction that is no plot side is refused naming the 8 (plan 2026-12-21-
   assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, side: "behind" }).success, false);
 });
 
-test("a beside name is 1 to 24 characters (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+test("every place the room line writes passes the step schema as beside: the longest side, each kind, numbered to two digits (64 plots)", () => {
+  // The longest side names are "north-east", "south-east", "south-west" and "north-west" (10 characters); the room line writes "<side> of your <name>".
+  const side = PLOT_SIDES.reduce((longest, candidate) => (candidate.length > longest.length ? candidate : longest));
+  for (const kind of ["home", "farm", "pen"] as const) {
+    const land: Plot[] = Array.from({ length: 64 }, (_, regionId) => ({ regionId, kind, centre: { x: 0, y: 64, z: 0 }, landId: 0, min: { x: 0, y: 64, z: 0 }, max: { x: 1, y: 64, z: 1 } }));
+    for (const plot of land) {
+      const words = placeWords(side, plotName(plot, land));
+      assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", beside: words }).success, true, words);
+      assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, beside: words }).success, true, words);
+    }
+  }
+});
+
+test("a beside name is 1 to 96 characters (plan 2026-12-24-r64-houses-and-pens Task 6)", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "" }).success, false);
-  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(25) }).success, false);
-  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(24) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(97) }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(96) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "#1 small rustic house (-11600 129 -23610 to -11400 143 -23410)" }).success, true);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x" }).success, true);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "home\nfront" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, beside: "pen\t1" }).success, false);
@@ -101,7 +117,7 @@ test("list_houses takes a family; abandon_house takes nothing and names a house 
 });
 
 test("the build line lists the own family's house ids, says where their details are, names the other families and how to read them", () => {
-  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`);
+  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`);
 });
 
 test("the build line of a family with no other family has no look-up sentence", () => {
@@ -123,12 +139,29 @@ test("the list_houses line says each house line ends with the step that builds i
   assert.doesNotMatch(skillUsage("list_houses", "europe", fixture), /then build any of them with its id/u);
 });
 
-test("improve_house swaps back for the house's own blocks", () => {
-  assert.match(skillUsage("improve_house", "europe"), /for the house's own blocks/u);
+test("improve_house names which house it works on, what it swaps when no role is listed, and that it swaps for the house's own blocks", () => {
+  const line = skillUsage("improve_house", "europe");
+  assert.match(line, /your home's swappable temporary parts \(else your latest temporary house's\) for the house's own blocks/u);
+  assert.match(line, /the roles listed, or all but a small home's door/u);
 });
 
 test("the wait line says what it does and when to use it", () => {
   assert.equal(skillUsage("wait", "europe"), '{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)');
+});
+
+test("dig_shelter takes home: true with minutes 1 to 15 or none, and its line says it shuts you in your small home; the plain step is unchanged (plan 2026-12-24-small-homes-w2 Task 2e)", () => {
+  const parses = (fields: object) => stepSchema.safeParse({ skill: "dig_shelter", ...fields }).success;
+  assert.deepEqual(stepSchema.parse({ skill: "dig_shelter", home: true }), { skill: "dig_shelter", home: true });
+  assert.equal(parses({ home: true, minutes: 1 }), true);
+  assert.equal(parses({ home: true, minutes: 15 }), true);
+  assert.equal(parses({ home: true, minutes: 16 }), false, "the 15-minute bound holds for a home too");
+  assert.equal(parses({ home: false }), false, "home is only ever true");
+  assert.equal(parses({}), true, "the plain step stays as it is");
+  assert.equal(parses({ minutes: 16 }), false, "the plain bound is unchanged");
+  assert.equal(describeStep({ skill: "dig_shelter", home: true }), "shut yourself in your small home until day");
+  assert.equal(describeStep({ skill: "dig_shelter", home: true, minutes: 5 }), "shut yourself in your small home (5 min)");
+  assert.equal(describeStep({ skill: "dig_shelter" }), "dig in and wait for the day");
+  assert.equal(describeStep({ skill: "dig_shelter", minutes: 5 }), "dig in and wait for the day (5 min if begun by day)");
 });
 
 test("a wait takes 5 to 60 whole seconds and the player it waits for", () => {
@@ -169,6 +202,14 @@ test("build accepts ignore_claims and its line does not name it", () => {
   const step = stepSchema.parse({ skill: "build", size: "small", ignore_claims: true });
   assert.equal(step.skill === "build" && step.ignore_claims, true);
   assert.doesNotMatch(skillUsage("build", "europe", fixture), /ignore_claims/u);
+});
+
+test("pen build takes ignore_claims, a boolean, and its usage line does not name it (plan 2026-12-24-small-homes Task 8e)", () => {
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, ignore_claims: true });
+  assert.equal(step.skill === "pen" && "ignore_claims" in step && step.ignore_claims, true);
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, ignore_claims: "yes" }).success, false, "a boolean only");
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "release", ignore_claims: true }).success, false, "build only");
+  assert.doesNotMatch(skillUsage("pen", "europe", fixture), /ignore_claims/u);
 });
 
 // The structure registry (plan 2026-11-29-build-engine-stages-order-registry T4): the step's words and refusals stay
@@ -333,7 +374,8 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
   // The template holds the crop alone (plan 2026-12-22-one-farm-per-order a2 Task a2-1): a template with "beside" and "side" was copied by a step that meant to tend.
-  assert.equal(usage("farm").length, 672, usage("farm"));
+  assert.equal(usage("farm").length, 702, usage("farm"));
+  assert.ok(usage("farm").includes("then, on an objective of your own, makes a new one close by"), usage("farm"));
   assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot|<plot>|<direction>/u);
   assert.ok(usage("farm").startsWith('{"skill":"farm","crop":"<item to plant>"}  '), usage("farm"));
   assert.ok(usage("farm").includes('within 8 blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2")'), usage("farm"));
@@ -359,21 +401,26 @@ test("describeStep names a farm's size only when the step gives one, and says on
   assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", grow: false }), "farm wheat_seeds (only tend)");
 });
 
-test("build takes its materials as a role map or as a list of one to six blocks", () => {
+test("build takes its materials as a role map; a list of blocks is refused and the refusal shows the map", () => {
   const build = { skill: "build", structure: "house", size: "small" };
-  assert.deepEqual(stepSchema.parse({ ...build, materials: ["cobblestone", "dirt"] }), { ...build, materials: ["cobblestone", "dirt"] });
   assert.deepEqual(stepSchema.parse({ ...build, materials: { roof: "dirt" } }), { ...build, materials: { roof: "dirt" } });
-  const seven = ["a", "b", "c", "d", "e", "f", "g"];
-  assert.equal(stepSchema.safeParse({ ...build, materials: seven.slice(0, 6) }).success, true, "six blocks are the most");
-  assert.equal(stepSchema.safeParse({ ...build, materials: seven }).success, false, "seven are refused");
-  assert.equal(stepSchema.safeParse({ ...build, materials: [] }).success, false);
-  assert.equal(stepSchema.safeParse({ ...build, materials: [""] }).success, false);
-  assert.equal(stepSchema.safeParse({ ...build, materials: { roof: "" } }).success, false, "the object form is unchanged");
-  assert.equal(stepSchema.safeParse({ ...build, materials: { attic: "dirt" } }).success, false);
-  assert.equal(describeStep(stepSchema.parse({ ...build, materials: ["cobblestone", "dirt"] })), "build a small house with cobblestone, dirt");
+  for (const materials of [["cobblestone", "dirt"], ["cobblestone"], []]) {
+    const refused = stepSchema.safeParse({ ...build, materials });
+    assert.equal(refused.success, false, JSON.stringify(materials));
+    assert.equal(describeStepError({ ...build, materials }, refused.error!), '✖ materials is a map from a role to a block id, {"<role>":"<block id>"}, not a list\n  → at materials', JSON.stringify(materials));
+  }
+  // The map's own refusals keep zod's words.
+  const attic = stepSchema.safeParse({ ...build, materials: { attic: "dirt" } });
+  assert.equal(attic.success, false);
+  assert.doesNotMatch(describeStepError(build, attic.error!), /not a list/u);
+  assert.equal(stepSchema.safeParse({ ...build, materials: { roof: "" } }).success, false);
   assert.equal(describeStep(stepSchema.parse({ ...build, materials: { wall: "dirt", roof: "dirt" } })), "build a small house with wall dirt, roof dirt");
-  const usage = skillUsage("build", "europe");
-  assert.ok(usage.includes('; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or the house\'s own'), usage);
+});
+
+test("the build line of each family is no longer than it was before the small homes' line replaced the materials list form (guard)", () => {
+  // Measured with `skillUsage("build", family)` on claude/level6-fixes before plan 2026-12-24-small-homes Task 5 (spec D6: net not above zero characters).
+  const before: Readonly<Record<string, number>> = { "north-america": 2223, "east-asia": 2250, europe: 2251, africa: 2231 };
+  for (const [family, length] of Object.entries(before)) assert.ok(skillUsage("build", family).length <= length, `${family}: ${skillUsage("build", family).length} > ${length}`);
 });
 
 test("set_home takes no field, is a listed skill and says what it does", () => {

@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
+import { planTemplate } from "../building/plan.ts";
+import { TEMPLATES } from "../building/templates.ts";
 import { McpBotRuntime, type SignReading } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { ensureClaimSign, signToUse, type HouseClaim } from "./claim-sign.ts";
+import { claimWaiting, ensureClaimSign, signToUse, type HouseClaim } from "./claim-sign.ts";
 
 const CLAIM: HouseClaim = {
   owner: "Ayla", what: "a house", dimension: "overworld", door: { x: 0, y: 64, z: 0 },
@@ -405,5 +407,23 @@ for (const stage of ["cellsAt", "blockKinds"] as const) test(`abort after ${stag
   }
   context.signLines = async () => { assert.fail("no model work after abort"); };
   assert.equal((await ensureClaimSign(context, CLAIM, OPTIONS)).status, "stopped");
+  assert.equal(runtime.submitted.length, 0);
+});
+
+// Spec 2026-12-24-door-first D3: a claim already noted whose sign and support are both gone waits again, so the support is
+// built first; with its sign standing it does not wait, whatever became of the support.
+test("a known claim with its sign standing does not wait for its support; with the sign gone it waits again", async () => {
+  const plan = planTemplate(TEMPLATES.get("hanok")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const { position, facing } = plan.sign!;
+  const house = { plan, identity: { owner: "Ayla", dimension: "overworld" }, what: "a hanok" };
+  const known = { position, facing, attach: "ground", placed: true } as const;
+  const { runtime, context } = setup();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.signs = [{ position, block: "oak_sign", known: true, front: ["Ayla", "", "", ""], back: EMPTY }];
+  const standing = await claimWaiting(context, house, known);
+  assert.equal(standing?.claim?.status, "standing");
+  assert.deepEqual(standing?.keep, [position, plan.sign!.support]);
+  runtime.signs = [];
+  assert.equal(await claimWaiting(context, house, known), null);
   assert.equal(runtime.submitted.length, 0);
 });

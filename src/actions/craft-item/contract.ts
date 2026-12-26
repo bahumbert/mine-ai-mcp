@@ -9,6 +9,7 @@ import {
   type CraftMaterial,
   type CraftingRequest,
 } from "../crafting.js";
+import { blockedBeside, type OpeningAdvice } from "../opening-advice.js";
 import { temporaryWorkstationInputSchema, workstationEvidenceSchema } from "../temporary-workstation.js";
 
 export { craftMaterialSchema, craftPlanEvidenceSchema, craftStepSchema } from "../crafting.js";
@@ -93,6 +94,19 @@ export const craftItemOutcomes = {
     `[CRAFT_PLAN_UNAVAILABLE] The recursive planner found recipes but could not produce concrete plans for: ${itemList(items)}.`,
   craftingTableRequired:
     `[CRAFTING_TABLE_REQUIRED] This recipe batch needs a crafting table within ${BLOCK_USE_REACH} blocks of the bot with a clear line from the eye. No table in reach is seen by the bot or can be walked to see, and no carried one could be placed beside the bot.`,
+  /**
+   * `advice.blocked`: the blocks beside are solid and none of them is the bot's to open, for the reason `blockedBeside`
+   * gives (`openingAdvice`); `byHand`: a walk digs by hand. `atHome`: nothing there is to be dug.
+   */
+  noSeenCell: (advice: OpeningAdvice, atHome: boolean) => {
+    const why = blockedBeside(advice);
+    const way = atHome
+      ? "No free cell beside the bot is in its sight: move to open ground or step inside"
+      : advice.blocked
+        ? `${why.charAt(0).toUpperCase()}${why.slice(1)}: walk to open ground first (go_to or explore${advice.byHand ? "; a walk digs by hand" : ""})`
+        : "No free cell beside the bot is in its sight: dig a block beside it to open one, or move to open ground";
+    return ` ${way}, then craft again. A carried table stays carried.`;
+  },
   tableNotLoaded: (cell: { x: number; y: number; z: number }) =>
     `[CRAFTING_TABLE_NOT_LOADED] The crafting table this request placed at (${cell.x}, ${cell.y}, ${cell.z}) is in a chunk that is not loaded: go back near it (navigate to ${cell.x}, ${cell.y}, ${cell.z}), then call craft_item again.`,
   tableNotInSight: (cell: CraftingTableCell) =>

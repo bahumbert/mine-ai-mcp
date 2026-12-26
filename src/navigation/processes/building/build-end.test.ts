@@ -4,8 +4,9 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { packKey, type MovementPolicy } from "../../index.js";
 import { structureWorld } from "../../../test-support/structure-world.js";
+import { dirtDrops } from "../../../test-support/dirt-drops.js";
 import { cells } from "../../../test-support/build-cells.js";
-import { createFakeBot, createFakeClock, listenerCounts } from "../../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, itemOf, listenerCounts } from "../../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../../world/protected-regions.js";
 import { placeBlock } from "../../../world/index.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../../world/world-age.js";
@@ -22,6 +23,16 @@ type RefillOptions = {
   readonly scaffold?: [number, number, number][];
   /** Placed by the refill pass's route. */
   readonly refillScaffold?: [number, number, number][];
+  /** The refill route places its scaffold on its first call only. */
+  readonly refillScaffoldOnce?: boolean;
+  /** A scaffold block of the refill drops an item where it is broken, as the server does; `walkedTo` keeps the cells walked to for it. */
+  readonly scaffoldDrops?: boolean;
+  /** The state of the refill's scaffold block (dirt's stand-in by default). */
+  readonly refillScaffoldState?: number;
+  /** The bot ends up in this cell each time it is broken in place, `times` at most: a hole the take-down leaves it in. */
+  readonly fallsInto?: { readonly cell: [number, number, number]; readonly times: number };
+  /** Dug (reported as route digs, state stone) by the first later route that may dig: a take-down's, `when` says which. */
+  readonly takedownDigs?: { readonly at: [number, number, number][]; readonly when: "before refill" | "after refill" };
   readonly carried?: Record<string, number>;
   readonly loadedRadius?: number;
   /** Without it the request has no refill movements. */
@@ -36,6 +47,30 @@ type ProtectedCells = Parameters<NonNullable<BuildRequest["refillMovements"]>>[0
 
 const keyAt = (position: { x: number; y: number; z: number }) => `${position.x},${position.y},${position.z}`;
 
+/**
+ * The items the refill's scaffold drops where it is broken, as the server does, when `scaffoldDrops` asks for them:
+ * `broke` spawns one, `arrive` collects the one a route's goal walks to (its break cell is kept in `walkedTo`).
+ */
+function scaffoldItems(world: ReturnType<typeof structureWorld>, options: RefillOptions) {
+  const dropped = new Map<number, string>();
+  const walkedTo = new Set<string>();
+  const drops = dirtDrops(world.harness);
+  const broke = ({ x, y, z }: { x: number; y: number; z: number }) => {
+    if (!options.scaffoldDrops || !options.refillScaffold?.some(([sx, sy, sz]) => sx === x && sy === y && sz === z)) return;
+    dropped.set(drops.spawn({ x, y, z }), keyAt({ x, y, z }));
+  };
+  const arrive = (goal: Parameters<typeof world.physics.route>[0]["goal"]): boolean => {
+    const id = drops.walkTarget(goal);
+    if (id === null) return false;
+    const cell = dropped.get(id)!;
+    const [x, y, z] = cell.split(",").map(Number);
+    walkedTo.add(`${cell} ${world.bot.blockAt(new Vec3(x!, y!, z!))?.name}`);
+    drops.collect(id);
+    return true;
+  };
+  return { walkedTo, broke, arrive };
+}
+
 function refillWorld(options: RefillOptions = {}) {
   const world = structureWorld({ carried: options.carried ?? { cobblestone: 4, obsidian: 14 }, loadedRadius: options.loadedRadius });
   const refillPolicy = { allowDigging: false } as MovementPolicy;
@@ -44,9 +79,28 @@ function refillWorld(options: RefillOptions = {}) {
   const refillCalls: { protectedCells: ProtectedCells; alsoProtected: readonly string[] }[] = [];
   const route = world.physics.route;
   let routeCalls = 0;
-  const placeScaffold = (x: number, y: number, z: number, onPlacement: ((placed: { position: { x: number; y: number; z: number }; stateId: number }) => void) | undefined) => {
-    world.harness.world.setCell(new Vec3(x, y, z), 10);
-    onPlacement?.({ position: { x, y, z }, stateId: 10 });
+  let refillScaffoldPlaced = false;
+  let takedownDug = false;
+  const items = scaffoldItems(world, options);
+  const digByRoute = (call: Parameters<typeof route>[0]) => {
+    const { at, when } = options.takedownDigs!;
+    const refilling = refillCalls.length > 0;
+    if (takedownDug || routeCalls === 1 || call.movements.allowDigging === false || refilling !== (when === "after refill")) return;
+    takedownDug = true;
+    for (const [x, y, z] of at) {
+      world.harness.world.setCell(new Vec3(x, y, z), 0);
+      call.onBreakConfirmed?.({ x, y, z }, STONE);
+    }
+  };
+  const placeScaffold = (x: number, y: number, z: number, onPlacement: ((placed: { position: { x: number; y: number; z: number }; stateId: number }) => void) | undefined, stateId = 10) => {
+    world.harness.world.setCell(new Vec3(x, y, z), stateId);
+    onPlacement?.({ position: { x, y, z }, stateId });
+  };
+  let falls = options.fallsInto?.times ?? 0;
+  const fall = ({ x, y, z }: { x: number; y: number; z: number }) => {
+    if (falls === 0 || keyAt({ x, y, z }) !== options.fallsInto!.cell.join()) return;
+    falls -= 1;
+    world.bot.entity.position.set(x + 0.5, y, z + 0.5);
   };
   const physics = {
     ...world.physics,
@@ -60,8 +114,12 @@ function refillWorld(options: RefillOptions = {}) {
         for (const [x, y, z] of options.scaffold ?? []) placeScaffold(x, y, z, call.onPlacement);
         options.afterFirstRoute?.(world);
       }
-      if (call.movements === refillPolicy) for (const [x, y, z] of options.refillScaffold ?? []) placeScaffold(x, y, z, call.onPlacement);
-      return route(call);
+      if (call.movements === refillPolicy && !(options.refillScaffoldOnce && refillScaffoldPlaced)) {
+        refillScaffoldPlaced = true;
+        for (const [x, y, z] of options.refillScaffold ?? []) placeScaffold(x, y, z, call.onPlacement, options.refillScaffoldState);
+      }
+      if (options.takedownDigs) digByRoute(call);
+      return items.arrive(call.goal) ? { status: "completed" as const, elapsedMs: 0 } : route(call);
     },
     breakInPlace: async (request: Parameters<typeof world.physics.breakInPlace>[0]) => {
       if (request.movements.allowDigging === false) {
@@ -70,6 +128,8 @@ function refillWorld(options: RefillOptions = {}) {
       }
       const outcome = await world.physics.breakInPlace(request);
       if (outcome.status === "broken") log.push(`${keyAt(request.position)} air`);
+      items.broke(request.position);
+      fall(request.position);
       return outcome;
     },
     place: async (placement: Parameters<typeof world.physics.place>[0]) => {
@@ -86,7 +146,7 @@ function refillWorld(options: RefillOptions = {}) {
       },
     }),
   };
-  return { ...world, physics, log, refillPolicy, refillCalls };
+  return { ...world, physics, log, refillPolicy, refillCalls, walkedTo: items.walkedTo };
 }
 
 /** The default state of a block, as the test registry has it (for the digs of a given block). */
@@ -375,4 +435,171 @@ test("the take-down after a refill places no dig the refill left unfilled: it st
   const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
   assert.equal(world.bot.blockAt(new Vec3(13, 63, 2))?.name, "air", "the dig is not placed after the pass");
   assert.deepEqual(result.holes.left, [{ position: { x: 13, y: 63, z: 2 }, reason: "not_filled" }]);
+});
+
+/** The cells placed after the build's own `built` cells: what the refill filled, in order. */
+const refillPlacements = (log: readonly string[], built: number) => log.filter((line) => line.endsWith(" placed")).slice(built).map((line) => line.replace(" placed", ""));
+
+/** A tunnel under the floor, two cells east of the foot of a three-deep shaft, and one walled-in pocket apart from it. */
+const TUNNEL: [number, number, number][] = [[13, 63, 2], [13, 62, 2], [13, 61, 2], [14, 61, 2], [15, 61, 2]];
+const POCKET: [number, number, number] = [12, 62, 4];
+
+/** Stone on every side of the open cells, the floor layer and below: above the floor is the open air the shaft leads to. */
+function wallIn(scene: ReturnType<typeof structureWorld>, open: readonly [number, number, number][]): void {
+  const keys = new Set(open.map(([x, y, z]) => `${x},${y},${z}`));
+  for (const [x, y, z] of open) {
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
+      if (y + dy <= 63 && !keys.has(`${x + dx},${y + dy},${z + dz}`)) scene.put(new Vec3(x + dx, y + dy, z + dz), "stone");
+    }
+  }
+}
+
+test("the refill fills the holes farthest from the way out first (rf-1)", async () => {
+  const world = refillWorld({
+    digs: [...TUNNEL, POCKET].map((at) => ({ at, stateId: STONE })),
+    carried: { cobblestone: 8 },
+    afterFirstRoute: (scene) => wallIn(scene, [...TUNNEL, POCKET]),
+  });
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+  // The pocket has no way out: filling it shuts nothing in, whenever it comes.
+  assert.deepEqual(refillPlacements(world.log, 2).filter((cell) => cell !== "12,62,4"), ["15,61,2", "14,61,2", "13,61,2", "13,62,2", "13,63,2"]);
+  assert.deepEqual(result.holes, { dug: 6, filled: 6, left: [] });
+});
+
+test("a dig left for want of a block is filled once the bot picks one up during the refill (rf-1)", async () => {
+  let picked = false;
+  const world = refillWorld({
+    digs: TWO_HOLES,
+    // The build's two cells and one hole: the block of the second is still lying when the refill counts.
+    carried: { cobblestone: 3 },
+    place: async (cell, real) => {
+      const outcome = await real();
+      const { inventory } = world.harness;
+      if (!picked && cell.startsWith("8,")) {
+        picked = true;
+        inventory.updateSlot(inventory.firstEmptySlotRange(9, 45)!, itemOf(world.bot.registry, "cobblestone", 1));
+      }
+      return outcome;
+    },
+  });
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+  assert.deepEqual(result.holes, { dug: 2, filled: 2, left: [] });
+});
+
+test("the refill finishes one run of holes before it goes to the next (rf-1)", async () => {
+  const shaft = (x: number): [number, number, number][] => [[x, 63, 2], [x, 62, 2], [x, 61, 2]];
+  const holes = [...shaft(8), ...shaft(20)];
+  const world = refillWorld({ digs: holes.map((at) => ({ at, stateId: STONE })), carried: { cobblestone: 8 }, afterFirstRoute: (scene) => wallIn(scene, holes) });
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+  const order = refillPlacements(world.log, 2).map((cell) => cell.split(",")[0]);
+  assert.equal(order.filter((x, index) => index > 0 && x !== order[index - 1]).length, 1, order.join(" "));
+  assert.deepEqual(result.holes, { dug: 6, filled: 6, left: [] });
+});
+
+/** Two holes out of reach from where the build ends, so the refill routes to them, and that route's scaffold takes one. */
+const TWO_HOLES = [{ at: [8, 63, 2] as [number, number, number], stateId: STONE }, { at: [8, 64, 2] as [number, number, number], stateId: STONE }];
+
+for (const [where, scaffold] of [["lower", [8, 63, 2]], ["upper", [8, 64, 2]]] as const) {
+  test(`the refill's own scaffold in the ${where} of two holes comes down before anything is placed there or on it (rf-1)`, async () => {
+    const world = refillWorld({ digs: TWO_HOLES, refillScaffold: [[...scaffold]], refillScaffoldOnce: true });
+    const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+    const down = world.log.indexOf(`${scaffold.join()} air`);
+    assert.ok(down >= 0 && down < world.log.indexOf("8,64,2 placed"), world.log.join("; "));
+    assert.deepEqual(result.holes, { dug: 2, filled: 2, left: [] });
+  });
+}
+
+for (const block of ["dirt", "cobblestone"]) {
+  test(`a resumed refill takes down the ${block} scaffold it had left in a hole, and fills that hole (rf-1)`, async () => {
+    const abort = new AbortController();
+    const world = refillWorld({
+      digs: [...TWO_HOLES, { at: [13, 63, 2], stateId: STONE }],
+      refillScaffold: [[8, 64, 2]],
+      refillScaffoldState: stateOf(block),
+      refillScaffoldOnce: true,
+      carried: { cobblestone: 12 },
+      place: async (_cell, real) => {
+        // A reflex takes the body at the first placement made while the scaffold stands.
+        if (!abort.signal.aborted && world.bot.blockAt(new Vec3(8, 64, 2))?.boundingBox === "block") {
+          abort.abort(new Error("reflex took the body"));
+          abort.signal.throwIfAborted();
+        }
+        return real();
+      },
+    });
+    const progress = new BuildProgress();
+    const request = { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false };
+    await assert.rejects(build(world.bot, { ...request, signal: abort.signal }, false, progress), /reflex/);
+    const resumed = await build(world.bot, request, false, progress);
+    assert.equal(world.bot.blockAt(new Vec3(8, 64, 2))?.name, "cobblestone");
+    assert.deepEqual(resumed.holes, { dug: 3, filled: 3, left: [] });
+  });
+}
+
+// The bot is left in the hole each time its scaffold is broken, so it pillars out with a block in it again.
+for (const { times, filled, broken } of [{ times: 1, filled: 1, broken: 2 }, { times: 10, filled: 0, broken: 3 }]) {
+  test(`a refill left in its hole ${times} times is tried again, three rounds at most: ${filled} filled (rf-1)`, async () => {
+    const world = refillWorld({
+      digs: [{ at: [8, 63, 2], stateId: STONE }],
+      refillScaffold: [[8, 63, 2]],
+      fallsInto: { cell: [8, 63, 2], times },
+    });
+    const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+    assert.equal(world.log.filter((line) => line === "8,63,2 air").length, broken, world.log.join("; "));
+    assert.equal(result.holes.filled, filled);
+  });
+}
+
+test("the refill's take-down leaves a drop that lies in a hole still to fill, and picks up the others (rf-1)", async () => {
+  const world = refillWorld({
+    digs: [{ at: [8, 63, 2], stateId: STONE }, { at: [8, 64, 2], stateId: STONE }],
+    // One scaffold block in a hole, one close by above the holes: within a drop's spread of it.
+    refillScaffold: [[8, 63, 2], [6, 66, 2]],
+    refillScaffoldOnce: true,
+    scaffoldDrops: true,
+  });
+  await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+  assert.ok(world.log.includes("8,63,2 air") && world.log.includes("6,66,2 air"), "both were taken down");
+  // The other drop is walked to by a later round, once its hole is filled: a walk into it open would start a round down there.
+  assert.deepEqual([...world.walkedTo], ["6,66,2 air", "8,63,2 cobblestone"]);
+});
+
+test("the refill steps out at the height of the pit's mouth, wherever the build first stood (rf-1)", async () => {
+  const world = refillWorld({
+    digs: [61, 62, 63].map((y) => ({ at: [12, y, 2] as [number, number, number], stateId: STONE })),
+    carried: { cobblestone: 8 },
+    // The build ends with the bot at the foot of the shaft its route dug.
+    place: async (cell, real) => {
+      const outcome = await real();
+      if (cell === "16,64,0") world.bot.entity.position.set(12.5, 61, 2.5);
+      return outcome;
+    },
+  });
+  const progress = new BuildProgress();
+  // The build first stood on a roof or a hill: no way out up there.
+  progress.groundY = 70;
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, progress);
+  assert.deepEqual(result.holes, { dug: 3, filled: 3, left: [] });
+});
+
+test("a cell the scaffold take-down's route digs is refilled too, a scaffold cell it digs is no hole (rf-1)", async () => {
+  const world = refillWorld({ scaffold: [[8, 65, 2]], takedownDigs: { at: [[20, 63, 2], [8, 65, 2]], when: "before refill" } });
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0], [16, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+  assert.equal(world.bot.blockAt(new Vec3(20, 63, 2))?.name, "cobblestone");
+  assert.equal(world.bot.blockAt(new Vec3(8, 65, 2))?.name, "air", "the scaffold cell held air before the build");
+  assert.deepEqual(result.holes, { dug: 1, filled: 1, left: [] });
+});
+
+test("once the refill has run, the routes that take its scaffold down dig nothing (rf-1)", async () => {
+  const world = refillWorld({
+    digs: [{ at: [13, 63, 2], stateId: STONE }],
+    // Out of reach from where the refill ends, so its take-down routes to it.
+    refillScaffold: [[2, 66, 2]],
+    refillScaffoldOnce: true,
+    takedownDigs: { at: [[20, 63, 2]], when: "after refill" },
+  });
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+  assert.ok(world.log.includes("2,66,2 air"), "the pass's scaffold was taken down, its cell dug in place");
+  assert.equal(world.bot.blockAt(new Vec3(20, 63, 2))?.name, "stone");
+  assert.deepEqual(result.holes, { dug: 1, filled: 1, left: [] });
 });

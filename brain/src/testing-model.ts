@@ -154,8 +154,28 @@ export const tick = async (): Promise<void> => {
 
 const CONTROLLED_REPLY: ChatReply = { text: "{}", promptTokens: null, contextTokens: null };
 
-/** A model whose calls stay open until the test settles them (the model queue's tests). */
-export function controlledModel(name = "fake"): {
+/** An abort controller that counts the listeners on its signal (a `{ once: true }` one leaves when the event fires). */
+export function listenerCounted(): { abort: AbortController; listeners: () => number } {
+  const abort = new AbortController();
+  let listeners = 0;
+  const { addEventListener, removeEventListener } = abort.signal;
+  abort.signal.addEventListener = ((...args: Parameters<typeof addEventListener>) => {
+    listeners += 1;
+    if (typeof args[2] === "object" && args[2].once === true) addEventListener.call(abort.signal, args[0], () => (listeners -= 1), { once: true });
+    return addEventListener.apply(abort.signal, args);
+  }) as typeof addEventListener;
+  abort.signal.removeEventListener = ((...args: Parameters<typeof removeEventListener>) => {
+    listeners -= 1;
+    return removeEventListener.apply(abort.signal, args);
+  }) as typeof removeEventListener;
+  return { abort, listeners: () => listeners };
+}
+
+/**
+ * A model whose calls stay open until the test settles them (the model queue's tests). An abort rejects a call with the
+ * signal's reason, as `OpenAiCompatibleModel.complete` does, unless `ignoreAbort`: a server that goes on answering.
+ */
+export function controlledModel(name = "fake", { ignoreAbort = false }: { readonly ignoreAbort?: boolean } = {}): {
   model: ChatModel;
   settle: (index: number, error?: Error) => void;
   calls: () => number;
@@ -170,9 +190,18 @@ export function controlledModel(name = "fake"): {
   return {
     model: {
       name,
-      complete: (turns) => {
+      complete: (turns, signal) => {
         entered.push(turns[0]?.content ?? "");
-        return new Promise<ChatReply>((resolve, reject) => pending.push({ resolve, reject }));
+        if (!ignoreAbort && signal.aborted) return Promise.reject(signal.reason);
+        return new Promise<ChatReply>((resolve, reject) => {
+          const onAbort = (): void => reject(signal.reason);
+          if (!ignoreAbort) signal.addEventListener("abort", onAbort, { once: true });
+          // A settled call leaves no listener; a `once` one that already fired is gone.
+          const left = (): void => {
+            if (!ignoreAbort && !signal.aborted) signal.removeEventListener("abort", onAbort);
+          };
+          pending.push({ resolve: (reply) => { left(); resolve(reply); }, reject: (error) => { left(); reject(error); } });
+        });
       },
     },
     settle: (index, error) => (error === undefined ? pending[index]!.resolve(CONTROLLED_REPLY) : pending[index]!.reject(error)),

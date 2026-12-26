@@ -1,0 +1,38 @@
+template: ../../templates/run64-door-house.yaml
+
+name: doorway-past-pit-from-bottom
+tags: [regression]
+description: >-
+  Plan 2026-12-24-r64-body Task 7 (spec D6), the same house and open door as doorway-past-pit, from the bottom of the
+  pit in front of the door (run -747.51 104 370.38, where the recorded walks of 03:13:27 and 03:13:40 started): navigate
+  to the door cell at range 1, dig and scaffold true, carrying 175 dirt, 1 cobblestone and a stone pickaxe. The door's
+  feet are two blocks above the bot.
+  Proves: the walk gets out of the pit to within its range of the door, and the bot can then get into the house: a second
+  walk to the room cell behind the door, range 0, nothing dug or placed (marker lapis at 8 -44 7).
+
+players:
+  - name: Actor
+    pos: [0.49, -56.9, -0.62]
+    inventory:
+      - { item: stone_pickaxe, count: 1 }
+      - { item: dirt, count: 175 }
+      - { item: cobblestone, count: 1 }
+
+tick:
+  # Marker (lapis) latches while the Actor stands in the room cell behind the door, scene 0 -55 1.
+  - "execute if entity @a[name=Actor,x=0.5,y=-55,z=1.5,distance=..0.5] run setblock 8 -44 7 lapis_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  actions:
+    - { action: navigate, expect: succeeded, input: { x: 0, y: -55, z: 0, range: 1, dig: true, scaffold: true } }
+    # Into the house: the room cell behind the door, with nothing dug or placed. The first walk may end anywhere its own
+    # range allows; a bot left outside cannot get here.
+    - { action: navigate, expect: succeeded, input: { x: 0, y: -55, z: 1, range: 0, dig: false, scaffold: false } }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -44, 7], block: lapis_block }
+    - { kind: completion, who: Actor }

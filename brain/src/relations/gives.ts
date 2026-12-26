@@ -2,13 +2,13 @@
 import { isOpen } from "./trade.ts";
 import type { GiveProgress, ItemCount, Trade } from "./types.ts";
 
-/** A hand-off dropped by a shelter or a stop is taken again after this long. */
+/** A hand-off dropped by a stop or a reflex is taken again after this long. */
 export const RETAKE_AFTER_MS = 30_000;
 
 export class GiveBook {
   private readonly failures = new Map<string, number>();
   private readonly droppedAt = new Map<string, number>();
-  /** Trades whose last give found the recipient moving: retaken after the wait only with the partner near, whatever the failures. */
+  /** Trades whose last give found the recipient moving: retaken after the wait only when the retake is ready (`TradeController.retakeReady`), whatever the failures. */
   private readonly busy = new Set<string>();
   /** Trade id -> the wall time its give was handed to the agent (it falls back to the trade's stored times in the pay-back clock): a give pending longer than the pay-back time is stuck (queued behind an order), and no longer holds the deadline back. */
   private readonly takenAt = new Map<string, number>();
@@ -48,7 +48,10 @@ export class GiveBook {
   /** The give was dropped or found nothing taken: it waits before it is retaken. */
   dropped(tradeId: string): void { this.droppedAt.set(tradeId, this.now()); }
 
-  /** The give found the recipient moving: no failure counted, retaken with the partner near. */
+  /** The wait after a drop is over at once. */
+  undrop(tradeId: string): void { this.droppedAt.delete(tradeId); }
+
+  /** The give found the recipient moving: no failure counted, retaken when the retake is ready. */
   markBusy(tradeId: string): void { this.busy.add(tradeId); }
 
   /** The give ended otherwise than busy. */
@@ -61,20 +64,20 @@ export class GiveBook {
     return failures;
   }
 
-  /** A give that failed or found the recipient moving is retaken only with the partner near. */
+  /** A give that failed or found the recipient moving is retaken only when the retake is ready. */
   retakeNeedsPartner(tradeId: string): boolean { return (this.failures.get(tradeId) ?? 0) > 0 || this.busy.has(tradeId); }
 
   /** The give was dropped, or failed, less than the retake wait ago. */
   waitingToRetake(tradeId: string): boolean { return this.now() - (this.droppedAt.get(tradeId) ?? -Infinity) < RETAKE_AFTER_MS; }
 
-  /** A give for the trade is pending and was taken less than the pay-back time ago: it is bounded by its own walk, toss and wait. */
-  running(tradeId: string, pending: boolean): boolean { return pending && this.wallNow() - (this.takenAt.get(tradeId) ?? this.wallNow()) < this.payBackMs; }
+  /** A give for the trade is pending and was taken less than the pay-back time ago, its pauses (`pausedMs`) aside: it is bounded by its own walk, toss and wait. */
+  running(tradeId: string, pending: boolean, pausedMs = 0): boolean { return pending && this.wallNow() - (this.takenAt.get(tradeId) ?? this.wallNow()) - pausedMs < this.payBackMs; }
 
   /** When (wall time) the pending give was taken, if it was. */
   takenSince(tradeId: string): number | undefined { return this.takenAt.get(tradeId); }
 
   /** What of my side an open trade has given and why its give waits, for the line the model reads. */
-  progress(tradeId: string, idle: boolean, partnerAway: boolean, nearWithin: number): GiveProgress {
+  progress(tradeId: string, idle: boolean, partnerAway: boolean, nearWithin: number | null): GiveProgress {
     const given = [...(this.outside.get(tradeId) ?? [])].filter(([, count]) => count > 0).map(([item, count]) => ({ item, count }));
     const retake = idle && this.waitingToRetake(tradeId);
     const away = idle && this.retakeNeedsPartner(tradeId) && partnerAway;

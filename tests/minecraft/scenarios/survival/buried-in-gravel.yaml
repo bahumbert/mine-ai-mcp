@@ -1,0 +1,57 @@
+template: ../../templates/flat-single-action.yaml
+
+name: buried-in-gravel
+tags: [regression]
+description: >-
+  Run set 64 (Vex, r64c 37.7: 23 hits, dead in 11 s): a gravel column three blocks high falls over a standing bot's head
+  with no action running. Case (a): the column is put, nothing runs, then a walk 10 blocks away. Case (b): the column is
+  put during a walk back. The breath reflex must dig the head cell free, the walk must arrive, and the head cell must be
+  air at the end, with health above 10.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -8 -60 -8 12 -48 8 air"
+
+geometry:
+  - fill: { block: stone, from: [-8, -61, -8], to: [12, -61, 8] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true # the driver places the column with /fill; a bot without op ignores it and the scene proves nothing.
+    inventory:
+      - { item: stone_shovel, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/buried-in-gravel.ts
+
+params:
+  head: [0, -59, 0] # the eye cell of the body standing at 0.5 -60 0.5; the column starts here.
+  column: 3
+  settleTicks: 300 # no action for 15 s: the idle body dies in run set 64 (11 s), so the red is a death, not a late walk.
+  dropAtX: 5.0 # case (b): the column is put on the head once the walk back's body centre is at or below this x (the end cell's column, x 4 to 5).
+  walk: { x: 10, y: -60, z: 0, range: 1, dig: false, scaffold: false }
+  back: { x: 4, y: -60, z: 0, range: 0, dig: false, scaffold: false } # range 0: range 1 stopped the walk at x 5.6, short of the end cell (diag 2026-12-24); case (a)'s column stays over x 0.
+
+goal:
+  kind: all
+  timeout: 120
+  stillTicks: 620 # it waits on purpose (settleTicks): twice its longest passing span (302 ticks at 20 tps; 300 and 301 at 10 tps), rounded up to 20.
+  goals:
+    - { kind: reach, who: Actor, pos: [4, -60, 0], radius: 1.5 }
+    - { kind: health, who: Actor, health: 11 }
+    - { kind: blockAt, who: Actor, pos: [4, -59, 0], block: air }
+    - { kind: completion, who: Actor }

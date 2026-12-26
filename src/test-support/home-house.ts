@@ -43,6 +43,26 @@ export function fullHouseBesideASealedRoom(): Record<string, FakeCell> {
   return cells;
 }
 
+/**
+ * The small home of `brain/building-templates/small-home-*.json`, its door at the plot's centre (0, 62, 0) in the north
+ * wall: the room is x -1..1 and z 1..2, the door's 3 x 3 takes the row z=1, so only the back row z=2 takes a bed. Stone
+ * ground (top y=61), walls two high, a flat roof at y=64, the sign in front.
+ */
+export function smallHomeCells(door: "shut" | "open"): Record<string, FakeCell> {
+  const cells: Record<string, FakeCell> = {};
+  fill(cells, "stone", [-8, 50, -8], [8, 61, 8]);
+  for (const y of [62, 63]) {
+    for (const [x, z] of [[-1, 0], [1, 0], [-2, 1], [2, 1], [-2, 2], [2, 2], [-1, 3], [0, 3], [1, 3]] as const) {
+      cells[cellKey(new Vec3(x, y, z))] = "oak_planks";
+    }
+    cells[cellKey(new Vec3(0, y, 0))] = { name: "oak_door", properties: { half: y === 62 ? "lower" : "upper", open: door === "open", facing: "south" } };
+  }
+  fill(cells, "oak_planks", [-2, 64, 1], [1, 64, 1]);
+  fill(cells, "oak_planks", [-1, 64, 2], [1, 64, 2]);
+  cells[cellKey(new Vec3(1, 62, -1))] = { name: "oak_wall_sign", properties: { facing: "north" } };
+  return cells;
+}
+
 export const insideHouse = ({ x, z }: { readonly x: number; readonly z: number }) => Math.abs(x) <= 1 && z >= 1 && z <= 3;
 
 /** A home plot whose centre, its door, is `centre`. */

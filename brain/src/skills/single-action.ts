@@ -14,15 +14,18 @@ import { arrivals } from "../stock-log.ts";
 import { assessHuntFailure, isHuntSourceFailure } from "../gathering/hunt-drops.ts";
 import type { ActOutcome } from "../body.ts";
 import { noSpareFact } from "../relations/items.ts";
-import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
+import type { BotSnapshot, ForegroundTool, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { houseReserve, openedClauses } from "../walks.ts";
+import { failedStartNote, houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
 import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 import { holeWalkField } from "../shelter/resume.ts";
+import { homeLayout } from "../shelter/home-shelter.ts";
+import { templateOfHouse } from "../building/templates.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { placeText } from "#src/world/place-text.js";
-import { answered, partDoneDetail, stepOf } from "./step-outcome.ts";
+import { answered, bodyTaken, partDoneDetail, stepOf } from "./step-outcome.ts";
 
 /**
  * Wear only newly gained gear, leaving unrelated carried gear to the model. A failed step wears what it gained too: a piece
@@ -41,7 +44,7 @@ export async function wearGained(context: SkillContext, before: BotSnapshot, res
   const gained = (after.gearBetter ?? []).filter(({ item, sourceSlot }) => sourceSlot !== null && carried(after.inventory, item) > carried(before.inventory, item));
   if (gained.length === 0) return result;
   const names = gained.map(({ item }) => item).join(", ");
-  let outcome;
+  let outcome: ActOutcome;
   try {
     outcome = await context.body.act("equip", { items: gained.map(({ item, sourceSlot }) => ({ item_name: item, source_slot: sourceSlot })) }, "Wear the gear just gained.", { signal: context.signal });
   } catch (error) {
@@ -49,7 +52,8 @@ export async function wearGained(context: SkillContext, before: BotSnapshot, res
     return { ...result, detail: `${result.detail}; could not wear ${names}: ${error instanceof Error ? error.message : String(error)}` };
   }
   if (context.signal.aborted || outcome.status === "cancelled") return result;
-  const detail = outcome.status === "succeeded" ? `wore ${names}` : `could not wear ${names}: ${outcome.error ?? outcome.status}`;
+  const reasons = equipReasons(outcome.result).map((reason) => `; ${reason}`).join("");
+  const detail = outcome.status === "succeeded" ? `wore ${names}` : `could not wear ${names}: ${outcome.error ?? outcome.status}${reasons}`;
   return { ...result, detail: `${result.detail}; ${detail}` };
 }
 
@@ -94,30 +98,42 @@ const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x:
  * retry rule (plan 2026-11-14 Task 7b, spec open choice 4). What the walks opened to leave protected areas is said after
  * the result, once per area even when both walks saw it (plan 2026-11-29-destructive-orders-rest-a1 T6).
  */
-export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
-  // What the walks opened to leave protected areas (once per area) and the tools they lost are said after the result.
+export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string, options: { readonly startNote?: boolean } = {}): Promise<SkillResult> {
+  const startNote = options.startNote ?? true;
+  // What the walks opened to leave protected areas (once per area) and the tools they lost are said after the result; the
+  // doorway the last walk left open is said after those (spec D1: a walk's own words, the last walk only).
   const opened = new Set<string>();
   const lost = new Set<string>();
+  let leftOpen = "";
   const seen = (outcome: ActOutcome) => {
     for (const clause of openedClauses(outcome)) opened.add(clause);
     for (const loss of lostTools(outcome.result)) lost.add(`; ${lostToolDetail(loss)}`);
+    leftOpen = leftOpenWords(outcome);
   };
-  const words = () => `${[...opened].join("")}${[...lost].join("")}`;
+  const words = () => `${[...opened].join("")}${[...lost].join("")}${leftOpen}`;
   if (step.y !== undefined) {
-    // As `walkKeeping`, with the walk out of her shelter hole allowed over her own plot (`ownPlotsField`).
-    const field = await ownPlotsField(context);
-    const walk = async (kept: WalkKeep) => {
-      const outcome = await context.body.act("navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE, ...field, ...walkKeepInput(kept) }, why, { signal: context.signal });
+    // One status read gives the walk's start (its note) and the field of her shelter hole, which the walk out may cross (spec s9
+    // SF2); a failed read sends no field: the walk keeps the ordinary protection.
+    const start = await statusOrNull(context);
+    const keep = (await houseReserve(context)).keep;
+    const walkTo = (at: Position, range: number, field: { readonly open_own_plots?: true }) => walkRelaxing(context, keep, [], async (kept: WalkKeep) => {
+      const outcome = await context.body.act("navigate", { x: at.x, y: at.y, z: at.z, range, ...field, ...walkKeepInput(kept) }, why, { signal: context.signal });
       seen(outcome);
       return outcome;
-    };
-    const outcome = await walkRelaxing(context, (await houseReserve(context)).keep, [], walk, isNoPath);
+    }, isNoPath);
+    // The inner cell of her own small home is walked to at range 0 (T2 of plan 2026-12-25-vg1-homes): the room's cell beside the door.
+    const cell: Position = { x: step.x, y: step.y, z: step.z };
+    const home = ownHomeInner(context, cell, start);
+    const outcome = await walkTo(home?.inner ?? cell, home === null ? GO_TO_RANGE : 0, holeField(context, start));
     if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-    const result = worded(resultOf("navigate", outcome, `reached ${placeText({ x: step.x, y: step.y, z: step.z })}`), words());
-    // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
-    // decides, never its text (as claim-sign.ts `signOutcome`).
-    if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
-    return { status: "failed", detail: `${result.detail}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the open floor there` };
+    if (home === null || outcome.status !== "failed") return walkResult(context, cell, outcome, words(), start, startNote);
+    // A failed inner walk goes to the door cell instead, and the result is that walk's. A reflex that took the body (a cover
+    // refusal, a cancel) sends no second walk: the body is not free to walk again.
+    if (bodyTaken(outcome)) return walkResult(context, cell, outcome, words(), start, startNote);
+    // The door walk starts where the inner walk left the bot: its field is read again (RF4b #1, review r4 #2).
+    const second = await walkTo(home.door, GO_TO_RANGE, holeField(context, await statusOrNull(context)));
+    if (context.signal.aborted && !answered(second)) return { status: "stopped" };
+    return walkResult(context, home.door, second, `${words()}; the walk to the cell inside failed first, this result is the walk to the door`, start, startNote);
   }
   let here: BotSnapshot;
   try {
@@ -128,6 +144,14 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   }
   // A stop during the read sends no walk. Body.act would also refuse an aborted call; this line keeps the rule at the step.
   if (context.signal.aborted) return { status: "stopped" };
+  // The x z of an own small home's door, with no y, is the walk to that home (RF4b #3, review r4): it goes on as the walk with y
+  // at the door's height, to the inner cell when the door is hung (its fallback to the door included), else to the door cell.
+  // Any other x z is the walk to the open floor below.
+  const ownDoor = ownSmallHomes(context, here).find(({ door }) => door.x === step.x && door.z === step.z);
+  if (ownDoor !== undefined) {
+    const entry = ownDoor.hung ? ownDoor.inner : ownDoor.door;
+    return goTo(context, { skill: "go_to", x: entry.x, y: entry.y, z: entry.z }, why, options);
+  }
   const field = holeWalkField(here.position, context.shelter?.() ?? null);
   const walk = async (kept: WalkKeep) => {
     const outcome = await context.body.act("navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE, ...field, ...walkKeepInput(kept) }, why, { signal: context.signal });
@@ -141,7 +165,32 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   // The house's blocks are read after the status read: a failed or stopped read sends no walk and asks nothing else.
   const outcome = await walkRelaxing(context, (await houseReserve(context)).keep, [], walk, isNoPath);
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-  return worded(resultOf("navigate", outcome, doneDetail), words());
+  return noted(context, worded(resultOf("navigate", outcome, doneDetail), words()), here, startNote);
+}
+
+/** The status read before a walk, or null when it cannot be read: the walk's note is then left out, never guessed. */
+async function statusOrNull(context: SkillContext): Promise<BotSnapshot | null> {
+  return context.runtime.status().catch(() => null);
+}
+
+/** The field of her shelter hole a walk from `start` sends (`holeWalkField`): none when the status was not read, so the walk keeps the ordinary protection. */
+function holeField(context: SkillContext, start: BotSnapshot | null): { readonly open_own_plots?: true } {
+  return start === null ? {} : holeWalkField(start.position, context.shelter?.() ?? null);
+}
+
+/** A failed walk's result with where it started after its words (`failedStartNote`); other results and a null start unchanged. */
+async function noted(context: SkillContext, result: SkillResult, start: BotSnapshot | null, startNote: boolean): Promise<SkillResult> {
+  if (result.status !== "failed" || start === null || !startNote) return result;
+  return { ...result, detail: `${result.detail}${await walkStartNote(context, start)}` };
+}
+
+/** Where the walk that started at `start` ended, as a note after its failure; empty when the status cannot be read. */
+async function walkStartNote(context: SkillContext, start: BotSnapshot): Promise<string> {
+  try {
+    return await failedStartNote(context.runtime, start, await context.runtime.status(), "walk");
+  } catch {
+    return "";
+  }
 }
 
 /** A step's result with `words` after its detail (a stopped step has none). */
@@ -149,18 +198,43 @@ function worded(result: SkillResult, words: string): SkillResult {
   return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${words}` };
 }
 
+/** The step result of a walk to `at` with `words` after it, and the start note on a failure. A go_to with y whose block has no footing gets the x z offer (spec D1). */
+async function walkResult(context: SkillContext, at: Position, outcome: ActOutcome, words: string, start: BotSnapshot | null, startNote: boolean): Promise<SkillResult> {
+  const result = await noted(context, worded(resultOf("navigate", outcome, `reached ${placeText(at)}`), words), start, startNote);
+  // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
+  // decides, never its text (as claim-sign.ts `signOutcome`).
+  if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
+  // An own small home's door x z walks to the home (RF4b #3), not to the open floor: offering that walk would loop.
+  if (ownSmallHomes(context, start).some(({ door }) => door.x === at.x && door.z === at.z)) return result;
+  return { status: "failed", detail: `${result.detail}; {"skill":"go_to","x":${at.x},"z":${at.z}} (no "y") walks to the open floor there` };
+}
+
 /**
- * The walk's `open_own_plots` field (spec s9 SF2): set while she starts in her remembered shelter hole, so the walk out
- * may cross her own plot. A failed status read sends no field: the walk keeps the ordinary protection.
+ * The inner cell and the door of a small home of the bot's own (the record's or another of its houses), when `at` is that
+ * inner cell in that home's dimension; else null. The dimension is the one the walk's start status read (`start`); no
+ * start read gives null: the walk keeps its ordinary range.
  */
-async function ownPlotsField(context: SkillContext): Promise<{ readonly open_own_plots?: true }> {
-  const hole = context.shelter?.() ?? null;
-  if (hole === null) return {};
-  try {
-    return holeWalkField((await context.runtime.status()).position, hole);
-  } catch {
-    return {};
+function ownHomeInner(context: SkillContext, at: Position, start: BotSnapshot | null): { readonly inner: Position; readonly door: Position } | null {
+  const home = ownSmallHomes(context, start).find(({ inner }) => inner.x === at.x && inner.y === at.y && inner.z === at.z);
+  return home === undefined ? null : { inner: home.inner, door: home.door };
+}
+
+/** An own small home: its inner cell, its door cell and whether its door is hung. */
+type OwnHome = { readonly inner: Position; readonly door: Position; readonly hung: boolean };
+
+/** The own small homes (the record's or another of its houses) in the dimension of `start`; no start read gives none. */
+function ownSmallHomes(context: SkillContext, start: BotSnapshot | null): OwnHome[] {
+  if (start === null) return [];
+  const record = context.home?.() ?? null;
+  const houses = [...(record === null ? [] : [{ ...record.house, dimension: record.dimension }]), ...(context.ownHouses?.() ?? []).flatMap(({ house }) => house === undefined ? [] : [house])];
+  const homes: OwnHome[] = [];
+  for (const house of houses) {
+    if (house.starter !== true || (house.dimension !== undefined && !sameDimension(house.dimension, start.dimension))) continue;
+    const template = templateOfHouse(house, context.templates);
+    const inner = template === undefined ? undefined : homeLayout({ template, house })?.inner;
+    if (inner !== undefined) homes.push({ inner, door: house.door, hung: house.hung === true });
   }
+  return homes;
 }
 
 /**
@@ -193,7 +267,8 @@ export async function recoverItems(context: SkillContext, why: string): Promise<
   const picked = stepOf("pick_up_items", outcome,
     () => result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported",
     () => outcome.status !== "succeeded" && result.success ? [recoveryLine(result.data.pickup, "gained")] : []);
-  return before === null ? picked : wearGained(context, before, picked);
+  // A failed trip names where it started (Task 6 of plan 2026-12-25-vg1-work), after what the pickup gained and wore.
+  return before === null ? picked : noted(context, await wearGained(context, before, picked), before, true);
 }
 
 /** `gained` or `recovered` the confirmed items (`nothing` or `none` when none), then the observed and collected counts. */
@@ -241,7 +316,14 @@ export async function eat(context: SkillContext, step: Extract<Step, { skill: "e
 
 export async function equip(context: SkillContext, step: Extract<Step, { skill: "equip" }>, why: string): Promise<SkillResult> {
   if (step.best) return await equipBest(context, why);
-  return await once(context, "equip", { items: [{ item_name: step.item }] }, why, `equipped ${step.item}`);
+  return await once(context, "equip", { items: [{ item_name: step.item }] }, why, `equipped ${step.item}`, equipReasons);
+}
+
+/** The `error` of each item the equip refused (`equipped: false`), in the runtime's order; none when the result does not parse (Task 12 of plan 2026-12-25-vg1-work). */
+function equipReasons(result: unknown): string[] {
+  const parsed = equipResultSchema.safeParse(result);
+  if (!parsed.success) return [];
+  return parsed.data.equip.equipped.flatMap((entry) => (!entry.equipped && entry.error ? [entry.error] : []));
 }
 
 /**

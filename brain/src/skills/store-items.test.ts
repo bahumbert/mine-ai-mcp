@@ -6,7 +6,7 @@ import { planTemplate } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
-import type { CarriedStack, ForegroundState, ForegroundTool, KnownContainer, Position } from "../runtime-client.ts";
+import type { BotSnapshot as Snapshot, CarriedStack, ForegroundState, ForegroundTool, KnownContainer, Position } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { houseBox } from "../building/house-site.ts";
@@ -176,6 +176,55 @@ test("a full house with a plot it does not own, or in another dimension, or with
     assert.match(detailOf(result), /no free cell/u);
   }
 });
+
+/**
+ * The small house's back: a table at (-1, -3) and stone at (-1, -2), (0, -2), (1, -2); the one bed pair left is (0, -3) and (1, -3).
+ * The record is `homeIn`'s classic small house, as in the other tests of this file; the europe starter (`small-home-europe`) is
+ * not read here (review 2026-12-25 S2).
+ */
+function lastBedPairLeft(runtime: FakeRuntime): void {
+  runtime.world.set("-1,64,-3", "crafting_table");
+  for (const x of [-1, 0, 1]) runtime.world.set(`${x},64,-2`, "stone");
+}
+
+/** The two free cells of the row beside the door, filled. */
+const DOOR_ROW_FULL: Record<string, string> = { "-1,64,-1": "stone", "1,64,-1": "stone" };
+/** The back pair too: no free cell is left in the room. */
+const ROOM_FULL: Record<string, string> = { ...DOOR_ROW_FULL, "0,64,-3": "stone", "1,64,-3": "stone" };
+const NIGHT: Snapshot["clock"] = { phase: "night", minutesUntilChange: 5, timeOfDay: 18_000 };
+/** A zombie this far from the bot, which the walk home leaves at the door (0, 64, 0). */
+const zombieAt = (blocks: number): Snapshot["hostiles"] => [{ name: "zombie", position: { x: 0, y: 64, z: blocks } }];
+/** Where the chest goes with the last pair left: what else stands in the house, whether the bot has its plot, the time and hostiles, the spot. */
+const LAST_PAIR_CASES: readonly { readonly title: string; readonly blocks: Record<string, string>; readonly plot?: true; readonly snapshot?: Partial<Snapshot>; readonly spot: readonly [number, number] }[] = [
+  // The night and a near hostile keep the bot in its room (plan 2026-12-25-vg1-review-fixes RF1a, the rule of `mayLeaveRoomForBed`).
+  { title: "at night, with only the pair free, the chest stays inside: on the pair, not in the yard", blocks: DOOR_ROW_FULL, plot: true, snapshot: { clock: NIGHT }, spot: [1, -3] },
+  { title: "by day with a hostile 8 blocks away, inside too", blocks: DOOR_ROW_FULL, plot: true, snapshot: { hostiles: zombieAt(8) }, spot: [1, -3] },
+  { title: "by day with a hostile past the range, beside the house as by day", blocks: DOOR_ROW_FULL, plot: true, snapshot: { hostiles: zombieAt(8.5) }, spot: [-2, 1] },
+  { title: "at night with the room full, the chest goes beside the house: no free cell is not said", blocks: ROOM_FULL, plot: true, snapshot: { clock: NIGHT }, spot: [-2, 1] },
+  { title: "at night, with a cell that spares the pair, that cell as by day", blocks: {}, plot: true, snapshot: { clock: NIGHT }, spot: [-1, -1] },
+  { title: "a chest leaves the last two cells a bed fits: beside the door, not on the back pair", blocks: {}, spot: [-1, -1] },
+  { title: "with the row beside the door full too, the chest goes beside the house on the bot's plot, not on the back pair", blocks: DOOR_ROW_FULL, plot: true, spot: [-2, 1] },
+  // Mutant: drop the bed clause: the chest goes beside the door.
+  { title: "a bed in the room keeps no pair: the back corner as before", blocks: { "-1,64,-2": "white_bed" }, spot: [1, -3] },
+  // Mutant: the read ends one block over the door (no upper bed read): the pair is kept, the chest goes beside the house (-2, 1).
+  { title: "a bed in the room's upper cells (y 66, inside the house box) keeps no pair either: the back corner", blocks: { ...DOOR_ROW_FULL, "-1,66,-2": "white_bed" }, plot: true, spot: [1, -3] },
+  // Mutant: no last fallback: the step fails with no free cell.
+  { title: "with no plot and no cell that leaves the pair, the chest takes the first spot as before, no refusal", blocks: DOOR_ROW_FULL, spot: [1, -3] },
+];
+
+for (const { title, blocks, plot, snapshot, spot: [x, z] } of LAST_PAIR_CASES) {
+  test(`in the small house, ${title}`, async () => {
+    const runtime = homeRuntime([COBBLE(64), CHEST_STACK], []);
+    runtime.snapshot = { ...runtime.snapshot, ...snapshot };
+    if (plot === true) runtime.areas = [HOME_PLOT];
+    lastBedPairLeft(runtime);
+    for (const [cell, block] of Object.entries(blocks)) runtime.world.set(cell, block);
+    const result = await store(runtime, [{ item: "cobblestone" }]);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.deepEqual(calls(runtime, "place_block"), [{ block_name: "chest", x, y: 64, z }]);
+    assert.deepEqual(calls(runtime, "use_container").map((call) => [call.x, call.z]), [[x, z]]);
+  });
+}
 
 test(`a refused spot is left and the next one tried, none beside a tried one: after ${CHEST_PLACE_TRIES - 1} refusals the spot is placed and filled, after ${CHEST_PLACE_TRIES} the step ends with the last error, no further try, no deposit`, async () => {
   const refusal = (tryNumber: number) => `[PLACE_TARGET_OCCUPIED] The target cell contains player, which this action will not remove (try ${tryNumber}).`;

@@ -1,7 +1,47 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildStructureResultSchema } from "#src/actions/build-structure/contract.ts";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { FakeRuntime } from "./testing.ts";
+
+test("a placing build_structure places no block the bot does not carry: it leaves the cell and fails as the action does", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 1 }] };
+  runtime.world.set("3,64,0", "unloaded");
+  runtime.placesBuiltBlocks();
+  const cell = (x: number, block_name: string) => ({ x, y: 64, z: 0, block_name });
+  const answer = await runtime.submit("build_structure", { blocks: [cell(0, "cobblestone"), cell(1, "cobblestone"), cell(2, "air"), cell(3, "cobblestone")] });
+  if (answer.state !== "settled") throw new Error("expected a settled answer");
+  assert.equal(answer.status, "failed", JSON.stringify(answer));
+  assert.equal(answer.error, "[BUILD_INCOMPLETE] 2 cells still wrong: 1 need a block the bot does not carry (1,64,0); 1 are not loaded (3,64,0); short of 2 cobblestone.");
+  const result = buildStructureResultSchema.parse(answer.result);
+  assert.deepEqual([result.structure?.correct, result.structure?.placed, result.structure?.wrong, result.structure?.complete], [2, 1, 2, false]);
+  assert.deepEqual(result.structure?.missing, [{ block: "cobblestone", count: 2 }]);
+  assert.deepEqual([...runtime.world], [["3,64,0", "unloaded"], ["0,64,0", "cobblestone"], ["2,64,0", "air"]], "only the carried block is placed; air is dug for nothing");
+  assert.deepEqual(runtime.snapshot.inventory, [], "the one carried is used, no count goes below none");
+});
+
+test("a placing build_structure digs a wrong block out before it finds the right one is not carried, and lists the larger left group first", async () => {
+  const runtime = new FakeRuntime();
+  runtime.world.set("0,64,0", "dirt");
+  for (const x of [1, 2]) runtime.world.set(`${x},64,0`, "unloaded");
+  runtime.placesBuiltBlocks();
+  const cell = (x: number) => ({ x, y: 64, z: 0, block_name: "cobblestone" });
+  const answer = await runtime.submit("build_structure", { blocks: [cell(0), cell(1), cell(2)] });
+  if (answer.state !== "settled") throw new Error("expected a settled answer");
+  assert.equal(answer.error, "[BUILD_INCOMPLETE] 3 cells still wrong: 2 are not loaded (1,64,0; 2,64,0); 1 need a block the bot does not carry (0,64,0); short of 3 cobblestone.");
+  const { structure } = buildStructureResultSchema.parse(answer.result);
+  assert.deepEqual([runtime.world.get("0,64,0"), structure?.dug, structure?.placed], ["air", 1, 0]);
+});
+
+test("a placing build_structure asked for the block the flat ground already holds takes none from the bag", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 1 }] };
+  runtime.placesBuiltBlocks();
+  const answer = await runtime.submit("build_structure", { blocks: [{ x: 0, y: runtime.groundTop, z: 0, block_name: "dirt" }] });
+  assert.equal(answer.state === "settled" && answer.status, "succeeded", JSON.stringify(answer));
+  assert.deepEqual(runtime.snapshot.inventory, [{ name: "dirt", count: 1 }]);
+});
 
 test("a scripted partial keeps its evidence and runs its effect exactly once", async () => {
   const runtime = new FakeRuntime();

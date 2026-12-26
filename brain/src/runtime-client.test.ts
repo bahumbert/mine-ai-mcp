@@ -99,6 +99,24 @@ test("the seen-places query reads each material's sky from the real schema", (t)
   assert.deepEqual(rows, [[8, 8, 0.1, "roofed"]]);
 });
 
+test("seen materials lists the names the query returns, null for a failed query or a bad id, with no query for a bad id", async () => {
+  let answer: unknown;
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const runtime = runtimeOver({ close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: answer } } } };
+  } });
+  const from = { x: 0, y: 64, z: 0 };
+  answer = { status: "succeeded", query: botDataQueryResultSchema.parse({ columns: ["material"], rows: [["oak_log"], ["sand"]], returnedRows: 2, truncated: false }) };
+  assert.deepEqual(await runtime.seenMaterials(["oak_log", "sand", "stone"], from, 256, "minecraft:overworld"), ["oak_log", "sand"]);
+  assert.match(String(requests.at(-1)?.arguments?.sql), /WHERE m\.material IN \('oak_log', 'sand', 'stone'\) AND replace\(c\.dimension, 'minecraft:', ''\) = 'overworld'/u);
+  answer = { status: "failed", error: "query unavailable" };
+  assert.equal(await runtime.seenMaterials(["oak_log"], from, 256, "overworld"), null);
+  requests.length = 0;
+  assert.equal(await runtime.seenMaterials(["bad'block"], from, 256, "overworld"), null);
+  assert.equal(requests.length, 0, "a bad id is never sent");
+});
+
 test("crafting needs forwards optional avoided materials", async () => {
   let request: Parameters<ToolClient["callTool"]>[0] | undefined;
   const ingredients = [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }];
@@ -350,6 +368,15 @@ test("drop sources preserve planted seeds, wild sources and replies from an olde
     { sources: [{ block: "wheat", chance: 1, planted: true }], expected: [{ block: "wheat", chance: 1, planted: true }] },
   ]) {
     assert.deepEqual((await runtimeOver(dropsClient(sources)).blockSources(["wheat"]))["wheat"], expected);
+  }
+});
+
+// An action that ends as a runtime failure still answers, with no data: that is no "nothing drops it" (review 2026-12-26).
+test("a drop read that ended as a runtime failure throws in all three reads", async () => {
+  const data = { result: { kind: "runtime_failure", status: "failed", error: "Bot disconnected." } };
+  const runtime = runtimeOver({ callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} });
+  for (const read of [() => runtime.blockSources(["sand"]), () => runtime.mobSources(["bone"]), () => runtime.blockDrops(["sand"])]) {
+    await assert.rejects(read(), /^Error: could not read what drops \(Bot disconnected\.\): try again$/u);
   }
 });
 
@@ -1560,6 +1587,20 @@ test("protectPlot sends the plot form and reads the plot, land and created flag 
   });
 });
 
+test("protectPlot sends small with a home plot, and sends no small key for a normal home (owner 2026-12-24, plan 2026-12-24-small-homes Task 8a)", async () => {
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: { status: "failed", error: "[PLOT_OVERLAP] test" } } } } };
+  } };
+  const runtime = runtimeOver(client);
+  await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home.", small: true });
+  await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  const [small, normal] = requests.map((request) => request.arguments as Record<string, unknown>);
+  assert.deepEqual(small?.plot, { kind: "home", center: { x: 0, y: 64, z: 0 }, small: true });
+  assert.deepEqual(normal?.plot, { kind: "home", center: { x: 0, y: 64, z: 0 } });
+});
+
 test("protectRegion sends the land of a built box, and a region without plot keys parses to its five fields", async () => {
   const requests: Parameters<ToolClient["callTool"]>[0][] = [];
   const client: ToolClient = { close: async () => {}, callTool: async (input) => {
@@ -1606,6 +1647,17 @@ test("FakeRuntime.protectPlot gives each stored plot its own id and the land of 
   const shed = await runtime.protectRegion({ min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 }, label: "shed", reason: "Keep my shed.", land: 2 });
   if (shed.status !== "succeeded") assert.fail(shed.error);
   assert.equal(shed.area.landId, 1, "a built box of the farm is on the home's land, not on a land of its own");
+});
+
+test("FakeRuntime: a small home plot is stored 9 x 9, and a built box on it is checked against that stored box, not a 21 x 21 one", async () => {
+  const runtime = new FakeRuntime();
+  const home = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home.", small: true });
+  if (home.status !== "succeeded") assert.fail("the small home is stored");
+  assert.deepEqual([home.area.min, home.area.max], [{ x: -4, y: 60, z: -4 }, { x: 4, y: 74, z: 4 }]);
+  const outside = await runtime.protectRegion({ min: { x: -5, y: 62, z: -4 }, max: { x: 4, y: 70, z: 4 }, label: "shed", reason: "Keep my shed.", land: 1 });
+  assert.equal(outside.status, "failed", "one column west of the small home is outside its plot");
+  const inside = await runtime.protectRegion({ min: { x: -4, y: 62, z: -4 }, max: { x: 4, y: 70, z: 4 }, label: "shed", reason: "Keep my shed.", land: 1 });
+  assert.equal(inside.status, "succeeded", "the whole 9 x 9 plot takes a built box");
 });
 
 test("FakeRuntime.refuseNextPlot answers its text once, then the plot is stored", async () => {

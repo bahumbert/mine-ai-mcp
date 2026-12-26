@@ -1,6 +1,7 @@
 import { sleepMs } from "./wall-timers.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
-import { errorCode, type ActionStatus, type BotRuntime, type ForegroundState, type ForegroundTool } from "./runtime-client.ts";
+import { withPlaceSaid } from "./relations/places.ts";
+import { errorCode, type ActionStatus, type BotRuntime, type ForegroundState, type ForegroundTool, type Position } from "./runtime-client.ts";
 
 /** How long one MCP wait may block; also the reaction time to stop, speech, and re-plan checks. */
 export const WAIT_SLICE_MS = 1_000;
@@ -44,6 +45,10 @@ export interface ActOutcome {
   readonly preempted: boolean;
   /** The action's whole result, when the runtime returned one. */
   readonly result?: Readonly<Record<string, unknown>>;
+  /** How far the action had come when it ended, by its own checkpoint: what a cut one with no result still tells. */
+  readonly checkpoint?: Readonly<Record<string, unknown>>;
+  /** It was stopped before it was sent: the bot did nothing. */
+  readonly unsent?: true;
 }
 
 export interface ActOptions {
@@ -103,13 +108,16 @@ export class Body {
   /**
    * Says an answer as one chat line, or two when it is long (`toChatLines`), each after as long as typing it would take
    * counted from `since` (a `monotonicNow()` reading of when the message it answers was heard); with `to`, as a whisper
-   * to that player. Empty text says nothing. Resolves once the runtime settled the last line.
+   * to that player. With `place`, the last line ends with it, whole: the words are cut to leave it room. Empty text says
+   * nothing. Resolves once the runtime settled the last line.
    */
-  say(text: string, since = monotonicNow(), to?: string, shout = false): Promise<void> {
+  say(text: string, since = monotonicNow(), to?: string, shout = false, place?: Position): Promise<void> {
     // A whisper is private: with a target, a shout is a plain whisper.
     const shouted = shout && to === undefined;
-    const messages = toChatLines(text, to !== undefined ? MAX_WHISPER_LENGTH : shouted ? MAX_SHOUT_LENGTH : MAX_CHAT_LENGTH);
+    const limit = to !== undefined ? MAX_WHISPER_LENGTH : shouted ? MAX_SHOUT_LENGTH : MAX_CHAT_LENGTH;
+    const messages = toChatLines(text, place === undefined ? limit : limit - withPlaceSaid("", place).length);
     if (messages.length === 0) return Promise.resolve();
+    if (place !== undefined) messages.push(withPlaceSaid(messages.pop()!, place));
     const line = this.speech.then(async () => {
       let from = since;
       for (const message of messages) {
@@ -132,7 +140,7 @@ export class Body {
 
   private async run(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, options: ActOptions): Promise<ActOutcome> {
     let state = await this.submit(tool, input, rationale, options.signal);
-    if (state === null) return { status: "cancelled", error: "stopped before it started", code: null, preempted: false };
+    if (state === null) return { status: "cancelled", error: "stopped before it started", code: null, preempted: false, unsent: true };
     let cancelled = false;
     let preempted = false;
     let cancelledAt = 0;
@@ -167,7 +175,7 @@ export class Body {
       state = slice;
     }
     if (state.state === "refused") return { status: "refused", error: `${state.code}: ${state.error}`, code: state.code, preempted: false };
-    return { status: state.status, error: state.error, code: errorCode(state.error), preempted, ...(state.result !== undefined && { result: state.result }) };
+    return { status: state.status, error: state.error, code: errorCode(state.error), preempted, ...(state.result !== undefined && { result: state.result }), ...(state.checkpoint !== undefined && { checkpoint: state.checkpoint }) };
   }
 
   /**
@@ -259,12 +267,16 @@ export function toChatLines(text: string, limit = MAX_CHAT_LENGTH): string[] {
   return [line.slice(0, at).trim(), cutAtWord(line.slice(at).trim(), limit)];
 }
 
-/** The chat lines a long `text` is cut into when it is said, whispered or shouted; none when it fits one line. */
+/** The most room a place takes at the end of a line: the far corner of the world (30 million blocks out, 2048 down). */
+const MOST_PLACE_ROOM = withPlaceSaid("", { x: -30_000_000, y: -2_048, z: -30_000_000 }).length;
+
+/**
+ * The chat lines a long `text` may be cut into when it is said, whispered or shouted, with a place at its end (`Body.say`:
+ * the words leave it room, more for a far one) or none; none when it fits one line whatever the place.
+ */
 export function cutChatLines(text: string): string[] {
-  return [MAX_CHAT_LENGTH, MAX_WHISPER_LENGTH, MAX_SHOUT_LENGTH].flatMap((limit) => {
-    const lines = toChatLines(text, limit);
-    return lines.length > 1 ? lines : [];
-  });
+  const limits = [MAX_CHAT_LENGTH, MAX_WHISPER_LENGTH, MAX_SHOUT_LENGTH].flatMap((longest) => Array.from({ length: MOST_PLACE_ROOM + 1 }, (_, room) => longest - room));
+  return [...new Set(limits.map((limit) => toChatLines(text, limit)).filter((lines) => lines.length > 1).flat())];
 }
 
 /** `text` as it is when it fits, else cut at a word and ended with "...". */

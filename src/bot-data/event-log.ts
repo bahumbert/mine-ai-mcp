@@ -99,7 +99,7 @@ const playerDeathContextSchema = z.strictObject({
   bestMelee: z.string().nullable(),
   carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
   enclosed: z.boolean(),
-  /** A known bed, else the last wake, else world spawn; `distance` is null across dimensions. */
+  /** A known bed, else where the bot last respawned after a death, else world spawn; `distance` is null across dimensions. */
   respawn: z
     .strictObject({
       kind: z.enum(["bed", "last_wake", "world_spawn"]),

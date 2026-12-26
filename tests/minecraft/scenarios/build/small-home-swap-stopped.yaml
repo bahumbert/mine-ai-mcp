@@ -1,0 +1,65 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: small-home-swap-stopped
+tags: [acceptance]
+description: >-
+  The same small home and bed as small-home-swap-bed.yaml, with the swap stopped during the roof: the first roof cell the
+  swap digs makes the agent stop its work (stopAndRest), so the improve_house step ends interrupted. Witnesses: S the step is
+  interrupted; P every wall cell already holds an oak plank, at most one roof cell is open (air) and some still hold their
+  temporary block; F the bed, the door and the sign still stand; N the bot is neither inside a wall or roof cell nor standing on one. Then the same step is
+  asked again: P every wall and roof cell holds an oak plank; F and N again. Not proven: the model's own choice to build or to
+  swap (it is scripted).
+  Spec 2026-12-24-small-homes D3; plan 2026-12-24-small-homes-w2 task 10c.
+
+# The arena is the one of small-home-at-hand.yaml: the ground is grass at y -61, the bot stands at y -60. Its regions,
+# plots and claims are in temporary storage: each run starts with none.
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "fill -16 -60 -8 16 -40 24 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-16, -61, -8], to: [16, -61, 24] }
+  # The two-high rise, inside the home plot (x -4..4, z 2..10).
+  - fill: { block: dirt, from: [-4, -60, 8], to: [-3, -59, 9] }
+  # A small tree inside the levelled box of the home plot (z 5..10): leaves over a three-high trunk.
+  - fill: { block: oak_leaves, from: [3, -58, 5], to: [4, -57, 6] }
+  - fill: { block: oak_log, from: [3, -60, 5], to: [3, -58, 5] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      # The first item is held. The 26 full blocks the house is built from: 12 dirt, 8 cobblestone, 6 netherrack.
+      - { item: iron_shovel, count: 1 }
+      # The site's levelling carries the tool of every kind of block it digs (`toolsMissing`, `level-zone.ts`): a hoe for the
+      # tree's leaves and an axe for its trunk. Without one it fetches a wooden one; the only logs of the scene stand in the
+      # bot's own plot, which collecting refuses.
+      - { item: iron_hoe, count: 1 }
+      - { item: iron_axe, count: 1 }
+      - { item: dirt, count: 12 }
+      - { item: cobblestone, count: 8 }
+      - { item: netherrack, count: 6 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/small-home-swap.ts, --without-runtime]
+
+params:
+  # As in small-home-swap-bed.yaml: the door, the bed placed with no cell given (row z 8), and the swap stopped in the roof.
+  template: small-home-europe
+  door: { x: 0, y: -60, z: 6 }
+  facing: north
+  stopInRoof: true
+
+# Measured (6 runs at 20 tps, 6 at 10 tps): the stopped step 1620-1880 server ticks, the asked-again step 440-500; the whole run
+# 130 s at 20 tps, 224 s at 10 tps. Bounds (`drivers/small-home-swap.ts`): listening 200, each swap step 9400 (4 times 2350, the
+# longest measured step, the bed scene's). The goal timeout is in game seconds (20 server ticks a second): 1000, past the two
+# swap bounds, so a stuck step fails by its own message.
+goal:
+  kind: all
+  timeout: 1000
+  goals:
+    - { kind: completion, who: Actor }

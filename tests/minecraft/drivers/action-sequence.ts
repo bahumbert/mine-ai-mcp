@@ -9,6 +9,11 @@ const requestSchema = z.strictObject({
   actions: z.array(z.strictObject({
     action: z.string().trim().min(1),
     input: z.record(z.string(), z.unknown()),
+    /**
+     * An offset the server teleports the actor by before this step's wait, to where no action takes it (a swimmer out
+     * at sea). Relative, so it needs no lane shift. The player is `op: true`, and the step waits for the move.
+     */
+    teleport: z.tuple([z.number(), z.number(), z.number()]).optional(),
     /** Server ticks, including a packet of margin before the next step reads the server's state. */
     waitServerTicks: z.number().int().nonnegative().default(0),
     /** The status the step must end with; a step that is meant to fail says so and the sequence goes on. */
@@ -24,16 +29,30 @@ function errorMismatch(error: string, contains?: string[], absent?: string[]): s
   return contains?.find((text) => !error.includes(text)) ?? absent?.find((text) => error.includes(text));
 }
 
+/**
+ * What comes before a step's action: its teleport, then its wait in server ticks. Answers why the step cannot run, or
+ * null. The server says nothing to the client's call when it drops a `/tp`, so the move itself is read.
+ */
+async function prepareStep(bot: ScenarioContext["bot"], teleport: readonly [number, number, number] | undefined, serverTicks: number): Promise<string | null> {
+  const start = bot.entity.position.clone();
+  if (teleport !== undefined) bot.chat(`/tp @s ${teleport.map((offset) => `~${offset}`).join(" ")}`);
+  if (serverTicks > 0 && await waitServerTicks(bot, serverTicks) === "stalled") return "the server's clock stood still";
+  if (teleport === undefined) return null;
+  const { position } = bot.entity;
+  // Nearer the destination than the start: a swimmer put into water sinks or bobs on the way to the next step.
+  if (position.distanceTo(start.offset(...teleport)) < position.distanceTo(start)) return null;
+  return `the teleport did not move the actor, still at ${position} (the player needs op: true, the step a wait)`;
+}
+
 /** YAML owns the steps; stop at the first failure. Mine Labs checks the final world. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const { actions } = requestSchema.parse(context.scenario.params);
   const summaries: string[] = [];
-  for (const [index, { action, input, expect, waitServerTicks: serverTicks, errorContains, errorAbsent, awaitChat }] of actions.entries()) {
+  for (const [index, { action, input, teleport, expect, waitServerTicks: serverTicks, errorContains, errorAbsent, awaitChat }] of actions.entries()) {
     let witnessed = false;
     const onMessage = (message: string) => { if (message.includes(awaitChat ?? "")) witnessed = true; };
-    if (serverTicks > 0 && await waitServerTicks(context.bot, serverTicks) === "stalled") {
-      return { status: "failed", detail: `${index + 1}. the server's clock stood still` };
-    }
+    const unready = await prepareStep(context.bot, teleport, serverTicks);
+    if (unready !== null) return { status: "failed", detail: `${index + 1}. ${unready}` };
     if (awaitChat !== undefined) context.bot.on("messagestr", onMessage);
     try {
       const output = await context.call(action, arenaActionInput(input, context.arena));

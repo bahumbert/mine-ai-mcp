@@ -17,10 +17,12 @@ export interface QueueSnapshot {
   readonly slots: number | null;
   readonly inFlight: number;
   readonly waiting: number;
-  /** Slots kept for the chat lane (0: none), and the calls of that lane running and held. */
+  /** The most slots bot chat holds at once (0: no cap), and the calls of the chat lane running and held. */
   readonly chatSlots: number;
   readonly chatInFlight: number;
   readonly chatWaiting: number;
+  /** How many running calls a person's line has taken a slot back from, since the brain started. */
+  readonly takenBack: number;
   readonly byAgent: Readonly<Record<string, number>>;
   readonly history: readonly { readonly at: number; readonly inFlight: number }[];
   readonly starts: readonly { readonly id: string; readonly at: number }[];
@@ -30,41 +32,69 @@ export interface ModelQueueOptions {
   /** How many calls the model server runs at once (Ollama's OLLAMA_NUM_PARALLEL); null when unknown. */
   readonly slots: number | null;
   /**
-   * How many of the slots only the chat lane may use (default 0): whole number, below `slots`, and 0 when the slots are
+   * The most slots bot chat may hold at once (default 0: no cap): a whole number, below `slots`, and 0 when the slots are
    * unknown. Refused with `[BAD_CHAT_SLOTS]` otherwise.
    */
   readonly chatSlots?: number;
   /** Where to write {@link QueueSnapshot}; null writes nothing. */
   readonly file: string | null;
   readonly now?: () => number;
-  /** Told once when the file cannot be written (and again after a write worked in between). */
+  /** Told each take-back, and once when the file cannot be written (and again after a write worked in between). */
   readonly log?: (line: string) => void;
 }
 
-/** A call held for a slot; lower priority goes first, then the earlier arrival. */
-interface Waiter {
+/** What a call asks for: its lane, and whether it is a person's line (urgent). */
+interface CallKind {
   readonly lane: ModelLane;
+  readonly urgent: boolean;
+}
+
+/** A call and its place in line: lower priority goes first, then a person's line, then the earlier ask. */
+interface QueuedCall extends CallKind {
   readonly priority: number;
+  /** Given when the call asks, held or not: a call taken back keeps its place. */
   readonly arrival: number;
   readonly agentId: string;
+}
+
+/** A call held for a slot. */
+interface Waiter extends QueuedCall {
   readonly grant: () => void;
 }
 
+/** A running attempt a person's line may take back: aborting `back` ends the attempt, not the caller's call. */
+interface Loan {
+  readonly agentId: string;
+  readonly lane: ModelLane;
+  readonly back: AbortController;
+}
+
+/** A work call: the shared lane, never urgent. */
+const SHARED_CALL: CallKind = { lane: "shared", urgent: false };
+
 /**
  * Counts the model calls in flight across every agent of the brain process, and with the slots known holds the calls
- * beyond them itself, the chat tier first (conv5, 2026-10-18: Ollama served its queue in its own order and a player's
+ * beyond them itself, the person's line first (conv5, 2026-10-18: Ollama served its queue in its own order and a player's
  * line waited 28 s behind the bots' work; run 5, 2026-10-10: twelve bots at once waited 29-66 s behind three slots).
  *
- * Two lanes (spec 2026-11-18 D1): of `slots`, `chatSlots` are kept for `chat` calls (the chat tier's replies to a
- * person's line); `shared` calls (every other tier) run only while fewer than `slots - chatSlots` of them run, and a
- * `chat` call may also use any idle slot. One held list, granted by priority then arrival, a waiter whose lane is
- * full being passed over. Without `chatSlots` every call is in the same lane and nothing changes.
+ * Spec 2026-12-23-chat-lane D1-D4: of `slots`, at most `chatSlots` run bot chat at once (`chat` calls that are not
+ * urgent: narration, another agent's line, conversation); a person's line (`urgent`) and `shared` calls (goals, work,
+ * signs) take any idle slot, so work borrows the chat slot while no bot talks. A person's line that finds no idle slot
+ * takes one back (`takeBack`): that attempt is aborted and the call asks again later. One held list, granted by priority,
+ * then a person's line before bot chat, then arrival; a bot chat call over the cap is passed over. With `chatSlots` 0 or
+ * the slots unknown nothing is capped or taken back.
  */
 export class ModelQueue {
   private readonly slots: number | null;
   private readonly chatSlots: number;
+  /** Every chat-lane call running: a person's line and bot chat. */
   private chatCount = 0;
+  /** The bot chat calls running (chat lane, not urgent): the ones `chatSlots` caps. */
+  private botChatCount = 0;
   private sharedCount = 0;
+  /** The running attempts that may be taken back, or are being taken back, in the order they started. */
+  private readonly loans = new Set<Loan>();
+  private takenBackCount = 0;
   private readonly file: string | null;
   /** Epoch milliseconds, for the snapshot's times. */
   private readonly now: () => number;
@@ -95,57 +125,84 @@ export class ModelQueue {
 
   /** The same model, every call counted for the agent while it runs. */
   track(model: ChatModel, agentId: string): ChatModel {
-    return {
-      name: model.name,
-      complete: async (turns: readonly ChatTurn[], signal: AbortSignal, options?: CompleteOptions): Promise<ChatReply> => {
-        const asked = this.elapsed();
-        const lane = options?.lane ?? "shared";
-        // A free slot is taken without yielding, so the model starts in the same tick as before the gate existed.
-        const held = this.takeSlot(agentId, signal, options?.priority ?? 0, lane);
-        let waitMs = 0;
-        if (held !== null) {
-          try {
-            await held;
-          } catch (error) {
-            throw withHeldTime(error, this.elapsed() - asked);
-          }
-          waitMs = this.elapsed() - asked;
-        }
+    return { name: model.name, complete: (turns, signal, options) => this.complete(model, agentId, turns, signal, options) };
+  }
+
+  /**
+   * One tracked call: a slot, then the model. When a person's line takes the slot back, the call gets back in line at its
+   * old place and asks the model the same turns again; it is not taken back twice. `waitMs` (on the reply or the
+   * rejection) runs from the ask to the start of the last attempt, so it holds the model time thrown away.
+   */
+  private async complete(model: ChatModel, agentId: string, turns: readonly ChatTurn[], signal: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
+    const asked = this.elapsed();
+    const call: QueuedCall = { agentId, lane: options?.lane ?? "shared", urgent: options?.urgent === true, priority: options?.priority ?? 0, arrival: this.arrivals++ };
+    let mayBeTaken = this.chatSlots > 0 && !call.urgent && options?.keep !== true;
+    // A free slot is taken without yielding, so the model starts in the same tick as before the gate existed.
+    let held = this.takeSlot(call, signal);
+    let waitMs = 0;
+    for (;;) {
+      if (held !== null) {
+        options?.queued?.();
         try {
-          const reply = await model.complete(turns, signal, options);
-          return this.slots === null ? reply : { ...reply, waitMs };
+          await held;
         } catch (error) {
-          throw this.slots === null ? error : withHeldTime(error, waitMs);
-        } finally {
-          this.change(agentId, -1, lane);
+          throw withHeldTime(error, this.elapsed() - asked);
         }
-      },
-    };
+        waitMs = this.elapsed() - asked;
+      }
+      const loan: Loan | null = mayBeTaken ? { agentId, lane: call.lane, back: new AbortController() } : null;
+      if (loan !== null) this.loans.add(loan);
+      try {
+        if (options?.granted !== undefined) {
+          options.granted();
+          signal.throwIfAborted();
+        }
+        const reply = await model.complete(turns, loan === null ? signal : AbortSignal.any([signal, loan.back.signal]), options);
+        return this.slots === null ? reply : { ...reply, waitMs };
+      } catch (error) {
+        const taken = loan?.back.signal.aborted === true;
+        // The caller's own stop comes first: its reason, not the take-back's.
+        const reason: unknown = taken && signal.aborted ? signal.reason : error;
+        if (!taken || signal.aborted) throw this.slots === null ? reason : withHeldTime(reason, waitMs);
+        // Back in line before the slot goes (below), so nothing that waits for the lane to clear sees this call as over.
+        held = this.hold(call, signal);
+        mayBeTaken = false;
+      } finally {
+        if (loan !== null) this.loans.delete(loan);
+        this.change(agentId, -1, call);
+      }
+    }
   }
 
-  /** Whether a call of `lane` may run now: slots unknown, or one is idle and (for a shared call) the shared lane is not full. */
-  private canRun(lane: ModelLane): boolean {
+  /**
+   * Whether a call of `kind` may run now: slots unknown, or one is idle and (a bot chat call, with a cap) fewer than
+   * `chatSlots` bot chat calls run.
+   */
+  private canRun(kind: CallKind): boolean {
     if (this.slots === null) return true;
-    return this.count < this.slots && (lane === "chat" || this.sharedCount < this.slots - this.chatSlots);
+    if (this.count >= this.slots) return false;
+    return kind.lane === "shared" || kind.urgent || this.chatSlots === 0 || this.botChatCount < this.chatSlots;
   }
 
-  /** Takes a slot at once (null) when one is free, else waits for it by priority; rejects with the signal's reason on abort. */
-  private takeSlot(agentId: string, signal: AbortSignal, priority: number, lane: ModelLane): Promise<void> | null {
+  /** Takes a slot at once (null) when one is free, else waits for it (`hold`). */
+  private takeSlot(call: QueuedCall, signal: AbortSignal): Promise<void> | null {
     signal.throwIfAborted();
     // A held waiter that could run would go first, but grantFreeSlots runs at every release, so none does for long.
-    if (this.canRun(lane) && !this.held.some((waiter) => this.canRun(waiter.lane))) {
-      this.change(agentId, 1, lane);
+    if (this.canRun(call) && !this.held.some((waiter) => this.canRun(waiter))) {
+      this.change(call.agentId, 1, call);
       return null;
     }
-    return new Promise<void>((resolve, reject) => {
+    return this.hold(call, signal);
+  }
+
+  /** Waits in line for a slot, a person's line taking one back; rejects with the signal's reason on abort. */
+  private hold(call: QueuedCall, signal: AbortSignal): Promise<void> {
+    const granted = new Promise<void>((resolve, reject) => {
       const waiter: Waiter = {
-        lane,
-        priority,
-        arrival: this.arrivals++,
-        agentId,
+        ...call,
         grant: () => {
           signal.removeEventListener("abort", onAbort);
-          this.change(agentId, 1, lane);
+          this.change(call.agentId, 1, call);
           resolve();
         },
       };
@@ -153,23 +210,47 @@ export class ModelQueue {
         const index = this.held.indexOf(waiter);
         if (index >= 0) this.held.splice(index, 1);
         this.changed();
+        // A held bot chat call that leaves can be the only one a skippable call waits for (`freeFor`).
+        this.notifyFreed();
         reject(signal.reason);
       };
       signal.addEventListener("abort", onAbort, { once: true });
       this.held.push(waiter);
       this.changed();
     });
+    if (call.urgent) this.takeBack(call.agentId);
+    return granted;
   }
 
-  /** Lets the best waiter whose lane has room run, until none has: lowest priority, then earliest arrival. */
+  /**
+   * A person's line that must wait gets a slot back (spec 2026-12-23-chat-lane D2): from the latest started work call
+   * when work holds more than its own `slots - chatSlots`, else from the latest started bot chat call, else from none.
+   * A call already being taken back counts no more and is not aborted again. The slot is free once its model lets go.
+   */
+  private takeBack(forAgentId: string): void {
+    if (this.slots === null || this.chatSlots === 0) return;
+    const leaving = [...this.loans].filter((loan) => loan.back.signal.aborted && loan.lane === "shared").length;
+    const running = [...this.loans].filter((loan) => !loan.back.signal.aborted);
+    const workBorrows = this.sharedCount - leaving > this.slots - this.chatSlots;
+    const victim = (workBorrows ? running.findLast((loan) => loan.lane === "shared") : undefined) ?? running.findLast((loan) => loan.lane === "chat");
+    if (victim === undefined) return;
+    this.takenBackCount += 1;
+    this.log?.(`model slot taken back from ${victim.agentId} for ${forAgentId}'s line`);
+    victim.back.abort(new Error("model slot taken back for a person's line"));
+  }
+
+  /**
+   * Lets the best waiter whose lane has room run, until none has: lowest priority, then a person's line (urgent) before
+   * bot chat, then earliest arrival.
+   */
   private grantFreeSlots(): void {
     for (;;) {
       let best = -1;
       for (let i = 0; i < this.held.length; i += 1) {
         const a = this.held[i]!;
-        if (!this.canRun(a.lane)) continue;
+        if (!this.canRun(a)) continue;
         const b = best < 0 ? undefined : this.held[best]!;
-        if (b === undefined || a.priority < b.priority || (a.priority === b.priority && a.arrival < b.arrival)) best = i;
+        if (b === undefined || a.priority < b.priority || (a.priority === b.priority && (a.urgent === b.urgent ? a.arrival < b.arrival : a.urgent))) best = i;
       }
       if (best < 0) return;
       this.held.splice(best, 1)[0]!.grant();
@@ -185,36 +266,46 @@ export class ModelQueue {
     return this.held.length;
   }
 
-  /** Whether a shared call could start now: the slots kept for chat do not count (spec 2026-11-18 D1). */
+  /** Whether a work call could start now: any idle slot, the chat one included (spec 2026-12-23-chat-lane D3). */
   free(): boolean {
-    return this.canRun("shared");
+    return this.canRun(SHARED_CALL);
   }
 
   /**
-   * Whether `agentId` may start a model call that can be skipped (an opening, a gist): a free slot when the slots are
-   * known, else (spec 2026-10-18 "Model use") none of its own calls in flight.
+   * Whether `agentId` may start a model call that can be skipped (an opening, a gist). With the bot chat cap on: fewer
+   * than `chatSlots` bot chat calls run and no chat call is held (spec 2026-12-23-chat-lane D4; the call then waits for
+   * the first to end, ahead of work). Else with the slots known: a slot is idle; with them unknown (spec 2026-10-18
+   * "Model use") none of its own calls in flight.
    */
   freeFor(agentId: string): boolean {
-    return this.slots === null ? !this.byAgent.has(agentId) : this.free();
+    if (this.slots === null) return !this.byAgent.has(agentId);
+    if (this.chatSlots === 0) return this.free();
+    return this.botChatCount < this.chatSlots && !this.held.some((waiter) => waiter.lane === "chat");
   }
 
-  /** Whether `agentId` may start a skippable call within `ms`: true once a slot is free, false on time-out or abort. */
+  /** Whether `agentId` may start a skippable call within `ms`: true once `freeFor` holds, false on time-out or abort. */
   async freeWithin(agentId: string, ms: number, signal: AbortSignal): Promise<boolean> {
+    const ready = (): boolean => (this.chatSlots > 0 ? this.freeFor(agentId) : this.free());
     try {
-      await this.whenFree(AbortSignal.any([signal, timeoutSignal(ms)]));
+      await this.waitUntil(ready, AbortSignal.any([signal, timeoutSignal(ms)]));
     } catch {
       return false;
     }
     return this.freeFor(agentId);
   }
 
-  /** Resolves once a slot is free (at once if one is); rejects when `signal` aborts. */
+  /** Resolves once a slot is idle (at once if one is); rejects when `signal` aborts. */
   whenFree(signal: AbortSignal): Promise<void> {
+    return this.waitUntil(() => this.free(), signal);
+  }
+
+  /** Resolves once `ready()` holds (at once if it does), checked at every release and abort; rejects when `signal` aborts. */
+  private waitUntil(ready: () => boolean, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    if (this.free()) return Promise.resolve();
+    if (ready()) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       const onFree = (): void => {
-        if (!this.free()) return;
+        if (!ready()) return;
         cleanup();
         resolve();
       };
@@ -247,10 +338,14 @@ export class ModelQueue {
     this.write();
   }
 
-  private change(agentId: string, by: 1 | -1, lane: ModelLane): void {
+  private change(agentId: string, by: 1 | -1, kind: CallKind): void {
     this.count += by;
-    if (lane === "chat") this.chatCount += by;
-    else this.sharedCount += by;
+    if (kind.lane === "chat") {
+      this.chatCount += by;
+      if (!kind.urgent) this.botChatCount += by;
+    } else {
+      this.sharedCount += by;
+    }
     const mine = (this.byAgent.get(agentId) ?? 0) + by;
     if (mine > 0) this.byAgent.set(agentId, mine);
     else this.byAgent.delete(agentId);
@@ -259,9 +354,14 @@ export class ModelQueue {
     this.prune(at);
     if (by < 0) {
       this.grantFreeSlots();
-      for (const onFree of [...this.freed]) onFree();
+      this.notifyFreed();
     }
     this.changed();
+  }
+
+  /** Lets every waiter of `whenFree`, `freeWithin` look again at its condition. */
+  private notifyFreed(): void {
+    for (const onFree of [...this.freed]) onFree();
   }
 
   private prune(at: number): void {
@@ -294,6 +394,7 @@ export class ModelQueue {
       chatSlots: this.chatSlots,
       chatInFlight: this.chatCount,
       chatWaiting: this.held.filter((waiter) => waiter.lane === "chat").length,
+      takenBack: this.takenBackCount,
       byAgent: Object.fromEntries(this.byAgent),
       history: this.history,
       starts: this.starts,

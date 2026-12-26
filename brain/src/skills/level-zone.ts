@@ -6,10 +6,12 @@ import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building
 import type { Stacks } from "../gathering/stacks.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import { heldCounts, spareCounter } from "../relations/items.ts";
 import { areaKey, errorCode, type BotRuntime, type ItemCount, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
+import { afterGoalOf } from "./step-outcome.ts";
 import { releaseArea } from "./protect-area.ts";
 import { describeOverlaps, LEVELING_LABEL, noteArea, overlapsOf } from "./protected-areas.ts";
 import { claimsOver, describeClaimBlocker, everyArea, ignoreClaimsClause, ownLevelingOver } from "../protected-areas.ts";
@@ -39,7 +41,7 @@ export interface LevelCounts {
  * `done` (a tile that moved nothing is level: plan 2026-11-29-build-scale); `part`: over the `budget`, level a part of
  * the zone that fits it instead of refusing (plan 2026-11-29-build-scale-a1; only `level_area` asks).
  */
-type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void; readonly part?: boolean; readonly onGroundRefused?: () => void; readonly progressName?: string };
+type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void; readonly part?: boolean; readonly onGroundRefused?: () => void; readonly progressName?: string; readonly ownWay?: () => Promise<string> };
 
 /**
  * How a zone is levelled; `onGroundRefused` is told when the failure is the ground's own, not a tool or a block not got. `progressName` is the
@@ -83,7 +85,7 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
  * bots') and the claims of `options.claims`; the failure that says so, or null. Her stale leveling areas over it are released first,
  * except those in `ownRegions` (a zone held while its tiles are leveled, plan 2026-11-29-build-scale).
  */
-export async function levelBlockers(context: SkillContext, zone: Zone, level: number, what: string, options: Pick<LevelZoneOptions, "claims">, ownRegions: readonly number[] = []): Promise<SkillResult | null> {
+export async function levelBlockers(context: SkillContext, zone: Zone, level: number, what: string, options: Pick<LevelZoneOptions, "claims" | "ownWay">, ownRegions: readonly number[] = []): Promise<SkillResult | null> {
   const { min, max } = levelBox(zone, level);
   // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
   // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
@@ -99,7 +101,11 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
   const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
   const override = overlapping.length === 0 ? ignoreClaimsClause("level it") : "";
   const asker = context.requester ? `, or ${askerWay(context.requester)}` : "";
-  return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}${asker}${override}` };
+  // Over her own house the way out is named last: a farm or a pen levels its own ground beside her land (spec D4).
+  const self = context.self;
+  const ownOverlap = self !== undefined && overlapping.some((area) => area.holder === undefined && sameOwner(area.owner, self));
+  const ownWords = ownOverlap && options.ownWay !== undefined ? await options.ownWay() : "";
+  return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}${asker}${override}${ownWords}` };
 }
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */
@@ -294,6 +300,28 @@ async function levelingToolLoss(context: SkillContext, toolLosses: ToolLosses, e
   });
 }
 
+/** A tool worn out after the goal of a layer that succeeded (N7: the loss is in the answer's afterGoal) is made again before the next layer. Null: go on. */
+async function afterGoalToolLoss(levelRun: LevelRun, batches: Batches, index: number, result: Parameters<typeof afterGoalOf>[0]): Promise<SkillResult | null> {
+  const { context, area, reserved, toolLosses, plan, counts, remadeNotes } = levelRun;
+  const after = afterGoalOf(result);
+  const toolClass = after === null ? null : lostToolClass(after);
+  if (after === null || toolClass === null) return null;
+  const digging = toolsDug(area, batches.slice(index + 1));
+  if (!digging.has(toolClass)) {
+    context.toolsLost?.add(toolClass);
+    return null;
+  }
+  const lost = await levelingToolLoss(context, toolLosses, after, { what: levelRun.progressName, reserved, digging });
+  if (lost.status === "stopped" || context.signal.aborted) return { status: "stopped" };
+  if (lost.status === "remade") {
+    context.toolsLost?.delete(toolClass);
+    if (lost.note !== undefined) remadeNotes.push({ item: lost.item, note: lost.note });
+    return null;
+  }
+  if (lost.status === "unneeded" || lost.status === "none") return null;
+  return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${after}; ${lost.note}${remadeClause(remadeNotes)}` };
+}
+
 /** Sends the batches to the runtime one by one; null when all went through, else the result that ends the leveling. */
 async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<SkillResult | null> {
   const { context, what, plan, area, reserved, toolLosses, counts, remadeNotes } = levelRun;
@@ -303,7 +331,11 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
     const blocks = batch.map(({ x, y, z, block }: TerrainCell) => ({ x, y, z, block_name: block }));
     const outcome = await context.body.act("build_structure", { blocks, remove_wrong_blocks: true }, `Level ${what}, ${counts.done}/${plan.batches.length}.`, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
-    if (outcome.status === "succeeded") continue;
+    if (outcome.status === "succeeded") {
+      const ended = await afterGoalToolLoss(levelRun, batches, index, outcome.result);
+      if (ended !== null) return ended;
+      continue;
+    }
     // A tool worn out on the way is replaced and the batch done again, as a player crafts another shovel (live
     // 2026-10-02: a worn stone axe, then the shovel, each ended the whole job).
     // Only for the digging still to do (this batch is done again): a tool that breaks with none left is not made again.

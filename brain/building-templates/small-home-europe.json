@@ -1,0 +1,72 @@
+{
+  "id": "small-home-europe",
+  "family": "europe",
+  "name": "small europe home",
+  "starter": true,
+  "description": "Plain small home of oak: a cobblestone floor, oak walls and a flat oak roof.",
+  "palette": {
+    "floor": "cobblestone",
+    "wall": "oak_planks",
+    "roof": "oak_planks",
+    "door": "oak_door"
+  },
+  "sign": {
+    "x": 3,
+    "y": 1,
+    "z": 0,
+    "facing": "north"
+  },
+  "key": {
+    "g": {
+      "role": "floor"
+    },
+    "w": {
+      "role": "wall"
+    },
+    "r": {
+      "role": "roof"
+    },
+    "D": {
+      "role": "door"
+    },
+    "_": {
+      "role": "air"
+    }
+  },
+  "stages": [
+    {
+      "name": "home",
+      "top": 3
+    }
+  ],
+  "layers": [
+    [
+      ".....",
+      "..g..",
+      ".....",
+      ".....",
+      "....."
+    ],
+    [
+      ".....",
+      ".wDw.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".w.w.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".....",
+      "rrrr.",
+      ".rrr.",
+      "....."
+    ]
+  ]
+}

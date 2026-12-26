@@ -109,6 +109,7 @@ For a short sequence that shares one fixture, select `drivers/action-sequence.ts
 client:
   command: bun
   cwd: ../..
+  # A step may also take `teleport: [4, 0, 0]`, an offset the server moves the actor by before the wait (player `op: true`).
   args: [client-host.ts, drivers/action-sequence.ts]
 params:
   actions:

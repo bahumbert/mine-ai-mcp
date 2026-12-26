@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { z } from "zod";
 import { stackSizeOf } from "../newest-registry.ts";
-import { anchorOf, anchorSchema, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Facing, type Variants, type WorldCell } from "./blueprint.ts";
+import { anchorOf, anchorSchema, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, isHandDoor, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Facing, type Variants, type WorldCell } from "./blueprint.ts";
 import type { Materials } from "./plan.ts";
 import { blockId, DEFAULT_STYLE, findDataDirectory, kebabId, STYLES, variantsSchema } from "./styles.ts";
 import { groupEntryOf, supportGroups, validateBlueprint, type SupportGroup } from "./support.ts";
@@ -42,6 +42,8 @@ export interface Template {
   readonly stages?: readonly { readonly name: string; readonly top: number }[];
   /** Set by the six classic files only: the style and size they were exported from. */
   readonly classic?: { readonly style: string; readonly size: ClassicSize };
+  /** A starter is the small home a persona builds first: never listed among the houses; the model is given its step. */
+  readonly starter?: boolean;
 }
 
 const cellKind = z.strictObject({
@@ -69,6 +71,7 @@ const templateFileSchema = z.strictObject({
   layers: z.array(z.array(z.string().min(1)).min(1)).min(1),
   stages: z.array(z.strictObject({ name: z.string().trim().min(1).max(20), top: z.number().int().min(0) })).min(1).optional(),
   classic: z.strictObject({ style: kebabId, size: z.enum(CLASSIC_SIZES) }).optional(),
+  starter: z.boolean().optional(),
 });
 type TemplateFile = z.infer<typeof templateFileSchema>;
 
@@ -180,6 +183,7 @@ function parseTemplateFile(file: string, text: string): Template {
     blueprint, palette: data.palette, variants: data.variants ?? {},
     ...(data.stages !== undefined && { stages: data.stages }),
     ...(data.classic !== undefined && { classic: data.classic }),
+    ...(data.starter !== undefined && { starter: data.starter }),
   };
 }
 
@@ -247,7 +251,8 @@ export function resumeStep(house: { readonly kind: string; readonly template?: s
   // The side the structure faces: the step's own when it gave one, else a wall's site (no player side to fall back on); a house keeps choosing its own.
   const side = again.facing ?? (template.structure === "house" ? undefined : house.site.facing);
   const facing = side === undefined ? "" : `,"facing":"${side}"`;
-  return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${facing}${owner}${materials}}`;
+  const claims = again.ignoreClaims === true ? ',"ignore_claims":true' : "";
+  return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${facing}${owner}${materials}${claims}}`;
 }
 
 /** What a first build step chose that the step to repeat it must carry while the house has no record. */
@@ -257,12 +262,26 @@ export interface FirstStepChoices {
   readonly own?: boolean;
   /** The player an ordered house is for, so a repeat with no order running keeps them (plan sign-claims-a5 T21). */
   readonly for?: string;
+  /** The step's role map as the repeat names it: a door the step did not name is left out, so the next call chooses one again. */
   readonly materials?: Materials;
+  /** The step set others' claims aside: a repeat without it would be refused for them. */
+  readonly ignoreClaims?: boolean;
 }
 
-/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall is none of them. */
+/** The templates that are no starter, in map order: what the catalogue, the family list and the walks of the house files read. */
+export function nonStarters(templates: ReadonlyMap<string, Template>): Template[] {
+  return [...templates.values()].filter((template) => template.starter !== true);
+}
+
+/** The starter of `family`; with none for that family, the first starter by id. Undefined when no file is a starter. */
+export function starterFor(family: string, templates: ReadonlyMap<string, Template> = TEMPLATES): Template | undefined {
+  const starters = [...templates.values()].filter((template) => template.starter === true).sort((left, right) => left.id.localeCompare(right.id));
+  return starters.find((template) => template.family === family) ?? starters[0];
+}
+
+/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall and a starter are none of them. */
 export function housesOf(templates: ReadonlyMap<string, Template>): Template[] {
-  return [...templates.values()].filter((template) => template.structure === "house");
+  return nonStarters(templates).filter((template) => template.structure === "house");
 }
 
 /** The families of `templates`' houses, sorted. */
@@ -270,8 +289,11 @@ export function familiesOf(templates: ReadonlyMap<string, Template>): string[] {
   return [...new Set(housesOf(templates).map((template) => template.family))].sort();
 }
 
-/** Whether a call is the closing pass: the air clearing or the door's. */
-const isFinishBatch = (batch: readonly WorldCell[]) => batch.every((cell) => cell.role === DIG_ROLE) || batch.some((cell) => cell.role === "door");
+/**
+ * Whether a call is the closing pass: every cell is air, a door, or the block under a door of that call (the iron door's
+ * call, or the air clearing). The call of a hand's door with the block it stands on is no closing pass.
+ */
+const isFinishBatch = (batch: readonly WorldCell[]) => !batch.some(isHandDoor) && batch.every((cell) => cell.role === DIG_ROLE || cell.role === "door" || batch.some((door) => door.role === "door" && cell.x === door.x && cell.y === door.y - 1 && cell.z === door.z));
 
 /** The first batch of the trailing run of closing calls. */
 function finishStart(batches: readonly (readonly WorldCell[])[]): number {
@@ -287,14 +309,28 @@ const indexFrom = (batches: readonly (readonly WorldCell[])[], from: number, end
 
 const onlyFoundationOrFloor = (batch: readonly WorldCell[]) => batch.every((cell) => cell.role === DIG_ROLE || cell.role === "foundation" || cell.role === "floor");
 
+/** The call of the hand's door, -1 with none. */
+const handDoorCall = (batches: readonly (readonly WorldCell[])[]) => batches.findIndex((batch) => batch.some(isHandDoor));
+
 function isMostlyRoof(batch: readonly WorldCell[]): boolean {
   const placed = batch.filter((cell) => cell.role !== DIG_ROLE);
   return placed.filter((cell) => cell.role === "roof").length * 2 > placed.length;
 }
 
-/** "floor": the leading calls of foundation and floor only; "roof" from the first call of mostly roof; "walls" between; empty stages dropped. */
+/**
+ * How many leading calls are the floor's: those of foundation and floor only. When they run up to the hand door's call, or to
+ * the call right before it (the walls beside the door), the door's and the walls' are floor work too; a house whose first
+ * call is neither foundation nor floor has no floor stage.
+ */
+function floorStageEnd(batches: readonly (readonly WorldCell[])[], end: number): number {
+  const lead = indexFrom(batches, 0, end, (batch) => !onlyFoundationOrFloor(batch));
+  const door = handDoorCall(batches);
+  return lead > 0 && door - lead <= 1 ? Math.max(lead, door + 1) : lead;
+}
+
+/** "floor": `floorStageEnd`'s calls; "roof" from the first call of mostly roof; "walls" between; empty stages dropped. */
 function derivedStages(batches: readonly (readonly WorldCell[])[], end: number): Stage[] {
-  const floorEnd = indexFrom(batches, 0, end, (batch) => !onlyFoundationOrFloor(batch));
+  const floorEnd = floorStageEnd(batches, end);
   const roofStart = indexFrom(batches, floorEnd, end, isMostlyRoof);
   return [
     { name: "floor", first: 0, last: floorEnd - 1 },
@@ -304,7 +340,8 @@ function derivedStages(batches: readonly (readonly WorldCell[])[], end: number):
 }
 
 /**
- * Declared stages: each call goes to the first stage whose `top` reaches its layer; calls of one stage are contiguous.
+ * Declared stages: each call goes to the first stage whose `top` reaches its layer (a call before the hand door's never to a
+ * later stage than the door's); calls of one stage are contiguous.
  * The layer base is the anchor's world y (`anchorY`, the site's cell) less the anchor's blueprint y; without it, the door's.
  */
 function declaredStages(template: Template, batches: readonly (readonly WorldCell[])[], groups: ReadonlyMap<string, SupportGroup>, end: number, anchorY?: number): Stage[] {
@@ -312,10 +349,14 @@ function declaredStages(template: Template, batches: readonly (readonly WorldCel
   const anchor = anchorOf(template.blueprint);
   const door = batches.flat().find((cell) => cell.role === "door");
   const base = anchorY !== undefined && anchor !== undefined ? anchorY - anchor.y : door === undefined || anchor === undefined ? 0 : door.y - anchor.y;
+  const layerOf = (index: number) => {
+    const sample = batches[index]![0]!;
+    return (groupEntryOf(sample, groups)?.group ?? sample.y) - base;
+  };
+  const doorCall = handDoorCall(batches);
   const stages: Stage[] = [];
   for (let index = 0; index < end; index += 1) {
-    const sample = batches[index]![0]!;
-    const layer = (groupEntryOf(sample, groups)?.group ?? sample.y) - base;
+    const layer = index < doorCall ? Math.min(layerOf(index), layerOf(doorCall)) : layerOf(index);
     const found = declared.findIndex((stage) => layer <= stage.top);
     const name = declared[found === -1 ? declared.length - 1 : found]!.name;
     const previous = stages.at(-1);

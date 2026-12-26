@@ -2,6 +2,7 @@
 import { placeText } from "#src/world/place-text.js";
 import type { Step } from "../actions.ts";
 import { LEVEL_BLOCK_BUDGET, LEVEL_LIMITS, levelBox, levelTiles, type LevelOptions, type Zone } from "../building/terrain.ts";
+import { ownGroundWay } from "../land/own-ground-way.ts";
 import { claimsToKeepOff } from "../protected-areas.ts";
 import type { Position, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -68,7 +69,7 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
   if (width > zoneSide || depth > zoneSide) return { status: "failed", detail: `the zone is ${width} by ${depth}: at most ${zoneSide} by ${zoneSide} at a time` };
   // One layer under the level: a flat floor, bridged over a pond or a ravine, not columns hanging into it (owner,
   // 2026-10-02: "a flat platform of 1 level").
-  const options: TileOptions = { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, part: true, ...(step.fill !== undefined && { fillWith: step.fill }) };
+  const options: TileOptions = { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, part: true, ownWay: () => ownGroundWay(context), ...(step.fill !== undefined && { fillWith: step.fill }) };
   // Others' sign claims are kept off unless the step says otherwise (spec 2026-11-25-sign-claims D6).
   const claims = claimsToKeepOff(context, step.ignore_claims);
   const size = `${width}x${depth}`;
@@ -82,7 +83,7 @@ function zoneWords(zone: Zone, level: number): string {
 }
 
 /** The options every tile of one step levels with (the step's claims are checked once, over the whole zone). */
-type TileOptions = LevelOptions & { readonly fillWith?: string; readonly part: true };
+type TileOptions = LevelOptions & { readonly fillWith?: string; readonly part: true; readonly ownWay?: () => Promise<string> };
 
 /** A zone of one tile; when the step leveled only a part of it, the result says what is left and that the step goes on. */
 async function levelOneTile(context: SkillContext, zone: Zone, level: number, what: string, options: TileOptions & { readonly claims: readonly SignClaimFact[] }): Promise<SkillResult> {
@@ -118,7 +119,7 @@ interface TiledZone {
  */
 async function levelTiled(context: SkillContext, job: TiledZone, options: TileOptions, claims: readonly SignClaimFact[]): Promise<SkillResult> {
   const { zone, level, size } = job;
-  const blocked = await levelBlockers(context, zone, level, zoneWords(zone, level), { claims });
+  const blocked = await levelBlockers(context, zone, level, zoneWords(zone, level), { claims, ...(options.ownWay !== undefined && { ownWay: options.ownWay }) });
   if (blocked !== null) return blocked;
   const held = await context.runtime.protectRegion({
     min: { x: zone.minX, y: level - FILL_MARGIN_BELOW, z: zone.minZ },

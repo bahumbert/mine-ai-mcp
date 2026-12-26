@@ -11,7 +11,6 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { z } from "zod";
 import type { ClientCompletion } from "mine-labs/client";
-import type { ScriptedModel } from "../../../brain/src/testing-model.ts";
 import type { HomeRecord } from "../../../brain/src/mind.ts";
 import { FACING_VECTOR } from "../../../brain/src/building/blueprint.ts";
 import { planPen, type PenPlan } from "../../../brain/src/building/pen.ts";
@@ -19,6 +18,7 @@ import { navigateInput } from "../../../brain/src/skills/positions.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { arenaCell } from "../arena/params.ts";
 import { createBedtimeAgent } from "../bedtime/agent.ts";
+import { answerSpentScript, skillSteps, waitFor } from "../bedtime/scripted-scene.ts";
 import { changedOutside, cowPlace, overlapsCell, penPlotFault, stepOf, unevenCells, type Cell, type CowPlace } from "./pen-witness.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
@@ -50,27 +50,6 @@ interface Built {
   readonly size: number;
   readonly plan: PenPlan;
   readonly buildTicks: number;
-}
-
-/** Waits for a server-paced condition; a bound that runs out or a stall fails with the wait's own word. */
-async function waitFor(bot: Bot, label: string, ticks: number, until: () => boolean, signal: AbortSignal): Promise<void> {
-  const result = await waitServerTicks(bot, ticks, { signal, until });
-  if (result !== "until") throw new Error(`${label}: ${result}`);
-}
-
-/** Answers the idle agent's asks with `{ done }` once the script is spent; each such answer is counted (the scene's report). */
-function answerSpentScript(model: ScriptedModel): { extra: () => number } {
-  let extra = 0;
-  const complete = model.complete.bind(model);
-  model.complete = async (turns) => {
-    try { return await complete(turns); }
-    catch (error) {
-      if (!String(error).includes("no scripted reply left")) throw error;
-      extra += 1;
-      return { text: JSON.stringify({ done: "idle" }), promptTokens: null, contextTokens: null };
-    }
-  };
-  return { extra: () => extra };
 }
 
 /** The ring cells other than the gates read `oak_fence`, each gate cell reads `oak_fence_gate` shut (witness A). */
@@ -119,11 +98,6 @@ function cowsNear(bot: Bot, gate: Gate): Entity[] {
   return cowsOf(bot).filter((cow) => Math.hypot(cow.position.x - centre.x, cow.position.z - centre.z) <= COW_NEAR);
 }
 
-/** The journal's pen steps, each with any outcome (so a failed one ends a wait at once). */
-function penSteps(scene: Scene): Scene["events"] {
-  return scene.events.filter(event => event.kind === "step" && typeof event.input === "object" && event.input !== null && Reflect.get(event.input, "skill") === "pen");
-}
-
 /** The build: the agent listens, its home is set, then a scripted model asks for the pen and the real pen skill runs, its MCP calls and all. */
 async function buildPen(scene: Scene, bot: Bot, home: Home, signal: AbortSignal): Promise<Built> {
   // The run recalls its memory and then listens; the home is set after that, since the recall replaces it. The
@@ -145,7 +119,7 @@ async function buildPen(scene: Scene, bot: Bot, home: Home, signal: AbortSignal)
 
   // The pen step ends (with any outcome, so a failed one shows at once); it must be done, and its note gives the
   // gate, facing and size (the site is the skill's own choice).
-  await waitFor(bot, "the pen step ends", PEN_TICKS, () => penSteps(scene).length >= 1, signal);
+  await waitFor(bot, "the pen step ends", PEN_TICKS, () => skillSteps(scene.events, "pen").length >= 1, signal);
   assert.ok(stepOf(scene.events, "pen") !== undefined, `the pen step is done: ${JSON.stringify(scene.events.filter(event => event.kind === "step"))}`);
   const buildTicks = bot.time.age - takenAt;
   const pen = scene.agent["memory"].pens[0];
@@ -212,11 +186,11 @@ async function witnessCows(scene: Scene, bot: Bot, built: Built): Promise<{ cows
  * on the whole ring, and both gates read shut once it ends done: the second gate shut in game, through the real skill. */
 async function shutByPenStep(scene: Scene, bot: Bot, built: Built, signal: AbortSignal): Promise<void> {
   await openGatesFromOutside(scene, bot, built, signal);
-  const before = penSteps(scene).length;
+  const before = skillSteps(scene.events, "pen").length;
   scene.action.reply({ step: { skill: "pen", do: "build", size: 5 } }, { done: "pen shut" });
   scene.agent["take"]({ text: "shut your pen", requester: "Player", purpose: null });
-  await waitFor(bot, "the second pen step ends", PEN_TICKS, () => penSteps(scene).length > before, signal);
-  const second = penSteps(scene)[before];
+  await waitFor(bot, "the second pen step ends", PEN_TICKS, () => skillSteps(scene.events, "pen").length > before, signal);
+  const second = skillSteps(scene.events, "pen")[before];
   assert.equal(second === undefined ? undefined : Reflect.get(second, "outcome"), "done", `witness D: the second pen step is done: ${JSON.stringify(second)}`);
   await assertGatesShut(scene, bot, built.plan, "witness D", signal);
 }

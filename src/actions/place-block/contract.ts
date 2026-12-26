@@ -67,7 +67,7 @@ export type PlaceBlockOutput = ActionOutput<typeof PLACE_BLOCK, PlaceBlockResult
 
 export const placeBlockOutcomesNearby = {
   noFreeCell:
-    "[PLACE_NO_FREE_CELL] No clear cell with a solid face to place against within reach of the bot (for a station or a chest in your home plot, only one you can see counts); move to open ground, step inside or dig a space first.",
+    "[PLACE_NO_FREE_CELL] No clear cell with a solid face to place against within reach of the bot (for a station or a chest, only a cell you see counts); move to open ground, step inside or dig a space first.",
 } as const;
 
 export const placeBlockAnnotations = {

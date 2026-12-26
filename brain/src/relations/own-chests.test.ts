@@ -6,10 +6,11 @@ import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { checkTradeDecision } from "./checks.ts";
+import { BREAD, IRON, look, onMockedClock, pair, tradeOf } from "./trade-pair-fixtures.test.ts";
 import { handoffOutcome, runHandoff } from "./handoff.ts";
 import { ownChestsLines, ownChestWith, readOwnStock, storedOf, withStored } from "./own-chests.ts";
-import { openOfferLine } from "./prompts.ts";
 import { TradeAsks, tradePlan } from "./trading.ts";
 import type { ItemCount } from "./types.ts";
 
@@ -35,14 +36,14 @@ const due = { getBackMs: 60_000, stillDue: () => true };
 
 test("a chest 64 blocks away is near, one 65 blocks away is far; another bot's is neither", async () => {
   const runtime = atHome([chest(64, [{ item: "oak_log", count: 5 }]), chest(65, [{ item: "coal", count: 7 }]), chest(3, [{ item: "diamond", count: 9 }], { placedBy: "Theo" })]);
-  const stock = await readOwnStock(runtime, "Ayla", runtime.snapshot);
+  const stock = (await readOwnStock(runtime, "Ayla", runtime.snapshot))!;
   assert.deepEqual([stock.near.map((r) => r.item), stock.far.map((r) => r.item)], [["oak_log"], ["coal"]]);
 });
 
-test("a failed read of the chests counts as no chest", async () => {
+test("a failed read of the chests is told apart from having none", async () => {
   const runtime = atHome([]);
   runtime.knownContainers = async () => { throw new Error("busy"); };
-  assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
+  assert.equal(await readOwnStock(runtime, "Ayla", runtime.snapshot), null);
 });
 
 test("the lines say near chests count as carried and far ones cannot be promised", () => {
@@ -62,7 +63,7 @@ test("stock is summed over chests, and the nearest one is named", () => {
 
 const propose = (count: number): TradeDecision => ({ action: "propose", give: [{ item: "oak_log", count }], get: [{ item: "iron_ingot", count: 1 }], first: "me" });
 const check = (count: number, stored: readonly HeldStock[], inventory: FakeRuntime["snapshot"]["inventory"] = [{ name: "oak_log", count: 2 }]) =>
-  checkTradeDecision({ decision: propose(count), speaker: "Theo", snapshot: atHome([], inventory).snapshot, trades: [], maxOpenTrades: 3, reach: 32, stored });
+  checkTradeDecision({ decision: propose(count), speaker: "Theo", snapshot: atHome([], inventory).snapshot, trades: [], maxOpenTrades: 3, reach: 32, agent: false, stored });
 
 test("what the bag and the near chests hold together can be promised, one more cannot", () => {
   assert.equal(check(7, [row("oak_log", 5)]), null);
@@ -76,11 +77,17 @@ test("a give from the chest needs a free slot to fetch it into", () => {
   assert.match(check(5, [row("oak_log", 5)], filled(36)) ?? "", /no room in your inventory to fetch what you give from your chest: it needs 1 free slots and you have 0/u);
 });
 
-test("an offer the near chests can pay is not called short", () => {
-  const offer = { give: [{ item: "iron_ingot", count: 1 }], get: [{ item: "oak_log", count: 7 }], first: "me" as const };
-  const bag = [{ name: "oak_log", count: 2 }];
-  assert.doesNotMatch(openOfferLine("Theo", offer, bag, [row("oak_log", 5)]), /cannot accept/u);
-  assert.match(openOfferLine("Theo", offer, bag, [row("oak_log", 4)]), /You carry only 2 oak_log and have 4 in your own chests near: you cannot accept/u);
+test("the chat's line of an offer counts my near chests as the check does: 5 pay it with the bag, 4 do not, far ones never", () => {
+  const { ayla, board } = pair();
+  board.post({ id: "o1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 1 }], get: [{ item: "oak_log", count: 7 }], first: "me", postedAt: Date.now() });
+  const snapshot = { ...ayla.runtime.snapshot, inventory: [{ name: "oak_log", count: 2 }] };
+  const block = (stock: Parameters<typeof ayla.relations.chatBlock>[3]) => ayla.relations.chatBlock("Theo", [], snapshot, stock).block;
+  const paid = block({ near: [row("oak_log", 5)], far: [] });
+  assert.match(paid, /7 oak_log/u);
+  assert.doesNotMatch(paid, /cannot pay|not enough/u);
+  const short = /7 oak_log \(you carry 2 and have 4 in your own chests near, not enough\).*You cannot pay this now\./u;
+  assert.match(block({ near: [row("oak_log", 4)], far: [] }), short);
+  assert.match(block({ near: [row("oak_log", 4)], far: [row("oak_log", 5, 300)] }), short);
 });
 
 test("an item it has in its own chest is not traded for, and can be offered to one who needs it", () => {
@@ -100,6 +107,17 @@ test("a give fetches what the bag lacks from its own chest, then hands it over",
   assert.equal(inputs(runtime, "drop_item").length, 1);
   assert.deepEqual(inputs(runtime, "collect_block"), [], "nothing gathered");
 });
+
+for (const bag of [0, 3, 5]) {
+  test(`5 of the 9 I have are promised to another and the bag holds ${bag}: a give of the other 4 fetches the rest from my chest, and is made`, async () => {
+    const runtime = atHome([chest(10, [{ item: "oak_log", count: 9 - bag }])], bag === 0 ? [] : [{ name: "oak_log", count: bag }]);
+    const owed = () => [{ partner: "Bruno", tradeId: "b", item: "oak_log", count: 5 }, { partner: "Theo", tradeId: "t", item: "oak_log", count: 4 }];
+    const ended = handoffOutcome(await runHandoff(contextFor(runtime, { owed }), give(4), undefined, due));
+    assert.equal(ended.outcome, "done", ended.detail);
+    assert.deepEqual(inputs(runtime, "use_container").map((call) => call.items), [[{ item_name: "oak_log", count: 9 - bag }]]);
+    assert.deepEqual(inputs(runtime, "collect_block"), [], "nothing gathered");
+  });
+}
 
 test("a partner out of sight at the chest: it walks back to where it stood", async () => {
   const runtime = atHome([chest(60, [{ item: "oak_log", count: 5 }])]);
@@ -141,3 +159,52 @@ test("a stop during the chest walk ends the give with nothing handed over", asyn
   assert.equal(handoffOutcome(result).outcome, "dropped");
   assert.deepEqual(inputs(runtime, "drop_item"), []);
 });
+
+/** Ayla, her bag empty, offered Theo the 5 bread that lie in her near chest (with 8 torches) for 5 iron. */
+async function offeredFromChest(clock: FakeClock) {
+  const t = pair({ view: 1_000 });
+  t.ayla.runtime.snapshot = { ...t.ayla.runtime.snapshot, inventory: [] };
+  t.ayla.runtime.containers = [chest(10, [...BREAD, { item: "torch", count: 8 }])];
+  await t.ayla.relations.ownStock(t.ayla.runtime.snapshot);
+  await look(t.ayla);
+  await t.ayla.relations.trades.onDecision({ action: "propose", give: BREAD, get: IRON, first: "me" }, "Theo", t.ayla.runtime.snapshot);
+  const theoAccepts = async (): Promise<string[]> => {
+    await t.theo.relations.trades.onDecision({ action: "accept", give: IRON, get: BREAD, first: "them" }, "Ayla", t.theo.runtime.snapshot);
+    await t.ayla.relations.trades.settled();
+    await t.theo.relations.trades.settled();
+    return [tradeOf(t.ayla).state, tradeOf(t.theo).state];
+  };
+  /** The agent's poll, and its tick over. */
+  const poll = async (): Promise<void> => {
+    t.ayla.relations.look(new Set(), new Set(), new AbortController().signal);
+    await clock.advance(1);
+    await t.ayla.relations.trades.settled();
+  };
+  return { ...t, theoAccepts, poll };
+}
+
+const ACCEPT_MY_OFFER: TradeDecision = { action: "accept", give: BREAD, get: IRON, first: "me" };
+
+test("my standing offer stays payable once I walked beyond the near reach of its chest; a new promise does not count that chest", onMockedClock(async (clock) => {
+  const t = await offeredFromChest(clock);
+  t.move(t.ayla, 110);
+  await t.ayla.relations.ownStock(t.ayla.runtime.snapshot);
+  assert.equal(await t.ayla.relations.whyNoTrade(ACCEPT_MY_OFFER, "Theo", t.ayla.runtime.snapshot), null, "a yes to my own offer");
+  assert.match(await t.ayla.relations.whyNoTrade({ action: "propose", give: [{ item: "torch", count: 8 }], get: IRON, first: "me" }, "Theo", t.ayla.runtime.snapshot) ?? "", /you carry 0 torch, not 8/u);
+  assert.deepEqual(await t.theoAccepts(), ["agreed", "agreed"]);
+}));
+
+test("a chest read that fails leaves my stock as I last read it: my standing offer is accepted", onMockedClock(async (clock) => {
+  const t = await offeredFromChest(clock);
+  t.ayla.runtime.knownContainers = async () => { throw new Error("database is locked"); };
+  assert.deepEqual((await t.ayla.relations.ownStock(t.ayla.runtime.snapshot)).near.map((stored) => stored.item), ["bread", "torch"]);
+  assert.deepEqual(await t.theoAccepts(), ["agreed", "agreed"]);
+}));
+
+test("a chest emptied since my offer is read again by the poll: the accept is not agreed", onMockedClock(async (clock) => {
+  const t = await offeredFromChest(clock);
+  t.ayla.runtime.containers = [chest(10, [])];
+  await t.poll();
+  assert.deepEqual(await t.theoAccepts(), ["cancelled", "cancelled"]);
+  assert.match(tradeOf(t.ayla).note, /you carry 0 bread, not 5/u);
+}));

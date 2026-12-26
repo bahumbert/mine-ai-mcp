@@ -5,13 +5,13 @@ import type { BlockRole } from "./building/blueprint.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { PEN_SIZES } from "./building/pen.ts";
 import { penBillCounts } from "./building/pen-parts.ts";
-import type { CheapHouse } from "./building/materials.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import { carriesFamily } from "./inventory-room.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
+import type { AskedBot, TradeHint } from "./relations/trade-hint.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
 
@@ -36,8 +36,6 @@ export interface Shortfall {
   readonly activity: Activity;
 }
 
-export type { CheapHouse } from "./building/materials.ts";
-
 export interface OpportunityFacts {
   readonly now: number;
   readonly snapshot: BotSnapshot;
@@ -48,33 +46,27 @@ export interface OpportunityFacts {
   readonly self?: string;
   /** Whether she knows a house she built for herself. */
   readonly ownHome: boolean;
-  /** What her style's small house needs beyond what she carries; looked up only while she has no home. */
-  readonly houseShortfall: readonly Shortfall[];
-  /** The cells per role of her style's small house (air excluded); looked up only while she has no home. */
-  readonly smallHouse: readonly { readonly role: BlockRole; readonly count: number }[];
-  /** Carried blocks that fill a whole cell, most first, at most five: what `build` may use for a part; looked up only while she has no home. */
-  readonly carriedBlocks: readonly { readonly name: string; readonly count: number }[];
-  /**
-   * The cheap house, read only while she has no home: the shortest most-carried-first list of full, non-falling blocks
-   * that covers every structural part of the small house (and whether a door is carried), else the biggest part, what it
-   * takes and the most carried full block. Absent for a caller that does not look it up.
-   */
-  readonly cheapHouse?: CheapHouse;
   /** Her own house built with other blocks than her style's (it counts as her home), and what improving it needs. */
   readonly temporaryHouse: {
     readonly door: Position;
     /** Per role built with another block, the block the house has and the one it was built with. */
     readonly roles: readonly { readonly role: BlockRole; readonly block: string; readonly own: string }[];
+    /** The step to send, when an `improve_house` with no roles would swap none of them (a small home's door). */
+    readonly step?: string;
     readonly shortfall: readonly Shortfall[];
+    /** The shortfall items no source is seen near for (the supply read, `not seen near`; absent: none said). */
+    readonly notSeen?: readonly string[];
   } | null;
-  /** Whether she has a pen made, whether an animal is listed near, and whether she has a home record (the pen skill needs it); absent for a caller that does not look it up. */
-  readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean };
+  /** Whether she has a pen made, whether an animal is listed near, whether she has a home record (the pen skill needs it), and the fences and fence gates she carries (`caringFor` reads them only while no pen is kept and an animal is near); absent for a caller that does not look it up. */
+  readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean; readonly fences: number; readonly gates: number };
   /** Her pen notes with their last census (plan 2026-12-14-animal-farm-herd e4, 2026-12-21-several-pens D2): none or absent, no pen line; one line for all. */
   readonly penNotes?: readonly KnownPen[];
   /** What partners in reach said they need and she carries, newest first (relations/trading.ts `heardNeeds`). */
   readonly heardNeeds?: readonly { readonly partner: string; readonly item: string; readonly carried: number; readonly saidAt: number }[];
-  /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
+  /** Items an own objective could not get, the player partners to ask (with the chat mod, every partner) and what she can offer, biggest stack first. */
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
+  /** What she wants from a bot of this brain and why, the acquaintances to ask and what she could give; `askAnyone`: the items the line offers to ask anyone for, set only when others of her wants were asked so in vain. */
+  readonly tradeHint?: TradeHint & { readonly askAnyone?: readonly string[] };
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -95,8 +87,46 @@ function tradeNeeds(facts: OpportunityFacts): Opportunity[] {
     return there === undefined || there === null ? Infinity : Math.abs(there.x - position.x) + Math.abs(there.y - position.y) + Math.abs(there.z - position.z);
   };
   const asked = [...needs.partners].sort((a, b) => away(a) - away(b)).slice(0, TRADE_PARTNERS_SHOWN);
-  const carried = needs.offer.slice(0, TRADE_OFFER_SHOWN).map((entry) => `${entry.count} ${entry.item}`).join(", ");
-  return [{ activities: ["trading"], text: `trade for ${needs.items.join(", ")} you could not get: ask ${asked.join(", ")} what they would want for it (you have ${carried})` }];
+  // What its own near chests hold is offered too, so "have".
+  const offer = stackList(needs.offer);
+  return [{ activities: ["trading"], text: `trade for ${needs.items.join(", ")} you could not get: ask ${asked.join(", ")} what they would want for it${offer === "" ? "" : ` (you have ${offer})`}` }];
+}
+
+/** The biggest stacks a trade line names: `10 bread, 4 coal`. */
+function stackList(stacks: readonly { readonly item: string; readonly count: number }[]): string {
+  return stacks.slice(0, TRADE_OFFER_SHOWN).map((entry) => `${entry.count} ${entry.item}`).join(", ");
+}
+
+/** One acquaintance of the hint: `Cleo (you like Cleo; 42 blocks away, talked 3 min ago; they said they have bread x3; not known whether they have oak_log)`. */
+function askedWords(bot: AskedBot, items: readonly string[]): string {
+  const where = bot.away === null ? "out of sight" : `${bot.away} blocks away`;
+  const has = bot.has === "" ? "" : `; they said they have ${bot.has}`;
+  const unknown = items.filter((item) => !bot.said.includes(item));
+  const not = unknown.length === 0 ? "" : `; not known whether they have ${unknown.join(", ")}`;
+  return `${bot.name} (${bot.opinion}; ${where}, talked ${bot.talkedMinutes} min ago${has}${not})`;
+}
+
+/** The hint added to a failed step's record when trading may save the item (spec 2026-12-24-wild-trade F5). */
+export function stepTradeWords(item: string, reason: string, ask: readonly AskedBot[]): string {
+  return `trading may get ${item} instead (${reason}): ${ask.map((bot) => askedWords(bot, [item])).join(", ")}. To trade for it: {"skill": "trade", "player": ${JSON.stringify(ask[0]!.name)}}.`;
+}
+
+/** The offer to ask anyone at once, for the items left to ask for; a bare one, with nothing asked in vain, lost trades. */
+function anyoneWords(items: readonly string[] | undefined): string {
+  return items === undefined ? "" : ` or ask anyone for ${items.join(", ")}`;
+}
+
+/** What she would rather trade for than get, each reason once after its items, and the acquaintances she could ask. */
+function acquaintanceTrade(facts: OpportunityFacts): Opportunity[] {
+  const hint = facts.tradeHint;
+  if (hint === undefined || hint.wants.length === 0 || hint.ask.length === 0) return [];
+  const byReason = new Map<string, string[]>();
+  for (const want of hint.wants) byReason.set(want.reason, [...(byReason.get(want.reason) ?? []), `${want.count} ${want.item}`]);
+  const wants = [...byReason].map(([reason, items]) => `${items.join(", ")} (${reason})`).join(", ");
+  const give = stackList(hint.offer);
+  const anyone = anyoneWords(hint.askAnyone);
+  const items = hint.wants.map((want) => want.item);
+  return [{ activities: ["trading"], text: `trade for ${wants}: ask ${hint.ask.map((bot) => askedWords(bot, items)).join(", ")}${anyone}${give === "" ? "" : `; you could give ${give}`}` }];
 }
 
 /** What a partner said they need and she carries: she may offer it for something she wants (the model decides). */
@@ -171,14 +201,31 @@ function noFarm(facts: OpportunityFacts): Opportunity[] {
 const PEN_HINT_SIZE = PEN_SIZES.min;
 
 /**
- * No pen, an animal near and a house of her own (plan 2026-12-14-animal-farm-pen a8): the hint pen's fences, from the
- * pen geometry, and its two gates. Shelter alone offers nothing (the owner's house rule).
+ * The no-pen line, by what is missing first (spec 2026-12-23-r62-fixes D4): no house of her own, then no home record,
+ * then the parts short, else the parts carried. The fences and gates are what she carries; the bill is the hint size's
+ * (`penBillCounts`, from the pen geometry).
  */
+export function noPenText(facts: { readonly ownHouse: boolean; readonly home: boolean; readonly fences: number; readonly gates: number }): string {
+  const bill = penBillCounts(PEN_HINT_SIZE);
+  const size = `size ${PEN_HINT_SIZE}`;
+  const takes = `${size} takes ${fenceGateWords(bill.fences, bill.gates)}`;
+  const keeps = "a pen keeps animals by your house to breed and cull for food";
+  if (!facts.ownHouse) return `you have no pen yet, and a pen goes only by a house of your own, which you have not finished: build a house first, then pen (${takes})`;
+  if (!facts.home) return `you have no pen yet, and a pen goes only by a house of your own: set_home at your house first, then pen (${takes})`;
+  if (facts.fences >= bill.fences && facts.gates >= bill.gates) return `you have no pen yet: you carry the ${fenceGateWords(bill.fences, bill.gates)} (each of one kind) ${size} takes; pen build ${size}; ${keeps}`;
+  return `you have no pen yet: ${takes}, and you carry ${fenceGateWords(facts.fences, facts.gates)} (each of one kind); get_items fetches or makes the rest, then pen build ${size}; ${keeps}`;
+}
+
+/** A count of fences and of fence gates in words, each in the singular for one (`1 fence and 2 fence gates`). */
+function fenceGateWords(fences: number, gates: number): string {
+  return `${fences} ${fences === 1 ? "fence" : "fences"} and ${gates} fence ${gates === 1 ? "gate" : "gates"}`;
+}
+
+/** No pen yet and an animal near (plan 2026-12-14-animal-farm-pen a8, spec 2026-12-23-r62-fixes D4): the line says what the pen needs. */
 function noPen(facts: OpportunityFacts): Opportunity[] {
   const pen = facts.pen;
-  if (!facts.ownHome || pen === undefined || pen.made || !pen.animalNear || !pen.home) return [];
-  const bill = penBillCounts(PEN_HINT_SIZE);
-  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${bill.fences} fences and ${bill.gates} fence gates` }];
+  if (pen === undefined || pen.made || !pen.animalNear) return [];
+  return [{ activities: ["ranching"], text: noPenText({ ownHouse: facts.ownHome, home: pen.home, fences: pen.fences, gates: pen.gates }) }];
 }
 
 /** Her pens and their last census, read from her notes (plan 2026-12-14-animal-farm-herd e4): one hint for all of them, none with no pen note. */
@@ -208,11 +255,6 @@ function shortfallLines(what: string, missing: readonly Shortfall[]): Opportunit
   return [{ activities: ["building"], text: `${what} needs ${parts.join("; ")}` }];
 }
 
-function houseShortfall(facts: OpportunityFacts): Opportunity[] {
-  if (facts.ownHome || facts.unfinished !== null) return [];
-  return shortfallLines("a house of your own", facts.houseShortfall);
-}
-
 function temporaryHouse(facts: OpportunityFacts): Opportunity[] {
   const house = facts.temporaryHouse;
   if (house === null || house.roles.length === 0) return [];
@@ -220,9 +262,10 @@ function temporaryHouse(facts: OpportunityFacts): Opportunity[] {
   return [
     {
       activities: ["building"],
-      text: `your house at door ${x} ${y} ${z} is temporary: ${house.roles.map((entry) => `${entry.role} ${entry.block}`).join(", ")} (the house's own: ${house.roles.map((entry) => entry.own).join(", ")})`,
+      text: `your house at door ${x} ${y} ${z} is temporary: ${house.roles.map((entry) => `${entry.role} ${entry.block}`).join(", ")} (the house's own: ${house.roles.map((entry) => entry.own).join(", ")})${house.step === undefined ? "" : `; swap it with ${house.step}`}`,
     },
     ...shortfallLines("improving your house", house.shortfall),
+    ...(house.notSeen === undefined || house.notSeen.length === 0 ? [] : [{ activities: ["building" as const], text: `improving your house: not seen near: ${house.notSeen.join(", ")}; explore` }]),
   ];
 }
 
@@ -253,8 +296,8 @@ function gear(facts: OpportunityFacts): Opportunity[] {
  */
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
   // What a trade could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
-  const trade = [tradeNeeds, offersAsked].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
+  const trade = [acquaintanceTrade, tradeNeeds, offersAsked].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...trade, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }

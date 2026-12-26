@@ -4,8 +4,17 @@ import { errorCode, type CarriedStack, type ItemCount } from "../runtime-client.
 /** Cobblestone a stone tool of each class takes: with that much spare, the tool is made in stone, else in wood. */
 export const TOOL_COBBLESTONE: Readonly<Record<string, number>> = { pickaxe: 3, axe: 3, shovel: 1, hoe: 2 };
 
-/** Losses of one tool class that end a step: the one before it was remade, this one is not. */
+/**
+ * Losses of one tool class with no gain between them that end a gathering step (a gain: a block the class's loss came on
+ * broken since; `gather-action.ts` `wornOutTool`). Three in a row, nothing dug, is a tool that keeps dying.
+ */
 export const MAX_TOOL_LOSSES = 3;
+
+/**
+ * Losses of one tool class in one gathering step, whatever was gained between them: the bound levelling uses too
+ * (`level-zone.ts`, `ToolLosses({perClass 6, total 6})`).
+ */
+export const MAX_STEP_TOOL_LOSSES = 6;
 
 /**
  * The class (`pickaxe`, `shovel`...) of the tool a `[TOOL_TIER_LOST] stone_pickaxe was lost at 1,2,3; family: pickaxe; ...`

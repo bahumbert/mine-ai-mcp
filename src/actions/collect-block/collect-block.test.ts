@@ -105,6 +105,23 @@ test("a drop request refuses the carried silk touch tool even when it is not hel
   assert.equal(sameBlock.collected.gained, 1);
 });
 
+test("the answer says when a tool with fortune was carried, also one that wore out on the way, and nothing of any other", async () => {
+  for (const [enchantment, fortune] of [["fortune", true], ["efficiency", undefined], [null, undefined]] as const) {
+    const harness = createFakeBot({ slots: { 36: { name: "dirt" }, 37: { name: "diamond_pickaxe" } } });
+    const tool = harness.bot.inventory.slots[37]!;
+    if (enchantment !== null) (tool as typeof tool & { componentMap: Map<string, unknown> }).componentMap.set("enchantments", {
+      type: "enchantments", data: { enchantments: [{ id: harness.bot.registry.enchantmentsByName[enchantment]!.id, level: 3 }] },
+    });
+    const result = await collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "coal_ore", drop: "coal", count: 4 }), {}, undefined,
+      async () => {
+        carry(harness, "diamond_pickaxe", 0);
+        carry(harness, "coal", 4);
+        return { status: "satisfied", broken: [], reason: null };
+      });
+    assert.equal(collectBlockResultSchema.parse(result).collected.fortune, fortune, String(enchantment));
+  }
+});
+
 test("cancel after one flint keeps only flint in the counted gain", async () => {
   const harness = createFakeBot();
   const controller = new AbortController();

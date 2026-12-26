@@ -4,10 +4,12 @@ name: gate-shut-from-outside-animal-in-doorway
 tags: [regression]
 description: >-
   Regression for the run 4 gate left open (2026-12-21, plan ranching-r3-fixes-a2 Task a2-3): a gate of a pen is left open by a walk out that
-  arrived but failed "unrestored doorway" because a NoAI cow stood in the gate cell. The bot is outside, and a use_gate from outside shuts the
-  gate with the cow still in its cell. Witnesses: A (gate 1 reads open: the walk out opened it), W (the gate reads open with the
-  cow in its cell, the bot west of x 12), S (the gate reads shut with the cow in its cell: the shut was made with the animal in the doorway, not
-  by a push). Not proven: the animal's place after the shut, the brain's choice to shut the gate (the step-end watch of tasks a2-1 and a2-2).
+  arrived in the cell behind it while a NoAI cow stood in the gate cell. Since plan 2026-12-23-doorway-end (spec D1) that walk reads
+  completed with openDoorways naming the gate, so the first step expects succeeded (it used to expect the failure "unrestored doorway").
+  The bot is outside, and a use_gate from outside shuts the gate with the cow still in its cell. Witnesses: A (gate 1 reads open: the walk
+  out opened it), W (the gate reads open with the cow in its cell, the bot west of x 12), S (the gate reads shut with the cow in its cell:
+  the shut was made with the animal in the doorway, not by a push). Not proven: the animal's place after the shut, the brain's choice to
+  shut the gate (the step-end watch of tasks a2-1 and a2-2).
 
 reset:
   # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
@@ -51,11 +53,11 @@ client:
 
 params:
   actions:
-    # The walk out: it arrives at the cell behind gate 1, but the cow in the gate cell makes it "unrestored doorway" (the failure of run 4).
+    # The walk out: it arrives at the cell behind gate 1 with the cow in the gate cell, and reads completed (openDoorways names the gate,
+    # spec D1); before the fix it read "unrestored doorway" (the failure of run 4).
     - action: navigate
       input: { x: 11, y: -60, z: 2, range: 0 }
-      expect: failed
-      errorContains: ["unrestored doorway"]
+      expect: succeeded
     # The next action: the use from outside shuts the gate with the cow still in its cell (the mechanism of the fix; probe b2, 4 of 4).
     - action: use_gate
       input: { x: 13, y: -60, z: 2, open: false }

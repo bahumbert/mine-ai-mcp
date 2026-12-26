@@ -102,6 +102,8 @@ export function parsePlaceSign(result: unknown): PlaceSignOutcome {
 
 const actionOutputSchema = z.object({
   result: z.looseObject({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
+  /** The request's own evidence as the action ended; one that cannot be read must not cost the result. */
+  request: z.object({ evidence: z.object({ checkpoint: z.looseObject({}) }) }).optional().catch(undefined),
 });
 
 export const foregroundDataSchema = z.discriminatedUnion("state", [

@@ -39,6 +39,20 @@ test("absent member counts as out of range", () => {
   }
 });
 
+test("a member words carry to is never dropped for distance, seen or not; the other far member is, after 20 s", () => {
+  const theoCarries = (name: string) => name === "Theo";
+  const at100 = { x: 100, y: 0, z: 0 };
+  for (const theo of [[{ username: "Theo", position: at100 }], [{ username: "Theo", position: null }], []]) {
+    const c = open();
+    addMembers(c, ["Bruno"]);
+    const players = [...theo, { username: "Bruno", position: at100 }];
+    assert.deepEqual(checkRange(c, "Ayla", here, players, limits, t0, theoCarries), []);
+    assert.deepEqual(checkRange(c, "Ayla", here, players, limits, t0 + 120_000, theoCarries), ["Bruno"]);
+    assert.deepEqual(c.members, ["Ayla", "Theo"]);
+    assert.deepEqual(c.outOfRangeSince, {});
+  }
+});
+
 test("silence ends it after 60 s", () => {
   const c = open();
   assert.equal(ending(c, "Ayla", limits, t0 + 59_999), null);

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { namesToKeep } from "./chat-addressing.ts";
 import { takesNothingNew } from "./chat-reply-checks.ts";
 import type { ChatDecision, ChatInput, Mind } from "./mind.ts";
-import type { LineFacts } from "./model-lanes.ts";
 import { alwaysObeys } from "./order-consent.ts";
 import { cut, type PromptPart } from "./prompt-budget.ts";
 import { situationParts } from "./prompt-parts.ts";
@@ -56,9 +55,6 @@ export function readRisk(json: unknown): RiskJudgement {
   return { danger: cut(danger.trim(), JUDGEMENT_CHARS), ready: cut(ready.trim(), JUDGEMENT_CHARS), verdict };
 }
 
-/** Whose line is answered: the weighing waits in the queue as that line's reply does. */
-export const riskLine = ({ message, fromAgent }: ChatInput): LineFacts => ({ fromAgent: fromAgent === true, addressed: message.addressed || message.channel === "whisper" });
-
 /** What the reply that took on too much is sent back with: the character's own judgement; what it does with it is its choice. */
 function tooRiskyNote(speaker: string, { danger, ready }: RiskJudgement): string {
   return `Your last reply took on what ${speaker} asks. Thinking it over, you judged it too risky: ${JSON.stringify(danger)}; are you ready: ${JSON.stringify(ready)}. Nothing has started yet. Answer again: "talk" to refuse, to say what you need first, or what smaller part you would do; take it on as it is only if you mean to run that risk for them.`;
@@ -73,7 +69,7 @@ function tooRiskyNote(speaker: string, { danger, ready }: RiskJudgement): string
  * other: the caller checks its trade and its errand.
  */
 export async function withRiskWeighed(first: ChatDecision, input: ChatInput, o: Weigher): Promise<ChatDecision> {
-  if (!takesOrder(first) || first.trade !== undefined || first.errand !== undefined || input.relations?.refuses === true) return first;
+  if (!takesOrder(first) || first.trade !== undefined || first.errand !== undefined || input.orderRefusal !== undefined) return first;
   if (alwaysObeys(input.persona, input.message.username) || takesNothingNew(first, input)) return first;
   const judged = await weighed(first, input, o);
   if (judged?.verdict !== "too risky") return first;

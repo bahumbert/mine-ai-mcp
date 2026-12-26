@@ -1,6 +1,8 @@
 // The hand-off lifecycle of a trade, as functions of the controller's live state: a start (at once, or at the next tick), a give counted, retried or failed, and a toss that outlived its trade.
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { TradeEndWhy } from "./board.ts";
+import type { HoldsInput } from "./checks.ts";
+import { takeBackUnpayableOffers, whyUnpayable } from "./payable.ts";
 import { EARLIER_GIVE_MS } from "./earlier.ts";
 import { type Clocks, type ItemCount, MINUTE_MS, type Trade } from "./types.ts";
 import type { HandoffEnd } from "./handoff.ts";
@@ -17,6 +19,17 @@ const GIVE_ATTEMPTS = 2;
 /** The bag, the players and the gear kinds the bot has no use for one more of, as the last tick (or the first status read) saw them. */
 export interface Seen { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null>; readonly outclassed: readonly OutclassedKind[] }
 
+/** What `snapshot` shows of them. */
+export function seenIn(snapshot: BotSnapshot): Seen {
+  return { inventory: snapshot.inventory, partners: new Map(snapshot.players.map((p) => [p.username, p.position])), outclassed: outclassedKinds(snapshot) };
+}
+
+/** The gear kinds the status lists with their detail; a runtime that gives names only leaves `asGood` null (the name alone refuses, as before). */
+function outclassedKinds(snapshot: BotSnapshot): readonly OutclassedKind[] {
+  if (snapshot.gearOutclassedHeld !== undefined) return snapshot.gearOutclassedHeld;
+  return (snapshot.gearOutclassed ?? []).map((item) => ({ item, betterHeld: false, asGood: null }));
+}
+
 /** The controller's live state a hand-off step reads and writes: each call answers what it holds now, so a step that runs after a tick sees that tick's bag. */
 export interface HandoffHost extends ViewHost {
   readonly shown: PartnerRecord;
@@ -29,7 +42,10 @@ export interface HandoffHost extends ViewHost {
   carriedNow(snapshot?: BotSnapshot): BotSnapshot["inventory"];
   /** No baseline: the next tick counts no gain. */
   forgetSeen(): void;
-  partnerNear(trade: Trade, at: Position | null): boolean;
+  /** A failed or busy give may be taken again now (`TradeController.retakeReady`: the partner near, or one the give walks to). */
+  retakeReady(trade: Trade, at: Position | null): boolean;
+  /** What I hold for a deal with `speaker`, counted from `carried` (`checks.ts`). */
+  holds(speaker: string, carried: BotSnapshot["inventory"]): HoldsInput;
   record(trade: Trade, ...events: TradeEventName[]): Promise<void>;
   /** An agreed trade I ended or broke: the partner bot of this brain is told, so its record ends the same trade. */
   tellEnd(trade: Trade, why: TradeEndWhy): void;
@@ -48,8 +64,11 @@ export async function startAgreed(host: HandoffHost, agreed: Trade, partner: str
   // The bag the claim used; a deferred start runs inside a tick, which has already replaced `previous` by the new bag.
   const seen = carried ?? host.previous()?.inventory;
   if (seen !== undefined) host.ledgers.agreedWith(current, seen);
-  if (await giveIfCovered(host, current, partner)) return;
-  if (host.queue.giveDue(current, () => host.partnerNear(current, null))) host.queue.takeGive(current);
+  const covered = await giveIfCovered(host, current, partner);
+  // This trade is promised now: what it takes is no longer offered to anybody else. With the bag forgotten meanwhile (a
+  // failed status read) nothing is judged: an offer it no longer pays is refused at its accept.
+  if (seen !== undefined) await takeBackUnpayableOffers(host, seen);
+  if (!covered && host.queue.giveDue(current, () => host.retakeReady(current, null))) host.queue.takeGive(current);
 }
 
 /** My side was all given before it was due: the trade is given at once (done when they gave too), with no hand-off. Proposed trades wait for the agreement. */
@@ -71,13 +90,29 @@ export async function startDeferred(host: HandoffHost, previous: Seen | null, sn
       continue;
     }
     try {
-      await startAgreed(host, trade, trade.partner, at, previous?.inventory ?? snapshot.inventory);
+      const carried = previous?.inventory ?? snapshot.inventory;
+      if (!(await cancelledUnpayable(host, trade, carried))) await startAgreed(host, trade, trade.partner, at, carried);
     } catch (error) {
       host.forgetSeen();
       throw error;
     }
     host.startAtNextTick.delete(id);
   }
+}
+
+/**
+ * The bag check of an accept that came with no bag known: a side nothing was paid on that the bag no longer pays is
+ * cancelled and the partner told. The other accepts still waiting are newer and count for nothing here.
+ */
+async function cancelledUnpayable(host: HandoffHost, trade: Trade, carried: BotSnapshot["inventory"]): Promise<boolean> {
+  if (trade.state !== "agreed" || trade.received.length > 0) return false;
+  const holds = host.holds(trade.partner, carried);
+  const short = whyUnpayable({ ...holds, trades: holds.trades.filter((other) => !host.startAtNextTick.has(other.id)) }, trade);
+  if (short === null) return false;
+  const ended = cancelTrade(trade, host.deps.wallNow(), short);
+  await host.record(ended, "cancelled");
+  host.tellEnd(ended, "cancelled");
+  return true;
 }
 
 /** A `give_item` the partner took, outside the trade's hand-off, counts toward my side of the oldest open trade with them whose side has the item (a proposed one too; capped at what is lacking); the side covered and agreed, the trade is given. */
@@ -101,7 +136,7 @@ export async function tookInHandoff(host: HandoffHost, tradeId: string, taken: r
   for (const { item, count } of taken) host.gives.credit(trade, item, count);
 }
 
-/** A hand-off ended: a give is counted given, or failed (items gone at once; otherwise tried once more with the partner near, a not-taken one also after a wait), or waits on a busy recipient (no failure counted; retaken after a wait with the partner near). */
+/** A hand-off ended: a give is counted given, or failed (items gone at once; otherwise tried once more when the retake is ready, a not-taken one also after a wait), or waits on a busy recipient or a partner in a situation (no failure counted; retaken after a wait when the retake is ready). */
 export async function handoffEnded(host: HandoffHost, tradeId: string, outcome: Exclude<HandoffEnd["outcome"], "dropped">, detail: string): Promise<void> {
   const kind = host.queue.pending.get(tradeId) ?? "give";
   host.queue.pending.delete(tradeId);
@@ -116,6 +151,7 @@ export async function handoffEnded(host: HandoffHost, tradeId: string, outcome: 
     return;
   }
   // A toss the partner took after my wait ran out shows in its record: counted now, so the retry does not give it twice and no failure is counted for it.
+  // (A hand-off that found nobody there tossed nothing now; an earlier toss is claimed all the same.)
   if (kind === "give" && outcome !== "done" && outcome !== "busy") {
     await host.shown.claim(tradeId);
     if (host.find(tradeId)?.gaveAt !== null) return;
@@ -129,17 +165,41 @@ export async function handoffEnded(host: HandoffHost, tradeId: string, outcome: 
     await host.recordStep(gave, "gave", detail);
   } else if (outcome === "items_gone") {
     await breakGive(host, trade, now, detail);
-  } else if (outcome === "busy") {
-    host.gives.markBusy(tradeId);
-    host.gives.dropped(tradeId);
-    host.deps.log(`trade: the give for ${tradeId} waits: ${detail}; it stays due`);
+  } else if (outcome === "busy" || host.pauses.partnerHeld(trade)) {
+    // A partner in a situation could not take it: no try of mine, whatever the give found.
+    waitForPartner(host, trade, detail);
+  } else if (outcome === "not_there") {
+    await partnerNotThere(host, trade, now, detail);
   } else {
+    host.queue.giveFailed(tradeId);
     const failures = host.gives.failed(tradeId);
     const why = outcome === "not_taken" ? `${trade.partner} did not take ${sideText(host.gives.leftOf(trade) ?? trade.give)} (${GIVE_ATTEMPTS} tries); I kept them` : detail;
     if (failures >= GIVE_ATTEMPTS) await endFailedGive(host, trade, now, why);
     else host.deps.log(`trade: the give for ${tradeId} ${outcome === "not_taken" ? "was not taken" : "failed"} (${detail}); it stays due`);
     if (outcome === "not_taken") host.gives.dropped(tradeId);
   }
+}
+
+/**
+ * The partner was not where it said it waits: no try is counted. With nothing given by either side the trade is cancelled
+ * (no score); else it stays due, and the give is taken again once the partner is seen.
+ */
+async function partnerNotThere(host: HandoffHost, trade: Trade, now: number, why: string): Promise<void> {
+  const nothingGiven = trade.received.length === 0 && [...(host.gives.givenOf(trade.id)?.values() ?? [])].every((count) => count === 0);
+  if (nothingGiven) {
+    await host.record(cancelTrade(trade, now, why), "cancelled");
+    host.tellEnd(trade, "cancelled");
+    return;
+  }
+  waitForPartner(host, trade, why);
+}
+
+/** The give stays due with no try counted: it is taken again when the retake is ready. */
+function waitForPartner(host: HandoffHost, trade: Trade, why: string): void {
+  host.queue.giveMissed(trade.id, host.deps.told?.(trade.partner) ?? null);
+  host.gives.markBusy(trade.id);
+  host.gives.dropped(trade.id);
+  host.deps.log(`trade: the give for ${trade.id} waits: ${why}; it stays due`);
 }
 
 /**

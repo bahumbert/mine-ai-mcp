@@ -341,6 +341,7 @@ test("the progress read by the runner covers the whole request after an attempt 
   assert.equal(observed, 1, "begin observes once, not once per attempt");
   assert.deepEqual(read?.().baseline, { input: 8, fuel: 40 });
   assert.equal((read?.().checkpoint as { produced: number }).produced, 3);
+  assert.equal(carried(fixture, "iron_ingot"), 3, "a request cut for good tells the ingots the bot keeps");
   assert.equal(read?.().completion.observed, false);
 });
 

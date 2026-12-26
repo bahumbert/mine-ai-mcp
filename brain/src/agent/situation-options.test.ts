@@ -11,9 +11,11 @@ import type { Boldness } from "../persona.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FailedSteps } from "./failed-steps.ts";
-import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView, weighBoldness, withoutShelter } from "./situation-options.ts";
+import { HOME_STAY_LABEL } from "./shut-in-menu.ts";
+import { HOME_SHELTER_FORM, HOME_SHELTER_LABEL, SHELTER_FORM, foodFact, gearFact, healthFact, homeCloseBlocks, nightScore, situationView, weighBoldness, withPlainDig, withoutShelter } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { BoldnessValue, CautionDraw } from "../../../src/world/risk-score.ts";
+import { situationEventPart } from "../prompt-parts-event.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
   ...snapshotWith([]),
@@ -54,7 +56,10 @@ interface Input {
   readonly bedShelter?: boolean;
   readonly chosen?: string;
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  readonly tripOutcomes?: { readonly trips: number; readonly died: number };
   readonly recovering?: boolean;
+  readonly shutInRunning?: boolean;
+  readonly shutInFailed?: boolean;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -69,7 +74,10 @@ function view(input: Input = {}) {
     ...(input.bedShelter === undefined ? {} : { bedShelter: input.bedShelter }),
     ...(input.chosen === undefined ? {} : { chosen: input.chosen }),
     ...(input.pileTried === undefined ? {} : { pileTried: input.pileTried }),
+    ...(input.tripOutcomes === undefined ? {} : { tripOutcomes: input.tripOutcomes }),
     ...(input.recovering === undefined ? {} : { recovering: input.recovering }),
+    ...(input.shutInRunning === undefined ? {} : { shutInRunning: input.shutInRunning }),
+    ...(input.shutInFailed === undefined ? {} : { shutInFailed: input.shutInFailed }),
   });
 }
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
@@ -288,7 +296,7 @@ test("the sheltering fact is true for every choice: any step ends a running shel
   const bedtime: SituationInfo = { kind: "bedtime", cause: "Night has just fallen", raisedAt: 0 };
   const night = snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_600 } });
   const sheltered = view({ info: bedtime, snapshot: night, sheltering: true });
-  const shelterFact = (included: string) => `dig_shelter is running; any step you choose${included} first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
+  const shelterFact = (included: string) => `dig_shelter is running; any step you choose${included} first ends this shelter (climbing out of a dug hole); carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
   // "dig_shelter included" only where the menu lists the dig: a hidden one is refused when picked.
   for (const [menu, input, lists] of [
     ["carried bed", { snapshot: night }, false],
@@ -444,7 +452,7 @@ test("an earlier pile of unknown game age keeps its place and names no age, with
 });
 
 /** What the hidden "go back" says: why, and what offers it again (the refusal's own rule, `failed-steps.ts` `pileTripRefusal`; review 2026-12-12 homes N1). */
-const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time in the last 20 game minutes, the last 0.7 game min ago (\"Anselm was slain by Zombie\")";
+const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time in the last 20 game minutes, the last 0.7 game min ago";
 
 test("the respawn menu hides go back only for a pile tried from here with the same things carried, and says so", () => {
   const trips = new FailedSteps();
@@ -461,6 +469,43 @@ test("the respawn menu hides go back only for a pile tried from here with the sa
   assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: PILE_TRIED_HIDDEN }]);
   // The same-bag, same-place and other-pile rules are asserted in failed-steps.test.ts.
   assert.ok(hasOption(view({ info: respawnInfo, snapshot: here }), "go back for your things"), "no trip memory given: offered as before");
+});
+
+// Spec D1: the prompt's Not listed clause says why the trip is hidden: no causes (the condition line has them), the trip
+// deaths and the deaths after the pile's own. The hidden list and the withheld step carry the same text.
+test("the hidden go back gives its reason to the view, the hidden list and the withheld step: the pile's deaths without causes, the trip deaths and the deaths after the pile's own", () => {
+  const trips = new FailedSteps();
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
+  // The death after it lost nothing, so the pile is still the earlier one.
+  const later = death({ position: { x: 120, y: 64, z: 0 }, observedAt: "2026-11-16T10:05:00Z", worldTicksAgo: 300, carried: [] });
+  const here = snapshot({ inventory: [], lastDeath: later, recentDeaths: [later, lost] });
+  trips.beginPileTrip(here);
+  trips.endPileTrip({ status: "failed", detail: "[RECOVERY_SITE_UNREACHABLE] No route to the death site." }, false);
+  const menu = (died: number) => view({ info: respawnInfo, snapshot: here, pileTried: (pile, at) => trips.pileTried(pile, at), tripOutcomes: { trips: 4, died } });
+  const hidden = menu(3);
+  const since = "since the death that left them you died 1 more time in this dimension in the last 20 game min, 20 blocks from them";
+  const reason = `${PILE_TRIED_HIDDEN}; you died during or within 10 min after 3 of your 4 trips for lost things in the last 30 min; ${since}`;
+  assert.equal(hasOption(hidden, "go back for your things"), false);
+  assert.equal(`go back for your things: ${hidden.notRecover}`, reason);
+  assert.deepEqual(hidden.hidden, [reason]);
+  assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: reason }]);
+  // What a prompt over its budget says instead: the same without the trip deaths; none to leave out without a trip death.
+  assert.equal(`go back for your things: ${hidden.notRecoverShort}`, `${PILE_TRIED_HIDDEN}; ${since}`);
+  assert.equal(menu(0).notRecoverShort, undefined);
+  assert.equal(view({ info: respawnInfo, snapshot: here, pileTried: () => false }).notRecover, undefined, "offered: no reason given");
+});
+
+// Spec D1, Lena's four places (the journal case): the pile and three later deaths; the options line says so on the first raise and on a pushed call.
+test("Lena's places: the hidden go back's Not listed clause names the three later deaths' distances, on the first raise and on a later call", () => {
+  const at = (x: number, y: number, z: number, minute: number): LastDeath => death({ position: { x, y, z }, observedAt: `2026-11-16T10:0${minute}:00Z`, worldTicksAgo: 4800 - minute * 1200, carried: [] });
+  const pile = { ...at(-2126, 18, 1956, 0), carried: [{ item: "stone", count: 4 }] };
+  const later = [at(-2130, -23, 1933, 3), at(-2100, 23, 1995, 2), at(-2107, 14, 1949, 1)];
+  const here = snapshot({ position: { x: -2126, y: 64, z: 1956 }, inventory: [], lastDeath: later[0]!, recentDeaths: [...later, pile] });
+  for (const pushed of [false, true]) {
+    const v = view({ info: respawnInfo, snapshot: here, pushed, pileTried: () => true });
+    const line = situationEventPart({ info: respawnInfo, view: v, objective: null, running: null, deciding: !pushed }).render(0).split("\n").find((text) => text.startsWith("- What you can do now"))!;
+    assert.match(line, / Not listed: go back for your things: already tried .*; since the death that left them you died 3 more times in this dimension in the last 20 game min, 21, 47 and 47 blocks from them\./u, `pushed ${pushed}: ${line}`);
+  }
 });
 
 // Set 58 (T8 point 2): a running trip with no death since its start is offered, and a fact says it runs; a trip that killed the bot is hidden, with no such fact.
@@ -484,6 +529,29 @@ test("an earlier pile is offered at 800 blocks from the bot and not at 801", () 
     assert.equal(hasOption(v, "go back for your things"), offered, `pile at ${x}`);
     assert.equal(v.hidden.includes("go back for your things: you lost nothing"), !offered, `hidden at ${x}`);
   }
+});
+
+// Spec D1: the offer says how the last trips and the deaths at the pile ended (pileOfferLabel, death-danger.ts).
+const BREAD_PILE = [{ item: "bread", count: 18 }];
+const TRIP_LABEL = "go back for your things";
+test("go back says how the recent trips for lost things ended when the bot died on them", () => {
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: BREAD_PILE, worldTicksAgo: 14400 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost] }), tripOutcomes: { trips: 4, died: 3 } });
+  assert.ok(hasOption(v, `${TRIP_LABEL} (you lost 18 items there 12 game min ago, you died during or within 10 min after 3 of your 4 trips for lost things in the last 30 min, you carry nothing)`));
+});
+
+test("go back stays the bare label for one death and no trip that killed the bot", () => {
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: BREAD_PILE, worldTicksAgo: 14400 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost] }), tripOutcomes: { trips: 1, died: 0 } });
+  assert.ok(hasOption(v, TRIP_LABEL), "the label is exactly go back for your things");
+});
+
+test("go back on an iron gear pile still offers recover_items, with the count of its two kinds", () => {
+  const gear = [{ item: "iron_sword", count: 1 }, { item: "iron_chestplate", count: 1 }];
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: gear, worldTicksAgo: 14400 });
+  const again = death({ position: { x: 110, y: 64, z: 0 }, worldTicksAgo: 6000 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost, again] }) });
+  assert.equal(option(v, `${TRIP_LABEL} (you lost 2 items there 12 game min ago, you died 2 times within 16 blocks of it in the last 20 game min, you carry nothing)`)?.form, '{"skill":"recover_items"}');
 });
 
 test("respawn facts show the six largest lost kinds and omit unknown game age", () => {
@@ -650,6 +718,43 @@ test("low health at night with a close home hides the dig with the night menu's 
   const v = view({ info: lowHealthInfo, places: [house("Home", 3)] });
   assert.equal(hasOption(v, "dig an emergency shelter here"), false);
   assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+});
+
+// A starter home whose door does not hang yet is no shelter: its close place does not withhold the dig (task 2c; Task 2e
+// replaces this rule with the door's own check).
+const starterHouse = (name: string, x: number, hung?: boolean, record?: boolean): KnownPlace => {
+  const place = house(name, x);
+  return { ...place, ...(record === true && { home: true }), house: { ...place.house!, template: "small-home-europe", starter: true, ...(hung !== undefined && { hung }) } };
+};
+
+test("low health at night with a starter home close: its dig is offered with no hung door, hidden with one on the home record", () => {
+  // [the door hung, the home record, the dig offered]: an unhung starter is no shelter; a hung one is the close home (its
+  // reason) only as the home record, the one house whose door a read checks (plan 2026-12-25-vg1-review-fixes RF1b).
+  for (const [hung, record, offered] of [[undefined, false, true], [true, true, false], [true, false, true]] as const) {
+    const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, hung, record)] });
+    assert.equal(hasOption(v, "dig an emergency shelter here"), offered, `hung: ${hung ?? "unset"}, record: ${record}`);
+    // The record's hung home gets the stay behind its door in the dig's place.
+    assert.deepEqual(v.hidden, offered ? [] : [GO_HOME_HIDDEN, SHUT_IN_HIDDEN], `hung: ${hung ?? "unset"}, record: ${record}`);
+  }
+});
+
+// The starter note is read at the close home's own door: another place with the same name does not decide it.
+test("low health at night: an unhung starter and a hung one at the home record's door hide the dig", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3), starterHouse("Home", 3, true, true)] });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), false);
+  assert.ok(v.withheld?.some(({ form }) => form === SHELTER_FORM), v.hidden.join(" | "));
+});
+
+test("low health at night: a hung starter at the home record hides the dig, an unhung one far off does not decide it", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, true, true), starterHouse("Home", 30)] });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), false);
+  assert.ok(v.withheld?.some(({ form }) => form === SHELTER_FORM), v.hidden.join(" | "));
+});
+
+test("low health at night: a hung starter far off does not hide the dig when the close starter is unhung", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3), starterHouse("Home", 30, true)] });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), true);
+  assert.deepEqual(v.hidden, []);
 });
 
 test("low health while dig_shelter runs hides the dig before the close-home reason", () => {
@@ -842,4 +947,173 @@ test("night, respawn and low health keep no fact at the shrink floor and read as
   assert.deepEqual(view({ info: respawnInfo, snapshot: ungeared }), { facts: [noHome], kept: [], weigh, options: [carryOn, dig], hidden: [], home: null });
   // By day: low health at night offers the dig too.
   assert.deepEqual(view({ info: lowHealthInfo, snapshot: ungeared, night: false }), { facts: [noHome], kept: [], weigh, options: [carryOn], hidden: [], home: null });
+});
+
+// The home shut-in offer (spec 2026-12-24-small-homes D2a "The offer"): a close small home of mine with no door.
+/** The home record of a small home with its door at x, facing north: its room lies at z 1 and 2, the outside at z -1. */
+const smallHome = (facts: { readonly x?: number; readonly hung?: boolean; readonly starter?: boolean; readonly record?: boolean; readonly dimension?: string } = {}): KnownPlace => ({
+  name: "Home", detail: "", own: true, ...(facts.record === false ? {} : { home: true }),
+  house: { template: "small-home-europe", family: "europe", door: { x: facts.x ?? 25, y: 64, z: 0 }, facing: "north", materials: {}, starter: facts.starter ?? true, ...(facts.hung === true ? { hung: true } : {}), ...(facts.dimension === undefined ? {} : { dimension: facts.dimension }) },
+});
+const forms = (v: ReturnType<typeof view>) => v.options.map(({ form }) => form);
+const hidden = (v: ReturnType<typeof view>, text: string) => v.hidden.includes(text);
+const SHUT_IN_HIDDEN = `dig an emergency shelter here: your small home is close: shut yourself in it instead (${HOME_SHELTER_FORM})`;
+const GO_HOME_FORM = '{"skill":"go_to","x":25,"y":64,"z":0}';
+// The inner cell of the test house (door 25,64,0, facing north): where a hung home's go home walk ends (plan 2026-12-25-vg1-homes T2).
+const GO_HOME_INNER_FORM = '{"skill":"go_to","x":25,"y":64,"z":1}';
+const GO_HOME_HIDDEN = `go home: shutting yourself in walks home by itself (${HOME_SHELTER_FORM})`;
+const player = (x: number, z: number) => ({ username: "Bob", position: { x: x + .5, y: 64, z: z + .5 } });
+const mob = (x: number, z: number, hostile: boolean) => ({ name: hostile ? "zombie" : "sheep", hostile, count: 1, distance: 25, position: { x: x + .5, y: 64, z: z + .5 } });
+const cautious = (playSafe: boolean) => ({ curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .5, draw: playSafe ? .1 : .9, playSafe, boldness: "steady", exposure: null } as const);
+
+test("a close small home with no door offers the shut-in in place of the plain dig and of go home, whatever the draw and with a carried bed", () => {
+  assert.equal(HOME_SHELTER_FORM, '{"skill":"dig_shelter","home":true}');
+  assert.equal(HOME_SHELTER_LABEL, "go home and shut yourself in until day (blocks close the doorway; you sleep there when a bed is in the room or carried; it is opened again when day comes)");
+  for (const [name, input] of [
+    ["night", {}],
+    ["draw off", { caution: cautious(false) }],
+    ["respawn at night", { info: respawnInfo }],
+    ["low health at night", { info: lowHealthInfo }],
+    ["carried bed", { snapshot: snapshot({ inventory: bed }) }],
+  ] as const) {
+    const v = view({ places: [smallHome()], ...input });
+    assert.deepEqual(option(v, HOME_SHELTER_LABEL), { label: HOME_SHELTER_LABEL, form: HOME_SHELTER_FORM }, name);
+    assert.equal(forms(v).includes(SHELTER_FORM), false, name);
+    assert.ok(hidden(v, SHUT_IN_HIDDEN), `${name}: ${v.hidden.join(" | ")}`);
+    assert.deepEqual(v.withheld?.filter(({ form }) => form === SHELTER_FORM), [{ form: SHELTER_FORM, text: SHUT_IN_HIDDEN }], name);
+    assert.equal(forms(v).includes(GO_HOME_FORM), false, name);
+    assert.deepEqual(v.withheld?.filter(({ form }) => form === GO_HOME_FORM), [{ form: GO_HOME_FORM, text: GO_HOME_HIDDEN }], name);
+    assert.ok(hidden(v, GO_HOME_HIDDEN), name);
+  }
+  assert.ok(hasOption(view({ places: [smallHome()], snapshot: snapshot({ inventory: bed }) }), "sleep"), "sleep stays offered");
+});
+
+test("no shut-in for a home that cannot be shut: the plain dig stays as it was", () => {
+  const limit = homeCloseBlocks(nightScore("steady", snapshot()));
+  for (const [name, input, plain] of [
+    ["no small home", { places: [smallHome({ starter: false })] }, false],
+    ["no home record", { places: [smallHome({ record: false })] }, true],
+    ["another own house nearer", { places: [smallHome(), house("Nearer", 5)] }, false],
+    ["another dimension", { places: [smallHome({ dimension: "the_nether" })] }, true],
+    ["player in the room", { places: [smallHome()], snapshot: snapshot({ players: [player(25, 1)] }) }, true],
+    ["player in the doorway", { places: [smallHome()], snapshot: snapshot({ players: [player(25, 0)] }) }, true],
+    ["zombie in the room", { places: [smallHome()], snapshot: snapshot({ mobs: [mob(26, 2, true)] }) }, true],
+    ["daytime", { places: [smallHome()], night: false }, undefined],
+    ["no dig_shelter skill", { places: [smallHome()], skills: SKILL_NAMES.filter((name) => name !== "dig_shelter") }, undefined],
+  ] as const) {
+    const v = view(input);
+    assert.equal(forms(v).includes(HOME_SHELTER_FORM), false, name);
+    if (plain !== undefined) assert.equal(forms(v).includes(SHELTER_FORM), plain, name);
+    assert.equal(v.withheld?.some(({ text }) => text.startsWith("go home:")) ?? false, false, name);
+  }
+  assert.ok(forms(view({ places: [smallHome({ x: Math.floor(limit) })] })).includes(HOME_SHELTER_FORM), "at the close limit");
+  assert.equal(forms(view({ places: [smallHome({ x: Math.ceil(limit) + 1 })] })).includes(HOME_SHELTER_FORM), false, "past the close limit");
+});
+
+test("a close hung home offers the stay behind the door and hides go home", () => {
+  assert.equal(HOME_STAY_LABEL, "go home, walk in and stay behind your shut door until day (you sleep there when a bed is in the room or carried)");
+  const places = [smallHome({ hung: true })];
+  for (const [name, input] of [["night", {}], ["draw off", { caution: cautious(false) }], ["respawn at night", { info: respawnInfo }], ["low health at night", { info: lowHealthInfo }], ["carried bed", { snapshot: snapshot({ inventory: bed }) }]] as const) {
+    const v = view({ places, ...input });
+    assert.deepEqual(option(v, HOME_STAY_LABEL), { label: HOME_STAY_LABEL, form: HOME_SHELTER_FORM }, name);
+    assert.deepEqual(forms(v).filter((form) => form === SHELTER_FORM || form === GO_HOME_INNER_FORM), [], name);
+    assert.deepEqual(v.withheld?.filter(({ form }) => form === SHELTER_FORM || form === GO_HOME_INNER_FORM).map(({ text }) => text).sort(), [SHUT_IN_HIDDEN, GO_HOME_HIDDEN].sort(), name);
+  }
+  // After `sleep`, as the doorless offer stands.
+  const bedded = forms(view({ places, snapshot: snapshot({ inventory: bed }) }));
+  assert.equal(bedded.indexOf(HOME_SHELTER_FORM), bedded.indexOf('{"skill":"sleep"}') + 1);
+  const failed = view({ places, shutInFailed: true });
+  assert.deepEqual(forms(failed).filter((form) => form === HOME_SHELTER_FORM || form === SHELTER_FORM), [HOME_SHELTER_FORM, SHELTER_FORM], "after a failure the plain dig stands beside it");
+  for (const [name, facts] of [["a player in the room", { players: [player(25, 1)] }], ["a zombie in the doorway", { mobs: [mob(25, 0, true)] }]] as const) {
+    const v = view({ places, snapshot: snapshot(facts) });
+    assert.equal(forms(v).includes(HOME_SHELTER_FORM), false, name);
+    assert.ok(forms(v).includes(GO_HOME_INNER_FORM), name);
+    // The record's home still hides the plain dig and is read: its door and walls are checked (RF1b).
+    assert.equal(forms(v).includes(SHELTER_FORM), false, name);
+    assert.ok(v.homeCheck !== undefined, name);
+  }
+  assert.equal(forms(view({ places: [smallHome({ hung: true, x:Math.ceil(homeCloseBlocks(nightScore("steady", snapshot()))) + 1 })] })).includes(HOME_SHELTER_FORM), false, "past the close limit");
+});
+
+test("someone outside the room and a harmless mob inside leave the shut-in offered", () => {
+  for (const [name, facts] of [
+    ["player outside the door", { players: [player(25, -1)] }],
+    ["zombie outside the door", { mobs: [mob(25, -1, true)] }],
+    ["sheep in the room", { mobs: [mob(25, 1, false)] }],
+    ["player of unknown place", { players: [{ username: "Bob", position: null }] }],
+  ] as const) assert.ok(forms(view({ places: [smallHome()], snapshot: snapshot(facts) })).includes(HOME_SHELTER_FORM), name);
+});
+
+test("the go home walk of a small home recorded hung ends at its inner cell; a home not hung keeps its door", () => {
+  const hungForms = forms(view({ places: [smallHome({ hung: true })], night: false }));
+  assert.ok(hungForms.includes(GO_HOME_INNER_FORM), `hung: ${hungForms.join(" | ")}`);
+  assert.equal(hungForms.includes(GO_HOME_FORM), false, "hung: the door is not the walk's end");
+  const freeForms = forms(view({ places: [smallHome()], night: false }));
+  assert.ok(freeForms.includes(GO_HOME_FORM), `not hung: ${freeForms.join(" | ")}`);
+  assert.equal(freeForms.includes(GO_HOME_INNER_FORM), false, "not hung: no inner walk");
+  // A second own home's note from another dimension gives no inner cell here either.
+  const elsewhere = forms(view({ places: [{ ...house("new house", 300), home: true }, smallHome({ record: false, hung: true, dimension: "the_nether" })], night: false }));
+  assert.ok(elsewhere.includes(GO_HOME_FORM) && !elsewhere.includes(GO_HOME_INNER_FORM), `another dimension: ${elsewhere.join(" | ")}`);
+});
+
+test("a hung small home farther off than another house is not the go home walk's end: the nearer house is", () => {
+  const nearer = forms(view({ places: [smallHome({ hung: true }), house("Nearer", 5)], night: false }));
+  assert.ok(nearer.includes('{"skill":"go_to","x":5,"y":64,"z":0}'), `nearer house: ${nearer.join(" | ")}`);
+  assert.equal(nearer.includes(GO_HOME_INNER_FORM), false, "the hung home farther off is not the walk's end");
+});
+
+// A second own small home beside a far home record (plan 2026-12-25-vg1-review-fixes RF1b, review r2 #4): no stay is
+// offered for it, so "go home" must end inside it by its own note, and the plain dig stays, since no read checks its door.
+test("at a second own small home recorded hung, go home ends on its inner cell and the plain dig stays", () => {
+  const limit = homeCloseBlocks(nightScore("steady", snapshot()));
+  for (const [name, record] of [["an ordinary far home record", { ...house("new house", 300), home: true }], ["a far small home record", smallHome({ x: 300, hung: true })]] as const) {
+    const places = [record, smallHome({ hung: true, record: false })];
+    for (const info of [nightInfo, lowHealthInfo]) {
+      const v = view({ info, places });
+      assert.ok(forms(v).includes(GO_HOME_INNER_FORM), `${name}, ${info.kind}: ${forms(v).join(" | ")}`);
+      assert.equal(forms(v).includes(GO_HOME_FORM), false, `${name}, ${info.kind}: the door is not the walk's end`);
+      assert.ok(forms(v).includes(SHELTER_FORM), `${name}, ${info.kind}: the plain dig stays`);
+      assert.equal(forms(v).includes(HOME_SHELTER_FORM), false, `${name}, ${info.kind}: no stay`);
+      assert.equal(v.homeCheck, undefined, `${name}, ${info.kind}: nothing to read`);
+    }
+  }
+  assert.ok(limit > 25, "the second home is close");
+});
+
+test("while a shut-in runs neither it nor the plain dig is offered, at any event", () => {
+  for (const info of [nightInfo, lowHealthInfo, { kind: "bedtime", cause: "beds", raisedAt: 0 } as const]) for (const places of [[smallHome()], []]) {
+    const v = view({ info, places, sheltering: true, shutInRunning: true });
+    assert.deepEqual(forms(v).filter((form) => form === SHELTER_FORM || form === HOME_SHELTER_FORM), [], info.kind);
+    assert.ok(hidden(v, "dig an emergency shelter here: dig_shelter is running"), `${info.kind}: ${v.hidden.join(" | ")}`);
+  }
+});
+
+test("the running dig's fact names dig_shelter as a choice when only the shut-in lists it", () => {
+  const info = { kind: "bedtime", cause: "beds", raisedAt: 0 } as const;
+  const v = view({ info, places: [smallHome()], sheltering: true, snapshot: snapshot({ clock: { phase: "night", minutesUntilChange: 2, timeOfDay: 13_000 } }) });
+  assert.ok(forms(v).includes(HOME_SHELTER_FORM));
+  assert.ok(v.facts.some((text) => text.includes("any step you choose, dig_shelter included,")), v.facts.join(" | "));
+});
+
+test("the swap to the plain dig gives it as it would have stood: offered, hidden by the draw, or left to the carried bed", () => {
+  for (const [name, input, reason] of [
+    ["offered", {}, null],
+    ["draw off", { caution: cautious(false) }, "chance 0.5, draw 0.9: off"],
+    ["carried bed", { snapshot: snapshot({ inventory: bed }) }, BED_DIG_REASON],
+  ] as const) {
+    const swapped = withPlainDig(view({ places: [smallHome()], ...input }));
+    assert.equal(forms(swapped).includes(HOME_SHELTER_FORM), false, name);
+    assert.equal(forms(swapped).includes(SHELTER_FORM), reason === null, name);
+    assert.equal(swapped.hidden.includes(SHUT_IN_HIDDEN), false, name);
+    assert.deepEqual(swapped.withheld?.filter(({ form }) => form === SHELTER_FORM).map(({ text }) => text) ?? [], reason === null ? [] : [`dig an emergency shelter here: ${reason}`], name);
+    assert.equal(swapped.homeCheck, undefined, name);
+    // The whole menu is the one with no home record: go home is back in its place, and no longer hidden.
+    const without = view({ places: [smallHome({ record: false })], ...input });
+    assert.deepEqual(swapped.options, without.options, name);
+    assert.deepEqual([swapped.hidden, swapped.withheld ?? []], [without.hidden, without.withheld ?? []], name);
+  }
+  const info = { kind: "bedtime", cause: "beds", raisedAt: 0 } as const;
+  const bedtime = withPlainDig(view({ info, places: [smallHome()], sheltering: true, snapshot: snapshot({ inventory: bed }) }));
+  assert.equal(bedtime.facts.some((text) => text.includes("dig_shelter included")), false, "the fact follows the swapped menu");
+  assert.ok(bedtime.facts.some((text) => text.startsWith("dig_shelter is running;")));
 });

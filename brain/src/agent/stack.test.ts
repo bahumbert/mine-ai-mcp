@@ -1,8 +1,12 @@
 // Situation work retains the ordinary work it interrupted.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { neededWork, pushSituation, topWork } from "./stack.ts";
+import { neededWork, objectiveWork, pushHandoff, pushSituation, topWork } from "./stack.ts";
 import { newWork, type SituationState, type StepDecision } from "./work.ts";
+import { Body } from "../body.ts";
+import { type Handoff, runHandoff } from "../relations/handoff.ts";
+import type { ItemCount } from "../relations/types.ts";
+import { FakeRuntime } from "../testing.ts";
 
 const planned: StepDecision = { kind: "step", thought: "", step: { skill: "go_to", x: 1, y: 64, z: 0 } };
 const state = (kind: SituationState["info"]["kind"]): SituationState => ({ info: { kind, cause: kind, raisedAt: 0 }, order: null, told: false });
@@ -27,6 +31,15 @@ test("situations preserve the planned step and do not abort work; lookups skip t
   assert.equal(neededWork(stack, health), goal);
 });
 
+test("the running objective is the topmost work that is neither a situation nor a hand-off", () => {
+  const goal = newWork({ text: "forge an iron kit", requester: null, purpose: null });
+  const give = newWork({ text: "give Theo bread", requester: null, purpose: null, handoff: { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 1 }] } });
+  const stack = [goal, give];
+  pushSituation(stack, state("night"), "night", planned);
+  assert.equal(objectiveWork(stack), goal);
+  assert.equal(objectiveWork([give]), undefined);
+});
+
 test("situations without ordinary work retain the bottom situation's needs", () => {
   const stack = [];
   const respawn = pushSituation(stack, state("respawn"), "respawn", planned);
@@ -34,4 +47,27 @@ test("situations without ordinary work retain the bottom situation's needs", () 
   assert.equal(topWork(stack), undefined);
   assert.equal(neededWork(stack, health), respawn);
   assert.equal(neededWork(stack, respawn), respawn);
+});
+
+test("another hand-off coming due during a give's drop lets the toss finish: what was taken is credited", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Steve", position: { x: 2, y: 64, z: 0 } }], inventory: [{ name: "bread", count: 8 }] };
+  const stop = new AbortController();
+  const bread = [{ item: "bread", count: 5 }];
+  const give: Handoff = { kind: "give", tradeId: "t", partner: "Steve", items: bread };
+  const work = newWork({ text: "give", requester: null, purpose: null, handoff: give });
+  work.step = stop;
+  const stack = [work];
+  runtime.durations.drop_item = 3;
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true } });
+  const wait = runtime.wait.bind(runtime);
+  runtime.wait = (id) => {
+    if (!stop.signal.aborted && runtime.submitted.at(-1)?.tool === "drop_item") pushHandoff(stack, newWork({ text: "other", requester: null, purpose: null, handoff: { ...give, tradeId: "u", partner: "Theo" } }));
+    return wait(id);
+  };
+  const taken: ItemCount[] = [];
+  await runHandoff({ runtime, body: new Body(runtime, () => undefined), signal: stop.signal }, give, (c) => taken.push(c), undefined, undefined, new AbortController().signal);
+  assert.equal(stop.signal.aborted, true);
+  assert.deepEqual(taken, bread);
+  assert.deepEqual(runtime.cancelled, []);
 });

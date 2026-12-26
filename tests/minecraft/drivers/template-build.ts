@@ -1,9 +1,9 @@
 import { Vec3 } from "vec3";
 import { z } from "zod";
 import type { ClientCompletion } from "mine-labs/client";
-import { builtBefore } from "#brain/skills/house-parts.ts";
+import { builtBefore, partCells } from "#brain/skills/house-parts.ts";
 import { houseBox } from "#brain/building/house-site.ts";
-import { FACINGS, type WorldCell } from "#brain/building/blueprint.ts";
+import { FACINGS, isHandDoor, type WorldCell } from "#brain/building/blueprint.ts";
 import { planTemplate, type HousePlan } from "#brain/building/plan.ts";
 import { callWorks, scaffoldNeed, scaffoldReserve, stageCells, type ScaffoldNeed } from "#brain/building/stage-progress.ts";
 import { templateFor, type Stage } from "#brain/building/templates.ts";
@@ -12,6 +12,7 @@ import { DEFAULT_SCAFFOLD_BLOCKS } from "#src/survival/policy/contract.ts";
 import type { ArenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
+import { reportBuildProgress } from "./build-progress.ts";
 import { DRIVER_CLOCK_STOPPED_MS, waitServerTicks } from "./server-ticks.ts";
 
 export const templateBuildParams = (arena: ArenaFrame) => z.strictObject({
@@ -81,19 +82,15 @@ export function stageReserves(plan: HousePlan): ItemCount[][] {
 }
 
 /**
- * What `buildParts` (brain/src/skills.ts) sends for each call: only the cells whose last call this is (a doorway is air
- * early and the door last; a door claims the cell above it), `keep` = every non-air cell of earlier calls (sent only when the
- * run has no protected region: `buildInput`), `reserve` = its stage's (`stageReserves`) when `reserved`. A call with no such cell is null.
+ * What `buildParts` (brain/src/skills/house-parts.ts) sends for each call: its `partCells`, `keep` = every non-air cell
+ * of earlier calls (sent only when the run has no protected region: `buildInput`), `reserve` = its stage's
+ * (`stageReserves`) when `reserved`. A call with no such cell is null.
  */
 export function partInputs(plan: HousePlan, reserved: boolean): (PartInput | null)[] {
   const reserves = reserved ? stageReserves(plan) : [];
-  const lastPart = new Map<string, number>();
-  plan.batches.forEach((batch, part) => batch.forEach((cell) => {
-    lastPart.set(keyOf(cell), part);
-    if (cell.block.endsWith("_door")) lastPart.set(keyOf({ x: cell.x, y: cell.y + 1, z: cell.z }), part);
-  }));
-  return plan.batches.map((batch, part) => {
-    const blocks = batch.filter((cell) => lastPart.get(keyOf(cell)) === part).map(({ x, y, z, block, facing, half, axis }) => ({
+  const { sent, lastPart } = partCells(plan.batches);
+  return sent.map((batch, part) => {
+    const blocks = batch.map(({ x, y, z, block, facing, half, axis }) => ({
       x, y, z, block_name: block,
       ...(facing !== undefined && { facing }),
       ...(half !== undefined && { half }),
@@ -132,8 +129,11 @@ async function sendCall(context: ScenarioContext, part: PartInput, auditing: boo
 /** What a call's audit says of the scaffold the routes laid for it: "3 scaffold placed" (the measure of the roof's stand-on need), "0 scaffold placed" when it reports none. */
 const scaffoldPlaced = (call: ScenarioCall): string => `${structureOf(call)?.scaffold?.placed ?? 0} scaffold placed`;
 
-/** Every call of the plan in order, each sent whole; the second pass (`auditing`) is the final check, with no keep list (`buildInput`). */
-async function sendAll(context: ScenarioContext, inputs: readonly (PartInput | null)[], auditing: boolean, label: string, region?: number): Promise<{ passes: number; scaffold: string[]; placed: string[]; slowestMs: number }> {
+/**
+ * Every call of the plan in order, each sent whole; the second pass (`auditing`) is the final check, with no keep list (`buildInput`).
+ * `checkAfter` runs its check once call `call` (an index of `inputs`) has succeeded: a failure text is the call's failure.
+ */
+async function sendAll(context: ScenarioContext, inputs: readonly (PartInput | null)[], auditing: boolean, label: string, region?: number, checkAfter?: { call: number; problem: () => Promise<string | undefined> }): Promise<{ passes: number; scaffold: string[]; placed: string[]; slowestMs: number }> {
   let passes = 0;
   let slowestMs = 0;
   const scaffold: string[] = [];
@@ -146,6 +146,10 @@ async function sendAll(context: ScenarioContext, inputs: readonly (PartInput | n
     trail.push(`${index + 1}: ${scaffoldPlaced(call)}, ${structureOf(call)?.scaffold?.leftCount ?? 0} left standing, ${admittedCarried(context)}`);
     const structure = structureOf(call);
     if (structure?.complete === false) throw new Failed(`${label} call ${index + 1}/${inputs.length} succeeded with an incomplete audit: ${call.summary}`);
+    if (checkAfter !== undefined && index === checkAfter.call) {
+      const problem = await checkAfter.problem();
+      if (problem !== undefined) throw new Failed(`${label} call ${index + 1}/${inputs.length}: ${problem}`);
+    }
     passes = Math.max(passes, structure?.passes ?? 0);
     slowestMs = Math.max(slowestMs, call.durationMs);
     if ((structure?.scaffold?.leftCount ?? 0) > 0) scaffold.push(`${label} call ${index + 1}: ${structure?.scaffold?.leftCount} left`);
@@ -259,9 +263,53 @@ function boxCells(plan: HousePlan): { x: number; y: number; z: number }[] {
 function expectedBlocks(plan: HousePlan): Map<string, WorldCell> {
   const expected = new Map<string, WorldCell>();
   for (const cell of plan.cells) expected.set(keyOf(cell), cell);
-  // The doorway above the door is listed as air in an early call and the door fills it: set after, so the door wins.
+  // The cell above a door: an iron door's doorway is air in an early call and the door fills it (a hand door's upper cell is in no call
+  // before its door): set after, so the door wins.
   for (const cell of plan.cells) if (cell.block.endsWith("_door")) expected.set(keyOf({ x: cell.x, y: cell.y + 1, z: cell.z }), { ...cell, y: cell.y + 1 });
   return expected;
+}
+
+/**
+ * The plan's door when a hand opens it (`isHandDoor`): the cell the first stage's last call must have placed. An iron door
+ * (no hand opens it) stands in the last call, so nothing is read at stage 1.
+ */
+export function handDoorCell(plan: HousePlan): WorldCell | undefined {
+  const door = plan.cells.find((cell) => cell.role === "door");
+  return door !== undefined && isHandDoor(door) ? door : undefined;
+}
+
+/** Undefined when `seen` (the block name `view_blocks` reports at the door's cell, "unloaded" for a cell not loaded) is the door's block; else the failure text. */
+export function doorStandingProblem(door: WorldCell, seen: string | undefined): string | undefined {
+  if (seen === door.block) return undefined;
+  return `[DOOR_NOT_STANDING] ${keyOf(door)} holds ${seen ?? "unloaded"}, wants ${door.block}: the first stage's last call did not place the hand door`;
+}
+
+/** Reads the hand door's cell (`view_blocks`) once the first stage is sent; the failure text when it does not stand, else undefined. */
+async function checkDoorStands(context: ScenarioContext, plan: HousePlan): Promise<string | undefined> {
+  const door = handDoorCell(plan);
+  if (door === undefined) return undefined;
+  const read = await context.call("view_blocks", { cells: [{ x: door.x, y: door.y, z: door.z }] });
+  if (read.result.status !== "succeeded") throw new Failed(`view_blocks read ${read.result.status} at the door: ${read.summary}`);
+  return doorStandingProblem(door, observedSchema.parse(read.result).blocks.cells[0]?.name);
+}
+
+/** The check of a build pass's first stage: its last call is the one after which the hand door must stand (`sendAll`'s `checkAfter`). */
+function stageOneCheck(context: ScenarioContext, plan: HousePlan, inputs: readonly (PartInput | null)[]): { call: number; problem: () => Promise<string | undefined> } {
+  const call = inputs.reduce((last, part, index) => (part !== null && index <= plan.stages[0]!.last ? index : last), -1);
+  return { call, problem: () => checkDoorStands(context, plan) };
+}
+
+/**
+ * What the placed door looks like, for the report's table: its block, facing (the plan's facing is checked by `readBox`) and
+ * hinge, and the four blocks beside its lower cell (west, east, north, south). The plan holds no hinge: the hinge is reported.
+ */
+function doorNote(context: ScenarioContext, plan: HousePlan): string | undefined {
+  const door = plan.cells.find((cell) => cell.role === "door");
+  if (door === undefined) return undefined;
+  const at = (x: number, z: number) => context.bot.blockAt(new Vec3(x, door.y, z));
+  const state = at(door.x, door.z)?.getProperties() as Readonly<Record<string, unknown>> | undefined;
+  const beside = [[door.x - 1, door.z], [door.x + 1, door.z], [door.x, door.z - 1], [door.x, door.z + 1]].map(([x, z]) => at(x!, z!)?.name ?? "unloaded");
+  return `${door.block} faces ${String(state?.facing)} (plan ${String(door.facing)}), hinge ${String(state?.hinge)}, beside it (w,e,n,s) ${beside.join("/")}`;
 }
 
 async function readBox(context: ScenarioContext, plan: HousePlan): Promise<string[]> {
@@ -387,7 +435,7 @@ async function buildUntilScaffoldStop(context: ScenarioContext, plan: HousePlan,
   const first = flagged[0]!;
   const unflagged = plan.stages.slice(0, plan.stages.indexOf(first.stage));
   for (const stage of unflagged) {
-    const built = await sendAll(context, inputs.map((part, index) => (index >= stage.first && index <= stage.last ? part : null)), false, `stage ${stage.name}`, region);
+    const built = await sendAll(context, inputs.map((part, index) => (index >= stage.first && index <= stage.last ? part : null)), false, `stage ${stage.name}`, region, stage === plan.stages[0] ? stageOneCheck(context, plan, inputs) : undefined);
     if (built.scaffold.length > 0) throw new Failed(`scaffold stands after the unflagged stage ${stage.name}: ${built.scaffold.join(", ")}`);
   }
   const stop = await expectScaffoldStop(context, plan, inputs, first, region);
@@ -424,6 +472,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const inputs = partInputs(plan, params.scaffoldCarried !== undefined);
   const started = performance.now();
   const notes: string[] = [];
+  const stopProgress = reportBuildProgress(context.bot, plan, (reason) => context.progress(reason));
   try {
     if (params.expectScaffoldStop) {
       const detail = await buildUntilScaffoldStop(context, plan, inputs, params.door.y, region);
@@ -435,18 +484,23 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
       await sendAll(context, inputs.slice(0, params.interruptAfterBatch + 1), false, "before the cut", region);
       notes.push(await interruptNext(context, plan, inputs, params.interruptAfterBatch, params, region));
     }
-    const first = await sendAll(context, inputs, false, "build", region);
+    // The hand door must stand once the first stage's last call is sent: it is placed with the block under it (plan 2026-12-24-door-first Task 1).
+    const first = await sendAll(context, inputs, false, "build", region, stageOneCheck(context, plan, inputs));
     const final = await sendAll(context, inputs, true, "final check", region);
     const wrong = await readBox(context, plan);
     const scaffold = [...first.scaffold, ...final.scaffold];
     if (wrong.length > 0) throw new Failed(`${wrong.length} of the box's cells are wrong after the build: ${wrong.slice(0, 8).join("; ")}; scaffold the audits reported: ${scaffold.join(", ") || "none"}`);
     if (scaffold.length > 0) throw new Failed(`scaffold stands after the build: ${scaffold.join(", ")}`);
     notes.push(`${plan.cells.length} cells in ${plan.batches.length} calls, ${plan.stages.length} stages, all read right`);
+    const door = doorNote(context, plan);
+    if (door !== undefined) notes.push(door);
     const placed = first.placed.join(", ");
     if (placed !== "") notes.push(`routes' scaffold (taken down again): ${placed}`);
     return { status: "succeeded", detail: `${template.id} (${params.facing}): ${notes.join("; ")} in ${seconds(started)} s (${first.passes} passes, final check ${final.passes}; slowest call ${Math.max(first.slowestMs, final.slowestMs)} ms)` };
   } catch (error) {
     if (!(error instanceof Failed)) throw error;
     return { status: "failed", detail: `${template.id} after ${seconds(started)} s: ${[...notes, error.message].join("; ")}` };
+  } finally {
+    stopProgress();
   }
 }

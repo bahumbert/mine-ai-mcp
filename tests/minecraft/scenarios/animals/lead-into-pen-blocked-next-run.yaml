@@ -30,7 +30,9 @@ setup:
   - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
   # The stop: a stone block on the pen's floor at x 18 (and one on it), across the far row the walk in takes. The walk stops near
   # x 17, the target cell x 16 stays free, and the cows following the bot stand clear of the gate cell x 13 (at x 17 a cow stood in
-  # the doorway in 3 of 3 runs at 20 tps: navigate then stopped "Arrived with an unrestored doorway"; at x 18 none in 18 runs). The
+  # the doorway in 3 of 3 runs at 20 tps: navigate then stopped "Arrived with an unrestored doorway" (the failure text of that time; since
+  # plan 2026-12-23-doorway-end that arrival reads completed with openDoorways, spec D1, and this scene's navigate step expects succeeded
+  # by default); at x 18 none in 18 runs). The
   # animal-in-the-gate-cell case on the next walk is not run on the real server at x 18: the unit test of Task 4 row 6 covers it on a fake.
   - "setblock 18 -60 2 stone"
   - "setblock 18 -59 2 stone"

@@ -4,9 +4,11 @@ tags: [regression]
 description: >-
   Plan 2026-12-21-walk-hang Task 2, the live shape of run 4 (analysis 2026-12-21-walk-hang). Lena's door on the natural terrain
   (x -442..-428, z 170..184 of the start world, shifted by x +440, y -126, z -179), a closed door over a 4-block pit, a water
-  bucket and no building block. Proves: the jump onto the door, whose head grazes the wall for a tick, is not read as a fall
-  while the route holds forward: the walk to the door arrives, and the next call from where it ended finishes (amendment
-  2026-12-21-walk-hang-a1; before it, leg 1 ended `[NAVIGATION_SLOW]` after a loop of fall saves).
+  bucket and no building block. Proves: the walk to the door arrives across the pit, and the next call from where it ended
+  finishes, without the jump onto the door's cell. It was written for that jump (amendment 2026-12-21-walk-hang-a1: a head
+  grazing the wall for a tick was read as a fall); since plan 2026-12-24-r64-body Task 8 no gap jump lands in a door's
+  cell, and leg 1 sprint-jumps beside the door (measured 2026-12-24). The head-graze rule is tested by
+  `wall-graze-jump`, `wall-graze-release` and `footing-held-landing.test.ts`.
 reset:
   - "fill -16 -56 -16 20 -40 16 air"
   - "fill -16 -63 -16 20 -58 16 dirt"

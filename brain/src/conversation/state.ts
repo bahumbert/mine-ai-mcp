@@ -66,6 +66,11 @@ export function same(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+/** The members besides `self`. */
+export function othersIn(c: Conversation, self: string): string[] {
+  return c.members.filter((name) => !same(name, self));
+}
+
 export function isMember(c: Conversation, name: string): boolean {
   return c.members.some((m) => same(m, name));
 }
@@ -85,6 +90,9 @@ export function lineSaid(c: Conversation, now: number): void {
   c.lines += 1;
   c.lastLineAt = now;
 }
+
+/** Whether the status lists `name` as online (with or without a position). */
+export const isListed = (snapshot: BotSnapshot, name: string): boolean => snapshot.players.some((player) => same(player.username, name));
 
 export function manhattan(a: Position, b: Position): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.z - b.z);
@@ -146,15 +154,18 @@ export function beyondTalkRange(name: string, look: Pick<BotSnapshot, "position"
   return look?.players.some((player) => same(player.username, name)) === true && heardFarAway({ username: name }, look, since, now);
 }
 
-/** Notes who is out of range; members out for `outOfRangeSeconds` are dropped from the record and returned. */
-export function checkRange(c: Conversation, self: string, at: Position, players: BotSnapshot["players"], limits: Limits, now: number): string[] {
+/**
+ * Notes who is out of range; members out for `outOfRangeSeconds` are dropped from the record and returned. A member
+ * that words reach at any distance (`carriesTo`) is never out of range.
+ */
+export function checkRange(c: Conversation, self: string, at: Position, players: BotSnapshot["players"], limits: Limits, now: number, carriesTo: (member: string) => boolean = () => false): string[] {
   // A whisper carries any distance: only silence and the cap end a whispered talk.
   if (c.whisper || (c.waitUntil !== null && now < c.waitUntil)) return [];
   const dropped: string[] = [];
   for (const member of [...c.members]) {
     if (same(member, self)) continue;
     const position = players.find((p) => same(p.username, member))?.position ?? null;
-    if (position !== null && manhattan(at, position) <= limits.talkRange) {
+    if (carriesTo(member) || (position !== null && manhattan(at, position) <= limits.talkRange)) {
       delete c.outOfRangeSince[member];
       continue;
     }
@@ -175,6 +186,16 @@ export function ending(c: Conversation, self: string, limits: Limits, now: numbe
   // A call nobody answered (only the opener's line) is a partner who did not come, not a quiet talk.
   if (now - c.lastLineAt >= limits.silenceSeconds * 1_000) return c.waitUntil !== null && c.lines <= 1 ? "out_of_range" : "silence";
   return null;
+}
+
+/**
+ * Whether a talk that ends this way is one its partners do not reopen with their next line: a goodbye, or `cap`, `silence` or `out_of_range`
+ * with two lines or more; never `taken_over`. A record opened as a call, answered or not, closes nothing on `silence` or `out_of_range`.
+ */
+export function closesTalk(reason: EndReason, c: Conversation): boolean {
+  if (reason === "goodbye") return true;
+  if (reason === "taken_over" || c.lines <= 1) return false;
+  return c.waitUntil === null || (reason !== "silence" && reason !== "out_of_range");
 }
 
 export function capReached(c: Conversation, limits: Limits, now: number): boolean {

@@ -1,7 +1,8 @@
 import { dirname, join } from "node:path";
 import { Agent } from "./agent.ts";
 import { chatSlotsFor, goalCallsLimit, loadAgentPersonas, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
-import { BRAIN_LOG_FILE, BrainLog } from "./brain-log.ts";
+import { botsReached, meetBot, type FirstContact } from "./first-contact.ts";
+import type { BrainLog } from "./brain-log.ts";
 import { OpenAiCompatibleModel } from "./chat-model.ts";
 import { readLocalizedChat } from "./chat-range.ts";
 import { ConversationBudget, maxConversations } from "./conversation/controller.ts";
@@ -15,6 +16,7 @@ import { parseStopWords } from "./stop-line.ts";
 import { loadPersona, type Persona, type Tier } from "./persona.ts";
 import { McpBotRuntime } from "./runtime-client.ts";
 import { TillFacts } from "./farming/site.ts";
+import { FixedGameData } from "./gathering/fixed-game-data.ts";
 
 const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
 
@@ -32,9 +34,10 @@ const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--
   --model-slots      How many model calls the server runs at once (Ollama's OLLAMA_NUM_PARALLEL; default: env MODEL_SLOTS,
                      else unknown). Once known, a call takes a slot before it is sent and waits in the brain beyond them, so
                      the model timeout covers inference only; the monitor's "Model queue" panel shows how many wait.
-  --chat-slots       How many of the model slots are kept for replies to a person's line (default: env MODEL_CHAT_SLOTS, else 1
-                     with 2 or more slots, else 0). Every other call runs on the rest; a reply may also use an idle slot.
-                     Needs --model-slots, and fewer than the slots (else the brain refuses to start, [BAD_CHAT_SLOTS]).
+  --chat-slots       The most model slots bot chat (narration, another bot's line, conversation) may hold at once (default: env
+                     MODEL_CHAT_SLOTS, else 1 with 2 or more slots, else 0). Work and goals use any idle slot; a person's line
+                     too, and with none idle takes one back. Needs --model-slots, and fewer than the slots (else the brain
+                     refuses to start, [BAD_CHAT_SLOTS]).
                      Lanes order the calls of this one brain process.
   --stop-words       Comma list of words (default: env MINE_AI_STOP_WORDS, else none): a line that is only one of them (the
                      names it holds and its punctuation left out; "stop it" may be a word) stops the work of its speaker
@@ -98,6 +101,11 @@ function readSpecs(values: readonly string[]): AgentSpec[] {
   });
 }
 
+/** One bot's lines on the brain's console: the time, then who. */
+function botLog(id: string): (line: string) => void {
+  return (line) => console.log(`${new Date().toISOString()} [${id}] ${line}`);
+}
+
 function env(name: string): string | undefined {
   const value = process.env[name];
   return value === undefined || value.trim() === "" ? undefined : value.trim();
@@ -135,17 +143,17 @@ function positiveInteger(value: string | undefined): number | null {
 }
 
 /**
- * The brain log of the bot an MCP url plays, next to its bot-data file (the host's `/health` says where), so the
- * monitor finds it beside the database it already reads; null when the host does not say (no log, the agent runs).
+ * The bots to play, each with its runtime and brain log: the first contact with a host waits for a starting body, and a
+ * bot whose body does not come up is left out.
  */
-async function openBrainLog(url: string): Promise<BrainLog | null> {
-  try {
-    const health = await (await fetch(new URL("/health", url))).json() as { minecraft?: { botData?: { file?: unknown } } };
-    const file = health.minecraft?.botData?.file;
-    return typeof file === "string" ? new BrainLog(join(dirname(file), BRAIN_LOG_FILE)) : null;
-  } catch {
-    return null;
-  }
+async function reachBots(specs: readonly AgentSpec[], personas: readonly Persona[]) {
+  const met = await botsReached(specs.map(({ url }, index) => {
+    const { id, username } = personas[index]!;
+    const log = botLog(id);
+    const connect = (contact: FirstContact) => McpBotRuntime.connect(url, `agent-${id}`, username, contact);
+    return { log, contact: meetBot(url, connect, { log }) };
+  }));
+  return met.flatMap((bot, index) => (bot === null ? [] : [{ ...bot, persona: personas[index]! }]));
 }
 
 /** One mind per persona, its three tiers counted by the brain's model queue and reported to its brain log. */
@@ -185,7 +193,8 @@ async function main(): Promise<void> {
   const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
   const usernames = personas.map((persona) => persona.username);
   const otherAgentsFile = values["other-agents-file"];
-  const brainLogs = await Promise.all(specs.map((spec) => openBrainLog(spec.url)));
+  const bots = await reachBots(specs, personas);
+  const brainLogs = bots.map((bot) => bot.brainLog);
   const slots = positiveInteger(values["model-slots"] ?? env("MODEL_SLOTS"));
   const gapMs = startGapMs(values["start-gap"]);
   const everyone = new EveryoneLines();
@@ -200,13 +209,13 @@ async function main(): Promise<void> {
   const queueLog = (line: string): void => console.log(`${new Date().toISOString()} [queue] ${line}`);
   const chatSlots = chatSlotsFor(slots, values["chat-slots"], env("MODEL_CHAT_SLOTS"), queueLog);
   const queue = new ModelQueue({ slots, chatSlots, file: firstLog === undefined ? null : join(dirname(dirname(dirname(firstLog.path))), MODEL_QUEUE_FILE), log: queueLog });
-  if (slots !== null) queueLog(`model slots: ${slots}, ${chatSlots} kept for chat`);
+  if (slots !== null) queueLog(`model slots: ${slots}, bot chat at most ${chatSlots}`);
   const localizedChat = readLocalizedChat(env);
   if (localizedChat !== undefined) console.log(`localized chat: talk carries ${localizedChat.range} blocks`);
-  const minds = createMinds(personas, brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);
-  // What a till failed on is learned once for every character of the process.
+  const minds = createMinds(bots.map((bot) => bot.persona), brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);
+  // What a till failed on is learned once for every character of the process; the game's recipes and drops are read once.
   const soil = new TillFacts();
-  const runtimes = await Promise.all(specs.map((spec, index) => McpBotRuntime.connect(spec.url, `agent-${personas[index]!.id}`, personas[index]!.username)));
+  const gameData = new FixedGameData();
 
   const shutdown = new AbortController();
   process.once("SIGINT", () => shutdown.abort());
@@ -214,18 +223,19 @@ async function main(): Promise<void> {
 
   const runs: Promise<void>[] = [];
   await startStaggered(
-    personas.map((persona, index) => ({ persona, index })),
-    ({ persona, index }, afterMs) => {
-      const log = (line: string) => console.log(`${new Date().toISOString()} [${persona.id}] ${line}`);
+    bots.map((bot, index) => ({ ...bot, index })),
+    ({ persona, runtime, brainLog, index }, afterMs) => {
+      const log = botLog(persona.id);
       const fixedOthers = otherAgentsFor(persona.username, usernames, values["other-agent"] ?? []);
       const otherAgents = new OtherAgents(persona.username, fixedOthers, otherAgentsFile ?? null, { log });
       const agent = new Agent({
         persona,
-        runtime: runtimes[index]!,
+        runtime,
         mind: minds[index]!,
         otherAgents,
         knownNames,
         soil,
+        gameData,
         everyone,
         speakerBudget,
         stopWords,
@@ -233,7 +243,7 @@ async function main(): Promise<void> {
         conversations: { budget, modelFree: () => queue.freeFor(persona.id), waitForModel: (ms, signal) => queue.freeWithin(persona.id, ms, AbortSignal.any([signal, shutdown.signal])) },
         ...(localizedChat !== undefined && { localizedChat }),
         log,
-        ...(brainLogs[index] !== null && { journal: (event) => brainLogs[index]?.write(event) }),
+        ...(brainLog !== null && { journal: (event) => brainLog.write(event) }),
       });
       queue.started(persona.id);
       const after = afterMs === null ? "first" : `+${(afterMs / 1000).toFixed(1)}s after the previous`;
@@ -244,7 +254,7 @@ async function main(): Promise<void> {
   );
   await Promise.all(runs);
   queue.flush();
-  await Promise.all(runtimes.map((runtime) => runtime.close()));
+  await Promise.all(bots.map((bot) => bot.runtime.close()));
 }
 
 await main();

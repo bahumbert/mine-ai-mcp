@@ -13,7 +13,7 @@ import { isSafeSupport, isWater } from "../../world/block-geometry.js";
 import { admitsDive, openWaterSurface } from "../../world/swimming.js";
 import { waterMiningStance } from "../../world/water.js";
 import { CAST_REACH } from "./cast-obsidian.js";
-import { WORKING_OFFSETS } from "./drowned-target.js";
+import { isDirectlyAbove, WORKING_OFFSETS } from "./drowned-target.js";
 import type { MineAnticipatedDropTarget, MineBlockTarget, MineDropTarget,
   MinePoolTarget, MineSettlingDropTarget, MineTarget, MineWaterTarget } from "./mine-process.js";
 
@@ -92,6 +92,8 @@ export function workingCells(bot: Bot, target: MineBlockTarget, movements: Movem
     // may dip into its hole; the next mining stance must return to the surface.
     const head = read(cell.x, cell.y + 1, cell.z);
     if (head.kind !== "loaded" || target.excludedStances.has(cellKey(cell))) return false;
+    // The cell over the target is a working cell only while its own cell holds water: a dry one stands on the target.
+    if (isDirectlyAbove(cell, position) && !isWater(read(cell.x, cell.y, cell.z))) return false;
     if (!isWater(head)) return true;
     if (!movements.allowSwimming || !isSafeSupport(read(cell.x, cell.y - 1, cell.z))) return false;
     const surface = openWaterSurface(read, cell);

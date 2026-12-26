@@ -3,6 +3,7 @@ import type { Bot } from "mineflayer";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
 import { tagsOf } from "../../world/block-tags.js";
 import type { ScaffoldSelection } from "../movements/policy.js";
+import type { ScaffoldFallback } from "./movement-policy-options.js";
 import { blockClass, observeMineflayerBlock } from "./world.js";
 
 type InventoryItem = ReturnType<Bot["inventory"]["items"]>[number];
@@ -71,11 +72,34 @@ export function isRouteBuildingItem(bot: Bot, name: string): boolean {
  * count is set aside.
  */
 export function fallbackScaffoldItem(bot: Bot, protectedNames: ReadonlySet<string> = new Set(), reserved: ReadonlyMap<string, number> = NO_RESERVE) {
+  return carriedMostOf(bot, (name) => isFallbackScaffoldBlock(bot, name), protectedNames, reserved);
+}
+
+/** Whether the item is a log of the game's `logs` tag that a route can stand on: the last block a held walk may bridge with. */
+function isLogScaffoldBlock(bot: Bot, name: string): boolean {
+  return tagsOf(name, bot.version).includes("logs") && placesStandingCube(bot, name);
+}
+
+/**
+ * The carried log a held walk may step on as its last step (`keep-items.ts` `logsStepFor`): the one carried most of, the
+ * kept and reserved set aside as for `fallbackScaffoldItem`.
+ */
+export function logScaffoldItem(bot: Bot, protectedNames: ReadonlySet<string> = new Set(), reserved: ReadonlyMap<string, number> = NO_RESERVE) {
+  return carriedMostOf(bot, (name) => isLogScaffoldBlock(bot, name), protectedNames, reserved);
+}
+
+/** The carried item that `admits` accepts, neither kept by name nor at its reserved count, the one carried most of. */
+function carriedMostOf(
+  bot: Bot,
+  admits: (name: string) => boolean,
+  protectedNames: ReadonlySet<string>,
+  reserved: ReadonlyMap<string, number>,
+): InventoryItem | null {
   let best: InventoryItem | null = null;
   const carried = bot.inventory.items();
   for (const item of carried) {
     if (protectedNames.has(item.name) || atReserve(carried, item.name, reserved) || (best !== null && best.count >= item.count)) continue;
-    if (isFallbackScaffoldBlock(bot, item.name)) best = item;
+    if (admits(item.name)) best = item;
   }
   return best;
 }
@@ -86,10 +110,11 @@ export function scaffoldSelection(
   protectedNames: ReadonlySet<string>,
   reserved: ReadonlyMap<string, number>,
   enabled: boolean,
-  fallback: boolean,
+  fallback: ScaffoldFallback,
 ): ScaffoldSelection | null {
   if (!enabled) return null;
-  const item = preferredScaffoldItem(bot, protectedNames, reserved) ?? (fallback ? fallbackScaffoldItem(bot, protectedNames, reserved) : null);
+  const item = preferredScaffoldItem(bot, protectedNames, reserved) ?? (fallback ? fallbackScaffoldItem(bot, protectedNames, reserved) : null)
+    ?? (fallback === "with_logs" ? logScaffoldItem(bot, protectedNames, reserved) : null);
   if (!item) return null;
   const block = bot.registry.blocksByName[item.name]!;
   const reserve = reserved.get(item.name) ?? 0;

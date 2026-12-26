@@ -109,13 +109,13 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   const counts = planPen(home.door, "north", size);
   const bill = shortBill(`a size ${size} pen`, { fences: counts.fences, gates: counts.gates.length }, parts);
   if (bill !== null) return fail(bill);
-  const site = await findPenSite(context, { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) }, size);
+  const site = await findPenSite(context, { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) }, size, step.ignore_claims);
   if ("refused" in site) return fail(site.refused);
   const reserved = await reservePen(context, site);
   if ("refused" in reserved) return fail(`could not protect the site of a size ${size} pen: ${reserved.refused}`);
   const { plan } = site;
   const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door, regionId: reserved.regionId, ...(step.animal !== undefined && { animal: step.animal }) };
-  const built = await buildOnPlot(context, pen, site, [reserved.plot.regionId, reserved.regionId]);
+  const built = await buildOnPlot(context, pen, site, [reserved.plot.regionId, reserved.regionId], step.ignore_claims === true);
   if (built.status !== "done") return built;
   context.landSurvey?.clearHold("pen", site.land, site.middle);
   return tookNewGround(await shutGate(context, { ...pen, state: "ready" }, built.detail, built.partly === true));
@@ -129,13 +129,13 @@ const tookNewGround = (result: SkillResult): SkillResult => (result.status === "
  * ground not made flat) gives the plot and fence box back and drops the note; a give-back the runtime refuses keeps the
  * note, the only way `release` finds them. Once the fences go in the pen keeps them, and a stop leaves a `building` pen to resume.
  */
-async function buildOnPlot(context: SkillContext, pen: KnownPen, site: PenSite, ownRegions: readonly number[]): Promise<SkillResult> {
+async function buildOnPlot(context: SkillContext, pen: KnownPen, site: PenSite, ownRegions: readonly number[], ignoreClaims: boolean): Promise<SkillResult> {
   let groundReady = false;
   let noted = false;
   try {
     noted = await save(context, pen);
-    if (!noted) return fail(`could not save the note of ${penWords(pen)}: nothing was built; send ${penStep(pen, "build")} again`);
-    const unfit = await prepareGround(context, site, ownRegions, pen);
+    if (!noted) return fail(`could not save the note of ${penWords(pen)}: nothing was built; send ${penStep(pen, "build", ignoreClaims)} again`);
+    const unfit = await prepareGround(context, site, ownRegions, pen, ignoreClaims);
     if (unfit !== null) return unfit;
     groundReady = true;
     return await finishPen(context, pen);

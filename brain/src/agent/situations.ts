@@ -1,4 +1,5 @@
 // Snapshot-only night, respawn and low-health events, independent of the agent loop.
+import type { Step } from "../actions.ts";
 import type { LastDeath } from "../last-death.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { pileToRecover } from "../../../src/bot-data/death-loss.ts";
@@ -71,7 +72,7 @@ export interface SituationHost {
   underCover(at: Position): Promise<boolean>;
   busy(): readonly SituationKind[];
   answeringNight(): "night" | "for now" | null;
-  /** Whether a `sleep` step is running; absent when the host runs no steps. */
+  /** Whether a step that sleeps by itself is running (`sleep`, or a shut-in of the small home); absent when the host runs no steps. */
   sleepRunning?(): boolean;
   /** Whether the step running now already gets food (the hungry question waits for it); absent when the host runs no steps. */
   gettingFood?(): boolean;
@@ -113,9 +114,20 @@ export function shelterNightOf(snapshot: Pick<BotSnapshot, "clock">): boolean {
   return clock?.phase === "night" || evening;
 }
 
+/** A shut-in of the bot's own small home: a `dig_shelter` with `home`. */
+export function isHomeShutIn(step: Step | undefined): boolean {
+  return step?.skill === "dig_shelter" && step.home === true;
+}
+
+/** A step that gets into its bed by itself: `sleep`, and the shut-in of the small home. */
+export function sleepsItself(step: Step | undefined): boolean {
+  return step?.skill === "sleep" || isHomeShutIn(step);
+}
+
 /**
  * Missing eligibility does not consume this night's offer. A running `sleep` step is offered nothing: it is the night's
- * choice already, and its bed shelter waits for bedtime itself (spec 2026-12-07-l4b-shelter-bed D5).
+ * choice already, and its bed shelter waits for bedtime itself (spec 2026-12-07-l4b-shelter-bed D5). So is a shut-in of
+ * the small home, which the host counts as sleeping (`sleepRunning`).
  */
 export function bedtimeEligible(snapshot: BotSnapshot, persona: Persona, sleepRunning: boolean): boolean {
   return !sleepRunning && bedtimeActive(snapshot) && snapshot.health > 0 && snapshot.clock?.sleeping !== true && hasBed(snapshot) && personaSkills(persona).includes("sleep");
@@ -175,7 +187,7 @@ export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boole
   const cause = death.cause === null || oneLine(death.cause) === "" ? "" : JSON.stringify(cut(oneLine(death.cause), 120));
   const prefix = night ? `It is night (day comes in ${minutesToDay(snapshot.clock!.timeOfDay!).toFixed(1)} min). ` : "";
   const age = death.worldTicksAgo === null ? `${Number(death.minutesAgo.toFixed(1))} min` : `${(death.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min`;
-  const kind = arrival.respawn?.kind === "bed" ? "your bed " : arrival.respawn?.kind === "last_wake" ? "where you last woke " : arrival.respawn?.kind === "world_spawn" ? "the world spawn " : "";
+  const kind = arrival.respawn?.kind === "bed" ? "your bed " : arrival.respawn?.kind === "world_spawn" ? "the world spawn " : "";
   const places = deathPlaces(snapshot);
   const place = places.find((entry) => sameDimension(death.dimension, snapshot.dimension) && distanceBetween(entry.at, death.position) <= DEATH_PLACE_RADIUS);
   const ages = (snapshot.recentDeaths ?? []).filter((entry) => place !== undefined && sameDimension(entry.dimension, death.dimension) && distanceBetween(entry.position, place.at) <= DEATH_PLACE_RADIUS && entry.worldTicksAgo !== null && entry.worldTicksAgo <= RECENT_DEATH_TICKS).map((entry) => entry.worldTicksAgo!);
@@ -187,13 +199,18 @@ export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boole
   return cut(`${prefix}You died ${age} ago at ${coordinates(death.position)}${cause === "" ? "" : ` (${cause})`} and respawned at ${kind}${coordinates(arrival.position)}${repeat}${homeRoute}${pileRoute}`, 480);
 }
 
-/** Describe one straight way without implying that navigation will follow it. */
-function routeSentence(start: Position, end: Position, places: readonly DeathPlace[], deathPlace: DeathPlace | undefined, target: "home" | "things"): string {
+/**
+ * Describe one straight way without implying that navigation will follow it. A pile's route carries its distance inside
+ * the sentence (`things`: the subject and the blocks to the pile); the home's route does not.
+ */
+function routeSentence(start: Position, end: Position, places: readonly DeathPlace[], deathPlace: DeathPlace | undefined, target: "home" | "things", things?: { readonly subject: string; readonly blocks: number }): string {
   const candidates = places.map((place) => ({ place, distance: segmentDistance(start, end, place.at) })).filter(({ distance }) => distance <= DEATH_PLACE_RADIUS);
   const other = target === "things" ? candidates.filter(({ place }) => place !== deathPlace) : candidates;
   const nearest = other.sort((a, b) => a.distance - b.distance)[0];
-  if (nearest !== undefined) return `. The straight way to your ${target} passes ${Math.round(nearest.distance)} blocks from ${nearest.place === deathPlace ? "it" : "a place you died lately"}`;
-  return "";
+  if (nearest === undefined) return "";
+  const from = nearest.place === deathPlace ? "it" : "a place you died lately";
+  if (things === undefined) return `. The straight way to your ${target} passes ${Math.round(nearest.distance)} blocks from ${from}`;
+  return `. The straight way to your ${things.subject} is ${things.blocks} blocks and passes ${Math.round(nearest.distance)} blocks from ${from}`;
 }
 
 /**
@@ -202,12 +219,15 @@ function routeSentence(start: Position, end: Position, places: readonly DeathPla
  */
 function pileRouteSentence(snapshot: BotSnapshot, death: LastDeath, pile: LastDeath | null, places: readonly DeathPlace[], deathPlace: DeathPlace | undefined): string {
   if (pile === null) return "";
+  const blocks = Math.round(distanceBetween(snapshot.position, pile.position));
   if (pile === death) {
     if (!sameDimension(death.dimension, snapshot.dimension)) return "";
-    return routeSentence(snapshot.position, death.position, places, deathPlace, "things") || (deathPlace !== undefined ? ". Your things lie at that place" : "");
+    const route = routeSentence(snapshot.position, death.position, places, deathPlace, "things", { subject: "things", blocks });
+    return route === "" ? `. Your things lie ${deathPlace !== undefined ? "at that place, " : ""}${blocks} blocks away` : route;
   }
   const near = places.find((entry) => distanceBetween(entry.at, pile.position) <= DEATH_PLACE_RADIUS);
-  return routeSentence(snapshot.position, pile.position, places, near, "things") || `. Your things from an earlier death lie at ${coordinates(pile.position)}`;
+  const route = routeSentence(snapshot.position, pile.position, places, near, "things", { subject: "things from an earlier death", blocks });
+  return route === "" ? `. Your things from an earlier death lie at ${coordinates(pile.position)}, ${blocks} blocks away` : route;
 }
 
 /** Serial snapshot processing keeps only the newest waiting sample and never acts on stale cover or poll answers. */

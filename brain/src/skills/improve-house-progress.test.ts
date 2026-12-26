@@ -17,7 +17,7 @@ test("an improvement reports my house from the walk to the final check, never yo
   const result = await runStep(STEP, { ...contextFor(runtime), ownHouse: () => HOUSE, progress: (fact) => facts.push(fact) });
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.equal(facts[0], "walking to my small medieval house at 0 64 2");
-  assert.ok(facts.includes("building my small medieval house, part 1/9"), facts.join(" | "));
+  assert.ok(facts.includes("building my small medieval house, part 1/10"), facts.join(" | "));
   assert.ok(facts.some((fact) => fact.startsWith("checking every block of my small medieval house is right")), facts.join(" | "));
   assert.deepEqual(facts.filter((fact) => fact.includes("your")), []);
 });

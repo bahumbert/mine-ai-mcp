@@ -38,9 +38,9 @@ export function loadNamedBlock(world: MemoryWorld, bot: Pick<Bot, "registry">, a
   const made = level === undefined
     ? Block.fromStateId(registered.defaultState, 0)
     : Block.fromProperties(registered.id, { level }, 0);
-  const block = observeMineflayerBlock(made);
+  const block = observeMineflayerBlock(made, 0, Block);
   if (block.kind !== "loaded") throw new Error(name);
-  world.load(at, { stateId: block.stateId, collisionShapes: block.collisionShapes, traits: block.traits });
+  world.load(at, { stateId: block.stateId, collisionShapes: block.collisionShapes, traits: block.traits, opened: block.opened });
 }
 
 /** A lava source in each of the four diagonal cells of `centre`: every cell beside `centre` then has lava beside it. */

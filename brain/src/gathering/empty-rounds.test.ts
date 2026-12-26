@@ -436,3 +436,59 @@ for (const row of REASONS) {
   });
 }
 
+const FIRE_ESCAPE = "[FIRE] advancing_lava: the bot stood in lava at 1,64,1. Fire escape did not establish safe footing.";
+const FIRE_RESCUED = "[FIRE] contact: lava at 1,64,1. Got out of the fire onto safe ground, but while recovering the bot was in danger again, so the action was stopped.";
+
+/** A gathering of `bill` gravel whose one collect gains `gained` blocks and then fails with `fire`. */
+async function fireDuringCollect(fire: string, gained: number, bill: number): Promise<{ readonly result: GatherResult; readonly submitted: string[] }> {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.failNext.collect_block = { error: fire, effect: () => runtime.addItem("gravel", gained) };
+  const result = await gather(runtime, [{ item: "gravel", count: bill }]);
+  return { result, submitted: runtime.submitted.map(describeCall) };
+}
+
+// Production change: afterFailedRound ends a [FIRE] failure while the bill is unmet, instead of a setback and a new collect.
+for (const { title, fire, text } of [
+  { title: "a collect that fails at fire ends the gathering", fire: FIRE_ESCAPE, text: /\[FIRE\]/u },
+  { title: "a fire that the collect got out of, then failed in again, ends the gathering too", fire: FIRE_RESCUED, text: /Got out of the fire onto safe ground/u },
+]) {
+  test(title, async () => {
+    const { result, submitted } = await fireDuringCollect(fire, 1, 2);
+    assert.match(asFailed(result).detail, text, JSON.stringify(result));
+    assert.deepEqual(submitted, ["collect gravel"]);
+  });
+}
+
+test("a fire after an earlier gain ends the gathering with what it got so far", async () => {
+  // The progress path of failedWithProgress: the first collect gains one block, the second meets fire.
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.succeedNext.collect_block = { result: {}, effect: () => {
+    runtime.addItem("gravel", 1);
+    runtime.failNext.collect_block = { error: FIRE_ESCAPE };
+  } };
+  const result = await gather(runtime, [{ item: "gravel", count: 3 }]);
+  assert.match(asFailed(result).detail, /so far .*still missing .*\[FIRE\]/u, JSON.stringify(result));
+  assert.equal(runtime.submitted.length, 2, JSON.stringify(runtime.submitted.map(describeCall)));
+});
+
+test("a fire after the bill is met ends nothing", async () => {
+  // Kept behaviour: the same collect meets the bill, so the gathering finishes and no fire rule applies.
+  const { result, submitted } = await fireDuringCollect(FIRE_ESCAPE, 2, 2);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(submitted, ["collect gravel"]);
+});
+
+test("a get_items after a gathering ended at fire with the bill unmet runs to its end", async () => {
+  // The next action from the state a fire leaves: the bill is unmet, the gathering has ended. A new gather finishes the bill.
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.failNext.collect_block = { error: FIRE_ESCAPE, effect: () => runtime.addItem("gravel", 1) };
+  assert.equal((await gather(runtime, [{ item: "gravel", count: 2 }])).status, "failed");
+  runtime.succeedNext.collect_block = { result: {}, effect: () => runtime.addItem("gravel", 1) };
+  const second = await gather(runtime, [{ item: "gravel", count: 2 }]);
+  assert.equal(second.status, "done", JSON.stringify(second));
+  assert.deepEqual(runtime.submitted.slice(1).map(describeCall), ["collect gravel"]);
+});
+

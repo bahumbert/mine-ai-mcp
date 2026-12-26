@@ -1,6 +1,5 @@
 // The chat call with a trade: the relations block goes in, a trade the checks refuse is sent back once, then dropped; a reply that only re-states a trade of the book is neither.
 import { targetItems, type Step } from "../actions.ts";
-import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { ChatDecision, ChatInput, Mind, TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { TradeController } from "./controller.ts";
@@ -12,6 +11,11 @@ import type { Trade } from "./types.ts";
 /** What the current objective lacks: its wanted items none of which is carried (names only, the model weighs how much). */
 export function describeLacks(wanted: Iterable<string>, inventory: BotSnapshot["inventory"]): string[] {
   return [...wanted].filter((item) => carriedOf(inventory, item) === 0);
+}
+
+/** The wanted items carried short of their count: what giving away would only have to be got again. */
+export function describeShort(wanted: ReadonlyMap<string, number>, inventory: BotSnapshot["inventory"]): string[] {
+  return [...wanted].filter(([item, count]) => carriedOf(inventory, item) < count).map(([item]) => item);
 }
 
 type SwapTerms = Pick<TradeDecision, "give" | "get">;
@@ -33,8 +37,8 @@ export interface RefusedTrade {
   readonly snapshot: BotSnapshot;
   /** The world as it is now: a model call takes seconds, so each check reads it again. */
   readonly fresh: () => Promise<BotSnapshot>;
-  /** What my own near chests hold, which I may promise too; absent: none. */
-  readonly stored?: (snapshot: BotSnapshot) => Promise<readonly HeldStock[]>;
+  /** Reads my own chests again before a check, which counts what was last read; absent: no read. */
+  readonly readStock?: (snapshot: BotSnapshot) => Promise<unknown>;
   /** How the character judges a swap it is about to agree to; absent: no swap is judged. */
   readonly judge?: SwapJudge;
   readonly signal: AbortSignal;
@@ -83,7 +87,8 @@ export function withoutRepeat(decision: ChatDecision, t: Trade): ChatDecision {
 export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade> {
   if (o.first.trade === undefined) return { decision: o.first, snapshot: o.snapshot };
   const world = await worldNow(o, o.snapshot);
-  const reason = o.trades.checkDecision(o.first.trade, o.speaker, world, await o.stored?.(world));
+  await o.readStock?.(world);
+  const reason = o.trades.checkDecision(o.first.trade, o.speaker, world);
   if (reason === null) {
     const bad = await badSwap(o, o.first.trade, world);
     return bad === null ? { decision: o.first, snapshot: world } : answerAgain(o, world, bad, o.trades.termsWith(o.first.trade, o.speaker));
@@ -144,7 +149,8 @@ async function answerAgain(o: RefusedTrade, world: BotSnapshot, why: string, jud
   if (second.trade === undefined) return { decision: { ...second, tradeDropped: true }, snapshot: world };
   // The re-answer that leaves the trade out still came after a refused one: its order is no plain line.
   const later = await worldNow(o, world);
-  const again = o.trades.checkDecision(second.trade, o.speaker, later, await o.stored?.(later));
+  await o.readStock?.(later);
+  const again = o.trades.checkDecision(second.trade, o.speaker, later);
   if (again === null) {
     const insists = judged !== undefined && sameDealTerms(judged, o.trades.termsWith(second.trade, o.speaker));
     if (insists || await badSwap(o, second.trade, later) === null) return { decision: second, snapshot: later };
@@ -154,7 +160,8 @@ async function answerAgain(o: RefusedTrade, world: BotSnapshot, why: string, jud
   // A re-answer that re-states a trade is dropped without the refusal text; the first reply's trade still came to nothing.
   const restatedAgain = o.trades.restatement(second.trade, o.speaker, { afterRefusal: true, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
   o.log(restatedAgain === undefined ? `  trade refused again: ${again}; dropped` : `  trade refused again: the re-answer's ${second.trade.action} restates ${restatedAgain.id} (${restatedAgain.state}) with ${restatedAgain.partner}; dropped`);
-  return { decision: { ...withoutTrade(second), tradeDropped: true }, snapshot: later };
+  const bare = restatedAgain === undefined ? withoutTrade(second) : withoutRepeat(second, restatedAgain);
+  return { decision: { ...bare, tradeDropped: true }, snapshot: later };
 }
 
 /** The items a running step is out to get (or the block it mines): its gains are its own work, never a partner's payment. */
