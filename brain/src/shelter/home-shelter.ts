@@ -50,6 +50,8 @@ export interface HomeNight {
   answered: boolean;
   /** The words of an answer that was no morning. */
   unslept: string | null;
+  /** A `sleep` answered with a morning: the night was slept in her bed, and the end says so. */
+  slept: boolean;
 }
 
 /** How far about the doorway dropped blocks are picked up: a dug block drops in or beside its cell (estimate). */
@@ -110,17 +112,28 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
     return exit.byDay;
   } };
   const act = retryBusy(shut, (tool, input) => context.body.act(tool, input, HOME_WHY, { signal: context.signal }));
-  const night: HomeNight = { causes: [], answered: false, unslept: null };
+  const night: HomeNight = { causes: [], answered: false, unslept: null, slept: false };
   const result = home.house.hung === true
     ? await stayBehindDoor({ context: shut, act, layout, night, exit, onDoorGone: options.onDoorGone, shutAgain: () => shutIn(shut, act, layout, night, exit), leave: () => dayExit(shut, act, layout, exit.byDay, night.causes) })
     : await shutIn(shut, act, layout, night, exit);
-  const told = result.status === "stopped" || night.unslept === null ? result : { ...result, detail: `${result.detail}; I did not sleep till morning: ${night.unslept}` };
-  return withResumes(told, night.causes);
+  return withResumes(tellNight(result, night), night.causes);
+}
+
+/** The night's words after the result: she slept till morning in her bed, or the sleep did not come and why. */
+function tellNight(result: SkillResult, night: HomeNight): SkillResult {
+  if (result.status === "stopped") return result;
+  if (night.slept) return { ...result, detail: `${result.detail}; I slept till morning in my bed` };
+  if (night.unslept === null) return result;
+  return { ...result, detail: `${result.detail}; I did not sleep till morning: ${night.unslept}` };
 }
 
 /** The stay behind a hung door: walked in, then the night's wait with the stay's look and end. */
 async function stayBehindDoor(stay: DoorStay): Promise<SkillResult> {
-  return await walkBehindDoor(stay) ?? await waitForDay(stay.context, stay.act, stay.layout, stay.night, () => watchBehindDoor(stay), () => endBehindDoor(stay));
+  return await walkBehindDoor(stay) ?? await waitForDay(stay.context, stay.act, stay.layout, stay.night, () => watchBehindDoor(stay), () => {
+    // A slept night ends as the day's end, whichever came first (the words say the day came).
+    stay.exit.byDay ||= stay.night.slept;
+    return endBehindDoor(stay);
+  });
 }
 
 async function shutIn(context: ShutContext, act: ShelterAct, layout: HomeLayout, night: HomeNight, exit: { byDay: boolean }): Promise<SkillResult> {
@@ -128,7 +141,11 @@ async function shutIn(context: ShutContext, act: ShelterAct, layout: HomeLayout,
   if (busy !== null) return busy;
   const shut = await closeDoorway(context, act, layout, night.causes);
   if (shut !== null) return shut;
-  return waitForDay(context, act, layout, night, () => watchOnce(context, act, layout, night.causes), () => dayExit(context, act, layout, exit.byDay, night.causes));
+  return waitForDay(context, act, layout, night, () => watchOnce(context, act, layout, night.causes), () => {
+    // A slept night ends as the day's end, whichever came first (the words say the day came).
+    exit.byDay ||= night.slept;
+    return dayExit(context, act, layout, exit.byDay, night.causes);
+  });
 }
 
 /** The night's wait: the bed at bedtime and one look at the home (`watch`) each slice, until day ends it (`end`). */
@@ -159,7 +176,8 @@ async function sleepAtHome(context: ShelterContext, act: ShelterAct, night: Home
     return;
   }
   night.answered = true;
-  if (!told.morning) night.unslept = told.words;
+  if (told.morning) night.slept = true;
+  else night.unslept = told.words;
 }
 
 /** The failure when someone is in the room or the doorway; null when none is. Already shut in with them, she digs out. */
