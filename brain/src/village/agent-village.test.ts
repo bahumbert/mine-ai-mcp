@@ -127,11 +127,13 @@ for (const action of ["accept", "refuse"] as const) {
     });
   }
 
-  test(`${action} of a superseded line still ends the offer`, async (t) => {
+  // Main's rule for a bot's line it has spoken past (ticket 27): the line is read again with what was added, and the
+  // answer ends the offer at that reading.
+  test(`${action} of a superseded line ends the offer at the line's second reading`, async (t) => {
     const { ayla, dirk } = await pair(t, 70);
     const offer = await proposes(ayla, "Dirk");
     const release = dirk.chat.hold();
-    dirk.chat.reply(reply(action, "talk"), SILENT);
+    dirk.chat.reply(reply(action, "talk"), reply(action, "talk"));
     dirk.runtime.inbox.push(offer);
     await until(() => dirk.chat.requests.length === 1);
     dirk.runtime.inbox.push(whisper("Ayla", "and bring your things"));
@@ -327,7 +329,8 @@ test("a yes the code refuses on a superseded line ends the offer refused and say
   const { ayla, dirk } = await pair(t, 70, { door: undefined });
   const offer = await proposes(ayla, "Dirk", "me");
   const release = dirk.chat.hold();
-  dirk.chat.reply(reply("accept", "talk"), reply("accept", "talk"), SILENT);
+  // Both readings say the yes: each is sent back once, and only the second one counts (main's read-again rule).
+  dirk.chat.reply(reply("accept", "talk"), reply("accept", "talk"), reply("accept", "talk"), reply("accept", "talk"));
   dirk.runtime.inbox.push(offer);
   await until(() => dirk.chat.requests.length === 1);
   dirk.runtime.inbox.push(whisper("Ayla", "and bring your things"));
@@ -336,6 +339,7 @@ test("a yes the code refuses on a superseded line ends the offer refused and say
   await ends("refuse", ayla, dirk);
   assert.ok(dirk.events.some((event) => event.kind === "chat" && event.superseded), "the first line was superseded");
   assert.match(dirk.chat.requests[1]?.at(-1)?.content ?? "", /"accept" cannot be done: /u, "the superseded line's yes was sent back");
+  assert.equal(dirk.chat.requests.length, 4);
   assert.deepEqual(dirk.runtime.said, []);
 });
 
