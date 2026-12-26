@@ -242,6 +242,8 @@ export const navigateOutcomes = {
   stopped: (reason: string) => `[NAVIGATION_STOPPED] Pathfinder stopped: ${reason}.`,
   targetOnWater: (target: { x: number; z: number }, radius: number) =>
     `[NAVIGATION_TARGET_WATER] The ground at ${target.x}, ${target.z} is water, and no dry ground the bot can stand on lies within ${radius} blocks of it; a ground target on a lake sends the bot to the lake bed.`,
+  targetProtected: (target: { x: number; y: number; z: number }, range: number, area: string) =>
+    `[NAVIGATION_TARGET_PROTECTED] Every cell within ${range} of ${target.x}, ${target.y}, ${target.z} needs a block dug in ${area}, which this walk may not dig. Name a cell beside it or above its floor.`,
   unsupportedTarget: (target: { x: number; y: number; z: number }, range: number, ground: number | null) =>
     `[NAVIGATION_TARGET_UNSUPPORTED] No usable footing was observed within ${range} blocks of ${target.x}, ${target.y}, ${target.z}. ${
       ground === null

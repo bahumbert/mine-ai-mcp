@@ -28,6 +28,7 @@ import { describeBoatLeft } from "./boat-take-back.js";
 import { describeRefusedDrop } from "./describe-escape.js";
 import { describeRouteEvidence, noteRouteEvidence } from "./route-evidence.js";
 import { destinationGoal } from "./destination-goal.js";
+import { protectedTargetRefusal, stoppedWords } from "./target-words.js";
 import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
 import { logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
 import { startFromSeat } from "./seated-leg.js";
@@ -49,7 +50,6 @@ import {
   type NavigateRequest,
   type NavigateResult,
 } from "./contract.js";
-
 export interface NavigateDependencies {
   readonly createMovements: typeof createMovements;
   readonly navigate: Navigate;
@@ -365,7 +365,7 @@ function refusalBeforeRoute(leg: NavigateLeg): NavigateResult | null {
       navigation: legEvidence(leg),
     };
   }
-  return null;
+  return protectedTargetRefusal(bot, request, () => legEvidence(leg));
 }
 
 /**
@@ -456,7 +456,7 @@ async function judgeRoute(
   if (route.status === "stopped") {
     const slow = walkWindowOf(leg).reason();
     if (slow !== null) return { status: "failed", error: slow, navigation: evidence };
-    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason) + describeRefusedDrop(route), navigation: evidence };
+    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason) + describeRefusedDrop(route) + stoppedWords(leg, route), navigation: evidence };
     // The caller refused this route and said why: a climb, swim or boat leg would answer a question nobody asked.
     if (route.routeRefused) return stopped;
     return (await climbOutFirst(leg, stopped, context)) ?? crossDeepWater(leg, stopped, route, context);

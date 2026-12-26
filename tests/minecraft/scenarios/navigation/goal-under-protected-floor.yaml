@@ -1,0 +1,42 @@
+template: ../../templates/flat-single-action.yaml
+name: goal-under-protected-floor
+tags: [regression]
+description: >-
+  Plan 2026-12-26-l7-find-words-a2 Task 10. Someone else protects a one-block cellar (x -3..3, z -3..3, y -61) under
+  a stone floor (y -60). The actor stands outside on the ground, and is sent to the cellar's centre: every cell of that
+  goal is behind a protected block the walk may not dig, so navigate refuses it before any search, with the words
+  NAVIGATION_TARGET_PROTECTED (red on the code before: no such words; the search said something else). Then the actor
+  is sent onto the floor, a cell the walk may stand on, and it arrives. Nothing is dug: the cellar stays air.
+reset:
+  - "fill -16 -64 -16 20 -50 16 air"
+geometry:
+  # The ground: stone at y -61 (feet at -60) and a stone layer under the cellar at y -62.
+  - fill: { block: stone, from: [-16, -62, -16], to: [16, -61, 16] }
+  # The cellar, one block high, under the protected floor.
+  - fill: { block: air, from: [-3, -61, -3], to: [3, -61, 3] }
+  # The protected floor, one block up from the ground: a step the actor can take.
+  - fill: { block: stone, from: [-3, -60, -3], to: [3, -60, 3] }
+players:
+  - name: Actor
+    pos: [10.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+params:
+  actions:
+    - action: protect_region
+      input: { corner_a: { x: -3, y: -61, z: -3 }, corner_b: { x: 3, y: -60, z: 3 }, owner: "Someone", label: "the cellar", reason: "Someone else's floor." }
+    - action: navigate
+      input: { x: 0, y: -61, z: 0, range: 0, dig: false, scaffold: false }
+      expect: failed
+      errorContains: ["NAVIGATION_TARGET_PROTECTED"]
+    - action: navigate
+      input: { x: 0, y: -59, z: 0, range: 0, dig: false, scaffold: false }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: reach, who: Actor, pos: [0.5, -59, 0.5], radius: 1.5 }
+    - { kind: blocksAt, block: air, positions: [[0, -61, 0], [-3, -61, -3], [3, -61, 3]] }
+    - { kind: completion, who: Actor }
