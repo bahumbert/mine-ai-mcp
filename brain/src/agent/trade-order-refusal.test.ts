@@ -12,12 +12,21 @@ const GIVE_ORDER = { say: "Fine.", route: "act", request: "give Theo 5 bread" };
 test("an order the roll turns down is not taken: the model is told before it answers, the log has the chance and the request", async (t) => {
   const runtime = tradingRuntime();
   const { agent, chat, logs, events } = moodyAgent(t, runtime, -8, 0.5);
-  chat.reply(GIVE_ORDER);
+  chat.reply(GIVE_ORDER, GIVE_ORDER);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You don't feel like doing what Theo asks right now \(you rate them -8\)\./u);
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.includes("not taken: Theo rated -8, chance 27 %, rolled no (\"give Theo 5 bread\")"), logs.join("\n"));
-  assert.deepEqual(runtime.said, ["Fine."], "the spoken line stays");
+  assert.deepEqual(runtime.said, [], "a yes to an order it does not take is never said (live t27i)");
+});
+
+test("an order the roll turns down is answered with the refusal the model gives once told", async (t) => {
+  const runtime = tradingRuntime();
+  const { agent, chat, events } = moodyAgent(t, runtime, -8, 0.5);
+  chat.reply(GIVE_ORDER, { say: "Bake your own.", route: "talk" });
+  await agent.handle(say("Theo", "Ayla, give me 5 bread"));
+  assert.deepEqual(runtime.said, ["Bake your own."]);
+  assert.deepEqual(takenObjectives(events), []);
 });
 
 test("an order from a name the persona lists in authority is taken with no roll, where the same roll refuses a stranger", async (t) => {
@@ -30,7 +39,8 @@ test("an order from a name the persona lists in authority is taken with no roll,
   assert.deepEqual(takenObjectives(events), ["Server: collect 16 oak_log"]);
   assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
   assert.equal(rolled.count, 0, "the listed name is not rolled");
-  chat.reply({ say: "No.", route: "later", request: "give Theo 5 bread" });
+  const later = { say: "No.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(later, later); // a refused order's yes goes back once
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
   assert.equal(rolled.count, 1, "a stranger is rolled");
   assert.ok(logs.includes("not taken: Theo rated -8, chance 27 %, rolled no (\"give Theo 5 bread\")"), logs.join("\n"));
@@ -41,7 +51,8 @@ test("a listed name keeps the trade refusals and skips only the roll", async (t)
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs, rolled } = moodyAgent(t, tradingRuntime(), -8, 0.99, { preferences: PREFS, authority: ["Theo"] }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, BUILD_ORDER);
+  // With his offer waiting, each of her lines is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, BUILD_ORDER, { answer: "none" });
   action.reply({ give_up: "test" });
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
@@ -71,7 +82,7 @@ test("three identical orders from a refused speaker: one roll, three 'not taken'
   planner.reply({ objective: "collect 16 oak_log" });
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
   await until(() => runtime.submitted.some((call) => call.tool === "collect_block"));
-  chat.reply(GIVE_ORDER, GIVE_ORDER, GIVE_ORDER);
+  for (let i = 0; i < 3; i++) chat.reply(GIVE_ORDER, GIVE_ORDER); // each line's yes goes back once
   for (let i = 0; i < 3; i++) await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.equal(logs.filter((line) => line.startsWith("not taken: Theo rated -8")).length, 3);
   assert.equal(rolled.count, 1, "repeating the request does not roll again");
@@ -89,7 +100,8 @@ test("a later order refused by the roll is not queued behind the order being wor
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
   await agent.handle(say("Steve", "Ayla, collect 16 oak_log"));
   await until(() => runtime.submitted.some((call) => call.tool === "collect_block"));
-  chat.reply({ say: "Later.", route: "later", request: "give Theo 5 bread" });
+  const later = { say: "Later.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(later, later);
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
   assert.deepEqual(takenObjectives(events), ["Steve: collect 16 oak_log"]);
   assert.ok(!events.some((event) => event.kind === "objective" && event.event === "queued"), "not queued either");
@@ -126,7 +138,8 @@ test("an order from a speaker whose offer is on the board is not taken, whatever
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs } = moodyAgent(t, runtime, 0, 0, { preferences: PREFS }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, { ...GIVE_ORDER, work: "none" });
+  // With his offer waiting, her line is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, { ...GIVE_ORDER, work: "none" });
   action.reply(...GIVE_STEPS);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
@@ -205,7 +218,8 @@ test("a narration of the partner's act is not taken during a trade", async (t) =
 
 test("a trade errand during a trade is not taken", async (t) => {
   const { agent, chat, events, logs } = duringTrade(t);
-  chat.reply({ say: "Fine.", route: "act", request: "trade with Lena", work: "trading" });
+  const errand = { say: "Fine.", route: "act", request: "trade with Lena", work: "trading" };
+  chat.reply(errand, errand); // trading with no terms goes back once
   await agent.handle(say("Theo", "Ayla, go trade with Lena"));
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.includes(NOT_TAKEN_OPEN("trade with Lena")), logs.join("\n"));

@@ -7,6 +7,8 @@ import { giveTo } from "../skills/give-item.ts";
 import { findPlayer } from "../skills/positions.ts";
 import { timeoutSignal } from "../wall-timers.ts";
 import { carriedOf, holdsBack, sideText, spareFor } from "./items.ts";
+import { fetchFromOwnChests } from "./own-chest-fetch.ts";
+import { type ChestOfPartner, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
 
 /** How far around itself a collect looks for the partner's items. */
@@ -27,10 +29,12 @@ const REWALK_MOVED = 3;
 export type Handoff =
   | { readonly kind: "give"; readonly tradeId: string; readonly partner: string; readonly items: readonly ItemCount[] }
   | { readonly kind: "collect"; readonly tradeId: string; readonly items: readonly ItemCount[] }
-  | { readonly kind: "await"; readonly tradeId: string; readonly partner: string };
+  | { readonly kind: "await"; readonly tradeId: string; readonly partner: string }
+  /** Their side, left in my own `chest` while I was out of sight: counted already, only to be taken out. */
+  | { readonly kind: "fetch"; readonly tradeId: string; readonly chest: Position; readonly items: readonly ItemCount[] };
 
-/** What the agent's stack and the controller call a hand-off by: the trade id, except a wait, which shares its trade with the give or the collect on top of it. */
-export const handoffKey = (h: Handoff): string => (h.kind === "await" ? awaitKey(h.tradeId) : h.tradeId);
+/** What the agent's stack and the controller call a hand-off by: the trade id, except a wait and a fetch from my chest, which share their trade with a give or a collect. */
+export const handoffKey = (h: Handoff): string => (h.kind === "await" ? awaitKey(h.tradeId) : h.kind === "fetch" ? fetchKey(h.tradeId) : h.tradeId);
 export const awaitKey = (tradeId: string): string => `await:${tradeId}`;
 
 /** Whether `h` is my give for a trade with `name` (any case): the hand-off an order of theirs, let through by that trade, waits below or goes under (spec 2026-11-08-trading-p2-fixes D3). */
@@ -39,6 +43,7 @@ export const isGiveTo = (h: Handoff | undefined, name: string | null): boolean =
 /** The objective text of a hand-off, as the monitor and the logs show it. */
 export function describeHandoff(h: Handoff): string {
   if (h.kind === "await") return `wait for ${h.partner} to give their side (trade)`;
+  if (h.kind === "fetch") return `take ${sideText(h.items)} the partner of my trade left in my chest (trade)`;
   return h.kind === "give" ? `hand over ${sideText(h.items)} to ${h.partner} (trade)` : `pick up ${sideText(h.items)} the partner of my trade gave me (trade)`;
 }
 
@@ -83,12 +88,17 @@ async function shortOf(context: SkillContext, partner: string, items: readonly I
 }
 
 /**
- * Runs `get_items` once for what is short (crafts or gathers it, as any fetch), bounded by the pay-back time left
- * on the wall clock; null when nothing was short afterwards, else the line that says what is still lacking and what the fetch said.
+ * Takes what is short from the bot's own near chests, then runs `get_items` once for the rest (crafts or gathers it, as any
+ * fetch), both bounded by the pay-back time left on the wall clock; null when nothing was short afterwards, else the line that
+ * says what is still lacking and what the fetch said.
  */
 async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], getBackMs: number): Promise<string | null> {
   const timeout = timeoutSignal(getBackMs);
-  const fetched = await runStep({ skill: "get_items", items: short.map(({ item, lacking }) => ({ item, count: lacking })) }, { ...context, signal: AbortSignal.any([context.signal, timeout]) });
+  const bounded = { ...context, signal: AbortSignal.any([context.signal, timeout]) };
+  await fetchFromOwnChests(bounded, partner, short.map(({ item, lacking }) => ({ item, count: lacking })));
+  const rest = await shortOf(context, partner, short);
+  if (rest.length === 0) return null;
+  const fetched = await runStep({ skill: "get_items", items: rest.map(({ item, lacking }) => ({ item, count: lacking })) }, bounded);
   const still = await shortOf(context, partner, short);
   if (still.length === 0) return null;
   const said = timeout.aborted ? `the trade's clock ran out after ${Math.round(getBackMs / 1000)} s` : fetched.status === "done" ? `what it fetched is ${holdsBack(context.owed?.() ?? [], still.map((s) => s.item), partner)}` : "detail" in fetched ? fetched.detail : fetched.status;
@@ -104,6 +114,8 @@ export interface PartnerWitness {
   readonly unclaimed: () => readonly ItemCount[] | null;
   /** Tells the partner I cannot reach it where it stands. */
   readonly cannotReach: () => void;
+  /** Its own chest, for my side while it is out of sight. */
+  readonly chest?: ChestOfPartner;
   /** Told when its record cannot be read (the partner is read as a player then). */
   readonly log?: (line: string) => void;
   /** The clock the wait for its record runs on (monotonic unless a test moves it). */
@@ -159,16 +171,21 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     if (context.signal.aborted) return { status: "stopped" };
     if (lacking !== null) return { status: "failed", detail: lacking, reason: "items_gone" };
   }
+  const byChest = async (due: readonly ItemCount[]): Promise<SkillResult | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, credit);
+  const inChest = await byChest(left);
+  if (inChest !== null) return inChest;
   const unconfirmed: ItemCount[] = [];
   let sure = true;
   for (const { item, count } of left) {
     // The partner may end the trade while an item is on its way: the next item stays in the bag.
     if (back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: nothing ${left[0]?.item === item ? "" : "more "}given` };
     const before = shownOf(witness, item);
-    const { result, taken, settled, droppedAt } = await giveTo(context, partner, item, count);
+    const { result, taken, settled, droppedAt, others } = await giveTo(context, partner, item, count);
     if (result.status !== "done") {
       tellUnreachable(result, witness);
-      return result;
+      // The partner may have walked out of sight while I came: nothing of this item was tossed.
+      const inChestNow = result.status === "failed" ? await byChest(left.slice(left.findIndex((l) => l.item === item))) : null;
+      return inChestNow ?? result;
     }
     const seen = Math.min(count, taken ?? 0);
     // A runtime that names no recipient says nothing; for a player that stays a credit, for a partner of this brain it is a toss to confirm.
@@ -188,17 +205,19 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     }
     // Nothing came back and no packet showed all taken: a partner of this brain says in its own record, a player is believed.
     const shown = await partnerShows(context, witness, back, { item, seen, unseen: count - seen, before });
-    if (shown === null) {
+    if (shown === null && (others ?? []).length === 0) {
       witness?.log?.(`trade: ${partner}'s record of the trade cannot be read; the toss of ${item} counts as for a player`);
       credit?.({ item, count });
       unconfirmed.push({ item, count });
       sure &&= settled;
       continue;
     }
-    if (seen + shown > 0) credit?.({ item, count: seen + shown });
+    // No record to read, but someone else was seen to pick the toss up: what the partner was not seen to take is not theirs.
+    const got = seen + (shown ?? 0);
+    if (got > 0) credit?.({ item, count: got });
     if (context.signal.aborted) return { status: "stopped" };
-    if (back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: ${partner}'s record shows ${shown} of the ${count - seen} ${item} not seen taken` };
-    if (seen + shown < count) return notSeenTaken(partner, { item, count: count - seen - shown });
+    if (shown !== null && back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: ${partner}'s record shows ${shown} of the ${count - seen} ${item} not seen taken` };
+    if (got < count) return notSeenTaken(partner, { item, count: count - got }, others);
   }
   const doubt = sure ? "none of it came back" : "the server had not said whether they took it";
   return { status: "done", detail: `gave ${sideText(items)} to ${partner}${unconfirmed.length > 0 ? ` (${sideText(unconfirmed)} not confirmed taken: ${doubt})` : ""}` };
@@ -233,8 +252,8 @@ function sightingOutcomes(result: Readonly<Record<string, unknown>> | undefined)
   return Array.isArray(sightings) ? sightings.map((s) => String((s as { outcome?: unknown }).outcome)) : null;
 }
 
-const notSeenTaken = (partner: string, left: ItemCount): SkillResult =>
-  ({ status: "failed", detail: `${partner} has not got ${sideText([left])}: the toss was not seen taken`, reason: "not_taken" });
+const notSeenTaken = (partner: string, left: ItemCount, others: readonly string[] = []): SkillResult =>
+  ({ status: "failed", detail: `${partner} has not got ${sideText([left])}: ${others.length > 0 ? `${others.join(" and ")} picked up the toss` : "the toss was not seen taken"}`, reason: "not_taken" });
 
 const notTaken = (partner: string, left: ItemCount): SkillResult =>
   ({ status: "failed", detail: `${partner} did not take ${sideText([left])}`, reason: "not_taken" });
@@ -307,7 +326,8 @@ async function walkIfFarOrMoved(context: SkillContext, partner: string, openingD
   return there;
 }
 
-/** Runs one hand-off: a hand-over for each entry of my side (`credit` hears what the partner took), or `pick_up_items` around me for each entry of theirs. */
+/** Runs one hand-off: a hand-over for each entry of my side (`credit` hears what the partner took), `pick_up_items` around me for each entry of theirs, or a walk to my chest for what they left there. */
 export function runHandoff(context: SkillContext, h: Exclude<Handoff, { kind: "await" }>, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<SkillResult> {
+  if (h.kind === "fetch") return fetchLeft(context, h);
   return h.kind === "give" ? giveMySide(context, h.partner, h.items, credit, back, witness) : collectTheirSide(context, h.items);
 }

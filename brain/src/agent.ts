@@ -194,7 +194,7 @@ export class Agent {
       // A routine ends its own objective: the same as the model's own end.
       finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),
     };
-    this.decideHost = { options, stack: this.stack, memory: this.memory, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
+    this.decideHost = { options, stack: this.stack, memory: this.memory, relations: this.relations, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
       workExtras: (work, snapshot) => this.workExtras(work, snapshot), bodyAwayError: (error) => this.bodyAwayError(error) };
     this.runner = new StepRunner({
       options,
@@ -345,7 +345,7 @@ export class Agent {
 
   /**
    * Reacts to one incoming message. Returns once the reply is queued, not spoken, so "stop" is never stuck behind work.
-   * `heard`: the message as the inbox gave it; when its speaker has said something since, the reply is dropped unspoken
+   * `heard`: the message as the inbox gave it; when its speaker has said something since, see `replyFate`
    * (a "stop" still stops: only its line is dropped).
    */
   async handle(message: PlayerMessage, heard?: Heard): Promise<void> {
@@ -369,11 +369,11 @@ export class Agent {
     this.wake?.();
   }
 
-  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, which goes on top of the order it let through (the order's step is set aside and resumes). */
+  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, and the trade the order was to make, which go on top of the order (its step is set aside and resumes). */
   private takeHandoff(h: Handoff): void {
     const objective = { text: describeHandoff(h), requester: null, purpose: null, handoff: h };
-    const running = topWork(this.stack)?.objective.requester ?? null;
-    if (running !== null && !isGiveTo(h, running)) return this.queue(objective);
+    const { requester: running = null, errand } = topWork(this.stack)?.objective ?? {};
+    if (running !== null && !("partner" in h && h.partner === errand?.partner) && !isGiveTo(h, running)) return this.queue(objective);
     this.stack.at(-1)?.step?.abort();
     pushAbove(this.stack, newWork(objective));
     this.journalObjective("taken", objective);
@@ -479,7 +479,7 @@ export class Agent {
     if (work.situation === null && work.objective.requester === null && !(await this.guards.waitForGoalBudget())) return;
     if (this.stack.at(-1) !== work) return;
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "socialising") return socialiseStep(this.tradeHost, work);
-    if (work.situation === null && work.objective.requester === null && work.objective.purpose === "trading") return tradeStep(this.tradeHost, work);
+    if (work.situation === null && (work.objective.errand !== undefined || (work.objective.requester === null && work.objective.purpose === "trading"))) return tradeStep(this.tradeHost, work);
     let snapshot = await runtime.status();
     this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.situations.observe(snapshot);

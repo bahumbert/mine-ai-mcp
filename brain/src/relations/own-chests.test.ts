@@ -1,0 +1,143 @@
+// Trades that count on the bot's own chests (private ticket #27): what may be promised, what is said, and the fetch before the hand-over.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Body } from "../body.ts";
+import type { HeldStock } from "../gathering/chest-stock.ts";
+import type { TradeDecision } from "../mind.ts";
+import type { SkillContext } from "../skills.ts";
+import { FakeRuntime } from "../testing.ts";
+import { checkTradeDecision } from "./checks.ts";
+import { handoffOutcome, runHandoff } from "./handoff.ts";
+import { ownChestsLines, ownChestWith, readOwnStock, storedOf, withStored } from "./own-chests.ts";
+import { openOfferLine } from "./prompts.ts";
+import { TradeAsks, tradePlan } from "./trading.ts";
+import type { ItemCount } from "./types.ts";
+
+const chest = (x: number, items: readonly ItemCount[], over: { readonly placedBy?: string } = {}) => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: items.length, items, ...over });
+const row = (item: string, count: number, distance = 10): HeldStock => ({ x: distance, y: 64, z: 0, blockName: "chest", item, count, distance });
+
+/** Ayla at 0 64 0 with Theo two blocks away; a withdraw puts what it asked in the bag, and a walk moves her. */
+function atHome(containers: FakeRuntime["containers"], inventory: FakeRuntime["snapshot"]["inventory"] = []): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.walkOnNavigate = true;
+  runtime.containers = containers;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory, players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
+  runtime.succeedEffects.use_container = (input) => {
+    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, count);
+  };
+  return runtime;
+}
+const contextFor = (runtime: FakeRuntime, over: Partial<SkillContext> = {}): SkillContext => ({ runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, self: "Ayla", ...over });
+const inputs = (runtime: FakeRuntime, tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
+const give = (count: number) => ({ kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "oak_log", count }] }) as const;
+const due = { getBackMs: 60_000, stillDue: () => true };
+
+test("a chest 64 blocks away is near, one 65 blocks away is far; another bot's is neither", async () => {
+  const runtime = atHome([chest(64, [{ item: "oak_log", count: 5 }]), chest(65, [{ item: "coal", count: 7 }]), chest(3, [{ item: "diamond", count: 9 }], { placedBy: "Theo" })]);
+  const stock = await readOwnStock(runtime, "Ayla", runtime.snapshot);
+  assert.deepEqual([stock.near.map((r) => r.item), stock.far.map((r) => r.item)], [["oak_log"], ["coal"]]);
+});
+
+test("a failed read of the chests counts as no chest", async () => {
+  const runtime = atHome([]);
+  runtime.knownContainers = async () => { throw new Error("busy"); };
+  assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
+});
+
+test("the lines say near chests count as carried and far ones cannot be promised", () => {
+  const lines = ownChestsLines({ near: [row("oak_log", 5), row("oak_log", 4, 20)], far: [row("coal", 7, 300)] });
+  assert.match(lines, /within 64 blocks hold, as you last saw them: 9 oak_log\. In a trade these count as carried/u);
+  assert.match(lines, /farther away hold: 7 coal \(300 blocks away\)\. You can speak of these, but not promise them/u);
+  assert.equal(ownChestsLines({ near: [], far: [] }), "");
+});
+
+test("stock is summed over chests, and the nearest one is named", () => {
+  const rows = [row("oak_log", 5, 30), row("oak_log", 4, 20)];
+  assert.equal(storedOf(rows, "oak_log"), 9);
+  assert.equal(ownChestWith({ near: rows, far: [] }, "oak_log"), "in your own chest at 20 64 0");
+  assert.equal(ownChestWith({ near: rows, far: [] }, "coal"), null);
+  assert.deepEqual(withStored([{ name: "coal", count: 1 }], [row("oak_log", 5)]), [{ name: "coal", count: 1 }, { name: "oak_log", count: 5 }]);
+});
+
+const propose = (count: number): TradeDecision => ({ action: "propose", give: [{ item: "oak_log", count }], get: [{ item: "iron_ingot", count: 1 }], first: "me" });
+const check = (count: number, stored: readonly HeldStock[], inventory: FakeRuntime["snapshot"]["inventory"] = [{ name: "oak_log", count: 2 }]) =>
+  checkTradeDecision({ decision: propose(count), speaker: "Theo", snapshot: atHome([], inventory).snapshot, trades: [], maxOpenTrades: 3, reach: 32, stored });
+
+test("what the bag and the near chests hold together can be promised, one more cannot", () => {
+  assert.equal(check(7, [row("oak_log", 5)]), null);
+  assert.match(check(8, [row("oak_log", 5)]) ?? "", /you carry 2 oak_log and have 5 in your own chests near, not 8/u);
+  assert.match(check(3, []) ?? "", /you carry 2 oak_log, not 3/u);
+});
+
+test("a give from the chest needs a free slot to fetch it into", () => {
+  const filled = (slots: number) => Array.from({ length: slots }, () => ({ name: "dirt", count: 64 }));
+  assert.equal(check(5, [row("oak_log", 5)], filled(35)), null, "one free slot, emptied again by the give");
+  assert.match(check(5, [row("oak_log", 5)], filled(36)) ?? "", /no room in your inventory to fetch what you give from your chest: it needs 1 free slots and you have 0/u);
+});
+
+test("an offer the near chests can pay is not called short", () => {
+  const offer = { give: [{ item: "iron_ingot", count: 1 }], get: [{ item: "oak_log", count: 7 }], first: "me" as const };
+  const bag = [{ name: "oak_log", count: 2 }];
+  assert.doesNotMatch(openOfferLine("Theo", offer, bag, [row("oak_log", 5)]), /cannot accept/u);
+  assert.match(openOfferLine("Theo", offer, bag, [row("oak_log", 4)]), /You carry only 2 oak_log and have 4 in your own chests near: you cannot accept/u);
+});
+
+test("an item it has in its own chest is not traded for, and can be offered to one who needs it", () => {
+  const { snapshot } = atHome([]);
+  const stock = { near: [row("oak_log", 5)], far: [] };
+  const plan = (heard: Parameters<typeof tradePlan>[6]) => tradePlan("trade Theo for oak logs", [], ["Theo"], new TradeAsks(), snapshot, 0, heard);
+  assert.deepEqual(plan({ inReach: ["Theo"], heard: [], stock }), { failed: "already have oak_log (in your own chest at 10 64 0: get_items takes it)" });
+  assert.deepEqual(plan({ inReach: ["Theo"], heard: [{ partner: "Theo", item: "oak_log", carried: 5, saidAt: 0 }], stock }), { want: [], partner: "Theo", offer: ["oak_log"] });
+  assert.deepEqual(plan({ inReach: ["Theo"], heard: [] }), { want: ["oak_log"], partner: "Theo" }, "no chest: asked for as before");
+});
+
+test("a give fetches what the bag lacks from its own chest, then hands it over", async () => {
+  const runtime = atHome([chest(10, [{ item: "oak_log", count: 5 }])], [{ name: "oak_log", count: 2 }]);
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), give(6), undefined, due));
+  assert.equal(ended.outcome, "done", ended.detail);
+  assert.deepEqual(inputs(runtime, "use_container"), [{ operation: "withdraw", x: 10, y: 64, z: 0, items: [{ item_name: "oak_log", count: 4 }] }], "only what is short");
+  assert.equal(inputs(runtime, "drop_item").length, 1);
+  assert.deepEqual(inputs(runtime, "collect_block"), [], "nothing gathered");
+});
+
+test("a partner out of sight at the chest: it walks back to where it stood", async () => {
+  const runtime = atHome([chest(60, [{ item: "oak_log", count: 5 }])]);
+  const taken = runtime.succeedEffects.use_container!;
+  const players = runtime.snapshot.players;
+  runtime.succeedEffects.use_container = (input) => { taken(input); runtime.snapshot = { ...runtime.snapshot, position: { x: 60, y: 64, z: 0 }, players: [] }; };
+  runtime.succeedEffects.navigate = () => { runtime.snapshot = { ...runtime.snapshot, players }; };
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), give(5), undefined, due));
+  assert.equal(ended.outcome, "done", ended.detail);
+  assert.match(JSON.stringify(inputs(runtime, "navigate")[0]), /"x":0,"y":64,"z":0/u);
+});
+
+test("another bot's chest and a chest too far are never opened for a give", async () => {
+  for (const container of [chest(10, [{ item: "oak_log", count: 5 }], { placedBy: "Theo" }), chest(65, [{ item: "oak_log", count: 5 }])]) {
+    const runtime = atHome([container]);
+    runtime.failures.collect_block = "[NOT_FOUND] no oak_log within reach";
+    const ended = handoffOutcome(await runHandoff(contextFor(runtime), give(5), undefined, due));
+    assert.equal(ended.outcome, "items_gone");
+    assert.deepEqual(inputs(runtime, "use_container"), []);
+    assert.deepEqual(inputs(runtime, "drop_item"), []);
+  }
+});
+
+test("a chest that turns out empty: the rest is fetched as before, and nothing is handed over when that fails too", async () => {
+  const runtime = atHome([chest(10, [{ item: "oak_log", count: 5 }])]);
+  runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_FAILED] Could not withdraw: the chest holds none now" };
+  runtime.failures.collect_block = "[NOT_FOUND] no oak_log within reach";
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), give(5), undefined, due));
+  assert.equal(ended.outcome, "items_gone");
+  assert.ok(inputs(runtime, "collect_block").length > 0, "gathering was tried for the rest");
+  assert.deepEqual(inputs(runtime, "drop_item"), []);
+});
+
+test("a stop during the chest walk ends the give with nothing handed over", async () => {
+  const runtime = atHome([chest(10, [{ item: "oak_log", count: 5 }])]);
+  const stop = new AbortController();
+  runtime.succeedEffects.use_container = () => stop.abort();
+  const result = await runHandoff(contextFor(runtime, { signal: stop.signal }), give(5), undefined, due);
+  assert.equal(handoffOutcome(result).outcome, "dropped");
+  assert.deepEqual(inputs(runtime, "drop_item"), []);
+});

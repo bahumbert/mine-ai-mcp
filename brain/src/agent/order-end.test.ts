@@ -14,7 +14,7 @@ import { applyBuilds, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import { ScriptedModel, scriptedMind } from "../testing-model.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import { clockUntil, journaledAgent, onClock, say, type Scope } from "./agent-fixtures.test.ts";
-import { askOrderCheck, orderCheckDue, type OrderEndHost } from "./order-end.ts";
+import { askOrderCheck, orderCheckDue, type OrderEndHost, partLeft } from "./order-end.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { newWork, type Work } from "./work.ts";
 
@@ -54,7 +54,7 @@ test("a check that says it goes on gives the work call a fresh status, and the m
   const runtime = new FakeRuntime();
   const { agent, events, chat, action, check } = checkedAgent(scope, runtime);
   chat.reply({ say: "On it.", route: "act", request: "collect 2 dirt" }, { say: "Got it!" });
-  action.reply(DIRT, { done: "collected 2 dirt, and more" });
+  action.reply(DIRT, { done: "collected 2 dirt" }, { done: "collected 2 dirt, and more" });
   const release = check.hold();
   check.reply({ finished: false });
   await clock.settle(agent.handle(say("Steve", "get me 2 dirt")), 10_000);
@@ -63,10 +63,36 @@ test("a check that says it goes on gives the work call a fresh status, and the m
   release();
   await clockUntil(clock, () => finishedEvents(events).length === 1);
   assert.equal(check.requests.length, 1);
-  assert.equal(finishedEvents(events)[0]?.detail, "collected 2 dirt, and more");
-  assert.equal(action.requests.length, 2);
+  assert.equal(finishedEvents(events)[0]?.detail, "collected 2 dirt, and more", "the first done goes back, the second is taken");
+  assert.equal(action.requests.length, 3);
   assert.match(action.requests[1]?.[1]?.content ?? "", /health 11\/20/u, "the work call reads the status taken after the check");
   assert.match(action.requests[0]?.[1]?.content ?? "", /health 20\/20/u);
+}));
+
+// Live 2026-12-19 (order-names, journal seq 208): "give Steve 2 oak_log" was given to Tom, the check said three times that it
+// goes on, and the model's own "I've finished the task for Tom" ended the order done, Steve with nothing.
+test("the model's own done against the check's goes-on is sent back with the order, and the step it then takes does the part left", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  const { agent, events, chat, action, check } = checkedAgent(scope, runtime);
+  chat.reply({ say: "On it.", route: "act", request: "collect 2 dirt and 3 sand" }, { say: "Got it!" });
+  action.reply(DIRT, { done: "finished the task" }, { step: { skill: "collect_block", block: "sand", count: 3 } });
+  check.reply({ finished: false }, { finished: true });
+  await clock.settle(agent.handle(say("Steve", "get me 2 dirt and 3 sand")), 10_000);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.match(action.requests[2]?.at(-1)?.content ?? "", /The order "collect 2 dirt and 3 sand" is not done yet/u);
+  assert.deepEqual(events.flatMap((event) => event.kind === "step" ? [event.step] : []), ["collect 2 dirt", "collect 3 sand"]);
+  assert.deepEqual(finishedEvents(events).map(({ outcome, detail }) => [outcome, detail]), [["done", "collect 3 sand; collect 2 dirt"]]);
+}));
+
+test("a part that cannot be done: the model gives the order up after the send-back, and it ends partly done with the reason", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  const { agent, events, chat, action, check } = checkedAgent(scope, runtime);
+  chat.reply({ say: "On it.", route: "act", request: "collect 2 dirt and 3 sand" }, { say: "No sand here." });
+  action.reply(DIRT, { done: "finished the task" }, { give_up: "there is no sand" });
+  check.reply({ finished: false });
+  await clock.settle(agent.handle(say("Steve", "get me 2 dirt and 3 sand")), 10_000);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.deepEqual(finishedEvents(events).map(({ outcome, detail }) => [outcome, detail]), [["partly", "there is no sand"]]);
 }));
 
 test("three bad check replies are logged and the work call follows, the check not asked again for that step", onClock(async (clock, scope) => {
@@ -207,7 +233,7 @@ test("a low-health choice raised on top while the check is held, then the check'
   using _timers = clock.install();
   const { h, tiers, check } = situationHarness(clock);
   const work = ordinary(h, "Steve");
-  tiers.action.reply(FETCH, HOME, { done: "the work model ended it" });
+  tiers.action.reply(FETCH, HOME, { done: "sent back once" }, { done: "the work model ended it" });
   const release = check.hold();
   // The held call says finished; asked again once the choice is over, the check says it goes on: only the model's own done ends the order.
   check.reply({ finished: true }, { finished: false });
@@ -280,6 +306,32 @@ test("after a goes-on the same step is not asked again and a new done step is; a
   assert.deepEqual(await askOrderCheck(finished.host, finished.work, new AbortController().signal), { kind: "done", summary: "collect 2 dirt" });
   assert.equal(orderCheckDue(finished.host, finished.work), true, "the order may be set aside: asked again");
   assert.ok(finished.logs.some((line) => line === 'order check on "collect 2 dirt": finished'));
+});
+
+test("a part is known left after a goes-on until a later step ends done, or while an earlier step goes on; never for a failed check or an own objective", async () => {
+  const signal = new AbortController().signal;
+  const h = stubHost(async () => ({ finished: false }));
+  assert.equal(partLeft(h.work), false, "not asked yet");
+  await askOrderCheck(h.host, h.work, signal);
+  assert.equal(partLeft(h.work), true);
+  h.work.steps.push({ ...done, outcome: "failed" }, { ...done, outcome: "interrupted" });
+  assert.equal(partLeft(h.work), true, "a step that did not end done did no part");
+  h.work.steps.push({ ...done, unconfirmed: true });
+  assert.equal(partLeft(h.work), false, "a later step ended done: the answer is old");
+
+  const bad = stubHost(badReply);
+  await askOrderCheck(bad.host, bad.work, signal);
+  assert.equal(partLeft(bad.work), false, "no answer is no goes-on");
+
+  const staged = newWork(order);
+  staged.steps.push({ ...done, step: "build a house", goesOn: "stage 3 of 4" }, done);
+  assert.equal(partLeft(staged), true, "a stage is left, and the check is not asked");
+  staged.steps.pop();
+  assert.equal(partLeft(staged), false, "the last step goes on: `doneAfterPartSendBack` has it");
+  staged.steps.push(done);
+  const own = newWork({ ...order, requester: null });
+  own.steps.push(...staged.steps);
+  assert.equal(partLeft(own), false, "an own objective");
 });
 
 test("another work on top during the call: nothing is decided or marked, and the check is due again", async () => {

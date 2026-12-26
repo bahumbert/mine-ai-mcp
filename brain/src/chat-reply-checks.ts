@@ -1,6 +1,11 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
+import { parseActivity } from "./activities.ts";
+import { orderCapSendBack } from "./chat-limit-notes.ts";
+import { namesWord } from "./chat-addressing.ts";
 import type { ChatInput, MessageType, Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
+import { itemsNamed } from "./relations/item-ids.ts";
+import { otherPartner } from "./relations/prompts.ts";
 
 // The refusal `ask` counts: each check throws it under its own reason id, the one the call's record and the run analyses read.
 export { SendBack };
@@ -66,6 +71,65 @@ export class ListenerHold {
     throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, ${this.line.callsHer
       ? "but the message calls you by name: it speaks to you, about whoever else it names"
       : `which is not you: "route" must be "ignore"`}`, "spoken-to-not-you");
+  }
+}
+
+/**
+ * Why an order taken on with no "trade" may lack its terms, else null: the model reads it as trading (ticket #27: 4 of 27
+ * orders to go and trade with someone), or its request names another player and two kinds of item (live t28a: "offer Ayla
+ * 1 iron for 4 oak logs", its work read as none, was carried out as a gift). Whether it is a swap stays the model's word.
+ */
+function missingTerms(reply: { readonly work: string; readonly request: string }, { message, persona, snapshot }: ChatInput): string | null {
+  const add = `add "trade" with what you give, what you get and "with" the name of who you swap with`;
+  if (parseActivity(reply.work) === "trading") return `you take on a swap ("work" is trading) but give no "trade": ${add}; if nothing is asked back it is no swap, so "work" is another kind or "none"`;
+  const known = [message.username, persona.username].map((name) => name.toLowerCase());
+  const other = snapshot.players.find(({ username }) => !known.includes(username.toLowerCase()) && namesWord(reply.request, username));
+  const items = other === undefined ? [] : itemsNamed(reply.request);
+  return other === undefined || items.length < 2 ? null : `your "request" names ${other.username} with ${items.join(" and ")} but there is no "trade": if one is asked for the other, it is a swap, so ${add}; if not, send the same reply again`;
+}
+
+/** What is wrong with the swap of an order taken on, else null: its terms are missing, or it is with a name nobody online has. */
+function faultySwap(reply: { readonly work: string; readonly request: string; readonly trade?: unknown }, input: ChatInput): string | null {
+  if (reply.trade === undefined) return missingTerms(reply, input);
+  const partner = otherPartner(reply.trade, input);
+  return partner === null || partner.here ? null : `your "trade" is "with" ${JSON.stringify(partner.name)}, but no player of that name is here: write the name of the player you swap with as the game spells it, or answer "talk" and ask who they mean`;
+}
+
+/**
+ * Holds a reply to the requests the character does not take from this speaker: each reason goes back once per line. A
+ * trade is no order: the trade path decides it.
+ */
+export class RequestHold {
+  private readonly sent = new Set<"turned down" | "at the cap" | "faulty swap">();
+
+  constructor(private readonly input: ChatInput) {}
+
+  /**
+   * True when the reply still takes on a request the roll turned down after being told so: its "say" is then a promise
+   * nobody keeps (live t27i, 2026-12-22: "You got it, boss!", then nothing) and must not be spoken; the agent refuses
+   * the order. Throws {@link SendBack} the first time, and once for the cap on open requests (spec
+   * 2026-11-18-chat-flood-bounds D4).
+   */
+  check(reply: { readonly route: Route; readonly work: string; readonly request: string; readonly trade?: unknown }, carriesTrade: boolean): boolean {
+    const { route } = reply;
+    const { relations, speakerOrders, message } = this.input;
+    // A stop never waits for a second answer, also when it carries a request (live t27j: the stop's own words): the agent refuses that request.
+    if (relations?.refuses === true && !carriesTrade && (route === "act" || route === "later")) {
+      if (this.sent.has("turned down")) return true;
+      this.sent.add("turned down");
+      throw new SendBack(`"${route}" is not open to you: you don't feel like doing what ${message.username} asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words`, "order-turned-down");
+    }
+    if (relations?.tradeOn === true && (route === "act" || route === "later") && !this.sent.has("faulty swap")) {
+      const fault = faultySwap(reply, this.input);
+      if (fault !== null) {
+        this.sent.add("faulty swap");
+        throw new SendBack(fault, "faulty-swap");
+      }
+    }
+    const atCap = this.sent.has("at the cap") ? null : orderCapSendBack(route, carriesTrade, speakerOrders, message.username);
+    if (atCap === null) return false;
+    this.sent.add("at the cap");
+    throw new SendBack(atCap, "order-cap");
   }
 }
 

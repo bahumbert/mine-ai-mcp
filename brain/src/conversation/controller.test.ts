@@ -25,9 +25,9 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
     ...(options.localized !== undefined && { localized: options.localized }), random: () => draw.value, now: () => clock.now, wallNow: () => clock.now + clock.wallOffset,
     speak: async (text, to, whisperTo, shout) => { spoken.push({ text, to, whisperTo, shout }); await options.sent; },
     journal: (event) => journal.push(event), memorize: (memory) => memories.push(memory), log: (line) => logs.push(line),
-    history: () => options.history ?? [],
+    history: () => options.history ?? [], isAgent: (name) => name !== "Kev",
   });
-  const snapshotWith = (players: BotSnapshot["players"]): BotSnapshot => ({ ...new FakeRuntime().snapshot, position: { x: 0, y: 64, z: 0 }, players });
+  const snapshotWith= (players: BotSnapshot["players"]): BotSnapshot => ({ ...new FakeRuntime().snapshot, position: { x: 0, y: 64, z: 0 }, players });
   const theoAt = (blocks: number) => snapshotWith([{ username: "Theo", position: { x: blocks, y: 64, z: 0 } }]);
   const facts = (snapshot: BotSnapshot) => ({ snapshot, activity: "idle", lately: [], lastFailed: null, busy: false });
   return { chat, controller, clock, spoken, journal, memories, logs, budget, draw, snapshotWith, theoAt, facts };
@@ -170,6 +170,75 @@ test("after the cap, her next line ends it as cap", () => {
   t.controller.said(false);
   assert.equal(t.controller.current, null);
   assert.equal(t.journal.at(-1)?.reason, "cap");
+});
+
+/** A talk with `partner` (opened by their line) that Ayla has just ended with her goodbye. */
+function afterGoodbye(partner = "Theo") {
+  const t = setup({ modelFree: () => false });
+  t.controller.heard(partner, "Ayla, hi", ["Ayla"], "chat");
+  t.controller.said(true);
+  assert.equal(t.controller.current, null);
+  return t;
+}
+
+test("another bot's goodbye in answer to hers opens no new talk; their next line does", () => {
+  const t = afterGoodbye();
+  t.clock.now += 6_000;
+  t.controller.heard("theo", "Goodbye Ayla!", ["Ayla"], "chat");
+  assert.equal(t.controller.current, null, "the answer to her goodbye is the last word, whatever the name's case");
+  t.clock.now += 6_000;
+  t.controller.heard("Theo", "Ayla, wait, I found iron", ["Ayla"], "chat");
+  assert.equal(t.controller.isMember("Theo"), true, "one line only is left without an answer");
+});
+
+test("the last word belongs to the ended talk for silenceSeconds, no longer", () => {
+  for (const [after, opens] of [[59_999, false], [60_000, true]] as const) {
+    const t = afterGoodbye();
+    t.clock.now += after;
+    t.controller.heard("Theo", "Ayla, hi again", ["Ayla"], "chat");
+    assert.equal(t.controller.current !== null, opens, `${after} ms after her goodbye`);
+  }
+});
+
+test("a player's line after her goodbye, and a bot that was not in the talk, open a talk at once", () => {
+  const player = afterGoodbye("Kev");
+  player.controller.heard("Kev", "Ayla, bye!", ["Ayla"], "chat");
+  assert.equal(player.controller.current?.opener, "Kev");
+  const other = afterGoodbye();
+  other.controller.heard("Bruno", "Ayla, got a minute?", ["Ayla"], "chat");
+  assert.equal(other.controller.current?.opener, "Bruno");
+});
+
+test("each bot of a group talk has its own last word, and the cap's goodbye leaves one too", () => {
+  const group = setup({ modelFree: () => false });
+  group.controller.heard("Theo", "Ayla and Bruno, hi", ["Ayla", "Bruno"], "chat");
+  group.controller.said(true);
+  group.controller.heard("Theo", "Bye Ayla", ["Ayla"], "chat");
+  group.controller.heard("Bruno", "Bye Ayla", ["Ayla"], "chat");
+  assert.equal(group.controller.current, null);
+
+  const capped = setup({ modelFree: () => false });
+  for (let line = 0; line < 24; line += 1) capped.controller.heard("Theo", "Ayla, and", ["Ayla"], "chat");
+  capped.controller.said(false);
+  assert.equal(capped.journal.at(-1)?.reason, "cap");
+  capped.controller.heard("Theo", "Bye Ayla", ["Ayla"], "chat");
+  assert.equal(capped.controller.current, null);
+});
+
+test("a talk that ended without a spoken goodbye, or a new talk since, leaves no last word", () => {
+  for (const reason of ["taken_over", "goodbye"] as const) {
+    const silent = setup({ modelFree: () => false });
+    silent.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+    silent.controller.end(reason);
+    silent.controller.heard("Theo", "Ayla, are you there?", ["Ayla"], "chat");
+    assert.equal(silent.controller.current?.opener, "Theo", `ended ${reason} without a word`);
+  }
+
+  const since = afterGoodbye();
+  since.controller.heard("Bruno", "Ayla and Theo, come", ["Ayla", "Theo"], "chat");
+  since.controller.end("taken_over");
+  since.controller.heard("Theo", "Ayla, what now?", ["Ayla"], "chat");
+  assert.equal(since.controller.current?.opener, "Theo", "the last word was the earlier talk's");
 });
 
 test("tick ends out_of_range after 20 s alone", async () => {
@@ -428,6 +497,21 @@ test("two controllers: an opening line that names the other reaches it (Theo ope
   assert.equal(p.ayla.budget.active, 0);
   assert.equal(p.theo.budget.active, 1);
   assert.equal(p.ayla.controller.current?.opener, "Theo");
+});
+
+test("an opening that takes over is said in place of a talk going on with them, or one their line opened meanwhile (live t28a: the terms were never said)", async () => {
+  const t = setup();
+  t.controller.heard("Theo", "Ayla, you are kind", ["Ayla"], "chat");
+  t.chat.reply({ gist: "Thanks." }, OPEN);
+  assert.equal(await t.controller.openSocial("Theo", THEO_NEAR.position, { ...t.facts(t.theoAt(3)), takesOver: true }, signal), true);
+  assert.deepEqual([t.spoken.length, t.controller.current?.opener, t.budget.active], [1, "Ayla", 1]);
+
+  const p = pair(true);
+  const opening = p.ayla.controller.openSocial("Theo", { x: 3, y: 64, z: 0 }, { ...p.facts("Theo"), takesOver: true }, signal);
+  p.ayla.controller.heard("Theo", "Ayla, you are kind", ["Ayla"], "chat");
+  p.ayla.release();
+  assert.equal(await opening, true, "heard while her call was pending: hers is said all the same");
+  assert.deepEqual([p.ayla.controller.current?.opener, p.ayla.budget.active], ["Ayla", 1]);
 });
 
 test("two controllers: both openings resolve before either line is heard, one opener is left", async () => {

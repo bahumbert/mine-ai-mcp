@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
-import { testPersona, testScoring } from "../testing.ts";
+import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
 import { openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeInstructions } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
@@ -128,6 +128,20 @@ test("relationReplyFields reads the trade, the ask and the answered request when
     asksWhat: "bread",
     myRequest: { n: 1, answer: "agreed" },
   });
+});
+
+test("a trade \"with\" another player of the game is an errand of an order, never a trade with the speaker", () => {
+  const players = [{ username: "Steve", position: null }, { username: "Theo", position: null }];
+  const input = { ...tradingOn, message: { username: "Steve", channel: "chat" as const, message: "", addressed: true }, persona: testPersona(), snapshot: { ...new FakeRuntime().snapshot, players } };
+  const sides = { give: [{ item: "oak_log", count: 8 }], get: [{ item: "iron_ingot", count: 2 }], first: "me" as const };
+  const read = (partner: string, route: string, trade: Record<string, unknown> = {}) => relationReplyFields(input, { route, trade: { action: "propose", ...sides, with: partner, ...trade } });
+  assert.deepEqual(read("theo", "act"), { errand: { partner: "Theo", ...sides } });
+  assert.deepEqual(read("Theo", "later"), { errand: { partner: "Theo", ...sides } });
+  assert.deepEqual(read("Theo", "talk"), {}, "only talked about: nobody's trade");
+  assert.deepEqual(read("Theo", "act", { get: [] }), {}, "a gift is a plain order");
+  assert.deepEqual(read("Theo", "act", { action: "accept" }), {});
+  assert.deepEqual(read("Thoe", "act"), {}, "nobody of that name is here: not the speaker's trade either");
+  for (const own of ["Steve", "STEVE", "Ayla", ""]) assert.deepEqual(read(own, "act"), { trade: { action: "propose", ...sides } }, own);
 });
 
 test("relationReplyFields reads no request answer when no request was shown, and drops malformed fields", () => {

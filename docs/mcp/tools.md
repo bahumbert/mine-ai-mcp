@@ -1371,7 +1371,10 @@ With `to_player`, the bot walks up to the player and tosses only once they have 
 10 ticks of world age (a tossed item can be taken only after its pickup delay, so a walking player is elsewhere by then);
 a player who walks beyond 2 blocks is walked up to again. The walks and the wait share 10 s of wall clock: a player who
 does not stand still in that time fails the call with `[DROP_RECIPIENT_MOVING]`, nothing tossed, and the next call can
-hand over again once they stop. The other codes of a hand-over are `[DROP_PLAYER_NOT_FOUND]`, `[DROP_PLAYER_UNREACHABLE]`
+hand over again once they stop. A tossed item goes to whoever reaches it first, so the bot tosses from a side of the player
+where no other player can pick it up, short of them when that is needed; with no such side the call fails with
+`[DROP_RECIPIENT_CROWDED]`, naming who stands too close, nothing tossed. `recipient.takenByOthers` names other players who
+picked up some of a toss all the same. The other codes of a hand-over are `[DROP_PLAYER_NOT_FOUND]`, `[DROP_PLAYER_UNREACHABLE]`
 and `[DROP_PLAYER_LEFT]`.
 After a toss on the ground or to a player, the bot walks a few blocks off so it does not pick the items back up: at most
 12 blocks of path or 5 s of wall clock for all its sides (the step back from a hole shares the same limit); a toss

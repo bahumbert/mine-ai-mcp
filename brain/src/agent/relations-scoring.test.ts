@@ -246,7 +246,7 @@ test("an objective drawn from a heard need opens a talk with that partner", onCl
   planner.reply({ objective: "offer Theo some bread", for: "trading" });
   chat.reply({ open: true, to: ["Theo"], topic: "bread", length: "short", say: "Theo, I heard you need bread: want some?" });
   await clockUntil(clock, () => planner.requests.length >= 1);
-  assert.match(JSON.stringify(planner.requests[0]), /Theo said 1 min ago they need bread; you carry 10: you could offer it for something you want/u);
+  assert.match(JSON.stringify(planner.requests[0]), /Theo said 1 min ago they need bread; you have 10: you could offer it for something you want/u);
   await clockUntil(clock, () => agent.conversation?.kind === "social");
   assert.match(JSON.stringify(chat.requests[0]), /offer them your bread: they said they need it/u);
 }));
@@ -276,7 +276,7 @@ test("a partner beyond the seek reach is not drawn", onClock(async (clock, t) =>
 
 test("an order to trade from an agent 50 blocks away is still refused: the agreement reach stays 32 though the seek reach is 64", onClock(async (clock, t) => {
   const { events, logs, agent, chat } = chatFromFarAgent(t, 50);
-  chat.reply(ORDER);
+  chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);
   assert.deepEqual(takenObjectives(events), []);

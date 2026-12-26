@@ -404,9 +404,11 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The join of main with the persona review track (the track's shorter init-prompt texts; plan 2026-12-22-persona-fourth-cut-a2
 // Task 1) moved the edge down 5 tokens, from 10411 to 10406 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
 // budget stays 10411.
-const DEATH_TRIP_FACTS_EDGE = 10406;
+// The `give_item` field `in_return` (ticket #27) is 47 characters longer and moved the edge up 14 tokens, from 10406 to 10420;
+// the budget is 10425, 14 more than before the field.
+const DEATH_TRIP_FACTS_EDGE = 10420;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10411);
+  assert.equal(PROMPT_BUDGET.work, 10425);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

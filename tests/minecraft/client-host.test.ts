@@ -11,6 +11,7 @@ import { CLIENT_BOOTED_MESSAGE } from "./client-boot-marker.ts";
 import { createFakeBot, createFakeClock, listenerCounts } from "../../src/test-support/fake-bot/index.ts";
 import { arenaFrame, ZERO_ARENA } from "./arena/frame.ts";
 import type { NodeClientSession } from "mine-labs/client";
+import { SqlBotData, type SqlBotDataOptions } from "../../src/bot-data/index.ts";
 import { columnRevision } from "../../src/world/column-changes.ts";
 import { observeResidualTerminal } from "./drivers/residual-terminal.ts";
 import { createTerminalEvidence } from "../../node_modules/mine-labs/src/trial/terminal-evidence.ts";
@@ -293,7 +294,9 @@ for (const rate of [20, 10]) {
     }
   });
 
-  test(`host records in-flight container output but never delivers it to a schema at ${rate} tps`, async () => {
+  test(`host records in-flight container output but never delivers it to a schema at ${rate} tps`, async (t) => {
+    // The persistent store on this thread: its worker answers in real time, which the fake clock runs past. The subject is what is recorded, not the worker.
+    const opened = t.mock.method(SqlBotData, "open", async (options: SqlBotDataOptions) => SqlBotData.create(options));
     const f = transportRig(rate);
     using _timers = f.clock.install();
     const baseline = await transportBaseline(f);
@@ -313,6 +316,7 @@ for (const rate of [20, 10]) {
     };
     try {
       const answer = await f.clock.settle(runWithRuntime({ run }, f.bot, f.session, arenaFrame(ZERO_ARENA)), 60_000);
+      assert.equal(opened.mock.callCount(), 1, "the host's store is the one opened here");
       assert.ok(clicks >= 1, "the real action reached the server seam (cursor rescue may also click)");
       assert.equal(delivered, false, "post-call guard prevents the unguarded sibling parse");
       assert.equal(answer.status, "failed");

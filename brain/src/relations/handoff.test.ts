@@ -607,6 +607,15 @@ test("a drop refused because the recipient is moving ends busy, not failed", asy
   assert.match(ended.detail, /DROP_RECIPIENT_MOVING/u);
 });
 
+test("a drop refused because other players crowd the recipient ends busy: nothing was tossed, no try is counted", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  runtime.failures.drop_item = "[DROP_RECIPIENT_CROWDED] Lena stands so close to Theo that they could pick the items up first, and I reached no side where only Theo could; nothing was tossed. Hand over again once there is room around Theo.";
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 1 }] }));
+  assert.equal(ended.outcome, "busy");
+  assert.match(ended.detail, /DROP_RECIPIENT_CROWDED\] Lena/u);
+});
+
 test("a plain give_item step to a moving recipient returns the failed detail unchanged", async () => {
   const runtime = new FakeRuntime();
   near(runtime);
@@ -677,7 +686,7 @@ function tossNobodySawTaken() {
   runtime.failureResults.pick_up_items = { pickup: { observed: 0, sightings: [] } };
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: [{ name: "crafting_table", count: 1 }], players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
   runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "crafting_table", dropped: 1 }], recipient: { collected: false, collectedCount: 0, settled: true } });
-  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [] });
+  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], ownChest: async () => null, leftInChest: async () => undefined });
   board.post({ id: "t1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 1 }], get: table, first: "them", postedAt: 0 });
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [],

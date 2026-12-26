@@ -1811,6 +1811,49 @@ test("at the cap a reply carrying a trade or a stop with a request is not sent b
   assert.equal(stop.route, "stop");
 });
 
+/** Steve's line to a character whose roll turned his requests down (live t27i, 2026-12-22: "You got it, boss!", then nothing). */
+const turnedDown = (line: string) => ({ ...chatInput(line), relations: { block: "", tradeOn: true, refuses: true as const } });
+
+test("a yes to a request the roll turned down goes back, and the refusal is what is said", async () => {
+  const { chat, mind } = scriptedMind();
+  for (const route of ["act", "later"]) {
+    chat.reply({ spoken_to: ["Ayla"], say: "You got it, boss!", route, request: "collect 5 sand", starts_now: true }, { spoken_to: ["Ayla"], say: "Get it yourself.", route: "talk" });
+    const decision = await mind.chat({ ...turnedDown("Ayla, 5 sand please"), canWait: true }, signal);
+    assert.match(chat.requests.at(-1)?.at(-1)?.content ?? "", new RegExp(`^That was not valid \\("${route}" is not open to you: you don't feel like doing what Steve asks right now`, "u"));
+    assert.deepEqual([decision.route, decision.say], ["talk", "Get it yourself."]);
+  }
+  assert.equal(chat.requests.length, 4);
+});
+
+test("a yes repeated after it went back is not said: the agent refuses the order", async () => {
+  const { chat, mind } = scriptedMind();
+  const act = { spoken_to: ["Ayla"], say: "You got it, boss!", route: "act", request: "collect 5 sand", starts_now: true };
+  chat.reply(act, act);
+  const decision = await mind.chat(turnedDown("Ayla, 5 sand please"), signal);
+  assert.equal(chat.requests.length, 2, "sent back once");
+  assert.deepEqual([decision.route, decision.request, decision.say], ["act", "collect 5 sand", ""]);
+});
+
+test("a stop from a speaker the roll turned down never waits for a second answer, whatever its request says", async () => {
+  // Live t27j (2026-12-22): the model wrote "stop what you are doing" as the request of two plain stops, and both went back.
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: ["Ayla"], say: "Stopping.", type: "request", route: "stop", request: "stop what you are doing" });
+  const decision = await mind.chat(turnedDown("Ayla, stop what you are doing"), signal);
+  assert.equal(chat.requests.length, 1);
+  assert.deepEqual([decision.route, decision.say], ["stop", "Stopping."]);
+});
+
+test("a talk, a plain stop, a trade, and a request nobody turned down do not go back for the roll", async () => {
+  const { chat, mind } = scriptedMind();
+  const act = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 sand", starts_now: true };
+  chat.reply({ spoken_to: ["Ayla"], say: "No.", route: "talk" }, { spoken_to: ["Ayla"], say: "Fine.", route: "stop", request: "" }, { ...TALK, route: "act", request: "give Steve 5 oak_log", starts_now: true, trade: TRADE }, act);
+  await mind.chat(turnedDown("Ayla, 5 sand please"), signal);
+  await mind.chat(turnedDown("Ayla, stop"), signal);
+  await mind.chat(turnedDown("Ayla, 5 oak_log for bread?"), signal);
+  assert.equal((await mind.chat({ ...chatInput("Ayla, 5 sand please"), relations: { block: "", tradeOn: true } }, signal)).say, "On it.");
+  assert.equal(chat.requests.length, 4);
+});
+
 test("sumUpConversation returns the gist", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply({ gist: "Talked with Theo about the mine." });

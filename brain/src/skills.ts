@@ -18,7 +18,7 @@ import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
-import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
 import { combatStance } from "./skills/combat-stance.ts";
@@ -108,6 +108,8 @@ export interface SkillContext {
   readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
+  /** Told what a fetch took out of the character's own chests: it owned those already, so they are no gain of the order (`order-consent.ts`). */
+  readonly tookOwn?: (items: readonly ItemCount[]) => void;
   /**
    * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
    * `true` (a body stopped a build) and `{ now: true }` (a fact that asks something of a player) are narrated at once

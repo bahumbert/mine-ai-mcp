@@ -29,7 +29,7 @@ export interface OwnObjectiveHost {
   journalState(step: string | null): void;
   keepSettings(snapshot: BotSnapshot): Promise<BotSnapshot>;
   /** The goal draw with trading drawn only when a partner can be asked (`trade-work.ts`), told how many caring needs there are. */
-  draw(snapshot: BotSnapshot, caringNeeds: number): GoalDraw;
+  draw(snapshot: BotSnapshot, caringNeeds: number): Promise<GoalDraw>;
   /** What the goal tier is told of its relations; nothing when the character holds none. */
   relationsInput(): Pick<GoalInput, "relations">;
 }

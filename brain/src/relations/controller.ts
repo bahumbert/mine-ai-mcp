@@ -1,4 +1,5 @@
 // The per-agent trade controller: chat decisions become trades, payments are credited, deadlines run, hand-offs and judgments are asked for.
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { GistPartner, TradeDecision } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { manhattan } from "../conversation/state.ts";
@@ -15,12 +16,13 @@ import { type OwedItem, sideText } from "./items.ts";
 import { TradeLedgers } from "./ledgers.ts";
 import { boardPeerHandlers } from "./peer.ts";
 import { OwnProposals } from "./proposals.ts";
+import { LeftForMe, type Place } from "./partner-chest.ts";
 import { PartnerRecord } from "./partner-record.ts";
 import { relationsBlock } from "./prompts.ts";
 import { heldAwaits, heldOwed } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, settleOpenTrades } from "./trade-writes.ts";
-import { AGREED_STATES, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
+import { AGREED_STATES, agreesToOffer, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
 import { type Clocks, type GiveProgress, type ItemCount, MINUTE_MS, type Trade, type TradeState } from "./types.ts";
 import { awaitsTheirSide, collectViewOf, creditHostOf, leftToGive, owedBy, payBackLeftMs, type TradeEventName } from "./views.ts";
 
@@ -36,6 +38,8 @@ export class TradeController implements BoardPeer {
   private partners: ReadonlyMap<string, Position | null> = new Map();
   private readonly gives: GiveBook;
   private readonly queue: HandoffQueue;
+  /** What partners left in my chests, to fetch. */
+  private readonly leftForMe: LeftForMe;
   /** The earlier ledger, who stood near, and the collect fallback. */
   private readonly ledgers: TradeLedgers;
   /** My proposals: made, replaced, and agreed when paid or asked for. */
@@ -59,6 +63,7 @@ export class TradeController implements BoardPeer {
   constructor(private readonly deps: TradeControllerDeps) {
     this.gives = new GiveBook(deps.now, deps.wallNow, deps.settings.payBackMinutes * MINUTE_MS);
     this.queue = new HandoffQueue(this.gives, deps.now, deps.takeHandoff);
+    this.leftForMe = new LeftForMe(deps.now, deps.takeHandoff);
     this.ledgers = new TradeLedgers({ gives: this.gives, find: (id) => this.find(id), recordReceived: (trade) => this.recordStep(trade, "received") });
     this.proposals = new OwnProposals({
       self: deps.self, board: deps.board, book: deps.book, gives: this.gives, ledgers: this.ledgers, log: deps.log,
@@ -68,6 +73,7 @@ export class TradeController implements BoardPeer {
       self: deps.self, wallNow: deps.wallNow, log: deps.log,
       find: (id) => this.find(id), tracked: (step) => this.tracked(step), record: (t, event) => this.record(t, event), startAgreed: (t, partner) => startAgreed(this.host, t, partner, this.clocks()),
       waiting: (id) => this.queue.awaiting.has(id), comeTo: (id) => void this.cameDown.add(id),
+      ownChest: async (from) => await deps.ownChest?.(from) ?? null, received: (t) => this.recordStep(t, "received"), toFetch: (id, chest, items) => this.leftForMe.add(id, chest, items),
     });
     this.shown = new PartnerRecord({ book: deps.book, board: deps.board, gives: this.gives, log: deps.log, find: (id) => this.find(id), givePending: (id) => this.queue.givePending(id) || this.running_.has(id), heldWindow: () => this.heldWindow(), giveIfCovered: (t, partner) => giveIfCovered(this.host, t, partner) });
     this.host = {
@@ -85,6 +91,8 @@ export class TradeController implements BoardPeer {
   partnerEnded(tradeId: string, by: string, why: TradeEndWhy): Promise<void> { return this.peer.partnerEnded(tradeId, by, why); }
   receivedFor(tradeId: string): readonly ItemCount[] | null { return this.peer.receivedFor(tradeId); }
   cannotReach(tradeId: string, by: string): Promise<void> { return this.peer.cannotReach(tradeId, by); }
+  ownChest(from: Place): Promise<Position | null> { return this.peer.ownChest(from); }
+  leftInChest(tradeId: string, by: string, at: Position, items: readonly ItemCount[]): Promise<void> { return this.peer.leftInChest(tradeId, by, at, items); }
 
   /** An agreed trade I ended or broke: the partner bot of this brain is told, so its record ends the same trade. A proposal is answered through the board's offer instead. */
   private tellEnd(trade: Trade, why: TradeEndWhy): void {
@@ -92,8 +100,8 @@ export class TradeController implements BoardPeer {
   }
 
   /** Null when a propose or accept can become a trade, else the reason that is sent back to the chat tier once. */
-  checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot): string | null {
-    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
+  checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot, stored: readonly HeldStock[] = []): string | null {
+    return checkTradeDecision({ stored, decision: this.termsWith(d, speaker), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
   }
 
   /**
@@ -101,16 +109,32 @@ export class TradeController implements BoardPeer {
    * The speaker's agreed trades always count. The trade done just before the line was heard (`heardAt`) counts too, also after a refusal (its giver no longer holds the items),
    * but only with nothing open or offered by the speaker, as `onDecision` ignores a repeat: an accept of my own proposal agrees it.
    * `afterRefusal` (the checks refused the reply's trade): a trade of another partner counts too when the speaker has no trade or offer with me either way.
+   * An accept of a bot's line heard after the end counts too (`isLateTalk`).
    */
   restatement(d: TradeDecision, speaker: string, o: { readonly afterRefusal: boolean; readonly heardAt?: number }): Trade | undefined {
     const nothingOpen = this.openWith(speaker) === undefined && this.offerFromPartner(speaker) === undefined;
     const others = o.afterRefusal && nothingOpen && this.deps.board?.offerFrom(this.deps.self, speaker) === undefined;
-    return restatedTrade(this.deps.book.trades(), d, speaker, { others, done: nothingOpen, now: this.clocks().wallNow, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
+    return restatedTrade(this.deps.book.trades(), d, speaker, { others, done: nothingOpen, now: this.clocks().wallNow, lateTalk: this.isLateTalk(d, speaker), ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
+  }
+
+  /**
+   * Whether an accept, with no offer of the speaker open, answers late talk about a trade just done when there is one: the speaker
+   * is a bot of this brain, whose new swap comes as an offer on the board, while its line ("I'm handing over the bread now!") answers
+   * an older one; my model then writes the done trade again, at times with other amounts (all 16 of live t27a-t27f, 2026-12-22).
+   * A gift asked for again is no late talk (spec 2026-11-07-gift-asked-for D5).
+   */
+  private isLateTalk(d: TradeDecision, speaker: string): boolean {
+    return d.action === "accept" && d.give.length > 0 && d.get.length > 0 && this.deps.board?.isLocal(speaker) === true;
   }
 
   /** The proposal the partner (a bot of this brain) posted to me, still open. */
   private offerFromPartner(partner: string): BoardOffer | undefined {
     return this.deps.board?.offerFrom(partner, this.deps.self);
+  }
+
+  /** The terms a propose or accept of the speaker's line would make a trade of. */
+  termsWith(d: TradeDecision, speaker: string): TradeDecision {
+    return this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined);
   }
 
   /** What an accept stands for: the proposer's terms, mirrored, when a bot of this brain proposed to me; else what my model wrote. */
@@ -122,7 +146,7 @@ export class TradeController implements BoardPeer {
    * The chat decision's trade: a proposal, an agreement (the give starts when I go first) or an end. Answers the id of the trade it proposed or agreed, else null.
    * `seen`: what the model read when it decided: the time of the line it answers, and the id of the speaker's offer on the board then.
    */
-  onDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot, seen?: DecisionSeen): Promise<string | null> {
+  onDecision(decided: TradeDecision, speaker: string, snapshot: BotSnapshot, seen?: DecisionSeen): Promise<string | null> {
     return this.exclusive(async () => {
       const at = this.clocks();
       const now = at.wallNow;
@@ -131,7 +155,11 @@ export class TradeController implements BoardPeer {
       const mine = this.openWith(speaker);
       const local = this.deps.board?.isLocal(speaker) === true;
       const theirOffer = this.offerFromPartner(speaker);
-      if (d.action === "accept" && seen !== undefined && theirOffer?.id !== seen.seenOfferId) {
+      // My propose of the very swap they offer is my yes to it, also when the two crossed: the terms are the same.
+      const agrees = theirOffer !== undefined && agreesToOffer(decided, theirOffer);
+      const d: TradeDecision = agrees ? { ...decided, action: "accept" } : decided;
+      if (agrees) this.deps.log(`trade: my proposal to ${speaker} is the swap they offer (${theirOffer.id}): taken as an accept`);
+      if (d.action === "accept" && !agrees && seen !== undefined && theirOffer?.id !== seen.seenOfferId) {
         return this.note(null, `trade: ${speaker}'s offer changed since I read it (${seen.seenOfferId ?? "none"} -> ${theirOffer?.id ?? "none"}); my accept is not applied`);
       }
       const offer = d.action === "accept" ? theirOffer : undefined;
@@ -139,7 +167,7 @@ export class TradeController implements BoardPeer {
       const first = giverFirst(terms.give, terms.get, terms.first);
       if (first !== terms.first && (d.action === "propose" || d.action === "accept")) this.deps.log(`trade: a gift has one giver: first set to ${first}`);
       const deal = { self: this.deps.self, partner: speaker, give: terms.give, get: terms.get, first, now };
-      const repeated = d.action !== "decline" && d.action !== "cancel" && mine === undefined && theirOffer === undefined ? repeatOfDone(this.deps.book.trades(), speaker, terms, now, seen?.heardAt) : undefined;
+      const repeated = d.action !== "decline" && d.action !== "cancel" && mine === undefined && theirOffer === undefined ? repeatOfDone(this.deps.book.trades(), speaker, terms, now, seen?.heardAt, this.isLateTalk(d, speaker)) : undefined;
       if (repeated !== undefined) return this.note(null, `trade: a ${d.action} of ${speaker} ignored, it repeats ${repeated.id}, done ${Math.round((now - (repeated.endedAt ?? now)) / 1000)} s ago`);
       if (d.action === "propose") {
         const id = await this.proposals.propose(deal, at, mine, theirOffer, seen, this.carriedNow(snapshot));
@@ -293,6 +321,7 @@ export class TradeController implements BoardPeer {
       await settleOpenTrades(this.host, at.wallNow);
       await this.shown.claimAll();
       this.ledgers.startCollects(collectViewOf(this.host), at.now, this.deps.takeHandoff);
+      if (this.queue.pending.size === 0) this.leftForMe.start(); // a give or a collect goes first: the items lie safe
       if (!this.busy()) this.previous = null;
     });
   }
@@ -301,7 +330,7 @@ export class TradeController implements BoardPeer {
   busy(withWindow = true): boolean {
     const wallNow = this.deps.wallNow();
     const waiting = this.deps.book.trades().some((t) => isOpen(t) || (t.state === "broken" && t.brokenBy === "them" && wallNow - (t.endedAt ?? wallNow) < this.deps.settings.offersForgetMinutes * MINUTE_MS && owedItems(t).length > 0));
-    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.running.size > 0;
+    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.leftForMe.size > 0 || this.running.size > 0;
   }
 
   /** Busy for a player's window alone (no trade or hand-off): the agent may poll slowly. */
@@ -322,7 +351,12 @@ export class TradeController implements BoardPeer {
   reconcileHandoffs(onStack: ReadonlySet<string>): void {
     for (const id of [...this.queue.pending.keys()]) if (!onStack.has(id)) this.handoffDropped(id);
     for (const id of [...this.queue.awaiting]) if (!onStack.has(awaitKey(id))) this.awaitEnded(id, "dropped");
+    const fetching = this.leftForMe.running();
+    if (fetching !== null && !onStack.has(fetching)) this.fetchEnded(false);
   }
+
+  /** The fetch of what a partner left in my chest ended; not done, it is taken again after a while, a few times. */
+  fetchEnded(done: boolean): void { this.leftForMe.ended(done); }
 
   /** A hand-off was dropped (a night shelter, a stop): the trade stays due and the give is taken again after a while. */
   handoffDropped(tradeId: string): void {

@@ -9,7 +9,7 @@ import { orderVerdict } from "../relations/order-refusal.ts";
 import { reachOf, type TradeAsks } from "../relations/trading.ts";
 import type { BotSnapshot, PlayerMessage } from "../runtime-client.ts";
 import type { Heard } from "../inbox.ts";
-import { decideHeard, isOtherAgent, namedIn, supersededBy, type ChatRoutingHost } from "./chat-routing.ts";
+import { decideHeard, isOtherAgent, namedIn, readAgain, replyFate, type ChatRoutingHost } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
@@ -36,8 +36,8 @@ interface LineOutcome {
 
 /**
  * Reacts to one incoming message. Returns once the reply is queued, not spoken, so "stop" is never stuck behind work.
- * `heard`: the message as the inbox gave it; when its speaker has said something since, the reply is dropped unspoken
- * (a "stop" still stops: only its line is dropped).
+ * `heard`: the message as the inbox gave it; when its speaker has said something since, {@link replyFate} tells whether
+ * the reply is said, dropped, or the line read again (a "stop" still stops: only its line is dropped).
  */
 export async function handleLine(host: HandleHost, message: PlayerMessage, heard?: Heard): Promise<void> {
   const heardAt = monotonicNow();
@@ -59,13 +59,14 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // Whom it read the line as spoken to stays with the line: a follow-up is read in that light (live 2026-10-04:
   // "fix it now" after "Opus, Vex is going through the ocean" was taken by Vex).
   if (decision.to !== undefined) host.annotate(line, decision.to);
-  // Its speaker went on while the model thought: this reply answers a state that is gone. The newest lines are read
-  // next, with this one in the history (spec 2026-10-09-chat-handling, A).
-  const superseded = supersededBy(host, message, heard);
+  // Its speaker went on while the model thought: what they asked may have changed (spec 2026-10-09-chat-handling, A), but it is never left unanswered (ticket 27).
+  const fate = replyFate(host, message, heard, decision, named);
+  const superseded = fate !== "say";
   const talkId = conversation === undefined ? undefined : host.talks?.current?.id;
   host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
-  if (superseded) {
-    await dropSuperseded(host, decision, message.username, snapshot, seen);
+  if (fate !== "say") {
+    const kept = await dropSuperseded(host, decision, fate, message.username, snapshot, seen);
+    if (fate === "again" && !kept && heard !== undefined) readAgain(host, heard);
     return;
   }
   // A line naming nobody, soon after its speaker named another character, is that character's unless the model read
@@ -91,8 +92,8 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // A trade proposed to the bot (or agreed with it) ends the pause of its own trading objectives.
   if (tradeId !== null) host.asks.resume();
   if (conversation !== undefined) spokeInConversation(host, decision, message.username);
-  // Its speaker went on during the trade decision (a stop word, say): the line answers a state that is gone, its order is not taken (the stop route below still stops).
-  if ((routed === "act" || routed === "later") && supersededBy(host, message, heard)) return void log("  superseded during the trade decision: no order taken");
+  // A stop word came during the trade decision: the order is not taken (the stop route below still stops). Anything else they said since is read next: the yes was said, so it holds.
+  if ((routed === "act" || routed === "later") && heard !== undefined && host.inbox.stoppedSince(message.username, heard.seq)) return void log("  superseded during the trade decision: no order taken");
   // A stop ends the speaker's work and the character's own goals only, the other players' queued orders stay, with or
   // without a request (owner, 2026-10-16, review R18, SF4: "a stop ends only the speaker's work").
   if (routed === "stop") host.stopAndRest(message.username);
@@ -113,9 +114,10 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
 function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome, whisperTo: string | null, world: BotSnapshot): void {
   const { decision, lineDecision, routed, tradeId } = line;
   const { log, persona } = host.options;
-  const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }) };
+  const { errand } = decision;
+  const asked = { text: decision.request, requester: message.username, purpose: errand === undefined ? offeredActivity(decision.work) : "trading" as const, ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }), ...(errand !== undefined && { errand }) };
   // No trade errand across the map: a bot out of reach is told to come (relations block); players are obeyed at any distance.
-  if (asked.purpose === "trading" && isOtherAgent(host, message.username) && !reachOf(message.username, world, persona.settings.relations.tradeReach).inReach) {
+  if (errand === undefined && asked.purpose === "trading" && isOtherAgent(host, message.username) && !reachOf(message.username, world, persona.settings.relations.tradeReach).inReach) {
     log(`not taken: ${message.username} is too far away to trade with (${JSON.stringify(decision.request)})`);
     return;
   }
@@ -148,18 +150,19 @@ function takeAfterOwnGoal(host: HandleHost, objective: Objective, whisperTo: str
   else host.queue(objective, whisperTo, duringTrade);
 }
 
-/** The line answers a state that is gone and is dropped, but a stop is not: it was meant, and the newer line (read next) does not take it back; so is a bot's accept or decline of the offer it read, while that offer stands (a player's, a propose and a cancel are dropped: owner 2026-10-31). */
-async function dropSuperseded(host: HandleHost, decision: ChatDecision, speaker: string, snapshot: BotSnapshot, seen: { readonly heardAt: number; readonly seenOfferId?: string }): Promise<void> {
+/** The line answers a state that is gone and is dropped, but a stop is not: it was meant, and the newer line (read next) does not take it back; so is a bot's accept or decline of the offer it read, while that offer stands (a player's, a propose and a cancel are dropped: owner 2026-10-31). Returns whether such a trade action was kept. */
+async function dropSuperseded(host: HandleHost, decision: ChatDecision, fate: "drop" | "again", speaker: string, snapshot: BotSnapshot, seen: { readonly heardAt: number; readonly seenOfferId?: string }): Promise<boolean> {
   if (decision.route === "stop") {
     host.options.log("  superseded: its speaker said something since; the line is dropped but the stop is kept");
     host.stopAndRest(speaker);
   } else {
-    host.options.log("  superseded: its speaker said something since, the reply is dropped");
+    host.options.log(`  superseded: something was said since, the reply is ${fate === "again" ? "not said: the line is read again with it" : "dropped"}`);
   }
   const action = decision.trade?.action;
-  if ((action !== "accept" && action !== "decline") || !isOtherAgent(host, speaker) || host.relations?.offerStillStands(speaker, seen.seenOfferId) !== true) return;
+  if ((action !== "accept" && action !== "decline") || !isOtherAgent(host, speaker) || host.relations?.offerStillStands(speaker, seen.seenOfferId) !== true) return false;
   host.options.log(`  superseded: the line is dropped, its trade ${action} is kept`);
   if (await host.relations.decided(decision, speaker, snapshot, seen) !== null) host.asks.resume();
+  return true;
 }
 
 /** The ask in the reply becomes an open request when its line is sent, not when decided (typing runs seconds behind earlier speech: a line heard before that is no answer to it); a say that failed opens none. */

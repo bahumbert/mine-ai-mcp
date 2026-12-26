@@ -296,7 +296,7 @@ test("a line after the burst window is a message of its own", async (t) => {
   assert.equal(chat.requests.length, 2);
 });
 
-test("a reply whose speaker said something since is dropped unspoken; the newest line is read with the older one in history", async (t) => {
+test("the yes to an order whose speaker said something since is dropped unspoken; the order is read again with the newest line", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, chat, events } = journaledAgent(t, runtime);
   const release = chat.hold();
@@ -313,10 +313,10 @@ test("a reply whose speaker said something since is dropped unspoken; the newest
   // One answer, to the latest state: the stale "On it!" was never spoken and nothing was taken on.
   assert.deepEqual(runtime.said, ["Stopping."]);
   assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /Steve to Ayla: "Ayla build a house"/u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /naming you from far away: "Ayla build a house Ayla no wait, stop"/u);
   assert.equal(agent.activity, "idle");
   assert.deepEqual(events.filter((event) => event.kind === "objective"), []);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla no wait, stop", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla build a house Ayla no wait, stop", false]]);
 });
 
 test("a nameless line right after a line to Ayla supersedes her pending reply", async (t) => {
@@ -335,7 +335,7 @@ test("a nameless line right after a line to Ayla supersedes her pending reply", 
   await until(() => runtime.said.length === 1);
   assert.deepEqual(runtime.said, ["Yes."]);
   assert.equal(chat.requests.length, 2);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["and feed them", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen and feed them", false]]);
 });
 
 test("a nameless line with no naming line in 60 s supersedes her pending reply", async (t) => {
@@ -345,7 +345,7 @@ test("a nameless line with no naming line in 60 s supersedes her pending reply",
   const { chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Tom") });
   chat.reply(
     { spoken_to: ["Tom"], say: "", route: "ignore", request: "" },
-    { spoken_to: ["Ayla"], say: "On it!", route: "talk", request: "" },
+    { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "breed the cows in your pen" },
     { spoken_to: ["Ayla"], say: "Yes.", route: "talk", request: "" },
   );
   // A line to Tom, then 61 s of nothing: the next nameless line follows no line to another character.
@@ -362,7 +362,7 @@ test("a nameless line with no naming line in 60 s supersedes her pending reply",
   await clock.settle(until(() => runtime.said.length === 1), 10_000);
   assert.deepEqual(runtime.said, ["Yes."]);
   assert.equal(chat.requests.length, 3);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").slice(1).map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["and feed them", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").slice(1).map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen and feed them", false]]);
 });
 
 test("a line naming Tom and Ayla together supersedes her pending reply", async (t) => {
@@ -381,7 +381,7 @@ test("a line naming Tom and Ayla together supersedes her pending reply", async (
   await until(() => runtime.said.length === 1);
   assert.deepEqual(runtime.said, ["Stopping."]);
   assert.equal(chat.requests.length, 2);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Tom and Ayla, stop", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen Tom and Ayla, stop", false]]);
 });
 
 test("a whisper from Steve naming Tom supersedes Ayla's pending reply", async (t) => {
@@ -400,7 +400,7 @@ test("a whisper from Steve naming Tom supersedes Ayla's pending reply", async (t
   await until(() => runtime.said.length === 1);
   assert.deepEqual(runtime.said, ["Yes."]);
   assert.equal(chat.requests.length, 2);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Tom, breed the cows in your pen", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Ayla, breed the cows in your pen Tom, breed the cows in your pen", false]]);
 });
 
 test("a follow-up after a line to Tom, within 60 s, is read as Tom's and does not supersede Ayla's order", async (t) => {

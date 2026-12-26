@@ -1,17 +1,27 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
+import type { LineFacts } from "../model-lanes.ts";
+import type { Persona } from "../persona.ts";
+import { cut, type PromptPart } from "../prompt-budget.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
+import type { BoardOffer } from "./board.ts";
+import { carriedOf, sideText } from "./items.ts";
+import { storedOf } from "./own-chests.ts";
 import { describeRelation } from "./record.ts";
-import type { Relation, Scoring } from "./types.ts";
+import { giverFirst } from "./trade.ts";
+import type { ItemCount, Relation, Scoring } from "./types.ts";
 
 const MAX_SIDE_ENTRIES = 4;
 const MAX_COUNT = 64;
 
 /** The chat system prompt's trade paragraph: the field and its mechanics, no rule on whom to trust or what to accept. */
 export function tradeInstructions(): string {
-  return `- "trade": optional, after "route": only when your line proposes, accepts, declines or cancels a swap of items with someone: {"action": "propose" | "accept" | "decline" | "cancel", "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them"}.
+  return `- "trade": optional, after "route": only when your line proposes, accepts, declines or cancels a swap of items with someone: {"action": "propose" | "accept" | "decline" | "cancel", "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them", "with": "<name>"}.
+  "with" is who you swap with: the one whose line you answer, or someone else when you are asked to go and trade with them; then "route" is "act" or "later", the terms are the ones you are asked to offer, and nothing is agreed with the one who asks. What you get comes from the one you swap with: you need not carry any of it.
   "give" is what you hand over and "get" what you receive: item ids (as in "Inventory") with counts of 1 to 64, at most ${MAX_SIDE_ENTRIES} entries each. "first" says who hands over first, you or them. A gift is "get": []. Say your offer in "say", in your own words: a trade exists only once both of you agreed in talk. If you agree to an offer you heard in someone's line, answer "accept" with the terms from your side: "give" is what they ask of you and "get" is what they offer you. When someone agrees in words to a proposal of yours that your "Open:" line shows with no answer yet, answer "accept" with its terms from your side: "give" is what you offered, "get" what you asked for; a trade already agreed needs no new "accept". "propose" is only for an offer of your own, or a counter-offer with different terms.
-  You may refuse, ask for something else back, or ask them to give first; that is your choice, from what you know of them ("You and <name>" tells what you have been through together). Trade what you can spare: what your current objective lacks is listed, and you cannot hand over what you do not carry. Items are handed over by the one who gives; the other's side is seen arriving in their inventory. What was agreed and not paid is a broken promise you will remember. Your line is said before anything is handed over: never say you gave, dropped or handed over items unless your "Open:" line says you gave them; say what happens next instead. When your line accepts or proposes, nothing is handed over yet: whoever gives first hands over after your line is said, by itself, and the other side sees it arrive; say what will happen, not that it happened.
+  You may refuse, ask for something else back, or ask them to give first; that is your choice, from what you know of them ("You and <name>" tells what you have been through together). Trade what you can spare: what your current objective lacks is listed, and you cannot hand over what you neither carry nor have in your own near chests (listed when you have some). Items are handed over by the one who gives; the other's side is seen arriving in their inventory. What was agreed and not paid is a broken promise you will remember. Your line is said before anything is handed over: never say you gave, dropped or handed over items unless your "Open:" line says you gave them; say what happens next instead. When your line accepts or proposes, nothing is handed over yet: whoever gives first hands over after your line is said, by itself, and the other side sees it arrive; say what will happen, not that it happened.
   Leave "trade" out when your line is no part of a swap.`;
 }
 
@@ -24,6 +34,117 @@ export function relationsBlock(summaries: readonly string[], lacks: readonly str
   const lacking = lacks.length === 0 ? [] : [`Your current objective lacks: ${lacks.join(", ")}.`];
   return [...(summaries.length === 0 ? [] : ["Your relations:", FEELING_SHOWS, ...summaries]), ...lacking].join("\n");
 }
+
+/**
+ * The speaker's offer that is open on the board, from my side: without this line the model only has their words, answers
+ * yes in words, and the trade is never agreed (run 49 set, 2026-11-25). It states how each answer is given, not which one.
+ */
+export function openOfferLine(speaker: string, offer: Pick<BoardOffer, "give" | "get" | "first">, inventory: BotSnapshot["inventory"], stored: readonly HeldStock[] = []): string {
+  const first = giverFirst(offer.give, offer.get, offer.first) === "me" ? speaker : "you";
+  const short = offer.get.filter((g) => carriedOf(inventory, g.item) + storedOf(stored, g.item) < g.count)
+    .map((g) => `${carriedOf(inventory, g.item)} ${g.item}${storedOf(stored, g.item) > 0 ? ` and have ${storedOf(stored, g.item)} in your own chests near` : ""}`);
+  const lacking = short.length === 0 ? "" : ` You carry only ${short.join(", ")}: you cannot accept these terms now.`;
+  return `${speaker} offers you a trade that waits for your answer: you give ${sideText(offer.get) || "nothing"}, you get ${sideText(offer.give) || "nothing"}, ${first} first.${lacking} A yes in words alone agrees nothing: if your line says yes, "trade" must be an "accept" of these terms; if it says no, a "decline"; if you want other terms, a "propose" with yours.`;
+}
+
+/** A swap the character is about to say yes to, and what it knows when it judges it. */
+export interface SwapInput {
+  readonly persona: Persona;
+  readonly give: readonly ItemCount[];
+  readonly get: readonly ItemCount[];
+  readonly snapshot: BotSnapshot;
+  readonly lacks: readonly string[];
+  /** Whose line is answered: the judgement waits in the queue as that line's reply does. */
+  readonly line: LineFacts;
+}
+
+/** The character's own view of a swap: what each side is to it, in its words, and whether it is worth it. */
+export interface SwapJudgement {
+  readonly handOver: string;
+  readonly receive: string;
+  readonly verdict: "good" | "fair" | "bad";
+}
+
+const JUDGEMENT_CHARS = 160;
+const swapSchema = z.object({ hand_over: z.string(), receive: z.string(), verdict: z.enum(["good", "fair", "bad"]) });
+
+/**
+ * The judging of a swap as a call of its own: asked inside the chat reply, the model took 6 diamonds for 2 dirt whatever
+ * the text told it to weigh, while asked this alone it judged 30 of 30 swaps right (ticket #27, 2026-12-22, gemma4:12b).
+ * It names no item and no price: what an item is worth is the model's knowledge of the game and the character's need.
+ */
+export function swapSystemPrompt(personaText: string): string {
+  return `${personaText}
+
+You are about to agree to a swap of items. Judge it before you do. Reply with only a JSON object {"hand_over": "...", "receive": "...", "verdict": "good" | "fair" | "bad"}.
+- "hand_over": in a few words, what you would lose: how hard that many of it are to get again in Minecraft.
+- "receive": in a few words, what you would gain: how hard that many of it are to get by yourself, and whether you need them now.
+- "verdict": for you: "good" when you gain more than you lose, "fair" when the two sides are about worth each other or you need what you get, "bad" when you give away far more than you get.`;
+}
+
+/** The swap to judge, with what the character carries and needs. */
+export function swapParts(input: SwapInput): PromptPart[] {
+  const { inventory, food } = input.snapshot;
+  const text = [
+    `You carry: ${sideText(inventory.map(({ name, count }) => ({ item: name, count }))) || "nothing"}. Food ${food}/20.`,
+    ...(input.lacks.length === 0 ? [] : [`Your current objective lacks: ${input.lacks.join(", ")}.`]),
+    `The swap: you give ${sideText(input.give)}, you get ${sideText(input.get)}.`,
+  ].join("\n");
+  return [{ key: "swap", maxLevel: 0, render: () => text }];
+}
+
+/** Reads the judgement; another shape throws a `ZodError` (the caller asks for a repair). */
+export function readSwap(json: unknown): SwapJudgement {
+  const { hand_over: handOver, receive, verdict } = swapSchema.parse(json);
+  return { handOver: cut(handOver.trim(), JUDGEMENT_CHARS), receive: cut(receive.trim(), JUDGEMENT_CHARS), verdict };
+}
+
+/** What the reply that took a bad swap is sent back with: the character's own judgement; what it does with it is its choice. */
+export function badSwapNote(terms: Pick<TradeDecision, "give" | "get">, judged: SwapJudgement): string {
+  return `Your last reply agreed to this swap: you give ${sideText(terms.give)} (${judged.handOver}), you get ${sideText(terms.get)} (${judged.receive}). Thinking it over, you judged it a bad deal for you. Nothing is agreed yet. Answer again: "decline" it, or "propose" terms where what you get is worth what you give, and say so in your line; take it as it is only if you mean to give them a present.`;
+}
+
+/** The same for an order to go and make a swap with someone else than who gives it. */
+export function badErrandNote(speaker: string, terms: Pick<TradeDecision, "give" | "get"> & { readonly partner: string }, judged: SwapJudgement): string {
+  return `Your last reply took on ${speaker}'s order to propose this swap to ${terms.partner}: you give ${sideText(terms.give)} (${JSON.stringify(judged.handOver)}), you get ${sideText(terms.get)} (${JSON.stringify(judged.receive)}). Thinking it over, you judged it a bad deal for you. Nothing is taken on yet. Answer again: turn it down with "route" "talk" and say why, or take it on with "trade" terms where what you get is worth what you give; take it as it is only if you mean to do them that favour.`;
+}
+
+/** A line the character is about to say to someone whose offer waits for its answer, and that offer in the character's own terms. */
+export interface SpokenAnswerInput {
+  readonly partner: string;
+  /** The partner's line it answers: "On it." is a yes to what was asked, which need not be the swap. */
+  readonly heard: string;
+  readonly say: string;
+  readonly give: readonly ItemCount[];
+  readonly get: readonly ItemCount[];
+  /** Whose line is answered: the reading waits in the queue as that line's reply does. */
+  readonly line: LineFacts;
+}
+
+export type SpokenAnswer = "yes" | "no" | "other terms" | "none";
+const spokenAnswerSchema = z.object({ answer: z.enum(["yes", "no", "other terms", "none"]) });
+
+/**
+ * What the character's own line answers to a waiting offer, as a call of its own: the chat reply said yes in words with no
+ * "trade" (live t27w, 8 times over one offer), and sent back for it, it left it out again or accepted what its line refused.
+ * Asked this alone the model read 10 of the 11 such recorded yeses to a swap it could pay (2026-12-23, gemma4:12b, 3 times
+ * each); without the partner's line it read "On it." to another request as a yes too.
+ */
+export function spokenAnswerSystemPrompt({ partner, give, get }: SpokenAnswerInput): string {
+  return `You just said a line to ${partner}, whose offer of a swap waits for your answer: you give ${sideText(give) || "nothing"}, you get ${sideText(get) || "nothing"}. Read your own line and say which answer it gives. Reply with only a JSON object {"answer": "yes" | "no" | "other terms" | "none"}.
+- "yes": the line takes the swap, or says you are ready for it, are getting your side ready or wait for theirs.
+- "no": the line turns the swap down, or says you do not have what is asked.
+- "other terms": the line asks for something else or more.
+- "none": the line is about something else or about other items than these (another request of ${partner}'s, for one), or you have not decided yet.`;
+}
+
+/** The line to read, as it will be said, after the one it answers. */
+export function spokenAnswerParts({ partner, heard, say }: SpokenAnswerInput): PromptPart[] {
+  return [{ key: "line", maxLevel: 0, render: () => `${partner} said: ${JSON.stringify(heard)}\nYour line: ${JSON.stringify(say)}` }];
+}
+
+/** Reads the answer; another shape throws a `ZodError` (the caller asks for a repair). */
+export const readSpokenAnswer = (json: unknown): SpokenAnswer => spokenAnswerSchema.parse(json).answer;
 
 /** The chat input's line for a speaker who is another agent out of trading reach: the model must not offer to walk to them. */
 export function tooFarLine(speaker: string, away: number | null): string {
@@ -48,6 +169,34 @@ export function parseTrade(raw: unknown): TradeDecision | null {
   const swaps = action === "propose" || action === "accept";
   if (swaps && (first === undefined || (give.length === 0 && get.length === 0))) return null;
   return { action, give, get, first: first ?? "me" };
+}
+
+type SwapReader = Partial<Pick<ChatInput, "message" | "persona" | "snapshot">>;
+
+/**
+ * Who else than the speaker the reply's trade is "with": a player it knows of, as the game spells the name; null when it is
+ * the speaker (nobody named or itself included). `here` false: nobody of that name is online, so it is a trade with nobody.
+ */
+export function otherPartner(raw: unknown, { message, persona, snapshot }: SwapReader): { readonly name: string; readonly here: boolean } | null {
+  const named = typeof raw === "object" && raw !== null ? text((raw as Record<string, unknown>).with, 64) : "";
+  const same = (name: string | undefined): boolean => name?.toLowerCase() === named.toLowerCase();
+  if (named === "" || same(message?.username) || same(persona?.username)) return null;
+  const known = snapshot?.players.find(({ username }) => same(username));
+  return known === undefined ? { name: named, here: false } : { name: known.username, here: true };
+}
+
+/**
+ * The swap of a reply: a trade with the speaker, or the errand of an order to trade with someone else (ticket #27: "go and
+ * offer Theo 8 logs for 2 iron" became a trade with who said it). A gift for someone else is no errand: the order gives it.
+ */
+function readSwapOf(raw: unknown, reader: SwapReader, route: unknown): Pick<ChatDecision, "trade" | "errand"> {
+  const trade = parseTrade(raw);
+  if (trade === null) return {};
+  const partner = otherPartner(raw, reader);
+  if (partner === null) return { trade };
+  const { action, give, get, first } = trade;
+  const sent = partner.here && action === "propose" && give.length > 0 && get.length > 0 && (route === "act" || route === "later");
+  return sent ? { errand: { partner: partner.name, give, get, first } } : {};
 }
 
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
@@ -101,12 +250,11 @@ function parseMyRequest(raw: unknown): { n: number; answer: (typeof ANSWERS)[num
  * The relation fields of a chat reply (`trade`, `asks_of`, `asks_what`, `my_request`), read only when the trade field was
  * offered (`tradeOn`); the request answer only when a request was shown to be answered. Malformed fields are dropped and the line stands.
  */
-export function relationReplyFields(input: Pick<ChatInput, "relations">, reply: { readonly trade?: unknown; readonly asks_of?: unknown; readonly asks_what?: unknown; readonly my_request?: unknown }): Pick<ChatDecision, "trade" | "asksOf" | "asksWhat" | "myRequest"> {
+export function relationReplyFields(input: Pick<ChatInput, "relations"> & SwapReader, reply: { readonly route?: unknown; readonly trade?: unknown; readonly asks_of?: unknown; readonly asks_what?: unknown; readonly my_request?: unknown }): Pick<ChatDecision, "trade" | "errand" | "asksOf" | "asksWhat" | "myRequest"> {
   const { relations } = input;
   if (relations?.tradeOn !== true) return {};
-  const trade = parseTrade(reply.trade);
   const myRequest = (relations.requests?.length ?? 0) > 0 ? parseMyRequest(reply.my_request) : undefined;
-  return { ...(trade !== null && { trade }), ...parseAsks(reply.asks_of, reply.asks_what), ...(myRequest !== undefined && { myRequest }) };
+  return { ...readSwapOf(reply.trade, input, reply.route), ...parseAsks(reply.asks_of, reply.asks_what), ...(myRequest !== undefined && { myRequest }) };
 }
 
 /** One line per nearby partner for the opening request: their record, and what they said they have that the objective lacks. */
@@ -119,5 +267,5 @@ export function openingRelationLines(entries: readonly { readonly partner: strin
 
 /** The chat input's line for a speaker whose order the character's roll turned down: the model words the refusal itself. */
 export function notObeyingLine(speaker: string, score: number): string {
-  return `You don't feel like doing what ${speaker} asks right now (you rate them ${Math.round(score)}).`;
+  return `You don't feel like doing what ${speaker} asks right now (you rate them ${Math.round(score)}). A request from ${speaker} is not taken on: answer it with "talk" and turn it down in your own words. You still stop when they tell you to, and a trade with them is yours to decide.`;
 }

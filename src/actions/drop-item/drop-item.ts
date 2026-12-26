@@ -37,7 +37,7 @@ import {
   snapshotDroppedCounts,
   type PitMemory,
 } from "./disposal-hole.js";
-import { approachPlayer, canWalkOffAfterToss, closeDisposalHole, DropItemActionError, walkAwayFromToss, walkToStance } from "./drop-walks.js";
+import { approachPlayer, canWalkOffAfterToss, closeDisposalHole, DropItemActionError, HANDOVER_CLEARANCE, walkAwayFromToss, walkToStance } from "./drop-walks.js";
 import { handOverAndRecount, handOverLine, recountAfterToss, rememberDiscards } from "./hand-over.js";
 import { awaitStillRecipient } from "./recipient-still.js";
 import { planPlugKeep, PLUG_CELLS, type PlugKeep } from "./plug-reserve.js";
@@ -87,6 +87,8 @@ interface DropProgress {
   /** Per requested item, in request order. */
   readonly tosses: readonly ItemToss[];
   recipient: DropRecipient | null;
+  /** Where the toss to the recipient is expected to come to rest: the giver walks off from there. */
+  restsAt: { readonly x: number; readonly z: number } | null;
   /** What the burial keeps for its plug, planned once the pit is ready (undefined: not planned yet), reused by a resume. */
   plugKeep?: PlugKeep | null;
   /** The pit chosen for the request, from the moment it is chosen: a half-dug one is dug on, not replaced. */
@@ -106,6 +108,7 @@ function startDropProgress(bot: Bot, request: DropItemRequest): DropProgress {
     heldName: bot.heldItem?.name,
     tosses: request.items.map(({ itemName }) => ({ baseline: carriedCount(bot, itemName), tossed: 0, keptForPlug: 0, pending: null })),
     recipient: null,
+    restsAt: null,
     pit: { bottom: null },
     hole: null,
     holeBaseline: null,
@@ -216,7 +219,9 @@ async function reachDestination(
   if (progress.closings > 0) return null;
   try {
     if (request.destination.kind === "player") {
-      progress.recipient = await approachPlayer(bot, request.destination.name, dependencies, context);
+      const { recipient, rest } = await approachPlayer(bot, request.destination.name, dependencies, context);
+      progress.recipient = recipient;
+      progress.restsAt = rest;
       return null;
     }
     progress.hole = await prepareDisposalHole(
@@ -273,8 +278,8 @@ async function settleAfterTosses(
   if (anyDropped && progress.recipient) {
     // A ground toss lands at the bot's feet and is picked up again once its pickup delay ends (live 2026-10-10 run 9),
     // so the hand-over walks off too, while it listens for the recipient's pickup.
-    const walkAway = () => walkAwayFromToss(bot, droppedAt, dependencies, context);
     const { recipient, entityBaseline } = progress;
+    const walkAway = () => walkAwayFromToss(bot, progress.restsAt ?? droppedAt, dependencies, context, HANDOVER_CLEARANCE);
     progress.recipient = await handOverAndRecount(bot, { recipient, dropped, tossedIds, entityBaseline, droppedAt, discarded, dependencies, context, walkAway });
     return;
   }

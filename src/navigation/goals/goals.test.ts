@@ -380,6 +380,26 @@ test("a node that satisfies a stance estimates zero, whichever side of the targe
   assert.equal(goal.heuristic(above), 0);
 });
 
+test("a stance with a condition is only the cells that meet it, the others estimate no more than zero, and a new answer is a new revision", () => {
+  const beside = watching({ x: 0.5, y: 63, z: 0.5 }, { position: { x: 2.5, y: 63, z: 0.5 }, width: 0.6, height: 1.8 });
+  let eastOnly = true;
+  const goal = stanceBesideEntityGoal({ id: 7 }, handOverLike, () => {
+    const east = eastOnly;
+    return { holds: (feet, target) => !east || feet.x > target.x, revision: String(east) };
+  });
+  const first = active(goal.resolve(beside));
+  const west = node({ x: 1, y: 63, z: 0 });
+  const east = node({ x: 3, y: 63, z: 0 });
+  assert.equal(first.isSatisfied(west, goalTestWorld), false);
+  assert.equal(first.isSatisfied(east, goalTestWorld), true);
+  assert.equal(first.heuristic(west), 0, "never above the true cost");
+  eastOnly = false;
+  assert.equal(first.isSatisfied(west, goalTestWorld), false, "a resolved goal keeps its answer");
+  const second = active(goal.resolve(beside));
+  assert.equal(second.isSatisfied(west, goalTestWorld), true);
+  assert.notEqual(second.revision, first.revision);
+});
+
 test("a stance goal on an entity that is not observed is invalid, like near", () => {
   assert.equal(stanceBesideEntityGoal({ id: 9 }, handOverLike).resolve(observation()).kind, "invalid");
 });

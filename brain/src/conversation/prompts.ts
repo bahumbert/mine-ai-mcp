@@ -3,6 +3,7 @@ import type { LocalizedChat } from "../llm-mind.ts";
 import { personaPrompt } from "../llm-mind.ts";
 import type { ConversationFacts, GistInput, Nearby, OpeningInput, PastTalk } from "../mind.ts";
 import type { Persona } from "../persona.ts";
+import { sideText } from "../relations/items.ts";
 import { askFieldsInstructions } from "../relations/prompts.ts";
 import { PLANNED_LINES } from "./state.ts";
 
@@ -35,9 +36,11 @@ function describeTalk(talk: PastTalk): string {
   return `${talk.minutesAgo} min ago about ${talk.topic === "" ? "nothing in particular" : talk.topic}: ${talk.gist === "" ? "(no gist)" : talk.gist}`;
 }
 
-/** A trade intent with nothing to ask for: the partner said it needs what the bot carries. */
-function offerText(partner: string, offer: readonly { readonly item: string }[]): string {
-  return `You came to offer ${partner} your ${offer.map((o) => o.item).join(", ")}: they said they need it; say what you would want for it.`;
+/** What a routine came to trade, told to the opening and to the talk's replies. With nothing to ask for, the partner said it needs what the bot carries. */
+function intentText(partner: string, { want, offer, terms }: NonNullable<OpeningInput["intent"]>, ask: string): string {
+  if (terms !== undefined) return `You came to propose a swap to ${partner}, as you were asked to: you give ${sideText(terms.give)}, you get ${sideText(terms.get)}. Say what you give and what you want for it.`;
+  if (want.length === 0) return `You came to offer ${partner} your ${offer.map((o) => o.item).join(", ")}: they said they need it; say what you would want for it.`;
+  return `You came to trade: ${ask}, offer some of ${offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`;
 }
 
 export function describeOpening(input: OpeningInput, localizedChat?: LocalizedChat): string {
@@ -49,7 +52,7 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
     ...(input.lastFailed === null ? [] : [`Your last objective "${input.lastFailed.objective}" failed: ${input.lastFailed.reason}.`]),
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
     input.kind === "social" ? "You chose to go and talk with them." : "You meet them while you work.",
-    ...(input.intent === undefined ? [] : [input.intent.want.length === 0 ? offerText("them", input.intent.offer) : `You came to trade: ask for ${input.intent.want.join(", ")}, offer some of ${input.intent.offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`]),
+    ...(input.intent === undefined ? [] : [intentText("them", input.intent, `ask for ${input.intent.want.join(", ")}`)]),
   ];
   return parts.join("\n\n");
 }
@@ -61,8 +64,8 @@ export function conversationBlock(facts: ConversationFacts): string {
     ? `- You opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`
     : `- ${facts.opener} opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`);
   if (facts.intent !== undefined) {
-    const { partner, want, offer } = facts.intent;
-    lines.push(want.length === 0 ? `- ${offerText(partner, offer)}` : `- You came to trade: ask ${partner} for ${want.join(", ")} now, offer some of ${offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`);
+    const { partner, want } = facts.intent;
+    lines.push(`- ${intentText(partner, facts.intent, `ask ${partner} for ${want.join(", ")} now`)}`);
   }
   lines.push(`- ${facts.lines} lines so far, ${facts.minutes} min.`);
   if (facts.iAmOpener && facts.planned !== null) {
