@@ -6,31 +6,12 @@ import type { ClientCompletion } from "mine-labs/client";
 import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { pendingLifeSavingPlacements } from "../../../src/world/life-saving-placements.ts";
-import { STALE_AGE_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
+import { waitForWorldAge } from "../../../src/world/world-age.ts";
 import { isInLava } from "../../../src/survival/perception/body.ts";
-import { run as escapePool } from "./lava-pool-escape.ts";
+import { escapeLavaPool } from "./lava-pool-escape-shared.ts";
+import { serverRemoved, TIME_PACKET_MARGIN_TICKS } from "./cave-collection-shared.ts";
 import { burnStartNow, waitUntilBodyFree } from "./wait-until-body-free.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
-
-// Match waitServerTicks' margin: the entry age may already be 19 server ticks old (scenario-ticks, 2026-11-15).
-const TIME_PACKET_MARGIN_TICKS = STALE_AGE_TICKS + 1;
-
-/** Require the server's answer, rather than Mineflayer's predicted air after digging. */
-export async function serverRemoved(context: ScenarioContext, cells: readonly Vec3[], sleep: (ms: number) => Promise<void> = delay): Promise<boolean> {
-  const confirmed = new Set<string>();
-  const answer = (message: string) => { if (message.startsWith("pool-air-")) confirmed.add(message); };
-  context.bot.on("messagestr", answer);
-  try {
-    cells.forEach((cell, index) => context.bot.chat(`/execute if block ${cell.x} ${cell.y} ${cell.z} minecraft:air run tellraw @s {"text":"pool-air-${index}"}`));
-    await waitForWorldAge(context.bot, 40 + TIME_PACKET_MARGIN_TICKS, {
-      wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS, sleep,
-      until: () => confirmed.size === cells.length,
-    });
-    return confirmed.size === cells.length;
-  } finally {
-    context.bot.off("messagestr", answer);
-  }
-}
 
 /** Allow the safe cleanup to clear its ledger before checking the server's blocks. */
 export async function waitForPoolCleanup(bot: ScenarioContext["bot"], sleep: (ms: number) => Promise<void> = delay): Promise<void> {
@@ -78,7 +59,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   context.bot.on("physicsTick", observe);
   context.bot.on("physicsTick", noteLava);
   try {
-    const escape = await escapePool({ ...context, scenario: { ...context.scenario, params: params.escape } });
+    const escape = await escapeLavaPool({ ...context, scenario: { ...context.scenario, params: params.escape } });
     if (escape.status !== "succeeded") return escape;
     escaped = true;
     await waitForPoolCleanup(context.bot);
