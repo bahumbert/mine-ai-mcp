@@ -300,7 +300,7 @@ test("a bare closed door in the open: near_y at the ground gives the door cell; 
 
 test("a closed iron door and a closed trapdoor keep their columns: no door floor", async () => {
   const iron = (half: "lower" | "upper"): FakeCell => ({ name: "iron_door", properties: { half, open: false, powered: false } });
-  assert.equal((await walk(bot(63, { "3,64,0": iron("lower"), "3,65,0": iron("upper") }), { near_y: 64, open_floor: true })).targetY, 66, "on top of the iron door, as before");
+  assert.equal((await walk(bot(63, { "3,64,0": iron("lower"), "3,65,0": iron("upper") }), { near_y: 64, open_floor: true })).error, NO_STANDABLE, "refused: a closed iron door's top holds no body (was targetY 66)");
   const trapdoor = { "3,64,0": { name: "oak_trapdoor", properties: { half: "bottom", open: false, powered: false, waterlogged: false } } } as const;
   assert.equal((await walk(bot(63, trapdoor), { near_y: 64, open_floor: true })).error, NO_STANDABLE, "refused, as before");
 });

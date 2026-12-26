@@ -393,7 +393,8 @@ export function isDryAir(block: BlockObservation): boolean {
 
 /**
  * Whether a body stands here on dry ground, as routes judge cells: feet and head dry and passable (a carpet or snow
- * layer is walked on at floor level), safe support below. Unloaded cells are never dry ground.
+ * layer is walked on at floor level), a support below that holds a centred body (`holdsCentredBody`). Unloaded cells are
+ * never dry ground.
  */
 export function standsOnDryGround(read: WorldView["blockAt"], feet: BlockPosition): boolean {
   return standsOnDryGroundWith(read, feet, { doors: false });
@@ -416,7 +417,7 @@ function standsOnDryGroundWith(read: WorldView["blockAt"], feet: BlockPosition, 
   const opens = (block: BlockObservation) => doors && block.kind === "loaded" && block.traits.openable;
   if ((opens(body) || opens(head)) && support.kind === "loaded" && support.traits.openable) return false;
   return (isPassable(body) || opens(body)) && isDry(body) && (isHeadPassable(head) || opens(head)) && isDry(head) &&
-    isSafeSupport(support);
+    holdsCentredBody(support, body);
 }
 
 /**
@@ -472,6 +473,32 @@ export function isStandableTop(block: BlockObservation): boolean {
 
 export function isSafeSupport(block: BlockObservation): boolean {
   return (block.bits & GEOMETRY_SAFE_SUPPORT) !== 0;
+}
+
+/** Whether the collision box reaches under a body 0.6 wide standing at the middle of the cell. */
+function underCentredBody(box: CollisionBox): boolean {
+  return box.minX < 0.8 && box.maxX > 0.2 && box.minZ < 0.8 && box.maxZ > 0.2;
+}
+
+/** Whether a carpet or snow laid in the cell above the support holds a centred body there. */
+function laidFloorHolds(laid: BlockObservation): boolean {
+  return laid.kind === "loaded" && isThin(laid) && laid.collisionShapes.some(underCentredBody);
+}
+
+/**
+ * Whether `support` reads as a floor by its height but holds nothing under a centred body in the cell above (`laid`): a
+ * door, an open trapdoor, an iron door seen from above, with nothing laid on it. A body sent there falls past it (live
+ * 2026-12-25). Judged by the boxes alone.
+ */
+export function isPanelTop(support: BlockObservation, laid: BlockObservation): boolean {
+  // Asked of the floors of every expansion, and nearly all are full cubes: those answer by their bit, no box read.
+  if ((support.bits & (GEOMETRY_STANDABLE_TOP | GEOMETRY_FULL_CUBE)) !== GEOMETRY_STANDABLE_TOP) return false;
+  return support.kind === "loaded" && !support.collisionShapes.some(underCentredBody) && !laidFloorHolds(laid);
+}
+
+/** Whether a body centred in the cell above is held: safe support that is no bare panel's top. */
+export function holdsCentredBody(support: BlockObservation, laid: BlockObservation): boolean {
+  return isSafeSupport(support) && !isPanelTop(support, laid);
 }
 
 /**

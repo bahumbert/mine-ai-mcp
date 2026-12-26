@@ -1219,6 +1219,15 @@ test("a drop or a jump that lands beside farmland does not list the farmland as 
   assert.deepEqual(arrivalsOf(jump, { x: 2, y: 63, z: 0 }, { policy: REFUSE_FARMLAND }), [2]);
 });
 
+test("a drop that lands beside a panel top does not carry on onto the top (a body centred there falls past it)", () => {
+  // A door's top: a 1-high block whose box is a thin panel on its near (z 0) edge, so no box lies under a centred body.
+  const PANEL: Block = { stateId: 6, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 0.1875 }] };
+  const arrivalsOf = (world: MemoryWorld, landing: Cell) => generateFrom(world, ORIGIN).find(to(landing.x, landing.y, landing.z))?.step.validArrivals.map((cell) => cell.x);
+  const drop = (beside: Block) => flat([{ x: 1, y: 62, z: 0 }, AIR], [{ x: 1, y: 61, z: 0 }, SOLID], [{ x: 2, y: 62, z: 0 }, AIR], [{ x: 2, y: 61, z: 0 }, beside]);
+  assert.deepEqual(arrivalsOf(drop(SOLID), { x: 1, y: 62, z: 0 }), [1, 2], "the fixture carries on onto stone");
+  assert.deepEqual(arrivalsOf(drop(PANEL), { x: 1, y: 62, z: 0 }), [1], "the panel top is no arrival");
+});
+
 test("a route to a cell on a farmland field walks around the field and enters it from the west edge, with no drop or jump onto it", () => {
   // A 9 x 9 world: upper ground at y 62 east (x 0..4) and north and south of the field, a five-row farmland field at y 61
   // on x -3..-1, z -2..2, and the lower ground at y 61 on the far west column (x -4). The bot stands on the east at z 0.

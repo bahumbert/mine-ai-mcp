@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type PanelRead, isPanelTop, panelBars, panelOnSide, panelsNear, takeoffBars } from "./panel-sides.js";
+import { type PanelRead, panelBars, panelOnSide, panelsNear, takeoffBars } from "./panel-sides.js";
 import { type Cell, type GenerateOptions, generateFrom } from "../../test-support/generate-movements.js";
+import { isPanelTop } from "../world/block-geometry.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import type { CollisionBox } from "../world/world.js";
 

@@ -1,24 +1,15 @@
 import { waterableLanding } from "../world/water-landing.js";
 import { admissible, fallDamage } from "../../world/fall-damage.js";
 import {
-  isClimbable,
-  isDry,
-  isFalling,
-  isHeadPassable,
-  isLiquid,
-  isPassable,
-  isSafeSupport,
-  isSolid,
-  isStandableTop,
-  isWater,
-  standsFree,
+  holdsCentredBody, isClimbable, isDry, isFalling, isHeadPassable, isLiquid, isPanelTop, isPassable, isSafeSupport,
+  isSolid, isStandableTop, isWater, standsFree,
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";
 import { canOccupyWater } from "./water-admission.js";
 import { type CellRole, ExpansionCells, type FarmlandRefusals, FEET, HEAD, NO_CELL, policyPenalty, refusesFarmlandLanding } from "./expansion-cells.js";
 import { type GeneratedMovements, MovementCandidates } from "./movement-candidates.js";
 import { GAP_SPANS, panelInColumn } from "./gap-jump-spans.js";
-import { diagonalClear, holdsCentredBody, isPanelTop, panelBars, takeoffBars } from "./panel-sides.js";
+import { diagonalClear, panelBars, takeoffBars } from "./panel-sides.js";
 /**
  * The movement catalogue: every transition search may consider from one
  * planning state, priced and with its world effects predicted.

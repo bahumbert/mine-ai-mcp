@@ -48,7 +48,7 @@ export { centerBodyOnCell, centerOnCell, horizontalControlsToward, steeringPortF
 export { bucketAvailable, placeWaterInto, waterLandingSupply, waterableLanding } from "./mineflayer/water-landing.js";
 export { SupportedPositionHold } from "./steering/supported-position.js";
 export { dropColumn, hasSupportedCorridor, heldByBlockAt, knockbackCorridorHazard, MAXIMUM_BUCKET_DROP, type KnockbackHazard } from "./world/block-geometry.js";
-export { isDry, isDryAir, isLiquid, isPassable, isHeadPassable, isSafeSupport, isWater, navigationFeet, standsOnDryGround, standsOnDryGroundThroughDoors } from "./world/block-geometry.js";
+export { holdsCentredBody, isDry, isDryAir, isLiquid, isPassable, isHeadPassable, isSafeSupport, isWater, navigationFeet, standsOnDryGround, standsOnDryGroundThroughDoors } from "./world/block-geometry.js";
 export { bodyDependsOnBlock } from "./world/body-support.js";
 export { expectedDropOfBreak } from "./processes/mining/expected-drop.js";
 
