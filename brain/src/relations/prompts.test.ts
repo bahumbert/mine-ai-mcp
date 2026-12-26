@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
 import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
-import { type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions } from "./prompts.ts";
+import { type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions, nothingOpenLine } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
 const good = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
@@ -112,14 +112,17 @@ test("tradeInstructions say that a gift taken is an accept of nothing for it, th
 });
 
 test("tradeInstructions forbids claiming a hand-over", () => {
-  assert.match(tradeInstructions(), /never say you gave, dropped or handed over items unless your "Open:" line says you gave them/u);
+  assert.match(tradeInstructions(), /Never say you gave, dropped or handed over items unless your "Open:" line says you gave them; say what happens next instead\./u);
 });
 
-test("tradeInstructions says an accept hands nothing over yet", () => {
+test("tradeInstructions says an accept hands nothing over yet: whoever gives first hands over after the line, by itself", () => {
   const text = tradeInstructions();
-  assert.match(text, /accepts or proposes[^.\n]*nothing is handed over yet/u);
-  assert.match(text, /gives first hands over after your line[^.\n]*by itself/u);
-  assert.match(text, /say what will happen, not that it happened/u);
+  assert.match(text, /said before anything is handed over, also when it accepts or proposes: whoever gives first hands over after it, by itself\./u);
+  assert.doesNotMatch(text, /nothing is handed over yet/u, "the accept line is no longer a second sentence about it");
+});
+
+test("tradeInstructions with the no-items line of a six-letter name stays within 2500 characters", () => {
+  assert.ok(tradeInstructions().length + nothingOpenLine("Thomas").length <= 2500, `${tradeInstructions().length} + ${nothingOpenLine("Thomas").length}`);
 });
 
 const tradingOn = { relations: { block: "", tradeOn: true, requests: ["1. bread (asked 2 min ago)"] } };
