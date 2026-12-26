@@ -33,6 +33,7 @@ import type { TradePlaces } from "./talk-setup.ts";
 import type { SituationKind } from "./situations.ts";
 import { underSituation } from "./stack.ts";
 import { errandStep } from "./trade-errand.ts";
+import { keepOwedFood } from "./owed-food-keeper.ts";
 import { SET_ASIDE, type Work } from "./work.ts";
 import type { Step } from "../actions.ts";
 
@@ -258,6 +259,7 @@ export function tickRelations(host: TradeWorkHost, signal: AbortSignal): void {
   host.relations?.trades.busyWith(busyWithSituation(host.stack));
   host.relations?.trades.cannotTakeNow(cannotTakeWords(host.stack));
   host.relations?.trades.awayOnOrder(isAwayOnPlayerOrder(host.stack.at(-1), host.options.tradeBoard));
+  if (host.relations !== null) void keepOwedFood(host.relations.trades, host.options.runtime, host.options.log);
   host.own.advance(host.relations?.countedTicks() ?? 0);
   const handoffs = new Set(host.stack.flatMap((work) => work.objective.handoff === undefined ? [] : [handoffKey(work.objective.handoff)]));
   const answer = host.relations?.look(host.own.yields(), handoffs, signal, host.own.active());

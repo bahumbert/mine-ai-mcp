@@ -148,6 +148,32 @@ test("revoking raw food releases the active bite without waiting for its native 
   }
 });
 
+test("held-back raw food is eaten before owed food, and an edit that leaves it the meal does not stop the bite", async () => {
+  let began!: () => void;
+  const biting = new Promise<void>((resolve) => { began = resolve; });
+  const { bot, clock, server } = createFakeBot({ food: 12, carried: { cooked_beef: 4, porkchop: 2 } });
+  server.onPacket("use_item", began);
+  const deactivations = () => server.packets.filter(({ name, data }) => name === "block_dig" && (data as { status: number }).status === 5).length;
+  const policy = new SurvivalPolicyState(bot);
+  await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+    changes: { food: { keep: [{ item: "cooked_beef", count: 4 }] } }, lifetime: { kind: "session" }, reason: "owed" });
+  const driver = new ReflexDriver(bot, new ActionRunner({ clock }), { now: clock.now });
+  const reflex = attachHungerReflex(bot, driver, { activeEngagement: () => null }, policy);
+  try {
+    await clock.advance(1_000);
+    await clock.settle(biting, 5_000);
+    await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+      changes: { combat: { bow: false } }, lifetime: { kind: "session" }, reason: "keep arrows" });
+    assert.equal(deactivations(), 0, "the spare raw meal is still allowed");
+    await clock.advance(CONSUME_TIMEOUT_MS);
+    assert.equal(bot.inventory.count(bot.registry.itemsByName.porkchop!.id, null), 1);
+    assert.equal(bot.inventory.count(bot.registry.itemsByName.cooked_beef!.id, null), 4);
+  } finally {
+    await reflex[Symbol.asyncDispose]();
+    await driver[Symbol.asyncDispose]();
+  }
+});
+
 test("on a server at 5 ticks a second the reflex's meal is eaten, past Mineflayer's 2.5 s bound", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();

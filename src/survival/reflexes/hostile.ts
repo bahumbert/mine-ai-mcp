@@ -47,17 +47,18 @@ export interface HostileReflex extends AsyncDisposable {
 function watchHostilePolicy(scene: HostileScene): () => void {
   const { bot, policy, driver, encounterThreats, transition } = scene;
   let previousPolicy = policy.combat;
-  let previousFood = policy.food;
+  // Only the raw rule: the kept list changes with each trade and stops nothing.
+  let previousRaw = policy.food.raw;
   const unsubscribePolicy = policy.onChange(async (snapshot) => {
     const pending = driver.snapshot().find(reflex => reflex.name === HOSTILE_REFLEX)?.response?.name;
     const response = scene.activeResponse ??
       (pending === "fight" || pending === "hide" || pending === "evade" || pending === "deflect" ? pending : null);
     const changed = response && (
       responsePolicyChanged(previousPolicy, policy.combat, response) ||
-      (response === "hide" && !isDeepStrictEqual(previousFood, policy.food))
+      (response === "hide" && !isDeepStrictEqual(previousRaw, policy.food.raw))
     );
     previousPolicy = policy.combat;
-    previousFood = policy.food;
+    previousRaw = policy.food.raw;
     if (changed)
       await driver.cancel(
         HOSTILE_REFLEX,

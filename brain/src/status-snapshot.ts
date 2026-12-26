@@ -47,6 +47,8 @@ export interface BotPolicy {
   readonly digStraightDown: boolean;
   readonly scaffoldBlocks?: readonly string[];
   readonly reportOpenSky?: boolean;
+  /** What automatic eating keeps for last (the survival policy's `food.keep`); unset from a runtime without the setting. */
+  readonly foodKept?: readonly { readonly item: string; readonly count: number }[];
   /** The effective health at or below which the bot is in danger (the survival policy's `combat.critical_health`). */
   readonly criticalHealth?: number;
   /** The runtime's default combat policy (`defaults.combat`, not the effective one); unset from an older runtime. */
@@ -187,6 +189,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
         scaffoldBlocks: data.survivalPolicy.effective.navigation.scaffold_blocks,
         ...(data.survivalPolicy.effective.navigation.report_open_sky === undefined ? {} : { reportOpenSky: data.survivalPolicy.effective.navigation.report_open_sky }),
         ...(data.survivalPolicy.effective.combat?.critical_health === undefined ? {} : { criticalHealth: data.survivalPolicy.effective.combat.critical_health }),
+        ...(data.survivalPolicy.effective.food?.keep === undefined ? {} : { foodKept: data.survivalPolicy.effective.food.keep }),
         ...combatPolicyFields(data.survivalPolicy),
       },
   };

@@ -5,6 +5,7 @@ import test from "node:test";
 import type { Step } from "../actions.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { type BoardPeer, TradeBoard } from "../relations/board.ts";
+import { DEFAULT_POLICY } from "../testing.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { agentFor, clockUntil, noChanceTalkSettings, onClock, others, type Scope, talkOptions } from "./agent-fixtures.test.ts";
@@ -18,7 +19,7 @@ interface Inner {
   stack: Work[];
   situations: { raise(info: SituationInfo, snapshot: BotSnapshot): void };
   tradePlaces: { places: { told(name: string, at: { x: number; y: number; z: number }): void } };
-  relations: { trades: { onDecision(d: unknown, speaker: string, snapshot: BotSnapshot, seen: unknown): Promise<unknown>; onItsWay(id: string, by: string): Promise<void> } };
+  relations: { trades: { onDecision(d: unknown, speaker: string, snapshot: BotSnapshot, seen: unknown): Promise<unknown>; onItsWay(id: string, by: string): Promise<void>; partnerEnded(id: string, by: string, why: string): Promise<void> } };
 }
 
 const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {}, askAnswered: async () => {} };
@@ -285,6 +286,17 @@ test("on a player's order a part-paid trade's partner is told the clock waits, a
   await clockUntil(clock, () => told.length > 1, 90_000);
   assert.deepEqual(told[1], [null, false]);
   release();
+}));
+
+test("what an agreed trade owes is kept from the automatic eaters, and freed when the trade ends", onClock(async (clock, t) => {
+  const bot = trader(t);
+  bot.runtime.snapshot = { ...bot.runtime.snapshot, policy: { ...DEFAULT_POLICY, foodKept: [] } };
+  await clock.advance(1_000);
+  await bot.deal("them");
+  await clockUntil(clock, () => bot.runtime.foodKeptSettings.length > 0, 20_000);
+  assert.deepEqual(bot.runtime.foodKeptSettings.at(-1), [{ item: "bread", count: 5 }]);
+  await bot.inner.relations.trades.partnerEnded("Theo-Ayla-1", "Theo", "cancelled");
+  await clockUntil(clock, () => bot.runtime.foodKeptSettings.at(-1)?.length === 0, 20_000);
 }));
 
 test("a hunger choice over a running shelter step: still takes no goods", onClock(async (clock, t) => {

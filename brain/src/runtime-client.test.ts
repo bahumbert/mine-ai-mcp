@@ -6,6 +6,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
+import { SurvivalPolicyState } from "#src/survival/state/survival-policy.ts";
+import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
 import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
 import { conditionLine } from "./condition.ts";
 import { everyArea } from "./protected-areas.ts";
@@ -1057,6 +1059,14 @@ test("setReportOpenSky sends navigation.report_open_sky with the revision it rea
     assert.equal(client.calls[0]!.arguments.expected_revision, revision);
     assert.deepEqual(client.calls[0]!.arguments.changes, { navigation: { report_open_sky: on } });
   }
+});
+
+test("status reads the kept food of the runtime's own policy snapshot", async () => {
+  const state = new SurvivalPolicyState(createFakeBot().bot);
+  const keep = [{ item: "bread", count: 5 }];
+  await state.edit({ operation: "set", expected_revision: state.snapshot().revision, changes: { food: { keep } }, lifetime: { kind: "session" }, reason: "owed" });
+  const status = await runtimeOver(statusClient({}, state.snapshot())).status();
+  assert.deepEqual(status.policy?.foodKept, keep);
 });
 
 test("status reads coverExit and the policy's reportOpenSky (plan 2026-11-07-p4-05a-shelter T9a)", async () => {

@@ -160,6 +160,20 @@ function recordedPolicyRows(combat: Readonly<Record<string, unknown>>) {
   ];
 }
 
+test("a policy recorded before kept food existed reads back with an empty list", async () => {
+  for (const row of recordedPolicyRows(DEFAULT_COMBAT_POLICY)) {
+    if (row.type === "combat_policy") continue;
+    const recorded = structuredClone(row);
+    const snapshot = recorded.type === "survival_policy" ? recorded.payload : recorded.payload.status.policy;
+    for (const group of [snapshot.defaults, snapshot.effective]) Reflect.deleteProperty(group.food, "keep");
+    using data = temporaryBotData();
+    historicalEvent(data, { ...recorded, observedAt: "2026-12-26T00:00:00Z", summary: "old" });
+    const [event] = (await readRecentBotEvents(data, "MineAI", { limit: 50 })).events;
+    const read = event?.type === "survival_policy" ? event.payload : event?.type === "survival_outcome" ? event.payload.status.policy : null;
+    assert.deepEqual([read?.defaults.food.keep, read?.effective.food.keep], [[], []], row.type);
+  }
+});
+
 test("historical policy fields keep their old defaults without blocking later messages", async () => {
   // A literal pre-preference payload must not silently inherit newly required fields (R2a B1, 2026-11-27).
   const legacyCombat = {

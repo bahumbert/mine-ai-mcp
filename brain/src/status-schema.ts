@@ -84,6 +84,7 @@ export const viewStatusSchema = z.object({
     effective: z.object({
       navigation: z.object({ dig_straight_down: z.boolean().default(true), scaffold_blocks: z.array(z.string()).default([]), report_open_sky: z.boolean().optional() }),
       combat: z.object({ critical_health: z.number().optional() }).optional(),
+      food: z.object({ keep: z.array(z.object({ item: z.string(), count: z.number() })).optional() }).optional(),
     }),
     /** The runtime's default combat policy (`defaults.combat`); unset when an older runtime does not send it. */
     defaults: z.object({ combat: z.record(z.string(), z.unknown()).optional() }).optional(),

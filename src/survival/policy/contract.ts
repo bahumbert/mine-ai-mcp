@@ -9,6 +9,8 @@ export const DEFAULT_SCAFFOLD_BLOCKS = Object.freeze([
   "end_stone",
 ]);
 
+const keptFoodSchema = z.strictObject({ item: z.string().min(1), count: z.number().int().positive() });
+
 /**
  * The survival policy: the rules every automatic response follows when the
  * model is not driving the body, grouped by the domain each rule governs.
@@ -18,13 +20,18 @@ export const DEFAULT_SCAFFOLD_BLOCKS = Object.freeze([
  * existing group or add one; nothing tunable lives anywhere else.
  */
 export const foodPolicySchema = z.strictObject({
+  keep: z
+    .array(keptFoodSchema)
+    .readonly()
+    .describe("Items automatic eating spares: these counts are eaten only when nothing else may be."),
   raw: z
     .strictObject({
       allow: z
         .enum(["emergency_only", "always", "never"])
         .describe(
           "When automatic eating (the hunger reflex and combat recovery) may spend uncooked food such as beef, porkchop, cod, or potato. " +
-            "emergency_only keeps it for cooking until one of the floors below is crossed. Explicit eat_food requests are never affected.",
+            "emergency_only keeps it for cooking until one of the floors below is crossed. Explicit eat_food requests are never affected. " +
+            "Whatever this says, spare uncooked food is eaten before food that keep holds back.",
         ),
       hunger_at_most: z
         .number()
@@ -48,6 +55,7 @@ export const DEFAULT_FOOD_POLICY: Readonly<FoodPolicy> = Object.freeze({
   // Sprinting stops at six hunger; ten is half health, where the fight and
   // hide decisions already treat the bot as in trouble.
   raw: Object.freeze({ allow: "emergency_only", hunger_at_most: 6, health_below: 10 }),
+  keep: Object.freeze([]),
 });
 
 export const navigationPolicySchema = z.strictObject({
@@ -110,7 +118,7 @@ export const changesSchema = z
       .partial()
       .extend({ terrain: combatPolicySchema.shape.terrain.partial().optional() })
       .optional(),
-    food: z.strictObject({ raw: foodPolicySchema.shape.raw.partial().optional() }).optional(),
+    food: z.strictObject({ raw: foodPolicySchema.shape.raw.partial().optional(), keep: foodPolicySchema.shape.keep.optional() }).optional(),
   })
   .describe("Only the fields named here change; each becomes its own override under the given lifetime.");
 export type PolicyChanges = z.infer<typeof changesSchema>;
@@ -174,7 +182,7 @@ export const policyEditSchema = z.discriminatedUnion("operation", [
 ]);
 export type PolicyEdit = z.infer<typeof policyEditSchema>;
 
-export const policyValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string()).readonly(), z.null()]);
+export const policyValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string()).readonly(), z.array(keptFoodSchema).readonly(), z.null()]);
 export type PolicyValue = z.infer<typeof policyValueSchema>;
 
 export const policyOverrideSchema = z.strictObject({

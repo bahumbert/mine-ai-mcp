@@ -353,6 +353,14 @@ export class FakeRuntime implements BotRuntime {
     return this.editPolicy(revision, { scaffoldBlocks: blocks });
   }
 
+  /** Every `setFoodKept` list sent, in order. */
+  readonly foodKeptSettings: (readonly ItemCount[])[] = [];
+
+  async setFoodKept(items: readonly ItemCount[], revision: string): Promise<boolean> {
+    this.foodKeptSettings.push(items);
+    return this.editPolicy(revision, { foodKept: items });
+  }
+
   /** Every `callOffFight` call (the player), in order. */
   readonly callOffs: string[] = [];
   /** What the next `callOffFight` calls answer, in order; none queued: nothing was marked and no fight ended. */

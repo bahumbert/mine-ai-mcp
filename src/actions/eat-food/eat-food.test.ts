@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { onCombatResourceReceipt } from "../../runtime/combat-resource-receipts.js";
+import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { carriedCountField } from "../../test-support/carried-counts.js";
 import { type FakeClock, type FakeServer, createFakeBot, createFakeClock, itemOf } from "../../test-support/fake-bot/index.js";
 import { watch } from "../../test-support/pending.js";
@@ -84,6 +85,20 @@ test("equips and consumes one named food while reporting observed changes", asyn
     consumed: true,
   });
   assert.match(formatEatFoodResult(result), /Consumed one \*\*cooked_beef\*\*/);
+});
+
+test("an explicit meal eats food the policy keeps back: the model chose it", async () => {
+  const { bot, carried } = hungryBot("cooked_beef", 2);
+  const policy = new SurvivalPolicyState(bot);
+  await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+    changes: { food: { keep: [{ item: "cooked_beef", count: 2 }] } }, lifetime: { kind: "session" }, reason: "owed" });
+
+  const result = await eatFood(bot, { foodName: "cooked_beef" }, {}, {
+    equip: async () => {},
+    consume: async () => { carried.count -= 1; bot.food = 18; },
+  });
+
+  assert.equal(result.status, "succeeded");
 });
 
 for (const { delayMs, ticksPerSecond, ageDelta } of [

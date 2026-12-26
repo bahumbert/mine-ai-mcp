@@ -4691,6 +4691,23 @@ test("changing the withdrawal budget settles an active End escape before publish
   assert.equal(controller.policy.combat.evade_timeout_ms, 5_000);
 });
 
+test("a changed keep leaves a running fight alone, a changed raw rule stops it", async () => {
+  const { bot, target, script } = combatFixture(["iron_sword"]);
+  let struck!: () => void;
+  const fighting = new Promise<void>((resolve) => { struck = resolve; });
+  script.onAttack = () => struck();
+  const controller = createCombatController(bot, navigationFixture());
+  const fight = controller.engage(target.id, new AbortController().signal, "hold");
+  await Promise.race([fighting, fight]);
+  const change = (food: object) => controller.policy.edit({ operation: "set", expected_revision: controller.policy.snapshot().revision,
+    changes: { food }, lifetime: { kind: "session" }, reason: "test" });
+  await change({ keep: [{ item: "bread", count: 2 }] });
+  assert.equal(controller.activeEngagement()?.kind, "mob", "the keep list is no reason to stop");
+  await change({ raw: { allow: "never" } });
+  assert.equal(controller.activeEngagement(), null, "the raw rule still is");
+  assert.equal((await fight).kind, "cancelled");
+});
+
 /** An End evade whose route holds its rejection until `release()`: the real navigation's release outlasts the teardown that
  *  stops it (cause E, t01524: the engagement ended 9 ms after the runtime close), so the order is the live one. */
 function heldEvadeFixture(ticksPerSecond: number) {

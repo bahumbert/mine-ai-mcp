@@ -27,9 +27,9 @@ export type ReflexFood = Item;
  * The most filling carried food the reflex is allowed to eat, or null.
  *
  * Whether uncooked food is on the menu is the caller's decision, taken from
- * policy against the bot's current vitals; see the survival raw_food rule.
+ * policy against the bot's current vitals; see the survival raw_food rule. `skip` names foods to leave alone.
  */
-export function selectReflexFood(bot: Bot, options: { readonly allowRaw: boolean }): Item | null {
+export function selectReflexFood(bot: Bot, options: { readonly allowRaw: boolean; readonly skip?: ReadonlySet<string> }): Item | null {
   const index = familyIndexOf(bot);
   let best: Item | null = null;
   let bestPoints = -1;
@@ -37,7 +37,7 @@ export function selectReflexFood(bot: Bot, options: { readonly allowRaw: boolean
   for (const item of bot.inventory.items()) {
     // A family member without food values in the registry cannot be ranked by what it fills.
     const food = bot.registry.foodsByName[item.name];
-    if (!food || !isAutoEdibleFood(index, item.name)) continue;
+    if (!food || !isAutoEdibleFood(index, item.name) || options.skip?.has(item.name)) continue;
     if (!options.allowRaw && isRawFood(index, item.name)) continue;
     if (food.foodPoints > bestPoints || (food.foodPoints === bestPoints && food.saturation > bestSaturation)) {
       best = item;

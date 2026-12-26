@@ -682,6 +682,36 @@ test(`occupied shelter evade reconciles its own permissions, revoked ${revoke} (
   assert.equal((await fixture.clock.settle(fixture.runner.run(walkRequest(fixture.navigation, { count: 0 }, "navigate"), {}), 1_000)).result.status, "succeeded");
 });
 
+for (const ticksPerSecond of [20, 10])
+test(`a changed keep leaves a running hide alone, a changed raw rule stops it (${ticksPerSecond} tps)`, async () => {
+  let routeSignal: AbortSignal | undefined;
+  let finishRoute!: () => void;
+  await using fixture = occupiedHideJourney(ticksPerSecond, "evade", { navigate: async ({ signal }) => {
+    routeSignal = signal;
+    const pending = new Promise<void>(resolve => { finishRoute = resolve; });
+    signal!.addEventListener("abort", finishRoute, { once: true });
+    try {
+      await pending;
+      fixture.bot.entities[61]!.position.x = 100;
+      return { status: "completed", elapsedMs: 0 };
+    } finally { signal!.removeEventListener("abort", finishRoute); }
+  } });
+  using _clock = fixture.clock.install();
+  const pending = fixture.runner.run(fixture.action, {});
+  await fixture.clock.settle((async () => { while (!routeSignal) await fixture.clock.sleep(50); })(), 15_000);
+  const change = (food: object) => fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+    changes: { food }, lifetime: { kind: "session" }, reason: "Change during the hide" });
+  await change({ keep: [{ item: "bread", count: 2 }] });
+  assert.equal(routeSignal!.aborted, false, "the keep list is no reason to stop the hide");
+  await change({ raw: { allow: "never" } });
+  assert.equal(routeSignal!.aborted, true, "the raw rule still is");
+  finishRoute();
+  const output = await fixture.clock.settle(pending, 1_000);
+  assert.equal(output.result.status, "cancelled");
+  fixture.entities.remove(61);
+  assert.equal((await fixture.clock.settle(fixture.runner.run(walkRequest(fixture.navigation, { count: 0 }, "navigate"), {}), 1_000)).result.status, "succeeded");
+});
+
 for (const ticksPerSecond of [20, 10]) for (const stopped of [false, true])
 test(`occupied shelter failed fight keeps its expiring answer, stopped ${stopped} (${ticksPerSecond} tps)`, async () => {
   await using fixture = occupiedHideJourney(ticksPerSecond, "fight", { engage: async id => ({ ...died(id),
