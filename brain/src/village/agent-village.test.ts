@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentOptions } from "../agent.ts";
 import { clockUntil, journaledAgent, onClock, others, say, spokenTo, stepRunnerFor } from "../agent/agent-fixtures.test.ts";
+import { placeText } from "../../../src/world/place-text.ts";
 import { ConversationBudget } from "../conversation/controller.ts";
 import { memoryNote, recall } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -496,6 +497,110 @@ test("an agreed move's work takes the second place after trading: with a need to
   planner.reply({ objective: "rest a while" });
   await until(() => planner.requests.length >= 1);
   assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like farming, or else trading items with someone\./u);
+});
+
+/** The village calls a test sets by hand: a move agreed or ended while a step runs (the controller's own methods, private `notePending` included). */
+type VillageHand = { notePending(role: "mover" | "host", partner: string, voted: boolean): void; moveDone(door: Position): void; moveEnded(by: string): void };
+
+/**
+ * Ayla, a mover whose move with Dirk is pending (Dirk online unless `online` is false). Its goal and work replies are the
+ * test's. `preferences` gives her a persona with one feeling (an empty set reads as none, `persona.ts`), which keeps the
+ * work a chat reply names (`chat-reply.ts`).
+ */
+function moverAgent(t: { after(fn: () => Promise<void>): void }, options: { readonly online?: boolean; readonly pending?: boolean; readonly preferences?: boolean } = {}) {
+  const board = newBoard();
+  board.join("Dirk", { bestFriend: () => "Ayla" });
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: options.online === false ? [] : [{ username: "Dirk", position: { x: 3, y: 64, z: 3 } }] };
+  runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+  runtime.notes.push(memoryNote({ kind: "home", home: homeAt(AYLA_DOOR) }), memoryNote({ kind: "relation", relation: newRelation("Dirk", Date.now(), 70) }));
+  if (options.pending !== false) runtime.notes.push(memoryNote({ kind: "village", pending: { partner: "Dirk", role: "mover", door: DIRK_DOOR, at: new Date().toISOString() }, refusedBy: null }));
+  const persona = { goal: "Make a good life here.", settings: testPersona().settings, ...(options.preferences === true && { preferences: { loves: ["farming" as const], likes: [], dislikes: [], hates: [] } }) };
+  const built = journaledAgent(t, runtime, persona, { otherAgents: others("Dirk"), villageBoard: board });
+  const village = (built.agent as unknown as { village: VillageHand }).village;
+  return { ...built, runtime, village };
+}
+
+/** Runs each hook on the next navigate the bot submits, in order: a hook sets the village state a step meets on its way. */
+function onNavigates(runtime: FakeRuntime, ...hooks: (() => void)[]): void {
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = (tool, input) => {
+    if (tool === "navigate") hooks.shift()?.();
+    return submit(tool, input);
+  };
+}
+
+test("a building objective whose move is made during its step ends as done, with one work request and no move in the next goal (plan 2026-12-23-collab-s1-move-in-ref Task 9m, run-8 row)", async (t) => {
+  const { events, planner, action, village, runtime } = moverAgent(t);
+  onNavigates(runtime, () => village.moveDone(DIRK_DOOR));
+  planner.reply({ objective: "I'll head over to Dirk's land and build a house there.", for: "building" }, { objective: "rest a while" });
+  action.reply({ step: { skill: "go_to", x: 3, y: 64, z: 3 } }, { done: "beside Dirk" });
+  const finished = () => events.filter((event) => event.kind === "objective" && event.event === "finished");
+  await until(() => finished().length >= 1 || action.requests.length >= 2);
+  assert.equal(action.requests.length, 1, "the move's making ends the objective before a second work request");
+  const [end] = finished();
+  assert.equal(finished().length, 1);
+  assert.ok(end?.kind === "objective" && end.event === "finished" && end.ended === "move-made" && end.outcome === "done", `ended as done, move-made: ${JSON.stringify(end)}`);
+  assert.ok(end?.kind === "objective" && end.event === "finished" && (end.detail ?? "").includes('"Dirk"') && (end.detail ?? "").includes(placeText(DIRK_DOOR)), "the detail names the partner and the door");
+  await until(() => planner.requests.length >= 2);
+  assert.doesNotMatch(planner.requests[1]?.[1]?.content ?? "", /move beside/u, "the next goal is not told of the move");
+});
+
+test("a building objective picked with no move, whose move is agreed in the first step and made in the second, ends as done after two work requests (plan 2026-12-23-collab-s1-move-in-ref Task 9m, case b)", async (t) => {
+  const { events, planner, action, village, runtime } = moverAgent(t, { pending: false });
+  onNavigates(runtime, () => village.notePending("mover", "Dirk", false), () => village.moveDone(DIRK_DOOR));
+  planner.reply({ objective: "I'll head over to Dirk's land and build a house there.", for: "building" });
+  action.reply({ step: { skill: "go_to", x: 3, y: 64, z: 3 } }, { step: { skill: "go_to", x: 4, y: 64, z: 3 } }, { done: "beside Dirk" });
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "finished") || action.requests.length >= 3);
+  assert.equal(action.requests.length, 2, "the move agreed in step one is watched; the move made in step two ends the objective");
+  const ends = events.filter((event) => event.kind === "objective" && event.event === "finished");
+  assert.equal(ends.length, 1);
+  assert.ok(ends[0]?.kind === "objective" && ends[0].event === "finished" && ends[0].ended === "move-made", `ended move-made: ${JSON.stringify(ends[0])}`);
+});
+
+test("a goal reply held while the move is made, then released: the objective ends as done with no work request, because the move was read before the goal call (plan 2026-12-23-collab-s1-move-in-ref Task 9m, case c)", async (t) => {
+  const { events, planner, action, village } = moverAgent(t);
+  const release = planner.hold();
+  planner.reply({ objective: "I'll head over to Dirk's land and build a house there.", for: "building" });
+  await until(() => planner.requests.length >= 1);
+  village.moveDone(DIRK_DOOR);
+  release();
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "finished") || action.requests.length >= 1);
+  assert.equal(action.requests.length, 0, "no work request is made for a move already made");
+  const ends = events.filter((event) => event.kind === "objective" && event.event === "finished");
+  assert.equal(ends.length, 1);
+  assert.ok(ends[0]?.kind === "objective" && ends[0].event === "finished" && ends[0].ended === "move-made", `ended move-made: ${JSON.stringify(ends[0])}`);
+});
+
+/** The guards: a move made, cancelled or never watched does not end an objective; each row asserts a second work request and no move-made end. */
+const GUARD_ROWS: { readonly name: string; readonly options: { readonly online?: boolean }; readonly end: (village: VillageHand) => void; readonly objective: string; readonly purpose: "farming" | "building" }[] = [
+  { name: "a farming objective goes on when its move is made during its step: the move ends only a building objective (plan 2026-12-23-collab-s1-move-in-ref Task 9m, case d: purpose)", options: {}, end: (village) => village.moveDone(DIRK_DOOR), objective: "I'll work the fields by the road.", purpose: "farming" },
+  { name: "a building objective goes on when its move is cancelled, not made, during its step (plan 2026-12-23-collab-s1-move-in-ref Task 9m, case d: cancelled)", options: {}, end: (village) => village.moveEnded("Dirk"), objective: "I'll head over to Dirk's land and build a house there.", purpose: "building" },
+  { name: "a building objective picked while its partner is offline, whose partner stays offline, is not tied to the move: a move made in its step does not end it (plan 2026-12-23-collab-s1-move-in-ref Task 9m, case d: online)", options: { online: false }, end: (village) => village.moveDone(DIRK_DOOR), objective: "I'll head over to Dirk's land and build a house there.", purpose: "building" },
+];
+
+for (const row of GUARD_ROWS) {
+  test(row.name, async (t) => {
+    const { events, planner, action, village, runtime } = moverAgent(t, row.options);
+    onNavigates(runtime, () => row.end(village));
+    planner.reply({ objective: row.objective, for: row.purpose });
+    action.reply({ step: { skill: "go_to", x: 3, y: 64, z: 3 } }, { done: "beside Dirk" });
+    await until(() => events.some((event) => event.kind === "objective" && event.event === "finished") || action.requests.length >= 2);
+    assert.equal(action.requests.length, 2, "the objective takes its second work request");
+    assert.equal(events.filter((event) => event.kind === "objective" && event.event === "finished" && event.ended === "move-made").length, 0);
+  });
+}
+
+test("a building order from a player goes on when the move is made during its step: only an own objective ends on the move (plan 2026-12-23-collab-s1-move-in-ref Task 9m, case d: requester)", async (t) => {
+  const { events, chat, action, village, runtime } = moverAgent(t, { preferences: true });
+  onNavigates(runtime, () => village.moveDone(DIRK_DOOR));
+  chat.reply({ say: "On it.", route: "act", request: "build a shed", work: "building" });
+  action.reply({ step: { skill: "go_to", x: 3, y: 64, z: 3 } }, { done: "beside Dirk" });
+  runtime.inbox.push(say("Steve", "Ayla, build a shed"));
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "finished") || action.requests.length >= 2);
+  assert.ok(events.some((event) => event.kind === "objective" && event.event === "taken" && event.requester === "Steve" && event.purpose === "building"), "the order is taken as building, so only the requester check keeps the move from ending it");
+  assert.equal(action.requests.length, 2, "the player's order takes its second work request: the move does not end it");
+  assert.equal(events.filter((event) => event.kind === "objective" && event.event === "finished" && event.ended === "move-made").length, 0);
 });
 
 test("the goal pick puts the bot's caring needs on the card its member is told", async (t) => {

@@ -82,6 +82,8 @@ const FIRST_DIMENSION = "minecraft:overworld";
 /** One bot's village part: it joins the board as its peer (see the file's note). */
 export class VillageController implements VillagePeer {
   private state: VillageNote = { pending: null, refusedBy: null };
+  /** The move the mover made last, with its partner and the door it made at, until a new move is noted (plan 2026-12-23-collab-s1-move-in Task 9m). */
+  private madeMove: { readonly partner: string; readonly door: Position } | null = null;
   /** The players the last status listed (lower case), and where the bot stood then. */
   private online = new Set<string>();
   private lastPosition: Position | null = null;
@@ -289,6 +291,7 @@ export class VillageController implements VillagePeer {
   }
 
   private notePending(role: VillageMove["role"], partner: string, voted: boolean): void {
+    this.madeMove = null;
     const own = this.deps.memory.home?.door ?? null;
     const door = role === "mover" ? this.knows.homeOf(partner) : own;
     this.save({ ...this.state, pending: { partner, role, door, at: new Date(this.knows.wall()).toISOString(), ...(role === "mover" && { from: own }), ...(voted && { voted: true as const }) } });
@@ -313,7 +316,14 @@ export class VillageController implements VillagePeer {
     if (pending?.role !== "mover") return;
     this.save({ ...this.state, pending: null });
     this.joins.ended(pending);
+    this.madeMove = { partner: pending.partner, door };
     this.journal("moved", pending.partner, placeText(door));
+  }
+
+  /** The door of the move made for `partner` (names without case), until a new move is noted; null when none was made for them. */
+  moveMade(partner: string): Position | null {
+    const made = this.madeMove;
+    return made !== null && sameOwner(made.partner, partner) ? made.door : null;
   }
 
   /** The mover's pending move, partner online or not; null for the host and with no move. `dimension` is the door's, when known. */

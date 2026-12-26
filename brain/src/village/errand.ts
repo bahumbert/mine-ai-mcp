@@ -1,8 +1,10 @@
 // One bot's side of the needs (collaboration S2b, spec D4-D7): what it reads to ask for help, why its needs ended and
 // whether it still asks a member (its board peer's part; the notes it keeps are in `kept-notes.ts`), and the taker's
 // errand: what its steps report of the need, its hand-over to the poster (no trade payment), what it is told when it
-// cannot reach them or still owes some, and how it ends.
+// cannot reach them or still owes some, and how it ends. Also how an own building objective ends once its village move is
+// made (`moveOver`), beside the errand's own end.
 import { sameOwner } from "../../../src/world/plots.ts";
+import { placeText } from "../../../src/world/place-text.ts";
 import { describeItemList, type Step } from "../actions.ts";
 import type { Activity } from "../activities.ts";
 import type { AgentOptions } from "../agent.ts";
@@ -19,6 +21,7 @@ import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import { BESIDE_RANGE } from "../skills/give-item.ts";
 import type { SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
+import type { VillageController } from "./controller.ts";
 import { coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
@@ -208,6 +211,24 @@ export function errandOver(village: { endedWhy(id: string): NeedEnd | null } | n
   const why = village?.endedWhy(errand.needId) ?? null;
   if (why === null) return false;
   finish(why === "delivered" ? "done" : "failed", ENDED[why](quoted([errand.poster])));
+  return true;
+}
+
+/**
+ * At an own building objective's turn: a move it was picked for, or one that was pending with its partner online at a turn
+ * of its own (`work.move`), is watched; once the mover has made it the objective ends as done, before any model call.
+ * Whether it did. A player's order (a requester) is never ended by a move.
+ */
+export function moveOver(village: Pick<VillageController, "pendingMove" | "moveMade"> | null, work: Work, finish: Finish): boolean {
+  if (village === null || work.situation !== null || work.objective.requester !== null) return false;
+  if (work.move === undefined && work.objective.purpose === "building") {
+    const pending = village.pendingMove();
+    if (pending !== null && pending.partnerOnline) work.move = pending.partner;
+  }
+  if (work.move === undefined) return false;
+  const door = village.moveMade(work.move);
+  if (door === null) return false;
+  finish("done", `your house for your move with ${quoted([work.move])}, door at ${placeText(door)}, stands with its claim sign: the move you agreed on is made`);
   return true;
 }
 

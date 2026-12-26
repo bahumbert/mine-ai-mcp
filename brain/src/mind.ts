@@ -409,8 +409,8 @@ export type WorkDecision =
   /** Impossible, unclear, or it does not know how: the character says why. */
   | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
 
-/** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2). */
-export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched" | "need-over";
+/** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2); `move-made`: the move it was for was made (plan 2026-12-23-collab-s1-move-in Task 9m). */
+export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched" | "need-over" | "move-made";
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /** The same sentence once case, punctuation and spacing are set aside. */

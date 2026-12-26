@@ -160,6 +160,22 @@ test("moveDone ends the mover's note and journals the move once", async () => {
   assert.equal(ayla.note().pending?.role, "host", "moveDone is the mover's alone");
 });
 
+test("moveMade answers the door of the move made for its partner only, names without case, null before the move and once a new move is noted (plan 2026-12-23-collab-s1-move-in-ref Task 9m, step 2)", async () => {
+  const { world, ayla, dirk } = friends();
+  assert.equal(dirk.controller.moveMade("Ayla"), null, "no move yet");
+  await agreed(world, ayla, dirk);
+  assert.equal(dirk.controller.moveMade("Ayla"), null, "agreed, not made");
+  assert.equal(ayla.controller.moveMade("Dirk"), null, "the host");
+  dirk.controller.moveDone(BESIDE_AYLA);
+  assert.deepEqual(dirk.controller.moveMade("Ayla"), BESIDE_AYLA);
+  assert.deepEqual(dirk.controller.moveMade("ayla"), BESIDE_AYLA, "names without case");
+  assert.equal(dirk.controller.moveMade("Tom"), null, "another partner");
+  // A new move noted (the controller's own `notePending`, as an agreement notes it): the made move is forgotten.
+  (dirk.controller as unknown as { notePending(role: "mover" | "host", partner: string, voted: boolean): void }).notePending("mover", "Ayla", false);
+  assert.equal(dirk.note().pending?.partner, "Ayla", "the new move is noted as pending");
+  assert.equal(dirk.controller.moveMade("Ayla"), null, "a new move is noted: the made one is forgotten");
+});
+
 /** An own house at `door`; `forMove` marks the one built for the move. */
 function ownHouse(door: Position, mark: { readonly forMove?: true } = {}, dimension = DIM): KnownPlace {
   return { name: "house", detail: "built", own: true, house: { size: "small", style: "medieval", door, facing: "south", materials: {}, dimension, ...mark } };

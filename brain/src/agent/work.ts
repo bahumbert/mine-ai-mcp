@@ -83,6 +83,8 @@ export interface Work {
   readonly toldPlaces: Set<string>;
   /** The animal species an explore of this objective stopped for, or saw where it started: each is offered once, a new objective offers it again. */
   readonly animalsOffered: Set<string>;
+  /** The partner of the pending move this own building objective was picked for, or was running with its partner online when the move was pending: its end comes when that move is made (plan 2026-12-23-collab-s1-move-in Task 9m). */
+  move?: string;
 }
 
 /**

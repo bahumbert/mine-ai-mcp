@@ -22,7 +22,7 @@ export interface OwnObjectiveHost {
   readonly memory: AgentMemory;
   readonly facts: GameFacts;
   /** Its part in the village: the goal tier is hinted of an offer or an agreed move, the draw leaves out covered work, and its members are told the caring needs. */
-  readonly village?: (NonNullable<OpportunitySource["village"]> & Pick<VillageController, "needsChanged">) | null;
+  readonly village?: (NonNullable<OpportunitySource["village"]> & Pick<VillageController, "needsChanged" | "pendingMove">) | null;
   readonly stack: Work[];
   readonly guards: StepGuards;
   readonly situations: SituationDecisions;
@@ -55,6 +55,8 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log, village: host.village }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
   host.village?.needsChanged(caring, snapshot.inventory);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
+  // The pending move is read before the goal tier is asked: a move made while it thinks still counts as the one it was picked for.
+  const moving = host.village?.pendingMove() ?? null;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {
     chosen = await mind.chooseObjective({ persona, snapshot, stay: host.memory.stay.view(), combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...await host.memory.areasToShow(snapshot)], claims, lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared, ...host.relationsInput() }, host.runSignal());
@@ -70,7 +72,10 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   // An order that arrived while it was thinking comes first; its own idea is dropped, it will think again.
   if (host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
-  host.stack.push(newWork({ text, requester: null, purpose }));
+  const work = newWork({ text, requester: null, purpose });
+  // A building objective picked while its partner is online is for that move: its end comes when the move is made (plan 2026-12-23-collab-s1-move-in Task 9m).
+  if (purpose === "building" && moving?.partnerOnline === true) work.move = moving.partner;
+  host.stack.push(work);
   host.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities: prepared.opportunities, time: prepared.time, purpose, drawn: prepared.drawn, chances: prepared.chances.slice(0, TOP_CHANCES), eligible: prepared.chances.map(({ activity }) => activity), multipliers: persona.settings.feelingMultipliers, caring: caring.map(({ kind, weighted, shown, item }) => ({ kind, weighted: weighted > Number.MAX_VALUE / 100 ? weighted : Math.round(weighted * 100) / 100, shown, ...(item === undefined ? {} : { item }) })) });
   host.journalState(null);
   return true;

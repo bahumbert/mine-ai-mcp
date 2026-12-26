@@ -45,7 +45,7 @@ import { fightsEndedBy, neededWork, pushAbove, putBelow, stopAll, stopWorkOf, to
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
-import { createHelpHost, errandClose, errandInput, errandOver } from "./village/errand.ts";
+import { createHelpHost, errandClose, errandInput, errandOver, moveOver } from "./village/errand.ts";
 import { wallExtra } from "./village/wall-facts.ts";
 import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
@@ -474,7 +474,7 @@ export class Agent {
     if (this.runSignal.aborted || this.stack.at(-1) !== work) return;
     const { persona, runtime } = this.options;
     if (work.situation === null && work.objective.requester === null && !(await this.guards.waitForGoalBudget())) return;
-    if (this.stack.at(-1) !== work || errandOver(this.village, this.chatHost.help, work, (outcome, detail) => this.finish(work, outcome, detail, "need-over"))) return;
+    if (this.stack.at(-1) !== work || errandOver(this.village, this.chatHost.help, work, (outcome, detail) => this.finish(work, outcome, detail, "need-over")) || moveOver(this.village, work, (outcome, detail) => this.finish(work, outcome, detail, "move-made"))) return;
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "socialising") return socialiseStep(this.tradeHost, work);
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "trading") return tradeStep(this.tradeHost, work);
     let snapshot = await runtime.status();
