@@ -54,14 +54,14 @@ test("the full line in the spec's order", () => {
     light: { sky: 0, block: 0, openSkyAbove: 85 },
     gear: { tools: ["iron_sword", "stone_pickaxe", "wooden_axe", "bow", "shield"].map((item) => ({ class: item, item })), armour: [] },
     respawn: { kind: "world_spawn", position: { x: 912, y: 64, z: 0 }, distance: 912 }, lastDeath: death,
-  }), [house(140)]), "- Condition: health 6.5/20, food 8/20 (saturation 0.5), carried food 18 points; armour 7 points worn: head iron_helmet, torso none, legs iron_leggings, feet none; carried, not worn: iron_chestplate; your fight reflex uses by itself: iron_sword, bow with 12 arrows, shield; it is day now, night comes in 4.2 min; light here: sky 0, block 0; open sky 85 blocks above; tools: iron_sword, stone_pickaxe, wooden_axe, bow, shield; home 140 blocks away; respawn: world spawn 912 blocks away; last death 12 min ago at -645 53 -27: \"Anselm was slain by Zombie\".");
+  }), [house(140)]), "- Condition: health 6.5/20, food 8/20 (saturation 0.5), carried food 18 hunger; armour 7 points worn: head iron_helmet, torso none, legs iron_leggings, feet none; carried, not worn: iron_chestplate; your fight reflex uses by itself: iron_sword, bow with 12 arrows, shield; it is day now, night comes in 4.2 min; light here: sky 0, block 0; open sky 85 blocks above; tools: iron_sword, stone_pickaxe, wooden_axe, bow, shield; home 140 blocks away; respawn: world spawn 912 blocks away; last death 12 min ago at -645 53 -27: \"Anselm was slain by Zombie\".");
 });
 
 test("raw food carried names what each kind cooks into; no raw food leaves the line as it was", () => {
   const beef = { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } };
   const bread = { name: "bread", count: 2, points: 5, saturation: 6, cooksInto: null };
   assert.ok(conditionLine(snapshot({ foods: [beef, bread] }), []).includes("raw: 3 beef (cooked_beef 8 each)"));
-  assert.equal(conditionLine(snapshot({ foods: [bread] }), []), "- Condition: health 20/20, food 20/20, carried food 10 points; no home.");
+  assert.equal(conditionLine(snapshot({ foods: [bread] }), []), "- Condition: health 20/20, food 20/20, carried food 10 hunger; no home.");
 });
 
 test("condition picks the largest cooked yield, breaking ties by name", () => {

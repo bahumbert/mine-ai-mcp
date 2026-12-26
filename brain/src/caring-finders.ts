@@ -195,7 +195,7 @@ function rawFoodWords(snapshot: BotSnapshot): string[] {
 const food: CaringFinder = ({ snapshot, foodReserve = ENOUGH_FOOD_POINTS }) => {
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   if (points >= foodReserve) return [];
-  const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} of the ${foodReserve} points you like to keep (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
+  const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} of the ${foodReserve} hunger you keep (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
   const starving = snapshot.food <= STARVING ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
   const animals = animalsNearby(snapshot.mobs);
   const near = animals.length ? `; animals in sight: ${animals.join(", ")}` : "";

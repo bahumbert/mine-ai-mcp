@@ -161,7 +161,7 @@ function rawFoodSegment(foods: BotSnapshot["foods"]): string | null {
 export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[], combatStance?: CombatStanceView): string {
   const food = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   const saturation = snapshot.saturation === undefined ? "" : ` (saturation ${decimal(snapshot.saturation)})`;
-  const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} points` : "no food carried"}`];
+  const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} hunger` : "no food carried"}`];
   const raw = rawFoodSegment(snapshot.foods);
   if (raw !== null) segments.push(raw);
   if (snapshot.burn != null) segments.push(`burning: about ${Math.round(snapshot.burn.ticks / 20)} s left (~${snapshot.burn.hp} hp)`);

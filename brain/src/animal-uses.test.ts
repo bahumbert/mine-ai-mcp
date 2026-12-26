@@ -27,14 +27,14 @@ test("a bot with no food and no bed lacks both: the food words and the bed's woo
 test("food carried to the reserve is no need; the reserve is the persona's, and food under it says what is carried", () => {
   const eight = withFood(snapshotWith([]), { name: "bread", count: 2, points: 4 });
   assert.equal(openNeeds(eight, null, 8).food, null, "8 points of 8 kept: enough");
-  assert.equal(openNeeds(eight, null, 9).food, "you carry little food (8 points)");
-  assert.equal(openNeeds(eight, null, undefined).food, "you carry little food (8 points)", "the default reserve is the caring need's (20)");
+  assert.equal(openNeeds(eight, null, 9).food, "you carry little food (8 hunger)");
+  assert.equal(openNeeds(eight, null, undefined).food, "you carry little food (8 hunger)", "the default reserve is the caring need's (20)");
   assert.equal(openNeeds(withFood(snapshotWith([]), { name: "bread", count: 5, points: 4 }), null, undefined).food, null, "20 points reach the default reserve");
-  assert.equal(openNeeds(withFood(snapshotWith([]), { name: "bread", count: 19, points: 1 }), null, undefined).food, "you carry little food (19 points)", "19 points do not");
+  assert.equal(openNeeds(withFood(snapshotWith([]), { name: "bread", count: 19, points: 1 }), null, undefined).food, "you carry little food (19 hunger)", "19 points do not");
 });
 
 test("a hungry question's need is open whatever the reserve says, in the same words", () => {
-  assert.equal(openNeeds(withFood(snapshotWith([]), { name: "bread", count: 2, points: 4 }), null, 0, true).food, "you carry little food (8 points)");
+  assert.equal(openNeeds(withFood(snapshotWith([]), { name: "bread", count: 2, points: 4 }), null, 0, true).food, "you carry little food (8 hunger)");
 });
 
 test("a bed carried or a respawn bed leaves no wool need; wool carried counts down", () => {

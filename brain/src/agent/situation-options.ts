@@ -310,7 +310,7 @@ export function foodFact(snapshot: BotSnapshot): string {
   const heal = food < 18 ? ", you do not heal by yourself" : "";
   const sprint = food <= 6 ? ", you cannot sprint" : "";
   const carried = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-  return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} points` : "no food carried"}`;
+  return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} hunger` : "no food carried"}`;
 }
 
 /** The respawn's last death and the one pile a recovery trip can reach (spec D3, `pileToRecover`); null when there is no death. */

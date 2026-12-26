@@ -597,7 +597,7 @@ test("food glosses on each side of their bounds", () => {
 
 test("the food entry sums the carried food", () => {
   const foods = [{ name: "bread", count: 2, points: 5, saturation: 6 }, { name: "cooked_beef", count: 1, points: 8, saturation: 12 }];
-  assert.equal(foodFact(snapshot({ food: 20, foods })), "food 20/20, carried food 18 points");
+  assert.equal(foodFact(snapshot({ food: 20, foods })), "food 20/20, carried food 18 hunger");
 });
 
 test("health keeps one decimal, as the condition line", () => {
