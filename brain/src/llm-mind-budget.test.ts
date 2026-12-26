@@ -241,6 +241,54 @@ test("the work worst with the longest step hint as its last result fits the work
   console.log(`work worst with the longest step hint (${detail.length} characters): ${fitted.estimated}/${room("work")}`);
 });
 
+/** The chat prompt's "starts_now" bullet before Task 4 of plan 2026-12-26-l7-talk-cost: what the place fact has to fit in. */
+const STARTS_NOW_BEFORE = `- "starts_now": after "say": true when your line says you start right now, false when it says you finish something
+  first, wait or do it after something else. With "act" it is true (a false one is sent back).`;
+
+test("an unseen 16-letter speaker's place with 5-digit coordinates costs no more than the shorter starts_now bullet saves (plan 2026-12-26-l7-talk-cost Task 4)", () => {
+  const speaker = "N".repeat(16);
+  const base = chatP50();
+  // The costliest case: the fact is the only line of "About this message", so it brings the heading with it.
+  const conversation = { kind: "chance" as const, others: [speaker], opener: speaker, topic: "", planned: null, lines: 1, minutes: 0, iAmOpener: false, sayGoodbye: false, lastGists: [] };
+  const input = { ...base, history: [], conversation, message: { username: speaker, channel: "chat" as const, message: "Ayla, come over", addressed: true }, snapshot: { ...base.snapshot, players: [{ username: speaker, position: null }] } };
+  const user = (of: typeof input) => fitPrompt("", chatParts(of, true, undefined), SHRINK_ORDER.chat, Number.POSITIVE_INFINITY, 3.4).text;
+  const placed = user({ ...input, heardPlace: { x: -12_345, y: -64, z: -12_345 } });
+  assert.match(placed, new RegExp(`- Unseen ${speaker} last said they were at -12345 -64 -12345\\.`, "u"));
+  const system = chatSystemPrompt(input.persona, true, undefined, true);
+  const from = system.indexOf('- "starts_now"');
+  const bullet = system.slice(from, system.indexOf("\n- ", from + 1));
+  const before = STARTS_NOW_BEFORE.length + user(input).length;
+  assert.ok(bullet.length + placed.length <= before, `${bullet.length + placed.length} characters against ${before}`);
+});
+
+/** The texts Task 5 of plan 2026-12-26-l7-talk-cost replaced, and what stands in their place: [now, before]. */
+const BOT_FORM_REPLACED = {
+  system: [`- "close": true when your line is your goodbye; "This conversation" says when.`, `- "close": optional, after "say": true when your line is your goodbye and ends the conversation for you; "This conversation" says when to. Otherwise false.`],
+  goodbye: ["- Once it has run its course, say goodbye and set close true.", "- You may end it when it has run its course: give your goodbye in say and set close true."],
+  form: [`\n- Leave out "language", "asks"; "work", "place", "request", "starts_now" only with act, later or stop.`, ""],
+  language: ["this message's language.)", `this message's language, the one you name in "language".)`],
+} as const;
+
+test("a bot's line in a talk is no longer than before its shorter reply form, goodbye due or not (plan 2026-12-26-l7-talk-cost Task 5)", () => {
+  const speaker = "N".repeat(16);
+  const base = chatP50();
+  const system = chatSystemPrompt(base.persona, true, undefined, true);
+  for (const sayGoodbye of [false, true]) {
+    const conversation = { kind: "chance" as const, others: [speaker], opener: speaker, topic: "", planned: null, lines: 1, minutes: 0, iAmOpener: false, sayGoodbye, lastGists: [] };
+    const input = { ...base, history: [], conversation, fromAgent: true, heardPlace: { x: -12_345, y: -64, z: -12_345 }, message: { username: speaker, channel: "chat" as const, message: "Ayla, come over", addressed: true }, snapshot: { ...base.snapshot, players: [{ username: speaker, position: null }] } };
+    const user = fitPrompt("", chatParts(input, true, undefined), SHRINK_ORDER.chat, Number.POSITIVE_INFINITY, 3.4).text;
+    const sent = system + user;
+    let before = sent;
+    for (const [key, [now, was]] of Object.entries(BOT_FORM_REPLACED)) {
+      if (key === "goodbye" && sayGoodbye) continue;
+      assert.ok(before.includes(now), `${key}: ${now}`);
+      before = before.replace(now, was);
+    }
+    assert.ok(sent.length <= before.length, `goodbye due ${sayGoodbye}: ${sent.length} characters against ${before.length}`);
+    console.log(`bot talk line, goodbye due ${sayGoodbye}: ${sent.length} characters against ${before.length}`);
+  }
+});
+
 test("the answer to an ask at its longest fits the chat room whole (plan 2026-12-24-wild-trade T15b)", async () => {
   const { chat, calls, mind } = mindOver();
   chat.reply({ yes: false });

@@ -4,7 +4,7 @@ import type { ChatLine, GistPartner, OpeningDecision } from "../mind.ts";
 import type { ChatModel } from "../chat-model.ts";
 import { LlmMind } from "../llm-mind.ts";
 import { ModelQueue } from "../model-queue.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { isListedAgent } from "../words-carry.ts";
 import { createFakeClock, flush, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { controlledModel, FakeRuntime, listenerCounted, scriptedMind, testPersona } from "../testing.ts";
@@ -22,7 +22,7 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
   const mind = options.mind ?? (options.decision === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async () => options.decision as OpeningDecision }));
   // `now` is the monotonic reading, the wall time is `now + wallOffset`: a test steps the wall clock by moving `wallOffset`.
   const clock = { now: 1_000_000, wallOffset: 0 };
-  const spoken: { text: string; to: readonly string[]; whisperTo: string | null; shout: boolean }[] = [];
+  const spoken: { text: string; to: readonly string[]; whisperTo: string | null; shout: boolean; place?: Position }[] = [];
   const journal: ConversationEvent[] = [];
   const memories: ConversationMemory[] = [];
   const logs: string[] = [];
@@ -31,7 +31,7 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
   const controller = new ConversationController({
     self: "Ayla", persona, mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.shutdown !== undefined && { shutdown: options.shutdown }), ...(options.relations !== undefined && { relations: options.relations }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
     ...(options.localized !== undefined && { localized: options.localized }), random: () => draw.value, now: () => clock.now, wallNow: () => clock.now + clock.wallOffset,
-    speak: async (text, to, whisperTo, shout) => { spoken.push({ text, to, whisperTo, shout }); await options.sent; },
+    speak: async (text, to, whisperTo, shout, place) => { spoken.push({ text, to, whisperTo, shout, ...(place !== undefined && { place }) }); await options.sent; },
     journal: (event) => journal.push(event), memorize: (memory) => memories.push(memory), log: (line) => logs.push(line),
     history: () => options.history ?? [], isAgent: (name) => isListedAgent({ names: () => options.bots ?? [] }, name),
   });
@@ -1302,7 +1302,7 @@ test("maybeOpen: with no one within 16 blocks, the nearest bot in view is the on
   const asked = t.chat.requests[0]?.[1]?.content ?? "";
   assert.match(asked, /Near you:\n- Cleo, 60 blocks away; never talked\n/u);
   assert.doesNotMatch(asked, /Bruno|Theo|Vex|calling/u);
-  assert.deepEqual(t.spoken, [{ text: "Cleo! Over there?", to: ["Cleo"], whisperTo: null, shout: false }]);
+  assert.deepEqual(t.spoken, [{ text: "Cleo! Over there?", to: ["Cleo"], whisperTo: null, shout: false, place: { x: 0, y: 64, z: 0 } }]);
   assert.deepEqual(t.controller.current?.members, ["Ayla", "Cleo"]);
   assert.equal(t.controller.current?.waitUntil, null, "no call: nothing to wait for");
 });
@@ -1632,5 +1632,34 @@ test("a heard line and openSocial start a new talk while the last one's summary 
     assert.deepEqual(t.controller.current?.members, ["Ayla", "Theo"], next);
     await clock.settle(t.controller.finished(), 1_000, 100);
     assert.equal(t.memories[0]?.talk.gist, SUMMARY.gist, next);
+  }
+});
+
+// An invitation says where the speaker is (plan 2026-12-26-l7-talk-cost Task 4): every opening line to a bot carries the place.
+test("a non-trade opening to a bot is spoken with the speaker's place, which the talk's own lines do not keep", async () => {
+  const t = setup({ bots: ["Theo"] });
+  t.chat.reply(OPEN, { gist: "Talked." });
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal), true);
+  assert.deepEqual(t.spoken, [{ text: OPEN.say, to: ["Theo"], whisperTo: null, shout: false, place: { x: 0, y: 64, z: 0 } }]);
+  t.controller.heard("Theo", "Fine", ["Ayla"], "chat");
+  t.controller.end("goodbye");
+  await t.controller.finished();
+  assert.doesNotMatch(t.chat.requests[1]?.[1]?.content ?? "", /I am at/u, "the summary reads the line without the place");
+});
+
+test("the place goes with an opening that names a bot, replacing the one the model copied; a player or a localized chat is told none", async () => {
+  const COPIED = " (I am at 9 9 9)";
+  const here = { x: 0, y: 64, z: 0 };
+  for (const { name, bots, say, to, localized, text, place } of [
+    { name: "a player", bots: [], say: `Theo! Come.${COPIED}`, to: ["Theo"], localized: false, text: `Theo! Come.${COPIED}`, place: undefined },
+    { name: "a bot and a player", bots: ["Theo"], say: "Theo, Cleo! Come.", to: ["Theo", "Cleo"], localized: false, text: "Theo, Cleo! Come.", place: here },
+    { name: "a bot, a copied place", bots: ["Theo"], say: `Theo! Come.${COPIED}`, to: ["Theo"], localized: false, text: "Theo! Come.", place: here },
+    { name: "a bot, localized chat", bots: ["Theo"], say: `Theo! Come.${COPIED}`, to: ["Theo"], localized: true, text: `Theo! Come.${COPIED}`, place: undefined },
+  ]) {
+    const t = setup({ bots, localized });
+    t.chat.reply({ ...OPEN, to, say });
+    const players = to.map((username) => ({ username, position: { x: 10, y: 64, z: 0 } }));
+    assert.equal(await t.controller.maybeOpen(t.facts(t.snapshotWith(players)), signal), true, name);
+    assert.deepEqual({ text: t.spoken[0]?.text, place: t.spoken[0]?.place }, { text, place }, name);
   }
 });

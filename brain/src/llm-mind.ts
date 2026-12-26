@@ -8,7 +8,7 @@ import type { ChatModel, CompleteOptions } from "./chat-model.ts";
 import { placedRequest } from "./chat-place.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { lineFactsOf, tierCall, type LineFacts } from "./model-lanes.ts";
-import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
+import { asksShortReply, conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, replySay, sameWords, withSay, type AskAnswer, type AskAnswerInput, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type PickOfferInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { answeringOnce, asOneRound, giftWords, withGiftAsked } from "./relations/gift-question.ts";
 import { askAnswerPrompt, askFieldsInstructions, describeAsk, describeOffers, parseAsks, parseGistPartners, pickOfferPrompt, readAskAnswer, readPick, readSpokenAnswer, readSwap, requestsBlock, spokenAnswerParts, spokenAnswerSystemPrompt, swapParts, swapSystemPrompt, tradeInstructions, type SpokenAnswer, type SpokenAnswerInput, type SwapInput, type SwapJudgement } from "./relations/prompts.ts";
@@ -465,9 +465,8 @@ ${messageTypeInstructions(persona.username)}
   Take on (act, later) only what the things you can do achieve; anything else (teleporting, server commands, flying)
   is "talk": say you cannot. A promise that one of the things you can do keeps (staying out of an area, keeping
   something safe) is "act" when you agree to it: a promise in words only is forgotten.
-- "starts_now": after "say": true when your line says you start right now, false when it says you finish something
-  first, wait or do it after something else. With "act" it is true (a false one is sent back).
-${inConversation ? `- "close": optional, after "say": true when your line is your goodbye and ends the conversation for you; "This conversation" says when to. Otherwise false.
+- "starts_now": after "say": false when "say" says you finish something first or wait, else true; "act" needs true.
+${inConversation ? `- "close": true when your line is your goodbye; "This conversation" says when.
 ` : ""}${!shouts ? "" : `- "shout": optional, after "say": true sends your line as a shout. Talk carries about ${localizedChat?.range} blocks: nobody farther away hears it, and you are not told when nobody did. A shout reaches everyone and costs a little hunger${localizedChat?.foodCost === undefined ? "" : ` (${localizedChat.foodCost})`}. A whisper is private and carries any distance.
 `}- "place": where the request happens (act and later; otherwise "none"): "speaker" = where the speaker stands now
   ("here", "come", "to me", around them), "you" = where you stand (their words for your own position, in any
@@ -558,6 +557,9 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
   const { message } = input;
   const channel = message.channel === "whisper" ? "whispers to you" : message.addressed ? "says in chat, naming you" : "says in chat";
   const fixed = (key: string, text: string): PromptPart => ({ key, maxLevel: 0, render: () => text });
+  // A bot's line open to her is answered in the shorter form. A far bot's line that is not (Localized Chat) is still
+  // asked its "asks": `chat` reads it to decide whether the line is hers.
+  const botSpeaker = input.fromAgent === true && openToHer(input) ? message.username : undefined;
   return [
     ...situationParts(input.snapshot, input.activity, input.places, { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] }, namesToKeep(input), input.combatStance),
     // Her pen's census, so a question about her animals is answered from it (plan 2026-12-20-ranching-r1-fixes R6).
@@ -569,7 +571,7 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     // What the history shows about this message, as facts the model weighs when it reads who the line is for (spec
     // 2026-10-09-chat-handling, B): they were corrections sent back after the reply.
     { key: "conversation", maxLevel: 0, render: () => describeConversation(input) },
-    fixed("this-conversation", input.conversation === undefined ? "" : conversationBlock(input.conversation)),
+    fixed("this-conversation", input.conversation === undefined ? "" : conversationBlock(input.conversation, botSpeaker)),
     fixed("relations", input.relations === undefined ? "" : input.relations.block),
     fixed("requests", input.relations?.requests === undefined ? "" : requestsBlock(message.username, input.relations.requests)),
     // The feelings sit with the line too: in the system prompt alone they were lost under a long situation (ticket 10).
@@ -578,6 +580,6 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
     // 2026-10-07).
-    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },
+    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language${asksShortReply(input.conversation, botSpeaker) ? "" : `, the one you name in "language"`}.)` },
   ];
 }

@@ -66,8 +66,20 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
   return parts.join("\n\n");
 }
 
-/** The "This conversation" block of a chat request. */
-export function conversationBlock(facts: ConversationFacts): string {
+/** Reply fields a bot's line in a talk is never asked for: nothing reads them there (spec 2026-12-26-l7-talk-cost D5). */
+const BOT_LINE_NEVER = ["language", "asks"];
+/** Reply fields it is asked for only when it takes something on or stops: only the orders read them. */
+const BOT_LINE_ACT_ONLY = ["work", "place", "request", "starts_now"];
+
+const quoted = (fields: readonly string[]): string => fields.map((field) => `"${field}"`).join(", ");
+
+/** Whether a line of the bot `speaker` is asked for the shorter reply: the bot is in this talk. */
+export function asksShortReply(facts: ConversationFacts | undefined, speaker: string | undefined): boolean {
+  return speaker !== undefined && facts?.others.some((name) => name.toLowerCase() === speaker.toLowerCase()) === true;
+}
+
+/** The "This conversation" block of a chat request; `speaker`: the bot whose line is answered, absent for a player's. */
+export function conversationBlock(facts: ConversationFacts, speaker?: string): string {
   const lines = [`- With ${facts.others.join(", ")}.`];
   lines.push(facts.iAmOpener
     ? `- You opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`
@@ -82,8 +94,9 @@ export function conversationBlock(facts: ConversationFacts): string {
   }
   lines.push(facts.bothPaid ? `- Both paid, nothing left to bring: say goodbye, set close true.` : facts.sayGoodbye
     ? `- It has gone on long enough: say goodbye now and set close true.`
-    : `- You may end it when it has run its course: give your goodbye in say and set close true.`);
+    : `- Once it has run its course, say goodbye and set close true.`);
   for (const talk of facts.lastGists) lines.push(`- Last time with ${talk.with.join(", ")}: ${describeTalk(talk)}.`);
+  if (asksShortReply(facts, speaker)) lines.push(`- Leave out ${quoted(BOT_LINE_NEVER)}; ${quoted(BOT_LINE_ACT_ONLY)} only with act, later or stop.`);
   return `This conversation:\n${lines.join("\n")}`;
 }
 

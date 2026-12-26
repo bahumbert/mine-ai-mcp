@@ -375,10 +375,10 @@ export class ConversationController {
     return true;
   }
 
-  /** Her opening line as it goes to `to`: one that asks a bot for the carried trade ends with her place `at`. */
+  /** Her opening line as it goes to `to`: every one to a bot ends with her place `at` (`trade` is the flag that adds it). */
   private openingLine(say: string, to: readonly string[], at: Position): ReturnType<typeof placedLine> {
-    const bots = to.filter((name) => this.wordsCarryTo(name));
-    return placedLine(say, { bot: bots.length > 0, trade: bots.some((name) => this.carriesTradeWith(name)) }, at);
+    const toBot = to.some((name) => this.wordsCarryTo(name));
+    return placedLine(say, { bot: toBot, trade: toBot }, at);
   }
 
   /** A "no" to a chance talk, the draw's or the model's, rests everyone it was asked about. */

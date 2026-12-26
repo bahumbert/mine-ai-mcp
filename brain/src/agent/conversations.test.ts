@@ -8,11 +8,14 @@ import { ModelQueue } from "../model-queue.ts";
 import { ConversationBudget, type ConversationController } from "../conversation/controller.ts";
 import type { ControllerDeps } from "../conversation/types.ts";
 import type { Inbox } from "../inbox.ts";
+import type { ChatLine } from "../mind.ts";
+import { withPlaceSaid } from "../relations/places.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { acquaintance, newRelation, parseRelationNote, relationNote } from "../relations/record.ts";
 import { controlledModel, FakeRuntime, ScriptedModel, testPersona, until } from "../testing.ts";
 import { agentFor, clockedAgentFor, clockUntil, heardOnce, noChanceTalkSettings, onClock, others, say, talkOptions, toAyla, type Scope } from "./agent-fixtures.test.ts";
-import { tradingRuntime } from "./trade-fixtures.test.ts";
+import type { TradePlaces } from "./talk-setup.ts";
+import { ACCEPT, PREFS, savedRelations, tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("another agent's line is still ignored outside a conversation, and always without conversations", async (t) => {
   const runtime = new FakeRuntime();
@@ -315,7 +318,7 @@ test("a social opening that finds the model busy is said when a slot frees", onC
   assert.deepEqual(t.runtime.said, [], "still waiting for its slot");
   t.free();
   await clockUntil(clock, () => t.runtime.said.length > 0);
-  assert.deepEqual(t.runtime.said, ["Vex! Walk with me?"]);
+  assert.deepEqual(t.runtime.said, [withPlaceSaid(WALK_WITH_ME.say, t.runtime.snapshot.position)]);
 }));
 
 test("an order given while the social opening waits for a slot runs at once, the queued call dropped, the chat said after it", onClock(async (clock, scope) => {
@@ -332,7 +335,7 @@ test("an order given while the social opening waits for a slot runs at once, the
   release();
   await clockUntil(clock, () => t.queue.waiting() === 3); // in line: the report of the order, the summary, the opening again
   t.free();
-  await clockUntil(clock, () => t.runtime.said.includes("Vex! Walk with me?"));
+  await clockUntil(clock, () => t.runtime.said.includes(withPlaceSaid(WALK_WITH_ME.say, t.runtime.snapshot.position)));
 }));
 
 test("socialising is never offered to a character without conversations", async (t) => {
@@ -581,4 +584,53 @@ for (const close of [true, false]) test(`a reply to Theo, its talk replaced whil
   assert.equal(talks.current?.id, id);
   assert.equal(talks.current?.lines, 1);
   assert.equal(events.find((event) => event.kind === "chat")?.conversation, theirs, "the journal files the reply under the talk it was written in");
+}));
+
+/** Vex, 300 blocks east of Ayla, opens a talk with her that asks for no trade; resolves with the line as it goes on the wire. */
+async function vexOpening(clock: FakeClock, scope: Scope): Promise<string> {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 300, y: 64, z: 0 }, players: [{ username: "Ayla", position: null }] };
+  const vex = agentFor(scope, runtime, { id: "vex", username: "Vex", displayName: "Vex", settings: noChanceTalkSettings() }, talkOptions({ otherAgents: others("Ayla") }));
+  vex.chat.reply({ open: true, to: ["Ayla"], topic: "hello", length: "short", say: "Ayla, how are you?" });
+  await clock.settle(insideOf(vex.agent).talks.openSocial("Ayla", null, { snapshot: runtime.snapshot, activity: "idle", lately: [], lastFailed: null }, new AbortController().signal), 5_000);
+  await clockUntil(clock, () => runtime.said.length === 1);
+  const kept = (vex.agent as unknown as { history: ChatLine[] }).history.map((line) => line.text);
+  assert.deepEqual(kept, ["Ayla, how are you?"], "the speaker's history keeps the line without the place");
+  return runtime.said[0]!;
+}
+
+/** Ayla with 10 bread, Vex listed online and out of her sight. */
+function aylaNotSeeingVex(scope: Scope) {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: null }] };
+  return { runtime, ...agentFor(scope, runtime, { preferences: PREFS, settings: noChanceTalkSettings() }, talkOptions({ pollMs: 500 })) };
+}
+
+test("an unseen bot's talk that began without a trade tells its place, and a trade it proposes then is accepted (plan 2026-12-26-l7-talk-cost Task 4)", onClock(async (clock, t) => {
+  const opening = await vexOpening(clock, t);
+  const { agent, chat, runtime } = aylaNotSeeingVex(t);
+  chat.reply({ ...toAyla, say: "Hi, Vex." }, ACCEPT, { ...toAyla, say: "Coming." });
+  await agent.handle(say("Vex", opening));
+  await clockUntil(clock, () => runtime.said.length === 1);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /- Unseen Vex last said they were at 300 64 0\./u);
+  await agent.handle(say("Vex", "Ayla, bread for iron?"));
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades.length === 1);
+  await agent.handle(say("Vex", "Ayla, are you ready?"));
+  await clockUntil(clock, () => chat.requests.length === 3);
+  const duringTrade = chat.requests[2]?.[1]?.content ?? "";
+  assert.match(duringTrade, /\(at 300 64 0\)/u, "the trade lines say the place");
+  assert.doesNotMatch(duringTrade, /Unseen Vex/u, "so it is not said twice");
+}));
+
+test("the place an opening with no trade told is held while the talk lasts, then pruned (plan 2026-12-26-l7-talk-cost Task 4)", onClock(async (clock, t) => {
+  const opening = await vexOpening(clock, t);
+  const { agent, chat } = aylaNotSeeingVex(t);
+  const { places } = (agent as unknown as { tradePlaces: TradePlaces }).tradePlaces;
+  chat.reply({ ...toAyla, say: "Hi, Vex." }, { gist: "Said hello." });
+  await agent.handle(say("Vex", opening));
+  await clock.advance(6_000);
+  assert.deepEqual(places.of("Vex"), { x: 300, y: 64, z: 0 }, "held while the talk lasts");
+  insideOf(agent).talks.end("goodbye");
+  await clock.advance(6_000);
+  assert.equal(places.of("Vex"), null);
 }));

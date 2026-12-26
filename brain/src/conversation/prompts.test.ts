@@ -17,6 +17,10 @@ test("at the cap the block says goodbye now", () => {
   assert.match(conversationBlock(facts({ sayGoodbye: true })), /say goodbye now/u);
 });
 
+test("before the cap the block says to say goodbye once the talk has run its course", () => {
+  assert.ok(conversationBlock(facts()).split("\n").includes("- Once it has run its course, say goodbye and set close true."));
+});
+
 test("after a trade both paid, the goodbye line says so and is no longer than the cap's", () => {
   const goodbyeLine = (paid: boolean): string =>
     conversationBlock(facts({ sayGoodbye: true, ...(paid && { bothPaid: true }) })).split("\n").find((line) => line.includes("say goodbye")) ?? "";
