@@ -1,6 +1,7 @@
 import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
+import type { HeldStock } from "./gathering/chest-stock.ts";
 import type { BlockRole, Facing, MaterialCount, Variants } from "./building/blueprint.ts";
 import type { ClassicSize } from "./building/templates.ts";
 import type { Materials } from "./building/plan.ts";
@@ -493,6 +494,8 @@ export interface AskAnswerInput {
   readonly bag: BotSnapshot["inventory"];
   /** What the answering bot's own running objective lacks. */
   readonly lacks: readonly string[];
+  /** What its own near chests hold, less what its agreed trades keep: counted as carried in the answer. */
+  readonly stored: readonly HeldStock[];
   /** Its record of the asker, as the relations write it. */
   readonly opinion: string;
   /** How far the asker is, by sight or by the place on the ask. */

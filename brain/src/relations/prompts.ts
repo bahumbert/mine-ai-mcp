@@ -230,13 +230,13 @@ export function parseTrade(raw: unknown): TradeDecision | null {
 export function askAnswerPrompt(persona: string): string {
   return `${persona}
 
-Someone asks everyone for a trade, and you are asked whether you want it. Answer yes only if you want this trade; otherwise you say nothing.
+Someone asks everyone for a trade. Answer yes only if you want this trade; otherwise you say nothing.
 Reply with only a JSON object {"yes": true, "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them"}, or {"yes": false}.
-"give" is what you hand over and "get" what you receive, from your side: item ids (as in "Inventory") with counts of 1 to ${MAX_COUNT}, at most ${MAX_SIDE_ENTRIES} entries each. You cannot hand over what you do not carry. "first" says who hands over first, you or them.`;
+"give" is what you hand over and "get" what you receive, from your side: item ids (as in "Inventory") with counts of 1 to ${MAX_COUNT}, at most ${MAX_SIDE_ENTRIES} entries each. You cannot hand over what you neither carry nor have in your chests near.`;
 }
 
-/** The request of that call: the ask, how far the asker is, the record of them, the bag and what the objective lacks. */
-export function describeAsk(input: Pick<AskAnswerInput, "asker" | "want" | "offer" | "bag" | "lacks" | "opinion" | "where">): string {
+/** The request of that call: the ask, how far the asker is, the record of them, the bag, the chests near and what the objective lacks. */
+export function describeAsk(input: Pick<AskAnswerInput, "asker" | "want" | "offer" | "bag" | "stored" | "lacks" | "opinion" | "where">): string {
   const totals = new Map<string, number>();
   for (const stack of input.bag) totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
   const offer = input.offer.length === 0 ? "" : `; I can give ${sideText(input.offer)}`;
@@ -245,6 +245,7 @@ export function describeAsk(input: Pick<AskAnswerInput, "asker" | "want" | "offe
     input.where,
     input.opinion,
     `Inventory: ${totals.size === 0 ? "empty" : sideText([...totals].map(([item, count]) => ({ item, count })))}.`,
+    ...(input.stored.length === 0 ? [] : [`In your own chests near: ${storedText(input.stored)}.`]),
     ...(input.lacks.length === 0 ? [] : [`Your current objective lacks: ${input.lacks.join(", ")}.`]),
   ].join("\n");
 }

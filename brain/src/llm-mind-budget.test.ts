@@ -246,8 +246,10 @@ test("the answer to an ask at its longest fits the chat room whole (plan 2026-12
   chat.reply({ yes: false });
   const items = [0, 1, 2, 3].map((index) => ({ item: longItem(index), count: 576 }));
   const bag = Array.from({ length: 36 }, (_unused, index) => ({ name: `${longItem(index % 5)}_${index}`, count: 64 }));
+  // The near chests hold as many long lines again: the answer counts them as carried, so its worst reads them too.
+  const stored = Array.from({ length: 8 }, (_unused, index) => ({ x: 3, y: 64, z: 0, blockName: "chest", item: `${longItem(index % 5)}_${index}`, count: 576, distance: 4 }));
   const opinion = `You and ${"N".repeat(16)}: -100, you see them as an enemy. Lately: ${Array.from({ length: 3 }, () => filler(120)).join("; ")}. 99 trades done, 99 kept late, 99 broken.`;
-  await mind.answerAsk({ persona: chatWorst().persona, asker: "N".repeat(16), want: items.map(({ item }) => item), offer: items, bag, lacks: items.map(({ item }) => item), opinion, where: `${"N".repeat(16)} is 4000 blocks away.` }, signal);
+  await mind.answerAsk({ persona: chatWorst().persona, asker: "N".repeat(16), want: items.map(({ item }) => item), offer: items, bag, stored, lacks: items.map(({ item }) => item), opinion, where: `${"N".repeat(16)} is 4000 blocks away.` }, signal);
   const budget = calls[0]?.budget;
   assert.equal(budget?.overBudget, false);
   assert.ok((budget?.estimated ?? Number.POSITIVE_INFINITY) <= room("chat"), `${budget?.estimated} tokens against ${room("chat")}`);

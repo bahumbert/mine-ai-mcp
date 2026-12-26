@@ -2,10 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
 import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
-import { type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions, nothingOpenLine } from "./prompts.ts";
+import { askAnswerPrompt, describeAsk, type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions, nothingOpenLine } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
 const good = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
+
+test("askAnswerPrompt counts the chests near as carried, and with one chest line stays within today's length", () => {
+  const prompt = askAnswerPrompt("PERSONA");
+  assert.match(prompt, /Someone asks everyone for a trade\. Answer yes only if you want this trade; otherwise you say nothing\./u);
+  assert.match(prompt, /You cannot hand over what you neither carry nor have in your chests near\./u);
+  assert.doesNotMatch(prompt, /says who hands over first/u);
+  // Today's length for this persona: 562 characters.
+  assert.ok(prompt.length + "In your own chests near: 1 iron_ingot.".length <= 562, `${prompt.length} characters`);
+});
+
+test("describeAsk says what the bot holds in its chests near, after its inventory", () => {
+  const text = describeAsk({ asker: "Ayla", want: ["iron_ingot"], offer: [], bag: [{ name: "bread", count: 1 }], stored: [{ x: 3, y: 64, z: 0, blockName: "chest", item: "iron_ingot", count: 5, distance: 3 }], lacks: [], opinion: "", where: "Ayla is 3 blocks away." });
+  assert.ok(text.includes("Inventory: 1 bread.\nIn your own chests near: 5 iron_ingot."), text);
+});
 
 test("parseTrade reads each action", () => {
   for (const action of ["propose", "accept", "decline", "cancel"]) {

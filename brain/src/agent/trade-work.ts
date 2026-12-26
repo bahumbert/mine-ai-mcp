@@ -22,6 +22,7 @@ import { acquaintancesOnline, tradeHint, type AskedBot, type TradeHint } from ".
 import { agreedDetail, anyoneWant, carriedNames, heardNeeds, houseTradePlan, partnersInReach, TradeAsks, OPENING_WAIT_MS, tradeNeedsFacts, tradeRoutine, tradingShare, withTrading, withoutRefusedTrading, type HouseNeed, type TradeWant, type TradingShare, type TurnedDown } from "../relations/trading.ts";
 import { askAnyone, ASK_OPEN_MS, closeAsked, type AskAnyoneDeps } from "../relations/ask-all.ts";
 import { namesWord } from "../llm-mind.ts";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -433,7 +434,8 @@ function anyoneDeps(host: TradeWorkHost, base: Parameters<RoutineRun>[0], want: 
   const { persona, mind, log, tradeBoard } = host.options;
   const { book, trades } = host.relations!;
   const told = (name: string, place: Position): void => host.tradePlaces.places.told(name, place);
-  return { runtime: base.runtime, signal: base.signal, persona, board: tradeBoard!, asks: host.asks, want, bill, say: host.tradePlaces.sayToAll, log, mind, book, trades, told, picked };
+  const stored = async (snapshot: BotSnapshot): Promise<readonly HeldStock[]> => (await host.relations!.ownStock(snapshot)).near;
+  return { runtime: base.runtime, signal: base.signal, persona, board: tradeBoard!, asks: host.asks, want, bill, say: host.tradePlaces.sayToAll, log, mind, book, trades, stored, told, picked };
 }
 
 /** The ask to anyone as the step of a trading objective: a night or a hit stops its wait, an order takes it off the board. */
