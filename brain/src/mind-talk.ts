@@ -24,8 +24,10 @@ export interface ConversationFacts {
   readonly lines: number;
   readonly minutes: number;
   readonly iAmOpener: boolean;
-  /** The cap is reached: it says goodbye now. */
+  /** The cap is reached or a trade is over: it says goodbye now. */
   readonly sayGoodbye: boolean;
+  /** The goodbye follows a trade both sides paid. */
+  readonly bothPaid?: true;
   readonly lastGists: readonly PastTalk[];
   /** A trade the routine came to ask for, while this talk is with its partner and the ask has not been made. */
   readonly intent?: NonNullable<OpeningInput["intent"]> & { readonly partner: string };

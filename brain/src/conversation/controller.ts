@@ -74,7 +74,7 @@ export class ConversationController {
 
   constructor(private readonly deps: ControllerDeps) {
     this.limits = { ...deps.persona.settings.conversation, talkRange: deps.talkRange };
-    this.tradeEnds = new TradeEndNotes(deps.self, deps.tradeOver ?? (() => false), deps.tradeOn ?? (() => false));
+    this.tradeEnds = new TradeEndNotes(deps.self, deps.tradeOver ?? (() => null), deps.tradeOn ?? (() => false));
   }
 
   get current(): Conversation | null {
@@ -162,10 +162,11 @@ export class ConversationController {
     }
     const pending = this.pendingIntent();
     if (pending !== null) pending.shown = true;
-    const tradeOver = this.tradeEnds.goodbyeDue(c) && pending === null;
+    const due = this.tradeEnds.goodbyeDue(c); // also while an ask waits: it notes the trade's end
+    const tradeOver = pending === null ? due : null;
     return {
       kind: c.kind, others, opener: c.opener, topic: c.topic, planned: c.planned, lines: c.lines, minutes: Math.round((now - c.startedAt) / 6_000) / 10,
-      iAmOpener: same(c.opener, this.deps.self), sayGoodbye: capReached(c, this.limits, now) || tradeOver, lastGists: [...gists].map((talk) => pastTalk(talk, wallNow)),
+      iAmOpener: same(c.opener, this.deps.self), sayGoodbye: capReached(c, this.limits, now) || tradeOver !== null, ...(tradeOver?.paid && { bothPaid: true }), lastGists: [...gists].map((talk) => pastTalk(talk, wallNow)),
       ...(pending !== null && { intent: { ...pending.intent, partner: pending.partner } }),
     };
   }

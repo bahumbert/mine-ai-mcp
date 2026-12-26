@@ -101,14 +101,20 @@ export function stillOwedByThem(t: Trade): boolean {
   return t.state === "broken" && t.brokenBy === "them" && owedItems(t).length > 0;
 }
 
+/** A trade that is over: `paid` when both sides handed theirs over, `ended` for any other end (a gift, a cancel). */
+export type TradeEnd = "paid" | "ended";
+
 /**
- * Whether the trade with `partner` that ended last was agreed (a proposal only declined is no trade), did so at or
- * after the wall time `wallMs` and left nothing to hand over either way: nothing they still owe, nothing of theirs I
- * hold. Open trades are `TradeController.openWith`'s.
+ * How the trade with `partner` that ended last is over, when it was agreed (a proposal only declined is no trade), ended
+ * at or after the wall time `wallMs` and left nothing to hand over either way: nothing they still owe, nothing of theirs I
+ * hold; null else. An older one they never made good keeps it from `paid`. Open trades are `TradeController.openWith`'s.
  */
-export function endedSince(host: ViewHost, partner: string, wallMs: number): boolean {
-  const last = lastEnded(host.deps.book.trades(), partner);
-  return last !== undefined && last.agreedAt !== null && (last.endedAt ?? 0) >= wallMs && !stillOwedByThem(last) && !owedBy(host).some((o) => same(o.partner, partner));
+export function endedSince(host: ViewHost, partner: string, wallMs: number): TradeEnd | null {
+  const trades = host.deps.book.trades();
+  const last = lastEnded(trades, partner);
+  if (last === undefined || last.agreedAt === null || (last.endedAt ?? 0) < wallMs || stillOwedByThem(last) || owedBy(host).some((o) => same(o.partner, partner))) return null;
+  const bothPaid = last.state === "done" && last.give.length > 0 && last.get.length > 0;
+  return bothPaid && !trades.some((t) => same(t.partner, partner) && stillOwedByThem(t)) ? "paid" : "ended";
 }
 
 /**

@@ -2612,8 +2612,8 @@ test("endedSince reads this partner's trade that ended last, not the one the boo
     ...agreeTrade(null, { self: "Ayla", partner: "Theo", give: bread(5), get: ingots(5), first: "me", now: endedAt - MIN }), id, state: "done", endedAt,
   });
   for (const trade of [done("Ayla-Theo-1", t0 - 20 * MIN), done("Ayla-Theo-2", t0 - MIN)]) await h.book.update("Theo", (r) => withTrade(r, trade));
-  assert.equal(h.c.endedSince("Theo", t0 - 5 * MIN), true, "the newer end counts");
-  assert.equal(h.c.endedSince("Zed", t0 - 5 * MIN), false, "Theo's trade is not Zed's");
+  assert.equal(h.c.endedSince("Theo", t0 - 5 * MIN), "paid", "the newer end counts");
+  assert.equal(h.c.endedSince("Zed", t0 - 5 * MIN), null, "Theo's trade is not Zed's");
 });
 
 /** Ayla's relations on `board`, Theo a bot of her brain that told it is at `told`. */
