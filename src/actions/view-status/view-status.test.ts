@@ -16,6 +16,7 @@ import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 import { recordEvent } from "../../bot-data/event-log.js";
 import { createMobSightings } from "../../world/mob-sightings.js";
+import { attachPickupTotals } from "../../world/pickup-totals.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { FoeMarks } from "../../survival/state/foe-marks.js";
 
@@ -863,4 +864,17 @@ test("a player in spectator mode is left out of the nearby players, and listed a
   const surviving = await observeLiveSituation(bot, data, idleActivity);
   assert.deepEqual(surviving.nearby.players[0], { username: "Camera", distance: 2, position: { x: -7.5, y: 99, z: 18.68 } });
   assert.deepEqual(surviving.nearby.players.map((player) => player.username), ["Camera", "Faraway", "Scout"]);
+});
+
+test("status reports the bot's pickup totals of its connection, and none with no observer", async (t) => {
+  const { bot, entities } = createFakeBot();
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  assert.equal("pickedUp" in (await observeLiveSituation(bot, data, idleActivity)), false);
+  const totals = attachPickupTotals(bot);
+  const drop = entities.spawn({ name: "item", position: { x: 2.5, y: 64, z: 0.5 }, item: { name: "cobblestone", count: 3 } });
+  entities.takenBy(bot.entity, drop, 3);
+  const situation = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(situation.pickedUp, { session: totals.read().session, complete: true, items: { cobblestone: 3 } });
+  assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation }).success, true);
+  totals.dispose();
 });

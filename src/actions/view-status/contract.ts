@@ -276,6 +276,16 @@ export const liveSituationSchema = z.strictObject({
     .array(z.strictObject({ species: z.string(), places: z.array(sightingPlaceSchema) }))
     .optional()
     .describe("Animal species (registry type animal, never a hostile one) with kept places where one went out of the client's sight, and none of that species loaded now; newest place first; absent when there are none."),
+  pickedUp: z
+    .strictObject({
+      session: z.string().min(1).describe("New for each login: the totals never add across connections."),
+      complete: z
+        .boolean()
+        .describe("False for good once a pickup's item name was never read or the bag had no empty slot: items then undercount."),
+      items: z.record(z.string(), z.number().int().positive()).describe("Items the bot collected this connection, by item name."),
+    })
+    .optional()
+    .describe("What the bot picked up on this connection; absent when the runtime keeps no pickup totals."),
   mobility: z
     .strictObject({
       maximumDrop: z

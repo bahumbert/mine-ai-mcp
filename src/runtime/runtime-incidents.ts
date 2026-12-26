@@ -18,6 +18,7 @@ import type { CombatController } from "../survival/index.js";
 import type { CombatPerception } from "../survival/perception/combat/observations.js";
 import type { FootingRecovery } from "../survival/responses/footing.js";
 import { createMobSightings } from "../world/mob-sightings.js";
+import { attachPickupTotals } from "../world/pickup-totals.js";
 import { observeBotStatus } from "./bot-status.js";
 import { watchCaves } from "./cave-watch.js";
 import { observeNavigationEvents } from "./navigation-events.js";
@@ -66,6 +67,7 @@ export function observeBotEvents(
   resources: AsyncDisposableStack,
 ): void {
   resources.adopt(createMobSightings(bot), (sightings) => sightings.dispose());
+  resources.adopt(attachPickupTotals(bot), (totals) => totals.dispose());
   resources.adopt(watchCaves(bot, botData), (watcher) => watcher.stop());
   const stops = [
     observeNavigationEvents(navigation, bot.username, botData),
