@@ -100,12 +100,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // An unspoken yes is no line of hers: it opens no request and counts for nothing in the talk; its goodbye still ends it.
   // It is told to nobody, so it proposes and cancels no move either.
   const unsaid = unspoken ? { ...decision, say: "" } : decision;
-  // A proposal to live together goes by whisper to the partner; one that may not be made is not said (collaboration S1).
-  const village = host.village?.talk.speaking(unsaid, message.username, villageSeenOfferId, snapshot) ?? { say: unsaid.say, whisper: false };
-  const going = village.say === unsaid.say ? decision : heldBack(host, decision, message.username, seenOfferId);
-  const spoken = { ...going, say: village.say };
-  // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.
-  const whisperTo = message.channel === "whisper" || village.whisper ? message.username : null;
+  const { going, spoken, whisperTo } = lineToSay(host, message, { decision, unsaid, seenOfferId, villageSeenOfferId }, snapshot);
   // The silence is all a bot asker gets, so it is told "refused" here, whatever then refuses the order (review 2026-12-24).
   if (unspoken && isOtherAgent(host, message.username)) host.relations?.askAnswered(message.username, lineKept(host, message), "refused");
   const said = sayReply(host, spoken, message.username, { since: heard?.readAt ?? heardAt, whisperTo, at: (checked ?? snapshot).position }); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
@@ -313,6 +308,19 @@ async function dropSuperseded(host: HandleHost, decision: ChatDecision, fate: "d
 function keepsUnsaidTrade(host: HandleHost, decision: ChatDecision, speaker: string, seenOfferId: string | undefined): boolean {
   const action = decision.trade?.action;
   return (action === "accept" || action === "decline") && isOtherAgent(host, speaker) && host.relations?.offerStillStands(speaker, seenOfferId) === true;
+}
+
+/**
+ * The line as it goes out: `going` is the decision the line stands for (held back when the village leaves its words
+ * unsaid), `spoken` that decision with the words to say, `whisperTo` whom it is whispered to. A proposal to live together
+ * goes by whisper to the partner, and one that may not be made is not said (collaboration S1); a whisper is answered by
+ * whisper (and so is the order it gives), anything else in public chat.
+ */
+function lineToSay(host: HandleHost, message: PlayerMessage, reply: { readonly decision: ChatDecision; readonly unsaid: ChatDecision; readonly seenOfferId: string | undefined; readonly villageSeenOfferId: string | undefined }, snapshot: BotSnapshot): { readonly going: ChatDecision; readonly spoken: ChatDecision; readonly whisperTo: string | null } {
+  const { decision, unsaid } = reply;
+  const village = host.village?.talk.speaking(unsaid, message.username, reply.villageSeenOfferId, snapshot) ?? { say: unsaid.say, whisper: false };
+  const going = village.say === unsaid.say ? decision : heldBack(host, decision, message.username, reply.seenOfferId);
+  return { going, spoken: { ...going, say: village.say }, whisperTo: message.channel === "whisper" || village.whisper ? message.username : null };
 }
 
 /**

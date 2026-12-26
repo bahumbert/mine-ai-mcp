@@ -244,6 +244,13 @@ test("a hinted explore, which names no count, keeps the larger count already wan
   assert.deepEqual(bot.asks.needs.wanted(monotonicNow(), []).map(({ item, count }) => ({ item, count })), [{ item: "oak_log", count: 30 }]);
 }));
 
+test("a village errand's fetch is never hinted: its need is the poster's (the join of main's trade hint and the collaboration track's errands)", onClock(async (clock, t) => {
+  const bot = await trader(clock, t, { runtime: unreachable });
+  const errand = newWork({ text: "get logs for Theo", requester: null, purpose: null, needErrand: { needId: "n1", poster: "Theo", items: [{ item: "oak_log", count: 4 }] } });
+  assert.equal(isHint(await run(clock, bot, LOGS, errand)), false);
+  assert.deepEqual(hintsIn(bot.logs), []);
+}));
+
 test("an order's, a night's, a respawn's, a hungry question's or a hand-off's fetch is never hinted", onClock(async (clock, t) => {
   const bot = await trader(clock, t, { runtime: unreachable });
   const situation = (kind: "night" | "respawn" | "hungry"): SituationState => ({ info: { kind, cause: kind, raisedAt: 0 }, order: null, told: false });

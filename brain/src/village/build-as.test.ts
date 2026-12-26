@@ -925,9 +925,14 @@ test("an abandoned free house, told built while its sign was still to write, tel
   const { world, ayla, theo } = pair();
   const stop = new AbortController();
   let writes = 0;
-  const { context, building } = freeBuilder(ayla, { signal: stop.signal, signLines: async () => { writes += 1; if (writes === 2) stop.abort(); return ["Free house"]; } });
-  ayla.runtime.failNext.place_sign = { error: "[PLACE_SIGN_FAILED] no" };
+  // The sign is tried before the first stage and after each one until it stands (main's staged claim, `claimAsBuilt`),
+  // then once more at the end: it fails at every stage here, and the stop comes at the end's try, with every part standing.
+  const lastTry = planTemplate(templateFor("medieval-small")!, { door: AYLA_DOOR, facing: "south" }).stages.length + 2;
+  const { context, building } = freeBuilder(ayla, { signal: stop.signal, signLines: async () => { writes += 1; if (writes === lastTry) stop.abort(); return ["Free house"]; } });
+  ayla.runtime.failures.place_sign = "[PLACE_SIGN_FAILED] no";
   assert.equal((await runStep(AS_FREE, context)).status, "stopped");
+  assert.equal(writes, lastTry, "one try before the first stage, one after each stage, one at the end");
+  delete ayla.runtime.failures.place_sign;
   const door = building.unfinished!.site.door;
   assert.equal(cardTo(world, "Theo")!.free?.length, 1, "every part stands");
   await theo.controller.atStatus(theo.snapshot());

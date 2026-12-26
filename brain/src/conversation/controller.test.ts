@@ -965,6 +965,28 @@ test("openings in line hold no talk, leave it when the cap fills and stay out wh
   assert.equal(clock.pendingGlobalTimers(), 0, "no deadline or look is left");
 });
 
+test("a proposal whose opening finds the conversation cap full is not posted and not put to the vote: the cap comes first (the join of main's waiting opening and the village's proposal)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const budget = new ConversationBudget(1);
+  const { mind } = scriptedMind();
+  const { village, speaking } = villageOffering("whisper");
+  const t = setup({ budget, village, mind: Object.assign(Object.create(mind) as typeof mind, { openConversation: async () => { budget.tryTake(); return PROPOSE; } }) });
+  const facts = t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }]));
+  assert.equal(await clock.settle(t.controller.openSocial("Dirk", null, facts, signal, OPENING_MS), 0), false);
+  assert.deepEqual(speaking, [], "the board is not asked");
+  assert.deepEqual([t.controller.openRefusal, t.controller.openPutToVote], ["conversation limit", false]);
+  assert.deepEqual([t.spoken, t.controller.current], [[], null]);
+});
+
+test("a whispered proposal is noted as a deliberate opening to its partner, as a said opening is (the join of main's closed talks and the village's proposal)", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village, decision: PROPOSE });
+  assert.equal(t.budget.notedSince("Ayla", "Dirk", 0), false);
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.equal(t.budget.notedSince("Ayla", "Dirk", 0), true);
+});
+
 test("a waiting opening whose model call tells no grant takes its slot when it opens, and none past the cap", async () => {
   const rows = [
     { name: "a slot is free", taken: false, opened: true },

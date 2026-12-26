@@ -1,7 +1,7 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
-import { decimal, homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
+import { homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { homeLayout, type HomeLayout } from "../shelter/home-shelter.ts";
@@ -25,6 +25,7 @@ import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src
 import { animalMobs, freeAnimals, waterClause } from "../animals-nearby.ts";
 import { FOOD, type FoodSource } from "../gathering/food-source.ts";
 import { HUNGRY_FETCH_COUNT } from "./hunger-watch.ts";
+import { foodFact, gearFact, healthFact } from "./weigh-facts.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -253,34 +254,6 @@ function goTo(at: Position): string {
   return step({ skill: "go_to", x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) });
 }
 
-/** The gear the snapshot reports, each part only when known (spec D5 "The Weigh line"), then the risk the gear leaves. */
-export function gearFact(snapshot: BotSnapshot): string {
-  const parts = [...armourParts(snapshot), ...combatParts(snapshot.combat)];
-  return parts.length === 0 ? "gear: unknown" : `gear: ${parts.join(", ")}${riskPart(snapshot)}`;
-}
-
-/** The runtime's gear exposure (1 = no gear) as the risk a fight keeps, in percent (spec D2); "" when the runtime sends none. */
-function riskPart(snapshot: BotSnapshot): string {
-  const exposure = snapshot.combat?.exposure;
-  return exposure === undefined ? "" : `; risk with this gear ${Math.round(100 * exposure)}% (100% = no gear)`;
-}
-
-/** Null points mean a piece is worn and the server reported no points (view_status contract, `armour`). */
-function armourParts(snapshot: BotSnapshot): string[] {
-  const points = snapshot.armourPoints;
-  if (points === undefined) return [];
-  const toughness = (snapshot.armourToughness ?? 0) > 0 ? `, toughness ${snapshot.armourToughness}` : "";
-  return [points === null ? `armour worn, points unknown${toughness}` : `armour ${points} points${toughness}`];
-}
-
-function combatParts(combat: BotSnapshot["combat"]): string[] {
-  if (combat === undefined) return [];
-  const parts = [combat.melee === null ? "bare hands" : `melee ${combat.melee}`];
-  if (combat.bow !== null) parts.push(combat.arrows > 0 ? `${combat.bow} with ${combat.arrows} arrows` : `${combat.bow}, no arrows`);
-  if (combat.shield !== null) parts.push(combat.shield);
-  return parts;
-}
-
 /** Whose work the ordinary stack holds: an order's requester, the poster of a village errand, the bot's own goal, or nothing. */
 function whoseWork(ordinary: Objective | null): string {
   if (ordinary === null) return "no work";
@@ -298,20 +271,6 @@ function homeFacts(places: readonly KnownPlace[], snapshot: BotSnapshot): string
 
 function deathsFact(deaths: { readonly total: number; readonly atNight: number }): string {
   return `you died ${deaths.total} times since you woke, ${deaths.atNight} of them at night`;
-}
-
-/** The health entry of the Weigh line: the condition line's one decimal (spec D1). */
-export function healthFact(snapshot: BotSnapshot): string {
-  return `health ${decimal(snapshot.health)}/20`;
-}
-
-/** The food entry of the Weigh line: the hunger glosses (minecraft.wiki "Hunger", unverified here) and the carried food (spec D2). */
-export function foodFact(snapshot: BotSnapshot): string {
-  const food = snapshot.food;
-  const heal = food < 18 ? ", you do not heal by yourself" : "";
-  const sprint = food <= 6 ? ", you cannot sprint" : "";
-  const carried = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-  return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} points` : "no food carried"}`;
 }
 
 /** The respawn's last death and the one pile a recovery trip can reach (spec D3, `pileToRecover`); null when there is no death. */

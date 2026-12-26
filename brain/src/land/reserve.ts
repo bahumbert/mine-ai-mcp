@@ -17,8 +17,7 @@ export async function protectPlot(
   label: string,
   reason: string,
   owner?: string,
-  small?: true,
-  village?: true,
+  { small, village }: { readonly small?: true | undefined; readonly village?: true | undefined } = {},
 ): Promise<{ readonly plot: Plot; readonly created: boolean } | { readonly refused: string }> {
   const outcome = await context.runtime.protectPlot({ kind, centre, label, reason, ...(owner !== undefined && { owner }), ...(small === true && { small: true }), ...(village === true && { village: true }) });
   if (outcome.status === "failed") return { refused: outcome.error };

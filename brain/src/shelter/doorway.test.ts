@@ -226,6 +226,20 @@ test("a step that cannot walk never opens it, inside or out", async () => {
   }
 });
 
+test("the village's steps open it from inside as a walking step does, the two that only whisper included: ask_chest, ask_help, move_things, claim_house, wall (the join of main's doorway rule and the collaboration track's skills)", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const village = [
+    { skill: "ask_chest", owner: "Tom", op: "take", items: [{ item: "bread", count: 1 }], say: "may I take a bread?" },
+    { skill: "ask_help", items: [{ item: "bread", count: 1 }], say: "who has bread for me?" },
+    { skill: "move_things" }, { skill: "claim_house", x: 40, y: 64, z: 40 }, { skill: "wall", stretch: "w1", block: "cobblestone" },
+  ].map((step) => stepSchema.parse(step));
+  for (const step of village) {
+    const r = shut();
+    await doStep(clock, r, step);
+    assert.deepEqual(r.digs().slice(0, 2), BOTH, step.skill);
+  }
+});
+
 test("sleep opens from inside only with no bed there or carried; from outside, when its bed is inside", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const inBed = shut();

@@ -1,0 +1,56 @@
+// What a step's skill needs of the bots of its brain and of its village: the chest board, the move, the help and the wall.
+import type { AgentOptions } from "../agent.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
+import type { SkillContext } from "../skills.ts";
+import { isOwnGoal } from "../village/help-notice.ts";
+import type { HelpHost } from "../village/help.ts";
+import type { VillageMoveState } from "../village/move.ts";
+import { markWallStale } from "../village/wall-read.ts";
+import { wallMemoFor } from "../village/wall-watch.ts";
+import type { AgentMemory } from "./agent-memory.ts";
+import type { Work } from "./work.ts";
+
+/** What these parts read from the agent the step runner belongs to (`StepRunnerHost`). */
+interface VillageContextHost {
+  readonly options: AgentOptions;
+  readonly memory: AgentMemory;
+  readonly relations: AgentRelations | null;
+  readonly help?: HelpHost;
+  readonly villageMove?: VillageMoveState | null;
+}
+
+/** What `ask_chest` needs of the brain: the chest board and where its whisper is recorded. Left out with relations off: no bot could be answered. */
+export function chestContext(host: VillageContextHost): Pick<SkillContext, "chestBoard" | "recordOwnWhisper"> {
+  const { chestBoard } = host.options;
+  if (chestBoard === undefined || host.relations === null) return {};
+  const { recordOwnWhisper } = host.relations;
+  return { chestBoard, ...(recordOwnWhisper !== undefined && { recordOwnWhisper }) };
+}
+
+/** What the bot's move of house and its claim of a free one need: the pending move (with a village only) and the memory. */
+export function moveContext(host: VillageContextHost): Pick<SkillContext, "villageMove" | "houseClaim"> {
+  const { memory, options, villageMove } = host;
+  return { houseClaim: { memory, log: options.log }, ...(villageMove != null && { villageMove }) };
+}
+
+/** What `ask_help` needs: the village to ask, and whether the goal is the bot's own. Left out with no village. */
+export function helpContext(host: VillageContextHost, work: Work): Pick<SkillContext, "help" | "ownObjective"> {
+  return host.help === undefined ? {} : { help: host.help, ownObjective: isOwnGoal(work) };
+}
+
+/**
+ * What a `wall` step needs: the board its claim goes on, the memo the wall watch reads into (marked stale once the step
+ * changed the wall) and the `village_built` note of the cells it placed. Left out with no village board.
+ */
+export function wallContext(host: VillageContextHost): Pick<SkillContext, "wall"> {
+  const board = host.options.villageBoard;
+  if (board === undefined) return {};
+  const { memory } = host;
+  return { wall: {
+    board,
+    memo: (home) => wallMemoFor(memory.wall, home), stale: () => markWallStale(memory.wall.memo),
+    built: () => memory.wall.built,
+    noteBuilt: (cells) => { memory.keepWallBuilt(cells); }, forget: (cells) => { memory.keepWallBuilt([], cells); },
+    unseen: (cells) => { memory.wall.unsettled = [...memory.wall.unsettled, ...cells]; },
+  } };
+}

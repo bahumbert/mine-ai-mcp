@@ -445,7 +445,7 @@ export async function findPlot(
   if (homeHere !== null && (kind === "pen" ? homeLand(own, homeHere.door).length === 0 : own.length === 0)) {
     // A starter house's plot is its own 9 x 9 (spec 2026-12-24-small-homes D7): asked for small, and its clash judged so.
     const small = starterPlot(homeHere.house, context.templates);
-    const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON, context.self, small);
+    const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON, context.self, { small });
     if ("refused" in reserved) {
       const wayOut = homeWayOut(homePlotClash(areas, self, status.dimension, homeHere.door, small), self, small);
       return { refused: `your home has no plot: ${reserved.refused}${wayOut === null ? "" : `; ${wayOut}`}` };

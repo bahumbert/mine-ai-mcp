@@ -157,7 +157,7 @@ async function protectImproved(context: SkillContext, house: NonNullable<KnownPl
   const { kind } = template;
   const home = context.home?.();
   const atHome = home !== null && home !== undefined && isHomeHouse(home, house.door, house.dimension);
-  const reserved = atHome ? await protectPlot(context, "home", house.door, kind, `Keep my home plot of the ${kind} I am improving.`, context.self, smallOf(template)) : undefined;
+  const reserved = atHome ? await protectPlot(context, "home", house.door, kind, `Keep my home plot of the ${kind} I am improving.`, context.self, { small: smallOf(template) }) : undefined;
   const { outcome: protection, noPlot } = await protectHouseBox(context, reserved, houseBox(after.batches.flat()), kind, `Keep my own digging out of the ${kind} I am improving.`, context.self);
   if (protection.status === "failed") {
     // A plot this step made, with no box in it, is given back (an improve keeps what stands).

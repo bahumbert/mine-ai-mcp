@@ -82,6 +82,18 @@ test("writeHouses: a house touching the land gets a home plot flagged village", 
   assert.deepEqual(stored?.plot, { kind: "home", centre: { x: 21, y: 64, z: 0 } });
 });
 
+test("writeHouses: a member's small home, 5 x 5 as seen, gets the 21 x 21 home plot, not the 9 x 9 one its owner holds (the join of main's small homes and the village land)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const door = { x: 21, y: 64, z: 0 };
+  const small: HouseSeen = { owner: "Dirk", door, min: { x: 19, y: 64, z: 0 }, max: { x: 23, y: 67, z: 4 } };
+  assert.deepEqual((await writeHouses(writer, [small])).map((entry) => entry.written), ["plot"]);
+  const stored = writer.areas.find((area) => area.owner === "Dirk");
+  assert.deepEqual([stored?.min.x, stored?.max.x, stored?.min.z, stored?.max.z], [11, 31, -10, 10]);
+  assert.equal(runtime.plotRequests.at(-1)?.small, undefined);
+});
+
 test("writeHouses: a house whose home plot overlaps any row is written as its claim box, flagged village", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });

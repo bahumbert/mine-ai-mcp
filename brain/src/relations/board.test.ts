@@ -638,6 +638,20 @@ function recordingPeer(): { peer: BoardPeer; told: string[][] } {
 
 const offer = (id: string, proposer: string, partner: string): BoardOffer => ({ id, proposer, partner, give: bread(8), get: logs(8), first: "me", postedAt: t0 });
 
+test("leave keeps the leaver's open ask on the board, and its end signal unaborted (the join of main's ask to all and the collaboration track's leave)", () => {
+  const board = new TradeBoard();
+  board.join("Ayla", recordingPeer().peer);
+  board.join("Brea", recordingPeer().peer);
+  const ask = { from: "Brea", want: ["bread"], offer: logs(8), place: { x: 0, y: 64, z: 0 } };
+  board.postAsk(ask);
+  const end = board.askEndSignal(ask);
+  board.leave("Brea");
+  assert.equal(board.isLocal("Brea"), false);
+  assert.equal(board.askFrom("Brea"), ask);
+  assert.deepEqual(board.openAsks(), [ask]);
+  assert.equal(end.aborted, false);
+});
+
 test("leave declines the proposals a leaver was asked, drops its own, and takes it off the board", () => {
   const board = new TradeBoard();
   const ayla = recordingPeer();

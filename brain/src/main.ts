@@ -197,6 +197,22 @@ async function serveStdinRoster(roster: BrainRoster, queue: ModelQueue, shutdown
   process.exit(0);
 }
 
+/** The stop words of the process, from `--stop-words` or the environment, said in the log when there are any. */
+function processStopWords(flag: string | undefined): ReturnType<typeof parseStopWords> {
+  const stopWords = parseStopWords(flag ?? env("MINE_AI_STOP_WORDS"));
+  if (stopWords.length > 0) console.log(`stop words: ${stopWords.map((word) => JSON.stringify(word)).join(", ")}`);
+  return stopWords;
+}
+
+/** The model queue of the process, its bot chat cap read from `--chat-slots` or the environment. Its file is set by the roster, from the first started bot's brain log (the server folder the monitor reads). */
+function processQueue(slots: number | null, chatSlotsFlag: string | undefined): ModelQueue {
+  const queueLog = (line: string): void => console.log(`${new Date().toISOString()} [queue] ${line}`);
+  const chatSlots = chatSlotsFor(slots, chatSlotsFlag, env("MODEL_CHAT_SLOTS"), queueLog);
+  const queue = new ModelQueue({ slots, chatSlots, file: null, log: queueLog });
+  if (slots !== null) queueLog(`model slots: ${slots}, bot chat at most ${chatSlots}`);
+  return queue;
+}
+
 async function main(): Promise<void> {
   const { values } = parseBrainArgs();
   const rosterStdin = values["roster-stdin"] === true;
@@ -222,14 +238,9 @@ async function main(): Promise<void> {
   const villageBoard = new VillageBoard({ startMinutes: relations.startMinutes, offersForgetMinutes: relations.offersForgetMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
   const chestBoard = new ChestBoard({ requestAnswerMinutes: relations.score.requestAnswerMinutes });
   const budget = new ConversationBudget(maxConversations(values["max-conversations"]));
-  const stopWords = parseStopWords(values["stop-words"] ?? env("MINE_AI_STOP_WORDS"));
-  if (stopWords.length > 0) console.log(`stop words: ${stopWords.map((word) => JSON.stringify(word)).join(", ")}`);
+  const stopWords = processStopWords(values["stop-words"]);
   const speakerBudget = new SpeakerBudget(speakerBudgetLimits(values["speaker-chat-per-minute"] ?? env("MINE_AI_SPEAKER_CHAT_PER_MINUTE"), values["speaker-chat-burst"] ?? env("MINE_AI_SPEAKER_CHAT_BURST")));
-  // The queue file is set by the roster, from the first started bot's brain log (the server folder the monitor reads).
-  const queueLog = (line: string): void => console.log(`${new Date().toISOString()} [queue] ${line}`);
-  const chatSlots = chatSlotsFor(slots, values["chat-slots"], env("MODEL_CHAT_SLOTS"), queueLog);
-  const queue = new ModelQueue({ slots, chatSlots, file: null, log: queueLog });
-  if (slots !== null) queueLog(`model slots: ${slots}, bot chat at most ${chatSlots}`);
+  const queue = processQueue(slots, values["chat-slots"]);
   const localizedChat = readLocalizedChat(env);
   if (localizedChat !== undefined) console.log(`localized chat: talk carries ${localizedChat.range} blocks`);
   const modelOverrides = { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] };

@@ -7,6 +7,9 @@ import { ConversationBudget } from "./conversation/controller.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { FakeRuntime } from "./testing.ts";
 
+/** How many notes of a talk the runtime holds: a talk with a bot also saves that bot's relation (main's `talkedAt`). */
+const talkNotes = (runtime: FakeRuntime): number => runtime.notes.filter((note) => note.context.startsWith("brain memory: conversation ")).length;
+
 test("when the nearest bot leaves, the next nearest one may answer a line to everyone; a claimed line keeps its claim", () => {
   const lines = new EveryoneLines(() => 0);
   lines.heard("Finn", "sups boys ?", "Ayla", 3);
@@ -30,12 +33,23 @@ test("endTalk ends a talk at once: the budget is given back, no model call is ma
   await clock.settle(agent.handle(say("Vex", "Ayla, got a minute?")), 10_000);
   assert.notEqual(agent.conversation, null);
   const asked = chat.requests.length;
-  const notesBefore = runtime.notes.length;
+  const notesBefore = talkNotes(runtime);
   await clock.settle(agent.endTalk(), 10_000);
   assert.equal(agent.conversation, null);
   assert.equal(budget.active, 0, "the budget is given back");
   assert.equal(chat.requests.length, asked, "the gist is not asked of the model");
-  assert.equal(runtime.notes.length, notesBefore + 1, "the talk's note is saved before endTalk resolves");
+  assert.equal(talkNotes(runtime), notesBefore + 1, "the talk's note is saved before endTalk resolves");
+}));
+
+test("a talk with a bot that endTalk ends is noted as talked with them: the relation's note is saved beside the talk's (the join of main's acquaintance rule and the leave)", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  const { agent, chat } = agentFor(scope, runtime, {}, talkOptions({ conversations: { budget: new ConversationBudget(1), modelFree: () => true } }));
+  chat.reply({ ...toAyla, say: "Sure, what's up?" });
+  await clock.settle(agent.handle(say("Vex", "Ayla, got a minute?")), 10_000);
+  assert.equal(runtime.notes.length, 0);
+  await clock.settle(agent.endTalk(), 10_000);
+  assert.deepEqual(runtime.notes.map((note) => note.context.split(" ").slice(0, 3).join(" ")), ["brain memory: conversation", "brain memory: relation:Vex"]);
+  assert.match(runtime.notes[1]!.context, /"talkedAt":\d+/u);
 }));
 
 test("endTalk waits while the talk's note is being saved", onClock(async (clock, scope) => {
@@ -54,15 +68,15 @@ test("endTalk waits while the talk's note is being saved", onClock(async (clock,
   const { agent, chat } = agentFor(scope, runtime, {}, talkOptions({ conversations: { budget: new ConversationBudget(1), modelFree: () => true } }));
   chat.reply({ ...toAyla, say: "Sure, what's up?" });
   await clock.settle(agent.handle(say("Vex", "Ayla, got a minute?")), 10_000);
-  const notesBefore = runtime.notes.length;
+  const notesBefore = talkNotes(runtime);
   let done = false;
   const ending = agent.endTalk().then(() => { done = true; });
   await clock.settle(saveStarted, 10_000);
   assert.equal(done, false, "endTalk does not resolve while the note is still being saved");
-  assert.equal(runtime.notes.length, notesBefore, "the note is not stored before its save is released");
+  assert.equal(talkNotes(runtime), notesBefore, "the note is not stored before its save is released");
   release();
   await clock.settle(ending, 10_000);
-  assert.equal(runtime.notes.length, notesBefore + 1, "the note is stored once endTalk resolves");
+  assert.equal(talkNotes(runtime), notesBefore + 1, "the note is stored once endTalk resolves");
 }));
 
 test("endTalk with no conversation resolves at once and calls no model", onClock(async (clock, scope) => {
