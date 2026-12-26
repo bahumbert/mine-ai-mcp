@@ -1,0 +1,59 @@
+template: ../../templates/flat-single-action.yaml
+
+name: hatch-under-two-high
+tags: [reliability]
+description: >-
+  Plan 2026-12-26-l7-homes Task 8 (H7), a measurement: in a corridor one wide and two high, one floor cell is an open trapdoor
+  over two cells of air, or an open door over its lower half and one cell of air. The body walks straight across with forward
+  held, and again sprinting, 24 times a case, with the panel on each of the cell's four sides; a stone floor and a bare hole
+  are the controls. The completion's detail holds the count per case; drivers/hatch-crossing.ts says each field and what
+  fails the run.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # A door broken by the last run's fill lies loose, and in a shared lane it spoiled later runs.
+  - "kill @e[type=item,x=-16,y=-59,z=-16,dx=36,dy=19,dz=32]"
+
+geometry:
+  # A solid block, then the corridor (feet -55) and the shaft under the crossed cell (0, -56, 0) cut out of it.
+  - fill: { block: bedrock, from: [-6, -59, -1], to: [6, -53, 1] }
+  - fill: { block: air, from: [-5, -55, 0], to: [5, -54, 0] }
+  - fill: { block: air, from: [0, -58, 0], to: [0, -56, 0] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -55, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  # Bare: our runtime walks nothing here and must not act on a body that fell into the shaft.
+  args: [client-host.ts, drivers/hatch-crossing.ts, --without-runtime]
+
+params:
+  # Arena-local; the walk goes east (+x), so north is the body's left. `side` is where the open panel must be read.
+  gap: { x: 0, y: -56, z: 0 }
+  runUp: 2.5
+  crossings: 24
+  cases:
+    - { name: floor, block: stone }
+    - { name: hole, block: air }
+    - { name: trapdoor-behind, block: oak_trapdoor, facing: east, side: behind }
+    - { name: trapdoor-ahead, block: oak_trapdoor, facing: west, side: ahead }
+    - { name: trapdoor-left, block: oak_trapdoor, facing: south, side: left }
+    - { name: trapdoor-right, block: oak_trapdoor, facing: north, side: right }
+    - { name: door-behind, block: oak_door, facing: north, side: behind }
+    - { name: door-ahead, block: oak_door, facing: south, side: ahead }
+    - { name: door-left, block: oak_door, facing: east, side: left }
+    - { name: door-right, block: oak_door, facing: west, side: right }
+
+# A measurement of 480 walks. timeout is game seconds (the budget is timeout x 20 server ticks); the daemon also ends a
+# trial at timeout + 120 s of wall time. The measured durations are in test-times.tsv.
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 1200
+  goals:
+    - { kind: completion, who: Actor }
