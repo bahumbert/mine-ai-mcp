@@ -6,6 +6,8 @@ import { plotBox } from "../../../src/world/plots.ts";
 import { memoryNote, recall } from "../memory.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
+import type { SignClaimFact } from "../runtime-signs.ts";
+import { writeMemberHouses } from "./land.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, plotRow, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 
 const BESIDE_AYLA: Position = { x: 0, y: 64, z: 21 };
@@ -349,6 +351,69 @@ test("a card in another dimension is written at the first status back there", as
   assert.equal(host.runtime.plotRequests.length, 0);
   await host.controller.atStatus(host.snapshot());
   assert.equal(host.runtime.plotRequests.length, 1);
+});
+
+// Run 5 of 2026-12-26 (the mover's old land): the host's home and farms, and the mover's old home and farm as the host's
+// zone pass saw them (`seen`, no village row of the store).
+const HOST_HOME: Position = { x: 256, y: 102, z: 384 };
+const HOST_FARM: Position = { x: 273, y: 101, z: 383 };
+const HOST_OTHER_FARM: Position = { x: 239, y: 101, z: 387 };
+const DIRK_OLD_HOME: Position = { x: 156, y: 102, z: 384 };
+const DIRK_OLD_FARM: Position = { x: 156, y: 101, z: 367 };
+/** A host named "self" with its home, two farms and a move note from Dirk; `seenRows` are Dirk's rows as the zone pass stored them. */
+function hostWithSeenRows(seenRows: readonly { kind: "home" | "farm"; centre: Position; village?: true }[]) {
+  const world = new World(["self", "Dirk"]);
+  const host = villager(world, "self", { door: HOST_HOME, rates: { Dirk: 70 }, plots: [{ kind: "farm", centre: HOST_FARM }, { kind: "farm", centre: HOST_OTHER_FARM }] });
+  seenRows.forEach((row, index) => {
+    const area = { ...plotRow(950 + index, row.kind, row.centre, "Dirk", row.village ? { village: true } : {}), seen: true as const };
+    host.memory.areas.push(area);
+    host.runtime.areas.push(area);
+  });
+  host.controller.load({ pending: { partner: "Dirk", role: "host", door: HOST_HOME, at: new Date(world.wall).toISOString() }, refusedBy: null });
+  return { world, host };
+}
+
+test("a seen row of the mover's old land is no ground for its farm: no village row of Dirk is written, the host's note stays and no move is done", async () => {
+  const { world, host } = hostWithSeenRows([{ kind: "home", centre: DIRK_OLD_HOME }, { kind: "farm", centre: DIRK_OLD_FARM }]);
+  world.board.tell("Dirk", "self", { owner: "Dirk", dimension: DIM, door: DIRK_OLD_HOME, temporary: false, houses: [], plots: [{ kind: "farm", centre: DIRK_OLD_FARM, owner: "Dirk" }] });
+  await host.controller.atStatus(host.snapshot());
+  assert.deepEqual(host.villageRows().filter((area) => area.owner === "Dirk"), [], "no village row of Dirk");
+  assert.equal(host.note().pending?.partner, "Dirk", "the note stays");
+  assert.ok(host.logs.some((line) => line.includes("Dirk's farm at x=156 y=101 z=367 is refused: it touches no plot of the land yet")), host.logs.join("\n"));
+  assert.equal(host.logs.some((line) => line.includes("move is done")), false, host.logs.join("\n"));
+});
+
+test("a seen row of the mover's old land writes no village row when the host's member houses are written: the host's note stays and no move is done", async () => {
+  const { world, host } = hostWithSeenRows([{ kind: "home", centre: DIRK_OLD_HOME }, { kind: "farm", centre: DIRK_OLD_FARM }]);
+  world.board.tell("Dirk", "self", { owner: "Dirk", dimension: DIM, door: DIRK_OLD_HOME, temporary: false, houses: [], plots: [{ kind: "farm", centre: DIRK_OLD_FARM, owner: "Dirk" }] });
+  await host.controller.atStatus(host.snapshot());
+  const box = plotBox("home", DIRK_OLD_HOME);
+  const claims: readonly SignClaimFact[] = [{ owner: "Dirk", kind: "structure", pending: false, dimension: DIM, min: box.min, max: box.max, sign: { x: 155, y: 65, z: 384 }, lines: ["Dirk"], door: DIRK_OLD_HOME }];
+  const home = homeAt(HOST_HOME);
+  const places: readonly KnownPlace[] = [{ name: "your home", detail: `door ${HOST_HOME.x} ${HOST_HOME.y} ${HOST_HOME.z}`, home: true, house: home.house }];
+  const writer = { runtime: host.runtime, areas: host.memory.areas, self: "self", dimension: DIM, log: (line: string) => host.logs.push(line) };
+  await writeMemberHouses(writer, claims, home, places);
+  await host.controller.atStatus(host.snapshot());
+  assert.deepEqual(host.villageRows().filter((area) => area.owner === "Dirk"), [], "no village row of Dirk after the member houses are written");
+  assert.equal(host.note().pending?.partner, "Dirk", "the note stays");
+  assert.equal(host.logs.some((line) => line.includes("move is done")), false, host.logs.join("\n"));
+});
+
+test("a seen village row of the mover's farm at its own centre is no ground either: it is refused, not taken as stored already", async () => {
+  const { world, host } = hostWithSeenRows([{ kind: "farm", centre: DIRK_OLD_FARM, village: true }]);
+  world.board.tell("Dirk", "self", { owner: "Dirk", dimension: DIM, door: null, temporary: false, houses: [], plots: [{ kind: "farm", centre: DIRK_OLD_FARM, owner: "Dirk" }] });
+  await host.controller.atStatus(host.snapshot());
+  assert.deepEqual(host.villageRows().filter((area) => area.owner === "Dirk").map((area) => area.regionId), [950], "only the seeded row: nothing is written");
+  assert.ok(host.logs.some((line) => line.includes("Dirk's farm at x=156 y=101 z=367 is refused: it touches no plot of the land yet")), host.logs.join("\n"));
+});
+
+test("a seen row of a farm of the mover that touches the host's farm is still written as a village row", async () => {
+  // A farm is 13 wide: the next centre 13 blocks east shares its side with the host's farm (+12 would overlap it).
+  const touching: Position = { x: HOST_FARM.x + 13, y: HOST_FARM.y, z: HOST_FARM.z };
+  const { world, host } = hostWithSeenRows([{ kind: "farm", centre: touching }]);
+  world.board.tell("Dirk", "self", { owner: "Dirk", dimension: DIM, door: null, temporary: false, houses: [], plots: [{ kind: "farm", centre: touching, owner: "Dirk" }] });
+  await host.controller.atStatus(host.snapshot());
+  assert.deepEqual(host.villageRows().filter((area) => area.owner === "Dirk").map((area) => area.plot?.centre), [touching]);
 });
 
 test("a card from a bot that is neither a member nor the pending partner writes nothing", async () => {

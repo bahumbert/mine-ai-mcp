@@ -127,14 +127,16 @@ function holdsPlot(writer: LandWriter, plot: CardPlot): boolean {
 
 /**
  * Whether the plot rule could take a farm or pen now (`src/world/plots.ts`, `decidePlot`): it is stored already, or shares a
- * side with a plot of its owner, of the bot or of the village. A warehouse is always asked.
+ * side with a plot of its owner, of the bot or of the village. A warehouse is always asked. A row of the plot's owner that the
+ * zone pass saw (`seen`) is no ground for its farm, so a farm that touches only such a row is refused; the bot's own and the
+ * village's rows count, `seen` or not. (Unverified in the game: which rows a moved owner keeps as its own.)
  */
 function mayBeTaken(writer: LandWriter, plot: Pending): boolean {
   if (plot.kind === "warehouse") return true;
   const box = plotBox(plot.kind, plot.centre);
   return writer.areas.some((area) => area.plot !== undefined && sameDimension(area, writer.dimension)
-    && (sameOwner(area.owner, plot.owner) || area.village === true || sameOwner(area.owner, writer.self))
-    && (sharedSide(area, box) >= PLOT_CONTACT || (sameOwner(area.owner, plot.owner) && area.plot.kind === plot.kind && sameCentre(area.plot.centre, plot.centre))));
+    && ((sameOwner(area.owner, plot.owner) && area.seen !== true) || area.village === true || sameOwner(area.owner, writer.self))
+    && (sharedSide(area, box) >= PLOT_CONTACT || (sameOwner(area.owner, plot.owner) && area.seen !== true && area.plot.kind === plot.kind && sameCentre(area.plot.centre, plot.centre))));
 }
 
 /**
