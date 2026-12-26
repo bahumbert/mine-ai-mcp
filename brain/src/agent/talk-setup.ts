@@ -101,7 +101,7 @@ function createTalks(host: TalkSetupHost, relations: AgentRelations | null, plac
     mind: options.mind,
     budget: conversations.budget,
     modelFree: conversations.modelFree,
-    ...(conversations.waitForModel !== undefined && { waitForModel: conversations.waitForModel }),
+    ...(conversations.shutdown !== undefined && { shutdown: conversations.shutdown }),
     talkRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     localized: localizedChat !== undefined,
     random: options.random ?? Math.random,

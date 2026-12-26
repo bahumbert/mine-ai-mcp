@@ -180,27 +180,27 @@ test("after a restart an acquaintance is one still, and its next line gets the r
 test("a bot's lines right after her goodbye are not answered: no model call, nothing said; a player's are", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, chat } = agentFor(t, runtime, {}, talkOptions({}, false));
-  chat.reply({ ...toAyla, say: "Bye, Vex!", close: true });
+  chat.reply({ ...toAyla, say: "Bye, Vex!", close: true }, { gist: "Said bye." });
   await agent.handle(say("Vex", "Ayla, I must go, bye"));
   await agent.handle(say("Vex", "Goodbye, Ayla!"));
   await agent.handle(say("Vex", "Ayla, wait, I found iron"));
-  assert.equal(chat.requests.length, 1, "the lines after her goodbye cost no call");
+  assert.equal(chat.requests.length, 2, "her goodbye and its summary: the lines after it cost no call");
   assert.deepEqual(runtime.said, ["Bye, Vex!"]);
 
   const withPlayer = agentFor(t, new FakeRuntime(), {}, talkOptions({}, false));
-  withPlayer.chat.reply({ ...toAyla, say: "Bye, Steve!", close: true }, { ...toAyla, say: "See you!" });
+  withPlayer.chat.reply({ ...toAyla, say: "Bye, Steve!", close: true }, { gist: "Said bye." }, { ...toAyla, say: "See you!" });
   await withPlayer.agent.handle(say("Steve", "Ayla, bye"));
   await withPlayer.agent.handle(say("Steve", "Ayla, see you tomorrow"));
-  assert.equal(withPlayer.chat.requests.length, 2, "a player is always answered");
+  assert.equal(withPlayer.chat.requests.length, 3, "a player is always answered");
 });
 
 test("a talk she closed without a spoken goodbye leaves a bot's next line answered", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, chat } = agentFor(t, runtime, {}, talkOptions({}, false));
-  chat.reply({ ...toAyla, say: "", close: true }, { ...toAyla, say: "Here." });
+  chat.reply({ ...toAyla, say: "", close: true }, { gist: "Said bye." }, { ...toAyla, say: "Here." });
   await agent.handle(say("Vex", "Ayla, I must go, bye"));
   await agent.handle(say("Vex", "Ayla, are you there?"));
-  assert.equal(chat.requests.length, 2, "no goodbye was said, so none is the last word");
+  assert.equal(chat.requests.length, 3, "no goodbye was said, so none is the last word");
   assert.deepEqual(runtime.said, ["Here."]);
 });
 
@@ -208,12 +208,13 @@ test("an order ends a chance conversation taken_over", async (t) => {
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];
   const { agent, chat, action } = agentFor(t, runtime, {}, talkOptions({ journal: (event) => events.push(event) }, false));
-  chat.reply({ ...toAyla, say: "Sure." }, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true });
+  chat.reply({ ...toAyla, say: "Sure." }, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { gist: "Said hi." });
   action.reply({ done: "got it" });
   await agent.handle(say("Vex", "Ayla, hi"));
   assert.notEqual(agent.conversation, null);
   await agent.handle(say("Steve", "Ayla, collect 5 dirt"));
   assert.equal(agent.conversation, null);
+  await insideOf(agent).talks.finished();
   const ended = events.find((event) => event.kind === "conversation" && event.event === "ended");
   assert.equal(ended?.kind === "conversation" && ended.reason, "taken_over");
 });
@@ -320,15 +321,16 @@ test("a social opening that finds the model busy is said when a slot frees", onC
 test("an order given while the social opening waits for a slot runs at once, the queued call dropped, the chat said after it", onClock(async (clock, scope) => {
   const t = chatSlotHeld(clock, scope);
   // The order's own reply is a person's line: it takes an idle slot, past the held bot chat slot.
-  t.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { say: "Got your dirt." }, WALK_WITH_ME);
+  t.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { say: "Got your dirt." }, { gist: "Asked for dirt." }, WALK_WITH_ME);
   t.action.reply({ done: "got the dirt" });
   const release = t.action.hold();
   await clockUntil(clock, () => t.queue.waiting() === 1);
   await t.agent.handle(say("Steve", "Ayla, collect 5 dirt"));
   await clockUntil(clock, () => t.action.requests.length >= 1);
   assert.match(t.action.requests[0]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u);
-  assert.equal(t.queue.waiting(), 0, "the opening left the queue");
+  assert.equal(t.queue.waiting(), 1, "the opening left the queue: only the summary of the talk the order ended is in line");
   release();
+  await clockUntil(clock, () => t.queue.waiting() === 3); // in line: the report of the order, the summary, the opening again
   t.free();
   await clockUntil(clock, () => t.runtime.said.includes("Vex! Walk with me?"));
 }));
@@ -500,11 +502,12 @@ test("a request from someone who is not a member still ends it taken_over", asyn
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];
   const { agent, chat, action } = agentFor(t, runtime, {}, talkOptions({ journal: (event) => events.push(event) }, false));
-  chat.reply({ ...toAyla, say: "Sure." }, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true });
+  chat.reply({ ...toAyla, say: "Sure." }, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { gist: "Said hi." });
   action.reply({ done: "got it" });
   await agent.handle(say("Vex", "Ayla, hi"));
   await agent.handle(say("Steve", "Ayla, collect 5 dirt"));
   assert.equal(agent.conversation, null);
+  await insideOf(agent).talks.finished();
   assert.equal(events.some((event) => event.kind === "conversation" && event.event === "ended" && event.reason === "taken_over"), true);
 });
 
@@ -512,10 +515,11 @@ test("a stop from a member still ends the conversation taken_over", async (t) =>
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];
   const { agent, chat } = agentFor(t, runtime, {}, talkOptions({ journal: (event) => events.push(event) }, false));
-  chat.reply({ ...toAyla, say: "Sure." }, { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" });
+  chat.reply({ ...toAyla, say: "Sure." }, { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" }, { gist: "Said hi." });
   await agent.handle(say("Vex", "Ayla, hi"));
   await agent.handle(say("Vex", "Ayla, stop", false));
   assert.equal(agent.conversation, null);
+  await insideOf(agent).talks.finished();
   assert.equal(events.some((event) => event.kind === "conversation" && event.event === "ended" && event.reason === "taken_over"), true);
 });
 

@@ -2169,7 +2169,7 @@ test("a model that reports no wait leaves waitMs out of the row", async () => {
   assert.equal(calls[0]?.waitMs, undefined);
 });
 
-test("each tier asks the model queue with its lane and priority: a person's line urgent at 0 or 1, conversation 3 and narrate 1 in the chat lane, goal and work 4 (shared)", async () => {
+test("each tier asks the model queue with its lane and priority: a person's line urgent at 0 or 1, a talk's summary 2 and narrate 1 in the chat lane, goal and work 4 (shared)", async () => {
   const models = scriptedMind();
   models.chat.reply({ say: "Hi!", route: "talk", request: "" });
   await models.mind.chat(chatInput("hello"), signal);
@@ -2178,7 +2178,7 @@ test("each tier asks the model queue with its lane and priority: a person's line
   models.chat.reply({ gist: "They talked." }, { say: "" });
   await models.mind.sumUpConversation({ persona: testPersona(), others: ["Theo"], topic: "the mine", lines: [] }, signal);
   await models.mind.narrate({ persona: testPersona(), objective: "make a farm", outcome: "progress", detail: "tilling", history: [] }, signal);
-  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0, urgent: true }, { lane: "chat", priority: 3 }, { lane: "chat", priority: 1 }]);
+  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0, urgent: true }, { lane: "chat", priority: 2, granted: undefined }, { lane: "chat", priority: 1 }]);
 
   models.action.reply({ done: "ok" });
   await models.mind.next(workInput("give Steve 5 oak_log"), signal);

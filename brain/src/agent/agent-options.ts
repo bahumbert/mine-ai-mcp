@@ -24,7 +24,7 @@ export interface AgentOptions {
    */
   readonly otherAgents: { names(): readonly string[] };
   /** Conversations (spec 2026-10-18-conversations-design); absent: the character holds none. */
-  readonly conversations?: { readonly budget: ConversationBudget; readonly modelFree: () => boolean; readonly waitForModel?: (ms: number, signal: AbortSignal) => Promise<boolean> };
+  readonly conversations?: { readonly budget: ConversationBudget; readonly modelFree: () => boolean; readonly shutdown?: AbortSignal };
   /**
    * The lines to everyone the brain's agents heard, shared by all of them: a greeting that asks nothing is answered by
    * the bot nearest the speaker only. Absent: such a line is never answered.

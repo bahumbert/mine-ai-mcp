@@ -2,7 +2,6 @@ import { renameSync, writeFileSync } from "node:fs";
 import type { ChatModel, ChatReply, ChatTurn, CompleteOptions, ModelLane } from "./chat-model.ts";
 import { chatSlotsRefusal } from "./model-lanes.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
-import { timeoutSignal } from "./wall-timers.ts";
 
 /** Where the brain tells the monitor how busy the model is, next to the bots' folders (monitor "Model queue" panel). */
 export const MODEL_QUEUE_FILE = "brain-model-queue.json";
@@ -210,8 +209,6 @@ export class ModelQueue {
         const index = this.held.indexOf(waiter);
         if (index >= 0) this.held.splice(index, 1);
         this.changed();
-        // A held bot chat call that leaves can be the only one a skippable call waits for (`freeFor`).
-        this.notifyFreed();
         reject(signal.reason);
       };
       signal.addEventListener("abort", onAbort, { once: true });
@@ -272,7 +269,7 @@ export class ModelQueue {
   }
 
   /**
-   * Whether `agentId` may start a model call that can be skipped (an opening, a gist). With the bot chat cap on: fewer
+   * Whether `agentId` may start a model call that can be skipped (an opening). With the bot chat cap on: fewer
    * than `chatSlots` bot chat calls run and no chat call is held (spec 2026-12-23-chat-lane D4; the call then waits for
    * the first to end, ahead of work). Else with the slots known: a slot is idle; with them unknown (spec 2026-10-18
    * "Model use") none of its own calls in flight.
@@ -281,17 +278,6 @@ export class ModelQueue {
     if (this.slots === null) return !this.byAgent.has(agentId);
     if (this.chatSlots === 0) return this.free();
     return this.botChatCount < this.chatSlots && !this.held.some((waiter) => waiter.lane === "chat");
-  }
-
-  /** Whether `agentId` may start a skippable call within `ms`: true once `freeFor` holds, false on time-out or abort. */
-  async freeWithin(agentId: string, ms: number, signal: AbortSignal): Promise<boolean> {
-    const ready = (): boolean => (this.chatSlots > 0 ? this.freeFor(agentId) : this.free());
-    try {
-      await this.waitUntil(ready, AbortSignal.any([signal, timeoutSignal(ms)]));
-    } catch {
-      return false;
-    }
-    return this.freeFor(agentId);
   }
 
   /** Resolves once a slot is idle (at once if one is); rejects when `signal` aborts. */
@@ -359,7 +345,7 @@ export class ModelQueue {
     this.changed();
   }
 
-  /** Lets every waiter of `whenFree`, `freeWithin` look again at its condition. */
+  /** Lets every waiter of `whenFree` look again at its condition. */
   private notifyFreed(): void {
     for (const onFree of [...this.freed]) onFree();
   }

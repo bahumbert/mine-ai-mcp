@@ -82,6 +82,8 @@ export const engineSettingsSchema = z.strictObject({
     checkEverySeconds: z.number().int().min(1).max(3_600).default(30),
     /** After a conversation, minutes before the same pair may open another by chance. */
     pairCooldownMinutes: z.number().min(0).max(1_440).default(10),
+    /** After a no to a chance talk, minutes before that pair is asked again. */
+    declineCooldownMinutes: z.number().min(0).max(1_440).default(5),
     /** Lines (all members) after which the conversation is wound up. */
     maxLines: z.number().int().min(2).max(500).default(24),
     /** Minutes after which the conversation is wound up. */

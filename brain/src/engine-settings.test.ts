@@ -10,7 +10,7 @@ test("the fixed values are the ones every character ran on", () => {
     chat:{ burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 },
     safety: { untrustedWindowMinutes: 30 },
     conversation: {
-      checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60,
+      checkEverySeconds: 30, pairCooldownMinutes: 10, declineCooldownMinutes: 5, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60,
       groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
     },
     relations: {
@@ -46,6 +46,9 @@ test("the moved bounds still refuse and accept what they did", () => {
     assert.equal(ok({ [key]: max + 1 }), false, `${key} ${max + 1} refused`);
   }
   assert.equal(ok({ conversation: { groupReplyJitterMs: [5, 1] } }), false);
+  for (const [minutes, accepted] of [[-1, false], [0, true], [1_440, true], [1_441, false]] as const) {
+    assert.equal(ok({ conversation: { declineCooldownMinutes: minutes } }), accepted, `declineCooldownMinutes ${minutes}`);
+  }
   assert.equal(ok({ conversation: { gistLines: 11 } }), false);
   assert.equal(ok({ conversation: { gistLines: 201 } }), false);
   assert.equal(ok({ conversation: { gistLines: 200 } }), true);

@@ -12,6 +12,7 @@ import {
   addMembers, capReached, checkRange, closesTalk, ending, isListed, isMember, lineSaid, manhattan, openConversation, othersIn, same,
   type Conversation, type ConversationKind, type EndReason, type Limits,
 } from "./state.ts";
+import { sumUp } from "./summary-call.ts";
 import { TradeEndNotes } from "./trade-end.ts";
 import type { CarriedIntent, ControllerDeps, ConversationEvent, ConversationMemory, ConversationRelations, OpenFacts, Talk, TalkEnd } from "./types.ts";
 
@@ -23,8 +24,6 @@ export type { ControllerDeps, ConversationEvent, ConversationMemory, Conversatio
 const PARTNERS_KEPT = 5;
 /** A social call waits this long for the partner to come within earshot (spec 2026-10-18-conversations-design). */
 const CALL_WAIT_MS = 60_000;
-/** A gist waits this long for a model slot before the fallback is written. */
-const GIST_WAIT_MS = 120_000;
 /** How often a deliberate opening looks again at what blocks it (real time). */
 const OPEN_POLL_MS = 1_000;
 
@@ -45,6 +44,8 @@ export class ConversationController {
   private lastOwnKept: ChatLine | null = null;
   private lastCheckAt: number | null = null;
   private readonly cooldownFrom = new Map<string, number>();
+  /** When each partner (lower case) was last part of a no to a chance talk, the draw's or the model's: chance openings pass it over for `declineCooldownMinutes`. */
+  private readonly declinedAt = new Map<string, number>();
   /** The latest talk with each partner (lower case), at most {@link PARTNERS_KEPT} partners. */
   private readonly talks = new Map<string, Talk>();
   /** How the latest talk each partner (lower case) was in ended, noted as it ends (the {@link Talk} waits for its gist). */
@@ -213,7 +214,10 @@ export class ConversationController {
     if (near.length === 0) return false;
     const draw = this.deps.random();
     this.deps.log(`conversation: chance ${sociability.toFixed(2)} drew ${draw < sociability ? "yes" : "no"}`);
-    if (draw >= sociability) return false;
+    if (draw >= sociability) {
+      this.restDeclined(near, now);
+      return false;
+    }
     const slot = new OpeningSlot(this.deps.budget);
     if (!slot.take()) return false;
     const wallNow = this.deps.wallNow();
@@ -225,9 +229,10 @@ export class ConversationController {
    * `openingDistance`, else the nearest one that words carry to.
    */
   private openingCandidates(snapshot: BotSnapshot, now: number): { readonly username: string; readonly distance: number }[] {
-    const { openingDistance, pairCooldownMinutes } = this.limits;
+    const { openingDistance, pairCooldownMinutes, declineCooldownMinutes } = this.limits;
+    const restedFrom = (since: ReadonlyMap<string, number>, username: string, minutes: number): boolean => now - (since.get(username.toLowerCase()) ?? -Infinity) >= minutes * 60_000;
     const rested = playersNear(snapshot, this.deps.self, Infinity)
-      .filter((player) => now - (this.cooldownFrom.get(player.username.toLowerCase()) ?? -Infinity) >= pairCooldownMinutes * 60_000);
+      .filter((player) => restedFrom(this.cooldownFrom, player.username, pairCooldownMinutes) && restedFrom(this.declinedAt, player.username, declineCooldownMinutes));
     const near = rested.filter((player) => player.distance <= openingDistance);
     if (near.length > 0) return near;
     return rested.filter((player) => this.wordsCarryTo(player.username)).sort((a, b) => a.distance - b.distance).slice(0, 1);
@@ -330,7 +335,10 @@ export class ConversationController {
     }
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
-    if (kind === "chance" && !decision.open) this.restFarPairs(near, now);
+    if (kind === "chance" && !decision.open) {
+      this.restDeclined(near, now);
+      this.restFarPairs(near, now);
+    }
     // Only the names the line holds hear it as spoken to them (a favour of ADR-017's name rule).
     const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, near.map((n) => n.username))).filter((name) => namesWord(decision.say, name));
     this.deps.log(`conversation: opening answer open=${decision.open} to=${to.join(",")} length=${decision.length} say=${JSON.stringify(decision.say)}`);
@@ -370,6 +378,11 @@ export class ConversationController {
   private openingLine(say: string, to: readonly string[], at: Position): ReturnType<typeof placedLine> {
     const bots = to.filter((name) => this.wordsCarryTo(name));
     return placedLine(say, { bot: bots.length > 0, trade: bots.some((name) => this.carriesTradeWith(name)) }, at);
+  }
+
+  /** A "no" to a chance talk, the draw's or the model's, rests everyone it was asked about. */
+  private restDeclined(asked: readonly { readonly username: string }[], now: number): void {
+    for (const { username } of asked) this.declinedAt.set(username.toLowerCase(), now);
   }
 
   /**
@@ -456,7 +469,7 @@ export class ConversationController {
   }
 
   /**
-   * Ends the conversation once; the gist is asked of the model when it has a free slot (waiting for one for a while), else it is {@link fallbackGist}.
+   * Ends the conversation once; the gist is asked of the model at once, in the model queue's line ({@link sumUp}), else it is {@link fallbackGist}.
    * `unsaid`: her line was to close it and nothing was said, so no goodbye holds back a partner's next line.
    */
   end(reason: EndReason, signal?: AbortSignal, o: { readonly unsaid?: true } = {}): void {
@@ -496,31 +509,14 @@ export class ConversationController {
       finish(fallback);
       return;
     }
-    const stop = signal ?? new AbortController().signal;
     const { relations } = this.deps;
-    const sumUp = (): Promise<void> => this.deps.mind.sumUpConversation({ persona: this.deps.persona, others, topic: c.topic, lines, ...(relations !== undefined && { relations: relations.blocksFor(others) }) }, stop)
-      .then(({ gist, partners }) => {
-        finish(gist === "" ? fallback : gist);
-        if (partners.length > 0) relations?.ended(partners);
-      }, () => finish(fallback));
-    let task: Promise<void>;
-    if (this.deps.modelFree()) task = sumUp();
-    else if (this.deps.waitForModel === undefined) {
-      finish(fallback);
-      return;
-    } else task = this.slotWithin(GIST_WAIT_MS, stop).then((free) => (free ? sumUp() : finish(fallback)));
+    const input = { persona: this.deps.persona, others, topic: c.topic, lines, ...(relations !== undefined && { relations: relations.blocksFor(others) }) };
+    const task = sumUp(this.deps.mind, input, [signal, this.deps.shutdown]).then(({ gist, partners }) => {
+      finish(gist === "" ? fallback : gist);
+      if (partners.length > 0) relations?.ended(partners);
+    }, () => finish(fallback));
     const tracked = task.finally(() => this.pending.delete(tracked));
     this.pending.add(tracked);
-  }
-
-  /** Whether a model slot came free within `ms`; false on time-out, abort or a failed wait. */
-  private slotWithin(ms: number, signal: AbortSignal): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      if (signal.aborted) return resolve(false);
-      const onAbort = (): void => resolve(false);
-      signal.addEventListener("abort", onAbort, { once: true });
-      this.deps.waitForModel!(ms, signal).then(resolve, () => resolve(false)).finally(() => signal.removeEventListener("abort", onAbort));
-    });
   }
 
   /** Her line just said in the conversation: the agent writes it to the chat history before it calls {@link said}. The history's line times are wall times: compared with the talk's wall start. */

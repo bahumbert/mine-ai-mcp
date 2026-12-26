@@ -98,8 +98,8 @@ export class LlmMind implements Mind {
    * token), sent as one text that every repair round repeats; the first reply teaches the calibration. The lane and the
    * order of the call come from its tier, and for the chat tier from the line (`tierCall`, `model-lanes.ts`).
    */
-  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; readonly decidesSituation?: boolean; /** An opening the bot's work waits for. */ readonly need?: boolean; readonly notices?: Pick<CompleteOptions, "queued" | "granted">; /** Hears the user message as fitted. */ readonly fittedText?: (text: string) => void; /** No repair round; the result is recorded in these words. */ readonly oneReply?: (result: T) => string } = {}): Promise<T> {
-    const { line, badReplyFallback, event, decidesSituation, need = false, notices, fittedText, oneReply } = extras;
+  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; readonly decidesSituation?: boolean; /** An opening the bot's work waits for. */ readonly need?: boolean; /** The summary of an ended talk. */ readonly memory?: true; readonly notices?: Pick<CompleteOptions, "queued" | "granted">; /** Hears the user message as fitted. */ readonly fittedText?: (text: string) => void; /** No repair round; the result is recorded in these words. */ readonly oneReply?: (result: T) => string } = {}): Promise<T> {
+    const { line, badReplyFallback, event, decidesSituation, need = false, memory, notices, fittedText, oneReply } = extras;
     const tokens = budgetFor(tier, this.calibration.window(model.name));
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], tokens, this.calibration.charsPerToken(model.name));
     fittedText?.(fitted.text);
@@ -107,7 +107,7 @@ export class LlmMind implements Mind {
     const condition = parts.find((part) => part.key === "condition")?.render(0);
     const learn = (promptTokens: number | null, contextTokens: number | null) => this.calibration.learn(model.name, system.length + fitted.text.length, promptTokens, contextTokens);
     // The lane and the order of this call go with every round of it (`model-ask.ts` knows none), as does "never taken back" for the call that decides a situation.
-    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, { ...tierCall(tier, line, { need }), ...(decidesSituation === true ? { keep: true } : {}), ...notices }) };
+    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, { ...tierCall(tier, line, { need, ...(memory === true && { memory }) }), ...(decidesSituation === true ? { keep: true } : {}), ...notices }) };
     return ask(oneReply ? answeringOnce(laned) : laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...(oneReply ? asOneRound(call, oneReply) : call), budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn, badReplyFallback });
   }
 
@@ -334,12 +334,12 @@ export class LlmMind implements Mind {
     }, { need: input.intent !== undefined, notices: { queued: input.queued, granted: input.granted } });
   }
 
-  async sumUpConversation(input: GistInput, signal: AbortSignal): Promise<Gist> {
+  async sumUpConversation(input: GistInput & Pick<CompleteOptions, "granted">, signal: AbortSignal): Promise<Gist> {
     const withPartners = input.relations !== undefined;
     return this.ask("conversation", this.models.chat, gistSystemPrompt(input.persona, withPartners), requestParts(describeGist(input)), signal, (json) => {
       const reply = gistReplySchema.parse(json);
       return { gist: reply.gist.trim(), partners: withPartners ? parseGistPartners(reply.partners) : [] };
-    });
+    }, { memory: true, notices: { granted: input.granted } });
   }
 }
 

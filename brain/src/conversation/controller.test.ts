@@ -7,15 +7,18 @@ import { ModelQueue } from "../model-queue.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { isListedAgent } from "../words-carry.ts";
 import { createFakeClock, flush, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { controlledModel, FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { controlledModel, FakeRuntime, listenerCounted, scriptedMind, testPersona } from "../testing.ts";
 import { ConversationBudget, ConversationController, maxConversations, type ControllerDeps, type ConversationEvent, type ConversationMemory } from "./controller.ts";
 import type { SlotNotices } from "./open-wait.ts";
 
 const signal = new AbortController().signal;
 const OPEN = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
 
-function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; mind?: ControllerDeps["mind"]; waitForModel?: ControllerDeps["waitForModel"]; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; /** The names that are bots of this brain; the others are players. */ bots?: readonly string[] } = {}) {
+function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; mind?: ControllerDeps["mind"]; shutdown?: AbortSignal; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; /** The names that are bots of this brain; the others are players. */ bots?: readonly string[]; declineCooldownMinutes?: number } = {}) {
   const { chat, mind: scripted } = scriptedMind();
+  const base = testPersona();
+  const persona = options.declineCooldownMinutes === undefined ? base
+    : { ...base, settings: { ...base.settings, conversation: { ...base.settings.conversation, declineCooldownMinutes: options.declineCooldownMinutes } } };
   const mind = options.mind ?? (options.decision === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async () => options.decision as OpeningDecision }));
   // `now` is the monotonic reading, the wall time is `now + wallOffset`: a test steps the wall clock by moving `wallOffset`.
   const clock = { now: 1_000_000, wallOffset: 0 };
@@ -26,7 +29,7 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
   const budget = options.budget ?? new ConversationBudget(2);
   const draw = { value: options.random ?? 0.1 };
   const controller = new ConversationController({
-    self: "Ayla", persona: testPersona(), mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.waitForModel !== undefined && { waitForModel: options.waitForModel }), ...(options.relations !== undefined && { relations: options.relations }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
+    self: "Ayla", persona, mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.shutdown !== undefined && { shutdown: options.shutdown }), ...(options.relations !== undefined && { relations: options.relations }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
     ...(options.localized !== undefined && { localized: options.localized }), random: () => draw.value, now: () => clock.now, wallNow: () => clock.now + clock.wallOffset,
     speak: async (text, to, whisperTo, shout) => { spoken.push({ text, to, whisperTo, shout }); await options.sent; },
     journal: (event) => journal.push(event), memorize: (memory) => memories.push(memory), log: (line) => logs.push(line),
@@ -92,8 +95,9 @@ test("budget given back on open: false, an empty line or an error", async () => 
   t.chat.reply({ open: false }, { ...OPEN, say: "" });
   assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal), false);
   assert.equal(t.budget.active, 0);
-  t.clock.now += 30_000;
+  t.clock.now += 5 * 60_000; // past the rest a "no" gives the pair, so the empty line is asked for
   assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal), false);
+  assert.equal(t.chat.requests.length, 2, "the empty line was asked for");
   assert.equal(t.budget.active, 0);
   t.clock.now += 30_000;
   t.chat.reply("not json", "still not", "nor this");
@@ -167,13 +171,14 @@ test("said with close ends the conversation as goodbye, and journals it with the
   assert.doesNotMatch(t.chat.requests[0]?.[1]?.content ?? "", /see you/u, "a member's line of the chat history is not the conversation's: only the lines heard here are");
 });
 
-test("after the cap, her next line ends it as cap", () => {
+test("after the cap, her next line ends it as cap", async () => {
   const t = setup({ modelFree: () => false });
   t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
   for (let line = 0; line < 23; line += 1) t.controller.heard("Theo", "and", [], "chat");
   assert.equal(t.controller.facts()?.sayGoodbye, true);
   t.controller.said(false);
   assert.equal(t.controller.current, null);
+  await t.controller.finished();
   assert.equal(t.journal.at(-1)?.reason, "cap");
 });
 
@@ -217,7 +222,7 @@ test("a player's line after her goodbye, and a bot that was not in the talk, ope
   assert.equal(other.controller.current?.opener, "Bruno");
 });
 
-test("each bot of a group talk has its own last word, and the cap's goodbye leaves one too", () => {
+test("each bot of a group talk has its own last word, and the cap's goodbye leaves one too", async () => {
   const group = setup({ modelFree: () => false, bots: ["Theo", "Bruno"] });
   group.controller.heard("Theo", "Ayla and Bruno, hi", ["Ayla", "Bruno"], "chat");
   group.controller.heard("Bruno", "Hi Ayla", ["Ayla"], "chat");
@@ -229,6 +234,7 @@ test("each bot of a group talk has its own last word, and the cap's goodbye leav
   const capped = setup({ modelFree: () => false, bots: ["Theo"] });
   for (let line = 0; line < 24; line += 1) capped.controller.heard("Theo", "Ayla, and", ["Ayla"], "chat");
   capped.controller.said(false);
+  await capped.controller.finished();
   assert.equal(capped.journal.at(-1)?.reason, "cap");
   capped.controller.heard("Theo", "Bye Ayla", ["Ayla"], "chat");
   assert.equal(capped.controller.current, null);
@@ -256,43 +262,15 @@ test("tick ends out_of_range after 20 s alone", async () => {
   t.clock.now += 20_000;
   await t.controller.tick(t.snapshotWith([]), signal);
   assert.equal(t.controller.current, null);
+  await t.controller.finished();
   assert.deepEqual(t.journal.map((event) => event.event), ["opened", "left", "ended"]);
   assert.equal(t.journal.at(-1)?.reason, "out_of_range");
 });
 
-test("without a way to wait, a full queue gives the topic as the gist at once", async () => {
-  let free = true;
-  const t = setup({ modelFree: () => free });
-  t.chat.reply(OPEN);
-  await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal);
-  free = false;
-  t.controller.end("silence");
-  assert.equal(t.chat.requests.length, 1, "only the opening");
-  assert.equal(t.memories[0]?.talk.gist, "the mine");
-});
-
-test("gist waits for a free slot", async () => {
-  let free = true;
-  let grant!: (ok: boolean) => void;
-  const waits: number[] = [];
-  const t = setup({ modelFree: () => free, waitForModel: (ms) => { waits.push(ms); return new Promise<boolean>((resolve) => { grant = resolve; }); } });
-  t.chat.reply(OPEN, { gist: "Planned the mine." });
-  await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal);
-  free = false;
-  t.controller.end("silence");
-  assert.deepEqual(waits, [120_000]);
-  assert.equal(t.journal.at(-1)?.event, "opened", "nothing is written while it waits");
-  free = true;
-  grant(true);
-  await t.controller.finished();
-  assert.equal(t.chat.requests.length, 2, "the opening and one gist call");
-  assert.equal(t.journal.at(-1)?.event === "ended" && t.journal.at(-1)?.gist, "Planned the mine.");
-  assert.equal(t.memories[0]?.talk.gist, "Planned the mine.");
-});
-
 test("the fallback gist is never empty", async () => {
   const gistOf = async (said: string[], opener: string, topic = "") => {
-    const t = setup({ modelFree: () => false, waitForModel: async () => false, history: [{ speaker: "Ayla", text: "great", at: 1_000_002 }] });
+    // No scripted reply: the summary call fails.
+    const t = setup({ history: [{ speaker: "Ayla", text: "great", at: 1_000_002 }] });
     t.controller.heard(opener, said[0] ?? "Ayla, hi", ["Ayla"], "chat");
     for (const text of said.slice(1)) t.controller.heard(opener, text, [], "chat");
     if (topic !== "") t.controller.current!.topic = topic;
@@ -315,26 +293,9 @@ test("an empty gist from the model uses the fallback", async () => {
   assert.equal(t.memories[0]?.talk.gist, `Theo: "Ayla, hi"`);
 });
 
-test("the brain stopping ends the wait for a slot: the fallback is written, no model call", async () => {
-  const t = setup({ modelFree: () => false, waitForModel: () => new Promise<boolean>(() => undefined) });
-  t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
-  const stop = new AbortController();
-  t.controller.end("silence", stop.signal);
-  stop.abort();
-  await t.controller.finished();
-  assert.equal(t.chat.requests.length, 0);
-  assert.equal(t.memories[0]?.talk.gist, `Theo: "Ayla, hi"`);
-  const early = setup({ modelFree: () => false, waitForModel: () => new Promise<boolean>(() => undefined) });
-  early.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
-  const stopped = AbortSignal.abort();
-  early.controller.end("silence", stopped);
-  await early.controller.finished();
-  assert.equal(early.memories[0]?.talk.gist, `Theo: "Ayla, hi"`);
-});
-
 test("a new conversation can open while the last gist waits; the gist lands on the old one", async () => {
-  let grant!: (ok: boolean) => void;
-  const t = setup({ modelFree: () => false, waitForModel: () => new Promise<boolean>((resolve) => { grant = resolve; }) });
+  const t = setup();
+  const release = t.chat.hold();
   t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
   const oldId = t.controller.current!.id;
   t.controller.end("silence");
@@ -342,7 +303,7 @@ test("a new conversation can open while the last gist waits; the gist lands on t
   t.controller.heard("Theo", "Ayla, again", ["Ayla"], "chat");
   assert.notEqual(t.controller.current, null);
   assert.notEqual(t.controller.current?.id, oldId);
-  grant(false);
+  release();
   await t.controller.finished();
   const ended = t.journal.filter((event) => event.event === "ended");
   assert.equal(ended.length, 1);
@@ -576,11 +537,11 @@ test("a gist with no partners leaves the feelings alone, and the fallback gist n
   plain.controller.said(true);
   await plain.controller.finished();
   assert.deepEqual(ended, [], "no partners in the reply");
-  const busy = setup({ modelFree: () => false, relations });
-  busy.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
-  busy.controller.said(true);
-  await busy.controller.finished();
-  assert.deepEqual(ended, [], "no model call, no judgment");
+  const failed = setup({ relations });
+  failed.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+  failed.controller.said(true);
+  await failed.controller.finished();
+  assert.deepEqual(ended, [], "a failed call, no judgment");
 });
 
 const TRADE_INTENT = { kind: "trade" as const, want: ["iron_ingot"], offer: [{ item: "oak_log", count: 32 }] };
@@ -816,7 +777,7 @@ test("a model slot granted with the cap full asks nothing, goes to the next in l
   }
 });
 
-test("openings in line hold no talk, leave it when the cap fills and stay out while it is full, so a gist gets the model", async () => {
+test("openings in line hold no talk, leave it when the cap fills and stay out while it is full", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const budget = new ConversationBudget(2);
@@ -833,11 +794,9 @@ test("openings in line hold no talk, leave it when the cap fills and stay out wh
   await clock.advance(1_000);
   assert.equal(t.queue.waiting(), 0, "none joins the line with the cap full");
   t.end(0);
-  assert.equal(await clock.settle(t.queue.freeWithin("Theo", 1_000, signal), 1_000, 100), true, "a gist gets the model");
   stop.abort();
   await clock.settle(Promise.all([...five, more]), 5_000, 500);
   assert.equal(budget.active, 2);
-  await clock.advance(1_000); // past freeWithin's own 1 s, far short of an opening's 45 s deadline
   assert.equal(clock.pendingGlobalTimers(), 0, "no deadline or look is left");
 });
 
@@ -1000,7 +959,7 @@ test("a talk that begins while the ask is queued is waited out, then the ask is 
   clock.after(6_000, () => t.end(0));
   assert.equal(await clock.settle(t.ask(), OPENING_MS, 100), true);
   assert.deepEqual(t.controller.current?.members, ["Ayla", "Theo"]);
-  assert.equal(t.asks.length, 1);
+  assert.equal(t.asks.length, 2, "the ended talk's summary, in line before it, then the ask");
   assert.equal(t.budget.active, 1);
 });
 
@@ -1217,17 +1176,17 @@ test("her lines join the gist in the order said: her opening, and each reply onc
 });
 
 test("the next conversation's gist holds only its own lines, and a lagging gist keeps the old ones", async () => {
-  let grant!: (ok: boolean) => void;
-  const t = setup({ modelFree: () => false, waitForModel: () => new Promise<boolean>((resolve) => { grant = resolve; }) });
+  // No scripted reply: each summary call fails and the talk takes its stock line.
+  const t = setup();
+  const release = t.chat.hold();
   t.controller.heard("Theo", "Ayla, first talk", ["Ayla"], "chat");
   t.controller.end("silence");
   t.clock.now += 11 * 60_000;
   t.controller.heard("Theo", "Ayla, second talk", ["Ayla"], "chat");
-  grant(false);
+  release();
   await t.controller.finished();
   assert.equal(t.memories[0]?.talk.gist, `Theo: "Ayla, first talk"`);
   t.controller.end("silence");
-  grant(false);
   await t.controller.finished();
   assert.equal(t.memories[1]?.talk.gist, `Theo: "Ayla, second talk"`);
 });
@@ -1386,9 +1345,8 @@ test("open: false about a bot beyond 16 blocks rests the pair 10 minutes, though
   assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(17)), signal), true);
 });
 
-test("no rest after open: false about a bot within 16, a failed call or an empty line", async () => {
+test("no rest after a failed call or an empty line", async () => {
   const cases = [
-    ["open: false at 16", 16, [{ open: false }]],
     ["a failed call at 90", 90, ["not json", "still not", "nor this"]],
     ["an empty line at 90", 90, [{ ...OPEN, say: "" }]],
   ] as const;
@@ -1398,6 +1356,65 @@ test("no rest after open: false about a bot within 16, a failed call or an empty
     assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(blocks)), signal), false, name);
     t.clock.now += 30_000;
     assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(blocks)), signal), true, name);
+  }
+});
+
+const FIVE_MINUTES = 5 * 60_000;
+
+test("draw no, then draw yes 30 s later: no opening call, though a deliberate opening is said during the rest", async () => {
+  const t = setup({ random: 0.99 });
+  t.chat.reply(OPEN);
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal), false);
+  t.clock.now += 30_000;
+  t.draw.value = 0;
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal), false);
+  assert.equal(t.chat.requests.length, 0);
+  assert.equal(t.logs.filter((line) => line.startsWith("conversation: chance")).length, 1, "the resting pair is not even drawn for");
+  assert.equal(await t.controller.openSocial("Theo", THEO_NEAR.position, t.facts(t.theoAt(3)), signal), true);
+});
+
+test("a pair rests 5 minutes after a draw no, near or far: drawn again at 5 minutes, not 1 ms before", async () => {
+  for (const blocks of [10, 60]) {
+    for (const [after, opens] of [[FIVE_MINUTES - 1, false], [FIVE_MINUTES, true]] as const) {
+      const t = setup({ random: 0.99, bots: ["Theo"] });
+      t.chat.reply(OPEN);
+      assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(blocks)), signal), false);
+      t.clock.now += after;
+      t.draw.value = 0;
+      assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(blocks)), signal), opens, `${after} ms at ${blocks}`);
+      assert.equal(t.chat.requests.length, opens ? 1 : 0);
+    }
+  }
+});
+
+test("a partner who came into view after the no is offered; the one asked about is not", async () => {
+  const t = setup({ random: 0.99 });
+  t.chat.reply({ ...OPEN, to: ["Bruno"], say: "Bruno, hello!" });
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal), false);
+  t.clock.now += 30_000;
+  t.draw.value = 0;
+  assert.equal(await t.controller.maybeOpen(t.facts(t.snapshotWith([blocksOff("Theo", 10), blocksOff("Bruno", 12)])), signal), true);
+  const asked = t.chat.requests[0]?.[1]?.content ?? "";
+  assert.match(asked, /Near you:\n- Bruno, /u);
+  assert.doesNotMatch(asked, /Theo/u);
+});
+
+test("a model's open: false rests everyone it was asked about 5 minutes, at 3 blocks too; with the setting at 0 only a far pair rests, its 10 minutes", async () => {
+  const near = [blocksOff("Theo", 3), blocksOff("Bruno", 5)];
+  const rows = [
+    { players: near, options: {}, after: FIVE_MINUTES - 1, opens: false },
+    { players: near, options: {}, after: FIVE_MINUTES, opens: true },
+    { players: near, options: { declineCooldownMinutes: 0 }, after: 30_000, opens: true },
+    { players: [blocksOff("Theo", 16)], options: { bots: ["Theo"], declineCooldownMinutes: 0 }, after: 30_000, opens: true },
+    { players: [blocksOff("Theo", 17)], options: { bots: ["Theo"], declineCooldownMinutes: 0 }, after: 10 * 60_000 - 1, opens: false },
+  ];
+  for (const { players, options, after, opens } of rows) {
+    const t = setup(options);
+    t.chat.reply({ open: false }, OPEN);
+    assert.equal(await t.controller.maybeOpen(t.facts(t.snapshotWith(players)), signal), false);
+    t.clock.now += after;
+    assert.equal(await t.controller.maybeOpen(t.facts(t.snapshotWith(players)), signal), opens, `${after} ms ${JSON.stringify(options)}`);
+    assert.equal(t.chat.requests.length, opens ? 2 : 1);
   }
 });
 
@@ -1470,5 +1487,150 @@ test("openSocial beyond talk range stays a call to a player, and to a bot with l
     assert.match(t.chat.requests[0]?.[1]?.content ?? "", /You want to call over:/u);
     assert.equal(t.controller.current?.waitUntil, t.clock.now + 60_000);
     assert.equal(t.spoken[0]?.shout, options.localized === true);
+  }
+});
+
+// A talk's summary stands in the model queue's line (plan 2026-12-26-l7-talk-cost Task 2). The talk below is Theo's one line.
+const STOCK_GIST = 'Theo: "Ayla, hi"';
+const SUMMARY = { gist: "Planned the mine." };
+
+/** Theo's talk, ready to end, of a controller whose calls go through `queue`: `model` answers them. */
+function talkOnQueue(queue: ModelQueue, model: ChatModel, options: Parameters<typeof setup>[0] = {}) {
+  const tracked = queue.track(model, "Ayla");
+  const t = setup({ mind: new LlmMind({ chat: tracked, action: tracked, planner: tracked }), modelFree: () => queue.freeFor("Ayla"), ...options });
+  t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+  return t;
+}
+
+/** A queue of 3 slots, bot chat capped at 1, with a reply to another bot holding that one; `free()` ends it. */
+function heldChatSlot() {
+  const queue = new ModelQueue({ slots: 3, chatSlots: 1, file: null });
+  const replies = controlledModel("replies");
+  void queue.track(replies.model, "Vex").complete([{ role: "system", content: "reply 0" }], signal, BOT_LINE);
+  return { queue, replies, free: () => replies.settle(0) };
+}
+
+test("a talk's summary stands in line: after the bot reply held before it, before a deliberate opening queued earlier", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { queue, replies, free } = heldChatSlot();
+  const order: string[] = [];
+  const opening = openerOn(queue, "Ayla", answersAfter(clock, 0, OPEN, () => order.push("opening"))).ask(signal, false);
+  void queue.track(replies.model, "Dara").complete([{ role: "system", content: "reply 1" }], signal, BOT_LINE);
+  const ending = talkOnQueue(queue, answersAfter(clock, 0, SUMMARY, () => order.push("summary")));
+  ending.controller.end("silence");
+  free();
+  await clock.advance(0);
+  assert.deepEqual([replies.entered, order], [["reply 0", "reply 1"], []], "the reply in line first");
+  replies.settle(1);
+  assert.equal(await clock.settle(opening, OPENING_MS, 100), true);
+  await clock.settle(ending.controller.finished(), 0);
+  assert.deepEqual(order, ["summary", "opening"]);
+  assert.equal(ending.memories[0]?.talk.gist, SUMMARY.gist);
+});
+
+test("a summary held for a slot takes the stock line at 120,000 ms, not 1 ms before, and leaves the line", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { queue } = heldChatSlot();
+  let asked = 0;
+  const t = talkOnQueue(queue, answersAfter(clock, 0, SUMMARY, () => { asked += 1; }));
+  t.controller.end("silence");
+  await clock.advance(119_999);
+  assert.deepEqual([t.memories.length, queue.waiting()], [0, 1], "still in line");
+  await clock.advance(1);
+  await clock.settle(t.controller.finished(), 0);
+  assert.equal(t.memories[0]?.talk.gist, STOCK_GIST);
+  assert.deepEqual([queue.waiting(), asked, clock.pendingGlobalTimers()], [0, 0, 0]);
+});
+
+test("each way a summary ends leaves no timer and no listener; the limit covers only the wait for the slot", async () => {
+  interface Stops { readonly end: AbortController; readonly shutdown: AbortController; readonly free: () => void }
+  const down: ChatModel = { name: "down", complete: () => Promise.reject(new Error("model down")) };
+  const rows: { name: string; gist: string; model?: ChatModel; then: (clock: FakeClock, stops: Stops) => void }[] = [
+    { name: "granted before the limit, answered after it", gist: SUMMARY.gist, then: (clock, stops) => void clock.after(100_000, stops.free) },
+    { name: "the call fails", gist: STOCK_GIST, model: down, then: (clock, stops) => void clock.after(1_000, stops.free) },
+    { name: "the end's signal aborts while held", gist: STOCK_GIST, then: (clock, stops) => void clock.after(1_000, () => stops.end.abort()) },
+    { name: "the brain shuts down while held", gist: STOCK_GIST, then: (clock, stops) => void clock.after(1_000, () => stops.shutdown.abort()) },
+  ];
+  for (const row of rows) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { queue, free } = heldChatSlot();
+    const end = listenerCounted();
+    const shutdown = listenerCounted();
+    const t = talkOnQueue(queue, row.model ?? answersAfter(clock, 60_000, SUMMARY), { shutdown: shutdown.abort.signal });
+    t.controller.end("silence", end.abort.signal);
+    assert.equal(queue.waiting(), 1, row.name);
+    row.then(clock, { end: end.abort, shutdown: shutdown.abort, free });
+    await clock.settle(t.controller.finished(), 200_000, 1_000);
+    assert.equal(t.memories[0]?.talk.gist, row.gist, row.name);
+    assert.deepEqual([queue.waiting(), clock.pendingGlobalTimers(), end.listeners(), shutdown.listeners()], [0, 0, 0, 0], row.name);
+  }
+});
+
+test("a brain that has shut down takes the stock line at once: no call reaches the model", async () => {
+  const queue = new ModelQueue({ slots: 3, chatSlots: 1, file: null });
+  const model = controlledModel("summary");
+  const t = talkOnQueue(queue, model.model, { shutdown: AbortSignal.abort() });
+  t.controller.end("silence");
+  await t.controller.finished();
+  assert.equal(t.memories[0]?.talk.gist, STOCK_GIST);
+  assert.deepEqual([model.entered.length, queue.inFlight(), queue.waiting()], [0, 0, 0]);
+});
+
+test("a person's line takes the slot back mid-summary: the call asks again past the limit and its gist is kept", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { queue, free } = heldChatSlot();
+  const others = controlledModel("others");
+  const say = [{ role: "system" as const, content: "another call" }];
+  for (const id of ["Dara", "Mira"]) void queue.track(others.model, id).complete(say, signal, { lane: "shared", priority: 4, keep: true });
+  let asked = 0;
+  const t = talkOnQueue(queue, answersAfter(clock, 1_000, SUMMARY, () => { asked += 1; }));
+  t.controller.end("silence");
+  clock.after(100_000, free); // granted before the limit
+  clock.after(100_500, () => void queue.track(others.model, "Ayla").complete(say, signal, { lane: "chat", priority: 0, urgent: true }));
+  clock.after(200_000, () => others.settle(2)); // the person's line ends past the limit
+  await clock.settle(t.controller.finished(), 300_000, 500);
+  assert.equal(t.memories[0]?.talk.gist, SUMMARY.gist);
+  assert.deepEqual([asked, clock.pendingGlobalTimers()], [2, 0]);
+});
+
+test("with the slots unknown the summary is asked at once, its bot's own call in flight", async () => {
+  const queue = new ModelQueue({ slots: null, file: null });
+  const own = controlledModel("own");
+  void queue.track(own.model, "Ayla").complete([{ role: "system", content: "work" }], signal);
+  const model = controlledModel("summary");
+  const t = talkOnQueue(queue, model.model);
+  t.controller.end("silence");
+  await flush();
+  assert.equal(model.entered.length, 1);
+  model.settle(0, new Error("done with it"));
+  await t.controller.finished();
+});
+
+test("a heard line and openSocial start a new talk while the last one's summary is still held; a chance opening waits", async () => {
+  for (const next of ["a heard line", "openSocial"]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { queue, free } = heldChatSlot();
+    const replies: object[] = [SUMMARY, OPEN];
+    const t = talkOnQueue(queue, answersAfter(clock, 0, () => replies.shift()!));
+    t.controller.end("silence");
+    assert.equal(queue.waiting(), 1, next);
+    t.clock.now += 11 * 60_000;
+    assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(3)), signal), false, "a chance opening waits until the summary has gone");
+    assert.ok(!t.logs.some((line) => line.startsWith("conversation: chance")), next);
+    if (next === "a heard line") {
+      t.controller.heard("Theo", "Ayla, again", ["Ayla"], "chat");
+      free();
+    } else {
+      clock.after(1_000, free);
+      assert.equal(await clock.settle(t.controller.openSocial("Theo", THEO_NEAR.position, t.facts(t.theoAt(3)), signal, OPENING_MS), OPENING_MS, 100), true, next);
+    }
+    assert.deepEqual(t.controller.current?.members, ["Ayla", "Theo"], next);
+    await clock.settle(t.controller.finished(), 1_000, 100);
+    assert.equal(t.memories[0]?.talk.gist, SUMMARY.gist, next);
   }
 });
