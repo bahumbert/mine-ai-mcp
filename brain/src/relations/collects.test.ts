@@ -71,6 +71,69 @@ test("a credit to another trade is explained for every baseline taken before it"
   assert.deepEqual(a.arrived(newer, bag(5), none), [], "those 5 were credited to the older trade");
 });
 
+const iron = (count: number) => (count > 0 ? [{ item: "iron_ingot", count }] : []);
+
+/**
+ * Ayla, owed 16 iron and holding none, takes `asked` out of her chest. `ticks`: what the bag gained at each tick, and
+ * "told" where the chest's answer comes, `gave`.
+ */
+function takenFromChest(o: { readonly asked: number; readonly gave: number; readonly ticks: readonly (number | "told")[] }) {
+  const a = new Arrivals();
+  const t = trade(16);
+  a.start(t, bag(0));
+  const told = a.takingOut(iron(o.asked), bag(0));
+  let carried = 0;
+  const paid: number[] = [];
+  for (const tick of o.ticks) {
+    if (tick === "told") { told(iron(o.gave)); continue; }
+    const left = a.withoutOwn(iron(tick), bag(carried), 0);
+    a.explain(left);
+    carried += tick;
+    paid.push(left.reduce((sum, gain) => sum + gain.count, 0));
+  }
+  return { paid, unseen: a.arrived({ ...t, received: iron(paid.reduce((sum, n) => sum + n, 0)) }, bag(carried), none) };
+}
+
+for (const [how, o, paid] of [
+  ["seen by a tick before the chest's answer", { asked: 5, gave: 5, ticks: [5, "told", 0] }, [0, 0]],
+  ["seen by the tick after it", { asked: 5, gave: 5, ticks: ["told", 5] }, [0]],
+  ["seen by the second tick after it: the first read the bag before", { asked: 5, gave: 5, ticks: ["told", 0, 5] }, [0, 0]],
+  ["with the partner's 3 in the same gain", { asked: 5, gave: 5, ticks: ["told", 8] }, [3]],
+  ["with the partner's 3 before them", { asked: 5, gave: 5, ticks: [3, 5, "told", 0] }, [0, 3, 0]],
+  ["the chest held only 2, the partner gave 3 meanwhile", { asked: 5, gave: 2, ticks: [3, "told", 2] }, [0, 3]],
+  ["the withdrawal was cut, the partner gave 3 meanwhile", { asked: 5, gave: 0, ticks: [3, "told", 0] }, [0, 3]],
+  ["given on before any tick saw them: a later gain is a payment", { asked: 5, gave: 5, ticks: ["told", 0, 0, 5] }, [0, 0, 5]],
+] as const satisfies readonly (readonly [string, Parameters<typeof takenFromChest>[0], readonly number[]])[]) {
+  test(`what I take out of my chest is mine by count, ${how}`, () => {
+    assert.deepEqual(takenFromChest(o), { paid: [...paid], unseen: [] });
+  });
+}
+
+test("a tick with no baseline finds what I took out of my chest in the bag: it is waited for no longer", () => {
+  const a = new Arrivals();
+  const t = trade(5);
+  a.start(t, bag(0));
+  a.takingOut(iron(5), bag(0))(iron(5));
+  a.rebase([t], bag(5));
+  assert.deepEqual(a.withoutOwn(iron(5), bag(5), 0), iron(5));
+});
+
+for (const [how, counts] of [
+  ["the decision that agrees it", (a, later) => { a.foundBack(bag(3)); a.start(later, bag(3)); }],
+  ["its first tick", (a, later) => { a.start(later, bag(3)); a.rebase([later], bag(3)); }],
+] as const satisfies readonly (readonly [string, (a: Arrivals, later: Trade) => void])[]) {
+  test(`a partner's items read as my chest's, and no trade left to count them, pay nothing of a later trade, counted from ${how}`, () => {
+    const a = new Arrivals();
+    a.start(trade(5), bag(0));
+    const told = a.takingOut(iron(5), bag(0));
+    assert.deepEqual(a.withoutOwn(iron(3), bag(0), 0), []);
+    told([]);
+    const later = trade(5);
+    counts(a, later);
+    assert.deepEqual([a.withoutOwn([], bag(3), 0), a.arrived(later, bag(3), none)], [[], []]);
+  });
+}
+
 // The two clocks (monotonic-clock.ts header): the line's wall time is tested against the stored agreement, the watch runs on the monotonic reading.
 const WALL = 1_700_000_000_000;
 

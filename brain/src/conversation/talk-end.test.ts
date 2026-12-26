@@ -604,7 +604,7 @@ for (const [name, options, asked] of AFTER_TRADE) {
 }
 
 /** A board partner that only listens: it holds no record, so the board just posts and answers its offers. */
-const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {} };
+const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} };
 
 test("a haggle in words after a declined proposal is told no goodbye", onClock(async (clock, scope) => {
   const board = new TradeBoard();

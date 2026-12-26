@@ -1,6 +1,7 @@
 // What a trade controller is given: who it is, its book and settings, its two clocks, and where it sends hand-offs, journal rows and log lines.
 import type { Persona } from "../persona.ts";
 import type { Position } from "../runtime-client.ts";
+import type { Place } from "./partner-chest.ts";
 import type { RelationBook } from "./book.ts";
 import type { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
@@ -25,4 +26,6 @@ export interface TradeControllerDeps {
   readonly anyDistance?: (name: string) => boolean;
   /** The place a partner told in its lines and that is still held, if any (task 8b): an agent unseen with one is in reach, and its agreed trade's block says how far. */
   readonly told?: (name: string) => Position | null;
+  /** One of my own chests for a partner at `from` who cannot see me; absent: none is ever named. */
+  readonly ownChest?: (from: Place) => Promise<Position | null>;
 }

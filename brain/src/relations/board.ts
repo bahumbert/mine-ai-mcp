@@ -2,6 +2,7 @@
 // the same terms under the same id (spec 2026-10-22 trading F8), and what a hand-off says to the other side. In memory
 // only: a restart empties it, the records in the books stay.
 import type { Position } from "../runtime-client.ts";
+import type { Place } from "./partner-chest.ts";
 import type { ItemCount } from "./types.ts";
 
 /** A proposal between two local characters, in the proposer's words: its give is what the proposer hands over. */
@@ -45,6 +46,10 @@ export interface BoardPeer {
   onItsWay(id: string, by: string): Promise<void>;
   /** `by`, the partner in the trade, is in a situation (`why`): the pay-back clock waits; `why` null: it goes on. */
   payBackPaused?(id: string, by: string, why: string | null): Promise<void>;
+  /** One of this character's own chests with room, near it and near a giver at `from` who cannot see it; null when it has none. */
+  ownChest(from: Place): Promise<Position | null>;
+  /** `by` left `items` of its side of the trade in this character's chest at `at`. */
+  leftInChest(id: string, by: string, at: Position, items: readonly ItemCount[]): Promise<void>;
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -163,6 +168,18 @@ export class TradeBoard {
     const peer = this.peers.get(partner.toLowerCase());
     if (peer === undefined) return;
     tell(peer).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${what}: ${String(error)}`));
+  }
+
+  /** A chest `partner` names as its own for a giver at `from`; null when it is no character of this brain or has none. */
+  async chestOf(partner: string, from: Place): Promise<Position | null> {
+    return await this.peers.get(partner.toLowerCase())?.ownChest(from) ?? null;
+  }
+
+  /** `by` left `items` for trade `id` in `partner`'s chest: it is told in the background. */
+  leftInChest(id: string, by: string, partner: string, at: Position, items: readonly ItemCount[]): void {
+    const peer = this.peers.get(partner.toLowerCase());
+    if (peer === undefined) return;
+    peer.leftInChest(id, by, at, items).catch((error: unknown) => this.log(`trade board: could not tell ${partner} what ${by} left in its chest for ${id}: ${String(error)}`));
   }
 
   private answer(id: string, tell: (peer: BoardPeer, offer: BoardOffer) => Promise<void>, what: string): void {

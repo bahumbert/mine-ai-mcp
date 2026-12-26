@@ -1,9 +1,11 @@
 // The checks a trade decision passes before it becomes a trade: ids, what I carry, limits, room for what I get.
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { BoardOffer } from "./board.ts";
 import { DEFAULT_STACK, stackSizeOf } from "./item-ids.ts";
 import { carriedOf, type OwedItem } from "./items.ts";
+import { storedOf } from "./own-chests.ts";
 import { isOpen } from "./trade.ts";
 import { reachOf } from "./trading.ts";
 import type { ItemCount, Trade } from "./types.ts";
@@ -39,6 +41,8 @@ export interface CheckInput {
   readonly held?: readonly OwedItem[];
   /** What my unanswered offers to players name: a player pays on what was said, so a bot is not promised the same items. */
   readonly offered?: readonly OwedItem[];
+  /** What my own near chests hold (`readOwnStock`): it can be promised, I fetch it before I hand over. */
+  readonly stored?: readonly HeldStock[];
 }
 
 /** What other trades I already promised and have not handed over, per item. */
@@ -54,7 +58,7 @@ function othersOf(entries: readonly OwedItem[], item: string, speaker: string): 
 }
 
 /** The inputs that say what I hold of an item for a deal with the speaker: the check's own, and the offer line's. */
-export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
+export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered" | "stored"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
 
 /** My open trade with the speaker when it is a proposal I made that they have not answered: an accept or a propose replaces it. */
 export function answeredWith(trades: readonly Trade[], speaker: string): Trade | undefined {
@@ -64,49 +68,57 @@ export function answeredWith(trades: readonly Trade[], speaker: string): Trade |
 
 /**
  * What I hold of one item for a deal with the speaker. `free` is what I may hand over now: carried, plus what the partner
- * took outside a hand-off, less what other trades promised, held payments and what I offered a player; the one count of the
- * decision check and of the offer line (`offerLine`), so the two never disagree. `carried` includes `given`: what the
- * partner took outside a hand-off.
+ * took outside a hand-off and what my own near chests hold (`stored`), less what other trades promised, held payments and
+ * what I offered a player; the one count of the decision check and of the offer line (`offerLine`), so the two never
+ * disagree. `carried` includes `given`: what the partner took outside a hand-off.
  */
-export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly offered: { readonly count: number; readonly partners: string }; readonly free: number } {
+export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly stored: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly offered: { readonly count: number; readonly partners: string }; readonly free: number } {
   const given = i.givenOutside?.get(item) ?? 0;
   const carried = carriedOf(i.snapshot.inventory, item) + given;
+  const stored = storedOf(i.stored ?? [], item);
   const promised = promisedOf(i.trades, item, answered?.id);
   const held = othersOf(i.held ?? [], item, i.speaker);
   const offered = othersOf(i.offered ?? [], item, i.speaker);
-  return { carried, given, promised, held, offered, free: carried - promised - held.count - offered.count };
+  return { carried, given, stored, promised, held, offered, free: carried + stored - promised - held.count - offered.count };
 }
 
 /** Why `give` is more than what is free for the speaker, in the words the model reads; null when every item of it is free. */
 export function sideShortfall(i: HoldsInput, give: readonly ItemCount[], answered: Trade | undefined, accepting: boolean): string | null {
   for (const { item, count } of give) {
-    const { carried, promised, held, offered, free } = holdsOf(i, item, answered);
+    const { carried, stored, promised, held, offered, free } = holdsOf(i, item, answered);
     if (free < count) {
       // An accept cannot change the offer's terms, so the model is told what it may propose instead (a counter-offer).
       const hint = accepting && free > 0 ? `: you may propose ${free} instead` : "";
       const promisedPart = promised > 0 ? `, ${promised} of them promised in other trades` : "";
       const heldPart = held.count > 0 ? `, ${held.count} of them ${held.partners} handed over for a trade that ended, not given back` : "";
+      const storedPart = stored > 0 ? ` and have ${stored} in your own chests near` : "";
       const offeredPart = offered.count > 0 ? `, ${offered.count} of them offered to ${offered.partners} and not answered yet` : "";
-      return `you carry ${carried} ${item}${promisedPart}${heldPart}${offeredPart}, not ${count}${hint}`;
+      return `you carry ${carried} ${item}${storedPart}${promisedPart}${heldPart}${offeredPart}, not ${count}${hint}`;
     }
   }
   return null;
 }
 
-/** Slots the inventory needs for what I get, against the free ones (plus those the give empties). */
+/** New slots that `count` more of an item takes, after the room left on its carried stacks. */
+function slotsFor(inventory: BotSnapshot["inventory"], { item, count }: ItemCount): number {
+  const stack = stackSizeOf(item) ?? DEFAULT_STACK;
+  const space = inventory.filter((s) => s.name === item).reduce((sum, s) => sum + Math.max(0, stack - s.count), 0);
+  return Math.ceil(Math.max(0, count - space) / stack);
+}
+
+/** Slots the inventory needs for what I fetch from my chests to give, then for what I get, against the free ones (plus those the give empties). */
 function whatIsWrongWithRoom(i: CheckInput): string | null {
   const { inventory } = i.snapshot;
+  const toFetch = i.decision.give.map(({ item, count }) => ({ item, count: Math.max(0, count - carriedOf(inventory, item) - (i.givenOutside?.get(item) ?? 0)) }));
+  const fetchSlots = toFetch.reduce((sum, entry) => sum + slotsFor(inventory, entry), 0);
+  const empty = INVENTORY_SLOTS - inventory.length;
+  if (fetchSlots > empty) return `there is no room in your inventory to fetch what you give from your chest: it needs ${fetchSlots} free slots and you have ${empty}`;
   let freed = 0;
   for (const { item, count } of i.decision.give) {
     if (count >= carriedOf(inventory, item)) freed += inventory.filter((s) => s.name === item).length;
   }
-  let needed = 0;
-  for (const { item, count } of i.decision.get) {
-    const stack = stackSizeOf(item) ?? DEFAULT_STACK;
-    const space = inventory.filter((s) => s.name === item).reduce((sum, s) => sum + Math.max(0, stack - s.count), 0);
-    needed += Math.ceil(Math.max(0, count - space) / stack);
-  }
-  const free = INVENTORY_SLOTS - inventory.length + freed;
+  const needed = i.decision.get.reduce((sum, entry) => sum + slotsFor(inventory, entry), 0);
+  const free = empty + freed;
   return needed > free ? `there is no room in your inventory for what you get: it needs ${needed} free slots and you have ${free}` : null;
 }
 

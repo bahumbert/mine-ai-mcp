@@ -17,7 +17,7 @@ test("shut in, my give digs my doorway open before its walk, which ends not ther
   r.runtime.snapshot = { ...r.runtime.snapshot, players: [{ username: "Theo", position: null }] };
   const witness: PartnerWitness = {
     unclaimed: () => null, cannotReach: () => {}, clock: { now: () => 0, sleep: async () => {} },
-    walk: { spot: () => ({ x: 300, y: 64, z: 0 }), onMyWay: () => {}, closed: new AbortController().signal },
+    walk: { spot: () => ({ x: 300, y: 64, z: 0 }), onMyWay: () => {} },
   };
   const ended = await runHandoff(shutIn(r), { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 5 }] }, undefined, undefined, witness);
   assert.equal(handoffOutcome(ended).outcome, "not_there");
@@ -28,6 +28,19 @@ test("shut in, my collect digs my doorway open before it picks up", async () => 
   const r = rigWithBread();
   await runHandoff(shutIn(r), { kind: "collect", tradeId: "t", items: [{ item: "iron_ingot", count: 1 }] });
   assert.deepEqual(sent(r), [UPPER_KEY, LOWER_KEY, "pick_up_items"]);
+});
+
+test("shut in, my fetch of what a partner left in my chest digs my doorway open before its walk", async () => {
+  const r = rigWithBread();
+  await runHandoff(shutIn(r), { kind: "fetch", tradeId: "t", chest: { x: 30, y: 64, z: 0 }, items: [{ item: "iron_ingot", count: 1 }] });
+  assert.deepEqual(sent(r).slice(0, 2), [UPPER_KEY, LOWER_KEY]);
+});
+
+test("shut in, a give short of its items digs my doorway open before the walk to my own chest", async () => {
+  const r = homeRig({ closed: true, inventory: [] });
+  r.runtime.containers = [{ x: 30, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: 5 }] }];
+  await runHandoff({ ...shutIn(r), self: "Ayla" }, { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 5 }] }, undefined, { getBackMs: 60_000, stillDue: () => true });
+  assert.deepEqual(sent(r).slice(0, 3), [UPPER_KEY, LOWER_KEY, "use_container"]);
 });
 
 /** The shut-in bot's context, noting what it says its dug doorway gives back. */

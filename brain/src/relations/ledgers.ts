@@ -1,7 +1,7 @@
 // The ledgers the trade controller keeps for what happens outside a trade: gives and payments before the trade exists, who stood near, the collect fallback.
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { Handoff } from "./handoff.ts";
-import { CollectFallback, type CollectView } from "./collects.ts";
+import { type Arrivals, CollectFallback, type CollectView } from "./collects.ts";
 import { EarlierLedger, NearLedger } from "./earlier.ts";
 import type { GiveBook } from "./gives.ts";
 import { creditTrade } from "./trade.ts";
@@ -44,7 +44,8 @@ export class TradeLedgers {
 
   /** A trade ended: the ledger gives its proposal took go back when it was cancelled unagreed (the window restarts now: the original time is not kept), then its ledger entries and collect watch are forgotten. */
   tradeEnded(trade: Trade, now: number): void {
-    if (trade.state === "cancelled" && trade.agreedAt === null) for (const e of this.fromLedger.get(trade.id) ?? []) this.earlier.gave(trade.partner, e.item, e.count, now);
+    const neverStood = trade.agreedAt === null || trade.agreedAt === trade.endedAt; // the yes to an offer I could not pay ends it in the same moment
+    if (trade.state === "cancelled" && neverStood) for (const e of this.fromLedger.get(trade.id) ?? []) this.earlier.gave(trade.partner, e.item, e.count, now);
     this.fromLedger.delete(trade.id);
     this.collects.forget(trade.id);
   }
@@ -64,7 +65,7 @@ export class TradeLedgers {
   /** A tick with no baseline: the bag it saw is the new baseline of every agreed trade. */
   rebase(trades: readonly Trade[], carried: BotSnapshot["inventory"]): void { this.collects.arrivals.rebase(trades, carried); }
 
-  /** Gains are counted from this bag on: what it already holds of my doorway's drops will be no gain. */
+  /** Gains are counted from this bag on: what it already holds of my doorway's drops, or of what I took out of a chest, will be no gain. */
   countingFrom(carried: BotSnapshot["inventory"]): void { this.collects.arrivals.foundBack(carried); }
 
   /** The collect fallback's turn of a tick: a watch that ran out reads the bag, and a collect that came due is handed to the agent. */
@@ -72,6 +73,9 @@ export class TradeLedgers {
 
   /** My doorway was dug: what it gives back is no payment. `carried`: the bag before the dig. */
   dugBack(items: readonly ItemCount[], carried: BotSnapshot["inventory"], now: number): void { this.collects.arrivals.dugBack(items, carried, now); }
+
+  /** I take items out of a chest: no payment ({@link ChestTakings.begin}). */
+  takingOut(...of: Parameters<Arrivals["takingOut"]>): ReturnType<Arrivals["takingOut"]> { return this.collects.arrivals.takingOut(...of); }
 
   /** A wait or collect ended: it reads the bag once and what reached it unseen is credited. */
   collectEnded(tradeId: string): void { this.collects.collectEnded(tradeId); }

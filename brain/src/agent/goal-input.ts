@@ -37,7 +37,7 @@ export async function prepareGoalInput(source: OpportunitySource, snapshot: BotS
   const { smallHome, temporaryHouse } = caring.houseFacts;
   const house = trade?.asksHouse === true ? await houseTradeNeeds(source, snapshot, houseMaterials(freeInventory(snapshot.inventory, source.owed?.() ?? []), smallHome, temporaryHouse), drawPull(source, snapshot, persona, trade.partners, caring.needs.length)) : [];
   const answering = trade === undefined ? null : await answeringItems(source, snapshot, caring.needs);
-  const own = trade?.draw(caring.needs.length, house, answering);
+  const own = await trade?.draw(caring.needs.length, house, answering);
   const hour = lastOfPlay(source.memory.times);
   const time = own?.time ?? minutesByActivity(hour);
   const spent = new Map(minutesForDraw(hour).map(({ activity, minutes }) => [activity, minutes]));

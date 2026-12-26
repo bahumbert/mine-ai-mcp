@@ -179,7 +179,7 @@ test("a refusal is said as one, and the walk after it runs", onClock(async (cloc
 /** A board with Theo and Bruno on it, who only hear what they are told. */
 function boardOfTwo(): TradeBoard {
   const board = new TradeBoard();
-  const listening: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {} };
+  const listening: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} };
   board.join("Theo", listening);
   board.join("Bruno", listening);
   return board;

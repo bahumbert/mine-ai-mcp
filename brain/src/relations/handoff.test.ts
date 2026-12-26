@@ -638,6 +638,15 @@ test("a drop refused because the recipient is moving ends busy, not failed", asy
   assert.match(ended.detail, /DROP_RECIPIENT_MOVING/u);
 });
 
+test("a drop refused because other players crowd the recipient ends busy: nothing was tossed, no try is counted", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  runtime.failures.drop_item = "[DROP_RECIPIENT_CROWDED] Lena stands so close to Theo that they could pick the items up first, and I reached no side where only Theo could; nothing was tossed. Hand over again once there is room around Theo.";
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 1 }] }));
+  assert.equal(ended.outcome, "busy");
+  assert.match(ended.detail, /DROP_RECIPIENT_CROWDED\] Lena/u);
+});
+
 test("a plain give_item step to a moving recipient returns the failed detail unchanged", async () => {
   const runtime = new FakeRuntime();
   near(runtime);
@@ -708,7 +717,7 @@ function tossNobodySawTaken() {
   runtime.failureResults.pick_up_items = { pickup: { observed: 0, sightings: [] } };
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: [{ name: "crafting_table", count: 1 }], players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
   runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "crafting_table", dropped: 1 }], recipient: { collected: false, collectedCount: 0, settled: true } });
-  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [] });
+  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [], ownChest: async () => null, leftInChest: async () => undefined });
   board.post({ id: "t1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 1 }], get: table, first: "them", postedAt: 0 });
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
@@ -925,6 +934,257 @@ test("T9: nobody where the partner said, nothing given by either: the trade ends
   assert.equal(next.outcome, "done", next.detail);
 });
 
+// A walk to the waiting partner that ends with nobody, or does not arrive, still has the partner's own chest.
+for (const { name, told, theoAt, chestAt, walkFails } of [
+  { name: "nobody is where the partner said", told: 200, theoAt: 300, chestAt: 250, walkFails: false },
+  { name: "the walk to where the partner said fails", told: 40, theoAt: 100, chestAt: 60, walkFails: true },
+]) {
+  test(`${name}: my side goes into the partner's own chest and the partner's record counts it`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock, { told });
+    t.move(t.theo, theoAt);
+    t.theo.runtime.containers = [{ x: chestAt, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+    if (walkFails) t.ayla.runtime.failures.navigate = "no path";
+    t.ayla.runtime.succeedEffects.use_container = () => t.ayla.runtime.addItem("bread", -5);
+    const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+    assert.equal(ended.outcome, "done", ended.detail);
+    assert.match(ended.detail, new RegExp(`left 5 bread in Theo's chest at ${chestAt} 64 0`, "u"));
+    assert.equal(tossesOf(t.ayla).length, 0);
+    await t.theo.relations.trades.settled();
+    assert.deepEqual([tradeOf(t.theo).state, tradeOf(t.theo).received], ["they_gave", [{ item: "bread", count: 5 }]]);
+  });
+}
+
+// A chest that takes nothing changes nothing about how the walk ended: no try is counted for a partner that is not there.
+for (const { name, told, theoAt, chestAt, walkFails, outcome, state, detail } of [
+  { name: "nobody is where the partner said", told: 200, theoAt: 300, chestAt: 250, walkFails: false, outcome: "not_there", state: "cancelled", detail: /^Theo is not where they said \(200 0\); could not leave my side in Theo's chest at 250 64 0: \[CONTAINER_UNREACHABLE\] no path\. /u },
+  { name: "the walk to where the partner said fails", told: 40, theoAt: 100, chestAt: 60, walkFails: true, outcome: "failed", state: "agreed", detail: /^could not walk to where Theo said they are \(40 0\): no path; could not leave my side in Theo's chest at 60 64 0: \[CONTAINER_UNREACHABLE\] no path\. /u },
+]) {
+  test(`${name} and the partner's chest takes nothing: the give ends as the walk did, with the chest's reason`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock, { told });
+    t.move(t.theo, theoAt);
+    t.theo.runtime.containers = [{ x: chestAt, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+    if (walkFails) t.ayla.runtime.failures.navigate = "no path";
+    t.ayla.runtime.failures.use_container = "[CONTAINER_UNREACHABLE] no path";
+    const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+    assert.equal(ended.outcome, outcome, ended.detail);
+    assert.match(ended.detail, detail);
+    assert.equal(tradeOf(t.ayla).state, state);
+    assert.deepEqual(t.ayla.journal.filter((e) => e.kind !== "trade"), [], "no score");
+  });
+}
+
+// The owner's rule of 2026-12-26: the closer of the spot the partner told and its chest first, the other when that one misses.
+const goesTo = (w: Walker): string[] => w.runtime.submitted.filter((call) => call.tool === "navigate" || call.tool === "use_container").map((call) => `${call.tool} ${Number(call.input.x)}`);
+const NOBODY_AND_NO_WAY = (spot: number, chest: number): string => `Theo is not where they said (${spot} 0); could not leave my side in Theo's chest at ${chest} 64 0: [CONTAINER_UNREACHABLE] no path. The trade is over (cancelled): nothing more to do for it.`;
+for (const { name, told, theoAt, chestAt, chestFails, goes, outcome, detail } of [
+  { name: "the chest is closer: my side goes into it, no walk to the spot", told: 100, theoAt: 100, chestAt: 50, goes: ["use_container 50"], outcome: "done", detail: "left 5 bread in Theo's chest at 50 64 0" },
+  { name: "the chest is closer and out of reach: on to the spot, handed over there", told: 100, theoAt: 100, chestAt: 50, chestFails: true, goes: ["use_container 50", "navigate 100", "navigate 100"], outcome: "done", detail: /^gave 5 bread to Theo$/u },
+  { name: "the chest is closer and out of reach, nobody at the spot: both reasons, nobody blamed", told: 200, theoAt: 110, chestAt: 50, chestFails: true, goes: ["use_container 50", "navigate 200"], outcome: "not_there", detail: NOBODY_AND_NO_WAY(200, 50) },
+  { name: "the spot is closer and nobody there: into the chest", told: 40, theoAt: 110, chestAt: 60, goes: ["navigate 40", "use_container 60"], outcome: "done", detail: /^left 5 bread in Theo's chest at 60 64 0/u },
+  { name: "the spot is as close as the chest: the spot first, then the chest, though it lies 100 blocks behind by then", told: 50, theoAt: -110, chestAt: -50, goes: ["navigate 50", "use_container -50"], outcome: "done", detail: /^left 5 bread in Theo's chest at -50 64 0/u },
+  { name: "the spot is closer, nobody there and the chest out of reach: both reasons, nobody blamed", told: 40, theoAt: 110, chestAt: 60, chestFails: true, goes: ["navigate 40", "use_container 60"], outcome: "not_there", detail: NOBODY_AND_NO_WAY(40, 60) },
+]) {
+  test(`a give to a partner out of sight, ${name}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock, { told });
+    t.move(t.theo, theoAt);
+    t.theo.runtime.containers = [{ x: chestAt, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+    t.ayla.runtime.succeedEffects.use_container = () => t.ayla.runtime.addItem("bread", -5);
+    if (chestFails === true) t.ayla.runtime.failures.use_container = "[CONTAINER_UNREACHABLE] no path";
+    const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+    assert.deepEqual(goesTo(t.ayla), goes);
+    assert.equal(ended.outcome, outcome, ended.detail);
+    if (typeof detail === "string") assert.equal(ended.detail, detail);
+    else assert.match(ended.detail, detail);
+    assert.deepEqual(t.ayla.journal.filter((e) => e.kind !== "trade"), [], "no score");
+  });
+}
+
+test("on my way is told for the walk to the spot, not for the way to a closer chest", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock, { told: 100 });
+  t.move(t.theo, 100);
+  t.theo.runtime.containers = [{ x: 50, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+  t.ayla.runtime.durations.use_container = 30;
+  t.ayla.runtime.durations.navigate = 30;
+  t.ayla.runtime.failures.use_container = "[CONTAINER_UNREACHABLE] no path";
+  const giving = run(t.ayla, "give");
+  const coming = () => t.theo.relations.trades.comingLeftMs(tradeOf(t.theo).id) !== null;
+  await clock.advance(10_000);
+  assert.deepEqual([goesTo(t.ayla), coming()], [["use_container 50"], false]);
+  await clock.advance(30_000);
+  assert.deepEqual([goesTo(t.ayla), coming()], [["use_container 50", "navigate 100"], true]);
+  assert.equal((await clock.settle(giving, WALK_MAX_MS)).outcome, "done");
+});
+
+for (const { name, told, theoAt, chestAt, goes } of [
+  { name: "the closer chest", told: 100, theoAt: 100, chestAt: 50, goes: "use_container 50" },
+  { name: "the chest, nobody being at the spot", told: 40, theoAt: 110, chestAt: 60, goes: "use_container 60" },
+]) {
+  test(`the partner comes into view on my way to ${name}: the way ends with nothing left there, and my side is handed over`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock, { told });
+    t.move(t.theo, theoAt);
+    t.theo.runtime.containers = [{ x: chestAt, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+    t.ayla.runtime.durations.use_container = 60;
+    const giving = run(t.ayla, "give");
+    await clock.advance(10_000);
+    assert.equal(goesTo(t.ayla).at(-1), goes);
+    t.move(t.theo, t.ayla.runtime.snapshot.position.x + 15);
+    const ended = await clock.settle(giving, 20_000);
+    assert.deepEqual([ended.outcome, ended.detail], ["done", "gave 5 bread to Theo"]);
+    assert.equal(tossesOf(t.ayla).length, 1);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
+test("the partner comes into view when a part of my side lies in its chest already: that part counts, and the next give hands over the rest", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock, { told: 100 });
+  t.move(t.theo, 100);
+  t.theo.runtime.containers = [{ x: 50, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+  t.ayla.runtime.durations.use_container = 60;
+  const giving = run(t.ayla, "give");
+  await clock.advance(10_000);
+  t.ayla.runtime.addItem("bread", -3);
+  t.move(t.theo, 15);
+  const cut = await clock.settle(giving, 20_000);
+  assert.equal(cut.outcome, "dropped", cut.detail);
+  assert.deepEqual(t.ayla.relations.trades.leftToGive(tradeOf(t.ayla).id), [{ item: "bread", count: 2 }]);
+  t.ayla.runtime.dropOutcomes.length = 0;
+  t.ayla.runtime.dropOutcomes.push(tossed("bread", 2, 2));
+  await clock.advance(31_000);
+  await look(t.ayla);
+  assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "done");
+  assert.equal(tradeOf(t.ayla).gaveAt !== null, true);
+});
+
+test("a reflex on the way to a closer chest drops the give, which is taken again and goes there", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock, { told: 100 });
+  t.move(t.theo, 100);
+  t.theo.runtime.containers = [{ x: 50, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+  t.ayla.runtime.succeedEffects.use_container = () => t.ayla.runtime.addItem("bread", -5);
+  t.ayla.runtime.failNext.use_container = { error: "preempted by the combat reflex", status: "cancelled" };
+  assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "dropped");
+  assert.deepEqual(goesTo(t.ayla), ["use_container 50"], "no walk on under the reflex");
+  await clock.advance(31_000);
+  await look(t.ayla);
+  assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "done");
+  assert.deepEqual(goesTo(t.ayla), ["use_container 50", "use_container 50"]);
+});
+
+// The approach to a partner in view ends with the trade: nothing is tossed for a trade that is over.
+for (const who of ["ayla", "theo"] as const) {
+  test(`a trade ${who === "ayla" ? "the giver" : "the partner"} cancels while the giver walks up to a partner in view: the walk stops, nothing is tossed`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock);
+    t.move(t.theo, 30);
+    t.ayla.runtime.durations.navigate = 100;
+    const giving = run(t.ayla, "give");
+    await clock.advance(10_000);
+    assert.deepEqual(walkedTo(t.ayla), [30]);
+    await t[who].relations.trades.onDecision({ action: "cancel", give: [], get: [], first: "me" }, who === "ayla" ? "Theo" : "Ayla", t[who].runtime.snapshot);
+    const ended = await clock.settle(giving, 5_000);
+    assert.deepEqual([ended.outcome, ended.detail], ["failed", "the trade is over: nothing given"]);
+    assert.equal(t.ayla.runtime.cancelled.length, 1, "the walk was cancelled");
+    assert.equal(tossesOf(t.ayla).length, 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
+test("a trade that ends as the giver arrives beside a player: nothing is tossed", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  let due = true;
+  runtime.succeedEffects.navigate = () => { due = false; };
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: spotAt(20) }] };
+  const ended = await runHandoff(contextFor(runtime), { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 5 }] }, undefined, { getBackMs: MIN, stillDue: () => due });
+  assert.deepEqual(ended, { status: "failed", detail: "the trade is over: nothing given" });
+  assert.equal(navigates(runtime), 1);
+  assert.equal(runtime.submitted.some((call) => call.tool === "drop_item"), false);
+});
+
+test("a busy partner that walks out of sight and a chest that takes nothing: still busy, no try counted", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.dropOutcomes.length = 0;
+  t.ayla.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_MOVING] Theo keeps moving", dropped: [], effect: () => t.move(t.theo, 400) });
+  t.theo.runtime.containers = [{ x: 350, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+  t.ayla.runtime.failures.use_container = "[CONTAINER_UNREACHABLE] no path";
+  const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.equal(ended.outcome, "busy", ended.detail);
+  assert.equal(ended.detail, "[DROP_RECIPIENT_MOVING] Theo keeps moving; could not leave my side in Theo's chest at 350 64 0: [CONTAINER_UNREACHABLE] no path");
+});
+
+test("nobody is where the partner said and the partner's chest takes a part: the give fails with what is left", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock, { told: 200 });
+  t.move(t.theo, 300);
+  t.theo.runtime.containers = [{ x: 250, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+  t.ayla.runtime.failNext.use_container = { error: "chest full", status: "partial", effect: () => t.ayla.runtime.addItem("bread", -3) };
+  const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.equal(ended.outcome, "failed", ended.detail);
+  assert.match(ended.detail, /^left only 3 bread in Theo's chest at 250 64 0: chest full/u);
+});
+
+// A trade that ends while the deposit runs cuts it: with a walk (words carry) and without one (the chat mod).
+for (const { how, options, near: standsNear, inFirst, detail } of [
+  { how: "after its walk", options: { told: 300 }, near: false, inFirst: 0, detail: "the trade is over: nothing given" },
+  { how: "with the chat mod", options: { localized: true }, near: true, inFirst: 0, detail: "the trade is over: nothing given" },
+  { how: "that is closer than the spot", options: { told: 500 }, near: true, inFirst: 0, detail: "the trade is over: nothing given" },
+  { how: "with a part already in", options: { told: 300 }, near: false, inFirst: 3, detail: "the trade is over: nothing more given (3 bread had gone into Theo's chest at 350 64 0)" },
+]) {
+  test(`a trade cancelled while my side goes into the partner's chest ${how} cuts the deposit`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock, options);
+    // The chest is near both: where no walk brings me there first, I stand near it already.
+    if (standsNear) t.move(t.ayla, 300);
+    t.move(t.theo, 400);
+    t.theo.runtime.containers = [{ x: 350, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [] }];
+    t.ayla.runtime.durations.use_container = 400;
+    t.ayla.runtime.succeedEffects.use_container = () => t.ayla.runtime.addItem("bread", -5);
+    const giving = run(t.ayla, "give");
+    await clock.advance(10_000);
+    assert.equal(t.ayla.runtime.submitted.filter((call) => call.tool === "use_container").length, 1, "the deposit runs");
+    if (inFirst > 0) t.ayla.runtime.addItem("bread", -inFirst);
+    await t.theo.relations.trades.onDecision({ action: "cancel", give: [], get: [], first: "me" }, "Ayla", t.theo.runtime.snapshot);
+    const ended = await clock.settle(giving, WALK_MAX_MS);
+    assert.equal(ended.detail, detail);
+    assert.equal(t.ayla.runtime.cancelled.length, 1, "the deposit was cancelled");
+    assert.deepEqual(t.ayla.runtime.snapshot.inventory, [{ name: "bread", count: 5 - inFirst }]);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
+test("a give short of its items walks from my own chest on to the waiting partner, not back first", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.snapshot = { ...t.ayla.runtime.snapshot, inventory: [] };
+  t.ayla.runtime.containers = [{ x: 60, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: 5 }] }];
+  t.ayla.runtime.succeedEffects.use_container = () => {
+    t.ayla.runtime.addItem("bread", 5);
+    t.move(t.ayla, 60);
+  };
+  const ended = await clock.settle(t.ayla.relations.runHandoff(t.ayla.handoffs.findLast((h) => h.kind === "give")!, { ...contextOf(t.ayla), self: "Ayla" }), WALK_MAX_MS);
+  assert.equal(ended.outcome, "done", ended.detail);
+  assert.deepEqual([...new Set(walkedTo(t.ayla))], [300], "every walk is to the partner");
+});
+
 test("T9: a partner that left the game is not walked to: the trade ends cancelled with nothing given", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -1109,7 +1369,7 @@ test("T9: a wait that tells its spot walks nowhere on its own, and tells the new
   assert.deepEqual(spots, [0, 40]);
 });
 
-test("T9 B3: a waiter moved 3 blocks from the spot it told tells the new one, looking at most once per retake wait", async () => {
+test("T9 B3: a waiter tells its spot at each look, once per retake wait, and a new one once it moved 3 blocks", async () => {
   const runtime = new FakeRuntime();
   let reads = 0;
   const status = runtime.status.bind(runtime);
@@ -1128,7 +1388,7 @@ test("T9 B3: a waiter moved 3 blocks from the spot it told tells the new one, lo
   };
   const w = waiting(runtime, null, { clock, maxMs: 2 * MIN, tellSpot: (at) => spots.push([fake.now() / 1_000, at.x]) });
   assert.equal((await fake.settle(w.run(), 3 * MIN, 1_000)).status, "failed");
-  assert.deepEqual(spots, [[0, 0], [60, 3], [90, 10]]);
+  assert.deepEqual(spots, [[0, 0], [30, 0], [60, 3], [90, 10]], "2 blocks off it still stands where it said");
   assert.equal(reads, 4, "one read for the first tell, then one each 30 s");
 });
 

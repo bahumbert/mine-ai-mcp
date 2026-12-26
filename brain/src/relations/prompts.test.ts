@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
-import { testPersona, testScoring } from "../testing.ts";
+import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
 import { type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
@@ -130,6 +130,20 @@ test("relationReplyFields reads the trade, the ask and the answered request when
   });
 });
 
+test("a trade \"with\" another player of the game is an errand of an order, never a trade with the speaker", () => {
+  const players = [{ username: "Steve", position: null }, { username: "Theo", position: null }];
+  const input = { ...tradingOn, message: { username: "Steve", channel: "chat" as const, message: "", addressed: true }, persona: testPersona(), snapshot: { ...new FakeRuntime().snapshot, players } };
+  const sides = { give: [{ item: "oak_log", count: 8 }], get: [{ item: "iron_ingot", count: 2 }], first: "me" as const };
+  const read = (partner: string, route: string, trade: Record<string, unknown> = {}) => relationReplyFields(input, { route, trade: { action: "propose", ...sides, with: partner, ...trade } });
+  assert.deepEqual(read("theo", "act"), { errand: { partner: "Theo", ...sides } });
+  assert.deepEqual(read("Theo", "later"), { errand: { partner: "Theo", ...sides } });
+  assert.deepEqual(read("Theo", "talk"), {}, "only talked about: nobody's trade");
+  assert.deepEqual(read("Theo", "act", { get: [] }), {}, "a gift is a plain order");
+  assert.deepEqual(read("Theo", "act", { action: "accept" }), {});
+  assert.deepEqual(read("Thoe", "act"), {}, "nobody of that name is here: not the speaker's trade either");
+  for (const own of ["Steve", "STEVE", "Ayla", ""]) assert.deepEqual(read(own, "act"), { trade: { action: "propose", ...sides } }, own);
+});
+
 test("relationReplyFields reads no request answer when no request was shown, and drops malformed fields", () => {
   assert.deepEqual(relationReplyFields({ relations: { block: "", tradeOn: true } }, { ...rawReply, trade: "nonsense" }), { asksOf: ["Theo"], asksWhat: "bread" });
 });
@@ -147,8 +161,8 @@ const carrying = (bag: Record<string, number>) => (item: string): OfferHold => (
 const holding = (holds: Record<string, OfferHold>) => (item: string): OfferHold => holds[item] ?? { bag: 0, given: 0, free: 0 };
 /** One item's hold: what I carry, what is free of it now, and what I already gave the speaker. */
 const hold = (bag: number, free: number, given = 0): OfferHold => ({ bag, given, free });
-const ANSWER = 'Put your answer in "trade": accept, decline, or propose your own.';
-const CANNOT_PAY = 'You cannot pay this now. Put your answer in "trade": decline, or propose your own.';
+const ANSWER = 'Put your answer in "trade": accept, decline, or propose your own. A yes in words alone agrees nothing.';
+const CANNOT_PAY = 'You cannot pay this now. Put your answer in "trade": decline, or propose your own. A yes in words alone agrees nothing.';
 const offerText = (youGive: string, last: string, first = "you"): string => `Bruno has offered you a trade that waits for your answer: they give 1 cooked_beef, you give ${youGive}, ${first} first. ${last}`;
 
 test("offerLine says what the speaker gives, what I give and who goes first", () => {
@@ -181,8 +195,8 @@ test("offerLine reads a free count below 0 as 0", () => {
 });
 
 test("offerLine says nothing for a side with no entry", () => {
-  assert.equal(offerLine("Bruno", { ...offerFromBruno, give: [] }, carrying({ cobblestone: 0 })), `Bruno has offered you a trade that waits for your answer: they give nothing, you give 10 cobblestone (you carry 0, not enough), you first. ${CANNOT_PAY}`, "a gift from them");
-  assert.equal(offerLine("Bruno", { ...offerFromBruno, get: [] }, carrying({})), offerText("nothing", ANSWER), "a gift to them: no bracket, and nothing is short");
+  assert.equal(offerLine("Bruno", { ...offerFromBruno, give: [] }, carrying({ cobblestone: 0 })), `Bruno has offered you a trade that waits for your answer: they give nothing, you give 10 cobblestone (you carry 0, not enough), you first. ${CANNOT_PAY}`, "a gift to them");
+  assert.equal(offerLine("Bruno", { ...offerFromBruno, get: [] }, carrying({})), offerText("nothing", ANSWER, "they"), "a gift from them: they give first, no bracket, nothing is short");
 });
 
 test("who gives first: an offer's proposer view and a trade's own view map to the reader or the speaker", () => {

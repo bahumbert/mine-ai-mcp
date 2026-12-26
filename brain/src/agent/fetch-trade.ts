@@ -5,6 +5,7 @@ import type { StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { AGREED_STATES, overWords } from "../relations/trade.ts";
 import { agreedDetail, DECLINED, type TurnedDown } from "../relations/trading.ts";
+import type { Trade } from "../relations/types.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { offerBill, runRoutine, tradeAsk, type RoutineEnd, type RoutineRun, type SecondAsk, type TradeWorkHost } from "./trade-work.ts";
@@ -20,9 +21,12 @@ interface MadeTrade {
   readonly final: boolean;
 }
 
-/** The trade made with the asked partner since `ask` began: agreed, or agreed and come to nothing; null with neither. Another bot's deal is none of this ask's. */
-function madeSince(host: TradeWorkHost, ask: Pick<MadeAsk, "partner" | "since">): MadeTrade | null {
-  const last = host.relations?.trades.tradeOfAskWith(ask.partner, ask.since) ?? null;
+/** The trade made with the asked partner since `ask` began; null with none. Another bot's deal is none of this ask's. */
+const madeSince = (host: TradeWorkHost, ask: Pick<MadeAsk, "partner" | "since">): MadeTrade | null =>
+  madeTrade(host.relations?.trades.tradeOfAskWith(ask.partner, ask.since) ?? null);
+
+/** What became of a trade that was agreed: it stands or is done, or came to nothing, with its own reason; null for one never agreed. */
+export function madeTrade(last: Trade | null): MadeTrade | null {
   if (last === null || last.agreedAt === null) return null;
   if (AGREED_STATES.has(last.state)) return { outcome: "done", detail: agreedDetail(last.partner, last), final: last.state === "done" };
   const why = last.note.endsWith(".") ? last.note : `${last.note}.`;

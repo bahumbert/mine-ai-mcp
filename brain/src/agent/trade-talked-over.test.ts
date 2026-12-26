@@ -190,7 +190,7 @@ async function repliesAfterTradeEnded(t: Parameters<typeof agentFor>[0], reply: 
 
 const ORDER_TAKEN = `Vex: ${RESTATING_ORDER.request}`;
 const { trade: _restated, ...ORDER_WITHOUT_TRADE } = RESTATING_ORDER;
-const doneRefusal = (id: string): string => `not taken: trade ${id} with Vex is already done`;
+const doneRefusal = (id: string): string => `not taken: the line repeats trade ${id} with Vex, which is done`;
 
 /** `refused`: the log line's start when the order must not be taken, else null. */
 const RESTATEMENTS: readonly { readonly name: string; readonly reply: Record<string, unknown>; readonly wool?: number; readonly state?: "agreed"; readonly refused: ((id: string) => string) | null }[] = [

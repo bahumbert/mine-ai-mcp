@@ -505,9 +505,9 @@ test("a need a partner said for an item of the house's bill is not put forward a
   built.planner.reply({ objective: "gather wood" });
   await clockUntil(clock, () => built.planner.requests.length >= 1);
   const prompt = JSON.stringify(built.planner.requests[0]);
-  assert.match(prompt, /they need bread; you carry 10: you could offer it/u);
+  assert.match(prompt, /they need bread; you have 10: you could offer it/u);
   // The relation line keeps what Theo said; only the hint that would offer it is left out.
-  assert.doesNotMatch(prompt, /they need cobblestone; you carry/u);
+  assert.doesNotMatch(prompt, /they need cobblestone; you have/u);
 }));
 
 test("with localized chat the house's bill is offered, as today", onClock(async (clock, t) => {
@@ -516,7 +516,7 @@ test("with localized chat the house's bill is offered, as today", onClock(async 
   built.action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
   built.planner.reply({ objective: "ask Theo for iron", for: "trading" });
   await clockUntil(clock, () => built.planner.requests.length >= 2);
-  assert.match(JSON.stringify(built.planner.requests[1]), /\(you carry 64 cobblestone, 10 bread\)/u);
+  assert.match(JSON.stringify(built.planner.requests[1]), /\(you have 64 cobblestone, 10 bread\)/u);
 }));
 
 test("the trading routine's opening offers neither the house's bill nor a need it does not ask for", onClock(async (clock, t) => {

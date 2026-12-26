@@ -1,6 +1,6 @@
 // Where players and targets are: finding a player in a snapshot, navigate inputs, distances.
 import { askerWay } from "../asker-words.ts";
-import type { BotSnapshot, NearbyPlayer, Position } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, NearbyPlayer, Position } from "../runtime-client.ts";
 
 /** Arrival tolerance for `go_to` coordinates. */
 export const GO_TO_RANGE = 1;
@@ -8,6 +8,11 @@ export const GO_TO_RANGE = 1;
 export function findPlayer(snapshot: BotSnapshot, username: string): NearbyPlayer | undefined {
   const wanted = username.toLowerCase();
   return snapshot.players.find((entry) => entry.username.toLowerCase() === wanted);
+}
+
+/** Whether a player is in view now, for what stops once it is; a status that cannot be read (a runtime restarting) stops nothing. */
+export function isInView(runtime: Pick<BotRuntime, "status">, username: string): Promise<boolean> {
+  return runtime.status().then((now) => findPlayer(now, username)?.position != null, () => false);
 }
 
 /** Explain why a player cannot be located from this snapshot; inside an order, the give-up words name the asker. */

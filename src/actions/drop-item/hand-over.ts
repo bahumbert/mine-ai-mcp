@@ -52,6 +52,8 @@ export interface HandoverOutcome {
   readonly recipientCount: number;
   /** The recipient's take per item name: `collect` packets it sent for an entity of the toss, never the giver's own. */
   readonly recipientTookOf: ReadonlyMap<string, number>;
+  /** The other players a `collect` packet names as taking some of the toss, never the giver; empty when none did. */
+  readonly otherTakers: ReadonlySet<string>;
   /** True when the recipient took every tossed item. */
   readonly recipientTookAll: boolean;
   /** True when the server answered: all taken, or the world age moved `HANDOVER_SETTLE_TICKS`. False: the wall bound ended it. */
@@ -103,6 +105,7 @@ export function awaitHandover(bot: Bot, watch: HandoverWatch): Promise<HandoverO
     const ageAtToss = bot.time?.age;
     let takenByAnyone = 0;
     const recipientTookOf = new Map<string, number>();
+    const otherTakers = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // The client lowers a stack by the packet's count before this listener runs, so a fully taken stack has lost its name.
     const namesSeen = new Map<number, string>();
@@ -116,6 +119,7 @@ export function awaitHandover(bot: Bot, watch: HandoverWatch): Promise<HandoverO
     const outcome = (settled: boolean): HandoverOutcome => ({
       recipientCount: recipientCount(),
       recipientTookOf,
+      otherTakers,
       recipientTookAll: watch.tossedCounts
         ? [...watch.tossedCounts].every(([name, count]) => (recipientTookOf.get(name) ?? 0) >= count)
         : recipientCount() >= watch.expectedItems,
@@ -140,7 +144,9 @@ export function awaitHandover(bot: Bot, watch: HandoverWatch): Promise<HandoverO
       if (name !== null && watch.tossedCounts && !watch.tossedCounts.has(name)) return;
       const count = Math.min(pickedUpCount(packet, entity), watch.expectedItems - takenByAnyone);
       takenByAnyone += count;
-      if (bot.entities[packet.collectorEntityId]?.username === watch.recipientName) creditTake(recipientTookOf, watch.tossedCounts, name, count);
+      const taker = bot.entities[packet.collectorEntityId]?.username;
+      if (taker === watch.recipientName) creditTake(recipientTookOf, watch.tossedCounts, name, count);
+      else if (taker !== undefined) otherTakers.add(taker);
       if (takenByAnyone >= watch.expectedItems) finish(() => resolve(outcome(true)));
     };
     const ticked = () => {
@@ -234,7 +240,7 @@ export async function handOverAndRecount(bot: Bot, args: HandOverAndRecount): Pr
   if (!handover.recipientTookAll) discarded.forget(tossedIds);
   // Always recounted, with the recipient's name-matched take as a floor: the bag alone can hold the giver's own pickups.
   recountAfterToss(bot, dropped, null, handover.recipientTookOf);
-  return { ...recipient, collected: handover.recipientTookAll, collectedCount: handover.recipientCount, tossedCount, settled: handover.settled };
+  return { ...recipient, collected: handover.recipientTookAll, collectedCount: handover.recipientCount, tossedCount, settled: handover.settled, ...(handover.otherTakers.size > 0 && { takenByOthers: [...handover.otherTakers] }) };
 }
 
 /** Eye height of a standing player above their feet. */
@@ -246,10 +252,11 @@ export const PLAYER_EYE_HEIGHT = 1.62;
  * A toss slides about 4.3 blocks when thrown level and shorter the steeper it is thrown (measured in Mine Labs, 1.47
  * blocks aimed at the body: the logs rested 1.4 to 2 blocks past the recipient, out of their pickup reach). Resting
  * distance is about `(90 - pitch) / 21` blocks for a toss `pitch` degrees below level, so the pitch that lands at
- * `distance` is `90 - 21 * distance`, clamped to level at the far end.
+ * `distance` is `90 - 21 * distance`, clamped to level at the far end. `aimDistance` throws it as for a recipient that
+ * near (short of this one, `hand-over-clearance.ts`), still along the line to them.
  */
-export function tossAimHeight(distance: number): number {
-  const pitchDown = (Math.min(90, Math.max(0, 90 - 21 * distance)) * Math.PI) / 180;
+export function tossAimHeight(distance: number, aimDistance: number = distance): number {
+  const pitchDown = (Math.min(90, Math.max(0, 90 - 21 * aimDistance)) * Math.PI) / 180;
   return PLAYER_EYE_HEIGHT - distance * Math.tan(pitchDown);
 }
 
@@ -288,8 +295,9 @@ export function handOverLine(recipient: DropRecipient, at: Point): string {
   if (recipient.collected) {
     return `Handed to **${recipient.name}** from ${recipient.distance} blocks away, at ${where}: they picked up ${recipient.collectedCount} item${recipient.collectedCount === 1 ? "" : "s"}.`;
   }
+  const others = recipient.takenByOthers ? ` ${recipient.takenByOthers.join(", ")} picked up what they did not.` : "";
   return recipient.settled
-    ? `Left at **${recipient.name}**'s feet: they took ${recipient.collectedCount} of ${tossed}, at ${where}, ${recipient.distance} blocks away when the items were tossed.`
+    ? `Left at **${recipient.name}**'s feet: they took ${recipient.collectedCount} of ${tossed}, at ${where}, ${recipient.distance} blocks away when the items were tossed.${others}`
     : `Tossed to **${recipient.name}**; the server has not said yet whether they took them (${recipient.collectedCount} of ${tossed} seen taken), at ${where}.`;
 }
 

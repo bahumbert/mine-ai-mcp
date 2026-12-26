@@ -1763,7 +1763,7 @@ test("T3: a partner who paid part before my give is still waited for, for the re
 
 // Task 3b (plan 2026-12-24-wild-trade): a bot of the other-agents list in view is traded with at any distance; a player and an
 // unseen agent keep the reach. The one switch is `anyDistance` (the relations' rule: an agent, unless the chat is localized).
-const boardPeer: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {} };
+const boardPeer: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} };
 const at = (x: number): Position => ({ x, y: 64, z: 0 });
 
 /** Theo as a bot of this brain on the board, with his offer to me: his iron for my bread; `first` is the order of his offer. */

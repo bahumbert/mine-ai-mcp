@@ -4,7 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
 import type { SituationInfo } from "./situations.ts";
@@ -65,6 +65,8 @@ export interface Work {
   sentBacks: number;
   /** The last step the order check said goes on, or failed on: asked once per step. */
   checked: StepRecord | null;
+  /** The last step the order check answered "goes on" about (`partLeft`); a failed check sets none. */
+  saidLeft: StepRecord | null;
   /** Order checks in a row with the model away, on the same step. */
   checkAway: number;
   /** Aborts the step running now: the objective is set aside or stopped, the agent goes on. */
@@ -112,6 +114,8 @@ export interface Work {
   readonly toldPlaces: Set<string>;
   /** The animal species an explore of this objective stopped for, or saw where it started: each is offered once, a new objective offers it again. */
   readonly animalsOffered: Set<string>;
+  /** An order to go and trade with someone: when its terms were proposed (wall ms), null before. Only a trade made since then ends it. */
+  proposedAt: number | null;
 }
 
 /**
@@ -183,12 +187,19 @@ export function trimSteps(work: Work): void {
   work.carried.splice(0, work.carried.length - STEP_MEMORY);
 }
 
+/** `items` came out of the character's own chests: they count as carried from the start, never as the work's gain. */
+export function ownedBefore(work: Work, items: readonly ItemCount[]): void {
+  const start = new Map(work.startInventory ?? []);
+  for (const { item, count } of items) start.set(item, (start.get(item) ?? 0) + count);
+  work.startInventory = start;
+}
+
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
 export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "building"], ["improve_house", "building"], ["farm", "farming"]]);
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, hint: null, asked: null, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, askedPartner: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null };
+  return { objective, hint: null, asked: null, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, askedPartner: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, proposedAt: null };
 }
 
 /**

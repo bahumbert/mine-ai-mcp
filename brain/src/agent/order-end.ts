@@ -34,6 +34,18 @@ export function orderCheckDue(host: OrderEndHost, work: Work): boolean {
 }
 
 /**
+ * Whether a part of the order is known to be left, so that the work model's own `done` goes back once
+ * (`doneWithPartLeftSendBack`): the check's last answer was "goes on" and no later step ended done, or an earlier step
+ * still says more of it is left (`workGoesOn`, where the check is not asked). A last step that goes on itself has its own
+ * send-back (`doneAfterPartSendBack`): the order may have asked for just that part.
+ */
+export function partLeft(work: Work): boolean {
+  if (work.objective.requester === null || work.situation !== null || work.steps.at(-1)?.goesOn !== undefined) return false;
+  const asked = work.saidLeft === null ? -1 : work.steps.indexOf(work.saidLeft);
+  return (asked >= 0 && work.steps.slice(asked + 1).every((step) => step.outcome !== "done")) || workGoesOn(work.steps);
+}
+
+/**
  * Asks the check about `work`, called only when it is due. "Finished" gives the `done` decision (not marked: `advance` may
  * still set the order aside, then it is asked again); "goes on" marks the step, and the loop turns to the work call. Null:
  * the call was stopped (a night question, a stop) or the order is no longer on top, nothing marked. The model away is
@@ -67,5 +79,6 @@ export async function askOrderCheck(host: OrderEndHost, work: Work, signal: Abor
   log(`order check on ${text}: ${answer.finished ? "finished" : "goes on"}`);
   if (answer.finished) return { kind: "done", summary: answer.summary };
   work.checked = last;
+  work.saidLeft = last;
   return null;
 }

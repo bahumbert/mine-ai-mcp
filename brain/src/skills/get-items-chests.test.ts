@@ -158,6 +158,23 @@ test("a withdraw that meets the count, then a death and a stop: stopped, nothing
   assert.equal(carried(runtime, "oak_log"), 0);
 });
 
+test("what came out of its own chests is told, an aborted leg's too; another's chest is not", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 5], [20, 64, 0, "chest", "oak_log", 7], [31, 64, 0, "chest", "oak_log", 9]]);
+  const known = { y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1 };
+  // 10 is another's; 20 its own; 30 its own, opened by its other half (31).
+  runtime.containers = [{ ...known, x: 10, placedBy: "Theo" }, { ...known, x: 20 }, { ...known, x: 30 }];
+  const controller = new AbortController();
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw(input);
+    if (input.x === 31) controller.abort();
+  };
+  const told: unknown[] = [];
+  const result = await runStep(GET(21), contextFor(runtime, { signal: controller.signal, self: "Ayla", tookOwn: (items) => told.push(...items) }));
+  assert.equal(result.status, "done", "the aborted leg met the count");
+  assert.deepEqual(told, [{ item: "oak_log", count: 7 }, { item: "oak_log", count: 9 }]);
+});
+
 test("an abort after the first of two stops is stopped and the second stop is not tried", async () => {
   const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 5], [20, 64, 0, "chest", "oak_log", 5]]);
   const controller = new AbortController();

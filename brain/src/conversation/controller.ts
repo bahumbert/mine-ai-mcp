@@ -9,7 +9,7 @@ import { ConversationBudget, fallbackGist, maxConversations } from "./budget.ts"
 import { addressed, nearby, pastTalk, playersNear } from "./nearby.ts";
 import { OpeningSlot, queuedOpening, type SlotNotices } from "./open-wait.ts";
 import {
-  addMembers, capReached, checkRange, ending, isListed, isMember, lineSaid, manhattan, openConversation, same,
+  addMembers, capReached, checkRange, closesTalk, ending, isListed, isMember, lineSaid, manhattan, openConversation, same,
   type Conversation, type ConversationKind, type EndReason, type Limits,
 } from "./state.ts";
 import { TradeEndNotes } from "./trade-end.ts";
@@ -251,7 +251,8 @@ export class ConversationController {
     const pollMs = this.deps.openPollMs ?? OPEN_POLL_MS;
     for (;;) {
       if (signal.aborted) return false;
-      if (this.holds(partner)) return true;
+      if (o.takesOver !== true && this.holds(partner)) return true;
+      if (o.takesOver === true && this.isMember(partner)) this.end("taken_over", signal);
       const slot = new OpeningSlot(this.deps.budget);
       const blocked = this.openBlocker(waitMs > 0, slot);
       const left = deadline - performance.now();
@@ -261,9 +262,11 @@ export class ConversationController {
         continue;
       }
       if (waitMs <= 0) return this.openDeliberate(partner, partnerPosition, { ...o, slot }, signal);
-      const queued = await queuedOpening({ ms: left, pollMs, talkOn: () => this.record !== null, slot, signal }, (stop, notices) => this.openDeliberate(partner, partnerPosition, { ...o, slot, notices }, stop));
+      // An opening that takes over is not called off by a talk with its partner: it ends that talk when it is said.
+      const talkOn = (): boolean => this.record !== null && !(o.takesOver === true && this.isMember(partner));
+      const queued = await queuedOpening({ ms: left, pollMs, talkOn, slot, signal }, (stop, notices) => this.openDeliberate(partner, partnerPosition, { ...o, slot, notices }, stop));
       // The partner may have spoken while the call waited or ran: it is their talk now.
-      if (queued.opened || this.holds(partner)) return true;
+      if (queued.opened || (o.takesOver !== true && this.holds(partner))) return true;
       if (queued.calledOff === "no model slot") return this.refuse(partner, "model busy");
       if (queued.calledOff === null) return false;
     }
@@ -330,7 +333,8 @@ export class ConversationController {
     // Only the names the line holds hear it as spoken to them (a favour of ADR-017's name rule).
     const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, near.map((n) => n.username))).filter((name) => namesWord(decision.say, name));
     this.deps.log(`conversation: opening answer open=${decision.open} to=${to.join(",")} length=${decision.length} say=${JSON.stringify(decision.say)}`);
-    // A line heard while the model thought may have opened one already: it is the conversation now.
+    // A line heard while the model thought may have opened one already: it is the conversation now, unless this one takes over.
+    if (o.takesOver === true && decision.open && decision.say !== "" && to.length > 0 && this.record !== null && isMember(this.record, to[0]!)) this.end("taken_over", signal);
     if (!decision.open || decision.say === "" || to.length === 0 || this.record !== null) {
       if (decision.open && decision.say !== "" && to.length === 0) this.deps.log("conversation: opening names nobody it is for");
       o.slot.release();
@@ -375,19 +379,24 @@ export class ConversationController {
     }
   }
 
-  /** A line another character or player said, with the names it holds as words; `near`: a player within talk range (their nameless line joins). */
-  heard(speaker: string, text: string, named: readonly string[], channel: "chat" | "whisper", near = false): void {
+  /**
+   * A line another character or player said, with the names it holds as words; `near`: a player within talk range (their
+   * nameless line joins); `far`: who is known to be beyond talk range. A server without Localized Chat carries every line
+   * to everyone: a far speaker joins only by naming her, and a far name joins nothing (live t27o: two camps 90 blocks apart in one talk).
+   */
+  heard(speaker: string, text: string, named: readonly string[], channel: "chat" | "whisper", near = false, far: (name: string) => boolean = () => false): void {
     const { self } = this.deps;
     if (same(speaker, self)) return;
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
     const c = this.record;
     const namesHer = named.some((name) => same(name, self));
+    const around = named.filter((name) => !far(name));
     if (c === null) {
       if (!namesHer) return;
       const after = this.admitAfterClosedTalk(speaker, now);
       if (after === "refused") return;
-      const opened = openConversation({ self, opener: speaker, kind: "chance", members: named, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
+      const opened = openConversation({ self, opener: speaker, kind: "chance", members: around, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
       this.begin(opened, null);
       if (after === "offer") this.offerTalkWith = speaker.toLowerCase();
       this.spoke.add(speaker.toLowerCase());
@@ -406,7 +415,7 @@ export class ConversationController {
       this.slot = null;
     }
     if (!isMember(c, speaker)) {
-      if (!namesHer && !near && !named.some((name) => isMember(c, name))) return;
+      if (!namesHer && !near && (far(speaker) || !named.some((name) => isMember(c, name)))) return;
       addMembers(c, [speaker]);
       this.touched.add(speaker);
       this.journal("joined", c, { member: speaker, why: "spoke to the conversation" });
@@ -414,7 +423,7 @@ export class ConversationController {
     this.spoke.add(speaker.toLowerCase());
     this.keep(speaker, text, wallNow);
     lineSaid(c, now);
-    for (const member of addMembers(c, named)) {
+    for (const member of addMembers(c, around)) {
       this.touched.add(member);
       this.journal("joined", c, { member, why: `named by ${speaker}` });
     }
@@ -443,8 +452,11 @@ export class ConversationController {
     else if (afterCap) this.end("cap", signal);
   }
 
-  /** Ends the conversation once; the gist is asked of the model when it has a free slot (waiting for one for a while), else it is {@link fallbackGist}. */
-  end(reason: EndReason, signal?: AbortSignal): void {
+  /**
+   * Ends the conversation once; the gist is asked of the model when it has a free slot (waiting for one for a while), else it is {@link fallbackGist}.
+   * `unsaid`: her line was to close it and nothing was said, so no goodbye holds back a partner's next line.
+   */
+  end(reason: EndReason, signal?: AbortSignal, o: { readonly unsaid?: true } = {}): void {
     const c = this.record;
     if (c === null) return;
     const now = this.deps.now();
@@ -466,7 +478,7 @@ export class ConversationController {
     }
     // Her lines alone, to bots that never said one: there is nothing to sum up, so no gist call.
     const unanswered = this.iSpoke && everyone.every((name) => same(name, self) || (!this.spoke.has(name.toLowerCase()) && this.wordsCarryTo(name)));
-    if (this.closes(reason, c)) for (const name of this.spoke) this.closed.set(name, { at: now, startSeq: this.startSeq, offerLineUsed: name === this.offerTalkWith });
+    if (o.unsaid !== true && closesTalk(reason, c)) for (const name of this.spoke) this.closed.set(name, { at: now, startSeq: this.startSeq, offerLineUsed: name === this.offerTalkWith });
     const others = (c.members.filter((name) => !same(name, self)).length > 0 ? c.members : everyone).filter((name) => !same(name, self));
     const lines = this.lines;
     this.lines = [];
@@ -527,6 +539,8 @@ export class ConversationController {
     this.lines = [];
     this.slot = slot;
     this.touched = new Set(c.members);
+    // A new talk with them: an earlier talk's goodbye is no longer the last word between them.
+    for (const name of c.members) this.closed.delete(name.toLowerCase());
     this.startSeq = this.deps.budget.position;
     this.spoke = new Set();
     this.openedTo = new Set();
@@ -544,17 +558,8 @@ export class ConversationController {
   }
 
   /**
-   * Whether a talk that ends this way is one its partners do not reopen with their next line: a goodbye, or `cap`, `silence` or `out_of_range`
-   * with two lines or more; never `taken_over`. A record opened as a call, answered or not, closes nothing on `silence` or `out_of_range`.
-   */
-  private closes(reason: EndReason, c: Conversation): boolean {
-    if (reason === "goodbye") return true;
-    if (reason === "taken_over" || c.lines <= 1) return false;
-    return c.waitUntil === null || (reason !== "silence" && reason !== "out_of_range");
-  }
-
-  /**
-   * What a line naming her may do with no talk on. A line from a bot whose talk this controller closed is "refused"
+   * What a line naming her may do with no talk on. Two bots that answer each other's goodbye never end (run 49 set,
+   * 2026-11-25: up to 15 min): a line from a bot whose talk this controller closed is "refused"
    * within `silenceSeconds` of that close (the window restarts with each refused line), unless it noted a deliberate
    * opening to us after that talk began. One line gets through ("offer") while a proposal of theirs waits, for she reads
    * it only in a chat call with them: one per closed talk and pair, however many offers follow, so a haggle ends.

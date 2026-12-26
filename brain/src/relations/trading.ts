@@ -11,9 +11,10 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import type { TradeController } from "./controller.ts";
 import { minutesByPurpose, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
-import { stackSizeOf } from "./item-ids.ts";
+import { itemsNamed, stackSizeOf } from "./item-ids.ts";
 import { carriedOf, freeInventory, type OwedItem, sideText } from "./items.ts";
-import { AGREED_STATES } from "./trade.ts";
+import { NO_STOCK, ownChestWith, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
+import { AGREED_STATES, mergeCounts } from "./trade.ts";
 import { type ItemCount, MINUTE_MS, type Relation, type SaidItem, type Trade } from "./types.ts";
 
 // Clocks (monotonic-clock.ts): the ask memory below (needs, refusals, misses, fast failures) is a window kept in memory and
@@ -28,33 +29,14 @@ const FAST_FAILURES_TO_PAUSE = 2;
 const PAUSE_MS = 5 * MINUTE_MS;
 const MAX_NEEDS = 3;
 const MAX_OFFER_STACKS = 5;
-/** Longest run of words that makes one item id ("iron ingot" = 2, "white stained glass" = 3). */
-const MAX_ID_WORDS = 3;
 /** A deliberate trading opening waits this long (real time) for the model, a conversation slot or its own talk to end. */
 export const OPENING_WAIT_MS = 45_000;
 
 type Inventory = BotSnapshot["inventory"];
 
-/** The item id the `n` words from `at` name ("iron ingots" -> iron_ingot, the plural cut), else undefined. */
-function itemNamedAt(words: readonly string[], at: number, n: number): string | undefined {
-  const id = words.slice(at, at + n).join("_");
-  return [id, id.replace(/s$/u, "")].find((candidate) => stackSizeOf(candidate) !== null);
-}
-
-/** Item ids named in the text ("3 iron ingots" -> iron_ingot, longest id first), else `needs`. */
+/** Item ids named in the text, else `needs`. */
 export function wantedItems(objective: string, needs: readonly string[]): string[] {
-  const words = objective.toLowerCase().match(/[a-z]+(?:_[a-z]+)*/gu) ?? [];
-  const found: string[] = [];
-  for (let at = 0; at < words.length;) {
-    let matched = 0;
-    for (let n = Math.min(MAX_ID_WORDS, words.length - at); n >= 1 && matched === 0; n--) {
-      const item = itemNamedAt(words, at, n);
-      if (item === undefined) continue;
-      if (!found.includes(item)) found.push(item);
-      matched = n;
-    }
-    at += Math.max(1, matched);
-  }
+  const found = itemsNamed(objective);
   return found.length > 0 ? found : [...needs];
 }
 
@@ -76,17 +58,16 @@ function spare(inventory: Inventory): Inventory {
 const givable = (inventory: Inventory, owed: readonly OwedItem[]): Inventory => spare(freeInventory(inventory, owed));
 
 /**
- * Up to five of the biggest free stacks that are neither what the bot asks for (`wanted`) nor in a house's bill: the
+ * Up to five of the items it has most of free, each named once, that are neither what the bot asks for (`wanted`) nor in a house's bill: the
  * bill's items stay in the bags for the house. The needs' counts, the bill and what is `owed` are the bot's own state,
  * the same with any partner, a player too (only the chat mod's bot, `localizedChat`, keeps no bill). Her last weapon
  * and armour of each family are in no offer.
  */
 export function offerFor(inventory: Inventory, wanted: readonly string[], bill: readonly string[] = [], owed: readonly OwedItem[] = []): ItemCount[] {
-  return givable(inventory, owed)
+  const free = givable(inventory, owed)
     .filter((stack) => stack.count > 0 && !wanted.includes(stack.name) && !bill.includes(stack.name))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, MAX_OFFER_STACKS)
     .map((stack) => ({ item: stack.name, count: stack.count }));
+  return mergeCounts([], free).sort((a, b) => b.count - a.count).slice(0, MAX_OFFER_STACKS);
 }
 
 /** A material of the bot's house that trading is worth it for (`trade-worth.ts`): the count it wants to carry, and why. */
@@ -394,6 +375,8 @@ export interface TradeReach {
   readonly heard: readonly HeardNeed[];
   readonly bill?: readonly string[];
   readonly owed?: readonly OwedItem[];
+  /** Its own chests, whose items are its own too. */
+  readonly stock?: OwnStock;
 }
 
 /**
@@ -435,18 +418,22 @@ export function anyoneWant(objective: string, wanted: readonly string[], invento
  */
 export function tradePlan(objective: string, needs: readonly string[], partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, reach: readonly string[] | TradeReach = partners): { readonly want: string[]; readonly partner: string; readonly offer?: string[] } | { readonly failed: string } {
   const around: TradeReach = Array.isArray(reach) ? { inReach: reach as readonly string[], heard: [] } : reach as TradeReach;
-  const { inReach } = around;
-  // An item the objective names that it carries is what it offers, not what it asks for; a need still short of its count is asked for even when carried.
+  const { inReach, stock = NO_STOCK } = around;
   const mentioned = wantedItems(objective, []);
-  const named = askedFor(mentioned, needs, snapshot.inventory);
-  // Nothing to ask for: a partner who said it needs what the bot carries is offered it (even when the objective names that item).
+  // An item the objective names that it carries, or has in its own chest, is what it offers, not what it asks for; a need
+  // still short of its count is asked for even when carried.
+  const inChest = mentioned.filter((item) => !needs.includes(item) && carriedOf(snapshot.inventory, item) === 0 && ownChestWith(stock, item) !== null);
+  const named = askedFor(mentioned, needs, snapshot.inventory).filter((item) => !inChest.includes(item));
+  // Nothing to ask for: a partner who said it needs what the bot has near is offered it (even when the objective names that item).
   if (needs.length === 0 && named.length === 0) {
-    const offer = offerPlan(objective, partners, asks, snapshot, now, around);
+    const offer = offerPlan(objective, partners, asks, { ...snapshot, inventory: withStored(snapshot.inventory, stock.near) }, now, around);
     if (offer !== null) return offer;
   }
-  // Every item it names is already in the bags: what it carries is the offer, and it asks for the needs.
-  const carried = carriedNames(objective, needs, snapshot.inventory);
-  if (carried.length > 0) return { failed: `already carry ${carried.join(", ")}` };
+  // Every item it names is already its own: that is the offer, and it asks for the needs.
+  if (mentioned.length > 0 && named.length === 0 && needs.length === 0) {
+    const held = inChest.map((item) => `${item} (${ownChestWith(stock, item)}: get_items takes it)`);
+    return { failed: held.length > 0 ? `already have ${held.join(", ")}` : `already carry ${mentioned.join(", ")}` };
+  }
   const want = named.length > 0 ? named : [...needs];
   if (want.length === 0) return { failed: "nothing to trade for" };
   const tooFar = partners.find((partner) => namesWord(objective, partner) && !inReach.includes(partner));
@@ -493,6 +480,8 @@ export interface TradeRoutineDeps extends Omit<SocialiseDeps, "openFacts"> {
   readonly offer?: readonly string[];
   /** The items the offer leaves out (`offerFor`): a house under construction's bill, and the needs still open. */
   readonly bill?: readonly string[];
+  /** The exact swap it was sent to propose, told to the lines it says. */
+  readonly terms?: Pick<Trade, "give" | "get">;
   readonly asks: TradeAsks;
   readonly trades: Pick<TradeController, "tradeOfAskWith" | "owed">;
   readonly openFacts: Omit<OpenFacts, "snapshot" | "intent">;
@@ -540,19 +529,22 @@ async function askPartner(deps: TradeRoutineDeps): Promise<Asked> {
   const now = (): number => (deps.clock ?? monotonicClock).now();
   const wallNow = (): number => (deps.wallNow ?? Date.now)();
   const snapshot = await runtime.status();
+  const { self } = deps.context;
+  const { near } = (self === undefined ? null : await readOwnStock(runtime, self, snapshot)) ?? NO_STOCK;
+  const tradable = withStored(snapshot.inventory, near);
   const owed = trades.owed();
   const offer = deps.want.length === 0 && deps.offer !== undefined
     // What was promised since the offer was planned is left out, the whole stack too.
-    ? deps.offer.map((item) => ({ item, count: carriedOf(givable(snapshot.inventory, owed), item) })).filter((side) => side.count > 0)
-    : offerFor(snapshot.inventory, want, deps.bill ?? [], owed);
-  const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer };
+    ? deps.offer.map((item) => ({ item, count: carriedOf(givable(tradable, owed), item) })).filter((side) => side.count > 0)
+    : offerFor(tradable, want, deps.bill ?? [], owed);
+  const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer, ...(deps.terms !== undefined && { terms: deps.terms }) };
   // The intent reaches a line whichever way the talk starts: in the opening, or in her reply to a talk already open.
   talks.carryIntent(partner, intent);
   try {
     // Why the latest talk that failed did: what an ask never said reports.
     let failure = "";
     const talk = async (from: number): Promise<SkillResult> => {
-      const result = await socialise({ ...deps, since: from, openWaitMs: OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
+      const result = await socialise({ ...deps, since: from, openWaitMs: deps.openWaitMs ?? OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
       if (result.status === "failed") failure = result.detail;
       return result;
     };

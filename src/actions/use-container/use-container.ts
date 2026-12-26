@@ -283,17 +283,23 @@ async function transferResult(
   const transferTarget = target(bot, request);
   progress.contentsAtFirstOpening ??= before.contents;
   const alreadyMoved = movedByEarlierAttempts(bot, progress, request.operation, request.items, before.contents);
-  const execution = await executeTransferBatch(
-    bot,
-    container,
-    request.operation,
-    request.items,
-    itemTypes,
-    before.contents,
-    alreadyMoved,
-    context.signal,
-  );
-  const after = observeAgain();
+  let after: ContainerObservation;
+  let execution: TransferBatchExecution;
+  try {
+    execution = await executeTransferBatch(
+      bot,
+      container,
+      request.operation,
+      request.items,
+      itemTypes,
+      before.contents,
+      alreadyMoved,
+      context.signal,
+    );
+  } finally {
+    // Also when a cut throws out of the compaction: the store says what the chest holds now, not before the withdrawal.
+    after = observeAgain();
+  }
   context.signal?.throwIfAborted();
 
   const transfers = settleTransfers(request.operation, execution.items, before.contents, after.contents, alreadyMoved, (item) =>

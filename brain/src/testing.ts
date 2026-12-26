@@ -1,5 +1,6 @@
 import { sleepMs } from "./wall-timers.ts";
 import { placeBuilt } from "./testing-build.ts";
+import { containerSuccess } from "./testing-containers.ts";
 import { standingSign } from "./testing-signs.ts";
 import { namesSeenWithin, placesOf } from "./testing-seen.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
@@ -19,8 +20,7 @@ import type { FightRecord } from "./fight-record.ts";
 import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
 import { peerRegionsInput } from "./runtime-regions.ts";
 
-export { vanillaItemFamilies };
-export type { PlotRefusal, SeededPlot };
+export { vanillaItemFamilies, type PlotRefusal, type SeededPlot };
 export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, listenerCounted, testScoring, type ReplyCounts } from "./testing-model.ts";
 
 /** A one-level recipe for the fake crafting planner: `makes` items per application. */
@@ -177,7 +177,7 @@ export class FakeRuntime implements BotRuntime {
   /** The action result a failing tool settles with (e.g. a `build_structure` audit). */
   failureResults: Partial<Record<ForegroundTool, Readonly<Record<string, unknown>>>> = {};
   /** What each next `drop_item` settles with (the runtime's `drop.dropped` counts); none queued: a bare success. */
-  dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
+  dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean; readonly takenByOthers?: readonly string[] }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
   /** Returned by the next submit instead of accepting it; `lasting`: by every submit until set to null (a reflex holds the body). */
   refuseNext: (Extract<ForegroundState, { state: "refused" }> & { readonly lasting?: true }) | null = null;
   /** The next call settles once with this error/status after `effect`; `cancelled` is a reflex's cut, whose result holds only `kind`, `status` and `error` (`action-runner.ts`; rvg1 Lena 22.53). */
@@ -979,7 +979,7 @@ export class FakeRuntime implements BotRuntime {
       return { state: "settled", actionId, status: "succeeded", error: null, result: success.result };
     }
     this.applyEffects(action.tool, action.input);
-    this.succeedEffects[action.tool]?.(action.input);
+    if (action.tool !== "use_container" || action.input.operation !== "inspect") this.succeedEffects[action.tool]?.(action.input);
     const short = this.shortBuild;
     this.shortBuild = null;
     if (short !== null && short.status !== "succeeded") return { state: "settled", actionId, status: short.status, error: short.error, result: short };
@@ -987,7 +987,7 @@ export class FakeRuntime implements BotRuntime {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };
     }
-    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
+    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : containerSuccess(action.tool, action.input);
     if (action.tool === "tend_crops" && this.tendSkipped !== null) {
       const cells = Object.values(this.tendSkipped).reduce((sum, list) => sum + list.length, 0);
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };

@@ -1,6 +1,7 @@
 // Which lane of the model queue, which priority and which urgency each model call gets, and when slots can be held back for bot chat (spec 2026-12-23-chat-lane D1; replaces 2026-11-18 D1, D2).
 import type { MindTier } from "./brain-log.ts";
 import type { ModelLane } from "./chat-model.ts";
+import type { ChatInput } from "./mind.ts";
 
 /** What the chat tier knows about the line it answers, which decides how soon the answer is wanted. */
 export interface LineFacts {
@@ -9,6 +10,9 @@ export interface LineFacts {
   /** The line is to this bot: it names her, or it is a whisper. */
   readonly addressed: boolean;
 }
+
+/** The facts of the line a chat request answers: its reply and every judging that goes with it wait in the queue alike. */
+export const lineFactsOf = ({ message, fromAgent }: Pick<ChatInput, "message" | "fromAgent">): LineFacts => ({ fromAgent: fromAgent === true, addressed: message.addressed || message.channel === "whisper" });
 
 /**
  * Why `chatSlots` (the most slots bot chat may hold at once) cannot be used, or null when it can: a whole number from 0,

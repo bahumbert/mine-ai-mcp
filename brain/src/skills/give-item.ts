@@ -1,6 +1,6 @@
 // Giving an item to a player (give_item): walk up to them, then drop it at them, keeping what an agreed trade owes to someone else.
 import type { ActOutcome } from "../body.ts";
-import { handedOver, recipientSettled, recipientTook, tossSpot } from "../give-result.ts";
+import { handedOver, othersWhoTook, recipientSettled, recipientTook, tossSpot } from "../give-result.ts";
 import { carriedOf, owedSentence, spareFor } from "../relations/items.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -10,6 +10,9 @@ import { answered, bodyTaken, stepOf } from "./step-outcome.ts";
 
 /** The code `drop_item` answers with when the recipient never stood still: nothing was tossed. */
 const RECIPIENT_MOVING_CODE = "[DROP_RECIPIENT_MOVING]";
+
+/** The code `drop_item` answers with when others stand so close to the recipient that they could take the toss: nothing was tossed, and it can go once they moved. */
+const RECIPIENT_CROWDED_CODE = "[DROP_RECIPIENT_CROWDED]";
 
 /** The code `drop_item` answers with when the recipient stands still on a floor no toss from a reachable one rests at their feet from (a ledge): nothing was tossed. */
 const RECIPIENT_OUT_OF_REACH_CODE = "[DROP_RECIPIENT_OUT_OF_REACH]";
@@ -37,20 +40,30 @@ export async function giveItem(context: SkillContext, player: string, item: stri
 
 /** The reason a hand-over that did not happen tells the code that must act on it (a recipient to try again later, one out of reach by height, or the body taken by the reflex). */
 function failedGiveReason(outcome: ActOutcome): { readonly reason: "recipient_busy" | "recipient_unreachable" | "body_taken" } | Record<string, never> {
-  if (outcome.error?.startsWith(RECIPIENT_MOVING_CODE)) return { reason: "recipient_busy" };
+  if (outcome.error?.startsWith(RECIPIENT_MOVING_CODE) || outcome.error?.startsWith(RECIPIENT_CROWDED_CODE)) return { reason: "recipient_busy" };
   if (outcome.error?.startsWith(RECIPIENT_OUT_OF_REACH_CODE)) return { reason: "recipient_unreachable" };
   return bodyTaken(outcome) ? { reason: "body_taken" } : {};
+}
+
+/** What ends a hand-over early, where the stop of its context alone does not say it (a trade's hand-off). */
+export interface GiveBounds {
+  /** What cuts the drop itself: not every stop of the context may. */
+  readonly dropSignal?: AbortSignal;
+  /** Aborted when the items are not due any more: the walk up to the player stops. */
+  readonly closed?: AbortSignal;
+  /** Read once beside the player: false, and nothing is dropped (the answer is "stopped"). */
+  readonly stillDue?: () => boolean;
 }
 
 /**
  * A hand-over to a player: how it went, how many of the items the recipient took (null when the runtime says nothing of a
  * recipient), and whether the answer is settled: false when the server had not said yet (late or stopped), so the count
- * may be short of what happened. An old runtime names no `settled`: read as settled.
+ * may be short of what happened. An old runtime names no `settled`: read as settled. `others`: who else picked some of it up.
  * `droppedAt`: where the toss landed; for a toss the reflex cut that left the bag short of the item, where I stood before it.
- * `dropSignal`: what cuts the drop itself, where not every stop of `context` may (a trade's hand-off).
  */
-export async function giveTo(context: SkillContext, player: string, item: string, count: number, dropSignal: AbortSignal = context.signal): Promise<{ readonly result: SkillResult; readonly taken: number | null; readonly settled: boolean; readonly droppedAt: Position | null }> {
-  const approach = await come(context, player);
+export async function giveTo(context: SkillContext, player: string, item: string, count: number, { dropSignal = context.signal, closed, stillDue }: GiveBounds = {}): Promise<{ readonly result: SkillResult; readonly taken: number | null; readonly settled: boolean; readonly droppedAt: Position | null; readonly others?: readonly string[] }> {
+  const approach = await come(closed === undefined ? context : { ...context, signal: AbortSignal.any([context.signal, closed]) }, player);
+  if (stillDue?.() === false) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
   // A walk that failed beside the player is not the end: the drop's own approach knows the stance and names a recipient out of reach by height (F3: a pillar made `come` fail with a plain navigation error, hiding recipient_unreachable). A walk that failed far away keeps its own error: the drop would call distance or water a ledge.
   // A part-done walk (a tool lost in a portal) left the bot short of the player: nothing is dropped at them.
   const short = approach.status === "done" ? approach.partly === true : !(approach.status === "failed" && await endedBeside(context, player));
@@ -68,7 +81,10 @@ export async function giveTo(context: SkillContext, player: string, item: string
     return { result: { status: "failed", detail: outcome.error ?? `drop_item ${outcome.status}`, ...failedGiveReason(outcome) }, taken: null, settled: true, droppedAt: short ? before.position : null };
   }
   const unconfirmed = handedOver(outcome.result) === false;
-  const step = stepOf("drop_item", outcome, unconfirmed ? `left ${count} ${item} at ${player}'s feet (not picked up yet)` : `gave ${count} ${item} to ${player}`);
+  const taken = recipientTook(outcome.result);
+  const others = othersWhoTook(outcome.result);
+  const left = others.length > 0 ? `tossed ${count} ${item} to ${player}, but ${others.join(" and ")} picked it up (${player} took ${taken ?? 0})` : `left ${count} ${item} at ${player}'s feet (not picked up yet)`;
+  const step = stepOf("drop_item", outcome, unconfirmed ? left : `gave ${count} ${item} to ${player}`);
   const given: SkillResult = step.status === "done" && unconfirmed ? { ...step, unconfirmed: true } : step;
-  return { result: given, taken: recipientTook(outcome.result), settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result) };
+  return { result: given, taken, settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result), others };
 }

@@ -17,7 +17,16 @@ test("an order the roll turns down is not taken: the model is told before it ans
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You don't feel like doing what Theo asks right now \(you rate them -8\)\./u);
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.includes("not taken: Theo rated -8, chance 27 %, rolled no (\"give Theo 5 bread\")"), logs.join("\n"));
-  assert.deepEqual(runtime.said, ["Fine."], "the spoken line stays");
+  assert.deepEqual(runtime.said, [], "a yes to an order it does not take is never said (live t27i)");
+});
+
+test("an order the roll turns down is answered with the refusal the model gives once told", async (t) => {
+  const runtime = tradingRuntime();
+  const { agent, chat, events } = moodyAgent(t, runtime, -8, 0.5);
+  chat.reply(GIVE_ORDER, { say: "Bake your own.", route: "talk" });
+  await agent.handle(say("Theo", "Ayla, give me 5 bread"));
+  assert.deepEqual(runtime.said, ["Bake your own."]);
+  assert.deepEqual(takenObjectives(events), []);
 });
 
 test("an order from a name the persona lists in authority is taken with no roll, where the same roll refuses a stranger", async (t) => {
@@ -30,8 +39,8 @@ test("an order from a name the persona lists in authority is taken with no roll,
   assert.deepEqual(takenObjectives(events), ["Server: collect 16 oak_log"]);
   assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
   assert.equal(rolled.count, 0, "the listed name is not rolled");
-  const no = { say: "No.", route: "later", request: "give Theo 5 bread" };
-  chat.reply(no, no);
+  const later = { say: "No.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(later, later); // a refused order's yes goes back once
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
   assert.equal(rolled.count, 1, "a stranger is rolled");
   assert.ok(logs.includes("not taken: Theo rated -8, chance 27 %, rolled no (\"give Theo 5 bread\")"), logs.join("\n"));
@@ -42,7 +51,8 @@ test("a listed name keeps the trade refusals and skips only the roll", async (t)
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs, rolled } = moodyAgent(t, tradingRuntime(), -8, 0.99, { preferences: PREFS, authority: ["Theo"] }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, BUILD_ORDER);
+  // With his offer waiting, each of her lines is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, BUILD_ORDER, { answer: "none" });
   action.reply({ give_up: "test" });
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
@@ -129,7 +139,8 @@ test("an order from a speaker whose offer is on the board is not taken, whatever
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs } = moodyAgent(t, runtime, 0, 0, { preferences: PREFS }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, { ...GIVE_ORDER, work: "none" });
+  // With his offer waiting, her line is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, { ...GIVE_ORDER, work: "none" });
   action.reply(...GIVE_STEPS);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
@@ -208,7 +219,8 @@ test("a narration of the partner's act is not taken during a trade", async (t) =
 
 test("a trade errand during a trade is not taken", async (t) => {
   const { agent, chat, events, logs } = duringTrade(t);
-  chat.reply({ say: "Fine.", route: "act", request: "trade with Lena", work: "trading" });
+  const errand = { say: "Fine.", route: "act", request: "trade with Lena", work: "trading" };
+  chat.reply(errand, errand); // trading with no terms goes back once
   await agent.handle(say("Theo", "Ayla, go trade with Lena"));
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.includes(NOT_TAKEN_OPEN("trade with Lena")), logs.join("\n"));

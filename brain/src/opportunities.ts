@@ -87,8 +87,9 @@ function tradeNeeds(facts: OpportunityFacts): Opportunity[] {
     return there === undefined || there === null ? Infinity : Math.abs(there.x - position.x) + Math.abs(there.y - position.y) + Math.abs(there.z - position.z);
   };
   const asked = [...needs.partners].sort((a, b) => away(a) - away(b)).slice(0, TRADE_PARTNERS_SHOWN);
-  const carried = stackList(needs.offer);
-  return [{ activities: ["trading"], text: `trade for ${needs.items.join(", ")} you could not get: ask ${asked.join(", ")} what they would want for it${carried === "" ? "" : ` (you carry ${carried})`}` }];
+  // What its own near chests hold is offered too, so "have".
+  const offer = stackList(needs.offer);
+  return [{ activities: ["trading"], text: `trade for ${needs.items.join(", ")} you could not get: ask ${asked.join(", ")} what they would want for it${offer === "" ? "" : ` (you have ${offer})`}` }];
 }
 
 /** The biggest stacks a trade line names: `10 bread, 4 coal`. */
@@ -132,7 +133,7 @@ function acquaintanceTrade(facts: OpportunityFacts): Opportunity[] {
 function offersAsked(facts: OpportunityFacts): Opportunity[] {
   return (facts.heardNeeds ?? []).slice(0, TRADE_PARTNERS_SHOWN).map((heard) => ({
     activities: ["trading"],
-    text: `${heard.partner} said ${Math.max(0, Math.round((facts.now - heard.saidAt) / 60_000))} min ago they need ${heard.item}; you carry ${heard.carried}: you could offer it for something you want`,
+    text: `${heard.partner} said ${Math.max(0, Math.round((facts.now - heard.saidAt) / 60_000))} min ago they need ${heard.item}; you have ${heard.carried}: you could offer it for something you want`,
   }));
 }
 

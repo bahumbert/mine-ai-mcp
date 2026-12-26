@@ -3,6 +3,7 @@ import { HOSTILE_CONTACT_RANGE } from "../../../src/survival/perception/combat/t
 import { manhattan } from "../conversation/state.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { ChestTakings } from "./chest-takings.ts";
 import { COLLECT_RADIUS, type Handoff } from "./handoff.ts";
 import { carriedOf } from "./items.ts";
 import { creditTrade, isOpen, mergeCounts, owedItems, partnerPosition } from "./trade.ts";
@@ -13,6 +14,12 @@ export const COLLECT_WATCH_MS = 5_000;
 /** How long a dropped item lies before the game takes it away: 5 game minutes (`pick_up_items`' own words). */
 const DROP_LIFE_MS = 5 * MINUTE_MS;
 
+/** What the bag held of an item when a trade was agreed (my own items back in it since among it), and the explained total then. */
+interface Baseline {
+  carried: number;
+  readonly explained: number;
+}
+
 /**
  * Receipt read from the inventory, not from an action's answer. At agreement each trade notes how much of each owed item
  * the bag holds and how much every credit since the start explained; later, what the bag gained beyond the credits made
@@ -22,8 +29,9 @@ const DROP_LIFE_MS = 5 * MINUTE_MS;
 export class Arrivals {
   /** Item -> everything credited to any trade, or explained by my own step, so far. */
   private readonly explained = new Map<string, number>();
-  /** Trade id -> item -> what the bag held when the trade was agreed (my doorway's blocks found back since among it) and the explained total then. */
-  private readonly baselines = new Map<string, Map<string, { carried: number; readonly explained: number }>>();
+  /** Trade id -> item -> its baseline. */
+  private readonly baselines = new Map<string, Map<string, Baseline>>();
+  private readonly fromChests = new ChestTakings();
   /** Item -> how many my own dug doorway gives back that the bag has not gained yet, what it holds without them, and when the game takes a drop away. */
   private readonly ownDrops = new Map<string, { count: number; held: number; until: number }>();
 
@@ -36,25 +44,45 @@ export class Arrivals {
     }
   }
 
-  /** The gains left once my own doorway's blocks are taken out of them. `before`: the bag they were gained on. */
-  withoutOwn(gains: readonly ItemCount[], before: BotSnapshot["inventory"], now: number): ItemCount[] {
-    return gains.flatMap((gain) => {
-      const own = this.ownDrops.get(gain.item);
-      if (own === undefined || own.until <= now) return [gain];
-      const taken = Math.min(gain.count, own.count);
-      own.count -= taken;
-      own.held += taken;
-      this.countAsCarried(gain.item, taken, before);
-      return gain.count > taken ? [{ item: gain.item, count: gain.count - taken }] : [];
-    });
+  /** I take items out of a chest: they are mine, never a payment ({@link ChestTakings.begin}). */
+  takingOut(asked: readonly ItemCount[], carried: BotSnapshot["inventory"]): (gave: readonly ItemCount[]) => void {
+    return this.fromChests.begin(asked, carried);
   }
 
-  /** Blocks of my own back in the bag count as carried at each agreement, but for those I put in my doorway after it. */
+  /** A tick's gains without my own: my doorway's blocks and what I took out of a chest. `before`: the bag they were gained on. */
+  withoutOwn(gains: readonly ItemCount[], before: BotSnapshot["inventory"], now: number): ItemCount[] {
+    const back = this.fromChests.takeBack();
+    for (const { item, count } of back) for (const at of this.baselinesOf(item)) at.carried -= count;
+    const left = mergeCounts(gains, back).flatMap(({ item, count }) => {
+      const dug = this.ofDoorway(item, count, now);
+      const own = dug + this.fromChests.ofGain(item, count - dug);
+      if (own > 0) this.countAsCarried(item, own, before);
+      return count > own ? [{ item, count: count - own }] : [];
+    });
+    this.fromChests.tickOver();
+    return left;
+  }
+
+  /** How many of a gain my own dug doorway gave back. */
+  private ofDoorway(item: string, count: number, now: number): number {
+    const own = this.ownDrops.get(item);
+    if (own === undefined || own.until <= now) return 0;
+    const taken = Math.min(count, own.count);
+    own.count -= taken;
+    own.held += taken;
+    return taken;
+  }
+
+  /** Items of my own back in the bag count as carried at each agreement, but for those I put away after it. */
   private countAsCarried(item: string, count: number, before: BotSnapshot["inventory"]): void {
-    for (const at of [...this.baselines.values()].flatMap((base) => base.get(item) ?? [])) {
+    for (const at of this.baselinesOf(item)) {
       const missing = at.carried + (this.explained.get(item) ?? 0) - at.explained - carriedOf(before, item);
       at.carried += count - Math.min(count, Math.max(0, missing));
     }
+  }
+
+  private baselinesOf(item: string): Baseline[] {
+    return [...this.baselines.values()].flatMap((base) => base.get(item) ?? []);
   }
 
   /** Counts credits (and my own step's yields) as accounted for: they are no arrival. */
@@ -74,11 +102,13 @@ export class Arrivals {
   /** A tick with no previous inventory counted no gain: what the bag gained meanwhile is nobody's payment, so the baselines start again from it. */
   rebase(trades: readonly Trade[], carried: BotSnapshot["inventory"]): void {
     this.foundBack(carried);
+    this.fromChests.tickOver();
     for (const t of trades) if (this.baselines.has(t.id)) this.start(t, carried);
   }
 
-  /** What of my own drops this bag already holds is waited for no longer: no tick will count it as a gain. */
+  /** What of my own items on their way this bag already holds is waited for no longer: no tick will count it as a gain. */
   foundBack(carried: BotSnapshot["inventory"]): void {
+    this.fromChests.foundBack(carried);
     for (const [item, own] of this.ownDrops) {
       const found = Math.min(own.count, Math.max(0, carriedOf(carried, item) - own.held));
       own.count -= found;

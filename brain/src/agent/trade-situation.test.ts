@@ -19,7 +19,7 @@ interface Inner {
   relations: { trades: { onDecision(d: unknown, speaker: string, snapshot: BotSnapshot, seen: unknown): Promise<unknown>; onItsWay(id: string, by: string): Promise<void> } };
 }
 
-const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {} };
+const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {} };
 const NIGHT = { phase: "night" as const, minutesUntilChange: 9, timeOfDay: 13_500 };
 
 /** Ayla with Theo online and out of sight; a walk goes on until it is cancelled. */
@@ -74,6 +74,36 @@ for (const { info, night, step } of ROWS) {
     }));
   }
 }
+
+test("a fetch from my chest set aside for a hit is not queued a second time, and takes what was left for me once", onClock(async (clock, t) => {
+  const bot = trader(t);
+  const { runtime } = bot;
+  runtime.simulateInventory = true;
+  runtime.succeedEffects.use_container = () => runtime.addItem("iron_ingot", 3);
+  runtime.durations.use_container = 100_000;
+  await clock.advance(1_000);
+  await bot.deal("them");
+  bot.board.leftInChest("Theo-Ayla-1", "Theo", "Ayla", { x: 10, y: 64, z: 0 }, [{ item: "iron_ingot", count: 3 }]);
+  const fetches = (operation: string): number => runtime.submitted.filter((call) => call.input.operation === operation).length;
+  const kinds = () => bot.inner.stack.map((w) => w.objective.handoff?.kind ?? w.situation?.info.kind);
+  // Theo's side is paid, so hers is due: gone with the bread, it leaves the fetch alone.
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
+  delete runtime.durations.navigate;
+  await clockUntil(clock, () => fetches("inspect") === 1, 60_000);
+  runtime.durations.navigate = 100_000;
+  bot.action.reply({ step: { skill: "go_to", x: 60, z: 5 } }, { done: "away from Bob" });
+  bot.inner.situations.raise(ROWS[1]!.info, runtime.snapshot);
+  await clockUntil(clock, () => bot.situationWork()?.running != null, 90_000);
+  await clock.advance(45_000); // past the wait after which a dropped fetch is taken again
+  assert.deepEqual(kinds(), ["fetch", "hit"]);
+  runtime.durations.use_container = 1;
+  runtime.durations.navigate = 1;
+  bot.situationWork()!.running!.controller.abort();
+  await clockUntil(clock, () => bot.situationWork() === undefined && bot.handoffWork() === undefined, 5 * 60_000);
+  await clock.advance(60_000);
+  assert.deepEqual([fetches("inspect"), fetches("withdraw")], [2, 1], "the way the hit cut, and the one that took it");
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "iron_ingot")?.count, 3);
+}));
 
 test("B2 probe 3: a give that comes due in my night shelter is put below it and cuts nothing", onClock(async (clock, t) => {
   const bot = trader(t, { night: true });

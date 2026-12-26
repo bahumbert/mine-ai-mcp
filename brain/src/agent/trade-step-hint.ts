@@ -10,6 +10,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { stepTradeWords } from "../opportunities.ts";
 import { stackSizeOf } from "../relations/item-ids.ts";
 import { carriedOf } from "../relations/items.ts";
+import { NO_STOCK, ownChestWith } from "../relations/own-chests.ts";
 import type { AskedBot } from "../relations/trade-hint.ts";
 import { MINUTE_MS, type ItemCount } from "../relations/types.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -134,6 +135,9 @@ export class TradeStepHints {
    * `short.count` now: the need asks for what the step wanted to carry (the count now carried plus the missing one).
    */
   private async worthTrading(host: TradeWorkHost, facts: GameFacts, work: Work, snapshot: BotSnapshot, fetched: readonly ItemCount[], short: ItemCount): Promise<{ readonly need: ItemCount & { readonly reason: string }; readonly ask: readonly AskedBot[] } | null> {
+    // What lies in an own chest is fetched from there, not traded for.
+    const stock = await host.relations?.ownStock(snapshot) ?? NO_STOCK;
+    if (ownChestWith(stock, short.item) !== null) return null;
     const ask = acquaintancesFor(host, snapshot, { ...short, reason: "" });
     if (ask === undefined) return null;
     const { persona, runtime, log } = host.options;

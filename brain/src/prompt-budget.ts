@@ -67,7 +67,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The offer label's repeat part (plan 2026-12-23-trips-and-hunts T1, spec D1; the worst respawn of prompt-fixtures `situationWorst`:
   // two deaths at the pile, 999 items lost, the trips at 8 of 8), with that farm line: the death-trip facts line is red at every budget
   // from 10000 to 10572 and green from 10573 (a scan in steps of 1 to 12500, 2026-12-23); raise 10458 -> 10573 (115 over the old edge).
-  work: 10573,
+  // The give_item usage field "in_return" (ticket #27, 2026-12-22: 47 more characters in a skill line shown to every bot), joined
+  // on top: the death-trip facts line is red at every budget from 10000 to 10586 and green from 10587 to 12500 (a scan in steps
+  // of 1, 2026-12-26); raise 10573 -> 10587, the smallest budget that keeps it whole.
+  work: 10587,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

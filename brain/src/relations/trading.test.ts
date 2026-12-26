@@ -87,6 +87,11 @@ test("offerFor lists the five biggest stacks that are neither wanted nor in the 
   assert.deepEqual(offerFor(inventory, ["iron_ingot"]).map((o) => o.item), ["cobblestone", "oak_log", "bread"], "no bill: the stack is offered");
 });
 
+test("offerFor names an item once, its stacks added up, and one item takes one of the five places", () => {
+  const inventory = [stack("bread", 20), stack("cobblestone", 25), stack("bread", 10), stack("dirt", 4), stack("sand", 3), stack("clay", 2), stack("coal", 1)];
+  assert.deepEqual(offerFor(inventory, []).map(({ item, count }) => `${count} ${item}`), ["30 bread", "25 cobblestone", "4 dirt", "3 sand", "2 clay"]);
+});
+
 const gear = (name: string, family: string, count = 1) => ({ name, count, families: [family] });
 const offered = (inventory: Parameters<typeof offerFor>[0]) => offerFor(inventory, []).map(({ item, count }) => `${count} ${item}`);
 

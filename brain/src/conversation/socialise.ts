@@ -49,8 +49,12 @@ export interface SocialiseDeps {
   readonly limits: { readonly openingDistance: number; readonly talkRange: number; readonly maxMinutes: number };
   /** When the objective started, as a wall time (a talk's `endedAt` is one): a talk with the partner that ended since is the one it came for. */
   readonly since: number;
+  /** No talk that ended or goes on is the one it came for: the order for a trade errand came in one its partner may have been named into, and its terms are said first. */
+  readonly newTalk?: true;
   /** How long a deliberate opening waits for the model, a conversation slot or the bot's own talk (real time); default none. */
   readonly openWaitMs?: number;
+  /** Run once its own opening line went out to a partner in earshot (a trade errand proposes its terms then). */
+  readonly opened?: (snapshot: BotSnapshot) => Promise<void>;
   /** Monotonic: the call's wait deadline; default {@link monotonicClock}. */
   readonly clock?: Clock;
 }
@@ -128,7 +132,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const clock = deps.clock ?? monotonicClock;
   const stopped: SkillResult = { status: "stopped" };
   // Set aside while it talked and back with the conversation over: it talked, it opens nothing new.
-  if (talks.current === null) {
+  if (talks.current === null && deps.newTalk !== true) {
     const silent = unanswered(talks, partner, since);
     if (silent?.status === "failed") return silent;
     // A talk an order cut before they answered (`silent` "stopped") was not the one it came for.
@@ -137,12 +141,14 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   }
   let snapshot = await runtime.status();
   let position = positionOf(snapshot, partner);
+  const facts = { ...openFacts, ...(deps.newTalk === true && { takesOver: true as const }) };
   const fromHere = talks.heldFromHere(snapshot, partner, openFacts.intent !== undefined);
+  const called = !fromHere && (position === null || manhattan(snapshot.position, position) > limits.talkRange);
   if (fromHere) {
     // Nothing to do first: the opening below reaches it from here.
-  } else if (position === null || manhattan(snapshot.position, position) > limits.talkRange) {
+  } else if (called) {
     // Out of earshot: the opening line calls them over, then they are waited for.
-    if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) return signal.aborted ? stopped : noOpening(talks, partner);
+    if (!(await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs))) return signal.aborted ? stopped : noOpening(talks, partner);
     const deadline = clock.now() + CALL_WAIT_MS;
     for (;;) {
       await clock.sleep(WAIT_POLL_MS, signal);
@@ -157,18 +163,22 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
         return { status: "failed", detail: `${partner} did not come`, reason: "did_not_come" };
       }
     }
-  } else if (manhattan(snapshot.position, position) > limits.openingDistance) {
+  } else if (position !== null && manhattan(snapshot.position, position) > limits.openingDistance) {
     const walked = await runStep({ skill: "go_to_player", player: partner }, context);
     if (walked.status !== "done") return walked;
     snapshot = await runtime.status();
     position = positionOf(snapshot, partner);
   }
   // A far partner hears only what is said to it: a talk with others is waited out by the opening, never stood in for one.
-  const talkOn = talks.current !== null && (!fromHere || talks.holds(partner));
+  // A trade errand's opening (`newTalk`) is said even with a talk on, unless it was the call above.
+  const talkOn = talks.current !== null && (!fromHere || talks.holds(partner)) && (deps.newTalk !== true || called);
   if (talkOn || signal.aborted) {
     // Opened while they came (or by their own line): nothing more to say first.
-  } else if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) {
+    if (called && !signal.aborted) await deps.opened?.(snapshot);
+  } else if (!(await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs))) {
     return signal.aborted ? stopped : noOpening(talks, partner);
+  } else {
+    await deps.opened?.(snapshot);
   }
   if (signal.aborted) return stopped;
   // Stay until the conversation ends, at most its minutes cap: beside the partner, or where it stands.

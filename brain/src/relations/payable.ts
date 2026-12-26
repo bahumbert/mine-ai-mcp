@@ -1,10 +1,18 @@
 // Whether my side of a trade can still be paid, and the take-back of my offers to bots that no longer can
 // (review 2026-12-24 level6-fixes s4 B1: two yeses with the same items were both agreed, and one payer got nothing).
 import type { BotSnapshot } from "../runtime-client.ts";
+import type { TradeBoard } from "./board.ts";
 import { holdsOf, type HoldsInput, sideShortfall } from "./checks.ts";
+import type { OwedItem } from "./items.ts";
 import type { HandoffHost } from "./handoff-lifecycle.ts";
 import { cancelTrade } from "./trade.ts";
 import type { Trade } from "./types.ts";
+
+/** What my unanswered offers to players name, kept from a deal with a bot: a player is not told when an offer is taken back. */
+export function offeredToPlayers(board: TradeBoard | undefined, trades: readonly Trade[], speaker: string): OwedItem[] {
+  if (board?.isLocal(speaker) !== true) return [];
+  return trades.filter((t) => t.state === "proposed" && !board.isLocal(t.partner)).flatMap((t) => t.give.map((g) => ({ ...g, partner: t.partner, tradeId: t.id })));
+}
 
 /** Why my side of `trade` cannot be paid from what `holds` counts, in the trade check's words; null when it can. */
 export function whyUnpayable(holds: HoldsInput, trade: Trade): string | null {

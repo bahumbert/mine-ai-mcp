@@ -39,13 +39,13 @@ test("F10: with a player 200 blocks away a failed objective draws no trading and
 
 test("3b: an order to trade from an agent 200 blocks away in view is taken (the trade is made at its place); unseen it is not, and the log says why", onClock(async (clock, t) => {
   const seen = chatFromFarAgent(t, 200);
-  seen.chat.reply(ORDER);
+  seen.chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await seen.agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clockUntil(clock, () => takenObjectives(seen.events).length > 0);
   assert.deepEqual(takenObjectives(seen.events), ["Vex: bring 5 iron_ingot to Vex"]);
   const { events, logs, agent, chat, runtime } = chatFromFarAgent(t, 200);
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 200, y: 64, z: 0 } }] };
-  chat.reply(ORDER);
+  chat.reply(ORDER, ORDER);
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);
   assert.deepEqual(takenObjectives(events), []);
@@ -66,7 +66,7 @@ test("3b: with a localized chat an order from an agent 200 blocks away in view i
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 200, y: 64, z: 0 } }] };
   const logs: string[] = [];
   const { agent, chat } = agentFor(t, runtime, { preferences: PREFS, settings: noChanceTalkSettings() }, talkOptions({ log: (line) => logs.push(line), localizedChat: { range: 32 } }));
-  chat.reply(ORDER);
+  chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);
   assert.ok(logs.some((line) => line.startsWith('not taken: Vex is too far away to trade with ("bring 5 iron_ingot to Vex")')), logs.join("\n"));
@@ -74,7 +74,7 @@ test("3b: with a localized chat an order from an agent 200 blocks away in view i
 
 test("F10: the same order from an agent 10 blocks away is taken as today", onClock(async (clock, t) => {
   const { events, agent, chat } = chatFromFarAgent(t, 10);
-  chat.reply(ORDER);
+  chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clockUntil(clock, () => takenObjectives(events).length > 0);
   assert.deepEqual(takenObjectives(events), ["Vex: bring 5 iron_ingot to Vex"]);
@@ -82,7 +82,7 @@ test("F10: the same order from an agent 10 blocks away is taken as today", onClo
 
 test("F10: a player 200 blocks away is still obeyed for a trading order, and an agent far away for any other purpose", onClock(async (clock, t) => {
   const player = chatFromFarAgent(t, 200);
-  player.chat.reply({ ...ORDER, request: "give Theo 5 bread" });
+  player.chat.reply({ ...ORDER, request: "give Theo 5 bread" }, { ...ORDER, request: "give Theo 5 bread" });
   await player.agent.handle(say("Theo", "Ayla, give me 5 bread"));
   await clockUntil(clock, () => takenObjectives(player.events).length > 0);
   assert.deepEqual(takenObjectives(player.events), ["Theo: give Theo 5 bread"]);
@@ -227,7 +227,7 @@ test("a player in reach keeps today's line beside the one naming an acquaintance
   planner.reply({ objective: "get 3 iron_ingot" }, { objective: "gather wood" });
   action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
   const prompt = await goalInput(clock, planner, 2);
-  assert.match(prompt, /trade for iron_ingot you could not get: ask Steve what they would want for it \(you carry 10 bread\)/u);
+  assert.match(prompt, /trade for iron_ingot you could not get: ask Steve what they would want for it \(you have 10 bread\)/u);
   assert.match(prompt, /trade for 3 iron_ingot \(you could not get it\): ask Theo \(you have no strong feeling about Theo; 30 blocks away, talked 0 min ago; not known whether they have iron_ingot\); you could give 10 bread/u);
 }));
 
@@ -507,12 +507,12 @@ test("8b: the distance is said in whole blocks from a position between blocks", 
 
 test("8b: a trading order from a bot out of sight is taken when it told its place, and refused without one", onClock(async (clock, t) => {
   const told = outOfSight(t);
-  told.chat.reply(ORDER);
+  told.chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await told.agent.handle(say("Vex", `Ayla, come to me and trade iron${VEX_HERE}`));
   await clockUntil(clock, () => takenObjectives(told.events).length > 0);
   assert.deepEqual(takenObjectives(told.events), ["Vex: bring 5 iron_ingot to Vex"]);
   const unplaced = outOfSight(t);
-  unplaced.chat.reply(ORDER);
+  unplaced.chat.reply(ORDER, ORDER);
   await unplaced.agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);
   assert.deepEqual(takenObjectives(unplaced.events), []);

@@ -1,8 +1,10 @@
-// What a trade controller answers to the board: the partner's answers to a proposal it posted, the end of an agreed trade, and what its hand-off says.
+// What a trade controller answers to the board: the partner's answers to a proposal it posted, the end of an agreed trade, what its hand-off says, and what it leaves in my chest.
 import type { Position } from "../runtime-client.ts";
 import type { BoardPeer, TradeEndWhy } from "./board.ts";
-import { agreeTrade, cancelTrade, endedByPartner, isOpen } from "./trade.ts";
-import type { Trade } from "./types.ts";
+import { sideText } from "./items.ts";
+import type { Place } from "./partner-chest.ts";
+import { agreeTrade, cancelTrade, creditTrade, endedByPartner, isOpen } from "./trade.ts";
+import type { ItemCount, Trade } from "./types.ts";
 
 /** What the board's answers need of the controller that owns them. */
 export interface PeerHost {
@@ -29,6 +31,12 @@ export interface PeerHost {
   holdWait(tradeId: string): void;
   /** The partner pauses the trade's pay-back clock for its situation (`why`), or ends its pause (null). */
   partnerPause(trade: Trade, why: string | null): Promise<void>;
+  /** One of my own chests for a giver who cannot see me. */
+  ownChest(from: Place): Promise<Position | null>;
+  /** Saves a trade their side was credited to. */
+  received(trade: Trade): Promise<void>;
+  /** Items to take out of my chest when I can. */
+  toFetch(tradeId: string, chest: Position, items: readonly ItemCount[]): void;
 }
 
 /** The trade `by` speaks of, when it is mine with `by`; else it is logged (`says`: what `by` said) and there is none. */
@@ -50,19 +58,21 @@ async function accepted(host: PeerHost, tradeId: string, by: string): Promise<vo
     if (trade?.state === "cancelled") host.tellEnd(trade, "cancelled");
     return;
   }
+  const now = host.wallNow();
+  const agreed = agreeTrade(trade, { self: host.self, partner: trade.partner, give: trade.give, get: trade.get, first: trade.first, now });
   const short = host.whyUnpayable(trade);
   if (short !== null) {
-    const ended = cancelTrade(trade, host.wallNow(), short);
+    // Agreed and over in one moment, as the partner's record has it: who asked for the trade hears of the yes and why it came to nothing.
+    const ended = cancelTrade(agreed, now, short);
     await host.record(ended, "cancelled");
     host.tellEnd(ended, "cancelled");
     return;
   }
-  const agreed = agreeTrade(trade, { self: host.self, partner: trade.partner, give: trade.give, get: trade.get, first: trade.first, now: host.wallNow() });
   await host.record(agreed, "agreed");
   await host.startAgreed(agreed, trade.partner);
 }
 
-/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, cannot reach me, waits for my side or comes to me. */
+/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, cannot reach me, waits for my side or comes to me, or asks for my chest and leaves its side there. */
 export function boardPeerHandlers(host: PeerHost): BoardPeer {
   return {
     offerAccepted: (tradeId, by) => host.tracked(() => accepted(host, tradeId, by)),
@@ -98,6 +108,16 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       const trade = tradeWith(host, tradeId, by, why === null ? "is back for" : "pauses");
       // An end comes to a trade that may be over here already: its pause is closed all the same.
       if (trade !== undefined && (why === null || isOpen(trade))) await host.partnerPause(trade, why);
+    }),
+    ownChest: (from) => host.ownChest(from),
+    // Counted on the giver's word (a character of this brain, its bag read before and after): the items are in my chest, whenever I take them out.
+    leftInChest: (tradeId, by, at, items) => host.tracked(async () => {
+      const trade = host.find(tradeId);
+      const mine = trade?.partner.toLowerCase() === by.toLowerCase() ? trade : undefined;
+      const { trade: next, used } = mine === undefined ? { trade: mine, used: [] } : creditTrade(mine, items, host.wallNow());
+      host.log(`trade: ${by} left ${sideText(items)} in my chest at ${at.x} ${at.y} ${at.z} for ${tradeId}${used.length === 0 ? ", which awaits none of it" : ""}`);
+      host.toFetch(tradeId, at, items);
+      if (next !== undefined && used.length > 0) await host.received(next);
     }),
   };
 }

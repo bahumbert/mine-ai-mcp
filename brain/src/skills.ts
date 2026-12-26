@@ -18,8 +18,7 @@ import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
-import type { ItemCount } from "./relations/types.ts";
-import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
 import { combatStance } from "./skills/combat-stance.ts";
@@ -110,6 +109,8 @@ export interface SkillContext {
   readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
+  /** Told what a fetch took out of the character's own chests: it owned those already, so they are no gain of the order (`order-consent.ts`). */
+  readonly tookOwn?: (items: readonly ItemCount[]) => void;
   /**
    * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
    * `true` (a body stopped a build) and `{ now: true }` (a fact that asks something of a player) are narrated at once
@@ -154,6 +155,8 @@ export interface SkillContext {
   readonly owed?: () => readonly OwedItem[];
   /** Told what her own dug doorway gives back and the bag before the dig: no trade counts its return as paid. */
   readonly dugBack?: (items: readonly ItemCount[], carried: BotSnapshot["inventory"]) => void;
+  /** In a hand-off: told, at the chest, what she is about to take out of it and the bag before; what it returns is told what is known to have come out. No trade counts that as paid. */
+  readonly takingOut?: (asked: readonly ItemCount[], carried: BotSnapshot["inventory"]) => (gave: readonly ItemCount[]) => void;
   /**
    * The place a `level_area` around a player was first aimed at in this objective, by the player's lower-case name: later
    * steps around the same player level the same place, wherever the player has gone since (run 13: Brea's second level

@@ -177,6 +177,33 @@ test("after a restart an acquaintance is one still, and its next line gets the r
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You and Vex:/u);
 });
 
+test("a bot's lines right after her goodbye are not answered: no model call, nothing said; a player's are", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, chat } = agentFor(t, runtime, {}, talkOptions({}, false));
+  chat.reply({ ...toAyla, say: "Bye, Vex!", close: true });
+  await agent.handle(say("Vex", "Ayla, I must go, bye"));
+  await agent.handle(say("Vex", "Goodbye, Ayla!"));
+  await agent.handle(say("Vex", "Ayla, wait, I found iron"));
+  assert.equal(chat.requests.length, 1, "the lines after her goodbye cost no call");
+  assert.deepEqual(runtime.said, ["Bye, Vex!"]);
+
+  const withPlayer = agentFor(t, new FakeRuntime(), {}, talkOptions({}, false));
+  withPlayer.chat.reply({ ...toAyla, say: "Bye, Steve!", close: true }, { ...toAyla, say: "See you!" });
+  await withPlayer.agent.handle(say("Steve", "Ayla, bye"));
+  await withPlayer.agent.handle(say("Steve", "Ayla, see you tomorrow"));
+  assert.equal(withPlayer.chat.requests.length, 2, "a player is always answered");
+});
+
+test("a talk she closed without a spoken goodbye leaves a bot's next line answered", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, chat } = agentFor(t, runtime, {}, talkOptions({}, false));
+  chat.reply({ ...toAyla, say: "", close: true }, { ...toAyla, say: "Here." });
+  await agent.handle(say("Vex", "Ayla, I must go, bye"));
+  await agent.handle(say("Vex", "Ayla, are you there?"));
+  assert.equal(chat.requests.length, 2, "no goodbye was said, so none is the last word");
+  assert.deepEqual(runtime.said, ["Here."]);
+});
+
 test("an order ends a chance conversation taken_over", async (t) => {
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];

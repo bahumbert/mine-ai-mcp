@@ -13,6 +13,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { houseBillItems } from "../building/house-facts.ts";
 import { describeHandoff, handoffKey, type Handoff } from "../relations/handoff.ts";
 import { carriedOf, heldKinds, type OwedItem } from "../relations/items.ts";
+import { NO_STOCK, ownChestWith, withStored, type OwnStock } from "../relations/own-chests.ts";
 import type { OwnWork } from "../relations/own-work.ts";
 import { acquaintance } from "../relations/record.ts";
 import { AGREED_STATES } from "../relations/trade.ts";
@@ -29,6 +30,7 @@ import type { AgentOptions } from "../agent.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import type { SituationKind } from "./situations.ts";
 import { underSituation } from "./stack.ts";
+import { errandStep } from "./trade-errand.ts";
 import { SET_ASIDE, type Work } from "./work.ts";
 import type { Step } from "../actions.ts";
 
@@ -102,7 +104,7 @@ export interface GoalTrade {
   /** An acquaintance can be named: the house's materials worth a trade are worth working out. */
   readonly asksHouse: boolean;
   /** `answering`: the items that answer an open need no trade goes beside (`trade-held-back.ts`); null with none open. */
-  draw(caringNeeds: number, house: readonly HouseNeed[], answering: ReadonlySet<string> | null): GoalDraw;
+  draw(caringNeeds: number, house: readonly HouseNeed[], answering: ReadonlySet<string> | null): Promise<GoalDraw>;
 }
 
 export function goalTrade(host: TradeWorkHost, snapshot: BotSnapshot): GoalTrade {
@@ -145,16 +147,18 @@ function openActivities(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds:
   return withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, others, caringNeeds), others, host.asks, monotonicNow(), share, inReach);
 }
 
-/** Whether trading can be taken on now, by the draw's own test. */
+/** Whether trading can be taken on now, by the draw's own test: what its near chests held at the last read is there to trade with too. */
 function tradingOpen(host: TradeWorkHost, snapshot: BotSnapshot): boolean {
   if (host.talks === null || host.relations === null) return false;
   const share = tradingShare(lastOfPlay(host.memory.times), Date.now(), host.startedAt());
-  return openActivities(host, snapshot, 0, askable(host, snapshot), share).includes("trading");
+  const tradable = withStored(snapshot.inventory, host.relations.trades.holdings.noted().near);
+  return openActivities(host, { ...snapshot, inventory: tradable }, 0, askable(host, snapshot), share).includes("trading");
 }
 
 /** The activities the goal tier is shown and the two drawn by their chances (spec 2026-10-09-activity-draw), with trading drawn only when a partner can be asked. */
-function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds: number, house: readonly HouseNeed[], answering: ReadonlySet<string> | null): GoalDraw {
+async function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds: number, house: readonly HouseNeed[], answering: ReadonlySet<string> | null): Promise<GoalDraw> {
   const { persona } = host.options;
+  const stock = await host.relations?.ownStock(snapshot) ?? NO_STOCK;
   const hour = lastOfPlay(host.memory.times);
   const time = minutesByActivity(hour);
   // What it feels like doing now (spec 2026-10-09-activity-draw): two activities drawn by their chances, which count
@@ -165,20 +169,23 @@ function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds: numbe
   const share = tradingShare(hour, Date.now(), host.startedAt());
   // Nor while there is nobody it can ask.
   const inReach = askable(host, snapshot);
-  const available = openActivities(host, snapshot, caringNeeds, inReach, share);
+  // Something to trade with lies in the bag or in her own near chests; what any of her chests holds is no need.
+  const tradable = withStored(snapshot.inventory, stock.near);
+  const own = ownInventory(snapshot, stock);
+  const available = openActivities(host, { ...snapshot, inventory: tradable }, caringNeeds, inReach, share);
   const chances = activityChances(available, persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   // Getting an item failed lately: trading takes the second place while someone has not refused it yet.
   host.asks.dropRefused(partners(host), monotonicNow());
   host.asks.needs.setHouse(house);
-  const needs = host.asks.needs.current(monotonicNow(), snapshot.inventory);
+  const needs = host.asks.needs.current(monotonicNow(), own);
   // With a need no trade goes beside, a bot is asked only for what answers it. With the chat mod nothing changes.
   const held = host.options.localizedChat === undefined ? answering : null;
-  const wants = host.asks.needs.wanted(monotonicNow(), snapshot.inventory).filter(({ item }) => held === null || held.has(item));
-  const hint = available.includes("trading") ? acquaintanceHint(host, snapshot, wants) : undefined;
-  // A partner in reach said it needs something she carries: a trade to offer, trading takes the second place for it too.
+  const wants = host.asks.needs.wanted(monotonicNow(), own).filter(({ item }) => held === null || held.has(item));
+  const hint = available.includes("trading") ? acquaintanceHint(host, { ...snapshot, inventory: tradable }, wants) : undefined;
+  // A partner in reach said it needs something she has near: a trade to offer, trading takes the second place for it too.
   // What the house under construction keeps is no offer.
   const bill = offerBill(host);
-  const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach, owed: owedNow(host) }).filter((need) => !bill.includes(need.item));
+  const heard = heardNeeds(host.relations?.book.records() ?? [], tradable, { now: monotonicNow(), wallNow: Date.now() }, persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach, owed: owedNow(host) }).filter((need) => !bill.includes(need.item));
   // Bots are named by the hint, as acquaintances only; the "could not get" line is for players (with the chat mod, everyone).
   const players = inReach.filter((name) => !isBot(host)(name));
   // A need takes trading's second place for a line it has: under the weapon rule, a player's line or what the hint asks.
@@ -186,8 +193,20 @@ function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds: numbe
   const drawn = withTrading(drawTwo(chances, host.options.random ?? Math.random), available, forcing, share, heard.length);
   // It says "you could not get": an item only a step hint named was not tried.
   const notGot = needs.filter((item) => host.asks.needs.hintOf(item) === undefined);
-  const tradeNeeds = notGot.length > 0 && drawn.includes("trading") ? tradeNeedsFacts(notGot, players, host.asks, snapshot.inventory, monotonicNow(), bill, owedNow(host)) : undefined;
+  const tradeNeeds = notGot.length > 0 && drawn.includes("trading") ? tradeNeedsFacts(notGot, players, host.asks, tradable, monotonicNow(), bill, owedNow(host)) : undefined;
   return { chances, drawn, time, trading: drawn.includes("trading") ? { ...(tradeNeeds !== undefined && { tradeNeeds }), ...(hint !== undefined && { tradeHint: withAskAnyone(host, hint) }), ...(heard.length > 0 && { heardNeeds: heard }) } : {} };
+}
+
+/** The bag and what all its own chests hold: what it has already, so no need and nothing to ask for. */
+const ownInventory = (snapshot: BotSnapshot, stock: OwnStock): BotSnapshot["inventory"] => withStored(snapshot.inventory, [...stock.near, ...stock.far]);
+
+/** "already carry X", or where its own chest holds what the bag does not. */
+function alreadyHas(items: readonly string[], snapshot: BotSnapshot, stock: OwnStock): string {
+  const inChest = items.flatMap((item) => {
+    const where = carriedOf(snapshot.inventory, item) === 0 ? ownChestWith(stock, item) : null;
+    return where === null ? [] : [`${item} (${where}: get_items takes it)`];
+  });
+  return inChest.length > 0 ? `already have ${inChest.join(", ")}` : `already carry ${items.join(", ")}`;
 }
 
 /** The hint, naming what is left to ask anyone for once others of its wants were asked in vain: there is a board to ask on. */
@@ -246,7 +265,10 @@ export async function handoffStep(host: TradeWorkHost, work: Work, h: Handoff): 
   let end = { outcome: "dropped", detail: "" };
   try {
     // The walk to the partner places no scaffold block a trade owes all of, the handed-over kind included.
-    const held = [...heldKinds(host.relations!.trades.owed(), (await runtime.status()).inventory)];
+    // Nor what the give must first fetch (from its chest, or made): all of it is owed once it is in the bag.
+    const { inventory } = await runtime.status();
+    const short = h.kind === "give" ? h.items.filter(({ item, count }) => carriedOf(inventory, item) < count).map(({ item }) => item) : [];
+    const held = [...new Set([...heldKinds(host.relations!.trades.owed(), inventory), ...short])];
     const context = walkContext(host, AbortSignal.any([controller.signal, host.runSignal()]));
     end = await withMaterialsKept(runtime, held, () => host.relations!.runHandoff(h, context, { finishing: host.runSignal(), keptBelow: () => underSituation(host.stack, work) }));
   } finally {
@@ -298,49 +320,52 @@ function metByAgreedTrade(host: TradeWorkHost, work: Work, partner: string): boo
  * Ends a trading objective whose items are carried: done when a trade since it began brought some (another bot's too), saying
  * which; else it failed before any ask, with nothing said of a trade.
  */
-function endCarried(host: TradeWorkHost, work: Work, items: readonly string[]): void {
+function endCarried(host: TradeWorkHost, work: Work, items: readonly string[], has: string): void {
   const brought = host.relations!.book.trades().flatMap((trade) => {
     const came = trade.received.filter((side) => items.includes(side.item)).map((side) => side.item);
     return came.length > 0 && (trade.receivedAt ?? 0) >= work.startedAt ? [`${came.join(", ")} came in a trade with ${trade.partner}`] : [];
   });
   if (brought.length > 0) host.asks.resume();
   else host.asks.failedFast(monotonicNow());
-  host.finish(work, brought.length > 0 ? "done" : "failed", [`already carry ${items.join(", ")}`, ...brought].join("; "));
+  host.finish(work, brought.length > 0 ? "done" : "failed", [has, ...brought].join("; "));
 }
 
 /** Whether something came while the step read the status (an order, a night, a stop): it found no step to end, so the routine runs later. */
 const overtaken = (host: TradeWorkHost, work: Work): boolean => host.stack.at(-1) !== work || host.runSignal().aborted;
 
-/** The step of a `trading` objective of its own: relations/trading.ts asks a partner for the items it lacks. */
+/** The step of a `trading` objective of its own: relations/trading.ts asks a partner for the items it lacks; an order's errand has its own terms. */
 export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> {
+  if (work.objective.errand !== undefined) return errandStep(host, work, work.objective.errand);
   if (host.talks === null || host.relations === null) return host.finish(work, "failed", "trading is off");
   // Its partner's deal since the objective began (the talk's hand-off interrupted this step) met it: no second talk.
   if (work.askedPartner !== null && metByAgreedTrade(host, work, work.askedPartner)) return;
   const snapshot = await host.options.runtime.status();
+  const stock = await host.relations.ownStock(snapshot);
   if (overtaken(host, work)) return;
-  const needs = host.asks.needs.current(monotonicNow(), snapshot.inventory);
+  const own = ownInventory(snapshot, stock);
+  const needs = host.asks.needs.current(monotonicNow(), own);
   // What an earlier ask of this objective went out for: the need may be forgotten since, the objective still wants it.
   const asked = [...work.wanted.keys()];
-  const unmet = [...work.wanted].filter(([item, count]) => carriedOf(snapshot.inventory, item) < count).map(([item]) => item);
-  if (asked.length > 0 && unmet.length === 0 && !asked.some((item) => needs.includes(item))) return endCarried(host, work, asked);
+  const unmet = [...work.wanted].filter(([item, count]) => carriedOf(own, item) < count).map(([item]) => item);
+  if (asked.length > 0 && unmet.length === 0 && !asked.some((item) => needs.includes(item))) return endCarried(host, work, asked, alreadyHas(asked, snapshot, stock));
   const others = partners(host);
   const inReach = askable(host, snapshot);
-  const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, host.options.persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach, owed: owedNow(host) });
+  const heard = heardNeeds(host.relations.book.records(), withStored(snapshot.inventory, stock.near), { now: monotonicNow(), wallNow: Date.now() }, host.options.persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach, owed: owedNow(host) });
   const open = [...new Set([...needs, ...unmet])];
   // The house's materials too, as the goal's hint named them: asked of bots only.
-  const short = host.asks.needs.wanted(monotonicNow(), snapshot.inventory);
+  const short = host.asks.needs.wanted(monotonicNow(), own);
   const wanted = [...new Set([...short.map((want) => want.item), ...unmet])];
-  // What an asked item's need is full at: fewer carried is not yet what was asked for.
-  const full = new Map(short.map(({ item, count }) => [item, carriedOf(snapshot.inventory, item) + count]));
-  const plan = houseTradePlan(work.objective.text, open, others, host.asks, snapshot, monotonicNow(), { inReach, heard, bill: offerBill(host), owed: owedNow(host), wanted, isBot: isBot(host) });
-  const forAnyone = anyoneAsk(host, work.objective.text, snapshot, plan, wanted);
+  // What an asked item's need is full at: fewer of its own is not yet what was asked for.
+  const full = new Map(short.map(({ item, count }) => [item, carriedOf(own, item) + count]));
+  const plan = houseTradePlan(work.objective.text, open, others, host.asks, snapshot, monotonicNow(), { inReach, heard, stock, bill: offerBill(host), owed: owedNow(host), wanted, isBot: isBot(host) });
+  const forAnyone = anyoneAsk(host, work.objective.text, { ...snapshot, inventory: own }, plan, wanted);
   if (forAnyone !== null) {
     wantAsked(work, forAnyone, full);
     return askAnyoneStep(host, work, forAnyone, wanted);
   }
   if ("failed" in plan) {
     const carried = carriedNames(work.objective.text, open, snapshot.inventory);
-    if (carried.length > 0) return endCarried(host, work, carried);
+    if (carried.length > 0) return endCarried(host, work, carried, `already carry ${carried.join(", ")}`);
     // It failed before any ask: after two in a row trading is not drawn for a while.
     host.asks.failedFast(monotonicNow());
     return host.finish(work, "failed", plan.failed);
@@ -517,7 +542,7 @@ export async function runRoutine(host: TradeWorkHost, work: Work, routine: Routi
   const ms = elapsedSince(started);
   const end = worded(result);
   host.memory.spent({ activity, purpose: activity, ended: new Date().toISOString(), minutes: ms / 60_000 }, ms >= MIN_RECORDED_MS);
-  host.options.journal?.({ kind: "step", objective: work.objective.text, requester: null, step: label, input, thought, ...end, ms, activity, purpose: activity });
+  host.options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input, thought, ...end, ms, activity, purpose: activity });
   host.journalState(null);
   log(`  -> ${label}: ${end.outcome}: ${end.detail}`);
   return end;
@@ -526,7 +551,7 @@ export async function runRoutine(host: TradeWorkHost, work: Work, routine: Routi
 const plainEnd = (result: SkillResult): RoutineEnd => (result.status === "stopped" ? { outcome: "interrupted", detail: SET_ASIDE } : { outcome: result.status, detail: result.detail });
 
 /** Runs a conversation routine as the objective's own work, and ends the objective with its result. */
-async function routineStep(host: TradeWorkHost, work: Work, own: Pick<Routine, "activity" | "label" | "input" | "running" | "words">, run: RoutineRun): Promise<void> {
+export async function routineStep(host: TradeWorkHost, work: Work, own: Pick<Routine, "activity" | "label" | "input" | "running" | "words">, run: RoutineRun): Promise<void> {
   const routine = { ...own, thought: "", since: work.startedAt, sinceMonotonic: work.startedAtMonotonic };
   const end = await runRoutine(host, work, routine, run, plainEnd);
   // Set aside (a member's favour, a night) it stays on the stack and runs again; stopped and removed, it ends here.

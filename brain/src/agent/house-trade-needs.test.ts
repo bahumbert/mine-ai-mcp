@@ -65,7 +65,7 @@ test("the goal's trade draw is given what its temporary house still lacks of its
   let house: readonly HouseNeed[] = [];
   await prepareGoalInput(source, runtime.snapshot, testPersona(), () => 0, {
     partners: ["Theo"], asksHouse: true,
-    draw: (_caringNeeds, needs) => {
+    draw: async (_caringNeeds, needs) => {
       house = needs;
       return { chances: [], drawn: [], trading: {}, time: [] };
     },
@@ -87,7 +87,7 @@ test("the small home's door she carries only for a trade is still a material to 
   const owed = () => [{ item: "oak_door", count: 1, partner: "Theo", tradeId: "t1" }];
   await prepareGoalInput({ ...source, owed }, runtime.snapshot, testPersona(), () => 0, {
     partners: ["Theo"], asksHouse: true,
-    draw: (_caringNeeds, needs) => {
+    draw: async (_caringNeeds, needs) => {
       house = needs;
       return { chances: [], drawn: [], trading: {}, time: [] };
     },

@@ -140,6 +140,16 @@ export function heardFarAway(message: Pick<PlayerMessage, "username" | "distance
 }
 
 /**
+ * Whether `name` is known to be beyond talk range: seen farther than `range`, or online with no position for a while.
+ * False when nothing is known of them (no look yet, a name not online).
+ */
+export function beyondTalkRange(name: string, look: Pick<BotSnapshot, "position" | "players"> | null, since: NoPositionSince, range: number, now: number): boolean {
+  const distance = lineDistance({ username: name }, look);
+  if (distance !== undefined) return distance > range;
+  return look?.players.some((player) => same(player.username, name)) === true && heardFarAway({ username: name }, look, since, now);
+}
+
+/**
  * Notes who is out of range; members out for `outOfRangeSeconds` are dropped from the record and returned. A member
  * that words reach at any distance (`carriesTo`) is never out of range.
  */
@@ -171,6 +181,16 @@ export function ending(c: Conversation, self: string, limits: Limits, now: numbe
   // A call nobody answered (only the opener's line) is a partner who did not come, not a quiet talk.
   if (now - c.lastLineAt >= limits.silenceSeconds * 1_000) return c.waitUntil !== null && c.lines <= 1 ? "out_of_range" : "silence";
   return null;
+}
+
+/**
+ * Whether a talk that ends this way is one its partners do not reopen with their next line: a goodbye, or `cap`, `silence` or `out_of_range`
+ * with two lines or more; never `taken_over`. A record opened as a call, answered or not, closes nothing on `silence` or `out_of_range`.
+ */
+export function closesTalk(reason: EndReason, c: Conversation): boolean {
+  if (reason === "goodbye") return true;
+  if (reason === "taken_over" || c.lines <= 1) return false;
+  return c.waitUntil === null || (reason !== "silence" && reason !== "out_of_range");
 }
 
 export function capReached(c: Conversation, limits: Limits, now: number): boolean {

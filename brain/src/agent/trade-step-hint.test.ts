@@ -213,6 +213,27 @@ test("an explore for a block that finds none is hinted and its repeat walks; one
   assert.equal((await run(clock, seen, EXPLORE_LOGS)).hint, undefined, "found");
 }));
 
+const chestOf = (item: string, x: number, placedBy = "Ayla") => [{ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item, count: 30 }], placedBy }];
+
+test("a fetch that falls short of what an own chest holds, near or far, is not hinted and spends no hint; another's chest is no such chest", onClock(async (clock, t) => {
+  const bot = await trader(clock, t, { runtime: (runtime) => { runtime.walkOnNavigate = true; } });
+  for (const x of [20, 300]) {
+    bot.runtime.containers = chestOf("oak_log", x);
+    assert.equal((await run(clock, bot, EXPLORE_LOGS)).hint, undefined, `my chest ${x} blocks away`);
+  }
+  assert.deepEqual([hintsIn(bot.logs), bot.asks.needs.wanted(monotonicNow(), [])], [[], []]);
+  bot.runtime.containers = chestOf("oak_log", 20, "Theo");
+  assert.equal(isHint(await run(clock, bot, EXPLORE_LOGS)), true);
+}));
+
+test("with an empty bag trading is open on what an own near chest holds, as in the goal's draw; not on a far one", onClock(async (clock, t) => {
+  for (const [x, hinted] of [[64, true], [65, false]] as const) {
+    // She stays where she is: the chest is as far at the hint as at the start.
+    const bot = await trader(clock, t, { runtime: (runtime) => { runtime.snapshot = { ...runtime.snapshot, inventory: [] }; runtime.containers = chestOf("dirt", x); unreachable(runtime); } });
+    assert.equal(isHint(await run(clock, bot, EXPLORE_LOGS)), hinted, `${x} blocks away`);
+  }
+}));
+
 test("a hinted explore, which names no count, keeps the larger count already wanted", onClock(async (clock, t) => {
   const bot = await trader(clock, t);
   const work = ownWork();
