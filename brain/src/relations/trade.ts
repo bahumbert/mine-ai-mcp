@@ -98,6 +98,11 @@ export function newestTrade(trades: readonly Trade[], match: (t: Trade) => boole
   return newest;
 }
 
+/** The trade that says what became of an ask, of those the filter keeps: one that stands or is done, else one agreed and come to nothing, else any; the newest of its kind. */
+export function tradeOfAsk(trades: readonly Trade[], match: (t: Trade) => boolean): Trade | null {
+  return newestTrade(trades, (t) => match(t) && AGREED_STATES.has(t.state)) ?? newestTrade(trades, (t) => match(t) && t.agreedAt !== null) ?? newestTrade(trades, match);
+}
+
 export function proposeTrade(a: DealArgs): Trade {
   return newTrade(a, "proposed");
 }
@@ -124,6 +129,9 @@ export function closedBeforeGiven(t: Trade | undefined): string | null {
   return isOpen(t) || t.state === "done" || t.gaveAt !== null ? null : t.state;
 }
 
+/** What is said of a trade that closed, as `closed`, with nothing left to do for it. */
+export const overWords = (closed: string): string => `The trade is over (${closed}): nothing more to do for it.`;
+
 /** How a trade ended when the wait for their side is over: its state and note ("gone" for no trade); null while it is open or once it is done. */
 export function endedWhileWaiting(t: Trade | undefined): string | null {
   if (t === undefined) return "gone";
@@ -145,7 +153,15 @@ export function owedItems(t: Trade): ItemCount[] {
   return out;
 }
 
-function mergeCounts(into: readonly ItemCount[], add: readonly ItemCount[]): ItemCount[] {
+/** `items` less `taken`, item by item; what is left above zero. */
+export function lessCounts(items: readonly ItemCount[], taken: readonly ItemCount[]): ItemCount[] {
+  return items
+    .map(({ item, count }) => ({ item, count: count - taken.filter((c) => c.item === item).reduce((sum, c) => sum + c.count, 0) }))
+    .filter((g) => g.count > 0);
+}
+
+/** The two lists added up, one entry per item. */
+export function mergeCounts(into: readonly ItemCount[], add: readonly ItemCount[]): ItemCount[] {
   const out = into.map((c) => ({ ...c }));
   for (const c of add) {
     const found = out.find((o) => o.item === c.item);
@@ -237,29 +253,31 @@ export function cancelTrade(t: Trade, now: number, why: string): Trade {
 
 /**
  * Applies the clock to a trade: expiry, nobody-gave, the pay-back deadline (for their payment, and for my give once they
- * paid, unless a hand-off for it is pending: `givePending`); `giveDue` when they paid first.
+ * paid, unless a hand-off for it is pending: `givePending`); `giveDue` when they paid first. `pausedMs`: the time the
+ * pay-back clock waited for a situation (`pay-back-pause.ts`), taken off each of these.
  */
-export function settleTrade(trade: Trade, now: number, s: TradeSettings, o: { readonly givePending?: boolean } = {}): { trade: Trade; nobodyGave: boolean; giveDue: boolean } {
+export function settleTrade(trade: Trade, now: number, s: TradeSettings, o: { readonly givePending?: boolean; readonly pausedMs?: number } = {}): { trade: Trade; nobodyGave: boolean; giveDue: boolean } {
   const t = advance(trade, now);
+  const paused = o.pausedMs ?? 0;
   const startMs = s.startMinutes * MINUTE_MS;
   const payBackMs = s.payBackMinutes * MINUTE_MS;
   const result = (next: Trade, nobodyGave = false) => ({ trade: next, nobodyGave, giveDue: next.state === "they_gave" });
   if (t.state === "proposed") {
     return result(now - t.createdAt >= startMs ? cancelTrade(t, now, "no answer") : t);
   }
-  if (t.state === "i_gave" && t.gaveAt !== null && now - t.gaveAt >= payBackMs) {
+  if (t.state === "i_gave" && t.gaveAt !== null && now - t.gaveAt - paused >= payBackMs) {
     return result({ ...t, state: "broken", brokenBy: "them", endedAt: now, note: `they paid ${describePaid(t)}` });
   }
-  if (t.state === "agreed") return result(...settleUnstarted(t, now, startMs, payBackMs));
-  if (t.state === "they_gave" && t.gaveAt === null && o.givePending !== true && now - (t.receivedAt ?? t.agreedAt ?? t.createdAt) >= payBackMs) {
+  if (t.state === "agreed") return result(...settleUnstarted(t, now - paused, now, startMs, payBackMs));
+  if (t.state === "they_gave" && t.gaveAt === null && o.givePending !== true && now - (t.receivedAt ?? t.agreedAt ?? t.createdAt) - paused >= payBackMs) {
     return result(failTrade(t, now, `could not hand over ${sideText(t.give)} within ${s.payBackMinutes} min`));
   }
   return result(t);
 }
 
-/** An agreed trade where I have not given: nobody-gave after `startMs`, then cancelled at `payBackMs`. */
-function settleUnstarted(t: Trade, now: number, startMs: number, payBackMs: number): [Trade, boolean] {
-  const since = now - (t.agreedAt ?? t.createdAt);
+/** An agreed trade where I have not given: nobody-gave after `startMs`, then cancelled at `payBackMs`, on the clock less its pauses (`ran`). */
+function settleUnstarted(t: Trade, ran: number, now: number, startMs: number, payBackMs: number): [Trade, boolean] {
+  const since = ran - (t.agreedAt ?? t.createdAt);
   const nothingCame = t.received.length === 0;
   if (since >= payBackMs) {
     return [cancelTrade(t, now, nothingCame ? "nobody gave" : `they gave only ${describePaid(t)}`), false];

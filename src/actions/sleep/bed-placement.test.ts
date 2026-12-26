@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, type FakeCell } from "../../test-support/fake-bot/index.js";
+import { smallHomeCells } from "../../test-support/home-house.js";
 import { cellKey } from "../../utils/index.js";
 import { plotBox } from "../../world/plots.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
 import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
+import { bedSiteAllowed } from "./bed-site.js";
 import { walledCells } from "./sleep-fixtures.test.js";
 
 test("bed items and bed blocks on 1.21.4: red and white beds are beds; bedrock, red wool and no name are not", () => {
@@ -136,3 +138,83 @@ test("a bed at home is never on the door's cells, even when they are the nearest
   assert.equal(bedCells.length, 2, "both halves of the bed stand");
   for (const cell of bedCells) assert.equal(Math.abs(cell.x) <= 1 && Math.abs(cell.z) <= 1, false, `${cell} is on the door's cells`);
 });
+
+/**
+ * Ayla standing at `body` in her small home's plot places a carried bed as `sleep` does: its safe zone gate, and a walk
+ * that goes where asked. `furniture` stands in the home before.
+ */
+async function placeInSmallHome(body: Vec3, door: "shut" | "open", ticksPerSecond: number, furniture: Record<string, FakeCell> = {}) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({
+    cells: { ...smallHomeCells(door), ...furniture }, groundY: null, position: body, carried: { white_bed: 1 },
+    username: "Ayla", clock, server: { ticksPerSecond },
+  });
+  const box = plotBox("home", new Vec3(0, 62, 0), true);
+  setProtectedRegionsProvider(harness.bot, () => [{
+    regionId: 11, dimension: "overworld", owner: "Ayla", label: "Ayla's home", min: box.min, max: box.max,
+    plot: { kind: "home", centre: { x: 0, y: 62, z: 0 } }, landId: null,
+  }]);
+  const walks: Vec3[] = [];
+  const walk = async (spot: Vec3) => {
+    walks.push(spot);
+    // `exactBlockGoal` is reached from anywhere in the cell: a walk to the cell the bot stands in moves it nowhere.
+    if (!harness.bot.entity.position.floored().equals(spot)) harness.bot.entity.position = spot.offset(0.5, 0, 0.5);
+  };
+  using _timers = clock.install();
+  const allowed = (foot: Vec3, head: Vec3) => bedSiteAllowed(harness.bot, foot, head) !== null;
+  const result = await clock.settle(placeCarriedBed(harness.bot, undefined, undefined, allowed, walk), 20_000);
+  const bedCells: Vec3[] = [];
+  for (let x = -4; x <= 4; x += 1) {
+    for (let z = -4; z <= 4; z += 1) if (harness.bot.blockAt(new Vec3(x, 62, z))?.name === "white_bed") bedCells.push(new Vec3(x, 62, z));
+  }
+  return { result, walks, bedCells };
+}
+
+/** Where the bot stands when `sleep` places its bed. */
+const SMALL_HOME_STARTS = [
+  ["3 blocks outside", new Vec3(0, 62, -3)],
+  ["on the front cell", new Vec3(0, 62, -1)],
+  ["on the inner cell beside the door", new Vec3(0, 62, 1)],
+  ["in the back row's middle", new Vec3(0, 62, 2)],
+] as const;
+
+for (const [where, feet] of SMALL_HOME_STARTS) {
+  for (const door of ["shut", "open"] as const) {
+    for (const ticksPerSecond of [20, 10]) {
+      test(`a carried bed goes in the room of the small home: bot ${where}, door ${door}, ${ticksPerSecond} tps`, async () => {
+        const { result, walks, bedCells } = await placeInSmallHome(feet.offset(0.5, 0, 0.5), door, ticksPerSecond);
+        const told = `${JSON.stringify(result)}; walks ${walks}; bed ${bedCells}`;
+        assert.equal(result.kind, "placed", told);
+        assert.equal(bedCells.length, 2, told);
+        for (const cell of bedCells) assert.ok(cell.z === 2 && Math.abs(cell.x) <= 1, told);
+      });
+    }
+  }
+}
+
+test("a bot between a chest and a table has no room for its bed: it walks once, out of the home, and puts it there", async () => {
+  const furniture: Record<string, FakeCell> = { "-1,62,2": "chest", "1,62,2": "crafting_table" };
+  const { result, walks, bedCells } = await placeInSmallHome(new Vec3(0.5, 62, 2.5), "shut", 20, furniture);
+  const told = `${JSON.stringify(result)}; walks ${walks}; bed ${bedCells}`;
+  assert.equal(result.kind, "placed", told);
+  assert.equal(walks.length, 1, told);
+  for (const cell of bedCells) assert.ok(cell.z < 1 || cell.z > 2 || Math.abs(cell.x) > 1, told);
+});
+
+/** The bot's body on a cell the only free cells of its room need (run vg1 set: a chest at one end of the back row). */
+const ON_THE_BED_SPOT = [
+  ["beside a chest at one end of the back row", new Vec3(0.5, 62, 2.5), { "-1,62,2": "chest" }],
+  ["only reaching over into the middle of the back row", new Vec3(-0.2, 62, 2.5), {}],
+] as const;
+
+for (const [where, body, furniture] of ON_THE_BED_SPOT) {
+  for (const ticksPerSecond of [20, 10]) {
+    test(`a bot ${where} steps off and puts its bed in the back row, ${ticksPerSecond} tps`, async () => {
+      const { result, walks, bedCells } = await placeInSmallHome(body, "shut", ticksPerSecond, furniture);
+      const told = `${JSON.stringify(result)}; walks ${walks}; bed ${bedCells}`;
+      assert.equal(result.kind, "placed", told);
+      assert.equal(bedCells.length, 2, told);
+      for (const cell of bedCells) assert.ok(cell.z === 2 && Math.abs(cell.x) <= 1, told);
+    });
+  }
+}

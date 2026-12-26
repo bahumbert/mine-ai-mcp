@@ -2,14 +2,16 @@
 import type { MaterialCount, SignSpot } from "../building/blueprint.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
-import type { HousePlan } from "../building/plan.ts";
+import { builderStand, type HousePlan } from "../building/plan.ts";
 import type { BuildAs } from "../building/templates.ts";
 import type { SignLinesInput } from "../mind.ts";
-import { parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
+import { BodyDown, parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { warehouseWords } from "../village/build-as.ts";
 import { moveOfHouse } from "../village/move.ts";
+import { houseScaffoldReserveFrom, walkKeeping } from "../walks.ts";
 import { RESUME_RANGE } from "./build-house.ts";
+import { claimWritten } from "./house-finished.ts";
 import { distanceBetween } from "./positions.ts";
 import { sameCell } from "./structure-audit.ts";
 
@@ -29,11 +31,6 @@ export interface ClaimResult {
   readonly status: "standing" | "placed" | "filled" | "no_sign" | "taken" | "blank" | "unwritten" | "unknown" | "stopped" | "failed";
   readonly detail: string;
   readonly claim: { readonly position: Position; readonly facing: SignSpot["facing"]; readonly attach: "ground" | "wall"; readonly placed: boolean } | null;
-}
-
-/** Whether the claim sign stands with its text confirmed. */
-export function claimWritten(claim: ClaimResult | null): boolean {
-  return claim !== null && ["standing", "placed", "filled"].includes(claim.status);
 }
 
 interface ClaimContext extends SkillContext {
@@ -85,24 +82,6 @@ async function readySign(runtime: BotRuntime, reserved: readonly MaterialCount[]
 /** Choose an already carried sign, or a ready recipe using no reserved item. */
 export async function signToUse(runtime: BotRuntime, reserved: readonly MaterialCount[]): Promise<SignChoice | null> {
   return carriedSign((await runtime.status()).inventory) ?? (await readySign(runtime, reserved)).sign;
-}
-
-/** The sign a fresh house's bill adds when none is carried (the one `signToUse` picks, no crafting during construction); null: one is carried, none is ready or the read failed. */
-export async function signToFetch(runtime: BotRuntime): Promise<string | null> {
-  try {
-    const sign = await signToUse(runtime, []);
-    return sign === null || sign.carried ? null : sign.item;
-  } catch {
-    return null;
-  }
-}
-
-/** Sign trouble describes the claim, without changing a successfully built house's result. A warehouse's chests wait for its sign. */
-export function claimClause(claim: ClaimResult | null, owner: string | undefined, as?: BuildAs): string {
-  if (claim === null) return "";
-  if (as === "free") return claimWritten(claim) ? `; the sign says it is free for a newcomer (its first line names nobody); ${claim.detail}` : `; no sign says it is free yet: ${claim.status}; ${claim.detail}`;
-  if (claimWritten(claim)) return `; claim sign placed: ${owner}; ${claim.detail}`;
-  return `; no claim sign yet: ${claim.status}; ${claim.detail}${as === "warehouse" ? " The warehouse is built but its chests are not protected until the sign is written." : ""}`;
 }
 
 /** Preserve an observed sign even when its text has not yet been confirmed. */
@@ -255,10 +234,12 @@ async function checkClaimCell(run: ClaimRun): Promise<ClaimResult | null> {
   return PLACEMENT_CELL_TAGS.some((tag) => tags.includes(tag)) ? null : result(run, "taken", `The claim cell holds ${cell.name}; keep it and choose another claim spot.`);
 }
 
-/** Continue from the initial observation without touching signs that already have text. */
-async function claimFromReading(run: ClaimRun, options: ClaimOptions): Promise<ClaimResult> {
-  const reading = (await run.context.runtime.readSigns(run.house.spot.position))[0];
-  if (run.context.signal.aborted) return result(run, "stopped", "Claim stopped after the read.");
+/**
+ * What the sign read at the spot settles by itself: the owner's claim standing (a free house's: a sign with no name on its
+ * first line), or a sign to keep as it is. Null when none was read or a blank one was (its attachment then recorded): those
+ * are still to write.
+ */
+async function settledByReading(run: ClaimRun, reading: SignReading | undefined): Promise<ClaimResult | null> {
   const state = reading === undefined ? null : signState(reading, run.house);
   if (reading !== undefined && (state === "standing" || state === "blank")) {
     const attach = run.record?.attach ?? await observedAttachment(run.context.runtime, reading);
@@ -266,15 +247,24 @@ async function claimFromReading(run: ClaimRun, options: ClaimOptions): Promise<C
     if (attach === null) return result(run, "unknown", "The sign's attachment is unknown; inspect its support before claiming.");
     rememberSign(run, attach);
   }
-  if (state !== null && state !== "blank") return result(run, state, state === "standing" ? standingWords(run.house) : "Keep the sign as it is; read it on the next visit before claiming.");
-  if (state === null) {
+  if (state === null || state === "blank") return null;
+  return result(run, state, state === "standing" ? standingWords(run.house) : "Keep the sign as it is; read it on the next visit before claiming.");
+}
+
+/** Continue from the initial observation without touching signs that already have text. */
+async function claimFromReading(run: ClaimRun, options: ClaimOptions): Promise<ClaimResult> {
+  const reading = (await run.context.runtime.readSigns(run.house.spot.position))[0];
+  if (run.context.signal.aborted) return result(run, "stopped", "Claim stopped after the read.");
+  const settled = await settledByReading(run, reading);
+  if (settled !== null) return settled;
+  if (reading === undefined) {
     const occupied = await checkClaimCell(run);
     if (occupied !== null) return occupied;
   }
   const lines = await claimLines(run.context, run.house);
   if (run.context.signal.aborted) return result(run, "stopped", "Claim stopped after choosing its lines.");
   if (lines.length === 0) return result(run, "unwritten", "No words for the free sign yet; a later visit writes it.");
-  if (state === "blank") return fillSign(run, lines, run.record!.attach);
+  if (reading !== undefined) return fillSign(run, lines, run.record!.attach);
   const supplied = await supplySign(run, options);
   return "status" in supplied ? supplied : placeClaim(run, lines, supplied.item, supplied.at);
 }
@@ -283,6 +273,11 @@ async function claimFromReading(run: ClaimRun, options: ClaimOptions): Promise<C
 export async function observedAttachment(runtime: BotRuntime, reading: SignReading): Promise<Attachment | null> {
   const tags = (await runtime.blockKinds([reading.block]))[reading.block]?.tags ?? [];
   return tags.includes("wall_signs") ? "wall" : tags.includes("standing_signs") ? "ground" : null;
+}
+
+/** The noted claim, when it says a sign was placed at this spot. */
+function recordAt(known: ClaimResult["claim"] | undefined, spot: SignSpot): ClaimResult["claim"] {
+  return known?.placed && sameCell(known.position, spot.position) ? known : null;
 }
 
 /** Read, then place or fill one claim sign through the foreground body. */
@@ -294,7 +289,7 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
     // A house beside the partner of a pending village move: its sign is told whom the bot lives with; a warehouse's, who shares it.
     const move = house.as === undefined ? await moveOfHouse(context, house) : null;
     const claimed = house.as === "warehouse" ? { ...house, what: warehouseWords(context.areas ?? [], house.owner) } : move === null ? house : { ...house, what: `${house.what}, living with ${move.partner}` };
-    run = { context, house: claimed, baseline, record: options.knownClaim?.placed && sameCell(options.knownClaim.position, house.spot.position) ? options.knownClaim : null };
+    run = { context, house: claimed, baseline, record: recordAt(options.knownClaim, house.spot) };
     if (!canAct(run, baseline)) return result(run, "stopped", "Claim stopped; return to this house in its dimension before trying again.");
     const outcome = await claimFromReading(run, options);
     // Only the claim of the house built for the move ends it; while it is being built it is not remembered yet, and `build` ends it.
@@ -305,8 +300,17 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
   }
 }
 
+/** A planned house as its claim needs it. */
+interface PlannedHouse {
+  readonly plan: HousePlan;
+  readonly identity: { readonly owner?: string; readonly dimension?: string };
+  readonly what: string;
+  /** What the house is built as (the warehouse, a free house); none: an ordinary house. */
+  readonly as?: BuildAs | undefined;
+}
+
 /** The claim of a planned house. Old notes without an owner or dimension cannot safely acquire an automatic claim. */
-export async function claimHouse(context: SkillContext, { plan, identity, what, as }: { readonly plan: HousePlan; readonly identity: { readonly owner?: string; readonly dimension?: string }; readonly what: string; readonly as?: BuildAs | undefined }, knownClaim?: ClaimResult["claim"]): Promise<ClaimResult | null> {
+export async function claimHouse(context: SkillContext, { plan, identity, what, as }: PlannedHouse, knownClaim?: ClaimResult["claim"]): Promise<ClaimResult | null> {
   if (plan.sign === null || identity.owner === undefined || identity.dimension === undefined) return null;
   try {
     return await ensureClaimSign(context, { spot: plan.sign, door: plan.site.door, owner: identity.owner, dimension: identity.dimension, what, as },{ craft: false, reserved: plan.bill, knownClaim });
@@ -317,11 +321,11 @@ export async function claimHouse(context: SkillContext, { plan, identity, what, 
 
 /**
  * Whether the claim sign waits for the house: its support is a cell of the plan (a porch or terrace floor in front of the
- * door) that does not stand yet, and no sign stands at its spot. Placed first, the sign keeps the ground under it, and the
- * part that builds that cell is refused for good; it is placed before the next part sent once the cell stands, or at the end.
+ * door) that does not stand yet, and no sign stands at its spot, whatever claim is noted (a lost porch cell is built again
+ * first). Placed before it, the sign keeps the ground under it, and the part that builds that cell is refused for good.
  */
-export async function claimWaitsForSupport(context: SkillContext, plan: HousePlan, known: ClaimResult["claim"] | undefined): Promise<boolean> {
-  if (plan.sign === null || (known !== undefined && known !== null)) return false;
+async function claimWaitsForSupport(context: SkillContext, plan: HousePlan): Promise<boolean> {
+  if (plan.sign === null) return false;
   const { support, position } = plan.sign;
   const planned = plan.cells.find((cell) => sameCell(cell, support));
   if (planned === undefined) return false;
@@ -332,4 +336,125 @@ export async function claimWaitsForSupport(context: SkillContext, plan: HousePla
   } catch {
     return false;
   }
+}
+
+/** The sign's cell and support, which the house's parts keep, and its wall when the claim hangs on it or what stands at the spot may. */
+function claimCells(sign: SignSpot | null, claim: ClaimResult["claim"] | undefined, status: ClaimResult["status"] | undefined): Position[] {
+  if (sign === null) return [];
+  return [sign.position, sign.support, ...(claim?.attach === "wall" || status === "unknown" || status === "taken" ? [sign.wall] : [])];
+}
+
+/** Walks to the builder's stand, keeping the bill and the blocks the parts still to build stand on; false when it did not arrive. */
+async function walkBackToClaim(context: SkillContext, plan: HousePlan): Promise<boolean> {
+  const keep = { items: plan.bill.map(({ item }) => item), reserve: [], scaffold: await houseScaffoldReserveFrom(context, plan, 0, plan.bill) };
+  const there = await walkKeeping(context, builderStand(plan.site), "Walk back to the house to claim it.", keep, plan.bill);
+  return there.status === "succeeded" && !context.signal.aborted;
+}
+
+/**
+ * The claim seen from farther than it is written from. "here": write it (the bot is or walked back at the house, or there is
+ * nothing to judge). A claim: what is known without writing. What the spot's sign settles is read from where the bot stands,
+ * and only a blank sign to fill or a carried one to place is worth the walk. Null: it could not be tried this time.
+ */
+async function claimFromAfar(context: SkillContext, { plan, identity: { owner, dimension }, what, as }: PlannedHouse, known: ClaimResult["claim"] | undefined): Promise<ClaimResult | "here" | null> {
+  const spot = plan.sign;
+  if (spot === null || owner === undefined || dimension === undefined) return "here";
+  try {
+    const snapshot = await context.runtime.status();
+    // In another dimension the coordinates mean nothing: the claim says it is stopped.
+    if (!sameDimension(snapshot.dimension, dimension) || distanceBetween(snapshot.position, plan.site.door) <= RESUME_RANGE) return "here";
+    const run: ClaimRun = { context, house: { spot, door: plan.site.door, owner, dimension, what, as }, baseline: snapshot, record: recordAt(known, spot) };
+    const reading = (await context.runtime.readSigns(spot.position))[0];
+    const settled = await settledByReading(run, reading);
+    if (settled !== null) return settled;
+    if (reading === undefined && carriedSign(snapshot.inventory) === null) return result(run, "no_sign", "No carried sign: obtain a sign from the sign item family before claiming this house.");
+    if (context.signal.aborted) return null;
+    if (await walkBackToClaim(context, plan)) return "here";
+    if (reading !== undefined) return result(run, "blank", "A blank sign stands at the house; fill it on the next visit.");
+    return run.record === null ? null : result(run, "unknown", "The noted sign was not seen from here; read it on the next visit.");
+  } catch (error) {
+    if (error instanceof BodyDown) throw error;
+    return null;
+  }
+}
+
+/**
+ * The claim of a house being built (spec 2026-12-24-door-first D3): null while its sign waits for its support
+ * ({@link claimWaitsForSupport}), or when it could not be tried from where the bot is ({@link claimFromAfar}). `keep`: the
+ * sign's cells, which every later part and the final check keep.
+ */
+export async function claimWaiting(context: SkillContext, house: PlannedHouse, known: ClaimResult["claim"] | undefined): Promise<{ readonly claim: ClaimResult | null; readonly keep: readonly Position[] } | null> {
+  if (await claimWaitsForSupport(context, house.plan)) return null;
+  const afar = await claimFromAfar(context, house, known);
+  if (afar === null) return null;
+  const claim = afar === "here" ? await claimHouse(context, house, known) : afar;
+  return { claim, keep: claimCells(house.plan.sign, claim?.claim ?? known, claim?.status) };
+}
+
+/** A sign of this claim or a blank one stands at the spot. */
+const SIGN_AT_SPOT: ReadonlySet<ClaimResult["status"]> = new Set(["standing", "placed", "filled", "blank"]);
+
+/** Whether a sign stands at the spot after this answer: a cell only held by a block, or not read, is tried again. */
+async function signStands(context: SkillContext, spot: SignSpot, status: ClaimResult["status"]): Promise<boolean> {
+  if (SIGN_AT_SPOT.has(status)) return true;
+  if (status !== "taken" && status !== "unknown") return false;
+  try {
+    return (await context.runtime.readSigns(spot.position)).length > 0;
+  } catch (error) {
+    if (error instanceof BodyDown) throw error;
+    return false;
+  }
+}
+
+/**
+ * The claim of a house while its parts are built: `staged` tries it, before the first stage and after each one until a sign
+ * stands at its spot, and is false once the build is cancelled. `keep` grows by the sign's cells once the claim was tried; `noted` is told each record of a sign.
+ */
+export function claimAsBuilt(context: SkillContext, house: PlannedHouse, known: ClaimResult["claim"] | undefined, noted: (claim: NonNullable<ClaimResult["claim"]>) => void) {
+  let last: ClaimResult | null = null;
+  let stands = false;
+  let record = known;
+  const keep: Position[] = [];
+  return {
+    keep,
+    /** The last answer of the claim; null while it was never tried. */
+    get last(): ClaimResult | null { return last; },
+    staged: async (): Promise<boolean> => {
+      const tried = stands ? null : await claimWaiting(context, house, record);
+      if (tried !== null) {
+        last = tried.claim;
+        stands = last !== null && house.plan.sign !== null && await signStands(context, house.plan.sign, last.status);
+        keep.push(...tried.keep.filter((cell) => !keep.some((kept) => sameCell(kept, cell))));
+        if (last?.claim) {
+          record = last.claim;
+          noted(record);
+        }
+      }
+      return !context.signal.aborted;
+    },
+  };
+}
+
+/** The last try, after the final check: the claim as it then stands, told as not placed when a sign was never even tried. */
+export async function claimAtEnd(context: SkillContext, house: PlannedHouse, known: ClaimResult["claim"] | undefined, before: ClaimResult | null): Promise<ClaimResult | null> {
+  const tried = await claimWaiting(context, house, known);
+  if (tried !== null) return tried.claim;
+  if (before !== null || house.identity.owner === undefined || house.identity.dimension === undefined) return before;
+  const later = house.plan.template.structure === "house" ? " It is tried again on a later visit to the house." : "";
+  return { status: "failed", detail: `The sign could not be tried at the end of the build.${later}`, claim: known ?? null };
+}
+
+/** The sign a fresh house's bill adds when none is carried (the one `signToUse` picks, no crafting during construction); null: one is carried, none is ready or the read failed. */
+export async function signToFetch(runtime: BotRuntime): Promise<string | null> {
+  try {
+    const sign = await signToUse(runtime, []);
+    return sign === null || sign.carried ? null : sign.item;
+  } catch {
+    return null;
+  }
+}
+
+/** A bill with one of the sign to fetch when one must be: the first stage's (what the refusal asks), or the house's whole one (what its result keeps). */
+export function signedBill(bill: readonly MaterialCount[], sign: string | null): readonly MaterialCount[] {
+  return sign === null ? bill : [...bill, { item: sign, count: 1 }];
 }

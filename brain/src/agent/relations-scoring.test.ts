@@ -6,11 +6,12 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { FakeRuntime } from "../testing.ts";
-import { agentFor, clockUntil, heardOnce, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
+import { agentFor, clockUntil, heardOnce, noChanceTalkSettings, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
 import { CARRY, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { bodyDownError } from "../skills/skill-fixtures.test.ts";
-import { chatFromFarAgent, MIN, ORDER, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+import { MIN, ORDER, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("a line that asks for something opens a request, and the answer to it scores", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
@@ -61,7 +62,7 @@ type Situation = ReturnType<typeof setup>;
 /** How one `fight_player` step of hers on Bob goes, and what his hit of 7 health costs her view of him after it. */
 interface HerFight {
   /** What the runtime does with the fight. */
-  readonly arrange: (h: Situation) => void;
+  readonly arrange: (h: Situation, clock: ReturnType<typeof createFakeClock>) => void;
   /** Set when the step is stopped, once this tool is sent. */
   readonly stopAt?: "fight_player" | "navigate";
   /** The hits landed that the stopped fight's `fight_ended` reports, read with his hit. */
@@ -99,13 +100,25 @@ const HER_FIGHTS: Readonly<Record<string, HerFight>> = {
     },
     cost: -14,
   },
+  "that throws as it is stopped, before any fight, takes it back": {
+    arrange: (h, clock) => {
+      const submit = h.runtime.submit.bind(h.runtime);
+      h.runtime.submit = async (tool, input) => {
+        if (tool !== "fight_player") return submit(tool, input);
+        h.runtime.submitted.push({ tool, input });
+        await clock.sleep(500);
+        throw new Error("runtime down");
+      };
+    },
+    stopAt: "fight_player", cost: -14,
+  },
 };
 
 async function bobsHitAfter(fight: HerFight): Promise<number | undefined> {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock);
-  fight.arrange(h);
+  fight.arrange(h, clock);
   ordinary(h);
   h.action.reply({ step: { skill: "fight_player", player: "Bob" } }, CARRY, CARRY);
   const sent = (tool: string) => h.runtime.submitted.some((call) => call.tool === tool);
@@ -395,13 +408,14 @@ test("a marked ask the other bot agrees to before her own say has ended is one r
   assert.deepEqual([theoRequests(ayla.relations), theoLedger(ayla.relations), ayla.relations.book.get("Theo")?.score], [[], ["request_helped"], 6]);
 }));
 
-/** Ayla (10 bread) with Theo `theoX` blocks away who said, a minute ago, that he needs bread; trading is the only activity she can draw. */
-function heardBreadNeed(t: Scope, theoX: number, talkRange?: number) {
+/** Ayla (10 bread) with Theo `theoX` blocks away who said, a minute ago, that he needs bread; trading is the only activity she can draw. Theo is another of our bots, or with `player` a player heard lately. */
+function heardBreadNeed(t: Scope, theoX: number, talkRange?: number, player = false) {
   const runtime = tradingRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: theoX, y: 64, z: 0 } }] };
   runtime.durations.navigate = 5;
   const events: BrainEvent[] = [];
-  const built = agentFor(t, runtime, { goal: "Forge an iron kit." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Theo"), random: () => 0, ...(talkRange !== undefined && { localizedChat: { range: talkRange } }) }));
+  const built = agentFor(t, runtime, { goal: "Forge an iron kit.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: player ? others() : others("Theo"), random: () => 0, ...(talkRange !== undefined && { localizedChat: { range: talkRange } }) }));
+  if (player) (built.agent as unknown as { lastHeard: Map<string, number> }).lastHeard.set("theo", monotonicNow());
   const relations = (built.agent as unknown as { relations: AgentRelations }).relations;
   relations.book.load([withSaid(newRelation("Theo", Date.now(), 0), [], [{ item: "bread", count: 3 }], Date.now() - MIN)]);
   return { runtime, events, relations, ...built };
@@ -426,8 +440,8 @@ test("a partner 50 blocks away keeps trading in the draw and is planned when tal
   await clockUntil(clock, () => agent.conversation?.kind === "social");
 }));
 
-test("the seek reach never passes the talk range: without Localized Chat (staying distance 32) a partner 50 blocks away is not drawn", onClock(async (clock, t) => {
-  const { planner } = heardBreadNeed(t, 50);
+test("the seek reach never passes the talk range: without Localized Chat (staying distance 32) a player 50 blocks away is not drawn", onClock(async (clock, t) => {
+  const { planner } = heardBreadNeed(t, 50, undefined, true);
   planner.reply({ objective: "gather wood" });
   await clockUntil(clock, () => planner.requests.length >= 1);
   assert.doesNotMatch(JSON.stringify(planner.requests[0]), /you could offer it for something you want/u);
@@ -440,8 +454,12 @@ test("a partner beyond the seek reach is not drawn", onClock(async (clock, t) =>
   assert.doesNotMatch(JSON.stringify(planner.requests[0]), /you could offer it for something you want/u);
 }));
 
-test("an order to trade from an agent 50 blocks away is still refused: the agreement reach stays 32 though the seek reach is 64", onClock(async (clock, t) => {
-  const { events, logs, agent, chat } = chatFromFarAgent(t, 50);
+test("an order to trade from an agent 50 blocks away in view of a localized chat is still refused: the agreement reach stays 32 though the seek reach is 64", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 50, y: 64, z: 0 } }, { username: "Theo", position: { x: 200, y: 64, z: 0 } }] };
+  const events: BrainEvent[] = [];
+  const logs: string[] = [];
+  const { agent, chat } = agentFor(t, runtime, { preferences: PREFS, settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line), localizedChat: { range: 32 } }));
   chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);

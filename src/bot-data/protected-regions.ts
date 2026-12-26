@@ -29,13 +29,15 @@ export interface RegionRequest {
 }
 
 /**
- * A plot (ADR-035): its kind and centre; its box follows from them (`plotBox`, world/plots.ts). `village`: a village
- * plot (collaboration S1). `createdBy` is the storing bot's name, which a village ask may also touch the plots of.
+ * A plot (ADR-035): its kind and centre; its box follows from them (`plotBox`, world/plots.ts). `small`: a home's 9 x 9
+ * plot. `village`: a village plot (collaboration S1). `createdBy` is the storing bot's name, which a village ask may
+ * also touch the plots of.
  */
 export interface PlotRegionRequest {
   readonly dimension: string;
   readonly kind: PlotKind;
   readonly centre: BlockCorner;
+  readonly small?: true;
   readonly owner: string;
   readonly label: string;
   readonly reason: string;

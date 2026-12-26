@@ -1,5 +1,7 @@
 // What explore knows about the ways around her: unseen land each way, seas already sailed, whether she is on water, and the nearest place of a block or a biome.
 import { COMPASS_HEADINGS } from "../actions.ts";
+import { isAir, isLiquid } from "../../../src/world/block-classification.ts";
+import { MOSTLY_WATER } from "../bot-data-sql.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import { areaKey, type BotRuntime, type FoundBlock, type Position, type ProtectedArea, type SeenBlock } from "../runtime-client.ts";
@@ -10,6 +12,9 @@ export const EXPLORE_REACH = 512;
 
 /** How near where a way was sailed without land it counts as the same way. */
 export const OPEN_SEA_NEAR = 256;
+
+/** A leg that ends over known water is shortened to this, so the land before the shore is still walked. */
+export const SHORE_LEG = 32;
 
 /**
  * Whether she stands in or on water: a mostly-water chunk is not enough (live 2026-10-07: Ayla, on a hill by the sea,
@@ -23,6 +28,24 @@ export async function onWater(runtime: BotRuntime, at: Position): Promise<boolea
   if (area === null) return true;
   const names = [y, y - 1].map((level) => area.blocks.get(areaKey(x, level, z)));
   return names.every((name) => name === undefined) || names.includes("water");
+}
+
+/**
+ * Whether water lies under her, below a bridge or a floor she stands on: the first block under her feet that is neither
+ * absent nor air of any kind is a liquid (a bridge on the sea counts; a hill reads its dirt). A failed read is no water.
+ */
+export async function overWater(runtime: BotRuntime, at: Position): Promise<boolean> {
+  const x = Math.floor(at.x);
+  const y = Math.floor(at.y);
+  const z = Math.floor(at.z);
+  const area = await runtime.blocksIn({ x, y: y - 32, z }, { x, y: y - 2, z }).catch(() => null);
+  if (area === null) return false;
+  for (let level = y - 2; level >= y - 32; level--) {
+    const name = area.blocks.get(areaKey(x, level, z));
+    if (name === undefined || isAir({ name })) continue;
+    return isLiquid({ name });
+  }
+  return false;
 }
 /** A way sailed without finding land: where the ride started, where it ended (at sea), and how far no land was found. */
 interface OpenSeaWay {
@@ -42,23 +65,30 @@ export function openSeaWays(runtime: object): OpenSeaWay[] {
 }
 
 /** "north 180 blocks, east 40 blocks; seen as far as 512 blocks: south, west": how far unseen land is each way. */
-export async function unseenWays(context: SkillContext, from: Position): Promise<string> {
-  const { near, none } = await unseenWayList(context, from);
+export async function unseenWays(context: SkillContext, from: Position, markWater = false): Promise<string> {
+  const { near, none } = await unseenWayList(context, from, markWater);
   return [near.join(", "), none.length === 0 ? "" : `seen as far as ${EXPLORE_REACH} blocks: ${none.join(", ")}`].filter((part) => part !== "").join("; ");
 }
 
-/** The ways with unseen land within reach ("north 180 blocks"), nearest first, and those seen all the way. */
-export async function unseenWayList(context: SkillContext, from: Position): Promise<{ readonly near: readonly string[]; readonly none: readonly string[] }> {
+/**
+ * The ways with unseen land within reach ("north 180 blocks"), nearest first, and those seen all the way. With `markWater`,
+ * a way whose first {@link SHORE_LEG} blocks are mostly water is marked "(water first)": the refusals set it, so the model
+ * does not walk into the sea (live 2026-10-07 and 2026-12-25: the listed ways did not say which begin on water).
+ */
+export async function unseenWayList(context: SkillContext, from: Position, markWater = false): Promise<{ readonly near: readonly string[]; readonly none: readonly string[] }> {
   const near: string[] = [];
   const none: string[] = [];
   const ways = await Promise.all(Object.entries(COMPASS_HEADINGS).map(async ([way, degrees]) => {
     const radians = (degrees * Math.PI) / 180;
-    const to = { x: from.x + Math.sin(radians) * EXPLORE_REACH, y: from.y, z: from.z - Math.cos(radians) * EXPLORE_REACH };
-    return [way, await context.runtime.unseenAlong(from, to).catch(() => null)] as const;
+    const along = (blocks: number) => ({ x: from.x + Math.sin(radians) * blocks, y: from.y, z: from.z - Math.cos(radians) * blocks });
+    const distance = await context.runtime.unseenAlong(from, along(EXPLORE_REACH)).catch(() => null);
+    const shore = markWater ? await context.runtime.waterAlong(from, along(SHORE_LEG)).catch(() => null) : null;
+    const mark = shore !== null && shore.share > MOSTLY_WATER ? " (water first)" : "";
+    return { way, distance, mark } as const;
   }));
-  for (const [way, distance] of [...ways].sort((a, b) => (a[1] ?? Infinity) - (b[1] ?? Infinity))) {
-    if (distance === null) none.push(way);
-    else near.push(`${way} ${distance} blocks`);
+  for (const { way, distance, mark } of [...ways].sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity))) {
+    if (distance === null) none.push(`${way}${mark}`);
+    else near.push(`${way} ${distance} blocks${mark}`);
   }
   return { near, none };
 }

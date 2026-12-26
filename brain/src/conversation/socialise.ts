@@ -85,8 +85,54 @@ function beyondTalk(snapshot: BotSnapshot, at: Position | null, talkRange: numbe
 }
 
 /**
+ * What to report when words carry to `partner` and they said no line since `since`, neither in the talk still on with
+ * them nor in one that ended; null otherwise. A talk an order took over before they answered stops the routine: run
+ * again, it opens anew. `did_not_come` is trading's miss: no answer counts as one, and as a refusal only the second time.
+ */
+function unanswered(talks: ConversationController, partner: string, since: number): SkillResult | null {
+  if (!talks.wordsCarryTo(partner) || talks.hasSpoken(partner)) return null;
+  const end = talks.lastEnd(partner);
+  const over = end !== null && end.endedAt >= since ? end : null;
+  const stillOn = talks.isMember(partner);
+  if (over?.answered === true || (!stillOn && over === null)) return null;
+  return !stillOn && over?.reason === "taken_over" ? { status: "stopped" } : { status: "failed", detail: `${partner} did not answer`, reason: "did_not_come" };
+}
+
+/** Resolves once no conversation is on, the signal aborts or the monotonic `deadline` passes. */
+async function untilTalkOver(talks: ConversationController, clock: Clock, signal: AbortSignal, deadline = Infinity): Promise<void> {
+  while (!signal.aborted && talks.current !== null && clock.now() < deadline) await clock.sleep(FOLLOW_POLL_MS, signal);
+}
+
+/** Resolves when following is to end: no conversation is on, the signal aborts, or a partner words carry to got too far to stand with. */
+async function untilFollowEnds({ runtime, talks, partner }: SocialiseDeps, clock: Clock, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted && talks.current !== null) {
+    // A status that cannot be read ends nothing here: the follow step reports what is wrong with the body.
+    const snapshot = talks.wordsCarryTo(partner) ? await runtime.status().catch(() => null) : null;
+    if (snapshot !== null && talks.heldFromHere(snapshot, partner, false)) return;
+    await clock.sleep(FOLLOW_POLL_MS, signal);
+  }
+}
+
+/** Follows the partner while {@link untilFollowEnds} has not, for at most `minutes`: the step is aborted when it has. */
+async function followWhileTalking(deps: SocialiseDeps, clock: Clock, minutes: number): Promise<SkillResult> {
+  const { partner, context, signal } = deps;
+  const follow = new AbortController();
+  const joined = AbortSignal.any([signal, follow.signal]);
+  const watching = untilFollowEnds(deps, clock, joined).then(() => follow.abort());
+  try {
+    return await runStep({ skill: "follow_player", player: partner, distance: FOLLOW_DISTANCE, minutes }, { ...context, signal: joined });
+  } finally {
+    // A step that throws (a body down) leaves no watcher behind either.
+    follow.abort();
+    await watching;
+  }
+}
+
+/**
  * The `socialising` routine (a code routine like the night shelter: its steps are fixed, a model call per step would
- * only cost latency): call or walk up to the partner, open the conversation, stay with them until it ends.
+ * only cost latency): call or walk up to the partner, open the conversation, stay with them until it ends. A partner
+ * words carry to and too far to stand with, or one she came to trade with, is spoken to from here: no walk, no call, no
+ * follow (nor once it gets that far during the talk). Words carry and they never answered: it failed.
  */
 export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const { runtime, signal, partner, talks, context, openFacts, limits, since } = deps;
@@ -94,22 +140,28 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const stopped: SkillResult = { status: "stopped" };
   // Set aside while it talked and back with the conversation over: it talked, it opens nothing new.
   if (talks.current === null && deps.newTalk !== true) {
-    const earlier = talks.lastTalk(partner);
+    const silent = unanswered(talks, partner, since);
+    if (silent?.status === "failed") return silent;
+    // A talk an order cut before they answered (`silent` "stopped") was not the one it came for.
+    const earlier = silent === null ? talks.lastTalk(partner) : null;
     if (earlier !== null && earlier.endedAt >= since) return talked(earlier, partner);
   }
   let snapshot = await runtime.status();
   let position = positionOf(snapshot, partner);
   const facts = { ...openFacts, ...(deps.newTalk === true && { takesOver: true as const }) };
-  // Their line may open the talk while the model thinks, and the bot's own is then not said: that is the talk it came for.
-  // A trade errand (`newTalk`) needs its own line said.
-  const opened = async (): Promise<boolean> => (await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs)) || (deps.newTalk !== true && talks.isMember(partner));
+  // Their line may open the talk while the model thinks, and the bot's own is then not said: that is the talk it came for
+  // (one with them, `holds`: a bot only named in another's talk has been told nothing). A trade errand (`newTalk`) needs its own line said.
+  const opened = async (): Promise<boolean> => (await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs)) || (deps.newTalk !== true && talks.holds(partner));
   const log = deps.log ?? (() => undefined);
+  const fromHere = talks.heldFromHere(snapshot, partner, openFacts.intent !== undefined);
   // Out of earshot a call goes out, unless a move can be proposed to them: then they are walked to, so the proposal is
-  // said close by (plan 2026-12-23-collab-s1-move-in Task 9c).
+  // said close by (plan 2026-12-23-collab-s1-move-in Task 9c). A partner spoken to from here is neither called nor walked to.
   const proposable = talks.mayPropose(partner, { ...facts, snapshot });
-  let calls = position === null || (beyondTalk(snapshot, position, limits.talkRange) && !proposable);
+  let calls = !fromHere && (position === null || (beyondTalk(snapshot, position, limits.talkRange) && !proposable));
   let talkBefore = talks.current !== null;
-  if (!calls && position !== null && manhattan(snapshot.position, position) > limits.openingDistance) {
+  if (fromHere) {
+    // Nothing to do first: the opening below reaches it from here.
+  } else if (!calls && position !== null && manhattan(snapshot.position, position) > limits.openingDistance) {
     if (beyondTalk(snapshot, position, limits.talkRange)) log(`socialise: walking to ${partner}, ${manhattan(snapshot.position, position)} blocks, not calling: a move can be proposed`);
     const walked = await runStep({ skill: "go_to_player", player: partner }, context);
     if (signal.aborted) return stopped;
@@ -147,7 +199,10 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     }
     if (!talkBefore && (await ownTurnNear(deps, snapshot, true)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
   }
-  if ((talks.current !== null && (deps.newTalk !== true || calls)) || signal.aborted) {
+  // A far partner hears only what is said to it: a talk with others is waited out by the opening, never stood in for one.
+  // A trade errand's opening (`newTalk`) is said even with a talk on, unless it was the call above.
+  const talkOn = talks.current !== null && (!fromHere || talks.holds(partner)) && (deps.newTalk !== true || calls);
+  if (talkOn || signal.aborted) {
     // Opened while they came (or by their own line): nothing more to say first.
     if (calls && !signal.aborted) await deps.opened?.(snapshot);
   } else if (!(await opened())) {
@@ -156,28 +211,23 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     await deps.opened?.(snapshot);
   }
   if (signal.aborted) return stopped;
-  return stayWith(deps, clock);
+  return stayWith(deps, clock, fromHere);
 }
 
-/** Stays with the partner until the conversation ends: the follow step is aborted as soon as the record is gone. */
-async function stayWith(deps: SocialiseDeps, clock: Clock): Promise<SkillResult> {
-  const { signal, partner, talks, context, limits } = deps;
-  const follow = new AbortController();
-  const joined = AbortSignal.any([signal, follow.signal]);
-  const watching = (async () => {
-    while (!joined.aborted) {
-      if (talks.current === null) {
-        follow.abort();
-        return;
-      }
-      await clock.sleep(FOLLOW_POLL_MS, joined);
-    }
-  })();
-  const result = await runStep({ skill: "follow_player", player: partner, distance: FOLLOW_DISTANCE, minutes: Math.max(1, Math.ceil(limits.maxMinutes)) }, { ...context, signal: joined });
-  follow.abort();
-  await watching;
+/** Stays until the conversation ends, at most its minutes cap: beside the partner, or where it stands (`fromHere`). */
+async function stayWith(deps: SocialiseDeps, clock: Clock, fromHere: boolean): Promise<SkillResult> {
+  const { signal, partner, talks, limits, since } = deps;
+  const minutes = Math.max(1, Math.ceil(limits.maxMinutes));
+  const deadline = clock.now() + minutes * 60_000;
+  if (!fromHere) {
+    const result = await followWhileTalking(deps, clock, minutes);
+    if (signal.aborted) return { status: "stopped" };
+    if (result.status === "failed" && talks.current !== null) return result;
+  }
+  await untilTalkOver(talks, clock, signal, deadline);
   if (signal.aborted) return { status: "stopped" };
-  if (result.status === "failed" && talks.current !== null) return result;
+  const silent = unanswered(talks, partner, since);
+  if (silent !== null) return silent;
   return reportedTalk(talks, partner, clock, signal);
 }
 
@@ -227,10 +277,13 @@ function talked(talk: { readonly topic: string; readonly gist: string } | null, 
   return { status: "done", detail: `talked with ${partner}${gist === "" ? "" : `: ${gist}`}` };
 }
 
-/** The routine could not open (reason `no_talk`, which trading reads), then why the controller held back (when it was not the model that had nothing to say). */
+/**
+ * The routine could not open (reason `no_talk`, which trading reads): the controller's reason when it has one, else
+ * "had nothing to say" (the model declined, or its line did not name the partner).
+ */
 function noOpening(talks: ConversationController, partner: string): SkillResult {
   // An invitation put to the village's vote is done, though no talk opened (collaboration S4).
   if (talks.openPutToVote) return { status: "done", detail: `put inviting ${partner} to a vote of your village` };
   const why = talks.openRefusal;
-  return { status: "failed", detail: `had nothing to say to ${partner}${why === null ? "" : ` (${why})`}`, reason: "no_talk" };
+  return { status: "failed", detail: why === null ? `had nothing to say to ${partner}` : `could not open a talk with ${partner} (${why})`, reason: "no_talk" };
 }

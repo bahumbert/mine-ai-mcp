@@ -1,4 +1,5 @@
-// The MCP client every brain connection to a runtime uses: what it validates of a reply, and what it declares to the server.
+// The MCP client every brain connection to a runtime uses: what it validates of a reply, and what it declares to the server
+// (moved out of runtime-client.ts to keep that file under its size limit).
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { CHEST_GRANTS_CAPABILITY } from "#src/actions/chest-access/contract.ts";

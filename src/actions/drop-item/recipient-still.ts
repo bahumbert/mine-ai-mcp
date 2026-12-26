@@ -1,5 +1,6 @@
 // A hand-over is thrown at a recipient who stands still within reach: a tossed item can be taken only after its 40-tick
-// pickup delay, so a recipient who is walking is elsewhere when it can be picked up (facts/relations.md "Hand-over hold").
+// pickup delay, so a recipient who is walking is elsewhere when it can be picked up
+// (facts/relations-hand-off-2026-11.md "Hand-over hold").
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 

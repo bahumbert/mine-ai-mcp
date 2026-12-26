@@ -2,13 +2,13 @@
 // way and where the nearest clear site is, how far a house of the bot's own stays from another's land, and what the new
 // house would do to the unfinished one on record.
 import { placeText } from "#src/world/place-text.js";
-import { plotBox, plotGap, sameOwner } from "../../../src/world/plots.ts";
+import { plotBox, plotGap, sameOwner, SMALL_HOME_PLOT_SIDE } from "../../../src/world/plots.ts";
 import { quotedSignText } from "../../../src/world/protected-regions.ts";
 import { askerWay } from "../asker-words.ts";
 import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { FREE_PLOT_LABEL, homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
-import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
+import { FREE_PLOT_LABEL, homeClearance, homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
+import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlockers, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -46,14 +46,15 @@ export interface OwnSiteRule {
 
 /**
  * The rule of a new house of `self`'s own, on the rows of its own store. It binds the search only: a site given by its
- * coordinates is the model's choice, and is refused for no distance.
+ * coordinates is the model's choice, and is refused for no distance. `small`: the house is a starter, its home plot 9 x 9
+ * (spec 2026-12-24-small-homes D7); the distance to another's land is measured from the full 21 x 21 plot all the same.
  */
-export function ownSiteRule(stored: readonly ProtectedArea[], self: string, dimension: string): OwnSiteRule {
+export function ownSiteRule(stored: readonly ProtectedArea[], self: string, dimension: string, small?: true): OwnSiteRule {
   const bases = knownBases(stored.filter((area) => sameDimension(area, dimension)), self);
   return {
     bases,
     // The zones first: the plot rule maps every row, the costly one of the two.
-    fits: (door) => nearOthersZone(bases, plotBox("home", door)).length === 0 && homePlotClash(stored, self, dimension, door) === undefined,
+    fits: (door) => nearOthersZone(bases, plotBox("home", door)).length === 0 && homePlotClash(stored, self, dimension, door, small) === undefined,
     reach: bases.length === 0 ? SITE_SEARCH : OWN_SITE_SEARCH,
   };
 }
@@ -95,7 +96,7 @@ export function noHouseHereWords(areas: readonly ProtectedArea[], self: string, 
   const why = land.on
     ? `its home plot would overlap ${land.owner}'s land`
     : `${land.owner}'s land lies ${describeWay(position, land.middle)}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
-  return `; no temporary house from what you carry where you stand: ${why}; walk away from it to build`;
+  return `; no small home from what you carry where you stand: ${why}; walk away from it to build`;
 }
 
 /** The nearest door clear of the protected areas and the claims that the site's rule accepts, within its reach. */
@@ -132,7 +133,7 @@ export async function siteRefusal(context: SkillContext, site: NewSite & { reado
   const blocked = overlapsOf(areas, box);
   const claimed = claimsOver(claims, box);
   if (blocked.length === 0 && claimed.length === 0) return null;
-  // The unfinished house's own area among the blockers is described with its step already (`describeSiteBlocker`): no second note.
+  // The unfinished house's own area among the blockers is described with its step already (`describeSiteBlockers`): no second note.
   const ownArea = unfinished !== null && unfinished !== undefined && earlierProtections(context, unfinished.kind, unfinished.site.door, -1, blocked).length > 0;
   const found = clearDoor(site);
   const { rule } = site;
@@ -143,17 +144,18 @@ export async function siteRefusal(context: SkillContext, site: NewSite & { reado
       ? noOwnSite(rule, plan.site.door, orAsk)
       : `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ${orAsk}build somewhere else`;
   const houses = { self: context.self, unfinished, places: context.places?.() ?? [], templates: context.templates };
-  const blockers = [...blocked.map((area) => describeSiteBlocker(houses, area)), ...claimed.map(describeClaimBlocker)].join("; ");
+  const blockers = [...describeSiteBlockers(houses, blocked), ...claimed.map(describeClaimBlocker)].join("; ");
   const override = blocked.length === 0 ? ignoreClaimsClause("build here") : "";
   return { status: "failed", detail: `the site of ${what} (${entry} at ${placeText(plan.site.door)}) overlaps ${blockers}${ownArea ? "" : untracked}; ${where}${override}` };
 }
 
 /**
  * A new house whose home plot would overlap the stored row `clashing`: the refusal, with the nearest site clear of
- * protected areas, claims and home plots, told from where the bot stands (`from`).
+ * protected areas, claims and home plots, told from where the bot stands (`from`), and over her own home the clearance to
+ * build at (spec 2026-12-24-small-homes D7: a starter's plot is 9 x 9, `small`, so its clearance is its own).
  */
-export async function homePlotRefusal(context: SkillContext, site: NewSite & { readonly clashing: ProtectedArea; readonly from: Position }): Promise<SkillResult> {
-  const { plan, what, clashing, from } = site;
+export async function homePlotRefusal(context: SkillContext, site: NewSite & { readonly clashing: ProtectedArea; readonly small: true | undefined; readonly from: Position }): Promise<SkillResult> {
+  const { plan, what, clashing, small, from } = site;
   const near = clearDoor(site);
   const { rule } = site;
   const where = near !== null
@@ -162,13 +164,15 @@ export async function homePlotRefusal(context: SkillContext, site: NewSite & { r
       ? noOwnSite(rule, plan.site.door, "ask whoever asked you, or ")
       : `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`;
   // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5);
-  // a free house it built is no home, and `improve_house` never works on it.
+  // a free house it built is no home, and `improve_house` never works on it; over a small home (its plot 9 x 9) improving
+  // it is not offered: it makes no room for a second house.
   const ownPlot = clashing.plot?.kind === "home" && context.self !== undefined && sameOwner(clashing.owner, context.self);
+  const improve = clashing.max.x - clashing.min.x + 1 === SMALL_HOME_PLOT_SIDE ? "" : ", or improve that house";
   const overlapping = !ownPlot
     ? areaNamed(clashing, context.self)
     : clashing.label === FREE_PLOT_LABEL
-      ? `your free house #${clashing.regionId}: build at least 21 blocks from its door`
-      : `your home #${clashing.regionId}: build at least 21 blocks from that door, or improve that house`;
+      ? `your free house #${clashing.regionId}: build at least ${homeClearance(clashing, small)} blocks from its door`
+      : `your home #${clashing.regionId}: build at least ${homeClearance(clashing, small)} blocks from that door${improve}`;
   return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}): its home plot would overlap ${overlapping}; ${where}` };
 }
 

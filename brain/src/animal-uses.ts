@@ -27,7 +27,7 @@ export interface OpenNeeds {
  * need is open whatever the reserve says.
  */
 export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodReserve: number | undefined, hungry = false): OpenNeeds {
-  const caring = findCaringNeeds({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, foodReserve });
+  const caring = findCaringNeeds({ snapshot, ownHome: false, unfinished: false, ranged: null, foodReserve });
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   const food = hungry || caring.some((need) => need.kind === "food") ? (snapshot.foods.length === 0 ? "you carry no food" : `you carry little food (${points} points)`) : null;
   const items = bed === null || !bedNeedFires(snapshot) ? [] : bed.mobs.flatMap(({ item, count }) => {

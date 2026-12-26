@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { blockDropsData, expectedDrop, likeliestOrdinaryDrop, ordinaryDrops, ripeState, seedOf, sourcesOf } from "./block-drops.js";
+import { blockDropsData, expectedDrop, likeliestOrdinaryDrop, mostDrops, ordinaryDrops, ripeState, seedOf, sourcesOf } from "./block-drops.js";
 
 test("the shipped data serves the server's version, or the nearest older one, or a newer patch, or none", () => {
   assert.equal(blockDropsData("1.21.4")?.version, "1.21.4");
@@ -13,6 +13,19 @@ test("an ordinary break drops what needs no tool: seeds from grass, cobblestone 
   assert.deepEqual(ordinaryDrops("short_grass", "1.21.4").map((drop) => drop.item), ["wheat_seeds"]);
   assert.deepEqual(ordinaryDrops("stone", "1.21.4").map((drop) => drop.item), ["cobblestone"]);
   assert.deepEqual(ordinaryDrops("not_a_block", "1.21.4"), []);
+});
+
+test("the most one break gives of each drop, whatever the tool", () => {
+  assert.deepEqual([...mostDrops("stone")], [["stone", 1], ["cobblestone", 1]]);
+  assert.deepEqual([...mostDrops("redstone_ore")], [["redstone_ore", 1], ["redstone", 5]]);
+  assert.deepEqual([...mostDrops("copper_ore")], [["copper_ore", 1], ["raw_copper", 5]]);
+  assert.deepEqual([...mostDrops("oak_log")], [["oak_log", 1]]);
+  assert.deepEqual([...mostDrops("sweet_berry_bush")], [["sweet_berries", 3]]);
+  assert.deepEqual([...mostDrops("carrots")], [["carrot", 5]]);
+  assert.deepEqual([...mostDrops("potatoes")], [["potato", 5], ["poisonous_potato", 1]]);
+  assert.deepEqual([...mostDrops("wheat")], [["wheat", 1], ["wheat_seeds", 4]]);
+  assert.deepEqual([...mostDrops("beetroots")], [["beetroot", 1], ["beetroot_seeds", 4]]);
+  assert.deepEqual([...mostDrops("not_a_block")], []);
 });
 
 test("the likeliest ordinary drop is what a break most often yields, not the first listed", () => {

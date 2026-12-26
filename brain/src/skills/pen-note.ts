@@ -33,13 +33,15 @@ export const standingPen = (pen: Pick<KnownPen, "animal" | "gate">): string => `
 /**
  * The next step that names a pen (plan 2026-12-21-several-pens Task 4b): `pen do:"release"` (`,"animal":"cow"` for a pen of one kind), and the
  * build: `pen build` for the pen of any kind, `pen do:"build","size":5,"animal":"cow"` for one kind. The schema refuses a build with no size,
- * so a build of one kind names the pen's own size.
+ * so a build of one kind names the pen's own size. `ignoreClaims` keeps the step's `ignore_claims` in the build the text names, when the
+ * failed step had it (a build that named the step without it is refused for the claims the model chose to ignore).
  */
 export function penStep(pen: Pick<KnownPen, "animal">, form: "release"): string;
-export function penStep(pen: Pick<KnownPen, "animal" | "size">, form: "build"): string;
-export function penStep(pen: Partial<Pick<KnownPen, "size">> & Pick<KnownPen, "animal">, form: "build" | "release"): string {
+export function penStep(pen: Pick<KnownPen, "animal" | "size">, form: "build", ignoreClaims?: boolean): string;
+export function penStep(pen: Partial<Pick<KnownPen, "size">> & Pick<KnownPen, "animal">, form: "build" | "release", ignoreClaims = false): string {
   if (form === "release") return `pen do:"release"${pen.animal === undefined ? "" : `,"animal":"${pen.animal}"`}`;
-  return pen.animal === undefined ? "pen build" : `pen do:"build","size":${pen.size},"animal":"${pen.animal}"`;
+  const claims = ignoreClaims ? ',"ignore_claims":true' : "";
+  return pen.animal === undefined ? (ignoreClaims ? `pen do:"build","size":${pen.size}${claims}` : "pen build") : `pen do:"build","size":${pen.size},"animal":"${pen.animal}"${claims}`;
 }
 
 /** The clause a build of another size gets when the known pen stands: the size the pen keeps and what changes it (`release`). */

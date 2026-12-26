@@ -2,6 +2,7 @@
 // order may not make the character release an area, give up its house, or give or drop more than a share of an item.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
 import { OtherAgents } from "../other-agents.ts";
 import type { Persona } from "../persona.ts";
@@ -342,6 +343,30 @@ test("the journal's persona entry carries whom the character trusts", async (t) 
   await until(() => f.events.some((event) => event.kind === "persona"));
   const persona = f.events.find((event) => event.kind === "persona");
   assert.deepEqual(persona?.kind === "persona" ? persona.trusted : undefined, ["Server", "Kev"]);
+});
+
+// Plan 2026-12-25-vg1-talk T7 (vg1 set: 11 yes to orders the mood roll then refused): the model is told before its line stands.
+const YES = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 10 logs", starts_now: true };
+const takenOrders = (events: BrainEvent[]) => events.filter((event) => event.kind === "objective" && event.event === "taken");
+const refused = (t: Parameters<typeof ayla>[0]) => ayla(t, carrying(40), UNTRUSTING, { obeyRandom: () => 0.999999 });
+
+test("a yes to an order the roll refuses is not said: the model's second answer is", async (t) => {
+  const f = refused(t);
+  f.chat.reply(YES, { spoken_to: ["Ayla"], say: "Not today, sorry.", route: "talk", request: "" });
+  await f.agent.handle(say("Mia", "Ayla, give me 10 logs"));
+  assert.deepEqual(f.runtime.said, ["Not today, sorry."]);
+  assert.equal(f.chat.requests.length, 2);
+  const sentBack = f.chat.requests[1]?.at(-1)?.content ?? "";
+  assert.ok(sentBack.includes(`you do not follow Mia's orders now, so "act" and "later" would start nothing: say so in your own way, or offer something else, with "route" "talk"`), sentBack);
+  assert.deepEqual(takenOrders(f.events), []);
+});
+
+test("a name of the authority is never told it is not followed: one call, the order taken", async (t) => {
+  const f = refused(t);
+  await ordered(f, "Server", "give Mia 1 log", { done: "given" });
+  assert.equal(f.chat.requests.length, 2, "the answer and the end's narration");
+  assert.ok(!JSON.stringify(f.chat.requests).includes("you do not follow"));
+  assert.equal(takenOrders(f.events).length, 1);
 });
 
 // With relations on, a stranger the character first rates as a friend (60) may have a quarter of what it carries dropped; with relations

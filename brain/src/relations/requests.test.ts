@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { toChatLines } from "../body.ts";
+import { Body, INSTANT_TYPING, toChatLines } from "../body.ts";
 import { Inbox } from "../inbox.ts";
-import { testScoring } from "../testing.ts";
+import { FakeRuntime, testScoring } from "../testing.ts";
+import { withoutAnyPlaceSaid } from "./places.ts";
 import { newRelation, parseRelationNote, relationNote } from "./record.ts";
 import { answerHeard, answerRequest, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { Relation } from "./types.ts";
@@ -187,6 +188,16 @@ test("each part of a line the chat cut in two answers it, said, whispered or pas
     assert.equal(parts.length, 2, "the chat sends two lines");
     const r = saying(fresh(), "5 bread", line);
     for (const part of parts) assert.deepEqual(answerHeard(r, part, "refused", t0 + MIN, scoring).requests, [], part);
+  }
+});
+
+test("each chat line of a long ask that carried a place answers it, whatever room the place took: an agreement opens no second request", async () => {
+  for (const place of [{ x: 0, y: 64, z: 0 }, { x: 120, y: 64, z: -40 }, { x: -29_999_983.2, y: -63, z: -29_999_983.2 }]) for (let length = 215; length < 300; length += 1) {
+    const line = `Theo, ${"I need a few iron ingots and bread so could you bring them over ".repeat(6)}`.slice(0, length).trimEnd();
+    const runtime = new FakeRuntime();
+    await new Body(runtime, () => undefined, INSTANT_TYPING).say(line, undefined, undefined, false, place);
+    const asked = saying(fresh(), "5 bread", line);
+    for (const part of runtime.said) assert.equal(answerHeard(asked, withoutAnyPlaceSaid(part), "agreed", t0 + MIN, scoring, "give Ayla 5 bread").requests.length, 1, part);
   }
 });
 

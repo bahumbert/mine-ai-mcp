@@ -13,7 +13,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChestLoan } from "../relations/chest-board.ts";
 import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { carriedAnswerDue } from "../skills/get-items-carried.ts";
+import { answersCarried } from "../skills/get-items-carried.ts";
 import { helpers, quoted, type HelpHost } from "./help.ts";
 import { progressText, type Need } from "./need.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
@@ -60,7 +60,7 @@ export async function helpNotice(host: NoticeHost, work: Work, step: Step, snaps
   const { help } = host;
   const { signal, toldItems } = context;
   if (help === undefined || !isOwnGoal(work) || (step.skill !== "get_items" && step.skill !== "collect_block")) return null;
-  if (step.skill === "get_items" && carriedAnswerDue(toldItems, snapshot.inventory, step.items)) return null;
+  if (step.skill === "get_items" && answersCarried(toldItems, snapshot.inventory, step.items)) return null;
   // With no member to ask, or no work the bot would hand on, the step's recipes and chests are not read.
   const { preferences } = host.options.persona;
   if (help.members().length === 0 || (preferences?.dislikes.length ?? 0) + (preferences?.hates.length ?? 0) === 0) return null;

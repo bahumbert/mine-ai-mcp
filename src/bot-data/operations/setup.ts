@@ -327,6 +327,7 @@ function decidePlotRow(database: DatabaseSync, { request, createdAt }: ProtectPl
   const ask: PlotAsk = {
     dimension: request.dimension, owner: request.owner, kind: request.kind, centre: request.centre,
     village, self: request.createdBy, seen,
+    ...(request.small === true && { small: true as const }),
   };
   const all = landRows(database);
   const first = decidePlot(all, ask);
@@ -341,7 +342,7 @@ function decidePlotRow(database: DatabaseSync, { request, createdAt }: ProtectPl
     return { kind: "existing", regionId: first.row.regionId };
   }
   // A told or asked plot replaces the seen rows it overlaps (D7); a seen plot or this bot's own plot replaces none.
-  const askBox = plotBox(request.kind, request.centre);
+  const askBox = plotBox(request.kind, request.centre, request.small);
   const replaced = replacesSeen(request)
     ? seenRowsReplaced(database, request.createdBy, all, (row) => row.dimension === ask.dimension && plotGap(row, askBox) === -1)
     : [];

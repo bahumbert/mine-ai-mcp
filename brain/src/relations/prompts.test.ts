@@ -3,7 +3,7 @@ import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
 import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
 import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
-import { chestLines, chestReplyFields, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeInstructions } from "./prompts.ts";
+import { chestLines, chestReplyFields, type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
 const good = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
@@ -158,7 +158,7 @@ test("relationReplyFields reads nothing when the trade field was not offered (re
   assert.deepEqual(relationReplyFields({ relations: { block: "", tradeOn: false } }, rawReply), {});
 });
 
-const askedChest = { asked: { list: [{ item: "bread", count: 3 }], held: [{ item: "bread", count: 10 }] } };
+const askedChest ={ asked: { list: [{ item: "bread", count: 3 }], held: [{ item: "bread", count: 10 }] } };
 const grantChest = { lentOpen: { list: [{ item: "bread", count: 2 }] } };
 
 test("chestLines says the ask and what the chests hold (none of it when they hold none), a grant and its stop, both one per line; nothing without facts", () => {
@@ -196,4 +196,57 @@ test("chestReplyFields reads yes or no only with an ask shown, stop only with a 
   assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: "maybe" }), {});
   assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: null }), {});
   assert.deepEqual(chestReplyFields({ chest: askedChest }, {}), {});
+});
+
+const offerFromBruno = { id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them" as const, postedAt: 1 };
+
+/** What I hold of each item with nothing promised, held or given away: free is what I carry. */
+const carrying = (bag: Record<string, number>) => (item: string): OfferHold => ({ bag: bag[item] ?? 0, given: 0, free: bag[item] ?? 0 });
+/** What I hold of each item, as `holdsOf` gives it: the hold per item, zero for an item not listed. */
+const holding = (holds: Record<string, OfferHold>) => (item: string): OfferHold => holds[item] ?? { bag: 0, given: 0, free: 0 };
+/** One item's hold: what I carry, what is free of it now, and what I already gave the speaker. */
+const hold = (bag: number, free: number, given = 0): OfferHold => ({ bag, given, free });
+const ANSWER = 'Put your answer in "trade": accept, decline, or propose your own. A yes in words alone agrees nothing.';
+const CANNOT_PAY = 'You cannot pay this now. Put your answer in "trade": decline, or propose your own. A yes in words alone agrees nothing.';
+const offerText = (youGive: string, last: string, first = "you"): string => `Bruno has offered you a trade that waits for your answer: they give 1 cooked_beef, you give ${youGive}, ${first} first. ${last}`;
+
+test("offerLine says what the speaker gives, what I give and who goes first", () => {
+  assert.equal(offerLine("Bruno", offerFromBruno, carrying({ cobblestone: 12 })), offerText("10 cobblestone (you carry 12)", ANSWER));
+  assert.equal(offerLine("Bruno", { ...offerFromBruno, first: "me" }, carrying({ cobblestone: 12 })), offerText("10 cobblestone (you carry 12)", ANSWER, "they"), "the proposer goes first when it says so");
+});
+
+test("offerLine says exactly enough as enough, and one short, none, or two items of which one is short, as not enough", () => {
+  assert.equal(offerLine("Bruno", offerFromBruno, carrying({ cobblestone: 10 })), offerText("10 cobblestone (you carry 10)", ANSWER), "exactly enough");
+  assert.equal(offerLine("Bruno", offerFromBruno, carrying({ cobblestone: 9 })), offerText("10 cobblestone (you carry 9, not enough)", CANNOT_PAY), "one short");
+  assert.equal(offerLine("Bruno", offerFromBruno, carrying({})), offerText("10 cobblestone (you carry 0, not enough)", CANNOT_PAY), "none");
+  const two = { ...offerFromBruno, get: [{ item: "bread", count: 2 }, { item: "cobblestone", count: 10 }] };
+  assert.equal(offerLine("Bruno", two, carrying({ bread: 2, cobblestone: 3 })), offerText("2 bread (you carry 2), 10 cobblestone (you carry 3, not enough)", CANNOT_PAY), "two items, one short");
+});
+
+test("offerLine says how much of what I carry is free when some is promised or held, and the free count decides enough", () => {
+  assert.equal(offerLine("Bruno", offerFromBruno, holding({ cobblestone: hold(25, 17) })), offerText("10 cobblestone (you carry 25, 17 of them free)", ANSWER), "enough, but not all free");
+  assert.equal(offerLine("Bruno", offerFromBruno, holding({ cobblestone: hold(12, 4) })), offerText("10 cobblestone (you carry 12, 4 of them free, not enough)", CANNOT_PAY), "short of the count by the free part");
+  assert.equal(offerLine("Bruno", offerFromBruno, holding({ cobblestone: hold(12, 10) })), offerText("10 cobblestone (you carry 12, 10 of them free)", ANSWER), "free exactly the count");
+  assert.equal(offerLine("Bruno", offerFromBruno, holding({ cobblestone: hold(12, 9) })), offerText("10 cobblestone (you carry 12, 9 of them free, not enough)", CANNOT_PAY), "free one below the count");
+});
+
+test("offerLine says what I already gave the speaker when the free count is above what I carry", () => {
+  assert.equal(offerLine("Bruno", offerFromBruno, holding({ cobblestone: hold(0, 10, 10) })), offerText("10 cobblestone (you carry 0, 10 already given)", ANSWER), "given counts as given, not as carried");
+});
+
+test("offerLine reads a free count below 0 as 0", () => {
+  assert.equal(offerLine("Bruno", offerFromBruno, holding({ cobblestone: hold(3, -2) })), offerText("10 cobblestone (you carry 3, 0 of them free, not enough)", CANNOT_PAY), "promised more than I carry");
+  assert.equal(offerLine("Bruno", offerFromBruno, holding({ cobblestone: hold(0, -2) })), offerText("10 cobblestone (you carry 0, not enough)", CANNOT_PAY), "nothing carried, promised more");
+});
+
+test("offerLine says nothing for a side with no entry", () => {
+  assert.equal(offerLine("Bruno", { ...offerFromBruno, give: [] }, carrying({ cobblestone: 0 })), `Bruno has offered you a trade that waits for your answer: they give nothing, you give 10 cobblestone (you carry 0, not enough), you first. ${CANNOT_PAY}`, "a gift to them");
+  assert.equal(offerLine("Bruno", { ...offerFromBruno, get: [] }, carrying({})), offerText("nothing", ANSWER, "they"), "a gift from them: they give first, no bracket, nothing is short");
+});
+
+test("who gives first: an offer's proposer view and a trade's own view map to the reader or the speaker", () => {
+  assert.equal(offerGiver({ ...offerFromBruno, first: "them" }), "you", "the proposer's 'them' is the reader");
+  assert.equal(offerGiver({ ...offerFromBruno, first: "me" }), "they", "the proposer's 'me' is the speaker");
+  assert.equal(tradeGiver("me"), "you", "a trade's 'me' is me, the reader");
+  assert.equal(tradeGiver("them"), "they", "a trade's 'them' is the partner");
 });

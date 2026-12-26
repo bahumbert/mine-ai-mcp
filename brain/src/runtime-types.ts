@@ -44,6 +44,8 @@ export interface AreaRequest {
 export interface PlotRequest {
   readonly kind: PlotKind;
   readonly centre: Position;
+  /** A home only: its 9 x 9 plot (the small first house), not the home's full side. */
+  readonly small?: true;
   /** Omitted: the bot's own. */
   readonly owner?: string;
   readonly label: string;
@@ -88,6 +90,8 @@ export type ForegroundState =
     readonly error: string | null;
     /** The action's whole `result` (e.g. `build_structure`'s `structure` audit), when the runtime returned one. */
     readonly result?: Readonly<Record<string, unknown>>;
+    /** The action's own checkpoint as it ended (`src/actions/checkpoint-schemas.ts`), when the runtime returned one. */
+    readonly checkpoint?: Readonly<Record<string, unknown>>;
   }
   | {
     readonly state: "refused";

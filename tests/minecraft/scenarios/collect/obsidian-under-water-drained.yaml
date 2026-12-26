@@ -1,10 +1,11 @@
 template: ../../templates/collect/single-action.yaml
 
-name: obsidian-under-water-refused
+name: obsidian-under-water-drained
 tags: [acceptance]
-description: Refuse an obsidian target with water flowing over it, even with an empty bucket
-  carried (the bot never mines under water, run 10). Nothing is broken, the bucket stays empty,
-  full health and no recorded death.
+description: Water flows over an obsidian target from a source beside it. The bot scoops the
+  source into its empty bucket and mines the block once dry (the bot never mines under water).
+  The same water turns the lava cell into a second obsidian block, so either one is a fair
+  target. Finish with the obsidian, the water bucket, full health and no recorded death.
 minecraft: { version: "1.21.4" }
 world:
   type: flat
@@ -16,6 +17,7 @@ geometry:
   - setblock: { block: obsidian, at: [2, -60, 0] }
   # The source flows onto the obsidian's top: the target is under water.
   - setblock: { block: water, at: [3, -59, 0] }
+  # The lava is what draws the flow across the obsidian: without it the water runs to the slab's edges.
   - setblock: { block: lava, at: [2, -60, 1] }
 players:
   - name: DrainMiner
@@ -26,15 +28,17 @@ params:
   input:
     block_name: obsidian
     count: 1
+    # Keeps a refusal short: without it a refused target sends the bot exploring.
+    max_distance: 16
     scaffold: false
-  expect: { status: failed, errorContains: "never mines under water" }
 
 goal:
   kind: all
   timeout: 90
   goals:
-    - { kind: blocksAt, block: obsidian, positions: [[2, -60, 0]] }
-    - { kind: hasItem, who: DrainMiner, item: bucket, count: 1 }
-    # No `survive`: the refusal ends the run within a second; full health below rules out a death.
+    - { kind: hasItem, who: DrainMiner, item: obsidian, count: 1 }
+    # The bucket is filled only by the drain before the swing: a break that skips it leaves the bucket empty.
+    - { kind: hasItem, who: DrainMiner, item: water_bucket, count: 1 }
+    - { kind: survive, who: DrainMiner, seconds: 1 }
     - { kind: completion, who: DrainMiner }
     - { kind: health, who: DrainMiner, health: 20 }

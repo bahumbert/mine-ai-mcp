@@ -6,13 +6,18 @@ import { settle } from "#src/actions/collect-block/collect-block.ts";
 import type { MineResult } from "#src/navigation/processes/mining/mine-process.ts";
 import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
 import { harvestToolsOf } from "#src/world/block-kind.ts";
+import { stepSchema } from "../actions.ts";
 import { Body } from "../body.ts";
+import { buildStepIn } from "../carried-now-note.ts";
 import type { NameFacts } from "../gathering/mob-source.ts";
-import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
+import { planTemplate } from "../building/plan.ts";
+import { TEMPLATES, templateFor, templateOfHouse, type Template } from "../building/templates.ts";
+import type { KnownPlace } from "../mind.ts";
 import { type SkillContext } from "../skills.ts";
 import { neededItems } from "../inventory-room.ts";
 import { BodyDown, type BotSnapshot } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+import { UNKNOWN_BOX_KIND } from "../testing-block-facts.ts";
 
 /**
  * A word's facts as the runtime answers them on 1.21.4: copied from the answers measured by
@@ -68,6 +73,9 @@ export function caveFetchRuntime(farther: boolean): FakeRuntime {
 export function builds(runtime: FakeRuntime) {
   return runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string; facing?: string }[]; remove_wrong_blocks: boolean });
 }
+
+/** The step a refusal or a stop tells the model to repeat, as the model would send it. */
+export const repeatedStep = (detail: string) => stepSchema.parse(JSON.parse(buildStepIn(detail) ?? `"no step in: ${detail}"`));
 
 /** A flat world (dirt up to y 63), the bot and Tom at 0.5 64 0.5 with a shovel: every 33 x 33 zone around Tom is level until a test adds a block. */
 export function levelingWorld(inventory: readonly { name: string; count: number }[] = [{ name: "wooden_shovel", count: 1 }]): FakeRuntime {
@@ -146,6 +154,34 @@ export const owing = (item: string, count: number, partner = "Ayla", tradeId = "
 export const count = (runtime: FakeRuntime, item: string) => runtime.snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
 
 export const bodyDownError = () => new BodyDown({ at: new Date(Date.now() + 30_000).toISOString(), attempt: 2, of: 6 }, new Error("[RUNTIME_UNRESPONSIVE] Runtime event-loop heartbeat absent"));
+
+/**
+ * A temporary house stands in the fake's world, as the build left it: every planned block, its temporary parts in their
+ * temporary blocks. A swap sends the cells whose world block is not the target and not air (spec D3), so a house with no
+ * blocks in the world has nothing to swap; a part sent with a block neither standing nor carried fails the build call, as in
+ * the game. A house no template of the registry knows any more stands nothing.
+ */
+export function standsAsTemporary(runtime: FakeRuntime, house: NonNullable<KnownPlace["house"]>): void {
+  const template = templateOfHouse(house);
+  if (template === undefined) return;
+  const plan = planTemplate(template, { door: house.door, facing: house.facing }, house.materials, house.shapes ?? {}, house.plainRoles ?? []);
+  for (const cell of plan.cells) runtime.world.set(`${cell.x},${cell.y},${cell.z}`, cell.block);
+}
+
+/** A box read from more than 160 blocks away answers as the runtime does for chunks not loaded: every cell "unloaded", its kind unknown (`view-blocks.ts`). */
+export function unloadedWhenFar(runtime: FakeRuntime): void {
+  const read = runtime.blocksIn.bind(runtime);
+  runtime.blocksIn = async (min, max) => {
+    const area = await read(min, max);
+    if (Math.abs(runtime.snapshot.position.x - min.x) <= 160) return area;
+    return { blocks: new Map([...area.blocks.keys()].map((cell) => [cell, "unloaded"])), kinds: { unloaded: UNKNOWN_BOX_KIND } };
+  };
+}
+
+/** Puts the bot 400 blocks from the house, with `inventory`. */
+export function farAway(runtime: FakeRuntime, inventory = runtime.snapshot.inventory): void {
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 400.5, y: 64, z: 0.5 }, inventory };
+}
 
 /** An own area of the house `label` around `door`, as the runtime keeps it across a restart. */
 export function ownAreaAround(runtime: FakeRuntime, regionId: number, label: string, door: { x: number; y: number; z: number }): void {

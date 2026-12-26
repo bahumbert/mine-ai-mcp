@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { areaKey, type BlockArea, type BlockKind, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { SEARCH_RADIUS, coverOver, describeNoSpot, entryOf, isInHole, isInShaft,pocketCells, roofBlock, shelterBox, shelterSpots, spotCells, type BedDirection, type ShelterSpot, type SpotReason } from "./spot.ts";
+import { SEARCH_RADIUS, closedCell, coverOver, describeNoSpot, entryOf, feetCell, isInHole, isInShaft, pocketCells, roofBlock, shelterBox, shelterSpots, spotCells, type BedDirection, type ShelterSpot, type SpotReason } from "./spot.ts";
 
 const solid = (hardness: number | null, extra: Partial<BlockKind> = {}): BlockKind =>
   ({ tool: null, solid: true, fullCube: true, harvest: null, hardness, fluid: false, known: true, tags: [], ...extra });
@@ -462,4 +462,58 @@ test("isInShaft: the column, under the surface cell, less than a block under the
     [1, 0.5, 63, 0.5, true], [1, 0.5, 62, 0.5, false],
   ];
   for (const [depth, x, y, z, inside] of cases) assert.equal(isInShaft({ x, y, z }, surface, depth), inside, `depth ${depth} at ${x} ${y} ${z}`);
+});
+
+// A closed-cell read at the feet cell 0 64 0: air there and one above, stone walls beside both (the test's `edits` replace
+// cells; a cell the test does not give is not read, so it is unknown).
+type Edit = readonly [number, number, number, string];
+const SIDES_OF_CELL: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+function pit(edits: readonly Edit[] = []): BlockArea {
+  const blocks = new Map<string, string>([[areaKey(0, 64, 0), "air"], [areaKey(0, 65, 0), "air"]]);
+  for (const y of [64, 65]) for (const [dx, dz] of SIDES_OF_CELL) blocks.set(areaKey(dx, y, dz), "stone");
+  for (const [x, y, z, name] of edits) blocks.set(areaKey(x, y, z), name);
+  return { blocks, kinds: { ...KINDS, oak_stairs: solid(2, { fullCube: false }) } };
+}
+const AT_FEET = { x: 0.5, y: 64, z: 0.5 };
+const OPEN_TOP: readonly Edit[] = [[0, 66, 0, "air"], [1, 66, 0, "air"], [-1, 66, 0, "air"], [0, 66, 1, "air"], [0, 66, -1, "air"]];
+
+test("feetCell is floor of y plus one eighth: a bot on a path block stands in the cell above it", () => {
+  assert.deepEqual(feetCell({ x: 0.5, y: 63.9375, z: 0.5 }), { x: 0, y: 64, z: 0 });
+  assert.deepEqual(feetCell({ x: -0.5, y: 64, z: -0.01 }), { x: -1, y: 64, z: -1 });
+  assert.deepEqual(feetCell({ x: 0.5, y: 63.8, z: 0.5 }), { x: 0, y: 63, z: 0 });
+});
+
+test("a closed cell with a solid cap over its head is capped and reports its feet cell", () => {
+  const found = closedCell(pit([[0, 66, 0, "stone"]]), AT_FEET);
+  assert.deepEqual(found, { cell: { x: 0, y: 64, z: 0 }, capped: true, support: null });
+});
+
+test("a slab over the head does not cap a cell (it is not a full cube)", () => {
+  assert.equal(closedCell(pit([[0, 66, 0, "oak_slab"]]), AT_FEET)?.capped, false);
+});
+
+test("an open top with a solid neighbour at the top height has that neighbour as its support, with the face that looks back", () => {
+  const found = closedCell(pit([...OPEN_TOP, [1, 66, 0, "stone"]]), AT_FEET);
+  assert.deepEqual(found, { cell: { x: 0, y: 64, z: 0 }, capped: false, support: { support: { x: 1, y: 66, z: 0 }, face: "west" } });
+});
+
+test("an open top with no solid neighbour at the top height has no support", () => {
+  assert.deepEqual(closedCell(pit(OPEN_TOP), AT_FEET), { cell: { x: 0, y: 64, z: 0 }, capped: false, support: null });
+});
+
+for (const [what, edit, at] of [
+  ["one side open at feet height", [1, 64, 0, "air"], AT_FEET],
+  ["one side open at head height", [0, 65, 1, "air"], AT_FEET],
+  ["a stair-shaped block as a side (no wall)", [-1, 64, 0, "oak_stairs"], AT_FEET],
+  ["water in the feet cell", [0, 64, 0, "water"], AT_FEET],
+  ["an unloaded head cell, never read as open,", [0, 65, 0, "unloaded"], AT_FEET],
+  ["a bot standing half a block up, in a slab's cell,", [0, 64, 0, "oak_slab"], { x: 0.5, y: 64.5, z: 0.5 }],
+] as const) {
+  test(`${what} is no closed cell`, () => {
+    assert.equal(closedCell(pit([edit]), at), null);
+  });
+}
+
+test("a bot on a path block (feet 0.9375 up from the block below) reads the closed cell above the path", () => {
+  assert.deepEqual(closedCell(pit([[0, 66, 0, "stone"]]), { x: 0.5, y: 63.9375, z: 0.5 })?.cell, { x: 0, y: 64, z: 0 });
 });

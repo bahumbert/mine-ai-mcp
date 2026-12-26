@@ -2,8 +2,11 @@
 // Task 12c, spec D6): the goal prompt, the objective it picks, the first work call, and a mined block had by its drop.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { ownSmallHouse } from "../building/house-facts.ts";
+import { memoryNote } from "../memory.ts";
+import type { HomeRecord } from "../mind.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
+import type { TradeAsks } from "../relations/trading.ts";
 import { FakeRuntime, until } from "../testing.ts";
 import { agentFor, others, say, steveAt, talkOptions } from "./agent-fixtures.test.ts";
 
@@ -11,9 +14,19 @@ import { agentFor, others, say, steveAt, talkOptions } from "./agent-fixtures.te
 const OFFER = `"Bo" has a house near: you can ask them for items`;
 const USAGE = `"skill":"ask_chest"`;
 
-/** Ayla and Bo on one chest board, Bo's claimed house two blocks off; Ayla has no house, so its house materials are lacked. */
-function nearBosHouse(t: TestContext, persona: { readonly goal?: string; readonly style?: string } = {}) {
+/** Ayla's small home 40 blocks off, its door not hung yet: what a standing house lacks is its door (`houseMaterials`; with no home standing nothing is lacked by name, a small home takes any full blocks). */
+const DOORLESS_HOME: HomeRecord = {
+  name: "your small home", door: { x: -40, y: 64, z: 0 }, facing: "north", dimension: "overworld", min: { x: -42, y: 63, z: 0 }, max: { x: -38, y: 67, z: 4 },
+  house: { template: "small-home-europe", family: "europe", door: { x: -40, y: 64, z: 0 }, facing: "north", materials: { wall: "dirt" }, starter: true, dimension: "overworld" },
+};
+
+/**
+ * Ayla and Bo on one chest board, Bo's claimed house two blocks off. `homed` (the default): Ayla's small home has no door
+ * yet, so its house materials are lacked; false: she has no house.
+ */
+function nearBosHouse(t: TestContext, persona: { readonly goal?: string; readonly style?: string } = {}, homed = true) {
   const runtime = new FakeRuntime();
+  if (homed) runtime.notes = [memoryNote({ kind: "home", home: DOORLESS_HOME })];
   const query = runtime.queryBotData.bind(runtime);
   runtime.queryBotData = async (sql) => (sql.includes("FROM observed_claims") ? [["Bo", "structure", 1, 63, -1, 3, 66, 1, 2, 64, 0, "2026-12-23T10:00:00.000Z"]] : query(sql));
   runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Bo", position: { x: 2, y: 64, z: 0 } }] };
@@ -40,10 +53,11 @@ test("a goal picked from the offer of a house gets the offer and the ask_chest l
 });
 
 test("a goal of asking for materials partly carried still gets the offer and the ask_chest line in its first work call", async (t) => {
-  const h = nearBosHouse(t, GOAL);
-  const bill = ownSmallHouse("medieval", h.runtime.snapshot.position)?.bill ?? [];
-  // Some of each material carried, less than the house needs: the goal call still says each is lacked.
-  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: bill.map(({ item }) => ({ name: item, count: 1 })) };
+  // No house: nothing is lacked for one by name (main's small homes), so the lack is the needs list's, 4 planks wanted.
+  const h = nearBosHouse(t, GOAL, false);
+  (h.agent as unknown as { asks: TradeAsks }).asks.needs.set([{ item: "oak_planks", count: 4 }], monotonicNow());
+  // Some of the material carried, less than is needed: the goal call still says it is lacked.
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "oak_planks", count: 1 }] };
   h.planner.reply({ objective: "Ask Bo for planks from their chest", for: "building" });
   h.action.reply({ give_up: "enough" });
   await until(() => h.action.requests.length >= 1, 5_000);

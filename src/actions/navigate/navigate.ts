@@ -22,14 +22,16 @@ import { asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/
 import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
 import { hasItemFamily } from "../../world/item-families.js";
+import { afloatAfterRoute, afloatArrivalAt } from "./afloat-arrival.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
-import { regionsOpenedBy, requestMovementOptions, retryAfterNoPath, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
+import { recordingHeldRoutes, regionsOpenedBy, requestMovementOptions, retryAfterNoPath, withHeldMark, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
-import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
+import { describeRefusedDrop } from "./describe-escape.js";
+import { describeRouteEvidence, noteRouteEvidence } from "./route-evidence.js";
 import { destinationGoal } from "./destination-goal.js";
 import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
-import { scaffoldFallbackFor } from "./keep-items.js";
+import { logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, takeWalkBaseline, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
@@ -123,7 +125,7 @@ export async function navigate(
 ): Promise<NavigateResult> {
   const lifetime = new AbortController();
   try {
-    return settleToolsLost(bot, await beginNavigate(bot, request, dependencies, lifetime.signal)(context), toolLossObservers.get(lifetime.signal) ?? null);
+    return settleToolsLost(bot, withHeldMark(await beginNavigate(bot, request, dependencies, lifetime.signal)(context), lifetime.signal), toolLossObservers.get(lifetime.signal) ?? null);
   } finally {
     lifetime.abort("Navigation request settled.");
   }
@@ -202,7 +204,7 @@ function startLeg(
   const leg: NavigateLeg = {
     bot,
     request,
-    dependencies: { ...dependencies, navigate: recordingFarmlandLandings(dependencies.navigate, lifetime) },
+    dependencies: { ...dependencies, navigate: recordingFarmlandLandings(recordingHeldRoutes(dependencies.navigate, lifetime), lifetime) },
     lifetime,
     crossings: options.crossings ?? 0,
     climbed: options.climbed ?? false,
@@ -296,11 +298,11 @@ async function navigateLeg(leg: NavigateLeg, context: ActionContext): Promise<Na
 }
 
 async function navigateLegBody(leg: NavigateLeg, context: ActionContext): Promise<NavigateResult> {
-  const fromSeat = await withoutWalkWindow(leg, () => startFromSeat(leg.bot, leg.request, context.signal, (water) =>
+  const beforeRoute = afloatArrivalAt(leg.bot, leg.request, () => legEvidence(leg)) ?? await withoutWalkWindow(leg, () => startFromSeat(leg.bot, leg.request, context.signal, (water) =>
     crossByBoatFromHere(leg, { status: "failed", error: navigateOutcomes.deepWater(leg.request, water.start, water.length), navigation: legEvidence(leg) }, water, context)));
-  if (fromSeat !== null) return fromSeat;
+  if (beforeRoute !== null) return beforeRoute;
   const land = await withoutWalkWindow(leg, () => swimToLandFirst(leg, context));
-  const result = await routeToDestination(leg, context);
+  const result = afloatAfterRoute(leg.bot, leg.request, await routeToDestination(leg, context));
   if (land.kind === "none") return result;
   const navigation = { ...result.navigation, start: leg.start, elapsedMs: result.navigation.elapsedMs + land.elapsedMs };
   const before = land.kind === "reached"
@@ -402,7 +404,7 @@ async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: nu
     // A lost tool no longer stops the route (main's `settleToolsLost` reports it once the leg settles).
     const stopSignal = AbortSignal.any([...(swim ? [swim.signal] : []), walkWindowOf(leg).signal]);
     const attempt: RouteAttempt = (to, options) => attemptRoute(leg, to, context, stopSignal, options);
-    const route = await retryAfterNoPath(leg, await attempt(goal, { scaffoldFallback: false }), attempt, goal);
+    const route = await retryAfterNoPath(leg, await attempt(goal, { scaffoldFallback: false, logsStepFollows: true }), attempt, goal);
     return { kind: "routed", route, swim };
   } catch (cause) {
     leg.elapsedMs += elapsedSince(startedAt);
@@ -421,7 +423,7 @@ function attemptRoute(
   goal: Goal,
   context: ActionContext,
   stopSignal: AbortSignal | undefined,
-  { scaffoldFallback, movements }: Parameters<RouteAttempt>[1],
+  { scaffoldFallback, movements, logsStepFollows }: Parameters<RouteAttempt>[1],
 ): Promise<NavigationResult> {
   const { bot, request, dependencies, toolLoss } = leg;
   return dependencies.navigate({
@@ -430,7 +432,7 @@ function attemptRoute(
     signal: context.signal, reportOpenDoorway: true,
     ...(stopSignal && { stopSignal }),
     ...(!scaffoldFallback && request.scaffold
-      && { hurtingDropRetry: () => scaffoldFallbackFor(bot, request) === null }),
+      && { hurtingDropRetry: ({ held }: { readonly held: boolean }) => scaffoldFallbackFor(bot, request) === null && !(logsStepFollows && held && logsStepFor(bot, request) !== null) }),
     ...(toolLoss && { onToolSelected: toolLoss.select }),
   });
 }
@@ -448,8 +450,7 @@ async function judgeRoute(
   if (evidence.endDimension !== evidence.startDimension) {
     return { status: "failed", error: navigateOutcomes.dimensionChanged(evidence.startDimension, evidence.endDimension), navigation: evidence };
   }
-  if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
-  if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
+  noteRouteEvidence(evidence, route);
   const swum = swim?.exceeded();
   if (swum && route.status === "stopped") {
     return { status: "failed", error: navigateOutcomes.deepWater(request, swum.start, swum.blocks), navigation: evidence };
@@ -598,9 +599,8 @@ export function formatNavigateResult(result: NavigateResult): string {
     `- Target: \`${navigation.target.x}, ${navigation.target.y ?? "ground"}, ${navigation.target.z}\``,
     `- Start: \`${navigation.start.x.toFixed(2)}, ${navigation.start.y.toFixed(2)}, ${navigation.start.z.toFixed(2)}\``,
     `- End: \`${navigation.end.x.toFixed(2)}, ${navigation.end.y.toFixed(2)}, ${navigation.end.z.toFixed(2)}\``,
-    ...(navigation.afloat ? ["- Arrived, afloat in its boat at " + Math.round(navigation.end.x) + " " + Math.round(navigation.end.z)] : []),
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
-    ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length || navigation.farmlandLandings ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops, navigation.farmlandLandings)] : []),
+    ...describeRouteEvidence(navigation),
     ...describeToolsLost(navigation.toolsLost),
     ...(navigation.landLeg ? [`- Swam to land first: \`${navigation.landLeg.x}, ${navigation.landLeg.y}, ${navigation.landLeg.z}\``] : []),
     ...(navigation.regionsOpened ?? []).map((region) => `- Shut in: ${navigateOutcomes.regionOpened(describeOpenedRegion(region))}`),
@@ -639,7 +639,7 @@ export function createNavigateAction(
     parse: parseNavigateRequest,
     begin: (request, lifetime, observe) => {
       const run = beginNavigate(bot, request, { ...dependencies, events: navigation }, lifetime, { observe });
-      return async (context) => settleToolsLost(bot, await run(context), toolLossObservers.get(lifetime) ?? null);
+      return async (context) => settleToolsLost(bot, withHeldMark(await run(context), lifetime), toolLossObservers.get(lifetime) ?? null);
     },
   });
 }

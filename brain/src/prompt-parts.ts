@@ -16,7 +16,7 @@ import type { BreedFood } from "./agent/game-facts.ts";
 import { penBillText } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { describeActivity } from "./activities.ts";
-import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type StepRecord, type WorkInput } from "./mind.ts";
+import { MAX_STEP_FAILURES, PROMPT_STEPS, stepDetailWithHint, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, shownAt, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
@@ -237,9 +237,9 @@ export function historyPart(history: readonly ChatLine[]): PromptPart {
 
 /** Steps as a prompt numbers them, from 1; each detail cut to `detailChars`, the last two never. */
 export function describeStepLines(shown: readonly StepRecord[], detailChars: number): string[] {
-  return shown.map(({ step, outcome, detail }, index) => {
-    const whole = index >= shown.length - WHOLE_DETAIL_STEPS;
-    return `${index + 1}. ${step} -> ${outcome}: ${whole ? detail : cut(detail, detailChars)}`;
+  return shown.map((record, index) => {
+    const detail = stepDetailWithHint(record);
+    return `${index + 1}. ${record.step} -> ${record.outcome}: ${index >= shown.length - WHOLE_DETAIL_STEPS ? detail : cut(detail, detailChars)}`;
   });
 }
 

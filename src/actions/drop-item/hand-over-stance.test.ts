@@ -1,5 +1,5 @@
 // Where a giver may stand to hand an item over: within reach in the plane and on a floor the toss can reach the recipient's
-// from (measured in Mine Labs, scenarios `drop/toss-to-ledge-*`, facts/relations.md "Hand-over stance").
+// from (measured in Mine Labs, scenarios `drop/toss-to-ledge-*`, facts/relations-hand-off-2026-11.md "Hand-over stance").
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GIVER_HIGHER_MAX, HANDOVER_RANGE, heightBetweenText, heightBlocksStance, inHandOverStance, RECIPIENT_HIGHER_MAX } from "./hand-over-stance.js";

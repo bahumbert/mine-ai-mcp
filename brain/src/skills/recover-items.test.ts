@@ -41,6 +41,17 @@ test("recover_items makes one death-recovery call and preserves success counts o
   }
 });
 
+// RF4b #2 (review r4 #2): a failed trip that began in water and ends on dry land says where it started is in water, no walk back.
+test("recover_items begun in water that fails on dry land says where the walk started is in water, and sends no walk back", async () => {
+  const runtime = new FakeRuntime();
+  runtime.waterCells.add("0,64,0");
+  runtime.failNext.pick_up_items = { error: "[RECOVERY_SITE_UNREACHABLE] No route to the death site.", effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 60.5, y: 64, z: 0.5 } }; } };
+  const result = await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.ok(result.detail.endsWith("; stayed on dry land: where the walk started is in water"), result.detail);
+  assert.doesNotMatch(result.detail, /walks back/u);
+});
+
 test("recover_items keeps runtime failures and does not invent gains when pickup evidence is absent", async () => {
   for (const error of [
     "[DEATH_ITEMS_NOT_SEEN] No dropped item is seen after arriving.",

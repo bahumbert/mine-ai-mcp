@@ -1,28 +1,17 @@
 // Shelter progress, roofing and the bounded return and climb after an interruption.
 import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome, Body } from "../body.ts";
-import { heldKinds, type OwedItem } from "../relations/items.ts";
+import type { OwedItem } from "../relations/items.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
-import type { SkillResult } from "../skills.ts";
-import { DEPTH, isInHole, isInPocket, isInShaft, roofBlock, type ShelterSpot } from "./spot.ts";
+import type { SkillContext, SkillResult } from "../skills.ts";
+import { closedAt, holdIfClosed } from "./closed-cell.ts";
+import { carriedRoof, cellOf, MAX_RESUMES, stopped, timingsOf, type ShelterTimings } from "./flow-basics.ts";
+import { DEPTH, isInHole, isInPocket, isInShaft, type ShelterSpot } from "./spot.ts";
 
-/** How often she looks at the sky while waiting. */
-const WAIT_SLICE_MS = 15_000;
-const MAX_RESUMES = 4;
+export { cellOf, stopped, timingsOf, type ShelterTimings };
+
 // Unmeasured against evade distances; the live shelter run records them (plan T6).
 const RETURN_RADIUS = 8;
-/** The longest wait for the status to show her landed after a dig (a lagging client shows the fall late), and how often it is read. */
-const LANDING_MS = 3_000;
-const LANDING_POLL_MS = 100;
-
-export interface ShelterTimings {
-  /** The longest wait, on the monotonic clock, for the status to show her one cell lower after a dig. */
-  readonly landingMs: number;
-  readonly landingPollMs: number;
-  /** How often she looks at the sky (and at where she is) while waiting. */
-  readonly waitSliceMs: number;
-  readonly minuteMs: number;
-}
 
 /** The hole as the memory and the monitor know it: the surface cell it is dug from, how deep, and whether it is roofed. */
 export interface ShelterHole {
@@ -44,8 +33,14 @@ export interface ShelterContext {
   readonly needed?: ReadonlySet<string>;
   /** My side of the agreed trades not yet given: a kind an open trade owes whole is never the roof (the caller passes `SkillContext.owed`). */
   readonly owed?: () => readonly OwedItem[];
+  /** Told what her own dug doorway gives back (the caller passes `SkillContext.dugBack`). */
+  readonly dugBack?: SkillContext["dugBack"];
+  /** The small home's shut-in found a door in the doorway: the home is hung, to be written so. */
+  readonly onDoorFound?: () => void;
   /** Called while she waits, so a watchdog sees the step is alive (plan T3b). */
   readonly alive?: () => void;
+  /** Called when she holds the closed cell she stands in (`holdIfClosed`): the caller words the result as a stay, not a dig. */
+  readonly onStayed?: () => void;
   /** Called with the hole at each depth the dig reaches, and as it is roofed or left open: once per depth, never a second time. */
   readonly onHole?: (hole: ShelterHole) => void;
   /** The waits' lengths; a test seam, the constants by default. */
@@ -56,7 +51,8 @@ export interface ShelterContext {
   readonly shelterPhase?: (on: boolean) => void;
 }
 
-export type ShelterAct = (tool: "navigate" | "raw_action" | "sleep", input: Record<string, unknown>) => Promise<ActOutcome>;
+/** `heldInstead`: asked before a busy body's call is sent again; true drops it, the busy refusal returned (`retryBusy`). */
+export type ShelterAct = (tool: "navigate" | "raw_action" | "sleep" | "pick_up_items" | "equip", input: Record<string, unknown>, heldInstead?: () => Promise<boolean>) => Promise<ActOutcome>;
 /** Whether the runtime refused because a reflex still holds the body. */
 export const isBusy = (outcome: ActOutcome) => outcome.status === "refused" && outcome.code === "ACTION_BUSY";
 
@@ -75,13 +71,6 @@ export interface Roof {
 
 /** The roof of a hole where none was tried. */
 export const NOT_PLACED: Roof = { block: null, placed: false, words: "in an open hole (the roof was not placed)" };
-
-/** Shelter waits with the caller's timing overrides. */
-export const timingsOf = (context: ShelterContext): ShelterTimings => ({ landingMs: LANDING_MS, landingPollMs: LANDING_POLL_MS, waitSliceMs: WAIT_SLICE_MS, minuteMs: 60_000, ...context.timings });
-
-export const stopped: SkillResult = { status: "stopped" };
-/** Whole block coordinates for the model's next action. */
-export const cellOf = ({ x, y, z }: Position) => `${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}`;
 
 /** What the model can do from inside the hole. */
 const leaveHint = (spot: ShelterSpot) => `go_to a spot on the surface nearby (${spot.x} ${spot.y} ${spot.z}) to get out`;
@@ -110,6 +99,8 @@ export interface ShelterProgress {
   readonly causes: string[];
   /** The depth last told to the memory through `onHole` for this spot; a hole is told once per depth. */
   reported?: number;
+  /** The minutes waited so far in the shelter, the closed-cell hold's included (`holdIfClosed`). */
+  waitedMs?: number;
 }
 
 /** Her feet stand in the hole's column, from its floor up to the surface cell: in the hole or on its roof (not one column aside). */
@@ -121,9 +112,7 @@ function inHoleColumn(position: Position, spot: ShelterSpot, depth: number): boo
 async function roofHole(context: ShelterContext, act: ShelterAct, spot: ShelterSpot, dug: { readonly depth: number; readonly landed: boolean }): Promise<Roof> {
   const open = (why: string): Roof => ({ block: null, placed: false, words: `in an open hole (${why})` });
   if (dug.depth < DEPTH || !dug.landed) return open("the roof was not placed");
-  const { inventory } = await context.runtime.status();
-  const kinds = await context.runtime.blockKinds(inventory.map((stack) => stack.name));
-  const block = roofBlock(inventory, kinds, new Set([...(context.needed ?? []), ...heldKinds(context.owed?.() ?? [], inventory)]));
+  const block = await carriedRoof(context);
   if (block === null) return open("no carried block that stays put");
   const { support, face } = spot;
   const placed = await act("raw_action", { operation: "place", block_name: block, x: support.x, y: support.y, z: support.z, face });
@@ -149,7 +138,7 @@ async function climbOut(context: ShelterContext, act: ShelterAct, hole: Hole, ro
 
 /** Retry a busy body without treating the refusal as an interruption. */
 export function retryBusy(context: ShelterContext, act: ShelterAct): ShelterAct {
-  return async (tool, input) => {
+  return async (tool, input, heldInstead) => {
     for (;;) {
       if (context.signal.aborted) return { status: "cancelled", error: "stopped", code: null, preempted: false };
       const result = await act(tool, input);
@@ -158,34 +147,83 @@ export function retryBusy(context: ShelterContext, act: ShelterAct): ShelterAct 
       context.alive?.();
       await sleepMs(timingsOf(context).waitSliceMs, context.signal).catch(() => undefined);
       if (await context.dayCame()) return result;
+      // The reflex that held the body may have closed a shell around her (its hide): the caller takes over, no resend.
+      if (await heldInstead?.()) return result;
     }
   };
 }
 
+/**
+ * Her feet are where her shelter dug: the shaft down to the depth reached (or to the cells already open, when deeper), or
+ * the bed pocket. Narrower than `isInHole`, which takes any depth under the surface cell.
+ */
+export function inDugShaft(position: Position, spot: ShelterSpot, depth: number): boolean {
+  return isInShaft(position, spot, Math.max(depth, spot.dug)) || isInPocket(position, spot);
+}
+
+/**
+ * She stands in a closed cell that is not of her hole as dug (a reflex's hide under it): it is the shelter now, so no dig
+ * or walk may open it.
+ */
+export async function heldBelow(context: ShelterContext, spot: ShelterSpot, depth: number): Promise<boolean> {
+  const { position } = await context.runtime.status();
+  return !inDugShaft(position, spot, depth) && await closedAt(context.runtime, position) !== null;
+}
+
+/** The hold at a return, asked again after each change from where she is then; never from her hole as dug. */
+async function holdAwayFromHole(context: ShelterContext, act: ShelterAct, state: ShelterProgress): Promise<SkillResult | null> {
+  for (;;) {
+    if (inDugShaft((await context.runtime.status()).position, state.spot, state.depth)) return null;
+    const held = await holdIfClosed(context, act, state);
+    if (held !== "changed") return held;
+  }
+}
+
 type ResumeResult = "returned" | "search" | "end" | SkillResult;
+
+/** What to do once the resumes are spent, from where she is: out of the hole, stay in a walled cell, else dig elsewhere. */
+async function giveUpHint(context: ShelterContext, spot: ShelterSpot, position: Position, depth: number): Promise<string> {
+  if (inDugShaft(position, spot, depth)) return leaveHint(spot);
+  if (await closedAt(context.runtime, position) !== null) return "you are in a walled cell here: call dig_shelter again, do not walk out";
+  return isInHole(position, spot) ? leaveHint(spot) : "go_to another place and dig in there";
+}
+
+/** One way back after an interruption: a closed cell held elsewhere, a new search from too far, or the walk to the floor reached. */
+async function returnToHole(context: ShelterContext, act: ShelterAct, state: ShelterProgress): Promise<ResumeResult | { readonly failed: string }> {
+  const hold: { result: SkillResult | null } = { result: null };
+  const isHeld = async () => (hold.result = await holdAwayFromHole(context, act, state)) !== null;
+  if (await isHeld()) return hold.result!;
+  const { position } = await context.runtime.status();
+  const { spot, depth } = state;
+  if (Math.hypot(position.x - (spot.x + 0.5), position.y - spot.y, position.z - (spot.z + 0.5)) > RETURN_RADIUS) return "search";
+  const target = { x: spot.x, y: spot.y - depth, z: spot.z, range: 0 };
+  if (Math.floor(position.x) === target.x && Math.floor(position.y) === target.y && Math.floor(position.z) === target.z) return "returned";
+  if (context.signal.aborted) return stopped;
+  const walk = inHoleColumn(position, spot, depth) ? OWN_PLOTS_OPEN : holeWalkField(position, spot);
+  // A busy walk is not sent again after a hold that ended the shelter or saw her moved: distance and field are read anew.
+  const causes = state.causes.length;
+  const moved = await act("navigate", { ...target, ...walk }, async () => await isHeld() || state.causes.length > causes);
+  if (context.signal.aborted) return stopped;
+  if (hold.result !== null) return hold.result;
+  if (state.causes.length > causes) return returnToHole(context, act, state);
+  return moved.status === "succeeded" ? "returned" : { failed: moved.error ?? moved.status };
+}
 
 /** Count interruptions, return to the reached floor, or search again after a distant displacement. */
 export async function resumeShelter(context: ShelterContext, act: ShelterAct, state: ShelterProgress, cause: string, what: string): Promise<ResumeResult> {
   for (;;) {
     if (context.signal.aborted) return stopped;
-    const { position } = await context.runtime.status();
     if (state.causes.length >= MAX_RESUMES) {
-      const hint = isInHole(position, state.spot) ? `; ${leaveHint(state.spot)}` : "; go_to another place and dig in there";
-      return { status: "failed", detail: `${what}: ${cause}; gave up after ${MAX_RESUMES} resumes; now at ${cellOf(position)}${hint}` };
+      const { position } = await context.runtime.status();
+      const hint = await giveUpHint(context, state.spot, position, state.depth);
+      return { status: "failed", detail: `${what}: ${cause}; gave up after ${MAX_RESUMES} resumes; now at ${cellOf(position)}; ${hint}` };
     }
     state.causes.push(cause.slice(0, 80));
     if (await context.dayCame()) return "end";
-    const { spot, depth } = state;
-    if (Math.hypot(position.x - (spot.x + 0.5), position.y - spot.y, position.z - (spot.z + 0.5)) > RETURN_RADIUS) return "search";
-    const target = { x: spot.x, y: spot.y - depth, z: spot.z, range: 0 };
-    if (Math.floor(position.x) === target.x && Math.floor(position.y) === target.y && Math.floor(position.z) === target.z) return "returned";
-    if (context.signal.aborted) return stopped;
-    const walk = inHoleColumn(position, spot, depth) ? OWN_PLOTS_OPEN : holeWalkField(position, spot);
-    const moved = await act("navigate", { ...target, ...walk });
-    if (context.signal.aborted) return stopped;
-    if (moved.status === "succeeded") return "returned";
+    const next = await returnToHole(context, act, state);
+    if (typeof next === "string" || !("failed" in next)) return next;
     if (await context.dayCame()) return "end";
-    what = "could not return to the hole"; cause = moved.error ?? moved.status;
+    what = "could not return to the hole"; cause = next.failed;
   }
 }
 
@@ -208,10 +246,13 @@ export async function roofFromFloor(context: ShelterContext, act: ShelterAct, st
   const unchanged = state.roof ?? NOT_PLACED;
   if (state.roof?.placed === true || state.depth < DEPTH) return unchanged;
   if (context.signal.aborted || await context.dayCame()) return unchanged;
+  // Held in a closed cell under the hole: no walk back up to its floor, sent once or again after a busy body.
+  const isHeld = () => heldBelow(context, state.spot, state.depth);
+  if (await isHeld()) return unchanged;
   const floor = { x: state.spot.x, y: state.spot.y - state.depth, z: state.spot.z };
   const isOnFloor = async () => cellOf((await context.runtime.status()).position) === cellOf(floor);
   if (!await isOnFloor()) {
-    const moved = await act("navigate", { ...floor, range: 0 });
+    const moved = await act("navigate", { ...floor, range: 0 }, isHeld);
     if (moved.status !== "succeeded" || !await isOnFloor()) return unchanged;
   }
   state.landed = true;

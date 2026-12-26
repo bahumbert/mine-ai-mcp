@@ -54,6 +54,22 @@ test("a withdrawal of three stacks cut off after the first asks only for the oth
   assert.equal(scenery.container.closed, true);
 });
 
+for (const { operation, contents, carried, clicks, left } of [
+  { operation: "withdraw", contents: 128, carried: 0, clicks: 2, left: 64 },
+  { operation: "deposit", contents: 0, carried: 20, clicks: 3, left: 2 },
+] as const) {
+  test(`a ${operation} cut off part way leaves the store what the chest holds then`, async (t) => {
+    const stacks = Array.from({ length: Math.ceil(contents / 64) }, (_, slot) => ({ slot, name: "cobblestone", count: 64 }));
+    const scenery = scene(t, { contents: stacks, carried: { cobblestone: carried } });
+    const owner = new AbortController();
+    cutOffAfterClicks(t, scenery, owner, clicks);
+    const attempt = containerAttempts(scenery, { operation, ...CHEST, items: [{ itemName: "cobblestone", count: contents === 0 ? 5 : contents }] });
+    await assert.rejects(attempt(owner.signal), /hunger reflex/);
+    assert.equal(scenery.container.contents.reduce((sum, { count }) => sum + count, 0), left);
+    assert.deepEqual(scenery.data.read("SELECT SUM(item_count) AS held FROM observed_container_slots"), [{ held: left }]);
+  });
+}
+
 test("a deposit cut off mid-transfer moves only the rest next time", async (t) => {
   const carried = { cobblestone: 20 };
   const scenery = scene(t, { block: "barrel", contents: 0, carried });

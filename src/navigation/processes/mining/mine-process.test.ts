@@ -18,7 +18,12 @@ import { DROP_PICKUP_TIMEOUT_MS } from "./mine-drops.js";
 import { mine, type MineRequest, type MineScan, type MineTarget } from "./mine-process.js";
 import { MineTargeting } from "./mine-targeting.js";
 import { scanMineTargets } from "./mine-target-scan.js";
-import { standsOnBlock } from "./target-safety.js";
+import { evaluateMineTarget, standsOnBlock } from "./target-safety.js";
+import { liveBlockReader } from "../../mineflayer/world.js";
+import { cellKey } from "../../../utils/index.js";
+import { carriedSolidBlocks, placeSolidBlockInto } from "../../../world/placement.js";
+import { AGE_HEARD_MS } from "../../../test-support/body-cell-pigs.js";
+import { installNativeDigClock } from "../../mineflayer/native-dig-clock.js";
 
 const goalTestWorld = new GoalTestWorld();
 
@@ -72,6 +77,10 @@ interface SceneOptions {
   /** Dirt: floors and walls. */
   solids?: Cells;
   lava?: Cells;
+  /** Oak logs: the drain tests' targets. */
+  logs?: Cells;
+  /** The server's tick rate; the fake's 20 when unset. */
+  ticksPerSecond?: number;
   water?: Cells;
   obsidian?: Cells;
   /** Item name to count carried. */
@@ -102,6 +111,7 @@ function mineScene(options: SceneOptions = {}): MineScene {
   lay(options.water, "water");
   lay(options.obsidian, "obsidian");
   lay(options.blocks, "stone");
+  lay(options.logs, "oak_log");
   const harness = createFakeBot({
     clock,
     cells,
@@ -109,6 +119,7 @@ function mineScene(options: SceneOptions = {}): MineScene {
     position: options.feet ?? new Vec3(0, 64, 0),
     carried: options.carrying ?? {},
     simulatePhysics: options.physics ?? false,
+    ...(options.ticksPerSecond ? { server: { ticksPerSecond: options.ticksPerSecond } } : {}),
   });
   const { bot } = harness;
   Object.assign(bot.entity, { onGround: options.onGround ?? true, isInWater: options.isInWater ?? false });
@@ -1374,6 +1385,107 @@ test("a collected item disappearing from a route does not blacklist its remainin
   assert.deepEqual(result.broken, [target]);
 });
 
+const DRAIN_REFUSAL = "in water: no dry ground beside it to drain it from";
+
+/**
+ * A pool of 7x7 water, two layers deep over a dirt floor, with a dirt bank to the west; the oak logs in `logs` float in
+ * its surface and the body stands at `feet`. Admission is the real `evaluateMineTarget`, so the refusal is the one the
+ * bot gets.
+ */
+function floatingLogScene(ticksPerSecond: number, logs: Cells, feet: Vec3): MineScene {
+  const water: Vec3[] = [];
+  const solids: Vec3[] = [];
+  for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) {
+    water.push(new Vec3(x, 63, z), new Vec3(x, 64, z));
+    solids.push(new Vec3(x, 62, z));
+  }
+  for (let x = -8; x <= -4; x++) for (let z = -1; z <= 1; z++) solids.push(new Vec3(x, 63, z));
+  // A body whose feet cell holds water floats (the r62g case); one on a log or the bank stands.
+  const floats = water.some((cell) => cell.x === Math.floor(feet.x) && cell.y === Math.floor(feet.y) && cell.z === Math.floor(feet.z));
+  return mineScene({
+    water, solids, logs, feet, ticksPerSecond, physics: true,
+    carrying: { iron_pickaxe: 1, cobblestone: 18 }, isInWater: floats, onGround: !floats,
+  });
+}
+
+/**
+ * A floating-log run on the real navigation: its route, its dig in place and a real placement for the plugs. The dig
+ * clock is the bot's own, so a break counts only once the fake server answers it.
+ */
+async function runFloatingLogs(scene: MineScene, overrides: Partial<MineRequest> = {}) {
+  installNativeDigClock(scene.bot);
+  const navigation = createNavigationRuntime(scene.bot);
+  try {
+    await scene.clock.advance(AGE_HEARD_MS);
+    return await runMine(scene, floatingLogRequest(scene, {
+      route: navigation.navigate,
+      breakInPlace: navigation.breakBlockInPlace,
+      placeInto: (bot, position, options) =>
+        placeSolidBlockInto(bot, cellAt(position), carriedSolidBlocks(bot)[0] ?? null, options),
+      ...overrides,
+    }));
+  } finally {
+    await scene.clock.settle(navigation.close(), 5_000);
+  }
+}
+
+/** The cells of `positions` as sorted keys, so two lists compare whatever their order. */
+const cellsNamed = (positions: readonly { x: number; y: number; z: number }[]) => positions.map(cellKey).sort();
+
+/** The request of a floating-log run: oak logs, admitted by the real `evaluateMineTarget` with 18 blocks carried. */
+function floatingLogRequest(scene: MineScene, overrides: Partial<MineRequest> = {}): Partial<MineRequest> {
+  const movements = createMovements(scene.bot, { requireHarvestTool: true });
+  const world = { blockAt: liveBlockReader(scene.bot), revision: 0, subscribe: () => () => {} };
+  return {
+    matches: (block) => block.name === "oak_log",
+    matchingStateIds: new Set([stateIdOf(scene, "oak_log")]),
+    canMine: (block) => evaluateMineTarget(scene.bot, movements, block, world, 18),
+    movements,
+    ...overrides,
+  };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`floating logs with no dry bank are refused at once, and a dry log put beside the pool is broken next, at ${ticksPerSecond} tps`, async () => {
+    const floating = [new Vec3(-1, 64, 0), new Vec3(1, 64, 0)];
+    const dry = new Vec3(-6, 64, 0);
+    using scene = floatingLogScene(ticksPerSecond, floating, new Vec3(-1.5, 64, 0.5));
+    const refused = await runMine(scene, floatingLogRequest(scene, {
+      route: noRouteNeeded,
+      breakInPlace: async () => {
+        throw new Error("a refused floating log is not broken");
+      },
+    }));
+    assert.equal(refused.status, "unreachable");
+    assert.deepEqual(refused.broken, []);
+    assert.ok(refused.reason?.includes(DRAIN_REFUSAL), `reason: ${refused.reason}`);
+    scene.world.setCell(dry, "oak_log");
+    const taken = await runFloatingLogs(scene);
+    assert.deepEqual(cellsNamed(taken.broken), [cellKey(dry)], `reason: ${taken.reason}`);
+    assert.ok(taken.reason?.includes(`2 loaded matching block(s) cannot be mined: ${DRAIN_REFUSAL} (×2)`),
+      `both floating logs stay refused: ${taken.reason}`);
+    assert.deepEqual(floating.map((cell) => scene.bot.blockAt(cell)?.name), ["oak_log", "oak_log"]);
+  });
+
+  test(`of two touching floating logs both are broken, and no target set comes back, at ${ticksPerSecond} tps`, async () => {
+    const pair = [new Vec3(0, 64, 0), new Vec3(1, 64, 0)];
+    using scene = floatingLogScene(ticksPerSecond, pair, new Vec3(-4.5, 64, 0.5));
+    const sets: string[] = [];
+    // Block target sets only: the fake spawns no item for a broken log. In the game a drop's own set stands between two
+    // of these; recording it here would wait on a contract check of the drop a break spawns.
+    const result = await runFloatingLogs(scene, {
+      onTargets: (targets) => {
+        if (targets.length === 0 || targets.some((target) => target.kind !== "block")) return;
+        sets.push(cellsNamed(targets.map((target) => target.position)).join(";"));
+      },
+    });
+    assert.deepEqual(cellsNamed(result.broken), cellsNamed(pair), `reason: ${result.reason}; sets: ${sets.join(" | ")}`);
+    const changes = sets.filter((set, index) => set !== sets[index - 1]);
+    assert.equal(changes[0], cellsNamed(pair).join(";"), "both logs are targets first");
+    assert.equal(new Set(changes).size, changes.length, `a target set came back: ${changes.join(" | ")}`);
+  });
+}
+
 /**
  * A target the route may not break is worked from a cell that touches it. The
  * cells *below* it are not offered: for a slab under standing water the
@@ -1390,7 +1502,8 @@ test("a target the route may not break is approached from the cells that touch i
       const goal = options.goal.resolve({ position: scene.bot.entity.position, entities: new Map() } as never);
       assert.equal(goal.kind, "active");
       if (goal.kind !== "active") throw new Error("unreachable");
-      assert.equal(goal.isSatisfied(stands(new Vec3(1, 65, 0)), goalTestWorld), true);
+      // The dry cell over the target stands on it, so it is no stance (2026-12-23, the r62g loop).
+      assert.equal(goal.isSatisfied(stands(new Vec3(1, 65, 0)), goalTestWorld), false);
       assert.equal(goal.isSatisfied(stands(new Vec3(2, 64, 0)), goalTestWorld), true);
       assert.equal(goal.isSatisfied(stands(new Vec3(1, 63, 0)), goalTestWorld), false);
       assert.equal(goal.isSatisfied(stands(new Vec3(2, 65, 0)), goalTestWorld), true);

@@ -87,6 +87,17 @@ test("a sleeping step whose time of day advances is never stalled, over three li
   }
 });
 
+// A home shut-in that sleeps waits for the bed's answer the same way (plan 2026-12-24-small-homes-w2 Task 2e): alive while its clock advances.
+test("a home shut-in asleep with an advancing clock is never stalled", async () => {
+  using sleeper = sleepWatched({ skill: "dig_shelter", home: true }, { sleeping: true, timeOfDay: 14_000 });
+  const { watch, show, sample } = sleeper;
+  for (let step = 1; step <= 15 * SAMPLES_PER_MINUTE; step += 1) {
+    show({ sleeping: true, timeOfDay: 14_000 + step * 300 });
+    await sample();
+    assert.equal(watch.stalled(), null, `sample ${step}: a sleeping home shut-in whose clock advances is alive`);
+  }
+});
+
 test("a sleeping step stalls one full limit after its last advancing sample", async () => {
   using sleeper = sleepWatched(SLEEP, { sleeping: true, timeOfDay: 14_000 });
   const { watch, show, sample } = sleeper;

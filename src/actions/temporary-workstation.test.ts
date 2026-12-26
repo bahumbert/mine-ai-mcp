@@ -3,11 +3,14 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../world/protected-regions.js";
+import { protectedRegion } from "../test-support/protected-region.js";
 import type { NavigationRuntime } from "../navigation/index.js";
 import { craftingBot } from "../test-support/crafting.js";
 import { type FakeClock, createFakeClock } from "../test-support/fake-bot/index.js";
+import { stoneRoom } from "../test-support/stone-room.js";
 import { startOwnPlacement, type OwnPlacement } from "../world/own-placement.js";
 import { plotBox } from "../world/plots.js";
+import type { NearbyPlacement } from "../world/nearby-placement.js";
 import type { WorldBlock } from "../world/placement.js";
 import { homePlotAt, type ProtectedRegion } from "../world/protected-regions.js";
 import { setHomePlot } from "../test-support/home-plot.js";
@@ -22,6 +25,7 @@ import {
 
 /** A succeeded answer typed as the action's own result, so the helper's `Evidence` infers from the same type as `failure`. */
 const succeeded = (): ActionResult => ({ status: "succeeded" });
+const failure = (error: string): ActionResult => ({ status: "failed", error });
 
 /** `clock`: a mocked one the test installs, for a test whose waits for the server (world age, wall bound) run on it. */
 function fixture(clock?: FakeClock) {
@@ -29,7 +33,9 @@ function fixture(clock?: FakeClock) {
   const position = new Vec3(1, 64, 0);
   const block = { name: "crafting_table", position } as WorldBlock;
   const calls: string[] = [];
-  bot.blockAt = () => block;
+  // Other cells answer from the fake world, with real block shapes: a walled-in check (enclosedInPlace) reads them.
+  const world = bot.blockAt;
+  bot.blockAt = ((point: Vec3) => (point.equals(position) ? block : world(point))) as typeof bot.blockAt;
   const operations: WorkstationOperations = {
     place: async (_name, _signal, onPlacementSent) => {
       calls.push("place");
@@ -159,7 +165,276 @@ test("no_cell after the walk fails with the whole story and does not walk again"
     f.failure,
   );
   assert.equal(result.status, "failed");
-  assert.match(result.error ?? "", /WORKSTATION_PLACEMENT_FAILED.*no_cell \(no dry, clear cell within 8 blocks: in water, a tunnel or a crowded spot\); move to open dry ground first/u);
+  assert.match(result.error ?? "", /WORKSTATION_PLACEMENT_FAILED.*no_cell \(no dry, clear cell in sight within 8 blocks: in water, a tunnel or a crowded spot\); move to open dry ground first/u);
+  assert.doesNotMatch(result.error ?? "", /step inside/u);
+  assert.deepEqual(f.calls, ["place", "move", "place"]);
+});
+
+test("walled in away from home, a free cell out of sight is no cell: closed_in, no walk, no second placement (plan 2026-12-23-r62-fixes D1; the words by the tools carried, plan 2026-12-24-r64-words D5)", async () => {
+  // A stone box with the bot in its middle; the free cell (2, 62, 0) lies beyond the wall, out of sight. With only a
+  // table carried, no stone beside gives anything by hand: the words say so. (With a stone pickaxe a niche is opened
+  // instead: the tests below.)
+  const cells: Record<string, string> = {};
+  for (let x = -6; x <= 6; x += 1) for (let z = -6; z <= 6; z += 1) for (let y = 50; y <= 66; y += 1) cells[`${x},${y},${z}`] = "stone";
+  for (const cell of ["0,62,0", "0,63,0", "2,62,0", "2,63,0"]) cells[cell] = "air";
+  const { bot } = createFakeBot({ cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { crafting_table: 1 } });
+  const calls: string[] = [];
+  const operations: WorkstationOperations = {
+    place: async () => {
+      calls.push("place");
+      return { kind: "no_cell" };
+    },
+    moveToOpenGround: async () => {
+      calls.push("move");
+      return true;
+    },
+    collect: async () => {
+      throw new Error("must not collect");
+    },
+  };
+  const result = await useTemporaryWorkstation(
+    bot,
+    "crafting_table",
+    {},
+    operations,
+    async () => {
+      throw new Error("must not execute");
+    },
+    failure,
+  );
+  assert.equal(result.status, "failed");
+  assert.equal(
+    result.error,
+    "[WORKSTATION_PLACEMENT_FAILED] crafting_table: closed_in (you are walled in and see no free cell for it: you can collect no block beside you with the tools you carry: walk to open ground first (go_to or explore; a walk digs by hand), then try again).",
+  );
+  assert.deepEqual(calls, ["place"]);
+});
+
+const NICHE = new Vec3(1, 62, 0);
+
+/**
+ * The walled-in table of the niche tests: the first placement finds no cell, then the niche is the free one. `afterOpen`
+ * is the dig's answer and sets the niche in the fake world; the pick-up of the table empties the niche again.
+ */
+function nicheCase(room: ReturnType<typeof stoneRoom>, calls: string[], afterOpen: () => Promise<ActionResult>): WorkstationOperations {
+  return {
+    place: async (_name, _signal, onPlacementSent) => {
+      calls.push("place");
+      if (room.bot.blockAt(NICHE)?.name !== "air") return { kind: "no_cell" };
+      onPlacementSent?.([NICHE]);
+      room.world.setCell(NICHE, "crafting_table");
+      return { kind: "placed", block: { name: "crafting_table", position: NICHE } as WorldBlock, position: NICHE };
+    },
+    moveToOpenGround: async () => {
+      throw new Error("must not walk");
+    },
+    collect: async (_name, position) => {
+      calls.push("collect");
+      assert.deepEqual([position.x, position.y, position.z], [1, 62, 0]);
+      room.world.setCell(NICHE, "air");
+      return succeeded();
+    },
+    open: async (cell) => {
+      calls.push("open");
+      assert.deepEqual([cell.name, cell.position.x, cell.position.y, cell.position.z], ["stone", 1, 62, 0]);
+      return afterOpen();
+    },
+  };
+}
+
+test("walled in away from home, the craft opens a niche beside and sets the table there (plan 2026-12-25-vg1-work Task 11)", async () => {
+  const room = stoneRoom();
+  const calls: string[] = [];
+  const operations = nicheCase(room, calls, async () => {
+    room.world.setCell(NICHE, "air");
+    return succeeded();
+  });
+  const result = await useTemporaryWorkstation(room.bot, "crafting_table", {}, operations, async () => succeeded(), failure);
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(calls, ["place", "open", "place", "collect"]);
+});
+
+test("walled in, the dig reports a failure but the niche is air: the table is placed there anyway", async () => {
+  const room = stoneRoom();
+  const calls: string[] = [];
+  const operations = nicheCase(room, calls, async () => {
+    room.world.setCell(NICHE, "air");
+    return failure("the dig was not confirmed");
+  });
+  const result = await useTemporaryWorkstation(room.bot, "crafting_table", {}, operations, async () => succeeded(), failure);
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(calls, ["place", "open", "place", "collect"]);
+});
+
+test("walled in away from home with air behind every side: no niche, nothing opened, and the words name the way in", async () => {
+  const cells = Object.fromEntries(["2,62,0", "-2,62,0", "0,62,2", "0,62,-2", "2,63,0", "-2,63,0", "0,63,2", "0,63,-2"].map((at) => [at, "air"]));
+  const { bot } = stoneRoom({ cells });
+  const calls: string[] = [];
+  const operations: WorkstationOperations = {
+    place: async () => {
+      calls.push("place");
+      return { kind: "no_cell" };
+    },
+    moveToOpenGround: async () => {
+      throw new Error("must not walk");
+    },
+    collect: async () => {
+      throw new Error("must not collect");
+    },
+    open: async () => {
+      throw new Error("must not open: no niche beside");
+    },
+  };
+  const result = await useTemporaryWorkstation(bot, "crafting_table", {}, operations, async () => succeeded(), (error: string): ActionResult => ({ status: "failed", error }));
+  assert.equal(result.status === "failed" ? result.error : result.status, "[WORKSTATION_PLACEMENT_FAILED] crafting_table: closed_in (you are walled in and see no free cell for it: opening a block beside you would open a way in from outside: walk to open ground first (go_to or explore; a walk digs by hand), then try again).");
+  assert.deepEqual(calls, ["place"]);
+});
+
+const WALK_FIRST = "walk to open ground first (go_to or explore; a walk digs by hand), then try again).";
+
+/** A niche that does not help: the refusal says what was opened and why it did not help, and nothing is placed again. */
+const NICHE_NOT_HELPING: { name: string; dig: ActionResult; noCell: boolean; words: string; calls: string[] }[] = [
+  {
+    name: "walled in, the dig of the niche fails with the block standing",
+    dig: failure("the dig stopped"),
+    noCell: false,
+    words: `opening stone at 1 62 0 did not help (the dig stopped): ${WALK_FIRST}`,
+    calls: ["place", "open"],
+  },
+  {
+    name: "walled in, the niche is dug but no cell is in sight after it",
+    dig: succeeded(),
+    noCell: true,
+    words: `opening stone at 1 62 0 did not help (still no free cell in sight): ${WALK_FIRST}`,
+    calls: ["place", "open", "place"],
+  },
+];
+
+for (const { name, dig, noCell, words, calls: expectedCalls } of NICHE_NOT_HELPING) {
+  test(`${name}: the words say the niche did not help`, async () => {
+    const room = stoneRoom();
+    const calls: string[] = [];
+    const operations = nicheCase(room, calls, async () => dig);
+    if (noCell) {
+      // The niche is dug as the fake says, yet the placement still finds no cell: the placement answers no_cell at once.
+      operations.place = async () => {
+        calls.push("place");
+        return { kind: "no_cell" };
+      };
+    }
+    const result = await useTemporaryWorkstation(room.bot, "crafting_table", {}, operations, async () => succeeded(), failure);
+    assert.equal(result.status === "failed" ? result.error : result.status, `[WORKSTATION_PLACEMENT_FAILED] crafting_table: closed_in (you are walled in and see no free cell for it: ${words}`);
+    assert.deepEqual(calls, expectedCalls);
+  });
+}
+
+test("walled in, an abort in the niche's dig throws and nothing is placed again", async () => {
+  const room = stoneRoom();
+  const calls: string[] = [];
+  const controller = new AbortController();
+  const operations = nicheCase(room, calls, async () => {
+    controller.abort(new Error("the reflex took the body"));
+    return { status: "cancelled", error: "the dig was cut" };
+  });
+  await assert.rejects(
+    useTemporaryWorkstation(room.bot, "crafting_table", { signal: controller.signal }, operations, async () => succeeded(), failure),
+    /the reflex took the body/u,
+  );
+  assert.deepEqual(calls, ["place", "open"]);
+});
+
+test("after the table is picked up the niche is free again: a second craft places its table there with the real placement", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const room = stoneRoom({ carried: { crafting_table: 2, stone_pickaxe: 1 }, clock });
+  const calls: string[] = [];
+  const operations = nicheCase(room, calls, async () => {
+    room.world.setCell(NICHE, "air");
+    return succeeded();
+  });
+  const first = await useTemporaryWorkstation(room.bot, "crafting_table", {}, operations, async () => succeeded(), failure);
+  assert.equal(first.status, "succeeded", first.status === "succeeded" ? "" : first.error);
+  calls.length = 0;
+  const real = workstationOperations(room.bot, { navigate: async () => { throw new Error("must not walk"); } } as unknown as NavigationRuntime);
+  const placements: NearbyPlacement[] = [];
+  const second = await useTemporaryWorkstation(
+    room.bot,
+    "crafting_table",
+    {},
+    {
+      ...operations,
+      place: async (name, signal, onPlacementSent) => {
+        const placement = await clock.settle(real.place(name, signal, onPlacementSent), 50);
+        placements.push(placement);
+        return placement;
+      },
+    },
+    async () => succeeded(),
+    failure,
+  );
+  assert.equal(second.status, "succeeded", second.status === "succeeded" ? "" : second.error);
+  assert.deepEqual(
+    placements.map((placement) => (placement.kind === "placed" ? [placement.position.x, placement.position.y, placement.position.z] : placement.kind)),
+    [[1, 62, 0]],
+  );
+  assert.deepEqual(calls, ["collect"]);
+});
+
+test("walled in away from home by protected blocks the hand would collect: closed_in names the protection, not the tools (final review s2 S1)", async () => {
+  const cells: Record<string, string> = {};
+  for (let x = -2; x <= 2; x += 1) for (let z = -2; z <= 2; z += 1) for (let y = 61; y <= 65; y += 1) cells[`${x},${y},${z}`] = "dirt";
+  for (const cell of ["0,62,0", "0,63,0"]) cells[cell] = "air";
+  const { bot } = createFakeBot({ cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { crafting_table: 1 } });
+  setProtectedRegionsProvider(bot, () => [protectedRegion({
+    regionId: 3, dimension: "overworld", owner: "Finn", label: "Finn_Perimeter", min: new Vec3(-2, 61, -2), max: new Vec3(2, 65, 2),
+  })]);
+  const operations: WorkstationOperations = {
+    place: async () => ({ kind: "no_cell" }),
+    moveToOpenGround: async () => {
+      throw new Error("must not walk");
+    },
+    collect: async () => {
+      throw new Error("must not collect");
+    },
+  };
+  const result = await useTemporaryWorkstation(bot, "crafting_table", {}, operations, async () => {
+    throw new Error("must not execute");
+  }, (error: string): ActionResult => ({ status: "failed", error }));
+  assert.equal(result.status === "failed" ? result.error : result.status, "[WORKSTATION_PLACEMENT_FAILED] crafting_table: closed_in (you are walled in and see no free cell for it: the blocks beside you that your tools could collect are in a protected area: walk to open ground first (go_to or explore), then try again).");
+});
+
+test("walled in at home, a free cell out of sight is no cell: the walk to open ground stays on offer and says step inside (plan 2026-12-23-r62-fixes D1)", async () => {
+  // The bot stands in a stone box at home; the closed_in refusal is for away from home only, where the bot's own
+  // house is not the place to step into.
+  const cells: Record<string, string> = {};
+  for (let x = -6; x <= 2; x += 1) for (let z = -3; z <= 3; z += 1) for (let y = 62; y <= 66; y += 1) cells[`${x},${y},${z}`] = "stone";
+  cells["-4,64,0"] = "air";
+  cells["-4,65,0"] = "air";
+  const f = homeWorld(cells, { crafting_table: 1 });
+  f.operations.place = async () => {
+    f.calls.push("place");
+    return { kind: "no_cell" };
+  };
+  f.operations.moveToOpenGround = async () => {
+    f.calls.push("move");
+    return true;
+  };
+  const result = await useTemporaryWorkstation(
+    f.bot,
+    "crafting_table",
+    {},
+    f.operations,
+    async () => {
+      throw new Error("must not execute");
+    },
+    f.failure,
+  );
+  assert.equal(result.status, "failed");
+  assert.match(
+    result.error ?? "",
+    /WORKSTATION_PLACEMENT_FAILED.*no_cell \(no dry, clear cell in sight within 8 blocks: in water, a tunnel or a crowded spot\); move to open dry ground or step inside first/u,
+  );
+  assert.doesNotMatch(result.error ?? "", /closed_in/u);
   assert.deepEqual(f.calls, ["place", "move", "place"]);
 });
 

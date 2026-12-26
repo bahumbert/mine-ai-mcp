@@ -149,7 +149,7 @@ export async function viewBlockDrops(
       }))),
     blocks: request.blocks
       .filter((block) => !unknown.includes(block))
-      .map((block) => ({ block, drops: (data?.blocks[block] ?? []).map((drop) => ({ ...drop, ...(drop.state && { state: { ...drop.state } }) })) })),
+      .map((block) => ({ block, drops: (data?.blocks[block] ?? []).map(({ most: _most, ...drop }) => ({ ...drop, ...(drop.state && { state: { ...drop.state } }) })) })),
     mobs: await Promise.all(request.mobs
       .filter((mob) => registered(bot.registry.entitiesByName, mob))
       .map(async (mob) => ({ ...(await assessMobSource(bot, botData, fightMargin, whereabouts(mob))), drops: mobDrops(bot, mob), eats: mobFoods(bot, mob), tempts: mobTempts(bot, mob) }))),

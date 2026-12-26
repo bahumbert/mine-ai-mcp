@@ -375,6 +375,8 @@ const collectionEvidenceSchema = z.strictObject({
    * Absent in old results.
    */
   lostDrops: z.number().int().nonnegative().optional(),
+  /** A tool with fortune was carried as the request began: a break may have given more than its loot table says. Absent when none was. */
+  fortune: z.boolean().optional(),
   /** The tool (carried item and its class) that broke or wore down to a lower tier during the run; absent when none did. */
   toolLost: z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }).optional(),
 });

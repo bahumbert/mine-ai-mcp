@@ -3,6 +3,7 @@ import type { Bot } from "mineflayer";
 import { createTurnYield } from "../../../utils/turn-yield.js";
 import type { MovementPolicy } from "../../index.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
+import { centreToWork } from "./build-stance.js";
 import { digCell } from "./dig-cell.js";
 import { placeCell } from "./place-cell.js";
 import { useCell } from "./use-cell.js";
@@ -20,6 +21,7 @@ export async function workInReach(
   signal?: AbortSignal,
 ): Promise<boolean> {
   let worked = false;
+  let centred = false;
   const turn = createTurnYield("build work in reach", request.turnYield);
   for (;;) {
     await turn();
@@ -31,7 +33,12 @@ export async function workInReach(
     const target = targeting
       .targets()
       .find((cell) => targeting.reaches(cell.position) && targeting.canWorkFrom(cell, bot.entity.position));
-    if (!target) return worked;
+    if (!target) {
+      // Once a call: the route's goal judged this cell from its centre, where the body may not be.
+      if (centred || !(await centreToWork(bot, request, targeting, signal))) return worked;
+      centred = true;
+      continue;
+    }
     const state = targeting.stateOf(target);
     const workBefore = targeting.workDone;
     if (state.kind === "diggable") await digCell(bot, request, targeting, movements, target, state.holds, signal);

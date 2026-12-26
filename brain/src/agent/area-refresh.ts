@@ -1,6 +1,6 @@
 // The brain's read of its own protected rows before each decision: a row the runtime wrote, dropped or turned into a village row reaches the list the models and the skills read.
 import type { BotRuntime, ProtectedArea } from "../runtime-client.ts";
-import { dropHomeSurvey } from "./house-opportunities.ts";
+import { dropHomeSurvey } from "../building/site-survey.ts";
 
 /** Whether two lists hold the same rows in the same order (each row compared as the runtime answered it). */
 function sameRows(a: readonly ProtectedArea[], b: readonly ProtectedArea[]): boolean {

@@ -1,12 +1,12 @@
-// What a trade controller answers to the board: the partner's answers to a proposal it posted, and the end of an agreed trade.
-import type { BoardPeer } from "./board.ts";
-import type { RelationBook } from "./book.ts";
+// What a trade controller answers to the board: the partner's answers to a proposal it posted, the end of an agreed trade, what its hand-off says, its answer to an ask of mine, and what it leaves in my chest.
 import type { Position } from "../runtime-client.ts";
+import type { BoardPeer, TradeEndWhy } from "./board.ts";
+import type { RelationBook } from "./book.ts";
 import { sideText } from "./items.ts";
 import type { Place } from "./partner-chest.ts";
 import { scoredUpdate } from "./record.ts";
 import { answerHeard, type RequestAnswer } from "./requests.ts";
-import { agreeTrade, cancelTrade, creditTrade, endedByPartner } from "./trade.ts";
+import { agreeTrade, cancelTrade, creditTrade, endedByPartner, isOpen } from "./trade.ts";
 import type { ItemCount, RelationEvent, Trade } from "./types.ts";
 
 /** What the board's answers need of the controller that owns them. */
@@ -25,10 +25,20 @@ export interface PeerHost {
   tracked(step: () => Promise<void>): Promise<void>;
   record(trade: Trade, event: "agreed" | "cancelled" | "broken"): Promise<void>;
   startAgreed(agreed: Trade, partner: string): Promise<void>;
+  /** Why the accept of my proposal cannot be paid, or null (also with no bag known). */
+  whyUnpayable(trade: Trade): string | null;
+  /** Tells the partner bot that the trade ended on my side. */
+  tellEnd(trade: Trade, why: TradeEndWhy): void;
   /** Whether my wait for the partner's side of that trade is on the agent's stack. */
   waiting(tradeId: string): boolean;
   /** My wait for that trade walks to the partner, once. */
   comeTo(tradeId: string): void;
+  /** The partner waits at `at` for my side of that trade. */
+  keepSpot(tradeId: string, at: Position): void;
+  /** The partner walks to where I wait for it. */
+  holdWait(tradeId: string): void;
+  /** The partner pauses the trade's pay-back clock for its situation (`why`), or ends its pause (null). */
+  partnerPause(trade: Trade, why: string | null): Promise<void>;
   /** One of my own chests for a giver who cannot see me. */
   ownChest(from: Place): Promise<Position | null>;
   /** Saves a trade their side was credited to. */
@@ -37,16 +47,43 @@ export interface PeerHost {
   toFetch(tradeId: string, chest: Position, items: readonly ItemCount[]): void;
 }
 
-/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, cannot reach me, or asks for my chest and leaves its side there. */
+/** The trade `by` speaks of, when it is mine with `by`; else it is logged (`says`: what `by` said) and there is none. */
+function tradeWith(host: PeerHost, tradeId: string, by: string, says: string): Trade | undefined {
+  const trade = host.find(tradeId);
+  if (trade === undefined) return void host.log(`trade: ${by} ${says} ${tradeId}, which is no trade of mine`);
+  if (trade.partner.toLowerCase() !== by.toLowerCase()) return void host.log(`trade: ${by} ${says} ${tradeId}, but ${by} is not my partner in it`);
+  return trade;
+}
+
+/**
+ * The partner accepted my proposal: agreed on the terms it holds, unless my bag no longer pays it. Its record is agreed
+ * already, so one cancelled here (now, or before the accept was read) is told the end before it pays for nothing.
+ */
+async function accepted(host: PeerHost, tradeId: string, by: string): Promise<void> {
+  const trade = host.find(tradeId);
+  if (trade === undefined || trade.state !== "proposed") {
+    host.log(`trade: ${by} accepted ${tradeId}, which is no longer a proposal of mine`);
+    if (trade?.state === "cancelled") host.tellEnd(trade, "cancelled");
+    return;
+  }
+  const now = host.wallNow();
+  const agreed = agreeTrade(trade, { self: host.self, partner: trade.partner, give: trade.give, get: trade.get, first: trade.first, now });
+  const short = host.whyUnpayable(trade);
+  if (short !== null) {
+    // Agreed and over in one moment, as the partner's record has it: who asked for the trade hears of the yes and why it came to nothing.
+    const ended = cancelTrade(agreed, now, short);
+    await host.record(ended, "cancelled");
+    host.tellEnd(ended, "cancelled");
+    return;
+  }
+  await host.record(agreed, "agreed");
+  await host.startAgreed(agreed, trade.partner);
+}
+
+/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, cannot reach me, waits for my side or comes to me, or asks for my chest and leaves its side there. */
 export function boardPeerHandlers(host: PeerHost): BoardPeer {
   return {
-    offerAccepted: (tradeId, by) => host.tracked(async () => {
-      const trade = host.find(tradeId);
-      if (trade === undefined || trade.state !== "proposed") return void host.log(`trade: ${by} accepted ${tradeId}, which is no longer a proposal of mine`);
-      const agreed = agreeTrade(trade, { self: host.self, partner: trade.partner, give: trade.give, get: trade.get, first: trade.first, now: host.wallNow() });
-      await host.record(agreed, "agreed");
-      await host.startAgreed(agreed, trade.partner);
-    }),
+    offerAccepted: (tradeId, by) => host.tracked(() => accepted(host, tradeId, by)),
     offerDeclined: (tradeId, by, why) => host.tracked(async () => {
       const trade = host.find(tradeId);
       if (trade === undefined || trade.state !== "proposed") return;
@@ -63,11 +100,22 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
     }),
     receivedFor: (tradeId) => host.find(tradeId)?.received ?? null,
     cannotReach: (tradeId, by) => host.tracked(async () => {
-      const trade = host.find(tradeId);
-      if (trade === undefined) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, which is no trade of mine`);
-      if (trade.partner.toLowerCase() !== by.toLowerCase()) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, but ${by} is not my partner in it`);
+      if (tradeWith(host, tradeId, by, "cannot reach me for") === undefined) return;
       if (!host.waiting(tradeId)) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, and I am not waiting for it; nothing to do`);
       host.comeTo(tradeId);
+    }),
+    waitsAt: (tradeId, by, at) => host.tracked(async () => {
+      const trade = tradeWith(host, tradeId, by, "waits for me for");
+      if (trade !== undefined && isOpen(trade)) host.keepSpot(tradeId, at);
+    }),
+    onItsWay: (tradeId, by) => host.tracked(async () => {
+      const trade = tradeWith(host, tradeId, by, "comes to me for");
+      if (trade !== undefined && isOpen(trade)) host.holdWait(tradeId);
+    }),
+    payBackPaused: (tradeId, by, why) => host.tracked(async () => {
+      const trade = tradeWith(host, tradeId, by, why === null ? "is back for" : "pauses");
+      // An end comes to a trade that may be over here already: its pause is closed all the same.
+      if (trade !== undefined && (why === null || isOpen(trade))) await host.partnerPause(trade, why);
     }),
     askAnswered: (by, heard, answer, what) => scoreAnswer(host, by, heard, answer, what),
     ownChest: (from) => host.ownChest(from),

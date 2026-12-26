@@ -7,7 +7,8 @@ description: >-
   walk once the cow has left. The pen of lead-into-pen (5x5, two shut gates on its west side, two grown cows west of the
   bot's start, 8 wheat) gets a stone block on its floor at x 17, so the walk in stops near x 16 and lead_animals fails
   [LEAD_PEN_BLOCKED] with the food still in the hand, so the cows follow. The bot then equips dirt and navigates 6 blocks west
-  of the gates; a cow standing in a gate cell keeps that gate open (the walk out fails on "unrestored doorway": the gate is still open, its cell occupied or out of reach). The cow in the
+  of the gates; a cow standing in a gate cell keeps that gate open (the walk out reads completed with openDoorways naming the gate, spec D1
+  of plan 2026-12-23-doorway-end; before that fix it failed on "unrestored doorway"). The cow in the
   cell is set by a tick command, not left to chance (the cows reached it in 25 of 30 runs on their own, and a run where none did
   failed on step 3 succeeding). A second tick command then moves both cows west, as a cow that wandered off, and a last navigate
   toward the gates shuts the gate left open. Witnesses, each latched on the one before it: A both gates read open at some tick;
@@ -86,10 +87,11 @@ params:
     - action: equip
       input:
         items: [{ item_name: "dirt" }]
+    # The walk out arrives at x 7 with the gate still open (a cow in its cell): it reads succeeded, since the arrival is the goal (spec D1).
+    # Only marker W shows that the cow stood in the cell; the step no longer reads the failure text.
     - action: navigate
       input: { x: 7, y: -60, z: 2 }
-      expect: failed
-      errorContains: ["[NAVIGATION_STOPPED]", "unrestored doorway"]
+      expect: succeeded
     # The cows are moved in the server tick that latches M; a margin of server ticks lets the move and the cows' state settle first.
     - action: navigate
       input: { x: 11, y: -60, z: 2 }
@@ -97,13 +99,14 @@ params:
 
 # Measured with the cow set in the gateway (shared daemon, world age ticks, `goal progress at tick` of each client.log): 32 runs, 16 at 20 tps
 # and 16 at 10 tps, 4 lanes. The longest gap without goal progress 86 to 107 ticks (both rates); from its first progress line to its last a run
-# lasts 340 to 359 ticks at 20 tps and 284 to 305 at 10 tps. stillTicks 220 is 2 x the longest gap (107 = 214) rounded up to 20. timeout 46 game
+# lasts 340 to 359 ticks at 20 tps and 284 to 305 at 10 tps. The 6 runs of part B (2026-12-23, the fixed code, same steps) had longest gaps
+# of 109, 120, 95 at 20 tps and 92, 100, 90 at 10 tps, so the longest passing gap is 120 and stillTicks is 2 x 120 = 240. timeout 46 game
 # seconds (920 ticks) is 2 x 459 rounded up to a second: 459 is the last progress tick, counted from the trial's start, of the longest of 3 runs
 # at 20 tps of the same steps with the cow left to chance (436, 436, 459); the runs above start their counts later in the world's age.
 goal:
   kind: all
   timeout: 46
-  stillTicks: 220
+  stillTicks: 240
   goals:
     - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
     - { kind: blockAt, who: Actor, pos: [8, -50, 11], block: iron_block }

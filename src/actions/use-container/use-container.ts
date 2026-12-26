@@ -300,6 +300,9 @@ async function transferResult(
     after = request.operation === "withdraw" && !container.isCurrent() ? before : observeAgain();
     context.signal?.throwIfAborted();
   } finally {
+    // Also when a cut throws out of the compaction: the store says what the chest holds now, not before the withdrawal
+    // (a window the server closed is not read, as above).
+    if (execution === undefined && container.isCurrent()) observeAgain();
     if (request.operation === "withdraw") {
       await recordWithdrawAttempt(bot, got, {
         container,

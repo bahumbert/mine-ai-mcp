@@ -199,7 +199,7 @@ async function releaseAll(writer: LandWriter, rows: readonly ProtectedArea[]): P
 /** A member's home plot at its door, flagged village, unless the row is held; false when it is refused (logged). */
 async function writeHome(writer: LandWriter, { owner, door, label }: { readonly owner: string; readonly door: Position; readonly label?: string }): Promise<boolean> {
   if (writer.areas.some((area) => isVillageRowOf(writer, area, owner) && isDoorRow(area, door))) return true;
-  const write = await protectPlot(writer, "home", door, label ?? `${owner}'s home`, "a house on the village land", owner, true);
+  const write = await protectPlot(writer, "home", door, label ?? `${owner}'s home`, "a house on the village land", owner, undefined, true);
   if (!("refused" in write)) return true;
   writer.log(`${owner}'s house at ${placeText(door)} is refused: ${write.refused}`);
   return false;
@@ -221,7 +221,7 @@ async function writePlots(writer: LandWriter, plots: readonly Pending[]): Promis
         next.push(plot);
         continue;
       }
-      const write = await protectPlot(writer, plot.kind, plot.centre, `${plot.owner}'s ${plot.kind}`, `a ${plot.kind} on the village land`, plot.owner, true);
+      const write = await protectPlot(writer, plot.kind, plot.centre, `${plot.owner}'s ${plot.kind}`, `a ${plot.kind} on the village land`, plot.owner, undefined, true);
       if ("refused" in write) {
         refused.set(plot, write.refused);
         next.push(plot);

@@ -78,10 +78,19 @@ function footprintMiss(bot: Bot, cells: readonly Vec3[]): FlatPlacementMiss | nu
 
 /** The first rule a cell breaks, checked in the order of `FlatPlacementMiss`. */
 function cellMiss(bot: Bot, cell: Vec3): FlatPlacementMiss | null {
+  if (!bot.blockAt(cell) || !bot.blockAt(cell.offset(0, -1, 0))) return "unloaded";
+  if (cellIntersectsPlayerBody(cell, bot.entity.position)) return "body";
+  return groundMiss(bot, cell);
+}
+
+/**
+ * `cellMiss` without its body rule: the first rule the cell's ground breaks (unloaded, wet, blocked, unsupported), null when a
+ * block can be set there whatever the bot's body does.
+ */
+export function groundMiss(bot: Bot, cell: Vec3): FlatPlacementMiss | null {
   const block = bot.blockAt(cell);
   const below = bot.blockAt(cell.offset(0, -1, 0));
   if (!block || !below) return "unloaded";
-  if (cellIntersectsPlayerBody(cell, bot.entity.position)) return "body";
   if (isLiquid(block)) return "wet";
   if (!isReplaceableForPlacement(block, bot.version)) return "blocked";
   if (!supportsFlatPlacement(below)) return "unsupported";

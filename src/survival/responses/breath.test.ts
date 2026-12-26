@@ -36,10 +36,16 @@ const BOX = { x: [-25, 25], y: [-3, 6], z: [-3, 3] } as const;
  * A swimmer in a hand-made world. `seen` is what the bot reads; `physical` is what stops the body (they differ when a
  * block the bot cannot see blocks the way). Controls move the body 0.1 per tick; air refills when the head is in air.
  */
-function swimWorld(t: Parameters<typeof waterFixture>[0], seen: (x: number, y: number, z: number) => Cell, start: Vec3, physical = seen, speed = SPEED) {
-  const fixture = waterFixture(t);
+function swimWorld(t: Parameters<typeof waterFixture>[0], seen: (x: number, y: number, z: number) => Cell, start: Vec3, physical = seen, speed = SPEED, ticksPerSecond = 20) {
+  const fixture = waterFixture(t, {}, {}, { server: { ticksPerSecond } });
   const { bot, harness } = fixture;
   const digs: string[] = [];
+  /** Cells dug open since the scene was painted: air to the body and to its breathing. */
+  const opened = new Set<string>();
+  const open = (cell: Vec3) => {
+    opened.add(cell.toString());
+    harness.world.setCell(cell, "air");
+  };
   /** The air the scene holds, in bubbles: the server's count under water is not what these tests are about, so each tick sets it back (full with the head in air or after a roof dig, as the scene says). */
   let sceneAir = 8;
   const holdAir = () => {
@@ -68,19 +74,20 @@ function swimWorld(t: Parameters<typeof waterFixture>[0], seen: (x: number, y: n
     setAir(FULL_BUBBLES);
   };
   const held = () => Object.entries(bot.controlState).filter(([, state]) => state).map(([control]) => control);
+  const inCell = (p: Vec3): Cell => (opened.has(p.floored().toString()) ? "air" : at(physical, p));
   const step = () => {
     const controls = bot.controlState;
     const p = fixture.entity.position;
     const dy = controls.jump ? speed : controls.sneak ? -speed : 0;
-    const open = (cell: Cell) => cell === "water" || cell === "air";
-    const free = (q: Vec3) => open(at(physical, q)) && open(at(physical, q.offset(0, 1.79, 0)));
+    const passable = (cell: Cell) => cell === "water" || cell === "air";
+    const free = (q: Vec3) => passable(inCell(q)) && passable(inCell(q.offset(0, 1.79, 0)));
     const sideways = p.offset(((controls.right ? 1 : 0) - (controls.left ? 1 : 0)) * speed, 0, ((controls.back ? 1 : 0) - (controls.forward ? 1 : 0)) * speed);
     if (free(sideways)) fixture.entity.position = sideways;
     const vertical = fixture.entity.position.offset(0, dy, 0);
     if (free(vertical)) fixture.entity.position = vertical;
     const now = fixture.entity.position;
-    fixture.entity.isInWater = at(physical, now) === "water";
-    if (at(physical, now.offset(0, 1.62, 0)) === "air") sceneAir = FULL_BUBBLES;
+    fixture.entity.isInWater = inCell(now) === "water";
+    if (inCell(now.offset(0, 1.62, 0)) === "air") sceneAir = FULL_BUBBLES;
     holdAir();
   };
   /** What a test runs on each client tick: before the body moves, and after. */
@@ -98,7 +105,7 @@ function swimWorld(t: Parameters<typeof waterFixture>[0], seen: (x: number, y: n
     for (let n = 0; n < ticks && !finished.over; n++) await harness.clock.advance(50);
     return { outcome: await done, position: fixture.entity.position, digs };
   };
-  return { run, bot, fixture, clock: harness.clock, world: harness.world, paint, digs, held, onTick, setAir };
+  return { run, bot, fixture, clock: harness.clock, world: harness.world, paint, digs, held, onTick, setAir, open };
 }
 
 /**
@@ -262,6 +269,74 @@ test("a roof dig that would outlast the air and half the health is not started: 
   assert.equal(outcome.roofDig, "too_slow");
   assert.deepEqual(world.held(), []);
 });
+
+/**
+ * Records where each dig is made (`x,y,z`) in place of the scripted one; the dug cell opens as air, and the breath comes
+ * only when the swimmer's eyes reach it. `lava` cells are set after the paint: the scene's stone walls them in (final
+ * review s2 B1, watch: the roof dig; the fake's lava flows, so none is left beside an open cell).
+ */
+function withLava(world: ReturnType<typeof swimWorld>, lava: readonly Vec3[]) {
+  for (const cell of lava) world.world.setCell(cell, "lava");
+  const at: string[] = [];
+  world.bot.dig = async (block: { position: Vec3 }) => {
+    at.push(`${block.position.x},${block.position.y},${block.position.z}`);
+    world.open(block.position);
+  };
+  return at;
+}
+
+/** Water along x from -1 to 1 under a leaves roof: the bot's column (0) with a swimmable column on each side. */
+const threeWide = leavesRoofed((x, y, z) => (z === 0 && y >= 0 && y <= 1 && x >= -1 && x <= 1 ? "water" : "stone"));
+
+/** {@link threeWide} with stone over the columns beside the bot: by hand under water, too slow for any breath. */
+const stoneBeside = (x: number, y: number, z: number): Cell => (y === 2 && z === 0 && Math.abs(x) === 1 ? "stone" : threeWide(x, y, z));
+
+for (const ticksPerSecond of [20, 10]) {
+  const swim = (t: Parameters<typeof waterFixture>[0], cells: (x: number, y: number, z: number) => Cell) =>
+    swimWorld(t, cells, new Vec3(0.5, 0.2, 0.5), cells, SPEED, ticksPerSecond);
+
+  test(`a roof with lava beside it is left: the ceiling over the water beside the bot is dug instead (${ticksPerSecond} tps)`, async (t) => {
+    const world = swim(t, threeWide);
+    const digs = withLava(world, [new Vec3(0, 2, 1)]);
+    const { outcome, position } = await world.run(300);
+    assert.equal(outcome.kind, "air_full");
+    assert.equal(digs.length, 1);
+    assert.ok(digs[0] === "1,2,0" || digs[0] === "-1,2,0", `dug ${digs[0]}`);
+    assert.equal(Math.floor(position.x), Number(digs[0]!.split(",")[0]), "the breath is taken through the ceiling it dug");
+  });
+
+  for (const [name, cells, lava] of [
+    ["with lava over each ceiling in reach the bot's own roof is dug, or it drowns", threeWide, [new Vec3(0, 2, 1), new Vec3(1, 3, 0), new Vec3(-1, 3, 0)]],
+    ["a ceiling with no water under it is no way out: the bot's own roof is dug", leavesRoofed(sealedPocket("stone")), [new Vec3(0, 2, 1)]],
+  ] as const) {
+    test(`${name} (${ticksPerSecond} tps)`, async (t) => {
+      const world = swim(t, cells);
+      const digs = withLava(world, lava);
+      const { outcome } = await world.run(300);
+      assert.equal(outcome.kind, "air_full");
+      assert.deepEqual(digs, ["0,2,0"]);
+    });
+  }
+
+  // The other side ceiling has lava over it: the one in the region is the only lava-free one.
+  test(`a ceiling beside the bot in another owner's region is not dug: the bot's own roof is (${ticksPerSecond} tps)`, async (t) => {
+    const world = swim(t, threeWide);
+    const digs = withLava(world, [new Vec3(0, 2, 1), new Vec3(-1, 3, 0)]);
+    setProtectedRegionsProvider(world.bot, () => [
+      protectedRegion({ regionId: 1, dimension: "overworld", owner: "Tom", label: "house", min: new Vec3(1, 2, 0), max: new Vec3(1, 2, 0) }),
+    ]);
+    await world.run(300);
+    assert.deepEqual(digs, ["0,2,0"]);
+  });
+
+  test(`a ceiling beside the bot too slow to dig is not taken: the bot's own roof is (${ticksPerSecond} tps)`, async (t) => {
+    const world = swim(t, stoneBeside);
+    const digs = withLava(world, [new Vec3(0, 2, 1)]);
+    const { outcome } = await world.run(300);
+    assert.equal(outcome.kind, "air_full");
+    assert.deepEqual(digs, ["0,2,0"]);
+  });
+}
 
 /** A region of `owner` over the whole scene (plan 2026-11-07-p4-06a-threat T5b, ADR-012). */
 const sceneRegionOf = (owner: string): ProtectedRegion => protectedRegion({

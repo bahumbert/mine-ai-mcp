@@ -1,6 +1,6 @@
 // The trade board: the proposals open between the characters of one brain process, so that both sides of a trade hold
-// the same terms under the same id (spec 2026-10-22 trading F8). In memory only: a restart empties it, the records in
-// the books stay.
+// the same terms under the same id (spec 2026-10-22 trading F8), what a hand-off says to the other side, and the answer to
+// an ask. In memory only: a restart empties it, the records in the books stay.
 import type { RequestAnswer } from "./requests.ts";
 import type { Position } from "../runtime-client.ts";
 import type { Place } from "./partner-chest.ts";
@@ -15,6 +15,18 @@ export interface BoardOffer {
   readonly get: readonly ItemCount[];
   readonly first: "me" | "them";
   readonly postedAt: number;
+  /** Where the proposer stood: only a yes to an ask to anyone has it, since its line names nobody. */
+  readonly place?: Position;
+}
+
+/** An ask to anyone (`ask-all.ts`): what its asker needs and can give, and where it stood. It names no bot. */
+export interface BoardAsk {
+  readonly from: string;
+  readonly want: readonly string[];
+  readonly offer: readonly ItemCount[];
+  readonly place: Position;
+  /** A bot the ask leaves out: the one just asked by name. */
+  readonly except?: string;
 }
 
 /** How an agreed trade ended on the side that tells the other: cancelled or declined by that side, or its give broke. */
@@ -29,6 +41,12 @@ export interface BoardPeer {
   receivedFor(id: string): readonly ItemCount[] | null;
   /** `by` could not reach this character where it stands: its wait for that trade walks to `by` once. */
   cannotReach(id: string, by: string): Promise<void>;
+  /** `by` waits for this character's side at `at`: the give walks there when it does not see `by`. */
+  waitsAt(id: string, by: string, at: Position): Promise<void>;
+  /** `by` walks to where this character waits for it: the wait lasts until the pay-back time. */
+  onItsWay(id: string, by: string): Promise<void>;
+  /** `by`, the partner in the trade, is in a situation (`why`): the pay-back clock waits; `why` null: it goes on. */
+  payBackPaused?(id: string, by: string, why: string | null): Promise<void>;
   /**
    * `by` answered a request this character made of it, `heard` being the text it heard: this character's record of `by` scores
    * the answer. `what`: `by`'s words for the order it agreed to, for a request this character's reply did not mark.
@@ -45,6 +63,10 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 export class TradeBoard {
   private readonly peers = new Map<string, BoardPeer>();
   private readonly offers = new Map<string, BoardOffer>();
+  /** By asker in lower case: one ask of a character at a time. */
+  private readonly asks = new Map<string, BoardAsk>();
+  /** For each ask whose end someone waits for ({@link askEndSignal}). */
+  private readonly askEnds = new WeakMap<BoardAsk, AbortController>();
 
   constructor(private readonly log: (line: string) => void = () => undefined) {}
 
@@ -66,6 +88,41 @@ export class TradeBoard {
       else if (same(offer.proposer, name)) this.offers.delete(offer.id);
     }
     this.peers.delete(name.toLowerCase());
+  }
+
+  postAsk(ask: BoardAsk): void {
+    this.withdrawAsk(ask.from);
+    this.asks.set(ask.from.toLowerCase(), ask);
+  }
+
+  /** Aborted once `ask` is over (withdrawn, or another ask in its place): what still works on an answer stops. */
+  askEndSignal(ask: BoardAsk): AbortSignal {
+    if (this.askFrom(ask.from) !== ask) return AbortSignal.abort();
+    const end = this.askEnds.get(ask) ?? new AbortController();
+    this.askEnds.set(ask, end);
+    return end.signal;
+  }
+
+  /** The ask `name` has open. */
+  askFrom(name: string): BoardAsk | undefined {
+    return this.asks.get(name.toLowerCase());
+  }
+
+  /** Every ask open now. */
+  openAsks(): BoardAsk[] {
+    return [...this.asks.values()];
+  }
+
+  /** The proposals made to `partner` that are still open. */
+  offersTo(partner: string): BoardOffer[] {
+    return [...this.offers.values()].filter((offer) => same(offer.partner, partner));
+  }
+
+  /** The ask of `name` is over (picked, unanswered or stopped): nothing is left to answer. */
+  withdrawAsk(name: string): void {
+    const ask = this.askFrom(name);
+    if (ask !== undefined) this.askEnds.get(ask)?.abort();
+    this.asks.delete(name.toLowerCase());
   }
 
   /** The proposal `proposer` made to `partner` that is still open. */
@@ -94,9 +151,7 @@ export class TradeBoard {
 
   /** An agreed trade ended on `by`'s side: `partner` (a character of this brain) is told in the background, so its record ends the same trade. Nothing for a partner outside the brain. */
   tradeEnded(id: string, by: string, partner: string, why: TradeEndWhy): void {
-    const peer = this.peers.get(partner.toLowerCase());
-    if (peer === undefined) return;
-    peer.partnerEnded(id, by, why).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${by} ${why} ${id}: ${String(error)}`));
+    this.tellPartner(partner, (peer) => peer.partnerEnded(id, by, why), `${by} ${why} ${id}`);
   }
 
   /** What `partner`'s own record holds as received for the trade; null when it is no character of this brain or holds no such trade. */
@@ -106,9 +161,29 @@ export class TradeBoard {
 
   /** `by` cannot reach `partner` (a character of this brain) for a hand-over of trade `id`: it is told in the background, so its wait walks to `by`. */
   cannotReach(id: string, by: string, partner: string): void {
+    this.tellPartner(partner, (peer) => peer.cannotReach(id, by), `${by} cannot reach it for ${id}`);
+  }
+
+  /** `by` waits at `at` for the side of `partner` (a character of this brain) in trade `id`: it is told in the background. */
+  waitsAt(id: string, by: string, partner: string, at: Position): void {
+    this.tellPartner(partner, (peer) => peer.waitsAt(id, by, at), `${by} waits for it for ${id}`);
+  }
+
+  /** `by` walks to where `partner` (a character of this brain) waits for it in trade `id`: it is told in the background. */
+  onMyWay(id: string, by: string, partner: string): void {
+    this.tellPartner(partner, (peer) => peer.onItsWay(id, by), `${by} is on its way for ${id}`);
+  }
+
+  /** The pay-back clock of trade `id` waits for `by` (`why`), or goes on (`why` null): `partner`, a character of this brain, is told in the background. */
+  payBackPaused(id: string, by: string, partner: string, why: string | null): void {
+    this.tellPartner(partner, async (peer) => peer.payBackPaused?.(id, by, why), `${by} ${why ?? "is back"} for ${id}`);
+  }
+
+  /** Tells a character of this brain something in the background; nothing for a partner outside the brain. */
+  private tellPartner(partner: string, tell: (peer: BoardPeer) => Promise<void>, what: string): void {
     const peer = this.peers.get(partner.toLowerCase());
     if (peer === undefined) return;
-    peer.cannotReach(id, by).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${by} cannot reach it for ${id}: ${String(error)}`));
+    tell(peer).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${what}: ${String(error)}`));
   }
 
   /** `by` answered `asker`'s ask (the line it heard as `heard`) with `answer`: the asker's record of `by` scores it (`BoardPeer.askAnswered`). Nothing for an asker outside the brain. */

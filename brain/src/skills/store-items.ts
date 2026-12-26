@@ -3,19 +3,20 @@ import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { insideHome } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { besideHouseSpots, chestSpots } from "../building/blueprint.ts";
+import { besideHouseSpots, chestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
+import type { BlockArea, BotSnapshot, CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { WarehouseNote } from "../village/places-note.ts";
 import { tellStock, usableWarehouse, warehouseChests } from "../village/warehouse.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { placeText } from "#src/world/place-text.js";
+import { HOSTILE_CONTACT_RANGE } from "#src/survival/perception/combat/threats.js";
 import type { ActOutcome } from "../body.ts";
-import { GO_TO_RANGE, navigateInput } from "./positions.ts";
+import { distanceBetween, GO_TO_RANGE, navigateInput } from "./positions.ts";
 import { freeStacks, heldCounts, spareEntry, type OwedItem } from "../relations/items.ts";
 
 /** Spots tried for a placed container: a refusal the world read cannot see (a body in the cell, the bot's own) ends one try. */
@@ -132,18 +133,40 @@ async function ownHomePlot(context: SkillContext, home: HomeRecord): Promise<Plo
 }
 
 /**
- * Places the container on the first spot `chestSpots` gives (a world read of the home's box with a 2-cell ring round it,
- * from one block below the door to one above it: no spot beside a known chest or a tried one); when the house is full,
- * on the first spot `besideHouseSpots` gives in the bot's own home plot. The next spot on a refusal, at most
+ * The spot a container goes on (plan 2026-12-25-vg1-homes T12b): the first `chestSpots` cell that does not take the room's
+ * last bed pair; else, with the bot's own plot, the first `besideHouseSpots` cell; else the first `chestSpots` cell.
+ * While the bot keeps to its room (`keepsToRoom`) any `chestSpots` cell comes before the yard.
+ */
+function chooseChestSpot(blueprint: Blueprint, home: HomeRecord, plot: Plot | undefined, taken: Position[], area: BlockArea, inRoomOnly: boolean): Position | undefined {
+  const inside = chestSpots(blueprint, home.door, home.facing, taken, area);
+  const sparing = inside.find((spot) => !takesLastBedPair(blueprint, home.door, home.facing, spot, area));
+  if (sparing !== undefined) return sparing;
+  if (inRoomOnly && inside[0] !== undefined) return inside[0];
+  const beside = plot === undefined ? undefined : besideHouseSpots(blueprint, home.door, home.facing, plot, taken, area)[0];
+  return beside ?? inside[0];
+}
+
+/**
+ * Whether the bot keeps to its room, as the runtime's `mayLeaveRoomForBed` (`src/world/bed-room.ts`) says no: it is night,
+ * or a hostile creature is within `HOSTILE_CONTACT_RANGE` blocks.
+ */
+function keepsToRoom({ clock, hostiles, position }: BotSnapshot): boolean {
+  return clock?.phase === "night" || (hostiles ?? []).some((hostile) => distanceBetween(hostile.position, position) <= HOSTILE_CONTACT_RANGE);
+}
+
+/**
+ * Places the container on the spot `chooseChestSpot` gives (a world read of the home's box with a 2-cell ring round it,
+ * from its floor to its top: no spot beside a known chest or a tried one). The next spot on a refusal, at most
  * {@link CHEST_PLACE_TRIES} times.
  */
 async function placeContainer(context: SkillContext, home: HomeRecord, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
-  const area = await context.runtime.blocksIn({ x: home.min.x - 2, y: home.door.y - 1, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.door.y + 1, z: home.max.z + 2 });
+  // The box's height, not one block: a bed's upper half in the room is read too (`takesLastBedPair`).
+  const area = await context.runtime.blocksIn({ x: home.min.x - 2, y: home.min.y, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.max.y, z: home.max.z + 2 });
   // A home whose template is no longer known has no spot to give: the refusal below is the same as for a full room.
   const blueprint = templateOfHouse(home.house, context.templates)?.blueprint;
   const plot = await ownHomePlot(context, home);
-  const spotOf = (): Position | undefined => blueprint === undefined ? undefined : chestSpots(blueprint, home.door, home.facing, taken, area)[0]
-    ?? (plot === undefined ? undefined : besideHouseSpots(blueprint, home.door, home.facing, plot, taken, area)[0]);
+  const inRoomOnly = keepsToRoom(await context.runtime.status());
+  const spotOf = (): Position | undefined => blueprint === undefined ? undefined : chooseChestSpot(blueprint, home, plot, taken, area, inRoomOnly);
   // The beside-house cells were looked at only when the bot has its own plot (no plot row: the inside text stays).
   return placeOnSpot(context, spotOf, container, taken, ledger, why, { full: plot === undefined ? NO_FREE_CELL : NO_FREE_CELL_BESIDE, where: "your home" });
 }

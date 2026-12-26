@@ -6,6 +6,7 @@
  */
 import type { PlanningNode } from "../goals/goal.js";
 import { LAVA_SPREAD_REASON } from "../movements/policy.js";
+import { MINIMUM_PARTIAL_ROUTE_BLOCKS } from "../search/search.js";
 import { neverLeftStart } from "../search/start-refusals.js";
 import type { NavigationObservation } from "../world/world.js";
 import type { NavigationFailure } from "./outcome.js";
@@ -24,6 +25,17 @@ export type NavigationCalculationFailure = Extract<
   NavigationFailure,
   { readonly kind: "no_path" } | { readonly kind: "search_limit" }
 >;
+
+/**
+ * A walk held where it stands: its search ran out (no path) without ever going more than the partial-route radius from the
+ * start. A search that timed out or hit its radius has not run out, so it is never held.
+ */
+export function isHeld(failure: NavigationCalculationFailure): boolean {
+  return failure.kind === "no_path" && failure.search.farthestVisited <= MINIMUM_PARTIAL_ROUTE_BLOCKS;
+}
+
+/** The hurting-drop retry: a word given the failed search's `held` (`isHeld`), answering whether the drop is retried. */
+export type HurtingDropRetry = (failed: { readonly held: boolean }) => boolean;
 
 /** An inline path calculation failed; the caller may revise its process goal and continue. */
 export interface NavigationCalculationFailureEvent {

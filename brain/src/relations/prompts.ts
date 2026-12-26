@@ -1,15 +1,16 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
 import type { HeldStock } from "../gathering/chest-stock.ts";
-import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
+import type { AskAnswer, AskAnswerInput, ChatDecision, ChatInput, GistPartner, PickOfferInput, TradeDecision } from "../mind.ts";
 import { quotedSignText } from "../claim-text.ts";
 import type { LineFacts } from "../model-lanes.ts";
 import type { Persona } from "../persona.ts";
 import { cut, type PromptPart } from "../prompt-budget.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { BoardOffer } from "./board.ts";
-import { carriedOf, sideText } from "./items.ts";
-import { storedOf } from "./own-chests.ts";
+import { sideText } from "./items.ts";
+import { storedText, TRADE_CHEST_REACH } from "./own-chests.ts";
+import type { Giver } from "./places.ts";
 import { describeRelation } from "./record.ts";
 import { giverFirst } from "./trade.ts";
 import type { ItemCount, Relation, Scoring } from "./types.ts";
@@ -36,24 +37,14 @@ export function relationsBlock(summaries: readonly string[], lacks: readonly str
   return [...(summaries.length === 0 ? [] : ["Your relations:", FEELING_SHOWS, ...summaries]), ...lacking].join("\n");
 }
 
-/**
- * The speaker's offer that is open on the board, from my side: without this line the model only has their words, answers
- * yes in words, and the trade is never agreed (run 49 set, 2026-11-25). It states how each answer is given, not which one.
- */
-export function openOfferLine(speaker: string, offer: Pick<BoardOffer, "give" | "get" | "first">, inventory: BotSnapshot["inventory"], stored: readonly HeldStock[] = []): string {
-  const first = giverFirst(offer.give, offer.get, offer.first) === "me" ? speaker : "you";
-  const short = offer.get.filter((g) => carriedOf(inventory, g.item) + storedOf(stored, g.item) < g.count)
-    .map((g) => `${carriedOf(inventory, g.item)} ${g.item}${storedOf(stored, g.item) > 0 ? ` and have ${storedOf(stored, g.item)} in your own chests near` : ""}`);
-  const lacking = short.length === 0 ? "" : ` You carry only ${short.join(", ")}: you cannot accept these terms now.`;
-  return `${speaker} offers you a trade that waits for your answer: you give ${sideText(offer.get) || "nothing"}, you get ${sideText(offer.give) || "nothing"}, ${first} first.${lacking} A yes in words alone agrees nothing: if your line says yes, "trade" must be an "accept" of these terms; if it says no, a "decline"; if you want other terms, a "propose" with yours.`;
-}
-
 /** A swap the character is about to say yes to, and what it knows when it judges it. */
 export interface SwapInput {
   readonly persona: Persona;
   readonly give: readonly ItemCount[];
   readonly get: readonly ItemCount[];
   readonly snapshot: BotSnapshot;
+  /** What its own near chests hold. */
+  readonly near: readonly HeldStock[];
   readonly lacks: readonly string[];
   /** Whose line is answered: the judgement waits in the queue as that line's reply does. */
   readonly line: LineFacts;
@@ -88,6 +79,7 @@ export function swapParts(input: SwapInput): PromptPart[] {
   const { inventory, food } = input.snapshot;
   const text = [
     `You carry: ${sideText(inventory.map(({ name, count }) => ({ item: name, count }))) || "nothing"}. Food ${food}/20.`,
+    ...(input.near.length === 0 ? [] : [`Your own chests within ${TRADE_CHEST_REACH} blocks hold ${storedText(input.near)}: in a trade these count as carried.`]),
     ...(input.lacks.length === 0 ? [] : [`Your current objective lacks: ${input.lacks.join(", ")}.`]),
     `The swap: you give ${sideText(input.give)}, you get ${sideText(input.get)}.`,
   ].join("\n");
@@ -152,6 +144,64 @@ export function tooFarLine(speaker: string, away: number | null): string {
   return `${speaker} is too far away to trade with (${away === null ? "out of sight" : `${away} blocks away`}): do not offer to go to them; they can come to you.`;
 }
 
+/**
+ * What I hold of one item for a deal with the speaker (`holdsOf`): `bag` what I carry, `given` what I already handed to the
+ * speaker outside a hand-off, `stored` what my own near chests hold, `free` what I may hand over now.
+ */
+export interface OfferHold {
+  readonly bag: number;
+  readonly given: number;
+  readonly stored?: number;
+  readonly free: number;
+}
+
+/** The bracket after an item I would give: what I carry and store near, how much of it is free, and whether it falls short of the count. */
+function youCarry(hold: OfferHold, count: number): string {
+  const free = Math.max(0, hold.free);
+  const stored = hold.stored ?? 0;
+  const short = free < count ? ", not enough" : "";
+  const carried = `you carry ${hold.bag}${stored > 0 ? ` and have ${stored} in your own chests near` : ""}`;
+  if (free === hold.bag + stored) return `${carried}${short}`;
+  if (free > hold.bag + stored) return `${carried}, ${hold.given} already given${short}`;
+  return `${carried}, ${free} of them free${short}`;
+}
+
+/**
+ * The chat input's line for an offer a speaker made me on the board, still waiting for my answer: what each side gives and who
+ * goes first. `hold` is what I hold of an item now (the decision check's count, `holdsOf`): each item I would give says what I
+ * carry of it, and when something is short it says I cannot pay this now. Without the last sentences the model only has their
+ * words, answers yes in words, and the trade is never agreed (run 49 set, 2026-11-25). `away` (task 8b) is the sentence that
+ * says how far the speaker is by the place it told, when it told one: it goes at the end.
+ */
+export function offerLine(speaker: string, offer: BoardOffer, hold: (item: string) => OfferHold, away?: string): string {
+  const { terms, short } = offerTerms(offer, hold);
+  const last = short ? 'You cannot pay this now. Put your answer in "trade": decline, or propose your own.' : 'Put your answer in "trade": accept, decline, or propose your own.';
+  return `${speaker} has offered you a trade that waits for your answer: ${terms}. ${last} A yes in words alone agrees nothing.${away === undefined ? "" : ` ${away}`}`;
+}
+
+/** The line of one yes to my ask, for the pick: an offer's terms, with no "trade" field to answer in. */
+export function pickLine(speaker: string, offer: BoardOffer, hold: (item: string) => OfferHold): string {
+  const { terms, short } = offerTerms(offer, hold);
+  return `${speaker}: ${terms}.${short ? " You cannot pay this now." : ""}`;
+}
+
+/** Each side of an offer made to me and who gives first; `short`: I cannot pay my side now. */
+function offerTerms(offer: BoardOffer, hold: (item: string) => OfferHold): { readonly terms: string; readonly short: boolean } {
+  const youGive = offer.get.length === 0 ? "nothing" : offer.get.map(({ item, count }) => `${count} ${item} (${youCarry(hold(item), count)})`).join(", ");
+  const short = offer.get.some(({ item, count }) => hold(item).free < count);
+  return { terms: `they give ${sideText(offer.give) || "nothing"}, you give ${youGive}, ${offerGiver(offer)} first`, short };
+}
+
+/** Who gives first in an offer on the board: its `first` is from the proposer's view, so `me` is the speaker; a gift has one giver, whatever it says. */
+export function offerGiver(offer: BoardOffer): Giver {
+  return giverFirst(offer.give, offer.get, offer.first) === "me" ? "they" : "you";
+}
+
+/** Who gives first in my trade: its `first` is from my view, so `me` is me, the reader. */
+export function tradeGiver(first: "me" | "them"): Giver {
+  return first === "me" ? "you" : "they";
+}
+
 const entry = z.object({ item: z.string().min(1), count: z.number().int().min(1).max(MAX_COUNT) });
 const side = z.array(entry).max(MAX_SIDE_ENTRIES);
 const tradeSchema = z.object({
@@ -171,6 +221,52 @@ export function parseTrade(raw: unknown): TradeDecision | null {
   if (swaps && (first === undefined || (give.length === 0 && get.length === 0))) return null;
   return { action, give, get, first: first ?? "me" };
 }
+
+/** The system prompt of an answer to an ask to anyone: the character's own prompt (`persona`), then the call's own few lines. */
+export function askAnswerPrompt(persona: string): string {
+  return `${persona}
+
+Someone asks everyone for a trade, and you are asked whether you want it. Answer yes only if you want this trade; otherwise you say nothing.
+Reply with only a JSON object {"yes": true, "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them"}, or {"yes": false}.
+"give" is what you hand over and "get" what you receive, from your side: item ids (as in "Inventory") with counts of 1 to ${MAX_COUNT}, at most ${MAX_SIDE_ENTRIES} entries each. You cannot hand over what you do not carry. "first" says who hands over first, you or them.`;
+}
+
+/** The request of that call: the ask, how far the asker is, the record of them, the bag and what the objective lacks. */
+export function describeAsk(input: Pick<AskAnswerInput, "asker" | "want" | "offer" | "bag" | "lacks" | "opinion" | "where">): string {
+  const totals = new Map<string, number>();
+  for (const stack of input.bag) totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
+  const offer = input.offer.length === 0 ? "" : `; I can give ${sideText(input.offer)}`;
+  return [
+    `${input.asker} asks everyone: I need ${input.want.join(", ")}${offer}.`,
+    input.where,
+    input.opinion,
+    `Inventory: ${totals.size === 0 ? "empty" : sideText([...totals].map(([item, count]) => ({ item, count })))}.`,
+    ...(input.lacks.length === 0 ? [] : [`Your current objective lacks: ${input.lacks.join(", ")}.`]),
+  ].join("\n");
+}
+
+const askAnswerSchema = z.object({ yes: z.boolean(), give: side.default([]), get: side.default([]), first: z.enum(["me", "them"]).default("me") });
+
+/** Reads the answer to an ask; anything else is sent back by the caller. */
+export const readAskAnswer = (json: unknown): AskAnswer => askAnswerSchema.parse(json);
+
+/** The system prompt of the asker's pick among the yeses: the character's own prompt, then the call's own few lines. */
+export function pickOfferPrompt(persona: string): string {
+  return `${persona}
+
+You asked everyone for a trade, and those below said yes. Pick the one offer you want to accept, or none of them.
+Reply with only a JSON object {"pick": "<name>"}, or {"pick": ""} to accept none.`;
+}
+
+/** The request of that call: what was asked for, then each yes with its terms, the record of its bot and how far it is. */
+export function describeOffers({ want, offers }: Pick<PickOfferInput, "want" | "offers">): string {
+  return [`You asked for: ${want.join(", ")}.`, ...offers.map(({ line, opinion, where }) => `${line}\n${opinion}\n${where}`)].join("\n\n");
+}
+
+const pickSchema = z.object({ pick: z.string() });
+
+/** Reads the pick's reply: the name it wrote, "" for none. */
+export const readPick = (json: unknown): string => pickSchema.parse(json).pick.trim();
 
 /**
  * The question asked after a talk reply that carries no trade, as the chat prompt's last part. Its wording is measured

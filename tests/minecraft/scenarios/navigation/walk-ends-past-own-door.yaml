@@ -1,0 +1,70 @@
+template: ../../templates/flat-single-action.yaml
+
+name: walk-ends-past-own-door
+tags: [regression]
+description: >-
+  Plan 2026-12-23-doorway-end T3 (spec D2): a walk whose goal lies one cell past the bot's own door ends in the doorway it
+  opened, and the step through it shuts that door. Walk 1 goal-ranges the room cell 11,-60,2 with range 1: the first cell
+  within range is the door cell 10,-60,2, where the bot stands with the door open (marker A, lapis, latches when the door reads
+  open). On the code before the fix, walk 1 stops there with restoration_incomplete, "Arrived with an unrestored doorway", and
+  the room cell is never reached. On the fixed code it steps in to 11,-60,2 and the door reads shut (marker B, gold, latches
+  when the Actor is in that cell and the door reads shut after lapis). Walk 2 goes back out to 9,-60,2 and must succeed.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # The walls and the door of a previous run, at y -60 (the band above clears y -59).
+  - "fill -16 -60 -16 20 -60 16 air"
+
+geometry:
+  - fill: { block: grass_block, from: [6, -61, -3], to: [18, -61, 7] }
+  # A room of two-high walls: x 10..16, z -1..5, with a 5 by 5 interior and the door in its west wall at z 2.
+  - fill: { block: oak_planks, from: [10, -60, -1], to: [16, -59, 5] }
+  - fill: { block: air, from: [11, -60, 0], to: [15, -59, 4] }
+  - setblock: { block: "oak_door[facing=east,half=lower]", at: [10, -60, 2] }
+  - setblock: { block: "oak_door[facing=east,half=upper]", at: [10, -59, 2] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [7.5, -60, 2.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+tick:
+  # Marker A (lapis) latches once the door reads open, which walk 1 does at its arrival in the doorway. Marker B (gold) latches
+  # once the Actor stands in the room cell 11,-60,2 with the door shut after A: the step through the doorway. All sit in air the
+  # reset clears (8,-50,7 and 8,-50,8).
+  - "execute if block 10 -60 2 oak_door[open=true] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block if entity @a[name=Actor,x=11,y=-60,z=2,dx=0,dy=0,dz=0] if block 10 -60 2 oak_door[open=false] run setblock 8 -50 8 gold_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  actions:
+    # Walk 1: range 1 from the room cell; the first cell within range is the doorway, so the arrival is in the doorway it opened.
+    - { action: navigate, expect: succeeded, input: { x: 11, y: -60, z: 2, range: 1, dig: false, scaffold: false } }
+    # Walk 2 (the next action): back out to 9,-60,2. The first cell within range 1 of 9 is the doorway cell 10, which the walk opens: the
+    # walk ends in that doorway, and spec D2's step takes the bot through to 9 and shuts the door, so the goal's door check reads shut
+    # (measured on the fixed code 2026-12-23: the walk ends in the doorway, the step out shuts the door; 21 of 21 passed).
+    - { action: navigate, expect: succeeded, waitServerTicks: 40, input: { x: 9, y: -60, z: 2, range: 1, dig: false, scaffold: false } }
+
+# Bounds measured 2026-12-23 (plan doorway-end T3 part B, S1). stillTicks: the longest still span of the 15 passing runs at the
+# placeholder bounds was 59 ticks (10 tps; 56 at 20 tps), so stillTicks is 2 x 59 = 118, rounded up to 120; the 6 runs at these
+# bounds span at most 57. timeout is game seconds (the budget is timeout x 20 server ticks). The budget's start tick is not logged,
+# so the trial phase of each run (the `phases:` line, wall ms) bounds the ticks it can use: at most one tick per 50 ms at 20 tps and
+# per 100 ms at 10 tps. The 21 passing runs reach at most 162 ticks at 20 tps (8.1 s of trial wall time) and 102 at 10 tps.
+# timeout 17 = 2 x 162 = 324 ticks, rounded up to a second (340 ticks). The old placeholders were 520 ticks and 60 s. On the base (ef1ec98a8)
+# the walk reds on its first arrival, "Arrived with an unrestored doorway": 3 of 3 at 20 tps and 3 of 3 at 10 tps, at a
+# 1-minute load of 20 to 24 (the counted sets; the sets run above 24 are not counted).
+goal:
+  kind: all
+  stillTicks: 120
+  timeout: 17
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [10, -60, 2], block: "oak_door[open=false]" }
+    - { kind: completion, who: Actor }

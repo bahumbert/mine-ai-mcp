@@ -42,6 +42,10 @@ export const protectRegionInputSchema = z.strictObject({
       center: blockSchema.describe(
         "The plot's centre block: a home and a warehouse take the block at its door (the feet block the bot stands on there, the warehouse's door), a farm the water, a pen the middle of its ground; the plot's rows run from the centre's row.",
       ),
+      small: z
+        .literal(true)
+        .optional()
+        .describe("A home only: a 9 x 9 plot round its door, for a small home, instead of 21 x 21."),
     })
     .optional()
     .describe("A plot of a land; give it alone, with no corners, centre, radius or land."),
@@ -73,8 +77,8 @@ export interface ProtectRegionRequest {
   readonly owner: string | null;
   readonly label: string;
   readonly reason: string;
-  /** Set for a plot: its kind and centre (its box is `min`..`max`). */
-  readonly plot?: { readonly kind: PlotKind; readonly centre: BlockCorner };
+  /** Set for a plot: its kind and centre (its box is `min`..`max`); `small`: a home's 9 x 9 plot. */
+  readonly plot?: { readonly kind: PlotKind; readonly centre: BlockCorner; readonly small?: true };
   /** Set for a built box: the region id of the plot it lies in. */
   readonly land?: number;
   /** Set when the region is another member's village (collaboration S1); absent otherwise. */
@@ -89,11 +93,15 @@ export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest 
     if (cornered || centred || parsed.land !== undefined) {
       throw new Error("protect_region with plot takes no corners, center, radius or land: the plot's box follows from its kind and center.");
     }
-    const { kind, center } = parsed.plot;
-    const box = plotBox(kind, center);
+    const { kind, center, small } = parsed.plot;
+    if (small === true && kind !== "home") {
+      throw new Error("protect_region with plot small takes kind home only: a farm and a pen have one size.");
+    }
+    const box = plotBox(kind, center, small);
     return {
       min: box.min, max: box.max, owner: parsed.owner ?? null, label: parsed.label, reason: parsed.reason,
-      plot: { kind, centre: center }, ...(parsed.village === true ? { village: true } : {}),
+      plot: small === true ? { kind, centre: center, small: true } : { kind, centre: center },
+      ...(parsed.village === true ? { village: true } : {}),
     };
   }
   if (cornered === centred) throw new Error("protect_region needs either corner_a and corner_b, or center and radius.");

@@ -1,0 +1,30 @@
+template: ../../templates/flat-single-action.yaml
+name: floating-logs-no-bank
+tags: [regression]
+description: >-
+  Two oak logs float in the surface layer of an 11 by 11 pool, each at least 4 blocks
+  from every bank, so no dry cell touches either log to drain it from. Collect refuses
+  both at once with the drain text, walks nowhere and breaks nothing (the old code
+  stood on the log's own top cell and dug in a loop until the stall watch ended the run).
+geometry:
+  - fill: { block: stone, from: [-12, -63, -12], to: [12, -61, 12] }
+  - fill: { block: grass_block, from: [-12, -60, -12], to: [12, -60, 12] }
+  - fill: { block: water, from: [-5, -62, -5], to: [5, -60, 5] }
+  - setblock: { block: oak_log, at: [-1, -60, 0] }
+  - setblock: { block: oak_log, at: [1, -60, 0] }
+players:
+  - name: Actor
+    pos: [-7.5, -59, 0.5]
+    inventory: [{ item: iron_axe, count: 1 }, { item: cobblestone, count: 18 }]
+params:
+  action: collect_block
+  input: { block_name: oak_log, count: 1, max_distance: 16 }
+  expect: { status: failed, errorContains: "no dry ground beside it to drain it from" }
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: blocksAt, block: oak_log, positions: [[-1, -60, 0], [1, -60, 0]] }
+    - { kind: reach, who: Actor, pos: [-7.5, -59, 0.5], radius: 1.5 }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: completion }

@@ -1,13 +1,14 @@
 // Gathering records tool wear on every action, and replans the next work after a loss.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { collectRefusal, contextFor, describeCall, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
-import { act } from "./gather-action.ts";
+import { act, wornOutTool } from "./gather-action.ts";
 import { gatherMaterials } from "./gather-materials.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
-import { newKnowledge } from "./how-to-get.ts";
+import { newKnowledge, type Knowledge } from "./how-to-get.ts";
 import { walkToStation } from "./stations.ts";
 
 const PICKAXE_LOST = { item: "wooden_pickaxe", class: "pickaxe", remaining: null };
@@ -201,6 +202,83 @@ test("a walk to a placed station records all losses through the gathering contex
   };
   assert.deepEqual(await walkToStation({ ...contextFor(runtime), wear }, "crafting_table"), { x: 6, y: 64, z: 0 });
   assert.deepEqual([...wear.losses], [["pickaxe", 1], ["axe", 1]]);
+});
+
+/**
+ * A collect_block receipt that broke `broken` matching blocks of `requested` = `broken + 1`, so it is partial with a gain and
+ * failed with none (collect-block.ts `status`); `lost` names the tool that broke on the last of them.
+ */
+function collectError(lost?: { readonly item: string; readonly class: string }): string {
+  return lost === undefined ? "[COLLECTION_STALLED] stopped short of the count" : `[TOOL_TIER_LOST] ${lost.item} was lost; family: ${lost.class};`;
+}
+
+function collectReceipt(broken: number, drop: string, lost?: { readonly item: string; readonly class: string }) {
+  const brokenAt = Array.from({ length: broken }, (_, index) => ({ x: 0, y: 64, z: index, distanceFromStart: index + 1 }));
+  const collected = { requested: broken + 1, gained: broken, gainedByItem: broken > 0 ? { [drop]: broken } : {}, blocksBroken: broken, lostDrops: 0, brokenAt, ...(lost !== undefined && { toolLost: { ...lost, remaining: null } }) };
+  return collectBlockResultSchema.parse({ status: broken > 0 ? "partial" : "failed", error: collectError(lost), collected });
+}
+
+/** One collect_block of `block` through `act` in this gathering's `knowledge`: a gain of `broken` blocks, a tool lost when `lost` is set. */
+async function collectOnce(runtime: FakeRuntime, knowledge: Knowledge, block: string, drop: string, broken: number, lost?: { readonly item: string; readonly class: string }) {
+  const result = collectReceipt(broken, drop, lost);
+  runtime.failNext.collect_block = { status: broken > 0 ? "partial" : "failed", error: collectError(lost), result };
+  return act(contextFor(runtime), "collect_block", { block_name: block }, "Go on.", knowledge);
+}
+
+const STONE_PICKAXE_LOST = { item: "stone_pickaxe", class: "pickaxe" };
+
+// The loss's own gain is counted before the loss, so the first loss here restarts the count and the two after it are dry.
+test("three losses, the first with its block broken, stop the gathering at the third", async () => {
+  const runtime = gatheringRuntime();
+  const knowledge = newKnowledge();
+  await collectOnce(runtime, knowledge, "stone", "cobblestone", 1, STONE_PICKAXE_LOST);
+  await collectOnce(runtime, knowledge, "stone", "cobblestone", 0, STONE_PICKAXE_LOST);
+  assert.equal(wornOutTool(knowledge), null, "two losses with nothing gained after the first: not yet");
+  await collectOnce(runtime, knowledge, "stone", "cobblestone", 0, STONE_PICKAXE_LOST);
+  assert.equal(wornOutTool(knowledge), "the pickaxe was lost 3 times in this step");
+});
+
+test("three losses with nothing broken between stop the gathering at the third", async () => {
+  const runtime = gatheringRuntime();
+  const knowledge = newKnowledge();
+  for (let loss = 1; loss <= 2; loss += 1) await collectOnce(runtime, knowledge, "stone", "cobblestone", 0, STONE_PICKAXE_LOST);
+  assert.equal(wornOutTool(knowledge), null, "two losses with nothing gained: not yet");
+  await collectOnce(runtime, knowledge, "stone", "cobblestone", 0, STONE_PICKAXE_LOST);
+  assert.equal(wornOutTool(knowledge), "the pickaxe was lost 3 times in this step");
+});
+
+test("losses on iron ore stop at three though logs are cut between them: the ore gives no gain yet", async () => {
+  const runtime = gatheringRuntime();
+  const knowledge = newKnowledge();
+  const ironLost = { item: "iron_pickaxe", class: "pickaxe" };
+  await collectOnce(runtime, knowledge, "iron_ore", "raw_iron", 0, ironLost);
+  await collectOnce(runtime, knowledge, "oak_log", "oak_log", 1);
+  await collectOnce(runtime, knowledge, "iron_ore", "raw_iron", 0, ironLost);
+  await collectOnce(runtime, knowledge, "oak_log", "oak_log", 1);
+  assert.equal(wornOutTool(knowledge), null, "two losses, logs cut between: the pickaxe is still remade");
+  await collectOnce(runtime, knowledge, "iron_ore", "raw_iron", 0, ironLost);
+  assert.equal(wornOutTool(knowledge), "the pickaxe was lost 3 times in this step");
+});
+
+test("losses on iron ore go on once ore is broken between them: the class's gain is the ore", async () => {
+  const runtime = gatheringRuntime();
+  const knowledge = newKnowledge();
+  const ironLost = { item: "iron_pickaxe", class: "pickaxe" };
+  await collectOnce(runtime, knowledge, "iron_ore", "raw_iron", 0, ironLost);
+  await collectOnce(runtime, knowledge, "iron_ore", "raw_iron", 0, ironLost);
+  await collectOnce(runtime, knowledge, "iron_ore", "raw_iron", 1);
+  await collectOnce(runtime, knowledge, "iron_ore", "raw_iron", 0, ironLost);
+  assert.equal(wornOutTool(knowledge), null, "the ore broke between the losses: the count restarted");
+  assert.equal(knowledge.losses.get("pickaxe"), 3);
+});
+
+test("six losses in one step stop at six, whatever was gained between them, and not at five", async () => {
+  const runtime = gatheringRuntime();
+  const knowledge = newKnowledge();
+  for (let loss = 1; loss <= 5; loss += 1) await collectOnce(runtime, knowledge, "stone", "cobblestone", 1, STONE_PICKAXE_LOST);
+  assert.equal(wornOutTool(knowledge), null, "five losses, each with a gain: the step goes on");
+  await collectOnce(runtime, knowledge, "stone", "cobblestone", 1, STONE_PICKAXE_LOST);
+  assert.equal(wornOutTool(knowledge), "the pickaxe was lost 6 times in this step");
 });
 
 // The runtime layer maps each refusal shape to the flag (collect-block.test.ts); here one shape per answer is enough.

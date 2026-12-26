@@ -4,8 +4,8 @@ name: template-stages-interrupted
 tags: [regression]
 description: >-
   The rondavel (declared stages floor, walls, roof; a round hut with stairs, slabs, fence windows and a door) cut short
-  in its walls stage, as a restart of the brain cuts a build: the driver sends the floor call, starts
-  the first wall call, cancels it once its first cell stands and checks it is cut midway (some cells placed, some not), then sends every call again from
+  in its walls stage, as a restart of the brain cuts a build: the driver sends the floor stage's three calls (the floor,
+  the walls beside the door, then the door on its block), starts the first wall call, cancels it once its first cell stands and checks it is cut midway (some cells placed, some not), then sends every call again from
   the first, as a resumed build does, and the final check. Every cell of the house and of the ring around it is read
   back, so a cell the resume left wrong or a scaffold left standing fails the run.
 
@@ -40,7 +40,7 @@ params:
   template: rondavel
   door: { x: 0, y: -59, z: 6 }
   facing: north
-  interruptAfterBatch: 0
+  interruptAfterBatch: 2
   interruptStage: walls
   cancelAfterCells: 1
   # The first placed cell stood within one world-age packet (under 20 ticks) in 6 of 6 runs at 20 and at 10 tps (2026-11-22);

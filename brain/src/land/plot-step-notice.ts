@@ -11,7 +11,7 @@ import type { WorkInput } from "../mind.ts";
 import { SendBack } from "../model-ask.ts";
 import { cellText } from "../skills/pen-note.ts";
 import { farmLand, type LandPlot } from "./farm-land.ts";
-import { namesPlot, plotName } from "./places.ts";
+import { namesPlot, plotName, readWish } from "./places.ts";
 import { horizontal, landOutOfReach, sameCentre } from "./plots.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
 import { houseForPartnerNotice } from "../village/move-owner.ts";
@@ -86,7 +86,8 @@ const memberFarm = (land: Land): LandPlot | undefined => (isFull(land) ? undefin
 /** A `beside` that names no plot of the land and no farm. */
 function besideUnknown(step: FarmStep, land: Land): SendBack | null {
   const { beside } = step;
-  if (beside === undefined || land.plots.some((plot) => namesPlot(plot, land.plots, beside))) return null;
+  // A side or a place in the room line's words is read as that side or place, never an unknown name.
+  if (beside === undefined || readWish(land.plots, step) !== step || land.plots.some((plot) => namesPlot(plot, land.plots, beside))) return null;
   if (isPosition(beside) && farmAt(beside, land) !== null) return null;
   // The farm step refuses this itself, with its own words.
   if (landOutOfReach(land.plots, land.input.snapshot, FARM_WORKS) !== null) return null;
@@ -100,7 +101,7 @@ function besideUnknown(step: FarmStep, land: Land): SendBack | null {
 
 /** Whether `step` tends no farm and takes up no plot: it asks for a new one. */
 function asksNewFarm(step: FarmStep, land: Land, held: readonly LandPlot[]): boolean {
-  const { beside, side } = step;
+  const { beside, side } = readWish(land.plots, step);
   const { position, dimension } = land.input.snapshot;
   if (beside === undefined) {
     if (side !== undefined) return true;

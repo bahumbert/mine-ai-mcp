@@ -11,7 +11,8 @@ import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { packKey, type NavigationRuntime } from "../../navigation/index.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { flatWorld } from "../../test-support/navigation.js";
-import { blockClass, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
+import { blockClass, MineflayerWorldView, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
+import { visibleDigAim } from "../../navigation/mineflayer/dig-preparation.js";
 import type { BuildStructureRequest } from "./contract.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import { readNavigationPolicy, setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
@@ -624,10 +625,44 @@ test("a dig is workable from a stance only where the dig itself would be made: a
   const world = structureWorld();
   world.put(new Vec3(5, 64, 0), "dirt");
   world.put(new Vec3(4, 64, 0), "dirt");
-  const physics = productionPhysics(world.bot, {} as NavigationRuntime, parseBuildStructureRequest({ blocks: [{ x: 5, y: 64, z: 0, block_name: "air" }] }));
+  const view = new MineflayerWorldView(world.bot);
+  const physics = productionPhysics(world.bot, { world: view } as unknown as NavigationRuntime, parseBuildStructureRequest({ blocks: [{ x: 5, y: 64, z: 0, block_name: "air" }] }));
   const standing = { x: 0.5, y: 64, z: 0.5 };
   assert.equal(physics.canSeeDig({ x: 4, y: 64, z: 0 }, standing), true, "centre 4.6 from the eyes, its west face in view");
   assert.equal(physics.canSeeDig({ x: 5, y: 64, z: 0 }, standing), false, "centre 5.13 from the eyes, its top face in view: Mineflayer would refuse the dig");
+  view.close();
+});
+
+test("a dig hidden by what the stance's own eye cell holds is not workable: the eye in an open doorway, behind the door's panel", () => {
+  // Mine Labs 2026-12-24, small-home-swap-bed: prismarine-world's ray (`worldsync.js` `raycast`) tests the eye's own cell
+  // shifted by the eye's place in it, so it passed the panel; the break refused the chosen cell for the whole build.
+  const door = (half: "lower" | "upper") => ({ name: "birch_door", properties: { half, open: true, facing: "west", hinge: "left" } });
+  const { bot } = createFakeBot({
+    cells: { "0,64,0": door("lower"), "0,65,0": door("upper"), "-1,64,0": "dirt", "-1,65,0": "dirt", "-2,64,2": "dirt" },
+  });
+  const view = new MineflayerWorldView(bot);
+  const physics = productionPhysics(bot, { world: view } as unknown as NavigationRuntime, parseBuildStructureRequest({ blocks: [{ x: -2, y: 64, z: 2, block_name: "air" }] }));
+  const target = { x: -2, y: 64, z: 2 };
+  assert.equal(physics.canSeeDig(target, { x: 0.51, y: 64, z: 0.397 }), false, "from the doorway the door's panel and the front wall hide it");
+  assert.equal(physics.canSeeDig(target, { x: 0.5, y: 64, z: 2.5 }), true, "from beside it inside the room its east face is in view");
+  view.close();
+});
+
+test("a dig is workable from a stance only where the swing can aim too: a block beside the bot in an open doorway", () => {
+  // The break aims its swing with `visibleDigAim` (`bot.world.raycast`): a stance it cannot aim from fails the break, and
+  // the cell is refused for the build.
+  const door = (half: "lower" | "upper") => ({ name: "birch_door", properties: { half, open: true, facing: "north", hinge: "left" } });
+  const { bot } = createFakeBot({
+    position: new Vec3(0.5, 64, 0.5),
+    cells: { "0,64,0": door("lower"), "0,65,0": door("upper"), "0,64,1": "dirt" },
+  });
+  const view = new MineflayerWorldView(bot);
+  const target = { x: 0, y: 64, z: 1 };
+  const physics = productionPhysics(bot, { world: view } as unknown as NavigationRuntime, parseBuildStructureRequest({ blocks: [{ ...target, block_name: "air" }] }));
+  // The swing cannot aim past the open door, though navigation's own sight passes it: the answer is no.
+  assert.equal(visibleDigAim(bot, target), null);
+  assert.equal(physics.canSeeDig(target, bot.entity.position), false);
+  view.close();
 });
 
 const NO_CLAUSE_CASES: { name: string; carried: Record<string, number>; cell: [number, number, number]; onSoulSand?: true; placeRefused?: true }[] = [

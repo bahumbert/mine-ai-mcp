@@ -11,11 +11,14 @@ import {
   isSolid,
   isStandableTop,
   isWater,
+  standsFree,
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";
 import { canOccupyWater } from "./water-admission.js";
 import { type CellRole, ExpansionCells, type FarmlandRefusals, FEET, HEAD, NO_CELL, policyPenalty, refusesFarmlandLanding } from "./expansion-cells.js";
 import { type GeneratedMovements, MovementCandidates } from "./movement-candidates.js";
+import { GAP_SPANS, panelInColumn } from "./gap-jump-spans.js";
+import { diagonalClear, holdsCentredBody, isPanelTop, panelBars, takeoffBars } from "./panel-sides.js";
 /**
  * The movement catalogue: every transition search may consider from one
  * planning state, priced and with its world effects predicted.
@@ -400,7 +403,7 @@ function ascend(context: MovementGenerationContext, a: Approach, out: MovementCa
   const upperHead = prepareHeadCell(x, y + 2, z, context);
   const takeoffHead = context.takeoffHead;
   if (upperFeet === NO_CELL || upperHead === NO_CELL || takeoffHead === NO_CELL) return;
-  if (isStandableTop(a.target)) {
+  if (isStandableTop(a.target) && !isPanelTop(a.target, look(context, x, y + 1, z))) {
     out
       .open("step_up", x, y + 1, z)
       .cell(upperFeet)
@@ -422,7 +425,7 @@ function ascend(context: MovementGenerationContext, a: Approach, out: MovementCa
 
 /** Across at the same height on a safe floor, swimming when that floor is under source water: Baritone's MovementTraverse. */
 function traverse(context: MovementGenerationContext, a: Approach, out: MovementCandidates): boolean {
-  if (a.feet === NO_CELL || a.head === NO_CELL || !isSafeSupport(a.below)) return false;
+  if (a.feet === NO_CELL || a.head === NO_CELL || !holdsCentredBody(a.below, a.target)) return false;
   // A destination held up by nothing but a ladder or a vine is a column to
   // hang in, not a floor to stop on: the climbable clamps the descent and
   // leaves the horizontal speed alone. Sprinting in crosses the column's one
@@ -451,7 +454,7 @@ function traverse(context: MovementGenerationContext, a: Approach, out: Movement
  * supply: the default-world progression drowned in eighteen such steps.
  */
 function swim(context: MovementGenerationContext, a: Approach, out: MovementCandidates): boolean {
-  if (!context.policy.allowSwimming || a.feet === NO_CELL || a.head === NO_CELL || isSafeSupport(a.below)) return false;
+  if (!context.policy.allowSwimming || a.feet === NO_CELL || a.head === NO_CELL || holdsCentredBody(a.below, a.target)) return false;
   if (!isWater(a.target)) return false;
   out.open("swim", a.x, a.y, a.z).cell(a.feet).cell(a.head).tickScale(a.tickScale).offer();
   return true;
@@ -472,7 +475,7 @@ function bridge(context: MovementGenerationContext, a: Approach, out: MovementCa
  * supported ground.
  */
 function fall(context: MovementGenerationContext, a: Approach, out: MovementCandidates): void {
-  if (a.diagonal || a.feet === NO_CELL || a.head === NO_CELL || isSafeSupport(a.below)) return;
+  if (a.diagonal || a.feet === NO_CELL || a.head === NO_CELL || holdsCentredBody(a.below, a.target)) return;
   // Submerged descent uses the priced one-cell swim edges. A land-priced fall
   // would otherwise route past a midwater goal to the seabed and then rise.
   const from = context.state.node.feet;
@@ -499,7 +502,7 @@ function fall(context: MovementGenerationContext, a: Approach, out: MovementCand
     // lower at y=-60. Entering a column from above belongs to `climb`, which
     // does it one cell at a time from directly overhead.
     const safeLanding =
-      isSafeSupport(support) &&
+      holdsCentredBody(support, landingBlock) &&
       !isClimbable(support) &&
       landingBlock.kind === "loaded" &&
       (!isWater(landingBlock) || landingBlock.traits.liquidSource || canOccupyWater(context, x, landingY, z));
@@ -635,7 +638,7 @@ function descend(context: MovementGenerationContext, dx: number, dz: number, out
   const x = from.x + dx;
   const y = from.y - 1;
   const z = from.z + dz;
-  if (!isStandableTop(look(context, x, y - 1, z)) || refusesFarmlandLanding(context, look(context, x, y - 1, z))) return;
+  if (!isStandableTop(look(context, x, y - 1, z)) || isPanelTop(look(context, x, y - 1, z), look(context, x, y, z)) || refusesFarmlandLanding(context, look(context, x, y - 1, z))) return;
   const tread = prepareCell(x, y, z, context);
   const destinationHead = prepareHeadCell(x, y + 1, z, context);
   const transitionHead = prepareHeadCell(x, y + 2, z, context);
@@ -674,35 +677,7 @@ function bridgePlacement(
   return true;
 }
 
-/** Both corners of a diagonal must be open at feet and head, or the box catches on one of them. */
-function diagonalClear(context: MovementGenerationContext, dx: number, dz: number): boolean {
-  const from = context.state.node.feet;
-  for (const [x, z] of [
-    [from.x + dx, from.z],
-    [from.x, from.z + dz],
-  ] as const) {
-    if (!isPassable(look(context, x, from.y, z))) return false;
-    if (!isHeadPassable(look(context, x, from.y + 1, z))) return false;
-    if (context.cells.stepPenalty(x, from.y, z, context.policy) === null) return false;
-  }
-  return true;
-}
-
 // ── Gap jumps ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Every span a jump may clear. Parkour is the sprint-only gap crossing: it
- * owns the four-block span nothing else reaches and the ascending variants
- * that clear a gap and gain a block at the same time. Generated at a flat two
- * blocks, as it once was, it was an exact duplicate of jump.
- */
-const GAP_SPANS = [
-  { distance: 2, kind: "jump", sprinting: false, rise: 0 },
-  { distance: 3, kind: "sprint_jump", sprinting: true, rise: 0 },
-  { distance: 4, kind: "parkour", sprinting: true, rise: 0 },
-  { distance: 2, kind: "parkour", sprinting: true, rise: 1 },
-  { distance: 3, kind: "parkour", sprinting: true, rise: 1 },
-] as const;
 
 function gapJump(
   context: MovementGenerationContext,
@@ -721,7 +696,7 @@ function gapJump(
   const head = prepareHeadCell(x, y + 1, z, context);
   const takeoffHead = context.takeoffHead;
   const landingSupport = look(context, x, y - 1, z);
-  if (feet === NO_CELL || head === NO_CELL || takeoffHead === NO_CELL || !isSafeSupport(landingSupport) || refusesFarmlandLanding(context, landingSupport)) {
+  if (feet === NO_CELL || head === NO_CELL || takeoffHead === NO_CELL || !holdsCentredBody(landingSupport, look(context, x, y, z)) || refusesFarmlandLanding(context, landingSupport)) {
     return;
   }
   // A climbable is support to hang in, never a pad to land on. It has no
@@ -737,10 +712,12 @@ function gapJump(
   // Landing one block up also needs the cell above the landing head clear: the
   // arc peaks over the landing, not at it.
   if (rise > 0 && prepareHeadCell(x, y + 2, z, context) === NO_CELL) return;
+  if (panelInColumn(context.cells, x, z, y, y + 1 + rise)) return;
   let crossesGap = false;
   for (let index = 1; index < distance; index += 1) {
     const midX = from.x + dx * index;
     const midZ = from.z + dz * index;
+    if (panelInColumn(context.cells, midX, midZ, from.y, from.y + 3)) return;
     if (!isPassable(look(context, midX, y, midZ))) return;
     if (!isHeadPassable(look(context, midX, y + 1, midZ))) return;
     // A normal jump rises 1.249 blocks; with a 1.8-block body, its head enters
@@ -748,7 +725,7 @@ function gapJump(
     // Ascending jumps already inspect it as landing y + 2.
     if (!isPassable(look(context, midX, y + 2, midZ))) return;
     if (rise === 0 && !isPassable(look(context, midX, from.y + 3, midZ))) return;
-    if (!isSolid(look(context, midX, y - 1, midZ))) crossesGap = true;
+    if (!isSolid(look(context, midX, y - 1, midZ)) || isPanelTop(look(context, midX, y - 1, midZ), look(context, midX, y, midZ))) crossesGap = true;
     // The lip of an ascending jump must not be in the way at the old height.
     if (rise > 0 && !isPassable(look(context, midX, y - 1, midZ))) return;
   }
@@ -781,7 +758,7 @@ function gapJumps(context: MovementGenerationContext, dx: number, dz: number, ou
   // fixture gaps and hid a whole supported cell of runway inside one edge;
   // execution then had no honest takeoff origin. Baritone rejects parkour from
   // the same condition before it searches for a landing.
-  if (isSafeSupport(look(context, from.x + dx, from.y - 1, from.z + dz))) return;
+  if (holdsCentredBody(look(context, from.x + dx, from.y - 1, from.z + dz), look(context, from.x + dx, from.y, from.z + dz))) return;
   const sprinting = canSprint(context);
   const shortTakeoff = takeoffSupport.traits.parkourTakeoff === "short";
   for (const span of GAP_SPANS) {
@@ -900,27 +877,12 @@ function pillar(context: MovementGenerationContext, out: MovementCandidates): vo
   if (bridgePlacement(context, x, y, z, out)) out.offer();
 }
 
-/**
- * Whether the block at this cell stands free in open air: nothing solid or liquid beside it at its own height.
- * Digging straight down is switched off for fear of dropping into a cave, which starts where the ground does; a
- * column with air on all four sides (a pillar top) is not ground, and without this rule it has no way down but a
- * long placed staircase (live 2026-10-10: Tom, a 21 block pillar, no path for a whole run). Unloaded cells count
- * as solid: nothing is known about them.
- */
-export function standsFree(blockAt: WorldView["blockAt"], x: number, y: number, z: number): boolean {
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-    const side = blockAt(x + dx, y, z + dz);
-    if (side.kind !== "loaded" || !isPassable(side) || side.traits.liquid !== null) return false;
-  }
-  return true;
-}
-
 /** Straight down through the block beneath the bot's feet onto whatever stands under it. */
 function directDownward(context: MovementGenerationContext, out: MovementCandidates): void {
   const { x, z } = context.state.node.feet;
   const y = context.state.node.feet.y - 1;
   if (!context.policy.allowDownward && !standsFree(context.view.blockAt, x, y, z)) return;
-  if (!isStandableTop(look(context, x, y - 1, z)) || refusesFarmlandLanding(context, look(context, x, y - 1, z))) return;
+  if (!isStandableTop(look(context, x, y - 1, z)) || isPanelTop(look(context, x, y - 1, z), look(context, x, y, z)) || refusesFarmlandLanding(context, look(context, x, y - 1, z))) return;
   const destination = prepareCell(x, y, z, context);
   if (destination === NO_CELL || !context.cells.cellDug(destination)) return;
   out.open("downward", x, y, z).cell(destination).offer();
@@ -968,9 +930,12 @@ export function createMovementCatalogue(): MovementCatalogue {
       };
       movements.begin(context);
       for (const direction of CARDINALS) {
-        const column = approach.aim(context, direction.x, direction.z);
-        ascend(context, column, movements);
-        if (!traverse(context, column, movements)) {
+        const { x: dx, z: dz } = direction;
+        const column = approach.aim(context, dx, dz);
+        // A panel on the side this move crosses bars it: no step up, no walk, no drop, no gap jump off that side.
+        if (!cells.openPanelNear || !panelBars(cells, feet, dx, dz, 1)) ascend(context, column, movements);
+        const barred = cells.openPanelNear && panelBars(cells, feet, dx, dz, 0);
+        if (!barred && !traverse(context, column, movements)) {
           const floating = swim(context, column, movements);
           if (!floating) bridge(context, column, movements);
           // Floating at the surface and stepping onto a shallow floor are
@@ -979,14 +944,15 @@ export function createMovementCatalogue(): MovementCatalogue {
             fall(context, column, movements);
           }
         }
-        descend(context, direction.x, direction.z, movements);
-        gapJumps(context, direction.x, direction.z, movements);
+        if (!barred && (!cells.openPanelNear || !panelBars(cells, feet, dx, dz, -1))) descend(context, dx, dz, movements);
+        if (!cells.openPanelNear || !takeoffBars(cells, feet, dx, dz)) gapJumps(context, dx, dz, movements);
       }
       for (const direction of DIAGONALS) {
         if (generation.policy.dive && waterOccupancy(view.blockAt, feet.x, feet.y, feet.z) === "submerged") continue;
         if (!diagonalClear(context, direction.x, direction.z)) continue;
+        if (cells.openPanelNear && panelBars(cells, feet, direction.x, direction.z, 0)) continue;
         const column = approach.aim(context, direction.x, direction.z);
-        ascend(context, column, movements);
+        if (!cells.openPanelNear || !panelBars(cells, feet, direction.x, direction.z, 1)) ascend(context, column, movements);
         if (!traverse(context, column, movements) && !swim(context, column, movements)) {
           bridge(context, column, movements);
         }

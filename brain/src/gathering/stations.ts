@@ -225,7 +225,7 @@ async function smeltNow(context: GatherContext, job: SmeltJob, purpose: string, 
   if (now === null) return null;
   const count = now.load;
   context.progress?.(`smelting ${count} ${job.input} into ${job.output} for ${purpose}`);
-  const result = await act(context, "smelt_item", { item_name: job.input, count, fuel_item_name: job.fuel, ...station }, `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`, undefined, observe);
+  const result = await act(context, "smelt_item", { item_name: job.input, count, fuel_item_name: job.fuel, ...station }, `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`, undefined, observe, job.output);
   // The job's last load is in: a later failure is not a refused furnace's.
   if (result === null && count >= job.count) delete context.wear?.furnaceRefusal;
   return result ?? { status: "done", detail: `smelted ${count} ${job.output} from ${job.input} with ${job.fuel}` };

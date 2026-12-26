@@ -1,8 +1,10 @@
-// The left-open gate scene (spec 2026-12-21 D4, ranching-food-and-gates Task 8). Run 1's goal range takes in the gate cell,
-// so the run ends with its body over the gate and the gate stays open: the run fails "The bot still occupies the doorway.".
-// Run 2 walks on, and the next run of the navigator closes that gate once its body has left the doorway, on its way to its
-// target (the body-in-doorway case; a body outside the doorway is the unit tests' case). Witnesses: A the server reads the
-// gate open after run 1, B it reads shut after run 2 (also the scenario's blockAt goal), C run 2 succeeds.
+// The left-open gate scene (spec 2026-12-21 D4, ranching-food-and-gates Task 8; changed by plan 2026-12-23-doorway-end T3, spec
+// D1). Run 1's goal lies past the gate, behind a stone cell, so the run's last cell is the gate: its body stands in the doorway
+// it opened. That arrival is a success now: run 1 settles `succeeded` with `navigation.openDoorways` naming the gate, and the
+// gate stays open. Run 2 starts in the doorway and walks west, and the next run of the navigator closes that gate once its body
+// has left the doorway, on its way to its target (the body-in-doorway case; a body outside the doorway is the unit tests' case).
+// Witnesses: A the server reads the gate open after run 1, B it reads shut after run 2 (also the scenario's blockAt goal), C
+// run 2 succeeds.
 import { z } from "zod";
 import { viewBlocksResultSchema } from "@aibengineering/mine-ai-mcp";
 import type { ClientCompletion } from "mine-labs/client";
@@ -33,11 +35,11 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   };
   const doorway = `Doorway at ${gate.x},${gate.y},${gate.z}: The bot still occupies the doorway.`;
 
-  // Run 1: the route ends over the gate cell, so the passage is not restored and the run fails naming it.
+  // Run 1: the route ends over the gate cell, so the passage is not restored; the arrival succeeds and names the gate as left open.
   const first = await navigateTo(firstTarget);
   const firstResult = navigateResultSchema.safeParse(first.result);
-  if (!firstResult.success || firstResult.data.status !== "failed" || !firstResult.data.error.includes(doorway)) {
-    return { status: "failed", detail: `run 1: expected a failure naming ${JSON.stringify(doorway)}; ${first.summary}` };
+  if (!firstResult.success || firstResult.data.status !== "succeeded" || firstResult.data.navigation?.openDoorways !== doorway) {
+    return { status: "failed", detail: `run 1: expected succeeded with openDoorways ${JSON.stringify(doorway)}; ${first.summary}` };
   }
   if (await waitServerTicks(context.bot, STATE_TICKS) !== "moved") {
     return { status: "failed", detail: `run 1: the server clock stood still before the gate read; ${first.summary}` };

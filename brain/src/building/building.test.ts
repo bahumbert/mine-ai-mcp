@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { batchCells, billOfMaterials, buildBatches, FACING_VECTOR, MAX_BATCH_CELLS, placeBlueprint, shortfall, type Blueprint, type Facing, type WorldCell } from "./blueprint.ts";
+import { batchCells, billOfMaterials, buildBatches, FACING_VECTOR, MAX_BATCH_CELLS, placeBlueprint, shortfall, type Blueprint, type Facing, type Position, type Role, type WorldCell } from "./blueprint.ts";
 import { houseBox } from "./house-site.ts";
+import { improvement } from "./materials.ts";
 import { chooseSite, planTemplate } from "./plan.ts";
+import { fullCube, supportGroups } from "./support.ts";
 import { housesOf, TEMPLATES, templateFor, type Template } from "./templates.ts";
 
 const FACINGS: readonly Facing[] = ["north", "south", "east", "west"];
@@ -97,27 +99,29 @@ test("the site is behind the bot, the door facing the requester, and the bot sta
   }
 });
 
-test("batches go one layer at a time bottom up within the runtime limit, then clear every air cell again, then hang the door", () => {
+test("batches go one layer at a time bottom up within the runtime limit, the hand's door in a call of its own with the block under it, then clear every air cell again", () => {
   const plan = planTemplate(shipped("medieval-medium"), chooseSite({ x: 0, y: 64, z: 0 }, null));
   const { batches } = plan;
   assert.ok(batches.length >= 3);
   assert.ok(batches.every((batch) => batch.length <= MAX_BATCH_CELLS));
-  const body = batches.slice(0, -2);
+  // The door's call and the call of the walls beside it, right before, are no layers of their own (plan 2026-12-24-door-first).
+  const doorCall = batches.findIndex((batch) => batch.some((cell) => cell.role === "door"));
+  const body = batches.slice(0, -1).filter((_, index) => index !== doorCall && index !== doorCall - 1);
   assert.ok(body.every((batch) => batch.every((cell) => cell.y === batch[0]!.y)), "one layer per batch");
   assert.deepEqual(body.map((batch) => batch[0]!.y), [...new Set(plan.cells.map((cell) => cell.y))].sort((a, b) => a - b));
-  const last = batches.at(-1)!;
-  assert.deepEqual(last.map((cell) => cell.role), ["foundation", "door"], "the door is hung with the block it stands on");
-  const door = last[1]!;
-  assert.deepEqual(key(last[0]!), key({ ...door, y: door.y - 1 }));
-  const structure = body.flat();
-  assert.equal(structure.length + 1, plan.cells.length + 2);
+  const door = plan.batches.flat().find((cell) => cell.role === "door")!;
+  const holding = batches.filter((batch) => batch.some((cell) => cell.role === "door"));
+  assert.equal(holding.length, 1, "the door sits in one call");
+  assert.ok(holding[0]!.some((cell) => key(cell) === key({ ...door, y: door.y - 1 })), "the block under the door is in the door's call");
   const doorway = [key(door), key({ ...door, y: door.y + 1 })];
-  for (const cell of doorway) assert.ok(structure.some((entry) => entry.block === "air" && key(entry) === cell));
-  const clearing = batches.at(-2)!;
+  for (const batch of batches) {
+    for (const cell of doorway) assert.ok(!batch.some((entry) => entry.block === "air" && key(entry) === cell), "no call digs air at the door or above it");
+  }
+  const clearing = batches.at(-1)!;
   assert.ok(clearing.every((cell) => cell.block === "air"));
   assert.deepEqual(
     clearing.map(key).sort(),
-    plan.cells.filter((cell) => cell.role === "air").map(key).sort(),
+    plan.cells.filter((cell) => cell.role === "air" && !doorway.includes(key(cell))).map(key).sort(),
     "the clearing pass re-digs the room and the doorstep, not the doorway a finished door stands in",
   );
 
@@ -216,4 +220,147 @@ test("every house fits its home plot: no cell of it, nor of its box, reaches mor
       }
     }
   }
+});
+
+// The wall blocks left and right of a hand door's lower half go in before the door: a door standing with no wall beside it
+// traps a bot (plan 2026-12-24-door-first, Task 1).
+const DOOR_AT: Position = { x: 0, y: 64, z: 0 };
+/** The two cells beside a door at `DOOR_AT` facing each way, along the wall. */
+const BESIDE: Readonly<Record<Facing, readonly [Position, Position]>> = {
+  north: [{ x: -1, y: 64, z: 0 }, { x: 1, y: 64, z: 0 }],
+  south: [{ x: -1, y: 64, z: 0 }, { x: 1, y: 64, z: 0 }],
+  east: [{ x: 0, y: 64, z: -1 }, { x: 0, y: 64, z: 1 }],
+  west: [{ x: 0, y: 64, z: -1 }, { x: 0, y: 64, z: 1 }],
+};
+
+/** The calls of `batches` holding the cell at `spot`, by index. */
+const callsOf = (batches: readonly (readonly WorldCell[])[], spot: Position) => batches.flatMap((batch, index) => (batch.some((cell) => key(cell) === key(spot)) ? [index] : []));
+
+/** Every shipped house and small home: each is planned with a hand's door. */
+const dwellings: readonly Template[] = [...TEMPLATES.values()].filter((template) => template.structure === "house");
+
+/** The call that holds the door at `DOOR_AT`: the only one. */
+function doorCallOf(batches: readonly (readonly WorldCell[])[], why: string): number {
+  const [doorCall, ...others] = callsOf(batches, DOOR_AT);
+  assert.deepEqual(others, [], why);
+  return doorCall!;
+}
+
+test("every house lays its floor, then the two wall blocks beside its door, then the door with the block under it, each billed once", () => {
+  const footing = { ...DOOR_AT, y: DOOR_AT.y - 1 };
+  for (const template of dwellings) {
+    for (const facing of FACINGS) {
+      const why = `${template.id} facing ${facing}`;
+      const plan = planTemplate(template, { door: DOOR_AT, facing });
+      const doorCall = doorCallOf(plan.batches, why);
+      assert.deepEqual(plan.batches[doorCall]!.map(key).sort(), [key(footing), key(DOOR_AT)], `${why}: the door's call`);
+      assert.deepEqual(callsOf(plan.batches, footing), [doorCall - 2, doorCall], `${why}: the block under the door`);
+      for (const side of BESIDE[facing]) {
+        assert.ok(fullCube(plan.cells.find((cell) => key(cell) === key(side))!.block), `${why}: ${key(side)} is a full block`);
+        assert.deepEqual(callsOf(plan.batches, side), [doorCall - 1], `${why}: ${key(side)}`);
+        assert.ok(!callsOf(plan.batches, { ...side, y: side.y + 1 }).includes(doorCall - 1), `${why}: only the lower cells move`);
+      }
+      // Side blocks in the floor's call went up while the floor behind them still held earth: from outside they hid those
+      // cells and the builder walked to and fro until it stopped (adobe-pueblo, roof-counted saltbox: 0 of 4, 2026-12-24).
+      for (const [index, batch] of plan.batches.slice(0, doorCall).entries()) {
+        const levels = new Set(batch.filter((cell) => cell.role !== "air").map((cell) => cell.y));
+        assert.equal(levels.size, 1, `${why}: call ${index + 1} of the first stage spans the levels ${[...levels].join(", ")}`);
+      }
+      assert.ok(doorCall <= plan.stages[0]!.last, `${why}: the door's call is in the first stage`);
+      const billed = plan.stages.flatMap((stage) => plan.stageBill(stage));
+      for (const { item, count } of plan.bill) assert.equal(billed.filter((entry) => entry.item === item).reduce((sum, entry) => sum + entry.count, 0), count, `${why}: ${item}`);
+    }
+  }
+});
+
+// Log-cabin's side logs lie along x, so they are placed against the logs beside them, which came with the walls: 0 of 6 in game.
+test("after each call, every block sent so far can be placed with nothing that a later call brings", () => {
+  for (const template of dwellings) {
+    for (const facing of FACINGS) {
+      const plan = planTemplate(template, { door: DOOR_AT, facing });
+      for (let calls = 1; calls <= plan.batches.length; calls += 1) {
+        const waiting = supportGroups(plan.batches.slice(0, calls).flat()).unsupported.map((cell) => `${key(cell)} ${cell.block}`);
+        assert.deepEqual(waiting, [], `${template.id} facing ${facing}: after call ${calls}`);
+      }
+    }
+  }
+});
+
+test("a door of another wood than the template's takes its neighbours too", () => {
+  for (const facing of ["north", "east"] as const) {
+    const plan = planTemplate(medieval, { door: DOOR_AT, facing }, { door: "birch_door" });
+    for (const side of BESIDE[facing]) assert.deepEqual(callsOf(plan.batches, side), [callsOf(plan.batches, DOOR_AT)[0]! - 1], `${facing} ${key(side)}`);
+    assert.equal(plan.stages.map((stage) => stage.name).join(","), "floor,walls,roof,finish", facing);
+  }
+});
+
+const porchCell = (x: number, y: number, z: number, block: string, role: Role = "wall"): WorldCell => ({ x, y, z, block, role });
+/** A row of floor, x -2 to 2 but for `dug`, under a door row holding `row` (x to block) and a door at each x of `doors`. */
+function porch(row: Readonly<Record<number, string>>, doors: readonly number[] = [0], dug: readonly number[] = []): WorldCell[] {
+  return [
+    ...[-2, -1, 0, 1, 2].map((x) => (dug.includes(x) ? porchCell(x, 0, 0, "air", "air") : porchCell(x, 0, 0, "cobblestone", "floor"))),
+    ...Object.entries(row).map(([x, block]) => porchCell(Number(x), 1, 0, block)),
+    ...doors.map((x) => porchCell(x, 1, 0, "oak_door", "door")),
+  ];
+}
+/** The x of the door row's wall cells the call before the door's holds, sorted. */
+function beforeTheDoor(cells: readonly WorldCell[]): number[] {
+  const batches = buildBatches(cells);
+  const doorCall = batches.findIndex((batch) => batch.some((entry) => entry.role === "door"));
+  return batches[doorCall - 1]!.filter((entry) => entry.y === 1 && entry.role === "wall").map((entry) => entry.x).sort((a, b) => a - b);
+}
+
+test("only a full block on a full block goes before the door: a pane, a side over a dug cell and a wall two cells away stay in their layer", () => {
+  assert.deepEqual(beforeTheDoor(porch({ [-2]: "oak_planks", [-1]: "oak_planks", 1: "oak_planks", 2: "oak_planks" })), [-1, 1], "a plain wall: both sides, no farther");
+  assert.deepEqual(beforeTheDoor(porch({ [-1]: "oak_planks", 1: "glass_pane" })), [-1], "a pane");
+  assert.deepEqual(beforeTheDoor(porch({ [-1]: "oak_planks", 1: "oak_planks" }, [0], [1])), [-1], "nothing under it");
+  assert.deepEqual(beforeTheDoor(porch({ [-1]: "glass_pane", 1: "oak_stairs" })), [], "a door with no full neighbour");
+});
+
+test("a side block that rests only on the wall beside it brings that wall along before the door", () => {
+  // Logs along x are placed against a neighbour's east or west face, never the floor: each waits for the one farther out.
+  const lying = porch({ [-2]: "oak_log", [-1]: "oak_log", 1: "oak_planks" })
+    .map((entry) => (entry.block === "oak_log" && entry.x === -1 ? { ...entry, axis: "x" as const } : entry));
+  assert.deepEqual(beforeTheDoor(lying), [-2, -1, 1]);
+});
+
+test("a side that rests only on something above its level stays in its layer", () => {
+  // The log lies along x beside a top-half stair hanging under a beam: both can be placed only once the beam stands.
+  const cells = [
+    ...porch({ 1: "oak_planks" }),
+    { ...porchCell(-1, 1, 0, "oak_log"), axis: "x" as const },
+    { ...porchCell(-2, 1, 0, "oak_stairs"), half: "top" as const },
+    porchCell(-2, 2, 0, "oak_planks"), porchCell(-3, 2, 0, "oak_planks"), porchCell(-3, 2, 1, "oak_planks"), porchCell(-3, 1, 1, "oak_planks"),
+  ];
+  assert.deepEqual(beforeTheDoor(cells), [1]);
+});
+
+test("the sides' call comes after the floor under them, also when the floor takes several calls", () => {
+  const batches = buildBatches(porch({ [-1]: "oak_planks", 1: "oak_planks" }), 1);
+  const callAt = (x: number, y: number) => batches.findIndex((batch) => batch.some((entry) => entry.x === x && entry.y === y));
+  for (const x of [-1, 1]) assert.ok(callAt(x, 1) > callAt(x, 0), `the side at x ${x} after the block under it`);
+});
+
+test("a double door takes its two outer neighbours into the call before the door's, and both leaves go in one call", () => {
+  const cells = porch({ [-1]: "oak_planks", 2: "oak_planks" }, [0, 1]);
+  assert.deepEqual(beforeTheDoor(cells), [-1, 2]);
+  assert.deepEqual(buildBatches(cells)[2]!.map(key).sort(), ["0,0,0", "0,1,0", "1,0,0", "1,1,0"]);
+});
+
+test("an iron door's neighbours stay in their layer: it goes last, after the walls", () => {
+  const plan = planTemplate(medieval, { door: DOOR_AT, facing: "north" }, { door: "iron_door" });
+  for (const side of BESIDE.north) {
+    // The iron door's doorway is air in its layer's call; a hand door's sides have a call of their own without it.
+    const [call] = callsOf(plan.batches, side);
+    assert.equal(call, callsOf(plan.batches, DOOR_AT)[0], `${key(side)}: in its layer's call`);
+  }
+});
+
+test("a change of the walls' material changes the blocks beside the door too, in the call before the door's, billed once", () => {
+  const { after, bill } = improvement(medieval, { door: DOOR_AT, facing: "north", materials: { wall: "dirt" } }, ["wall"]);
+  for (const side of BESIDE.north) {
+    assert.deepEqual(callsOf(after.batches, side), [callsOf(after.batches, DOOR_AT)[0]! - 1], key(side));
+    assert.equal(after.cells.find((entry) => key(entry) === key(side))!.block, "oak_planks");
+  }
+  assert.deepEqual(bill, [{ item: "oak_planks", count: after.cells.filter((entry) => entry.role === "wall").length }]);
 });

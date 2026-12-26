@@ -92,7 +92,7 @@ test("view_status describes the last wake and parses its kind", async (t) => {
   recordWake(bot, { x: FEET.x, y: FEET.y, z: FEET.z + 12 }, "overworld");
   const result = viewStatusResultSchema.parse({ status: "succeeded", situation: await situationOf(bot, t) });
   assert.equal(result.situation.respawn?.kind, "last_wake");
-  assert.match(formatViewStatusResult(result), /respawn where it last woke 12 blocks away/);
+  assert.match(formatViewStatusResult(result), /respawn where it last respawned 12 blocks away/);
 });
 
 test("the open sky distance is counted up the column", async (t) => {

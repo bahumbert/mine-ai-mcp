@@ -43,7 +43,8 @@ export type OrderVerdict =
 /**
  * Whether an order (an `act`, a `later`, the request of a stop) from `speaker` is taken (spec 2026-11-08-trading-p2-fixes D1).
  * The line's own trade, when it made one, was handled before (`tradeId`: its id, null when none came of it). While a trade or
- * offer is open with the speaker, or the line carried a trade that came to nothing or only repeated one of the book, only an order the model read as an
+ * offer is open with the speaker, or the line carried a trade that came to nothing or only repeated one of the book (a done
+ * one asks for that trade again, an agreed one asks for its hand-off), only an order the model read as an
  * activity other than trading (`purpose`, from the chat tier's `work`) is taken: every give and every narration of the partner's
  * act is read as no work, and a give outside the trade is a second hand-off it never sees (s3h). A give inside a taken order
  * is guarded at its step instead (`AgentRelations.giveOutsideTrade`). Then the roll made for the speaker's mood decides

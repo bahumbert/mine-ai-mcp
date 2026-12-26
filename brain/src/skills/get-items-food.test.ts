@@ -414,3 +414,65 @@ test("the walk to the kept place ends with the animal gone: the walk back runs, 
   assert.deepEqual(calls(runtime, "navigate").map((call) => [call.x, call.z]), [[120, 30], [0, 0]], "the bot walked to the kept place, found the animal gone, and walked back to its start before the next step");
   assert.equal((await runStep({ skill: "explore", toward: "east", chunks: 8 }, context(runtime))).status, "done", "the next step runs from the state the failure left");
 });
+
+/** Every `navigate` moves the bot to `to` and then fails (plan 2026-12-25-vg1-work Task 6, B2 and B1). */
+function navigatesThenFails(runtime: FakeRuntime, to: { readonly x: number; readonly y: number; readonly z: number }): void {
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (name, input) => {
+    if (name !== "navigate") return submit(name, input);
+    runtime.submitted.push({ tool: name, input });
+    runtime.snapshot = { ...runtime.snapshot, position: to };
+    return { state: "settled", actionId: "walk", status: "failed", error: "[NAVIGATION_DEEP_WATER] The walk ran into deep water." };
+  };
+}
+
+test("a walk to a kept place that fails far from the start: the failure names the way back", async () => {
+  const runtime = foodWorld({ kept: [["sheep", { x: 50, z: 0, distance: 50 }]] });
+  navigatesThenFails(runtime, { x: -120, y: 64, z: 0 });
+  const result = await getFood(runtime, 2);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(detailOf(result), /^could not walk to where the sheep was last seen: /u);
+  assert.ok(detailOf(result).endsWith(`; you are 120 blocks west from where you started fetching: {"skill":"go_to","x":0,"y":64,"z":0} walks back`), detailOf(result));
+});
+
+test("a chest's food fetch whose walk back fails far from the start: the failure names the way back", async () => {
+  const runtime = foodWorld({ rows: [[40, 64, 0, "chest", "bread", 2]] });
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => { withdraw(input); runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } }; };
+  navigatesThenFails(runtime, { x: 30, y: 64, z: 0 });
+  const result = await getFood(runtime, 4);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(detailOf(result), /; could not walk back: /u);
+  assert.ok(detailOf(result).endsWith(`; you are 30 blocks east from where you started fetching: {"skill":"go_to","x":0,"y":64,"z":0} walks back`), detailOf(result));
+});
+
+// RF4b #2 (review r4 #3): a food fetch that began in water and stayed on dry land names the start as in water, not as a way back.
+test("a food fetch begun in water that gives less and stays on dry land says where it started is in water, and no walk back", async () => {
+  const runtime = foodWorld({ rows: [[40, 64, 0, "chest", "bread", 2]] });
+  runtime.waterCells.add("0,64,0");
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => { withdraw(input); runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } }; };
+  const result = await getFood(runtime, 4);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.ok(detailOf(result).endsWith("; stayed on dry land: where the fetch started is in water"), detailOf(result));
+  assert.doesNotMatch(detailOf(result), /walks back/u);
+});
+
+// RF4b #2 (review r4 #3), the source's failure that is not a refusal (no `sourceFailure`): it reaches `withFoodLead`.
+test("a food hunt begun in water that fails far on dry land says where it started is in water, and no walk back", async () => {
+  const runtime = foodWorld({ mobs: [["pig", 19]] });
+  runtime.waterCells.add("0,64,0");
+  runtime.failNext.collect_mob_drop = { error: "[INVENTORY_FULL] All 36 inventory slots are occupied", effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } }; } };
+  const result = await getFood(runtime, 2);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.ok(detailOf(result).endsWith("; stayed on dry land: where the fetch started is in water"), detailOf(result));
+  assert.doesNotMatch(detailOf(result), /walks back/u);
+});
+
+test("a failed food fetch with the bot back at its start says nothing of where it started", async () => {
+  const runtime = foodWorld({ mobs: [["pig", 19]] });
+  runtime.failures.collect_mob_drop = NOT_LOADED;
+  const result = await getFood(runtime, 2);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.doesNotMatch(detailOf(result), /from where you started fetching/u);
+});

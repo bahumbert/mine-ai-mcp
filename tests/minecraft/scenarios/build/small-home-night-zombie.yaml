@@ -1,0 +1,53 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: small-home-night-zombie
+tags: [acceptance, exclusive]
+description: >-
+  The real Agent builds a small home on grass, with a bed in the room and 4 dirt given. At night the scripted model asks for the
+  shut-in; the bot is shut in and asleep, and a zombie is summoned 3 blocks outside the door. Witnesses: N1 both doorway cells are
+  solid; N2 the bot is asleep in the room; Z1 for 400 server ticks the zombie never stands in the room or the doorway; Z2 the bot never loses
+  health; N3 in the morning the step ends done and both doorway cells are empty. Not proven: the model's own choice
+  (it is scripted), nor the zombie's pathing beyond the 400 ticks.
+
+# The arena is the one of small-home-at-hand.yaml: grass at y -61, the bot stands at y -60.
+reset:
+  - "fill -16 -60 -8 16 -40 24 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-16, -61, -8], to: [16, -61, 24] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: iron_shovel, count: 1 }
+      - { item: iron_hoe, count: 1 }
+      - { item: iron_axe, count: 1 }
+      - { item: dirt, count: 12 }
+      - { item: cobblestone, count: 8 }
+      - { item: netherrack, count: 6 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/small-home.ts, --without-runtime]
+
+params:
+  template: small-home-europe
+  door: { x: 0, y: -60, z: 6 }
+  facing: north
+  night: zombie
+
+# Measured spans, server ticks (3 runs at 20 tps and 3 at 10 tps, exclusive server, all passing): listen 0, first build up to
+# 80, setup 120, shut-in up to 80, zombie 440 (the window's 400 rounded up by one poll), morning up to 400. The longest phase is
+# the zombie's 440. The longest passing still span is 725 (`goal still spans: longest 725 ticks`, sh2-10b t00076): stillTicks
+# 2 x 725 = 1450, rounded up to 1460. Bounds in drivers/home-night.ts and home-scene.ts, summed: 4640 ticks = 232 game seconds (the timeout
+# counts game seconds, 20 ticks each): the timeout is 470.
+goal:
+  kind: all
+  timeout: 470
+  stillTicks: 1460
+  goals:
+    - { kind: completion, who: Actor }

@@ -92,8 +92,8 @@ export function createProtectRegionAction(bot: Bot, regions: ProtectedRegionStor
       };
       try {
         if (request.plot !== undefined) {
-          const { kind, centre } = request.plot;
-          const outcome = await waitForStore(regions.protectPlot({ ...stored, kind, centre }), context.signal, "write");
+          const { kind, centre, small } = request.plot;
+          const outcome = await waitForStore(regions.protectPlot({ ...stored, kind, centre, small }), context.signal, "write");
           return plotResult(outcome, kind);
         }
         const outcome = await waitForStore(

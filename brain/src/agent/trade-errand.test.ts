@@ -9,7 +9,8 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { testPersona } from "../testing.ts";
 import { agentFor, clockUntil, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
-import { heldTrade, PREFS,savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+import { takeMessage } from "./chat-routing.ts";
+import { heldTrade, MIN, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 const bread = [{ item: "bread", count: 8 }];
 const iron = [{ item: "iron_ingot", count: 2 }];
@@ -20,6 +21,8 @@ const ORDER = { ...WORDS, say: "On it.", route: "act", request: "offer Theo 8 br
 const ASKED = { gist: "Steve sent me to Theo." };
 const OPENING = { open: true, to: ["Theo"], topic: "a swap", length: "short", say: "Theo, 8 bread for 2 of your iron ingots?" };
 const LINE = "Ayla, go and offer Theo 8 bread for 2 iron";
+/** Whether the opening's words were said: a trade line to a bot ends with the speaker's place. */
+const saidOpening = (runtime: { readonly said: readonly string[] }): boolean => runtime.said.some((line) => line.startsWith(OPENING.say));
 
 /** Ayla (10 bread) with Steve beside her and Theo, another bot, `theoX` blocks away. */
 function sentToTheo(t: Parameters<typeof agentFor>[0], theoX = 3, persona: Partial<Persona> = {}) {
@@ -29,7 +32,7 @@ function sentToTheo(t: Parameters<typeof agentFor>[0], theoX = 3, persona: Parti
   const events: BrainEvent[] = [];
   const logs: string[] = [];
   const board = new TradeBoard();
-  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], askAnswered: async () => undefined, ownChest: async () => null, leftInChest: async () => undefined });
+  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [], askAnswered: async () => undefined, ownChest: async () => null, leftInChest: async () => undefined });
   const built = agentFor(t, runtime, persona, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line), otherAgents: others("Theo"), tradeBoard: board, random: () => 1 }));
   const ended = () => events.find((event) => event.kind === "objective" && event.event === "finished" && event.requester === "Steve");
   const talks = (built.agent as unknown as { talks: ConversationController }).talks;
@@ -45,9 +48,21 @@ test("an order to offer Theo a swap makes no trade with its speaker: it is taken
   const trade = heldTrade(agent)!;
   assert.deepEqual([trade.partner, trade.state, trade.give, trade.get], ["Theo", "proposed", bread, iron]);
   await clockUntil(clock, () => board.offerFrom("Ayla", "Theo")?.id === trade.id);
-  assert.ok(runtime.said.includes(OPENING.say), runtime.said.join("\n"));
+  assert.ok(saidOpening(runtime), runtime.said.join("\n"));
   assert.match(JSON.stringify(chat.requests[2]), /propose a swap to them, as you were asked to: you give 8 bread, you get 2 iron_ingot/u);
   assert.equal(action.requests.length, 0, "no work-tier call");
+}));
+
+test("an errand to a bot out of view that told its place walks to nobody first: the offer is made where she stands", onClock(async (clock, t) => {
+  const { agent, chat, events, runtime, ended } = sentToTheo(t);
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Steve", position: { x: 1, y: 64, z: 0 } }, { username: "Theo", position: null }] };
+  takeMessage((agent as unknown as { chatHost: Parameters<typeof takeMessage>[0] }).chatHost, say("Theo", "Wood time. (I am at 150 64 0)", false));
+  chat.reply(ORDER, ASKED, OPENING);
+  await agent.handle(say("Steve", LINE));
+  await clockUntil(clock, () => heldTrade(agent) !== undefined || ended() !== undefined);
+  assert.deepEqual([heldTrade(agent)?.partner, heldTrade(agent)?.state], ["Theo", "proposed"], JSON.stringify(ended()));
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate"), []);
+  assert.deepEqual(takenObjectives(events), ["Steve: offer Theo 8 bread for 2 iron_ingot"]);
 }));
 
 test("an order read as trading but with no terms goes back once for them, then is the errand", onClock(async (clock, t) => {
@@ -121,7 +136,7 @@ test("Theo's yes to the ordered terms, already on offer before the order, ends t
   await clock.advance(5_000);
   chat.reply(ORDER, ASKED, OPENING, { gist: "Agreed." });
   await agent.handle(say("Steve", LINE));
-  await clockUntil(clock, () => runtime.said.includes(OPENING.say));
+  await clockUntil(clock, () => saidOpening(runtime));
   board.accept(heldTrade(agent)!.id, "Theo");
   await clockUntil(clock, () => ended() !== undefined);
   const event = ended();
@@ -153,6 +168,41 @@ test("Theo's yes ends the order done, with the terms", onClock(async (clock, t) 
   const event = ended();
   assert.equal(event?.kind === "objective" && event.outcome, "done");
   assert.match(String(event?.kind === "objective" && event.detail), /^agreed with Theo: 8 bread for 2 iron_ingot/u);
+}));
+
+for (const when of ["during her walk to him", "while the talk goes on"] as const) {
+  test(`an ordered trade Theo agrees and then cancels ${when} ends the order with his reason, and is offered once`, onClock(async (clock, t) => {
+    const { agent, chat, board, ended, talks, runtime } = sentToTheo(t, 5);
+    chat.reply(ORDER, ASKED, OPENING, { gist: "Agreed." }, OPENING, OPENING);
+    await agent.handle(say("Steve", LINE));
+    await clockUntil(clock, () => board.offerFrom("Ayla", "Theo") !== undefined && talks.current !== null);
+    const { id } = heldTrade(agent)!;
+    runtime.durations.navigate = 100_000;
+    board.accept(id, "Theo");
+    if (when === "during her walk to him") await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "navigate"), 60_000);
+    board.tradeEnded(id, "Theo", "Ayla", "cancelled");
+    await clockUntil(clock, () => ended() !== undefined, 5 * MIN);
+    await clock.advance(60_000);
+    const event = ended();
+    assert.deepEqual([event?.kind === "objective" && event.outcome, event?.kind === "objective" && event.detail], ["failed", "agreed with Theo: 8 bread for 2 iron_ingot. Theo cancelled. The trade is over (cancelled): nothing more to do for it."]);
+    assert.equal(runtime.said.filter((line) => line.startsWith(OPENING.say)).length, 1);
+    assert.equal(runtime.submitted.filter((call) => call.tool === "drop_item").length, 0);
+  }));
+}
+
+test("Theo's yes to an ordered swap she can no longer pay ends the order with that reason, not with his silence", onClock(async (clock, t) => {
+  const { agent, chat, board, ended, talks, runtime } = sentToTheo(t);
+  chat.reply(ORDER, ASKED, OPENING, { gist: "He agreed." }, { gist: "He agreed." });
+  await agent.handle(say("Steve", LINE));
+  await clockUntil(clock, () => board.offerFrom("Ayla", "Theo") !== undefined && talks.current !== null);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  await clock.advance(2_000);
+  board.accept(heldTrade(agent)!.id, "Theo");
+  await clock.advance(1_000);
+  talks.end("silence");
+  await clockUntil(clock, () => ended() !== undefined, 5 * MIN);
+  const event = ended();
+  assert.deepEqual([event?.kind === "objective" && event.outcome, event?.kind === "objective" && event.detail], ["failed", "agreed with Theo: 8 bread for 2 iron_ingot. you carry 0 bread, not 8. The trade is over (cancelled): nothing more to do for it."]);
 }));
 
 test("Theo out of the opening distance is walked to first", onClock(async (clock, t) => {
@@ -206,7 +256,7 @@ test("Theo leaving the talk without a yes ends the order failed, a minute later"
   await clockUntil(clock, () => ended() !== undefined);
   const event = ended();
   assert.equal(event?.kind === "objective" && event.outcome, "failed");
-  assert.match(String(event?.kind === "objective" && event.detail), /Theo did not trade iron_ingot/u);
+  assert.match(String(event?.kind === "objective" && event.detail), /Theo did not answer/u);
 }));
 
 /** Theo's own offer, on the board before the order: 1 iron_ingot for 2 bread. */

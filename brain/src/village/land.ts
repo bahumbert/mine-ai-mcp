@@ -221,7 +221,7 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
 
 /** The house as its owner's home plot, flagged village; a refusal is logged. */
 async function writePlot(writer: LandWriter, house: HouseSeen): Promise<HouseWritten> {
-  const write = await protectPlot(writer, "home", house.door, `${house.owner}'s home`, "a house on the village land", house.owner, true);
+  const write = await protectPlot(writer, "home", house.door, `${house.owner}'s home`, "a house on the village land", house.owner, undefined, true);
   if ("refused" in write) {
     writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: ${write.refused}`);
     return "refused";

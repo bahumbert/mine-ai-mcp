@@ -159,13 +159,20 @@ function traits(block: MineflayerBlock): BlockTraits {
   };
 }
 
+/** The Prismarine `Block` class of one registry, as `blockClass` builds it. */
+type BlockClass = ReturnType<typeof blockClass>;
+
 /**
  * Describe one block state as the compact observation planning and policy read. Position-free. A block read through
  * `bot.blockAt` has its boxes placed already (`placeOffsetShapes`), so its callers pass no `horizontalOffset`; the
  * `WorldView` describes the position-free state, so it passes the block's.
+ *
+ * `Block` is the registry's block class. Given it, a closed openable block also carries its registry's open state as
+ * `opened` (its boxes and state id), which is what a planned opening reads; without it `opened` is absent. Callers that
+ * plan from the world pass it; a caller that reads only traits or shapes for another question does not need it.
  */
-export function observeMineflayerBlock(block: MineflayerBlock, horizontalOffset = 0): LoadedBlock {
-  return loadedObservation(
+export function observeMineflayerBlock(block: MineflayerBlock, horizontalOffset = 0, Block?: BlockClass): LoadedBlock {
+  const observed = loadedObservation(
     block.stateId,
     Object.freeze(
       block.shapes.map(([minX, minY, minZ, maxX, maxY, maxZ]) => Object.freeze({ minX, minY, minZ, maxX, maxY, maxZ })),
@@ -173,6 +180,10 @@ export function observeMineflayerBlock(block: MineflayerBlock, horizontalOffset 
     Object.freeze(traits(block)),
     horizontalOffset,
   );
+  if (Block === undefined || !observed.traits.openable || observed.traits.open) return observed;
+  // The registry's open state of this block: its own boxes and id, so a planned opening never keeps the closed boxes.
+  const opened = observeMineflayerBlock(Block.fromProperties(block.type, { ...block.getProperties(), open: "true" }, 0), horizontalOffset);
+  return loadedObservation(observed.stateId, observed.collisionShapes, observed.traits, horizontalOffset, opened);
 }
 
 /** Whether a Mineflayer block is water the body swims in, a water plant's included; nothing (not loaded) is not. */
@@ -191,12 +202,13 @@ const liveObservations = new WeakMap<object, Map<number, LoadedBlock>>();
  */
 export function liveBlockReader(bot: Pick<Bot, "blockAt"> & { readonly registry?: object }): WorldView["blockAt"] {
   const known = bot.registry === undefined ? undefined : observationsOf(bot.registry);
+  const Block = bot.registry === undefined ? undefined : blockClass(bot as Pick<Bot, "registry">);
   return (x, y, z) => {
     const block = bot.blockAt(new Vec3(x, y, z));
     if (block === null) return UNLOADED;
-    if (known === undefined || typeof block.stateId !== "number") return observeMineflayerBlock(block);
+    if (known === undefined || typeof block.stateId !== "number") return observeMineflayerBlock(block, 0, Block);
     let observation = known.get(block.stateId);
-    if (observation === undefined) known.set(block.stateId, (observation = observeMineflayerBlock(block)));
+    if (observation === undefined) known.set(block.stateId, (observation = observeMineflayerBlock(block, 0, Block)));
     return observation;
   };
 }
@@ -214,7 +226,10 @@ function observationsOf(registry: object): Map<number, LoadedBlock> {
 export function stateObservation(bot: Pick<Bot, "registry">, stateId: number): LoadedBlock {
   const known = observationsOf(bot.registry);
   let observation = known.get(stateId);
-  if (observation === undefined) known.set(stateId, (observation = observeMineflayerBlock(blockClass(bot).fromStateId(stateId, 0))));
+  if (observation === undefined) {
+    const Block = blockClass(bot);
+    known.set(stateId, (observation = observeMineflayerBlock(Block.fromStateId(stateId, 0), 0, Block)));
+  }
   return observation;
 }
 
@@ -338,7 +353,7 @@ export class MineflayerWorldView implements WorldView {
   #observation(stateId: number): BlockObservation {
     if (this.#observations[stateId] !== undefined) return this.#observations[stateId];
     const block = this.#Block.fromStateId(stateId, 0);
-    return (this.#observations[stateId] = observeMineflayerBlock(block, this.#offsets.get(block.name) ?? 0));
+    return (this.#observations[stateId] = observeMineflayerBlock(block, this.#offsets.get(block.name) ?? 0, this.#Block));
   }
 
   #column(chunkX: number, chunkZ: number): CachedColumn | null {

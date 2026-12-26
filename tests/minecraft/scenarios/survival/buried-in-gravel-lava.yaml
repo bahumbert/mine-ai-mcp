@@ -1,0 +1,62 @@
+template: ../../templates/flat-single-action.yaml
+
+name: buried-in-gravel-lava
+tags: [regression]
+description: >-
+  Final review of level6-fixes, s2 B1: a gravel column over the bot's head with lava on top of it. The head dig would let
+  the column slide and the lava follow it into the head. The breath reflex must leave the head block, dig the head and
+  feet cell of one side (dirt walls all round) and step there. At the end the head block is still gravel, the bot is in
+  another column, alive, with health above 10.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -8 -60 -8 8 -48 8 air"
+
+geometry:
+  - fill: { block: stone, from: [-8, -61, -8], to: [8, -61, 8] }
+  # Dirt walls round the bot, feet and head height: the way out has to be dug.
+  - fill: { block: dirt, from: [1, -60, 0], to: [1, -59, 0] }
+  - fill: { block: dirt, from: [-1, -60, 0], to: [-1, -59, 0] }
+  - fill: { block: dirt, from: [0, -60, 1], to: [0, -59, 1] }
+  - fill: { block: dirt, from: [0, -60, -1], to: [0, -59, -1] }
+  # The lava's pocket, at its own height: it stays on the column until the column moves.
+  - fill: { block: stone, from: [1, -57, 0], to: [1, -57, 0] }
+  - fill: { block: stone, from: [-1, -57, 0], to: [-1, -57, 0] }
+  - fill: { block: stone, from: [0, -57, 1], to: [0, -57, 1] }
+  - fill: { block: stone, from: [0, -57, -1], to: [0, -57, -1] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true # the driver places the column and the lava with commands; a bot without op ignores them and the scene proves nothing.
+    inventory:
+      - { item: stone_shovel, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/buried-in-gravel-lava.ts
+
+params:
+  head: [0, -59, 0] # the eye cell of the body standing at 0.5 -60 0.5; gravel at it, under it and over it, lava on top.
+  freedWithinTicks: 200 # server ticks to be out of the column: about what suffocation leaves a bot from full health.
+  settleTicks: 100 # the lava, had the column moved, reaches the head within this (30 ticks a block).
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: health, who: Actor, health: 11 }
+    - { kind: blockAt, who: Actor, pos: [0, -59, 0], block: gravel }
+    - { kind: completion, who: Actor }

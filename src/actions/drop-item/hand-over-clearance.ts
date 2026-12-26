@@ -1,6 +1,7 @@
 // Where a hand-over is tossed from when other players stand about: a tossed item belongs to whoever reaches it first once its
 // pickup delay ends, so the giver throws it where the recipient reaches it and nobody else does (live 2026-12-22, trading in a
-// 17x17 room: 3 of 5 lost tosses went to a player standing beside the recipient, facts/relations.md "Hand-over clearance").
+// 17x17 room: 3 of 5 lost tosses went to a player standing beside the recipient, facts/relations-swaps-and-chests.md
+// "Hand-over clearance").
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { withinItemPickupReach, type StanceCondition } from "../../navigation/index.js";

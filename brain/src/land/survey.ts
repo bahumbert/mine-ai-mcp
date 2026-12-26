@@ -1,7 +1,7 @@
 // The survey of a land's places (w2 Tasks 4b-2, 4b-3): per kind of plot, the flattening work each place beside the land
 // would take, kept in memory. `judge` reads the ground (`spot-work.ts`) and counts the few spots the bot may afford;
 // `work()` answers from memory and never reads. A count goes stale when the land or its ground changes, or with age; a
-// place whose ground a build refused is held out of `work()` for a while.
+// place whose ground a build refused is held out of `work()` for a while (a farm's, a pen's and a house's alike).
 import { PLOT_CONTACT, plotBox, sharedSide } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
 import { REFUSAL_HOLD_MS } from "../farming/site.ts";
@@ -9,7 +9,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { lineOrder, ROOM_PLACES, sideOf } from "./places.ts";
 import { sameCentre, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
-import { candidatesOf, countedOf, horizontalFrom, measureRecord, placeKey, refusedOf, roundsOrder, type Asked, type JudgeOptions, type KindRecord, type Place } from "./survey-counts.ts";
+import { candidatesOf, countedOf, horizontalFrom, measureRecord, placeKey, refusedOf, roundsOrder, spotsByWorkOf, type Asked, type JudgeOptions, type KindRecord, type Place } from "./survey-counts.ts";
 import type { SurveyKind } from "./spot-work.ts";
 
 export { LAND_COUNTS } from "./survey-counts.ts";
@@ -63,6 +63,7 @@ export class LandSurvey {
   readonly #holds = new Map<string, { readonly regionId: number; readonly until: number }>();
   #generation = 0;
   #failing = false;
+  #holdsTaken = 0;
 
   constructor(private readonly log: (line: string) => void = () => {}) {}
 
@@ -169,9 +170,15 @@ export class LandSurvey {
     return land.filter((plot) => sharedSide(box, plot) >= PLOT_CONTACT).map((plot) => ({ beside: plot, side: sideOf(plot, centre) }));
   }
 
+  /** The holds taken so far: an answer read before the last one may name a place since held. */
+  get holdsTaken(): number {
+    return this.#holdsTaken;
+  }
+
   /** A build refused the ground at `centre`: its places are left out of `work()` for `REFUSAL_HOLD_MS`. */
   hold(kind: SurveyKind, land: readonly Plot[], centre: Position): void {
     const until = monotonicNow() + REFUSAL_HOLD_MS;
+    this.#holdsTaken += 1;
     for (const place of this.#placesAt(kind, land, centre)) this.#holds.set(`${kind}|${placeKey(place)}`, { regionId: place.beside.regionId, until });
   }
 
@@ -231,6 +238,12 @@ export class LandSurvey {
     if (counted !== undefined) return { spot: counted.centre, judged: this.#fresh(record) };
     const candidate = candidatesOf(record, known)[0];
     return candidate === undefined ? null : { spot: candidate.centre, judged: false };
+  }
+
+  /** Every spot judged for `kind` on the land `landId`, the least work first ({@link spotsByWorkOf}); empty with no record of that land. Never reads. */
+  spotsByWork(kind: SurveyKind, landId: number, standing: Position): Position[] {
+    const record = this.#records.get(kind);
+    return record === undefined || record.landId !== landId ? [] : spotsByWorkOf(record, standing);
   }
 
   /** Whether a spot of `kind` with this centre (x, y and z) has a fresh count. */

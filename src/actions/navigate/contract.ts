@@ -168,7 +168,7 @@ export const navigationEvidenceSchema = z.strictObject({
   afloat: z
     .boolean()
     .optional()
-    .describe("The bot ended in its boat on the water at the target's x z (a target on open water); absent when not."),
+    .describe("The bot ended on the water by the target's x z (within its range), where there is no ground to stand on: in its boat, or swimming; absent when not."),
   boatLeft: z
     .strictObject({
       cause: z.enum(["not_found", "still_there", "left_nearby", "item_not_picked_up"]),
@@ -188,6 +188,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .array(z.strictObject({ blocks: z.number().nonnegative(), damage: z.number().nonnegative() }))
     .optional()
     .describe("Confirmed escape landings beyond the ordinary dry drop limit, in order, with estimated health cost at takeoff; absent when none landed."),
+  openDoorways: z
+    .string()
+    .optional()
+    .describe("Doorways or gates the walk opened and could not shut yet, each with why; absent when none."),
   farmlandLandings: z
     .array(positionSchema)
     .optional()
@@ -207,6 +211,14 @@ export const navigationEvidenceSchema = z.strictObject({
     }))
     .optional()
     .describe("The protected regions not its own that shut the bot in and that it dug or built through, for one leg, to leave them (peer: stored by another bot; regionId null for a peer's region, its id belongs to another file; village and seen: the row is a village's or a seen row, whose owner is a sign's text); absent when none."),
+  steppedOut: z
+    .literal(true)
+    .optional()
+    .describe("The walk stepped on beyond a doorway it had opened, from clear footing; openDoorways says whether the close is still owed. Absent when it did not."),
+  held: z
+    .literal(true)
+    .optional()
+    .describe("Some route of the action was held: its search stayed within five blocks of its start, so the bot stood where it was; absent when no route was."),
 });
 
 export const navigateResultSchema = actionResultSchema({

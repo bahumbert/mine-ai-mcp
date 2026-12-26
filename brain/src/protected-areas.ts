@@ -143,7 +143,7 @@ export function earlierProtections(owner: Owner, label: string, door: Position, 
 
 const coords = ({ x, y, z }: Position) => `${x} ${y} ${z}`;
 
-/** What {@link describeSiteBlocker} knows besides the area: her houses, as the agent remembers them. */
+/** What {@link describeSiteBlockers} knows besides the areas: her houses, as the agent remembers them. */
 interface SiteHouses extends Owner {
   readonly unfinished: UnfinishedHouse | null | undefined;
   readonly places: readonly KnownPlace[];
@@ -173,25 +173,43 @@ export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: stri
 }
 
 /**
- * What an area in the way of a new site is. Her own area around the door of her unfinished structure, or of one she
- * finished, is that structure (run 17b: a restart left her half-built house as "protected area #1 (yours: leveling
- * would dig it up)" and she was refused her own site); any other area as {@link describeOverlaps} says it.
+ * What the areas in the way of a new site are, each said once: a home's plot and its house box are two areas of one
+ * home, named once with both numbers.
  */
-export function describeSiteBlocker(houses: SiteHouses, area: ProtectedArea): string {
+export function describeSiteBlockers(houses: SiteHouses, areas: readonly ProtectedArea[]): string[] {
+  const blockers = new Map<string, { readonly say: (numbers: string) => string; readonly numbers: string[] }>();
+  for (const area of areas) {
+    const say = siteBlocker(houses, area);
+    const key = say("");
+    const known = blockers.get(key) ?? { say, numbers: [] };
+    known.numbers.push(`#${area.regionId}`);
+    blockers.set(key, known);
+  }
+  return [...blockers.values()].map(({ say, numbers }) => say(`${numbers.length === 1 ? "area" : "areas"} ${numbers.join(", ")}`));
+}
+
+/**
+ * What an area in the way of a new site is, its number left to the caller. Her own area around the door of her
+ * unfinished structure, or of one she finished, is that structure (run 17b: a restart left her half-built house as
+ * "protected area #1 (yours: leveling would dig it up)" and she was refused her own site); any other area as
+ * {@link describeOverlaps} says it, its number in the words.
+ */
+function siteBlocker(houses: SiteHouses, area: ProtectedArea): (numbers: string) => string {
   const holds = (label: string, door: Position) => earlierProtections(houses, label, door, -1, [area]).length > 0;
   const { unfinished } = houses;
   if (unfinished !== null && unfinished !== undefined && holds(unfinished.kind, unfinished.site.door)) {
     const { noun, entry } = STRUCTURE_WORDS[unfinished.structure ?? "house"];
-    const heading = `an area of yours, that is ${unfinishedName(unfinished, houses.self)} (area #${area.regionId}, ${entry} at ${coords(unfinished.site.door)})`;
+    const heading = (numbers: string) => `an area of yours, that is ${unfinishedName(unfinished, houses.self)} (${numbers}, ${entry} at ${coords(unfinished.site.door)})`;
     // A structure whose template is gone has no step that goes on with it: only giving it up is left.
-    if (templateOfHouse(unfinished, houses.templates) === undefined) return `${heading}: its template is no longer a ${noun} you know how to build: {"skill":"abandon_house"} gives it up`;
-    return `${heading}: ${resumeStep(unfinished, houses.templates)} goes on with it, or {"skill":"abandon_house"} to give it up`;
+    if (templateOfHouse(unfinished, houses.templates) === undefined) return (numbers) => `${heading(numbers)}: its template is no longer a ${noun} you know how to build: {"skill":"abandon_house"} gives it up`;
+    return (numbers) => `${heading(numbers)}: ${resumeStep(unfinished, houses.templates)} goes on with it, or {"skill":"abandon_house"} to give it up`;
   }
   for (const { house } of houses.places) {
     const kind = house === undefined ? undefined : templateOfHouse(house, houses.templates)?.kind;
     if (house !== undefined && kind !== undefined && holds(kind, house.door)) {
-      return `an area of yours, your ${kind}, door at ${coords(house.door)} (area #${area.regionId}): build somewhere else`;
+      return (numbers) => `an area of yours, your ${kind}, door at ${coords(house.door)} (${numbers}): build somewhere else`;
     }
   }
-  return `protected area ${describeArea(houses, area)}`;
+  const other = `protected area ${describeArea(houses, area)}`;
+  return () => other;
 }

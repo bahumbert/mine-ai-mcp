@@ -8,7 +8,8 @@ import { callWorks, scaffoldReserve, stageAt, stageCellsNow } from "./building/s
 import { billOfMaterials, type MaterialCount } from "./building/blueprint.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";
-import type { ItemCount, Position } from "./runtime-client.ts";
+import { isWetSite } from "./gathering/stations.ts";
+import type { BotRuntime, ItemCount, Position } from "./runtime-client.ts";
 import type { SkillContext } from "./skills.ts";
 import { navigateInput } from "./skills/positions.ts";
 import { isNoPath, NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "./walk-keep.ts";
@@ -37,9 +38,25 @@ export function openedClauses(outcome: ActOutcome): string[] {
   return opened.map((region) => `; ${navigateOutcomes.regionOpened(describeOpenedRegion(region))}`);
 }
 
-/** "; opened <area> to leave it" for each area one walk dug out of, from the action's own evidence; else "". */
+/**
+ * "; left open after this walk: <doorway>. A later walk shuts a door or gate it can reach." when the walk reached its goal and
+ * left a doorway open that a later walk can still shut (spec D1, `navigate`'s `openDoorways`); "" when it left none. Said for the
+ * last walk of a step only, as its own result says it.
+ */
+export function leftOpenWords(outcome: ActOutcome): string {
+  const open = (outcome.result?.navigation as { readonly openDoorways?: string } | undefined)?.openDoorways;
+  return open ? `; left open after this walk: ${open} A later walk shuts a door or gate it can reach.` : "";
+}
+
+/** "; you are on the water at x z" when the walk's leg ended afloat at its target (no ground there, plan 2026-12-24-r64-body T4); else "". */
+export function afloatWords(outcome: ActOutcome): string {
+  const navigation = outcome.result?.navigation as { readonly afloat?: boolean; readonly end?: { readonly x: number; readonly z: number } } | undefined;
+  return navigation?.afloat === true && navigation.end !== undefined ? `; you are on the water at ${Math.floor(navigation.end.x)} ${Math.floor(navigation.end.z)}` : "";
+}
+
+/** "; opened <area> to leave it" for each area one walk dug out of, then the doorway it left open (see {@link leftOpenWords}), from the action's own evidence; else "". */
 export function openedWords(outcome: ActOutcome): string {
-  return openedClauses(outcome).join("");
+  return `${openedClauses(outcome).join("")}${leftOpenWords(outcome)}`;
 }
 
 /**
@@ -107,6 +124,28 @@ export const awayFrom = (start: Position, here: Position): boolean => Math.hypot
 export function failedFetchNote(start: Position, startDimension: string, after: { readonly position: Position; readonly dimension: string }): string {
   return awayFrom(start, after.position) && sameDimension(startDimension, after.dimension) ? `; you are ${wayBack(start, after.position)} from where you started fetching: ${backStep(start)} walks back` : "";
 }
+
+/**
+ * What a failed walk adds to its detail: where the walk started, as a `go_to` step the model may take back. Same rule as
+ * {@link failedFetchNote} (empty near the start and in another dimension), worded for a walk rather than a fetch (Task 6 of plan 2026-12-25-vg1-work).
+ */
+export function failedWalkNote(start: Position, startDimension: string, after: { readonly position: Position; readonly dimension: string }): string {
+  return awayFrom(start, after.position) && sameDimension(startDimension, after.dimension) ? `; you are ${wayBack(start, after.position)} from where this walk started: ${backStep(start)} walks back` : "";
+}
+
+/**
+ * The note a failed walk or fetch adds to its detail, as the one place that words it (RF4b, review r4 #3). A start in water
+ * the bot now stands on dry land away from says so, in the words of get-items' done path, and sends no walk back into the
+ * water; otherwise the way back of {@link failedFetchNote} or {@link failedWalkNote}. Asynchronous as `isWetSite` is.
+ */
+export async function failedStartNote(runtime: BotRuntime, start: Located, now: Located, kind: "fetch" | "walk"): Promise<string> {
+  if (!awayFrom(start.position, now.position) || !sameDimension(start.dimension, now.dimension)) return "";
+  if (await isWetSite(runtime, start.position) && !await isWetSite(runtime, now.position)) return `; stayed on dry land: where the ${kind} started is in water`;
+  return kind === "fetch" ? failedFetchNote(start.position, start.dimension, now) : failedWalkNote(start.position, start.dimension, now);
+}
+
+/** A place and its dimension: where a walk or fetch started, or where it ended. */
+export type Located = { readonly position: Position; readonly dimension: string };
 
 /** How far `here` is from `start` as the model reads it: "40 blocks east", plus " and 12 below" past {@link RETURN_RANGE} of height; "12 below" alone when straight under or over it. */
 export function wayBack(start: Position, here: Position): string {

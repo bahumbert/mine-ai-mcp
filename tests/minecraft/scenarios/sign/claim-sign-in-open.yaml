@@ -3,7 +3,7 @@ name: claim-sign-in-open
 tags: [acceptance]
 description: >-
   A claim sign by a door that closes no room claims the area around the sign. The bot walks past a lone door on flat
-  ground with Tom's sign beside it and the sign watch writes an area claim, the sign's cell grown by 4 each way (plan
+  ground with Tom's sign beside it and the sign watch writes an area claim, the sign's cell grown by 9 each way (plan
   2026-11-25-sign-claims T8).
 
 # The door and sign stand on the flat floor's grass layer (-61); the reset clears them. The actor starts 39 blocks from
@@ -30,7 +30,7 @@ params:
   steps:
     - { check: signLines, at: { x: 1, y: -60, z: -1 }, front: [Tom, keep out, "", ""] }
     - { call: navigate, input: { x: 4, y: -60, z: -4 } }
-    - { check: claim, sign: { x: 1, y: -60, z: -1 }, owner: Tom, kind: area, min: { x: -3, y: -64, z: -5 }, max: { x: 5, y: -56, z: 3 } }
+    - { check: claim, sign: { x: 1, y: -60, z: -1 }, owner: Tom, kind: area, min: { x: -8, y: -69, z: -10 }, max: { x: 10, y: -51, z: 8 } }
 
 goal:
   kind: all

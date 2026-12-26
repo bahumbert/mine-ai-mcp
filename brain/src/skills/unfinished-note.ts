@@ -4,23 +4,21 @@ import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import type { Step } from "../actions.ts";
 import type { HousePlan, Materials } from "../building/plan.ts";
+import type { Template } from "../building/templates.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { overlapsBox } from "../protected-areas.ts";
 import type { SkillContext, UnfinishedHouse } from "../skills.ts";
 
-/** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
-export function resumedClause(resumed: UnfinishedHouse, kind: string, step: Extract<Step, { skill: "build" }>): string {
-  const savedMaterials = resumed.materials ?? {};
-  const saved = Object.entries(savedMaterials).map(([role, block]) => `${role} ${block}`);
+/**
+ * The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used
+ * when it named others: a role's block that is neither the saved one nor, where the note saves none, the template's own.
+ */
+export function resumedClause(resumed: UnfinishedHouse, template: Template, step: Extract<Step, { skill: "build" }>): string {
+  const kept: Materials = resumed.materials ?? {};
+  const saved = Object.entries(kept).map(([role, block]) => `${role} ${block}`);
   const withSaved = saved.length === 0 ? "" : ` with its saved materials (${saved.join(", ")})`;
-  const others = step.materials !== undefined && namesOtherMaterials(savedMaterials, step.materials);
-  return `; resumed your unfinished ${kind}${withSaved}${others ? ", not the step's materials" : ""}`;
-}
-
-/** Whether the step names a role or a listed block that the saved materials do not hold (the same ones named again name none). */
-function namesOtherMaterials(saved: Materials, listed: Materials | string[]): boolean {
-  if (Array.isArray(listed)) return listed.some((block) => !Object.values(saved).includes(block));
-  return Object.entries(listed).some(([role, block]) => saved[role as keyof Materials] !== block);
+  const others = Object.entries(step.materials ?? {}).some(([role, block]) => (kept[role as keyof Materials] ?? template.palette[role as keyof Materials]) !== block);
+  return `; resumed your unfinished ${template.kind}${withSaved}${others ? ", not the step's materials" : ""}`;
 }
 
 export { houseBox };

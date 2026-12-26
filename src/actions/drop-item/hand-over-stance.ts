@@ -1,6 +1,7 @@
 // Where the giver of a hand-over stands: a toss rests on the floor the giver tosses from, and a player picks an item up
 // only within a box around their body, so a toss from below a ledge rests under it, out of the recipient's reach
-// (live s3o 2026-11-03; measured in Mine Labs, scenarios `drop/toss-to-ledge-*`, facts/relations.md "Hand-over stance").
+// (live s3o 2026-11-03; measured in Mine Labs, scenarios `drop/toss-to-ledge-*`,
+// facts/relations-hand-off-2026-11.md "Hand-over stance").
 import { inEntityStance, type EntityStance } from "../../navigation/index.js";
 
 /** How close, in the plane, the giver gets before handing items over. Within this, a toss lands at their feet. */

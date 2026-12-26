@@ -25,6 +25,10 @@ export interface TradeControllerDeps {
   readonly board?: TradeBoard;
   /** What reaches the bag for the needs the bot posted on the village board (spec collab-s2b-needs D5): no trade pays with it. Absent: no village. */
   readonly needs?: NeedReceipts;
+  /** Whether a speaker is a bot of this brain that is reached at any distance (task 3b of plan 2026-12-24-wild-trade): the other-agents list, unless the chat is localized. */
+  readonly anyDistance?: (name: string) => boolean;
+  /** The place a partner told in its lines and that is still held, if any (task 8b): an agent unseen with one is in reach, and its agreed trade's block says how far. */
+  readonly told?: (name: string) => Position | null;
   /** One of my own chests for a partner at `from` who cannot see me; absent: none is ever named. */
   readonly ownChest?: (from: Place) => Promise<Position | null>;
 }

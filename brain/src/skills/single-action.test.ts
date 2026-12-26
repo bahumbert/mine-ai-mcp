@@ -8,8 +8,10 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { stepKey, stepSchema, type Step } from "../actions.ts";
 import type { KnownHerd } from "../memory.ts";
 import { runStep } from "../skills.ts";
+import type { Position } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, TEMPLATES_WITH_HIGH_ROOF } from "../testing.ts";
 import { walkKeeping } from "../walks.ts";
+import { DOOR, INNER, RECORD } from "../shelter/home-shelter-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 import { wearGained } from "./single-action.ts";
 
@@ -250,11 +252,216 @@ test("go_to with y from the remembered hole whose status read throws still walks
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, y: 64, z: 12, range: 1 });
 });
 
+// RF4b #1 (review r4 #2): the walk to the door is worked out from a status read taken after the inner walk, never from the
+// start read: a bot that left her hole on the inner walk sends the walk to the door without `open_own_plots`.
+const DOOR_WALK_CASES: readonly { readonly name: string; readonly after: Position; readonly statusFails?: true; readonly field: { readonly open_own_plots?: true } }[] = [
+  { name: "the inner walk leaves the hole", after: { x: 4.5, y: 64, z: 4.5 }, field: {} },
+  { name: "the inner walk leaves the bot in the hole", after: { x: 40.5, y: 63, z: 12.5 }, field: { open_own_plots: true } },
+  { name: "the status read after the inner walk rejects", after: { x: 40.5, y: 63, z: 12.5 }, statusFails: true, field: {} },
+];
+
+for (const c of DOOR_WALK_CASES) {
+  test(`the walk to the door after a refused inner walk takes its field from the status read after the walk: ${c.name}`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 40.5, y: 63, z: 12.5 } };
+    failsAfterMoving(runtime, "navigate", c.after, "[NAVIGATION_FAILED] inner");
+    if (c.statusFails === true) {
+      const status = runtime.status.bind(runtime);
+      runtime.status = async () => {
+        if (runtime.submitted.some(({ tool }) => tool === "navigate")) throw new Error("transport closed");
+        return status();
+      };
+    }
+    await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, { home: () => RECORD, shelter: () => ({ ...shelterHole, depth: 3 }) }));
+    assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0, open_own_plots: true }, { ...DOOR, range: 1, ...c.field }]);
+  });
+}
+
+// RF4b #2 (review r4 #3): a go_to that began in water and failed on dry land names no walk back into that water.
+test("a go_to begun in water and failed on dry land says where it started is in water, and sends no walk back there", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.waterCells.add("0,64,0");
+  failsAfterMoving(runtime, "navigate", { x: 60.5, y: 64, z: 0.5 }, "[NAVIGATION_DEEP_WATER] The walk ran into deep water.");
+  const result = await runStep({ skill: "go_to", x: 300, y: 64, z: 0 }, contextFor(runtime));
+  assert.equal(navigates(runtime).length, 1);
+  assert.deepEqual(result, { status: "failed", detail: "[NAVIGATION_DEEP_WATER] The walk ran into deep water.; stayed on dry land: where the walk started is in water" });
+});
+
 test("go_to with y sends the block it names and no open_floor", async () => {
   const runtime = new FakeRuntime();
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, -41, 12.5) } };
   await runStep({ skill: "go_to", x: 40, y: -41, z: 12 }, contextFor(runtime));
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, y: -41, z: 12, range: 1 });
+});
+
+// T2 of plan 2026-12-25-vg1-homes: the walk into the room of the bot's own small home (its record's inner cell) stands at range 0;
+// any other cell keeps range 1. A refused inner walk is followed by the walk to the door cell (range 1), which says so.
+const HOME = { home: () => RECORD };
+test("a go_to to the inner cell of my small home is sent with range 0", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded" } };
+  const result = await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, HOME));
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }]);
+  assert.deepEqual(result, { status: "done", detail: "reached x=0 y=64 z=1" });
+});
+
+// A second own small home (plan 2026-12-25-vg1-review-fixes RF1b, review r2 #4): the record's home is a house far off,
+// and the small home is a note among her own houses. Its inner cell is walked to as the record's one is.
+const FAR_DOOR = { x: 300, y: 64, z: 0 };
+const FAR_RECORD = { ...RECORD, name: "my new house", door: FAR_DOOR, house: { ...RECORD.house, door: FAR_DOOR } };
+const secondHome = (house: Partial<typeof RECORD.house> & { readonly dimension?: string } = {}) =>
+  ({ home: () => FAR_RECORD, ownHouses: () => [{ name: "the old small home", detail: "", own: true, house: { ...RECORD.house, ...house } }] });
+
+test("a go_to to the inner cell of a second small home of mine is sent with range 0, and refused it walks to that home's door", async () => {
+  for (const house of [{}, { dimension: RECORD.dimension }]) {
+    const runtime = new FakeRuntime();
+    answerWalksInOrder(runtime, [{ status: "failed", error: "[NAVIGATION_FAILED] inner" }, { status: "succeeded", error: null }]);
+    const result = await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, secondHome(house)));
+    assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }, { ...DOOR, range: 1 }], JSON.stringify(house));
+    assert.deepEqual(result, { status: "done", detail: `reached x=0 y=64 z=0; the walk to the cell inside failed first, this result is the walk to the door` });
+  }
+});
+
+type WalkContext = Parameters<typeof contextFor>[1];
+/** Each case sends its walk at range 1: every cell but the inner one of my own starter small home, and that inner cell where the home does not count. */
+const RANGE_ONE_CASES: readonly { readonly name: string; readonly at: Position; readonly context?: WalkContext; readonly nether?: boolean; readonly unread?: boolean }[] = [
+  { name: "the door", at: DOOR, context: HOME },
+  { name: "another cell", at: { x: 5, y: 64, z: 5 }, context: HOME },
+  { name: "above the inner cell", at: { ...INNER, y: INNER.y + 1 }, context: HOME },
+  { name: "beside the inner cell", at: { ...INNER, x: INNER.x + 1 }, context: HOME },
+  { name: "the inner cell of a house that is not a starter", at: INNER, context: { home: () => ({ ...RECORD, house: { ...RECORD.house, starter: false } }) } },
+  { name: "the inner cell with no home", at: INNER },
+  { name: "the inner cell in another dimension", at: INNER, context: HOME, nether: true },
+  { name: "the inner cell when the status read throws", at: INNER, context: HOME, unread: true },
+  { name: "the inner cell of a second house that is not a starter", at: INNER, context: secondHome({ starter: false }) },
+  { name: "the inner cell of a second small home in another dimension", at: INNER, context: secondHome({ dimension: "the_nether" }) },
+];
+
+test("a go_to keeps range 1 except at the inner cell of my own starter small home", async () => {
+  for (const c of RANGE_ONE_CASES) {
+    const runtime = new FakeRuntime();
+    if (c.nether === true) runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+    if (c.unread === true) runtime.status = async () => { throw new Error("transport closed"); };
+    await runStep({ skill: "go_to", ...c.at }, contextFor(runtime, c.context));
+    assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...c.at, range: 1 }], c.name);
+  }
+});
+
+// RF4b #3 (review r4, label trial): a go_to with the x and z of my small home's door and no y is the walk to that home.
+const HUNG = { home: () => ({ ...RECORD, house: { ...RECORD.house, hung: true } }) };
+for (const { name, context, walk, reached } of [
+  { name: "my hung small home's door walks to the inner cell at range 0, with no open_floor", context: HUNG, walk: { ...INNER, range: 0 }, reached: "reached x=0 y=64 z=1" },
+  { name: "my unhung small home's door walks to the door cell at range 1, as with its y", context: HOME, walk: { ...DOOR, range: 1 }, reached: "reached x=0 y=64 z=0" },
+]) test(`a go_to with only the x and z of ${name}`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded" } };
+  const result = await runStep({ skill: "go_to", x: DOOR.x, z: DOOR.z }, contextFor(runtime, context));
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [walk]);
+  assert.deepEqual(result, { status: "done", detail: reached });
+});
+
+test("a go_to with the x and z of my small home's door, and refused the inner walk, walks to the door cell and says so", async () => {
+  const runtime = new FakeRuntime();
+  answerWalksInOrder(runtime, [{ status: "failed", error: "[NAVIGATION_FAILED] inner" }, { status: "succeeded", error: null }]);
+  const result = await runStep({ skill: "go_to", x: DOOR.x, z: DOOR.z }, contextFor(runtime, HUNG));
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }, { ...DOOR, range: 1 }]);
+  assert.deepEqual(result, { status: "done", detail: `reached x=0 y=64 z=0; ${WALKED_FIRST}` });
+});
+
+test("a go_to with the x and z beside my small home's door, or the door's x and z in another dimension, keeps the walk to the open floor", async () => {
+  const cases: readonly { readonly name: string; readonly at: { readonly x: number; readonly z: number }; readonly nether?: boolean }[] = [
+    { name: "beside the door", at: { x: DOOR.x + 1, z: DOOR.z } },
+    { name: "beside the door on z", at: { x: DOOR.x, z: DOOR.z - 1 } },
+    { name: "the door's x and z in the nether", at: { x: DOOR.x, z: DOOR.z }, nether: true },
+  ];
+  for (const c of cases) {
+    const runtime = new FakeRuntime();
+    if (c.nether === true) runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+    runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(c.at.x + 0.5, 64, c.at.z + 0.5) } };
+    await runStep({ skill: "go_to", ...c.at }, contextFor(runtime, HUNG));
+    assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ x: c.at.x, z: c.at.z, near_y: 64, open_floor: true, range: 1 }], c.name);
+  }
+});
+
+// Review r4 of RF4b: the door's x z walks to the home, so a refused walk there offers no walk to the open floor (it would loop).
+test("a refused go_to with the x and z of my hung small home's door offers no walk to the open floor there", async () => {
+  const runtime = new FakeRuntime();
+  const refused = navigateOutcomes.unsupportedTarget({ x: DOOR.x, y: DOOR.y, z: DOOR.z }, 1, 64);
+  answerWalksInOrder(runtime, [{ status: "failed", error: refused }, { status: "failed", error: refused }]);
+  const result = await runStep({ skill: "go_to", x: DOOR.x, z: DOOR.z }, contextFor(runtime, HUNG));
+  assert.equal(result.status, "failed");
+  assert.doesNotMatch(result.status === "failed" ? result.detail : "", /\(no "y"\)/u);
+});
+
+const WALKED_FIRST = "the walk to the cell inside failed first, this result is the walk to the door";
+
+test("a go_to to the inner cell that is refused walks to the door cell, which says the inner walk failed first; the next go_to runs", async () => {
+  const runtime = new FakeRuntime();
+  answerWalksInOrder(runtime, [{ status: "failed", error: "[NAVIGATION_FAILED] inner" }, { status: "succeeded", error: null }]);
+  const result = await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, HOME));
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }, { ...DOOR, range: 1 }]);
+  assert.deepEqual(result, { status: "done", detail: `reached x=0 y=64 z=0; ${WALKED_FIRST}` });
+  // A next action from the state the refusal leaves (the bot stands at the door, the inner cell taken) runs and ends done.
+  assert.deepEqual(await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, HOME)), { status: "done", detail: "reached x=0 y=64 z=1" });
+  const both = new FakeRuntime();
+  answerWalksInOrder(both, [{ status: "failed", error: "[NAVIGATION_FAILED] inner" }, { status: "failed", error: "[NAVIGATION_FAILED] door" }]);
+  assert.deepEqual(await runStep({ skill: "go_to", ...INNER }, contextFor(both, HOME)), { status: "failed", detail: `[NAVIGATION_FAILED] door; ${WALKED_FIRST}` });
+});
+
+test("a go_to to the inner cell whose walk a cover refusal stops sends no walk to the door and adds no words", async () => {
+  const runtime = new FakeRuntime();
+  const cover = "[NAVIGATION_STOPPED] Pathfinder stopped: [COVER_ROUTE_REFUSED] a mob in sight.";
+  answerWalksInOrder(runtime, [{ status: "failed", error: cover }]);
+  const result = await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, HOME));
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }]);
+  assert.equal(result.status, "failed");
+  assert.ok(result.status === "failed" && !result.detail.includes("cell inside") && !result.detail.includes(WALKED_FIRST), JSON.stringify(result));
+});
+
+test("a go_to to the inner cell cancelled during its walk to the door is stopped, and sends no walk after the stop", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  let walks = 0;
+  runtime.submit = async (tool, input) => {
+    if (tool !== "navigate") return submit(tool, input);
+    runtime.submitted.push({ tool, input });
+    walks += 1;
+    if (walks === 1) return { state: "settled", actionId: "walk", status: "failed", error: "[NAVIGATION_FAILED] inner" };
+    controller.abort();
+    return { state: "settled", actionId: "walk", status: "cancelled", error: null };
+  };
+  assert.deepEqual(await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, { ...HOME, signal: controller.signal })), { status: "stopped" });
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }, { ...DOOR, range: 1 }]);
+});
+
+test("a refused inner walk then a door walk that fails far away: the start note is said once, after the door walk's words", async () => {
+  const runtime = new FakeRuntime();
+  const submit = runtime.submit.bind(runtime);
+  let walks = 0;
+  runtime.submit = async (tool, input) => {
+    if (tool !== "navigate") return submit(tool, input);
+    runtime.submitted.push({ tool, input });
+    walks += 1;
+    if (walks === 1) return { state: "settled", actionId: "walk", status: "failed", error: "[NAVIGATION_FAILED] inner" };
+    runtime.snapshot = { ...runtime.snapshot, position: { x: -120, y: 64, z: 0 } };
+    return { state: "settled", actionId: "walk", status: "failed", error: "[NAVIGATION_DEEP_WATER] The walk ran into deep water." };
+  };
+  const result = await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, HOME));
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }, { ...DOOR, range: 1 }]);
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.equal(detail.split("from where this walk started").length - 1, 1, detail);
+  assert.ok(detail.endsWith(`; ${WALKED_FIRST}; you are 120 blocks west from where this walk started: {"skill":"go_to","x":0,"y":64,"z":0} walks back`), detail);
+});
+
+test("a go_to to the inner cell cancelled while its walk is refused sends no walk to the door", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.failNext.navigate = { error: "[NAVIGATION_FAILED] inner", effect: aborts(controller) };
+  assert.deepEqual(await runStep({ skill: "go_to", ...INNER }, contextFor(runtime, { ...HOME, signal: controller.signal })), { status: "stopped" });
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }]);
 });
 
 test("go_to x z whose walk answers no end says the ground it reached", async () => {
@@ -381,6 +588,19 @@ test("wearGained wears a piece gained by a failed step, keeps the failed status,
   assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 1);
 });
 
+// The red test (Task 12): a wear the equip refuses says the reason its own answer gives for each refused item.
+test("wearGained: a refused wear names the reason of each refused item", async () => {
+  const runtime = new FakeRuntime();
+  const before = await runtime.status();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_chestplate", count: 1 }], gearBetter: [chestplateGained] };
+  const refused = { item: "iron_chestplate", destination: "torso", equipped: false, error: "[EQUIP_NOT_CARRIED] No iron_chestplate is carried." };
+  const error = "[EQUIP_INCOMPLETE] 1 of 1 item could not be equipped.";
+  runtime.failNext.equip = { error, status: "failed", result: { status: "failed", error, equip: { equipped: [refused], equipment: { hand: null, offHand: null, head: null, torso: null, legs: null, feet: null } } } };
+  const result = await wearGained(contextFor(runtime), before, failedStep);
+  assert.equal(result.status, "failed");
+  assert.match(result.detail, /; could not wear iron_chestplate: \[EQUIP_INCOMPLETE\] 1 of 1 item could not be equipped\.; \[EQUIP_NOT_CARRIED\] No iron_chestplate is carried\.$/u);
+});
+
 // Guard, green before and after the change: a stopped step is returned at once, with no read and no equip.
 test("wearGained after a stopped step sends no status read and no equip", async () => {
   const runtime = new FakeRuntime();
@@ -465,4 +685,79 @@ test("recover_items: a pickup that answered succeeded while the signal aborted i
   const result = await runStep({ skill: "recover_items" }, contextFor(runtime, { signal: during.signal }));
   assert.equal(result.status, "done");
   assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+});
+
+// The doorway a walk left open that a later walk can shut (plan 2026-12-23-doorway-end T3, spec D1): said after the result, for
+// the last walk of the step only.
+const LEFT_OPEN = "Doorway at 1,63,2: An entity occupies the doorway.";
+const LEFT_OPEN_WORDS = `; left open after this walk: ${LEFT_OPEN} A later walk shuts a door or gate it can reach.`;
+
+test("go_to says the doorway its walk left open, after the area it opened", async () => {
+  const runtime = new FakeRuntime();
+  answerWalksInOrder(runtime, [{ status: "succeeded", error: null, result: { navigation: { regionsOpened: [ownStored], openDoorways: LEFT_OPEN } } }]);
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "go_to", ...at }), contextFor(runtime)), {
+    status: "done",
+    detail: `reached x=0 y=64 z=0; opened Ayla's protected area #4 (owner Someone) to leave it${LEFT_OPEN_WORDS}`,
+  });
+});
+
+/** A `tool` call that moves the bot to `to` and then fails with `error`, as a walk stopped part way does (plan 2026-12-25-vg1-work Task 6). */
+function failsAfterMoving(runtime: FakeRuntime, tool: string, to: { readonly x: number; readonly y: number; readonly z: number }, error: string): void {
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (name, input) => {
+    if (name !== tool) return submit(name, input);
+    runtime.submitted.push({ tool: name, input });
+    runtime.snapshot = { ...runtime.snapshot, position: to };
+    return { state: "settled", actionId: "walk", status: "failed", error };
+  };
+}
+
+// The far go_to cases in one table: a failed walk names its way back, except in another dimension (plan 2026-12-25-vg1-work Task 6).
+for (const { name, step, otherDimension = false } of [
+  { name: "a go_to that fails far from its start says where it started", step: { skill: "go_to", ...at } },
+  { name: "a go_to without y that fails far from its start says where it started", step: { skill: "go_to", x: 500, z: 0 } },
+  { name: "a go_to that fails far from its start in another dimension says nothing of where it started", step: { skill: "go_to", ...at }, otherDimension: true },
+] as const) test(name, async () => {
+  const runtime = new FakeRuntime();
+  failsAfterMoving(runtime, "navigate", { x: -120, y: 64, z: 0 }, "[NAVIGATION_DEEP_WATER] The walk ran into deep water.");
+  if (otherDimension) {
+    const submit = runtime.submit.bind(runtime);
+    runtime.submit = async (tool, input) => {
+      const outcome = await submit(tool, input);
+      runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+      return outcome;
+    };
+  }
+  const result = await runStep(stepSchema.parse(step), contextFor(runtime));
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  if (otherDimension) assert.ok(!detail.includes("from where this walk started"), detail);
+  else assert.ok(detail.endsWith(`; you are 120 blocks west from where this walk started: {"skill":"go_to","x":0,"y":64,"z":0} walks back`), detail);
+});
+
+// Guard, green before and after the change: a failed walk within the return range of its start names nothing.
+test("Guard, green before and after the change: a go_to that fails within the return range of its start says nothing of where it started", async () => {
+  const runtime = new FakeRuntime();
+  failsAfterMoving(runtime, "navigate", { x: -3, y: 64, z: 0 }, "[NAVIGATION_DEEP_WATER] The walk ran into deep water.");
+  const result = await runStep(stepSchema.parse({ skill: "go_to", ...at }), contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.ok(result.status === "failed" && !result.detail.includes("from where this walk started"), result.status === "failed" ? result.detail : "");
+});
+
+test("a recover_items that fails far from where it started says where it started", async () => {
+  const runtime = new FakeRuntime();
+  failsAfterMoving(runtime, "pick_up_items", { x: 0, y: 64, z: 120 }, "[PICKUP_INCOMPLETE] 0 of 2 items could not be picked up.");
+  const result = await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.ok(result.status === "failed" && result.detail.endsWith(`; you are 120 blocks south from where this walk started: {"skill":"go_to","x":0,"y":64,"z":0} walks back`), result.status === "failed" ? result.detail : "");
+});
+
+// Plan 2026-12-25-vg1-work Task 12 (N18): an equip that refused an item says why, from the entry the runtime gives it.
+test("an equip of an item not carried says so", async () => {
+  const runtime = new FakeRuntime();
+  const refused = { item: "iron_chestplate", destination: "torso", equipped: false, error: "[EQUIP_NOT_CARRIED] No iron_chestplate is carried." };
+  runtime.failNext.equip = { error: "[EQUIP_INCOMPLETE] 1 of 1 item could not be equipped.", status: "failed", result: { status: "failed", error: "[EQUIP_INCOMPLETE] 1 of 1 item could not be equipped.", equip: { equipped: [refused], equipment: { hand: null, offHand: null, head: null, torso: null, legs: null, feet: null } } } };
+  const result = await runStep({ skill: "equip", item: "iron_chestplate" }, contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.ok(result.status === "failed" && result.detail.includes("No iron_chestplate is carried."), result.status === "failed" ? result.detail : "");
 });

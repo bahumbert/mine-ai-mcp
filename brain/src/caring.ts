@@ -9,7 +9,8 @@ import { HUNT_CHANCE, huntSources } from "./gathering/how-to-get.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
-import type { BotRuntime, BotSnapshot, ItemCount } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot } from "./runtime-client.ts";
+import { bedIngredients } from "./bed-recipe.ts";
 
 export * from "./caring-finders.ts";
 
@@ -27,12 +28,15 @@ export async function rangedSources(runtime: BotRuntime, snapshot: BotSnapshot):
 export interface WeightedNeed extends CaringNeed { readonly weighted: number; readonly shown: boolean }
 export const CARING_SHOWN = 2;
 /** The needs of one's own house: they form one line with its own place, outside the cap of two of the other needs. */
-const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "bed", "chest", "old_home", "home_light"]);
+const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "home_grow", "home_move", "home_bed", "bed", "chest", "old_home", "home_light"]);
+/** A small home's door and sign: the same line as its place (spec 2026-12-24-small-homes D2). */
+const SMALL_HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home_door", "home_sign"]);
+const isHomeKind = (kind: CaringKind): boolean => HOME_KINDS.has(kind) || SMALL_HOME_KINDS.has(kind);
 const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", ranged: "a bow and arrows", tools: "tools", food: "food" };
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
   weapon: WEAPON_FAMILIES, ranged: ["bow", "arrow"], tools: FIRST_TOOL_FAMILIES, food: ["food"],
-  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: [STORAGE_FAMILY], old_home: [], home_light: [], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: [STORAGE_FAMILY], old_home: [], home_light: [], tool_wear: [], home: [], home_door: [], home_sign: [], home_grow: [], home_move: [], home_bed: ["bed"], gear_craftable: [], tool_upgrade: [],
 };
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */
@@ -57,7 +61,7 @@ export function chooseShown(needs: readonly CaringNeed[], weight: number): Weigh
   let shown = 0;
   return sorted.map((need) => {
     const safety = need.urgency === 1;
-    if (HOME_KINDS.has(need.kind)) return { ...need, shown: safety || need.weighted >= CARING_SHOW_AT };
+    if (isHomeKind(need.kind)) return { ...need, shown: safety || need.weighted >= CARING_SHOW_AT };
     const show = safety || (need.weighted >= CARING_SHOW_AT && shown < CARING_SHOWN);
     if (show) shown++;
     return { ...need, shown: show };
@@ -66,10 +70,10 @@ export function chooseShown(needs: readonly CaringNeed[], weight: number): Weigh
 
 /** Convert selected needs to pressing caring opportunities. */
 export function caringHints(needs: readonly WeightedNeed[]): Opportunity[] {
-  const homeText = needs.filter((need) => need.shown && HOME_KINDS.has(need.kind)).map((need) => need.text).join("; ");
+  const homeText = needs.filter((need) => need.shown && isHomeKind(need.kind)).map((need) => need.text).join("; ");
   let homeAdded = false;
   return needs.filter((need) => need.shown).flatMap((need) => {
-    if (!HOME_KINDS.has(need.kind)) return [{ activities: ["caring"], text: need.text, pressing: true }];
+    if (!isHomeKind(need.kind)) return [{ activities: ["caring"], text: need.text, pressing: true }];
     if (homeAdded) return [];
     homeAdded = true;
     return [{ activities: ["caring"], text: homeText, pressing: true }];
@@ -85,7 +89,7 @@ export function basicsMissing(needs: readonly WeightedNeed[]): string[] {
 
 /** Whether observed inventory gains of the step's `targets` answer a need present before the step. `chest` is presence-only here (the step runner has no craft read): its craft stand-in does not decide whether the need fires. */
 export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean, ownHome: boolean, targets: ReadonlySet<string>, foodReserve?: number, chest: ChestFacts | null = null): boolean {
-  const facts: CaringFacts = { snapshot: before, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: ranged, foodReserve, chest };
+  const facts: CaringFacts = { snapshot: before, ownHome, unfinished: false, ranged: null, prefersRanged: ranged, foodReserve, chest };
   const needs = caringNeeds(facts, 1);
   const families = new Set(needs.filter((need) => need.kind !== "armour_unworn").flatMap((need) => ANSWERED_BY[need.kind]));
   for (const [family, slot] of SLOT_OF_FAMILY) {
@@ -128,21 +132,6 @@ function wornToolFamilies(facts: CaringFacts): string[] {
     const needs = findCaringNeeds({ ...facts, snapshot: { ...facts.snapshot, inventory: [stack] } });
     return needs.some((need) => need.kind === "tool_wear") ? stack.families ?? [] : [];
   });
-}
-
-/** Each runtime's found bed recipe ingredients, per bed item: a found edge is kept, a failed or edge-less lookup is asked again. */
-const bedEdges = new WeakMap<BotRuntime, Map<string, readonly ItemCount[]>>();
-
-/** The recipe edge's ingredients for `item`, or null when no lookup found the edge (cached once found). */
-async function bedIngredients(runtime: BotRuntime, item: string): Promise<readonly ItemCount[] | null> {
-  const known = bedEdges.get(runtime)?.get(item);
-  if (known !== undefined) return known;
-  const edge = (await runtime.craftingNeeds([{ item, count: 1 }]).catch(() => null))?.recipes?.find((recipe) => recipe.result === item);
-  if (edge === undefined) return null;
-  const edges = bedEdges.get(runtime) ?? new Map<string, readonly ItemCount[]>();
-  edges.set(item, edge.ingredients);
-  bedEdges.set(runtime, edges);
-  return edge.ingredients;
 }
 
 /** The bed item's recipe with each ingredient's mob sources: `from` is the first source, `hunt` the first non-hostile one the bot can hunt. Null with no `bedItem` or no recipe edge for it. */

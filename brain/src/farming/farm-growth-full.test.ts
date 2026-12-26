@@ -3,7 +3,9 @@
  * farm with room it names, the four farms it keeps in mind, the new farm it makes on the land, and each way that new
  * farm fails or stops. A 9x9 wheat farm stands around 0 63 0 on the land's farm plot (id 2), its home plot north of it;
  * the ground everywhere else is the fake's flat dirt. The fake's tend spends no seed here (`simulateInventory` off), as a
- * farm with no empty farmland spends none. The growth itself is in `farm-growth-ring.test.ts`.
+ * farm with no empty farmland spends none. The growth itself is in `farm-growth-ring.test.ts`. Under an order (one farm per
+ * order, plan 2026-12-22-live-test-faults Task 3) a full or cannot-grow farm keeps its seeds and makes no farm: the tests
+ * with `requester: "Tester2"` in their names.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -212,6 +214,15 @@ test("n13 a farm whose next ring the seeds cannot fill is named with the seeds i
   assert.equal(next.remembered.at(-1)?.size, 9, JSON.stringify(next.result));
 });
 
+test("under an order, n13 a farm whose next ring the seeds cannot fill keeps its note, and makes no farm", async () => {
+  const waiting = other(13, 0, 7);
+  const runtime = await fullScene(FEW_SEEDS, [waiting]);
+  const { result } = await fullStep(runtime, [FULL, waiting], { requester: "Tester2" });
+  assert.match(detailOf(result), /; your wheat_seeds farm around 13 63 0 grows with 32 wheat_seeds: with that many, farm with "beside":"13 63 0" and no "side"; no new farm was made[^;]*$/u);
+  assert.equal(runtime.plotRequests.length, 0);
+  assert.equal(builtRequests(runtime).length, 0);
+});
+
 test("n15 a new farm is made with what the hoe family holds, whatever its name", async () => {
   const runtime = await fullScene([SICKLE, SEEDS, BUCKET]);
   const { result } = await fullStep(runtime);
@@ -225,6 +236,41 @@ test("n5 a 3x3 that cannot grow at any size, with seeds left, makes a new farm a
   const { result } = await farmStep(runtime, { ownHouses: undefined });
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.match(detailOf(result), /; it stays 3x3: the ring there is 1 water; it cannot grow, with 16 wheat_seeds left: made a 3x3 wheat_seeds farm/u);
+});
+
+test("under an order, a 9x9 farm with seeds left makes no new farm: the seeds stay with the bot", async () => {
+  const runtime = await fullScene();
+  const { result } = await fullStep(runtime, [FULL], { requester: "Tester2" });
+  assert.match(detailOf(result), /; it is 9x9, its largest, with 30 wheat_seeds left: they stay with you for later; no new farm was made \(a new one takes "beside" and "side" of a place of the room line\)$/u);
+  assert.equal(runtime.plotRequests.length, 0);
+  assert.equal(builtRequests(runtime).length, 0);
+  assert.notEqual(result.status === "done" && result.built, true);
+});
+
+test("under an order, a 3x3 that cannot grow keeps its seeds too, and the next tend of it makes nothing", async () => {
+  const water = [["2,63,0", "water"], ["3,63,0", "water"], ["4,63,0", "water"]] as const;
+  const runtime = await farmScene([STONE_HOE, { name: "wheat_seeds", count: 24 }, BUCKET], water);
+  runtime.dropSources = WHEAT_SOURCES;
+  const first = await farmStep(runtime, { ownHouses: undefined, requester: "Tester2" });
+  assert.match(detailOf(first.result), /; it stays 3x3: the ring there is 1 water; it cannot grow, with 16 wheat_seeds left: they stay with you for later; no new farm was made \(a new one takes "beside" and "side" of a place of the room line\)$/u);
+  assert.equal(runtime.plotRequests.length, 0);
+  assert.notEqual(first.result.status === "done" && first.result.built, true);
+  // The fake spends 8 more seeds on this tend; 24 again keeps 16 for the 5x5 that cannot be reached, so the guard runs.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [STONE_HOE, { name: "wheat_seeds", count: 24 }, BUCKET] };
+  const next = await farmStep(runtime, { ownHouses: undefined, requester: "Tester2" });
+  assert.equal(next.result.status, "done", JSON.stringify(next.result));
+  assert.match(detailOf(next.result), /; it stays 3x3: the ring there is 1 water; it cannot grow, with 16 wheat_seeds left: they stay with you for later; no new farm was made/u);
+  assert.equal(runtime.plotRequests.length, 0);
+  assert.equal(builtRequests(runtime).length, 0);
+});
+
+test("under an order, a full farm with four farms in mind keeps its names and makes nothing", async () => {
+  const farms = [other(13, 0, 9), other(0, 13, 9), other(13, 13, 9)];
+  const runtime = await fullScene(undefined, farms);
+  const { result } = await fullStep(runtime, [FULL, ...farms], { requester: "Tester2" });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(detailOf(result), /; you keep 4 farms in mind: tend those: wheat_seeds farm around 0 63 0, wheat_seeds farm around 13 63 0, wheat_seeds farm around 0 63 13, wheat_seeds farm around 13 63 13; farm with "beside" one's position and no "side" to tend it; no new farm was made$/u);
+  assert.equal(runtime.plotRequests.length, 0);
 });
 
 test("a full farm's next farm left part-planted is never told as no new farm", async () => {

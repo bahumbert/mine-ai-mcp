@@ -114,6 +114,11 @@ export type BlockObservation =
       readonly geometry: BlockGeometry;
       /** The geometry and the hot traits as one integer of `GEOMETRY_*` and `TRAIT_*` bits, for the predicates search asks of every cell it looks at. */
       readonly bits: number;
+      /**
+       * The same block in its open state, on an openable block observed closed: a planned opening reads these boxes, never
+       * this closed block's (its panel lies on another side). Absent on an open or unopenable block, and where none was read.
+       */
+      readonly opened?: LoadedBlock;
     }
   | { readonly kind: "unloaded"; readonly bits: 0 };
 
@@ -128,6 +133,7 @@ export function loadedObservation(
   collisionShapes: readonly CollisionBox[],
   traits: BlockTraits,
   horizontalOffset = 0,
+  opened?: LoadedBlock,
 ): LoadedBlock {
   const geometry = describeBlockGeometry(traits, collisionShapes);
   return Object.freeze({
@@ -138,6 +144,7 @@ export function loadedObservation(
     traits,
     geometry,
     bits: observationBits(geometry, traits),
+    ...(opened === undefined ? {} : { opened }),
   });
 }
 

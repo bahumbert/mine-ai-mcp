@@ -55,6 +55,14 @@ test("restoration waits for the whole opening to be acknowledged, and stops once
   assert.deepEqual(passages.pending(observation(3)), [], "a door that closed itself is no longer owed");
 });
 
+test("a passage whose cell holds another block is listed as gone: nothing will shut it", () => {
+  const { world, position, setDoor, passages } = fixture();
+  passages.remember(passages.closedAt(position));
+  setDoor(true);
+  world.load(position, { stateId: 1, traits: {} });
+  assert.deepEqual(passages.pending(observation(3)), [{ position, observation: "The doorway blocks changed.", gone: true }]);
+});
+
 test("passage restoration waits for the bot and other bodies to clear both door halves", () => {
   const { position, setDoor, passages } = fixture();
   passages.remember(passages.closedAt(position));

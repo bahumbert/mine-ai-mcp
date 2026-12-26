@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentOptions } from "../agent.ts";
 import { clockUntil, journaledAgent, onClock, others, say, spokenTo, stepRunnerFor } from "../agent/agent-fixtures.test.ts";
+import { ARMED } from "../agent/trade-fixtures.test.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { ConversationBudget } from "../conversation/controller.ts";
 import { memoryNote, recall } from "../memory.ts";
@@ -485,24 +486,31 @@ test("the agreed move's work takes the second place of the goal's own draw: a mo
   assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like farming, or else building\./u);
 });
 
-test("an agreed move's work takes the second place after trading: with a need to trade and a partner in reach the draw is farming, or else trading, not building (plan 2026-12-23-collab-s1-move-in-ref Task 9l, trade case)", async (t) => {
-  const board = newBoard();
-  board.join("Dirk", { bestFriend: () => "Ayla" });
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Dirk", position: { x: 3, y: 64, z: 3 } }] };
-  runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
-  runtime.notes.push(memoryNote({ kind: "home", home: homeAt(AYLA_DOOR) }), memoryNote({ kind: "relation", relation: newRelation("Dirk", Date.now(), 70) }));
-  runtime.notes.push(memoryNote({ kind: "village", pending: { partner: "Dirk", role: "mover", door: DIRK_DOOR, at: new Date().toISOString() }, refusedBy: null }));
-  const persona = { goal: "Make a good life here.", settings: testPersona().settings, preferences: { loves: ["farming" as const], likes: ["mining" as const], dislikes: [], hates: ["building" as const] } };
-  // Trading is drawn only with a partner (a talk controller makes one count) and something to give (10 bread).
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }] };
-  const conversations = { budget: new ConversationBudget(2), modelFree: () => true };
-  const { agent, planner } = journaledAgent(t, runtime, persona, { conversations, otherAgents: others("Dirk"), villageBoard: board, random: () => 0 });
-  (agent as unknown as { asks: TradeAsks }).asks.needs.set(["iron_ingot"], monotonicNow());
-  planner.reply({ objective: "rest a while" });
-  await until(() => planner.requests.length >= 1);
-  assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like farming, or else trading items with someone\./u);
-});
+// The agreed move and a need to trade, both after the second place. The mover carries a weapon in the first case: with none,
+// the need for one lets no trade go beside it (`trade-held-back.ts`), and a bot in reach is asked only for what answers it.
+for (const { title, armed, drawn } of [
+  { title: "an agreed move's work takes the second place after trading: with a need to trade and a partner in reach the draw is farming, or else trading, not building (plan 2026-12-23-collab-s1-move-in-ref Task 9l, trade case)", armed: true, drawn: /Right now you feel most like farming, or else trading items with someone\./u },
+  { title: "an agreed move's work keeps the second place while a missing weapon holds the trade back: with a need to trade, no weapon and only a bot in reach the draw is farming, or else building (the join of main's weapon rule and the agreed move)", armed: false, drawn: /Right now you feel most like farming, or else building\./u },
+]) {
+  test(title, async (t) => {
+    const board = newBoard();
+    board.join("Dirk", { bestFriend: () => "Ayla" });
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Dirk", position: { x: 3, y: 64, z: 3 } }] };
+    runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+    runtime.notes.push(memoryNote({ kind: "home", home: homeAt(AYLA_DOOR) }), memoryNote({ kind: "relation", relation: newRelation("Dirk", Date.now(), 70) }));
+    runtime.notes.push(memoryNote({ kind: "village", pending: { partner: "Dirk", role: "mover", door: DIRK_DOOR, at: new Date().toISOString() }, refusedBy: null }));
+    const persona = { goal: "Make a good life here.", settings: testPersona().settings, preferences: { loves: ["farming" as const], likes: ["mining" as const], dislikes: [], hates: ["building" as const] } };
+    // Trading is drawn only with a partner (a talk controller makes one count) and something to give (10 bread).
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], ...(armed && { combat: ARMED }) };
+    const conversations = { budget: new ConversationBudget(2), modelFree: () => true };
+    const { agent, planner } = journaledAgent(t, runtime, persona, { conversations, otherAgents: others("Dirk"), villageBoard: board, random: () => 0 });
+    (agent as unknown as { asks: TradeAsks }).asks.needs.set([{ item: "iron_ingot", count: 1 }], monotonicNow());
+    planner.reply({ objective: "rest a while" });
+    await until(() => planner.requests.length >= 1);
+    assert.match(planner.requests[0]?.[1]?.content ?? "", drawn);
+  });
+}
 
 /** The village calls a test sets by hand: a move agreed or ended while a step runs (the controller's own methods, private `notePending` included). */
 type VillageHand = { notePending(role: "mover" | "host", partner: string, voted: boolean): void; moveDone(door: Position): void; moveEnded(by: string): void };
@@ -963,7 +971,7 @@ test("an opening's proposal the board refuses is not said: the socialising objec
   const dirk = await resident(scope, board, "Dirk", names, { door: DIRK_DOOR, feels: { Ayla: 65, Vex: 80 }, wait });
   const ayla = await asker(scope, board, names, wait, { action: "propose", mover: "them" });
   await wait(() => ayla.planner.requests.length === 2);
-  assert.deepEqual(finished(ayla), [{ outcome: "failed", detail: "had nothing to say to Dirk (the proposal to live together was not sent)" }]);
+  assert.deepEqual(finished(ayla), [{ outcome: "failed", detail: "could not open a talk with Dirk (the proposal to live together was not sent)" }]);
   assert.deepEqual([ayla.runtime.said, dirk.chat.requests.length, board.offerBetween("Ayla", "Dirk")], [[], 0, null]);
   assert.match(goalInput(ayla, 0), /go and ask them about living together/u);
   assert.doesNotMatch(goalInput(ayla, 1), /go and ask them about living together/u);

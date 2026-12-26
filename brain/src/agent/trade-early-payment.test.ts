@@ -8,6 +8,8 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { FakeRuntime } from "../testing.ts";
 import { agentFor, clockUntil, onClock, say } from "./agent-fixtures.test.ts";
 import { ACCEPT, chatFromFarAgent, heldTrade, ORDER, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+import { handoffStep, type TradeWorkHost } from "./trade-work.ts";
+import type { Work } from "./work.ts";
 
 /** A step of the agent's run by hand (B1): it starts, its yield lands in the inventory and it ends in one turn, so no look sees the step running. */
 async function stepEndingBetweenLooks(clock: FakeClock, agent: Agent, runtime: FakeRuntime, step: Step, gained: { name: string; count: number }[]): Promise<void> {
@@ -173,14 +175,14 @@ test("T4: a by-product of a step the step was not out to get is not kept as a ta
 test("T4: while a hand-off runs, and on the first look after it, the bot's gains are its own", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
   const { agent } = agentFor(t, runtime);
-  const inside = agent as unknown as { relations: AgentRelations; handoffStep(work: object, h: unknown): Promise<void> };
+  const inside = agent as unknown as { relations: AgentRelations; tradeHost: TradeWorkHost };
   const seen: (boolean | undefined)[] = [];
   const look = inside.relations.look.bind(inside.relations);
   inside.relations.look = (yields, onStack, signal, ownWork) => { seen.push(ownWork); return look(yields, onStack, signal, ownWork); };
   let release = (): void => undefined;
   inside.relations.runHandoff = () => new Promise((resolve) => { release = () => resolve({ outcome: "done", detail: "gave" }); });
   const work = { step: null, objective: {} };
-  const running = inside.handoffStep(work, { kind: "give", tradeId: "x", partner: "Theo", items: [] });
+  const running = handoffStep(inside.tradeHost, work as unknown as Work, { kind: "give", tradeId: "x", partner: "Theo", items: [] });
   await clockUntil(clock, () => seen.includes(true));
   release();
   await clock.settle(running, 10_000);
@@ -190,17 +192,17 @@ test("T4: while a hand-off runs, and on the first look after it, the bot's gains
 
 const PROPOSE_VEX = { ...ORDER, trade: { action: "propose", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" } };
 
-test("A1: a trade errand whose reply came after the partner walked out of reach is not taken: the order is checked on the world after the model call", onClock(async (clock, t) => {
+test("A1: a trade errand whose reply came after the partner walked out of view is not taken: the order is checked on the world after the model call", onClock(async (clock, t) => {
   const { runtime, events, logs, agent, chat } = chatFromFarAgent(t, 10);
   chat.reply(PROPOSE_VEX, ORDER, ORDER); // trading with no terms goes back once
   const release = chat.hold();
   const handling = agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clockUntil(clock, () => chat.requests.length === 1);
-  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 200, y: 64, z: 0 } }] };
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 200, y: 64, z: 0 } }] };
   release();
   await clock.settle(handling, 10_000);
   await clock.advance(50);
-  assert.ok(logs.some((line) => line.includes("trade refused: Vex is too far away to trade with (200 blocks away)")), logs.join("\n"));
+  assert.ok(logs.some((line) => line.includes("trade refused: Vex is too far away to trade with (out of sight)")), logs.join("\n"));
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.some((line) => line.startsWith("not taken: Vex is too far away to trade with")), logs.join("\n"));
 }));

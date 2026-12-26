@@ -318,6 +318,40 @@ test("on its own goal, the chat tier is not offered \"later\"; working for someo
   assert.doesNotMatch(chat.requests[0]?.[0]?.content ?? "", /"later" =/u);
 });
 
+// Plan 2026-12-25-vg1-talk T5: one printed measure. The server sends no distance here, so the brain says it itself.
+test("the heard line and the players list give the same number of blocks; a distance the server sends is kept", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, players: [{ username: "Steve", position: { x: 7, y: 64, z: 10 } }] };
+  const { agent, chat } = agentFor(scope, runtime);
+  chat.reply({ spoken_to: ["Ayla"], say: "Hi.", route: "talk", request: "" }, { spoken_to: ["Ayla"], say: "Yes?", route: "talk", request: "" });
+  await agent.handle(say("Steve", "Ayla, hello"));
+  await clockUntil(clock, () => chat.requests.length > 0);
+  const prompt = chat.requests[0]?.[1]?.content ?? "";
+  // 7 and 10 blocks apart: 12.2 straight (the players list), 17 block by block (the talk range's measure).
+  assert.match(prompt, /from 12 blocks away: "Ayla, hello"/u);
+  assert.match(prompt, /Steve \(12 blocks, at 7 64 10\)/u);
+  await agent.handle({ ...say("Steve", "Ayla, again"), distance: 30 });
+  await clockUntil(clock, () => chat.requests.length > 1);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /from 30 blocks away: "Ayla, again"/u);
+}));
+
+// A chat mod's talk range counts block by block: 40 east and 40 south are 80 blocks for it and 57 straight.
+test("on a chat mod, a shout within the talk range says the straight distance; past it, the range's measure and that it is beyond", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  const shouter = (x: number, z: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, players: [{ username: "Steve", position: { x, y: 64, z } }] }; };
+  shouter(20, 20);
+  const tiers = scriptedMind({ range: 64 });
+  const { agent } = agentFor(scope, runtime, {}, { mind: tiers.mind, localizedChat: { range: 64 } });
+  tiers.chat.reply({ spoken_to: ["Ayla"], say: "Hi.", route: "talk", request: "" }, { spoken_to: ["Ayla"], say: "Yes?", route: "talk", request: "" });
+  await agent.handle(say("Steve", "Ayla, over here"));
+  await clockUntil(clock, () => tiers.chat.requests.length > 0);
+  assert.match(tiers.chat.requests[0]?.[1]?.content ?? "", /from 28 blocks away: "Ayla, over here"/u);
+  shouter(40, 40);
+  await agent.handle(say("Steve", "Ayla, come here"));
+  await clockUntil(clock, () => tiers.chat.requests.length > 1);
+  assert.match(tiers.chat.requests[1]?.[1]?.content ?? "", /from 80 blocks away \(beyond your talk range\): "Ayla, come here"/u);
+}));
+
 test("three quick lines from one player are read together and answered once", async (t) => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3)] };

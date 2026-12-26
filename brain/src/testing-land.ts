@@ -54,7 +54,8 @@ export function builtBoxLand(areas: readonly ProtectedArea[], request: AreaReque
   if (plot?.plot === undefined || !sameOwner(plot.owner, owner) || !inDimension(plot, dimension)) {
     return { error: protectRegionOutcomes.landNotPlot(request.land) };
   }
-  if (!insideColumns(request, plotBox(plot.plot.kind, plot.plot.centre))) {
+  // The stored row's own box (a small home's 9 x 9, a normal home's 21 x 21): never the kind's box.
+  if (!insideColumns(request, plot)) {
     return { error: protectRegionOutcomes.builtBoxOutsidePlot(request.land) };
   }
   return { landId: plot.landId ?? plot.regionId };
@@ -84,7 +85,7 @@ function toldRow(row: ProtectedArea, village: boolean): ProtectedArea {
  */
 function seenReplaced(areas: readonly ProtectedArea[], dimension: string, owner: string, self: string, request: PlotRequest): readonly ProtectedArea[] {
   if (sameOwner(owner, self)) return [];
-  const askBox = plotBox(request.kind, request.centre);
+  const askBox = plotBox(request.kind, request.centre, request.small);
   return areas.filter((area) => area.seen === true && inDimension(area, dimension) && plotGap(ruleRow(area, dimension), askBox) === -1);
 }
 
@@ -97,7 +98,7 @@ export function plotAnswer(
   areas: readonly ProtectedArea[], request: PlotRequest, owner: string, dimension: string, regionId: number, self: string,
 ): { readonly answer: AreaOutcome; readonly areas: readonly ProtectedArea[] } {
   const village = request.village === true;
-  const ask = { dimension, owner, kind: request.kind, centre: request.centre, village, self };
+  const ask = { dimension, owner, kind: request.kind, centre: request.centre, village, self, ...(request.small === true && { small: true as const }) };
   const rulesOf = (rows: readonly ProtectedArea[]) => rows.map((area) => ruleRow(area, dimension));
   const first = decidePlot(rulesOf(areas), ask);
   const replaced = first.kind === "existing" ? [] : seenReplaced(areas, dimension, owner, self, request);

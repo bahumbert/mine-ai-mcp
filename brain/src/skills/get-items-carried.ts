@@ -19,14 +19,14 @@ function askedOnce(items: readonly ItemCount[]): ItemCount[] {
 const allTold = (told: ReadonlySet<string>, asked: readonly ItemCount[]): boolean => asked.every(({ item }) => told.has(toldKey(item)));
 
 /**
- * Whether {@link toldCarriedAnswer} answers these items with this inventory: an item not told yet, and each one carried at
- * its asked count in stacks not nearly worn out. It marks nothing.
+ * Whether {@link toldCarriedAnswer} answers a get_items of `items` in place of fetching, with `inventory` carried: an item
+ * not told yet, and each one carried at its asked count in stacks not nearly worn out. It marks nothing.
  */
-export function carriedAnswerDue(told: ReadonlySet<string> | undefined, inventory: BotSnapshot["inventory"], items: readonly ItemCount[]): boolean {
-  if (told === undefined) return false;
+export function answersCarried(told: ReadonlySet<string> | undefined, inventory: BotSnapshot["inventory"], items: readonly ItemCount[]): boolean {
   const asked = askedOnce(items);
+  if (told === undefined || allTold(told, asked)) return false;
   const usable = inventory.filter((stack) => !nearlyWorn(stack));
-  return !allTold(told, asked) && asked.every(({ item, count }) => carried(usable, item) >= count);
+  return asked.every(({ item, count }) => carried(usable, item) >= count);
 }
 
 /**
@@ -41,7 +41,7 @@ export async function toldCarriedAnswer(context: Pick<SkillContext, "runtime" | 
   const asked = askedOnce(items);
   if (allTold(told, asked)) return null;
   const { inventory } = await context.runtime.status();
-  if (context.signal.aborted || !carriedAnswerDue(told, inventory, items)) return null;
+  if (context.signal.aborted || !answersCarried(told, inventory, items)) return null;
   for (const { item } of asked) told.add(toldKey(item));
   const first = asked.map(({ item }) => ({ item, count: carried(inventory, item) }));
   const second = asked.map(({ item, count }) => ({ item, count: carried(inventory, item) + count }));

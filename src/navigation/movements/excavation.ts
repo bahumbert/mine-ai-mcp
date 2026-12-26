@@ -142,7 +142,7 @@ export function confirmDigs(policy: MovementPolicy, world: WorldView, digs: read
 }
 
 /** Mineflayer's `canDigBlock` rule: block centre within `DIG_REACH` of a point 1.65 above the feet. */
-export function withinDigReach(position: BlockPosition, standing: Position3): boolean {
+function withinDigReach(position: BlockPosition, standing: Position3): boolean {
   const dx = position.x + 0.5 - standing.x;
   const dy = position.y + 0.5 - (standing.y + 1.65);
   const dz = position.z + 0.5 - standing.z;
@@ -168,14 +168,17 @@ export function withinDigReach(position: BlockPosition, standing: Position3): bo
 export interface StanceSight {
   readonly standing: Position3;
   /** Whether the dig is within reach and visible once the cells in `cleared`, packed keys, are out of the way. */
-  canSee(dig: Dig, cleared: readonly number[]): boolean;
+  canSee(dig: DigCell, cleared: readonly number[]): boolean;
 }
+
+/** The cell a dig is of: all that judging its sight reads, so a caller with no priced dig can ask. */
+type DigCell = Pick<Dig, "position">;
 
 export function stanceSight(blockAt: WorldView["blockAt"], standing: Position3): StanceSight {
   const eye = { x: standing.x, y: standing.y + STANDING_EYE_HEIGHT, z: standing.z };
   const untouched = worldViewRaycaster((x, y, z) => obstaclesOf(blockAt(x, y, z), x, z));
   const seen = new Map<number, boolean>();
-  const aims = (rays: BlockRaycaster, dig: Dig): boolean => {
+  const aims = (rays: BlockRaycaster, dig: DigCell): boolean => {
     const { x, y, z } = dig.position;
     return visibleBlockAim(rays, eye, dig.position, DIG_REACH, obstaclesOf(blockAt(x, y, z), x, z) ?? []) !== null;
   };
@@ -184,7 +187,7 @@ export function stanceSight(blockAt: WorldView["blockAt"], standing: Position3):
   const feetZ = Math.floor(standing.z);
   const centred = standing.x - feetX === 0.5 && standing.z - feetZ === 0.5 && standing.y === feetY;
   /** The untouched-world answer: by the ray's known path when the target is a cube, by the ray itself otherwise. */
-  const seesUntouched = (dig: Dig): boolean => {
+  const seesUntouched = (dig: DigCell): boolean => {
     const { x, y, z } = dig.position;
     const target = blockAt(x, y, z);
     if (!centred || target.kind !== "loaded" || !target.geometry.fullCube) return aims(untouched, dig);

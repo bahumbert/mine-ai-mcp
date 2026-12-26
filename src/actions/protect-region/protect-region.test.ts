@@ -37,6 +37,28 @@ test("a plot input computes the plot's box and names its kind and centre", () =>
   });
 });
 
+test("a small home plot is stored as a 9 x 9 box of kind home, and a built box must lie inside it", async (t) => {
+  const { bot } = createFakeBot({ username: "Ayla" });
+  const regions = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  const protect = createProtectRegionAction(bot, regions);
+  const run = (input: unknown) => protect.execute(protect.parse(input), {});
+
+  assert.deepEqual(await run({ plot: { kind: "home", center: { x: 0, y: 64, z: 0 }, small: true }, label: "Ayla's home", reason: "mine" }), {
+    status: "succeeded", created: true,
+    region: {
+      regionId: 1, dimension: "overworld", min: { x: -4, y: 60, z: -4 }, max: { x: 4, y: 74, z: 4 }, owner: "Ayla", label: "Ayla's home",
+      plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+    },
+  });
+  assert.deepEqual(regions.list()[0]?.plot, { kind: "home", centre: { x: 0, y: 64, z: 0 } });
+  assert.deepEqual(await run({ corner_a: { x: -5, y: 63, z: -4 }, corner_b: { x: 4, y: 70, z: 4 }, land: 1, label: "shed", reason: "mine" }), {
+    status: "failed", created: false, region: null,
+    error: "[BUILT_BOX_OUTSIDE_PLOT] The box is not inside plot #1: keep its x and z inside the plot, or leave land out.",
+  });
+  const built = await run({ corner_a: { x: -4, y: 63, z: -4 }, corner_b: { x: 4, y: 70, z: 4 }, land: 1, label: "shed", reason: "mine" });
+  assert.equal(built.status === "succeeded" && built.region?.landId, 1, "the whole 9 x 9 plot takes a built box");
+});
+
 test("a plot is given alone: with corners, a centre and radius, or with a land it is refused", () => {
   const plot = { kind: "farm", center: { x: 0, y: 64, z: 0 } };
   for (const input of [

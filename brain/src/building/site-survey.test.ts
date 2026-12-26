@@ -11,7 +11,7 @@ import { FakeRuntime } from "../testing.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt, styleOrDefault } from "./plan.ts";
-import { classicTemplate } from "./templates.ts";
+import { classicTemplate, starterFor } from "./templates.ts";
 import { HomeSurvey, SURVEY_CACHE_MS, homeHere, homeSites, type HomeSite } from "./site-survey.ts";
 
 interface Ground { readonly groundY?: number; readonly spread?: number; readonly wet?: number; readonly lava?: number; readonly trees?: number }
@@ -31,8 +31,8 @@ function surveyRuntime(data: SqlBotData, position: Position = { x: 8, y: 64, z: 
 }
 
 const style = styleOrDefault(undefined);
-/** The box of the style's small house at `door`, facing away from `toward` as `build` plans it (north when none). */
-const smallBoxAt = (door: Position, toward: Position | null) => siteBox(planTemplate(classicTemplate(style.id, "small")!, siteAt(door, toward)));
+/** The box of the style family's starter at `door`, facing away from `toward` as `build` plans it (north when none). */
+const starterBoxAt = (door: Position, toward: Position | null) => siteBox(planTemplate(starterFor(style.family)!, siteAt(door, toward)));
 const doorOf = (site: HomeSite) => [site.door.x, site.door.y, site.door.z];
 
 test("sites rank by explored bad neighbours, then flatness, trees and distance; a wet site is last", async (t) => {
@@ -56,7 +56,7 @@ test("the door sits at the chunk's local (8, 5) and the house box stays in the w
   const runtime = surveyRuntime(data, { x: -88, y: 70, z: 1989 });
   const [site] = await homeSites(runtime, runtime.snapshot, [], style, "self");
   assert.deepEqual(doorOf(site!), [-88, 70, 1989]);
-  const box = smallBoxAt(site!.door, null);
+  const box = starterBoxAt(site!.door, null);
   // The chunk's local 3..12 on x and z: x -93..-84, z 1987..1996.
   assert.ok(box.min.x >= -93 && box.max.x <= -84, `x ${box.min.x}..${box.max.x} leaves the window`);
   assert.ok(box.min.z >= 1987 && box.max.z <= 1996, `z ${box.min.z}..${box.max.z} leaves the window`);
@@ -67,8 +67,8 @@ test("a site whose north-facing box overlaps a protected area is dropped; one ov
   seedChunk(data, { x: 0, z: 0 });
   const runtime = surveyRuntime(data);
   const door = { x: 8, y: 64, z: 5 };
-  const north = smallBoxAt(door, null);
-  const south = smallBoxAt(door, { x: door.x, y: door.y, z: door.z + 10 });
+  const north = starterBoxAt(door, null);
+  const south = starterBoxAt(door, { x: door.x, y: door.y, z: door.z + 10 });
   // The areas are the bot's own (`self`): only their boxes count here, not the home plot another player's area would block.
   const area = (min: Position, max: Position): ProtectedArea => ({ regionId: 1, label: "house", owner: "self", min, max });
   assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area(north.min, north.max)], style, "self"), []);
@@ -84,6 +84,11 @@ test("a site whose north-facing box overlaps a protected area is dropped; one ov
   }
   assert.notEqual(cell, null, "the south box lies inside the north box: the test has no cell to use");
   assert.equal((await homeSites(runtime, runtime.snapshot, [area(cell!, cell!)], style, "self")).length, 1);
+  // The survey is read only for the small-home hint (review 2026-12-24 level6-fixes s5 S1): a cell behind the starter's box,
+  // which a normal house's box would cover, keeps the site.
+  const behind = { x: door.x, y: door.y, z: siteBox(planTemplate(classicTemplate(style.id, "small")!, siteAt(door, null))).max.z };
+  assert.ok(behind.z > north.max.z, "precondition: the cell is behind the starter's box");
+  assert.equal((await homeSites(runtime, runtime.snapshot, [area(behind, behind)], style, "self")).length, 1);
 });
 
 test("a nether area over the same columns as a site drops no overworld site; an overworld one and an area with no dimension still drop it (plan 2026-12-23-collab-s3-warehouse Task 6b)", async (t) => {
@@ -91,25 +96,29 @@ test("a nether area over the same columns as a site drops no overworld site; an 
   seedChunk(data, { x: 0, z: 0 });
   const runtime = surveyRuntime(data);
   const door = { x: 8, y: 64, z: 5 };
-  const north = smallBoxAt(door, null);
+  const north = starterBoxAt(door, null);
   const area = (dimension?: string): ProtectedArea => ({ regionId: 1, label: "house", owner: "self", min: north.min, max: north.max, ...(dimension === undefined ? {} : { dimension }) });
   assert.equal((await homeSites(runtime, runtime.snapshot, [area("minecraft:the_nether")], style, "self")).length, 1);
   assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area("minecraft:overworld")], style, "self"), []);
   assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area()], style, "self"), []);
 });
 
-test("a home site whose 21 x 21 home plot overlaps another home plot is dropped", async (t) => {
+test("a site is dropped when its 9 x 9 starter plot overlaps a home plot: 14 blocks off a normal home, kept at 15 (spec 2026-12-24-small-homes D7)", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   seedChunk(data, { x: 0, z: 0 });
   const runtime = surveyRuntime(data);
-  const found = await homeSites(runtime, runtime.snapshot, [], style, "self");
-  assert.ok(found.length > 0, "the chunk has a home site to test");
-  const door = found[0]!.door;
-  // 19 blocks east of the site's door: the two 21 x 21 plots overlap by two columns, the house boxes do not meet.
-  const centre = { x: door.x + 19, y: door.y, z: door.z };
-  const plot = { regionId: 1, label: "small medieval house", owner: "Ayla", min: plotBox("home", centre).min, max: plotBox("home", centre).max, plot: { kind: "home" as const, centre }, landId: 1 } satisfies ProtectedArea;
-  const after = await homeSites(runtime, runtime.snapshot, [plot], style, "Tom", 3);
-  assert.ok(!after.some((site) => site.door.x === door.x && site.door.z === door.z), "the site whose home plot overlaps that plot is dropped");
+  const door = { x: 8, y: 64, z: 5 };
+  // A normal home's 21 x 21 plot west of the site's door, the house boxes apart: the two plots overlap at 14 blocks, only touch at 15.
+  const homeAt = (blocks: number): ProtectedArea => {
+    const centre = { x: door.x - blocks, y: door.y, z: door.z };
+    return { regionId: 1, label: "home", owner: "self", min: plotBox("home", centre).min, max: plotBox("home", centre).max, plot: { kind: "home", centre }, landId: null };
+  };
+  const listed = async (blocks: number) => (await homeSites(runtime, runtime.snapshot, [homeAt(blocks)], style, "self")).map(doorOf);
+  assert.deepEqual(await listed(15), [[8, 64, 5]]);
+  assert.deepEqual(await listed(14), []);
+  // What the home hint reads, through the runtime's protected regions.
+  runtime.protectedRegions = async () => [homeAt(15)];
+  assert.deepEqual((await new HomeSurvey(() => {}).sites(runtime, runtime.snapshot, style, "self")).sites.map(doorOf), [[8, 64, 5]]);
 });
 
 test("among equally dry, flat and treeless ground the nearer chunk comes first", async (t) => {

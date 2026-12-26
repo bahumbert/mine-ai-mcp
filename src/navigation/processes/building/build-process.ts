@@ -42,7 +42,6 @@ import {
 } from "../../../world/index.js";
 import {
   anyGoal,
-  describeCalculationFailure,
   exactBlockGoal,
   packKey,
   type BlockPosition,
@@ -50,21 +49,22 @@ import {
   type Goal,
   type MovementPolicy,
   type Navigate,
-  type NavigationResult,
 } from "../../index.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
-import { workInReach } from "./build-in-reach.js";
-import { placeableGoal } from "./build-placement-goal.js";
+import { IDLE_PASSES, workOrWalk } from "./build-route.js";
+import { MissedStances, workGoal } from "./build-stance.js";
 import { StepOutWatch } from "./build-step-out.js";
 import { routeDigRecorder, type RouteDig } from "./route-digs.js";
+import { inWorkOrder, pitExit } from "./work-order.js";
 import { finishBuild, type HoleLeft } from "./build-end.js";
 import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { CellUses, stateToUse } from "./use-cell.js";
-import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
+import { blockRangeOf, eyeOver, withinBlockReach } from "./build-reach.js";
+import { watchWalk } from "./build-walk-watch.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
 import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal } from "./build-enclosure.js";
 
@@ -83,16 +83,6 @@ export function keptWith(live: CellKeys, kept: CellKeys): CellKeys {
  * direction.
  */
 export const BUILD_REACH = 4;
-
-/**
- * Passes that change nothing before the process stops. One covers a route that
- * completed without bringing anything into reach; a second in a row means the
- * world and the loop disagree about what is workable, and continuing would
- * only repeat the disagreement. A step out that moved the bot between two idle
- * routes does not reset the count (it neither counts nor forgives), so "step
- * out, route back in" cannot alternate for ever.
- */
-const IDLE_PASSES = 2;
 
 /**
  * How often the classification actually looks at the world again. The planner
@@ -138,6 +128,8 @@ export interface BuildResult {
   /** Why the run stopped short, when one event rather than the cell states explains it; `routeStop` when it is a route failure. */
   readonly reason: string | null;
   readonly routeStop?: true;
+  /** The stop is a walk to and fro (`watchWalk`): `reason` holds what was counted, the caller adds the next step. */
+  readonly walkLoop?: true;
   readonly placed: number;
   readonly dug: number;
   readonly passes: number;
@@ -201,6 +193,8 @@ export class BuildTargeting {
   readonly #obstructingCells = new Set<number>();
   /** The last stamped failure in this attempt, even if its cell becomes workable again. */
   lastRouteRefusal: string | undefined;
+  /** Where this attempt stood and could not work a cell from. */
+  readonly missed: MissedStances;
   readonly #bounds: { readonly min: Vec3; readonly max: Vec3 };
   readonly #cellAt: ReadonlyMap<number, BuildCell>;
   /** Where the structure will hold a block of its own, built yet or not: no stand column goes through these. */
@@ -218,8 +212,8 @@ export class BuildTargeting {
   constructor(
     private readonly bot: Bot,
     private readonly request: BuildRequest,
-    /** Taking scaffold down: the highest cell first, as a pillar is taken down from its top. */
-    private readonly highestFirst = false,
+    /** Decides the order of the targets. */
+    private readonly mode: BuildMode = "build",
     /** What the request has done and given up on so far, across the attempts a reflex cut it into. */
     readonly progress: BuildProgress = new BuildProgress(),
   ) {
@@ -227,6 +221,7 @@ export class BuildTargeting {
     this.#cellAt = new Map(request.cells.map((cell) => [keyOf(cell.position), cell]));
     this.#ownBlockCells = new Set(request.cells.filter((cell) => !digsClear(cell)).map((cell) => keyOf(cell.position)));
     this.#range = blockRangeOf(bot);
+    this.missed = new MissedStances(bot);
     this.progress.groundY ??= feetOf(bot).y;
   }
 
@@ -245,7 +240,7 @@ export class BuildTargeting {
 
   /** What a pass must move not to count as idle (run 54 review: refused cells admitted again hid fresh ones). */
   get passProgress(): number {
-    return this.workDone + this.#madeFinal;
+    return this.workDone + this.#madeFinal + this.missed.count;
   }
 
   refuse(cell: BuildCell, reason: string, cause: RefusalCause): void {
@@ -271,7 +266,7 @@ export class BuildTargeting {
         closest = target;
     }
     if (closest === null) return false;
-    this.refuse(closest, reason, cause);
+    this.refuse(closest, this.missed.told(closest.position, reason), cause);
     return true;
   }
 
@@ -360,8 +355,10 @@ export class BuildTargeting {
    * (house-templates scenario log-cabin), so such a block is no support until the cell holds its own block.
    */
   private awaitsFinalBlock(support: WorldBlock): boolean {
-    const cell = this.#cellAt.get(keyOf(support.position));
-    return cell !== undefined && !holdsCell(support, cell) && (this.request.removeWrongBlocks || digsClear(cell));
+    const key = keyOf(support.position);
+    const cell = this.#cellAt.get(key);
+    // The refill's own scaffold in a hole comes down again: a block put on it would bury it (rf-1).
+    return cell !== undefined && !holdsCell(support, cell) && (this.request.removeWrongBlocks || digsClear(cell) || (this.mode === "refill" && this.progress.scaffold.has(key)));
   }
 
   stateOf(cell: BuildCell): BuildCellState {
@@ -380,19 +377,12 @@ export class BuildTargeting {
   }
 
   /**
-   * The cells worth going to, lowest first and nearest on a tie, so a wall
-   * rises from its supports: those placeable, usable or diggable now, and those
-   * not loaded yet, which become one of these once the bot is near them.
+   * The cells worth going to, in the order to try them (`inWorkOrder`): those placeable, usable or diggable now, and
+   * those not loaded yet, which become one of these once the bot is near them.
    */
   targets(): readonly BuildCell[] {
-    const from = this.bot.entity.position;
-    return this.request.cells
-      .filter((cell) => TARGET_KINDS.has(this.stateOf(cell).kind))
-      .sort(
-        (left, right) =>
-          (this.highestFirst ? right.position.y - left.position.y : left.position.y - right.position.y) ||
-          asVec3(left.position).distanceTo(from) - asVec3(right.position).distanceTo(from),
-      );
+    const workable = this.request.cells.filter((cell) => TARGET_KINDS.has(this.stateOf(cell).kind));
+    return inWorkOrder(this.bot, this.mode, workable, () => this.wrong());
   }
 
   /** The bot is standing where the structure needs a block. */
@@ -409,38 +399,9 @@ export class BuildTargeting {
 
   /** Any side the structure cannot seal it in from is a way out. */
   outsideGoal(): Goal {
-    return stepOutGoal(this.bot, this.#bounds, this.#obstructingCells, this.request.cells.filter((cell) => OWED_KINDS.has(this.stateOf(cell).kind) || (this.stateOf(cell).kind === "diggable" && !digsClear(cell))), feetOf(this.bot).y);
-  }
-
-  private workGoal(target: BuildCell): Goal {
-    const approach = reachGoal(target.position, this.#range);
-    return {
-      resolve: (observation) => {
-        const spatial = approach.resolve(observation);
-        if (spatial.kind === "invalid") return spatial;
-        if (this.stateOf(target).kind === "placeable") {
-          return placeableGoal(spatial, observation, target.position, (standing) => this.canWorkFrom(target, standing));
-        }
-        if (this.stateOf(target).kind !== "diggable") return spatial;
-        // The bot's own cell is judged from where it really stands, as the
-        // in-reach work will aim from there; the centre of that cell is not
-        // where an off-centre bot is. The live house of 30 September idled out
-        // on that disagreement: the route arrived at once, nothing was seen.
-        const here = observation.position;
-        return {
-          ...spatial,
-          revision: `visible-dig:${spatial.revision}`,
-          isSatisfied: (node, world) =>
-            spatial.isSatisfied(node, world) &&
-            this.canWorkFrom(
-              target,
-              node.feet.x === Math.floor(here.x) && node.feet.y === Math.floor(here.y) && node.feet.z === Math.floor(here.z)
-                ? here
-                : { x: node.feet.x + 0.5, y: node.feet.y, z: node.feet.z + 0.5 },
-            ),
-        };
-      },
-    };
+    // The refill starts wherever the build left the bot, often down a pit: it leaves at the height of the pit's mouth.
+    const height = this.mode === "refill" ? pitExit(this.bot, this.wrong(), feetOf(this.bot)) : feetOf(this.bot).y;
+    return stepOutGoal(this.bot, this.#bounds, this.#obstructingCells, this.request.cells.filter((cell) => OWED_KINDS.has(this.stateOf(cell).kind) || (this.stateOf(cell).kind === "diggable" && !digsClear(cell))), height);
   }
 
   /**
@@ -491,7 +452,7 @@ export class BuildTargeting {
         const ground = this.progress.groundY ?? feetOf(this.bot).y;
         const goals = [
           ...columns.map((column) => exactBlockGoal({ x: column.x, y: ground + column.height, z: column.z })),
-          ...targets.filter((target) => !served.has(keyOf(target.position))).map((target) => this.workGoal(target)),
+          ...targets.filter((target) => !served.has(keyOf(target.position))).map((target) => workGoal(this, target, this.#range)),
         ];
         return anyGoal(goals).resolve(observation);
       },
@@ -499,9 +460,7 @@ export class BuildTargeting {
   }
 
   identity(): string {
-    return this.targets()
-      .map((target) => keyOf(target.position))
-      .join("|");
+    return this.targets().map((target) => keyOf(target.position)).join("|");
   }
 
   result(status: BuildResult["status"], reason: string | null, routeStop = false): BuildResult {
@@ -537,15 +496,23 @@ export async function build(
   return resolved === "build" ? finishBuild(bot, request, built, progress) : built;
 }
 
-async function buildLoop(bot: Bot, request: BuildRequest, mode: BuildMode, progress: BuildProgress): Promise<BuildResult> {
-  const targeting = new BuildTargeting(bot, request, mode === "scaffold", progress);
+async function buildLoop(bot: Bot, caller: BuildRequest, mode: BuildMode, progress: BuildProgress): Promise<BuildResult> {
+  const targeting = new BuildTargeting(bot, caller, mode, progress);
+  const walk = watchWalk(bot, caller, () => targeting.passProgress);
+  const result = await buildPasses(bot, walk.request, mode, targeting, progress);
+  // A walk to and fro is a route failure: the caller's words about a missing scaffold read this mark.
+  return walk.looped() && result.status === "stopped" ? { ...result, routeStop: true, walkLoop: true } : result;
+}
+
+/** The passes of one attempt: step out, work what is in reach, walk to what is not, until nothing is left to try. */
+async function buildPasses(bot: Bot, request: BuildRequest, mode: BuildMode, targeting: BuildTargeting, progress: BuildProgress): Promise<BuildResult> {
   const movements = request.movements(targeting.protectedCells);
   // Every block the routes of this request placed (live 2026-10-11, Theo: a ring of dirt at head height round his new
   // house shut him in): taken down once the structure is complete, those of earlier attempts included.
   const scaffold = progress.scaffold;
   // The takedown's own routes pillar up to the highest block too: what they place is kept, for the next round of the takedown.
   const onPlacement = (placed: PlacedScaffold) => void scaffold.set(keyOf(placed.position), placed);
-  const onBreakConfirmed = mode === "build" ? routeDigRecorder(progress.routeDigs, request.cells) : undefined;
+  const onBreakConfirmed = mode === "build" ? routeDigRecorder(progress.routeDigs, request.cells, scaffold) : undefined;
   let idlePasses = 0;
   const stepOuts = new StepOutWatch();
 
@@ -589,97 +556,3 @@ async function buildLoop(bot: Bot, request: BuildRequest, mode: BuildMode, progr
   }
 }
 
-/**
- * What a pass leaves: the idle count the next pass starts from, or the reason the build would end short here
- * (`routeStop` when a route failure or the idle-passes stop explains it).
- */
-type WorkPass = { readonly idlePasses: number } | { readonly shortReason: string | null; readonly routeStop?: true };
-
-/** Work what is in reach, else walk one leg toward the workable cells, counting passes that change nothing. */
-async function workOrWalk(
-  bot: Bot,
-  request: BuildRequest,
-  targeting: BuildTargeting,
-  movements: MovementPolicy,
-  idlePasses: number,
-  onPlacement: (placed: PlacedScaffold) => void,
-  onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void,
-): Promise<WorkPass> {
-  const progressBefore = targeting.passProgress;
-  if (await workInReach(bot, request, targeting, movements, request.signal)) return { idlePasses: 0 };
-  if (targeting.targets().length === 0) return { shortReason: null };
-
-  const routed = targeting.identity();
-  const route = await runRoute(bot, request, targeting, movements, onPlacement, onBreakConfirmed);
-  if (route.status === "stopped") {
-    targeting.refresh();
-    if (request.stopSignal?.aborted) return { shortReason: String(request.stopSignal.reason) };
-    // A goal the search could not reach is not a reason to abandon the build,
-    // only that cell — unless the targets already changed underneath it.
-    if (targeting.identity() === routed && !targeting.refuseClosest(feetOf(bot), route.reason, "route")) {
-      return { shortReason: route.reason, routeStop: true };
-    }
-  }
-
-  const idle = targeting.passProgress === progressBefore ? idlePasses + 1 : 0;
-  if (idle < IDLE_PASSES) return { idlePasses: idle };
-  const lastRoute = targeting.lastRouteRefusal === undefined
-    ? `last route ${route.status}`
-    : `last work route refusal: ${targeting.lastRouteRefusal}`;
-  return { shortReason: `${IDLE_PASSES} passes changed nothing; ${lastRoute}`, routeStop: true };
-}
-
-/** One leg: walk under a goal that keeps re-evaluating, working every arrival, until nothing workable remains. */
-async function runRoute(
-  bot: Bot,
-  request: BuildRequest,
-  targeting: BuildTargeting,
-  movements: MovementPolicy,
-  onPlacement: (placed: PlacedScaffold) => void,
-  onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void,
-): Promise<NavigationResult> {
-  const goal = targeting.goal();
-  const stampsRefusals = request.routeObservation !== undefined;
-  let revision: string | null | undefined;
-  const trackedGoal: Goal = {
-    resolve(observation) {
-      const resolved = goal.resolve(observation);
-      revision = resolved.kind === "active" && (revision === undefined || revision === resolved.revision)
-        ? resolved.revision
-        : null;
-      return resolved;
-    },
-  };
-  return request.route({
-    movements: request.routeMovements?.(targeting.protectedCells) ?? movements,
-    onPlacement, ...(onBreakConfirmed && { onBreakConfirmed }),
-    goal: stampsRefusals ? trackedGoal : goal,
-    onArrival: async ({ signal }) => {
-      // An arrival that works nothing ends the route: continuing would ask the
-      // navigator the same question from the same place, and the loop above
-      // counts idle passes where a route cannot.
-      if (!(await workInReach(bot, request, targeting, movements, signal))) return { kind: "completed" };
-      targeting.refresh();
-      const more = targeting.targets().length > 0 && !targeting.standingInStructure();
-      revision = undefined;
-      return more ? { kind: "continue" } : { kind: "completed" };
-    },
-    onCalculationFailure: async ({ failure, observation }) => {
-      if (stampsRefusals) {
-        // The navigator may finish a search after a refused cell has rejoined its live goal.
-        targeting.refresh();
-        trackedGoal.resolve(observation);
-        if (revision === null) return { kind: "completed" };
-      }
-      const workBefore = targeting.workDone;
-      targeting.refuseClosest(observation.position, describeCalculationFailure(failure), "route");
-      // A repeat can leave a moving set of targets inside this route. Let the outer pass count the idle work.
-      if (stampsRefusals && targeting.workDone === workBefore) return { kind: "completed" };
-      targeting.refresh();
-      revision = undefined;
-      return targeting.targets().length > 0 ? { kind: "continue" } : { kind: "completed" };
-    },
-    signal: request.signal,
-    stopSignal: request.stopSignal,
-  });
-}

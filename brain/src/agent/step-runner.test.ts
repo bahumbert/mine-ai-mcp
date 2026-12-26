@@ -1119,7 +1119,7 @@ test("a refused build's bill stays with its work: the next full inventory lists 
   const work = newWork({ text: "build a house", requester: null, purpose: "building" });
   await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
   assert.equal(work.steps.at(-1)?.outcome, "failed");
-  assert.match(work.steps.at(-1)?.detail ?? "", /missing 9 oak_planks/u, "refused for the planks");
+  assert.match(work.steps.at(-1)?.detail ?? "", /missing 11 oak_planks/u, "refused for the planks");
   runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
   await recordedStep(clock, runner, runtime, work, MINE_DIRT);
   const detail = work.steps.at(-1)?.detail ?? "";
@@ -1298,8 +1298,8 @@ function errandOf(count: number, carried: number) {
     members: () => ["Ayla"], bandOf: () => "neutral", tastesOf: () => undefined,
   };
   const relations = new AgentRelations({
-    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [],
-    journal: () => {}, log: () => {}, hearingRange: 32, isOnline: () => true, waitingFrom: () => false,
+    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
+    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false,
   });
   const tradeGives: [string, string, number][] = [];
   relations.gaveOutside = (player, item, given) => { tradeGives.push([player, item, given]); };
@@ -1497,8 +1497,8 @@ test("an ask_chest step tells the owner this bot's card with its whisper", async
   chestBoard.join("Theo");
   chestBoard.join("Ayla");
   const relations = new AgentRelations({
-    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [],
-    journal: () => {}, log: () => {}, hearingRange: 32, isOnline: () => true, waitingFrom: () => false,
+    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
+    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false,
   });
   const told: string[][] = [];
   const village = { tellIfPlotsChanged: () => {}, told: (names: readonly string[]) => { told.push([...names]); } };

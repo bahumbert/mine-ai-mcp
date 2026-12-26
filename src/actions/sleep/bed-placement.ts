@@ -2,15 +2,17 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { hasItemFamily } from "../../world/item-families.js";
 import { tagsOf } from "../../world/block-tags.js";
-import { findViewingSpot, homeGround, homeRank, walkToView, type Footprint, type HomeGround, type ViewWalk, STANDING_SPOT_RADIUS } from "../../world/nearby-placement.js";
+import { cellsAround, findViewingSpot, homeGround, homeRank, walkToView, type Footprint, type HomeGround, type ViewWalk, STANDING_SPOT_RADIUS } from "../../world/nearby-placement.js";
 import { anyRegionAt, foreignRegionAt } from "../../world/protected-regions.js";
 import {
   type FlatPlacementMiss,
+  groundMiss,
   placeBlock,
   searchFlatPlacements,
   supportsFlatPlacement,
   type WorldBlock,
 } from "../../world/index.js";
+import { cellIntersectsPlayerBody } from "../../utils/index.js";
 
 interface BedCandidate {
   readonly foot: Vec3;
@@ -146,6 +148,20 @@ function bedSearchReaches(feet: Vec3, foot: Vec3): boolean {
 }
 
 /**
+ * The flat footprints the bot's body is on now. The flat search takes none of them, but a bed fits there once the bot has
+ * stepped off: in a small room they can be the only ones, so the walk into sight counts them (run vg1).
+ */
+function footprintsUnderBody(bot: Bot): BedCandidate[] {
+  const body = bot.entity.position;
+  // The body reaches no farther than the cells beside its own column, so such a footprint has its foot within 2 of it.
+  return [...cellsAround(body.floored(), 2, 1)].flatMap((foot) => CARDINALS.flatMap((direction) => {
+    const cells = [foot, foot.plus(direction)] as const;
+    const under = cells.some((cell) => cellIntersectsPlayerBody(cell, body)) && cells.every((cell) => groundMiss(bot, cell) === null);
+    return under ? [{ foot, head: cells[1], direction }] : [];
+  }));
+}
+
+/**
  * The few steps before the bed is put down at home: to a spot that sees a walled-in footprint when none is in sight from
  * here; then, unless a roofed one is in sight, to a spot that sees a roofed footprint open to the plot; then, with still
  * nothing to take, to a spot that sees any footprint.
@@ -155,7 +171,8 @@ async function walkBedIntoSight(bot: Bot, allowed: BedFootprintGate, walk: ViewW
   if (ground === null) return;
   const here = () => findBedPlacementCandidates(bot, BED_SEARCH_RADIUS, allowed).candidates;
   if (here().some(({ tier }) => tier === 0)) return;
-  const around = flatBedFootprints(bot, BED_SEARCH_RADIUS + STANDING_SPOT_RADIUS).flat.filter(({ foot, head }) => allowed(foot, head));
+  const around = [...flatBedFootprints(bot, BED_SEARCH_RADIUS + STANDING_SPOT_RADIUS).flat, ...footprintsUnderBody(bot)]
+    .filter(({ foot, head }) => allowed(foot, head));
   const spotSeeing = (takes: (cells: readonly [Vec3, Vec3]) => boolean) => {
     const footprints: Footprint[] = around.flatMap(({ foot, head }) =>
       takes([foot, head]) ? [{ cells: [foot, head], seenFrom: (body: Vec3) => footSeen(ground, body, foot) }] : []);

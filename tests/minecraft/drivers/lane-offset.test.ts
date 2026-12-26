@@ -99,6 +99,8 @@ const OWN_TEST = new Set([
   "stance-survives-death.ts", "prefer-ranged.ts", "cave-collection.ts", "idle-shallow-water.ts",
   "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
   "wall-zombie.ts", // no action: a summoned zombie, its `/damage` and box; wall-zombie.test.ts runs every case in a shifted lane.
+  "buried-in-gravel.ts", // buried-in-gravel.test.ts checks the framed head, walk and walk-back cells in a lane.
+  "buried-in-gravel-lava.ts", // buried-in-gravel-lava.test.ts checks the framed head cell in a lane; the stand-in places no column.
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
   "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
@@ -115,6 +117,9 @@ const OWN_TEST = new Set([
   "spent-ranged-flight-a3.ts", // spent-ranged-flight-a3.test.ts runs the driver with a receipt observer and checks the framed shooter and both walks (the census gives no survival receipt).
   "joined-ranged-cover-a3.ts", // joined-ranged-cover-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "pen-gate-shut.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its home is arenaCell params, its gate the pen note's world cell; its lane proof is the scene at --lanes 3 (plan 2026-12-14-animal-farm-pen a11) and pen-witness.test.ts holds the pure witnesses.
+  "small-home.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its door is arenaCell params and its plot and claim boxes are world cells; its lane proof is the scene small-home-at-hand.yaml, run at lane offsets (z + 512, 1024, 1536) 3 of 3 at 20 and at 10 ticks a second.
+  "house-open-claim.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its door is arenaCell params and its claim box is read from the claim query, the box is compared with the plan's world cells; its proof is the scene claim-open-house.yaml: 3 of 3 at 20 and 10 tps, and 3 of 3 at lane offsets z + 512, 1024, 1536 (doors at z 518, 1030, 1542; 2026-12-24).
+  "small-home-swap.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its door and bed are arenaCell params and its witnesses read world cells; its lane proof is the two scenes small-home-swap-bed.yaml and small-home-swap-stopped.yaml, run with --lanes 3, 3 of 3 at 20 and at 10 ticks a second.
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).
@@ -128,11 +133,13 @@ const OWN_TEST = new Set([
   "bamboo-offset-stance.ts", // its cell follows the lane's absolute coordinates, so no zero run shifts into it; bamboo-offset-stance.test.ts runs it in a lane.
   "footing-cooldown-fight.ts", // takes no coordinate: the pedestal, the landing and the zombie are `~`-relative to the actor (@s) and its params hold none; the stand-in actor holds no starting weapon, which the driver asserts before its first chat.
   "evade-measure.ts", // evade-measure.test.ts runs it in a lane: framed order target and summons, with the resistance effect the stand-in cannot give.
+  "evade-dig-out.ts", // evade-dig-out.test.ts runs it in a lane: the framed plug cell and zombie summon (the stand-in has no plug stone and never hits).
   "floor-drop-rescue.ts", // floor-drop-rescue.test.ts reads its params in lane (64, 1536) (arenaPoint, arenaActionInput) and refuses a typo; the stand-in cannot fall.
   "wall-graze-jump.ts", // wall-graze-jump.test.ts reads its params in lane (64, 1536) (arenaPoint, arenaActionInput) and refuses a typo and gap 3; the stand-in cannot fall.
   "measure-farmland.ts", // measure-farmland.test.ts runs both parts in a lane to their end on a fake clock, with a chat stand-in that answers its queries; this census stand-in answers none of the chat queries, so it cannot see them.
   "player-hit.ts", "fight-player.ts", // both need a second player's entity; player-hit.test.ts and the pvp/ scenarios run them.
   "spectator-unlisted.ts", // a physical-only driver: its second client joins the Actor's own server (the stand-in has no socket); its commands name fixed cells of an exclusive scene, never shifted to a lane.
+  "door-sides.ts", // door-sides.test.ts runs it in a lane: framed pad, door, start and end cells; this census stand-in answers no /tp or /setblock, so the driver stops at its first read-back.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);

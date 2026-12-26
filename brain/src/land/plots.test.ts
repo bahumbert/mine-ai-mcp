@@ -12,7 +12,7 @@ import { buildLevel } from "./build-level.ts";
 import type { LandPlot } from "./farm-land.ts";
 import { findPlot, noRoomWhy, plotName, plotPlaces, plotsNamed, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
 import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
-import { landNear, ownPlots, PLOT_SIDES, ruleRow, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
+import { homePlotClash, landNear, ownPlots, PLOT_SIDES, ruleRow, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
 import { noteArea } from "../skills/protected-areas.ts";
 import { protectedAreaOfRow } from "../runtime-regions.ts";
 import { LandSurvey } from "./survey.ts";
@@ -325,6 +325,11 @@ test("an unknown name is refused with the plots the land has and the room line; 
   const barn = await findPlot(contextFor(runtime), "farm", { beside: "barn" }, firstSpot);
   assert.ok("refused" in barn);
   assert.ok(barn.refused.startsWith('you have no "barn" on this land, only home, pen 1, pen 2; room for a farm: '), barn.refused);
+  // A word that names no plot and no place is refused with the words sent, as before the room line's words were read.
+  for (const beside of ["north of your barn", "up of your home", "farm 1", "my_land"]) {
+    const answer = await findPlot(contextFor(runtime), "farm", { beside }, firstSpot);
+    assert.ok("refused" in answer && answer.refused.startsWith(`you have no "${beside}" on this land, only home, pen 1, pen 2; `), JSON.stringify(answer));
+  }
   const third = await findPlot(contextFor(runtime), "farm", { beside: "pen 3" }, firstSpot);
   assert.ok("refused" in third && third.refused.startsWith('you have no "pen 3" on this land, only home, pen 1, pen 2; '), JSON.stringify(third));
 });
@@ -356,6 +361,58 @@ test("a seventh place left out of the room line is still accepted when named", a
   const home = ownPlots(runtime.areas as ProtectedArea[], "self", DIM)[0]!;
   assert.equal(sideOf(home, result.centre), "north-west");
   assert.equal(offered.length, 12);
+});
+
+test("a \"beside\" in the room line's words is a place: \"south-west of your home\" is that side of the home, and the words win over a side given with them", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  const home = ownPlots(runtime.areas as ProtectedArea[], "self", DIM)[0]!;
+  const offeredFor = async (wish: PlotWish) => {
+    let spots: readonly Position[] = [];
+    found(await findPlot(contextFor(runtime), "farm", wish, async (list) => {
+      spots = list;
+      return { centre: list[0]! };
+    }));
+    return spots;
+  };
+  const southWest = await offeredFor({ beside: "south-west of your home" });
+  assert.ok(southWest.length > 0 && southWest.every((spot) => sideOf(home, spot) === "south-west"), "every spot is south-west of the home");
+  const beside = await offeredFor({ beside: "north of your home", side: "west" });
+  assert.ok(beside.length > 0 && beside.every((spot) => sideOf(home, spot) === "north"), "the place's side wins over the side given");
+  // A bare side word in "beside" is the same wish as that side.
+  assert.deepEqual(await offeredFor({ beside: "west" }), await offeredFor({ side: "west" }));
+  // The words win over the side given with them, a diagonal side too.
+  assert.deepEqual(await offeredFor({ beside: "north-west", side: "north" }), await offeredFor({ side: "north-west" }));
+});
+
+test("\"north of your pen 2\" is the north of the second pen, and \"north of your farm\" is the north of the farm plot", async () => {
+  const pens = new FakeRuntime();
+  pens.seedLand({ home: ORIGIN, pens: [{ x: 18, y: 64, z: 0 }, { x: -18, y: 64, z: 0 }] });
+  const [, , secondPen] = ownPlots(pens.areas as ProtectedArea[], "self", DIM) as [Plot, Plot, Plot];
+  let offered: readonly Position[] = [];
+  found(await findPlot(contextFor(pens), "pen", { beside: "north of your pen 2" }, async (list) => {
+    offered = list;
+    return { centre: list[0]! };
+  }));
+  assert.ok(offered.length > 0 && offered.every((spot) => sideOf(secondPen, spot) === "north"), "north of pen 2, and only pen 2's north");
+  const farms = new FakeRuntime();
+  farms.seedLand({ home: ORIGIN, farms: [{ x: 17, y: 64, z: 0 }] });
+  const farm = ownPlots(farms.areas as ProtectedArea[], "self", DIM).find((plot) => plot.kind === "farm")!;
+  let beside: readonly Position[] = [];
+  found(await findPlot(contextFor(farms), "farm", { beside: "north of your farm" }, async (list) => {
+    beside = list;
+    return { centre: list[0]! };
+  }));
+  assert.ok(beside.length > 0 && beside.every((spot) => sideOf(farm, spot) === "north"), "north of the farm plot, not the farm's name as a place of the home");
+});
+
+test("a place of the room line with no room is refused with its words, as a side and a plot's name are", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  runtime.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: 11, y: 50, z: -30 }, max: { x: 40, y: 90, z: 30 } });
+  const result = await findPlot(contextFor(runtime), "farm", { beside: "east of your home" }, firstSpot);
+  assert.ok("refused" in result);
+  assert.ok(result.refused.startsWith("no room for a farm east of your home; room for a farm: "), result.refused);
 });
 
 test("no room touching the land when every spot is taken", async () => {
@@ -1051,4 +1108,52 @@ test("rows 30 free blocks from the home on all four sides: no place, 'too close 
   assert.ok("refused" in result);
   assert.match(result.refused, /too close to "Tom"'s land \(a new farm, pen or warehouse keeps 60 free blocks from it\)/u);
   assert.doesNotMatch(result.refused, /in the way/u);
+});
+
+/** A small starter home's 9 x 9 plot row at `centre`, as the store keeps it (spec 2026-12-24-small-homes D7). */
+function smallHomeRow(regionId: number, owner: string, centre: Position): ProtectedArea {
+  const box = plotBox("home", centre, true);
+  return { regionId, label: "home", owner, min: box.min, max: box.max, plot: { kind: "home", centre }, landId: null, dimension: DIM };
+}
+
+// The east reach of a farm or pen beside a plot: the plot's half, the kind's half, one block between (farm beside small: 4 + 6 + 1).
+const EAST_REACH_CASES = [
+  { name: "a farm beside a small home's plot", kind: "farm" as const, areas: [smallHomeRow(1, "Ayla", ORIGIN)], reach: 11 },
+  { name: "a pen beside a small home's plot", kind: "pen" as const, areas: [smallHomeRow(1, "Ayla", ORIGIN)], reach: 12 },
+  { name: "a farm beside a normal home's plot, as before", kind: "farm" as const, areas: [plotRow(1, "home", ORIGIN, "Ayla")], reach: 17 },
+];
+
+test("a farm or pen beside a plot reaches by that plot's own half: 11 and 12 beside a small home, 17 beside a normal one", () => {
+  for (const row of EAST_REACH_CASES) {
+    const spots = plotPlaces(row.kind, ownPlots(row.areas, "Ayla", DIM), row.areas, ORIGIN, "Ayla").flatMap((place) => place.spots);
+    assert.equal(Math.max(...spots.map((spot) => spot.x)), row.reach, row.name);
+  }
+});
+
+test("a small home's 9 x 9 plot overlaps a normal home's plot 14 blocks off and touches it at 15; a normal home 15 blocks off still overlaps that plot", () => {
+  const areas = [plotRow(1, "home", ORIGIN, "Ayla")];
+  const door = (x: number): Position => ({ x, y: 64, z: 0 });
+  assert.ok(homePlotClash(areas, "Ayla", DIM, door(14), true), "a small home 14 blocks off overlaps the normal plot");
+  assert.equal(homePlotClash(areas, "Ayla", DIM, door(15), true), undefined, "a small home 15 blocks off only touches it");
+  assert.ok(homePlotClash(areas, "Ayla", DIM, door(15)), "a normal home 15 blocks off overlaps the normal plot");
+});
+
+/** A starter house (`small-home-europe`) on `door`: the home record an old home keeps for it. */
+function starterHomeAt(door: Position): HomeRecord {
+  const home = homeAt(door);
+  return { ...home, house: { template: "small-home-europe", family: "europe", door, facing: "north", materials: {} } };
+}
+
+const OLD_HOME_ASK_CASES = [
+  { name: "an old starter home with no plot asks for its 9 x 9 plot", home: starterHomeAt(DOOR), small: true as const },
+  { name: "an old classic home with no plot asks for the normal 21 x 21 plot, as before", home: homeAt(DOOR), small: undefined },
+];
+
+test("an old home with no plot asks for its door's plot: 9 x 9 for a starter house, the normal one for any other", async () => {
+  for (const row of OLD_HOME_ASK_CASES) {
+    const runtime = new FakeRuntime();
+    await findPlot(contextFor(runtime, { home: () => row.home }), "farm", {}, firstSpot);
+    assert.equal(runtime.plotRequests[0]?.kind, "home", row.name);
+    assert.equal(runtime.plotRequests[0]?.small, row.small, row.name);
+  }
 });

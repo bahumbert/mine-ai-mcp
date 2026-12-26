@@ -1,0 +1,40 @@
+template: ../../templates/flat-single-action.yaml
+name: arrive-on-open-water
+tags: [regression]
+description: >-
+  A walk with near_y to a column on open water, a sea over two dry hollow floors with no shore within 8 blocks (D3,
+  plan 2026-12-24-r64-body T4). The actor starts on the west wall with a boat carried; the step's teleport puts it in
+  the sea at the column. It has arrived, on the water. Without the arrival the walk goes for the column's upper cave
+  floor and fails with no path (3/3 red on 95756d390, 2026-12-24).
+geometry:
+  # A walled basin: the walls stand 13 blocks from the column, past the 8-block shore search, and keep the water in.
+  - fill: { block: stone, from: [-16, -64, -13], to: [13, -40, 13] }
+  # Two dry floors under the sea, each under its own stone lid. The upper lid is two thick: no water cell is within
+  # the walk's range of 4 of the upper floor.
+  - fill: { block: air, from: [-12, -61, -12], to: [12, -59, 12] }
+  - fill: { block: air, from: [-12, -57, -12], to: [12, -55, 12] }
+  - fill: { block: water, from: [-12, -52, -12], to: [12, -40, 12] }
+players:
+  - name: Actor
+    pos: [-14.5, -39, 0.5]
+    # The step's teleport is an operator's command.
+    op: true
+    inventory: [{ item: oak_boat, count: 1 }]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+params:
+  actions:
+    # Off the wall into the sea, at x 0.3, z 0.3 from the start at -14.5, 0.5: within one block of the column, so no
+    # boat crossing is left to take, and with its eyes out of the water.
+    - teleport: [14.8, -0.9, -0.2]
+      waitServerTicks: 10
+      action: navigate
+      input: { x: 0, z: 0, near_y: -40, open_floor: true, range: 4, dig: false, scaffold: false }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - kind: completion
+      who: Actor

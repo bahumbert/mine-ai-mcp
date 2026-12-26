@@ -15,7 +15,7 @@ function offered(t: Parameters<typeof agentFor>[0], count = 5) {
   const logs: string[] = [];
   const answers: string[] = [];
   const board = new TradeBoard();
-  board.join("Theo", { offerAccepted: async () => void answers.push("accepted"), offerDeclined: async () => void answers.push("declined"), partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], askAnswered: async () => undefined, ownChest: async () => null, leftInChest: async () => undefined });
+  board.join("Theo", { offerAccepted: async () => void answers.push("accepted"), offerDeclined: async () => void answers.push("declined"), partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [], askAnswered: async () => undefined, ownChest: async () => null, leftInChest: async () => undefined });
   board.post({ id: OFFER_ID, proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 2 }], get: [{ item: "bread", count }], first: "me", postedAt: 1 });
   const built = agentFor(t, runtime, {}, talkOptions({ log: (line) => logs.push(line), otherAgents: others("Theo"), tradeBoard: board, random: () => 1 }));
   return { runtime, logs, board, answers, ...built };
@@ -28,7 +28,7 @@ test("a yes in words alone to a waiting offer is its accept, on the offer's term
   const trade = heldTrade(agent);
   assert.deepEqual([trade?.id, trade?.state, trade?.give, trade?.get], [OFFER_ID, "agreed", [{ item: "bread", count: 5 }], [{ item: "iron_ingot", count: 2 }]]);
   assert.deepEqual(answers, ["accepted"]);
-  assert.deepEqual(runtime.said, [READY.say], "the line itself is not changed");
+  assert.deepEqual(runtime.said, [`${READY.say} (I am at 0 64 0)`], "the line's words are not changed: a trade line to a bot ends with her place");
   const asked = JSON.stringify(chat.requests[1]);
   assert.match(asked, /you give 5 bread, you get 2 iron_ingot/u);
   assert.match(asked, /Theo said: .*Ayla, are you ready\?.*Your line: .*I am ready when you are, Theo\./u);

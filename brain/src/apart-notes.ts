@@ -1,5 +1,6 @@
 // The notes kept one per bot and read apart from the memory recall: the shelter hole and the wall cells it placed.
 // Their queries, what is read back of them, their saves and the forgetting of the older ones.
+import type { StartReader } from "./agent/start-reads.ts";
 import type { Body } from "./body.ts";
 import { memoryNote, parseMemory, PREFIX, type ShelterHole } from "./memory.ts";
 import type { BotRuntime } from "./runtime-client.ts";
@@ -21,11 +22,15 @@ export function shelterNotesQuery(username: string): string {
     `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
 }
 
+/** The newest wall-cells note alone, as `note_id` and `context`: the start's own read of it ({@link recallWallCells}), the shelter being read with the memory. */
+export function wallCellsQuery(username: string): string {
+  const prefix = `${PREFIX}: village_built `;
+  return `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT 1`;
+}
+
 /** The newest shelter note, then the newest wall-cells note, which is long and would cut the recall query's answer short. */
 export function apartNotesQuery(username: string): string {
-  const prefix = `${PREFIX}: village_built `;
-  const built = `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
-  return `SELECT * FROM (${shelterNotesQuery(username)} LIMIT 1) UNION ALL SELECT * FROM (${built} LIMIT 1)`;
+  return `SELECT * FROM (${shelterNotesQuery(username)} LIMIT 1) UNION ALL SELECT * FROM (${wallCellsQuery(username)})`;
 }
 
 /** The wall cells of the newest `village_built` note among rows of `note_id` and `context`; none without a readable one. */
@@ -70,6 +75,22 @@ export async function recallApartNotes(saver: NoteSaver, reader: WallReader): Pr
   const rows = await saver.runtime.queryBotData(apartNotesQuery(saver.username));
   restoreBuiltCells(reader, recallWallBuilt(rows));
   return recallShelter(rows);
+}
+
+/**
+ * The start's read of the wall cells into `reader`, made through the start's reader (`agent/start-reads.ts`; the shelter
+ * hole is read with the memory, `readMemoryRows`): false when the brain was stopped. A read given up is logged and leaves
+ * `reader` unread, so the next save reads the note first ({@link saveWallBuiltNote}).
+ */
+export async function recallWallCells(reads: StartReader, saver: NoteSaver, reader: WallReader): Promise<boolean> {
+  try {
+    const read = await reads("wall cells", () => saver.runtime.queryBotData(wallCellsQuery(saver.username)));
+    if (!read.done) return false;
+    restoreBuiltCells(reader, recallWallBuilt(read.value));
+  } catch (error) {
+    saver.log(`could not recall its wall cells: ${String(error)}`);
+  }
+  return true;
 }
 
 /** The ids of every shelter note but the newest (one hole is kept per bot), from rows of `note_id` and `context`, newest first. */

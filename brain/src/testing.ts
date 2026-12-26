@@ -1,4 +1,8 @@
 import { sleepMs } from "./wall-timers.ts";
+import { placeBuilt } from "./testing-build.ts";
+import { containerSuccess } from "./testing-containers.ts";
+import { standingSign } from "./testing-signs.ts";
+import { namesSeenWithin, placesOf } from "./testing-seen.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
 import { type KnowledgeRead } from "./runtime-client.ts";
 import type { SurfaceArea } from "./runtime-types.ts";
@@ -20,9 +24,8 @@ import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-re
 import { MAX_CELLS } from "#src/actions/view-blocks/contract.ts";
 import { peerRegionsInput } from "./runtime-regions.ts";
 
-export { vanillaItemFamilies };
-export type { PlotRefusal, SeededPlot };
-export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, testScoring, type ReplyCounts } from "./testing-model.ts";
+export { vanillaItemFamilies, type PlotRefusal, type SeededPlot };
+export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, listenerCounted, testScoring, type ReplyCounts } from "./testing-model.ts";
 
 /** A one-level recipe for the fake crafting planner: `makes` items per application. */
 export interface FakeRecipe {
@@ -85,7 +88,7 @@ export const TEMPLATES_WITH_HIGH_ROOF: ReadonlyMap<string, Template> = new Map([
 export class FakeRuntime implements BotRuntime {
   fights: FightRecord[] = [];
   recentFights(): readonly FightRecord[] { return [...this.fights]; }
-  async loadFights(_username: string): Promise<void> {}
+  async loadFights(_username: string): Promise<void> { this.answer(); }
   readonly combatEdits: { changes: Readonly<Record<string, unknown>>; revision: string; reason: string }[] = [];
   combatAnswer?: { error: string } | { throws: string };
   private heldCombat: { started: () => void; released: Promise<void> } | undefined;
@@ -137,6 +140,23 @@ export class FakeRuntime implements BotRuntime {
     this.signReads.push(at);
     return this.signs.filter(({ position }) => position.x === at.x && position.y === at.y && position.z === at.z);
   }
+  /** Whether a succeeding `place_sign` reports the sign it stood (`placesSigns()`); the default reports no block. */
+  private standsSigns = false;
+  /**
+   * A succeeding `place_sign` with a `sign_item` stands that sign at its cell: the reading holds its block (the sign item's
+   * block, reported as the runtime reports the block at the cell, `src/actions/place-sign/place-sign.ts:57`), and one carried
+   * sign of the item is taken. The game does not take it first: the client sees the sign's block, then the item gone (scene
+   * `small-home-at-hand`, 9 runs at 20 and 9 at 10 ticks a second).
+   */
+  placesSigns(): void {
+    this.standsSigns = true;
+    this.succeedEffects.place_sign = (input) => {
+      const stood = standingSign(this.signs, input);
+      if (stood === null) return;
+      this.signs = stood.signs;
+      this.addItem(stood.item, -1);
+    };
+  }
 
   /** The cover report a foreground route leaves cover at, as the runtime sends it while `report_open_sky` is on (the shape the scenario `navigation/report-open-sky` reported: `.agent/knowledge/facts/navigation-and-boats.md`). */
   planCoverExit(at: Position): void {
@@ -170,10 +190,10 @@ export class FakeRuntime implements BotRuntime {
   failureResults: Partial<Record<ForegroundTool, Readonly<Record<string, unknown>>>> = {};
   /** What each next `drop_item` settles with (the runtime's `drop.dropped` counts); none queued: a bare success. */
   dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean; readonly takenByOthers?: readonly string[] }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
-  /** Returned by the next submit instead of accepting it. */
-  refuseNext: Extract<ForegroundState, { state: "refused" }> | null = null;
-  /** The next call settles once with this error/status after `effect` (what it got done before stopping); `cancelled` with no cancel of the caller's: the body was taken. */
-  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial" | "cancelled";readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** Returned by the next submit instead of accepting it; `lasting`: by every submit until set to null (a reflex holds the body). */
+  refuseNext: (Extract<ForegroundState, { state: "refused" }> & { readonly lasting?: true }) | null = null;
+  /** The next call settles once with this error/status after `effect` (what it got done before stopping); `cancelled` with no cancel of the caller's (the body was taken) is a reflex's cut, whose result holds only `kind`, `status` and `error` (`action-runner.ts`; rvg1 Lena 22.53). */
+  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial" | "cancelled"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
   /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
   succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /**
@@ -186,18 +206,17 @@ export class FakeRuntime implements BotRuntime {
   succeedEffects: Partial<Record<ForegroundTool, (input: Readonly<Record<string, unknown>>) => void>> = {};
 
   /**
-   * A succeeding `build_structure` puts each block of its request in the world and takes one from the inventory, as the game does (a failing one is `failNext` with its own effect).
-   * A cell already holding its block is left alone and costs none: the builder places only the cells still wrong (`src/navigation/processes/building/build-process.ts`).
+   * A `build_structure` puts each carried block of its request in the world and takes it from the inventory, and answers the
+   * action's failure when a cell stays wrong (`testing-build.ts`); a scripted failure is `failNext` with its own effect.
    */
   placesBuiltBlocks(): void {
     this.succeedEffects.build_structure = (input) => {
-      for (const block of input.blocks as { x: number; y: number; z: number; block_name: string }[]) {
-        if (this.world.get(`${block.x},${block.y},${block.z}`) === block.block_name) continue;
-        this.world.set(`${block.x},${block.y},${block.z}`, block.block_name);
-        this.addItem(block.block_name, -1);
-      }
+      const site = { world: this.world, holds: (key: string, y: number) => this.held(key, y), dimension: this.snapshot.dimension, carried: (item: string) => this.carried(item), addItem: (item: string, delta: number) => this.addItem(item, delta) };
+      this.shortBuild = placeBuilt(site, input.blocks as Parameters<typeof placeBuilt>[1]);
     };
   }
+  /** What the call being settled left wrong ({@link placesBuiltBlocks}): a test's own effect around it keeps that answer. */
+  private shortBuild: ReturnType<typeof placeBuilt> = null;
   /** Recipes known to the fake crafting planner; items without one are uncraftable. */
   recipes: Readonly<Record<string, FakeRecipe>> = {};
   /** Items whose recipes the fake planner cannot plan (Minecraft: coal, iron ingots, made back from their blocks). */
@@ -469,6 +488,10 @@ export class FakeRuntime implements BotRuntime {
   world = new Map<string, string>();
   /** The top of the fake world's flat ground: under the bot's feet by default, so a house site there is level. */
   groundTop = 63;
+  /** The block at cell `key`, `y` high: what `world` lists, else the flat ground or air. */
+  private held(key: string, y: number): string {
+    return this.world.get(key) ?? (y <= this.groundTop ? "dirt" : "air");
+  }
   /** Tool classes the fake reports per block name (others: none). */
   toolClasses: Readonly<Record<string, ToolClass>> = { dirt: "shovel", grass_block: "shovel", sand: "shovel", gravel: "shovel", stone: "pickaxe", cobblestone: "pickaxe", oak_log: "axe" };
 
@@ -479,7 +502,7 @@ export class FakeRuntime implements BotRuntime {
     this.viewReads.box += 1;
     const blocks = new Map<string, string>();
     for (let x = min.x; x <= max.x; x += 1) for (let y = min.y; y <= max.y; y += 1) for (let z = min.z; z <= max.z; z += 1) {
-      blocks.set(`${x},${y},${z}`, this.world.get(`${x},${y},${z}`) ?? (y <= this.groundTop ? "dirt" : "air"));
+      blocks.set(`${x},${y},${z}`, this.held(`${x},${y},${z}`, y));
     }
     // As the runtime's box read: every known kind with its game tags and `known: true` (`src/actions/view-blocks/view-blocks.ts:159`), a cell the world names "unloaded" the unknown kind (`:136`; `unloadedCells` still answers `cellsAt` only).
     const kinds = Object.fromEntries([...new Set(blocks.values())].map((name): [string, BlockKind] => [name, name === "unloaded" ? UNKNOWN_BOX_KIND : { ...this.kindOf(name), tags: this.blockTags[name] ?? [], known: true }]));
@@ -508,7 +531,7 @@ export class FakeRuntime implements BotRuntime {
       const key = `${x},${y},${z}`;
       if (this.unloadedCells.has(key)) return { name: "unloaded", holdsWater: false, loaded: false };
       const open = this.openCells.get(key);
-      return { name: this.world.get(key) ?? (y <= this.groundTop ? "dirt" : "air"), holdsWater: this.waterCells.has(key), loaded: true, ...(open !== undefined && { open }) };
+      return { name: this.held(key, y), holdsWater: this.waterCells.has(key), loaded: true, ...(open !== undefined && { open }) };
     });
   }
 
@@ -610,9 +633,13 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]> {
-    const seen = this.seen[block];
-    const places = [...(seen === undefined ? [] : [seen]), ...(this.alsoSeen[block] ?? [])];
-    return seenPlacesBeyond(places, this.water, this.snapshot.dimension, from, beyond, limit);
+    return seenPlacesBeyond(placesOf(this.seen[block], this.alsoSeen[block] ?? []), this.water, this.snapshot.dimension, from, beyond, limit);
+  }
+
+  /** Mirrors `seenMaterialsSql`: the names with a place in the dimension (default: hers) within `within` of `from`. */
+  async seenMaterials(blocks: readonly string[], from: Position, within: number, dimension?: string): Promise<readonly string[] | null> {
+    if (this.failReads) return null;
+    return namesSeenWithin(blocks, (block) => placesOf(this.seen[block], this.alsoSeen[block] ?? []), dimension ?? this.snapshot.dimension, from, within);
   }
 
   async seenAt(block: string, from: Position, beyond: number): Promise<SeenBlock | null> {
@@ -731,9 +758,7 @@ export class FakeRuntime implements BotRuntime {
     return { status: "succeeded" };
   }
 
-  async protectedRegions(): Promise<readonly ProtectedArea[]> {
-    return [...this.areas];
-  }
+  async protectedRegions(): Promise<readonly ProtectedArea[]> { this.answer(); return [...this.areas]; }
 
   /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). The request is parsed with the tool's own schema, so a radius the tool refuses rejects here too (plan 2026-11-28-sign-claims-a5 T20). */
   peers: ProtectedArea[] = [];
@@ -758,6 +783,7 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async readEvents(): Promise<RuntimeEvents> {
+    this.answer();
     const messages = this.inbox;
     const combat: CombatEvent[] = [...this.hurtEvents.map((hurt) => ({ kind: "hurt" as const, hurt })), ...this.combatEvents];
     this.inbox = [];
@@ -816,7 +842,7 @@ export class FakeRuntime implements BotRuntime {
     this.answer();
     if (this.refuseNext !== null) {
       const refusal = this.refuseNext;
-      this.refuseNext = null;
+      this.refuseNext = refusal.lasting ? refusal : null;
       return refusal;
     }
     this.submitted.push({ tool, input });
@@ -912,7 +938,7 @@ export class FakeRuntime implements BotRuntime {
 
   private collectResult(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
     const requested = Number(input.count ?? 1);
-    return { status: "succeeded", collected: { requested, gained: requested, gainedByItem: {}, blocksBroken: this.collectBroken?.(input) ?? requested, brokenAt: [] } };
+    return { status: "succeeded", collected: { requested, gained: requested, gainedByItem: this.simulateInventory ? { [FAKE_DROPS[String(input.block_name)] ?? String(input.block_name)]: requested } : {}, blocksBroken: this.collectBroken?.(input) ?? requested, brokenAt: [] } };
   }
 
   private tendResult(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
@@ -995,7 +1021,7 @@ export class FakeRuntime implements BotRuntime {
     if (once !== undefined) {
       delete this.failNext[action.tool];
       once.effect?.();
-      return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }) };
+      return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }), ...(once.status === "cancelled" && { result: { kind: "runtime_failure", status: once.status, error: once.error } }) };
     }
     const failure = this.failures[action.tool];
     if (failure !== undefined) {
@@ -1009,12 +1035,15 @@ export class FakeRuntime implements BotRuntime {
       return { state: "settled", actionId, status: "succeeded", error: null, result: success.result };
     }
     this.applyEffects(action.tool, action.input);
-    this.succeedEffects[action.tool]?.(action.input);
+    if (action.tool !== "use_container" || action.input.operation !== "inspect") this.succeedEffects[action.tool]?.(action.input);
+    const short = this.shortBuild;
+    this.shortBuild = null;
+    if (short !== null && short.status !== "succeeded") return { state: "settled", actionId, status: short.status, error: short.error, result: short };
     if (action.tool === "navigate" && this.walkOnNavigate) {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };
     }
-    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
+    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : containerSuccess(action.tool, action.input);
     if (action.tool === "tend_crops" && this.tendSkipped !== null) {
       const cells = Object.values(this.tendSkipped).reduce((sum, list) => sum + list.length, 0);
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };

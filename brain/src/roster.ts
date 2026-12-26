@@ -7,9 +7,12 @@ import type { BrainLog } from "./brain-log.ts";
 import type { ConversationBudget } from "./conversation/controller.ts";
 import type { ChestBoard } from "./relations/chest-board.ts";
 import type { EveryoneLines } from "./everyone-lines.ts";
+import type { FirstContact } from "./first-contact.ts";
+import type { FixedGameData } from "./gathering/fixed-game-data.ts";
 import type { LocalizedChat } from "./llm-mind.ts";
 import type { Mind } from "./mind.ts";
 import { abortableSleep, MODEL_QUEUE_FILE, type ModelQueue } from "./model-queue.ts";
+import { monotonicNow } from "./monotonic-clock.ts";
 import { OtherAgents } from "./other-agents.ts";
 import type { Persona } from "./persona.ts";
 import type { TradeBoard } from "./relations/board.ts";
@@ -23,8 +26,9 @@ export type RosterRuntime = BotRuntime & { close(): Promise<void> };
 
 export interface RosterDeps {
   loadPersona(path: string): Promise<Persona>;
-  openBrainLog(url: string): Promise<BrainLog | null>;
-  connect(url: string, clientName: string, username: string): Promise<RosterRuntime>;
+  /** The bot's brain log, then its runtime: its first contact with its host, both on the one wait of `contact` (first-contact.ts, as `meetBot`). */
+  openBrainLog(url: string, contact: FirstContact): Promise<BrainLog | null>;
+  connect(url: string, clientName: string, username: string, contact: FirstContact): Promise<RosterRuntime>;
   createMind(persona: Persona, brainLog: BrainLog | null): Mind;
   /** One formatted line; the roster adds nothing but its own wording. */
   log(line: string): void;
@@ -42,6 +46,8 @@ export interface RosterShared {
   readonly everyone: EveryoneLines;
   readonly speakerBudget: SpeakerBudget;
   readonly soil: TillFacts;
+  /** The game's recipes and drops, read once for every bot of the process (absent: each agent reads its own). */
+  readonly gameData?: FixedGameData;
   readonly budget: ConversationBudget;
   readonly queue: ModelQueue;
   readonly stopWords: readonly string[];
@@ -116,9 +122,11 @@ export class BrainRoster {
       const clash = [...this.entries.values()].find((other) => other !== entry && other.username !== "" && other.username.toLowerCase() === username.toLowerCase());
       if (clash !== undefined) throw new Error(`username ${username} is already in the roster`);
       entry.username = username;
-      const brainLog = await this.deps.openBrainLog(spec.url);
+      // One wait for a starting body covers both calls, and its lines are the bot's own.
+      const contact: FirstContact = { log: (line) => this.deps.log(`${new Date().toISOString()} [${persona.id}] ${line}`), since: monotonicNow() };
+      const brainLog = await this.deps.openBrainLog(spec.url, contact);
       const mind = this.deps.createMind(persona, brainLog);
-      const runtime = await this.deps.connect(spec.url, `agent-${persona.id}`, username);
+      const runtime = await this.deps.connect(spec.url, `agent-${persona.id}`, username, contact);
       if (this.entries.get(spec.id) !== entry) {
         await runtime.close();
         throw new Error(`${spec.id} was removed before it started`);
@@ -150,6 +158,7 @@ export class BrainRoster {
       otherAgents: { names: () => this.namesFor(entry, others) },
       knownNames: this.shared.knownNames,
       soil: this.shared.soil,
+      ...(this.shared.gameData !== undefined && { gameData: this.shared.gameData }),
       everyone: this.shared.everyone,
       speakerBudget: this.shared.speakerBudget,
       stopWords: this.shared.stopWords,

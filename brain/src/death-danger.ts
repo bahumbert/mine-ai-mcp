@@ -6,11 +6,16 @@ import { promptFact } from "./condition.ts";
 import { TICKS_PER_MINUTE } from "./agent/situations.ts";
 import { deathPlaces, DEATH_PLACE_RADIUS, RECENT_DEATH_TICKS, recentDeathsInWindow, type DeathPlace } from "./death-places.ts";
 import type { DeathPlaceFacts, HostileGroup, LastDeath } from "./last-death.ts";
+import { FAILED_STEP_MINUTES } from "./mind.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import { distanceBetween } from "./skills/positions.ts";
+import { itemsLostAtDeath } from "../../src/bot-data/death-loss.ts";
 
 /** At most this many species in one fact (spec Global: at most 3 shown; the runtime records at most 4). */
 export const SPECIES_SHOWN = 3;
+
+/** A death during a pile trip, or within this many minutes after its end, is one of that trip's deaths (`FailedSteps.tripOutcomes`). */
+export const DEATH_AFTER_TRIP_MINUTES = 10;
 
 /** `N blocks below the surface` for a feet block at `at` (D = surfaceY - floor(y), N = max(1, D)); null when the surface is unknown or the sky is open (feet y above the surface: open sky, a partial block such as farmland or a path included). */
 export function belowSurfaceText(place: DeathPlaceFacts | undefined, at: Position): string | null {
@@ -46,16 +51,79 @@ export function placeOfPile(pile: LastDeath, snapshot: BotSnapshot): DeathPlace 
 
 /**
  * What the deaths at a pile's place say (spec A4): `you died at that place 6 times, the last 0.2 game min ago (Oskar fell
- * from a high place)`; the age is `the last time` when the game age is unknown; no parenthesis without a cause. Null without a place.
+ * from a high place)`; the age is `the last time` when the game age is unknown; no parenthesis without a cause, and none
+ * at all when `causes` is false (the causes then read on the condition line). Null without a place.
  */
-export function pileDeathsClause(pile: LastDeath, snapshot: BotSnapshot): string | null {
+export function pileDeathsClause(pile: LastDeath, snapshot: BotSnapshot, causes = true): string | null {
   const place = placeOfPile(pile, snapshot);
   if (place === null) return null;
-  const causes = place.causes.length === 0 ? "" : ` (${place.causes.join("; ")})`;
+  const causesText = !causes || place.causes.length === 0 ? "" : ` (${place.causes.join("; ")})`;
   // An unknown game age leaves only the newest death known: no count and no age (spec A4, review N1).
-  if (place.newestTicksAgo === null) return `you died at that place${causes}`;
+  if (place.newestTicksAgo === null) return `you died at that place${causesText}`;
   const times = place.count === 1 ? "1 time" : `${place.count} times`;
-  return `you died at that place ${times} in the last ${RECENT_DEATH_TICKS / TICKS_PER_MINUTE} game minutes, the last ${(place.newestTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min ago${causes}`;
+  return `you died at that place ${times} in the last ${RECENT_DEATH_TICKS / TICKS_PER_MINUTE} game minutes, the last ${(place.newestTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min ago${causesText}`;
+}
+
+/** The trip deaths of the bot's recent trips for lost things (`FailedSteps.tripOutcomes`); null when none of them ended in death (spec D1). */
+export function tripDeathsClause(outcomes: { readonly trips: number; readonly died: number }): string | null {
+  if (outcomes.died < 1) return null;
+  return `you died during or within ${DEATH_AFTER_TRIP_MINUTES} min after ${outcomes.died} of your ${outcomes.trips} ${outcomes.trips === 1 ? "trip" : "trips"} for lost things in the last ${FAILED_STEP_MINUTES} min`;
+}
+
+/** How many of the listed distances the since-clause names (the nearest ones, when there are more deaths). */
+const SINCE_DISTANCES_NAMED = 3;
+
+/** `21`, `21 and 47`, `21, 47 and 47`: a list of numbers in its words. */
+function numberList(values: readonly number[]): string {
+  if (values.length <= 1) return values.join("");
+  return `${values.slice(0, -1).join(", ")} and ${values.at(-1)}`;
+}
+
+/**
+ * The deaths after a pile's own, in this dimension and the game window (spec D1): `since the death that left them you died
+ * 1 more time in this dimension in the last 20 game min, 21 blocks from them`, the distances of the deaths from the pile
+ * (rounded, nearest first; over three deaths, `the nearest 21, 30 and 47 blocks from them`). Null when none came after it.
+ * A later death of unknown game age cannot be placed in or out of the window: every death since the pile's is then
+ * counted, and no window is claimed.
+ */
+export function sinceDeathClause(pile: LastDeath, snapshot: BotSnapshot): string | null {
+  const after = Date.parse(pile.observedAt);
+  const sincePile = (death: LastDeath): boolean => sameDimension(death.dimension, pile.dimension) && Date.parse(death.observedAt) > after;
+  const all = (snapshot.recentDeaths ?? []).filter(sincePile);
+  const ageUnknown = all.some((death) => death.worldTicksAgo === null);
+  const later = ageUnknown ? all : recentDeathsInWindow(snapshot).filter(sincePile);
+  if (later.length === 0) return null;
+  const distances = later.map((death) => Math.round(distanceBetween(death.position, pile.position))).sort((a, b) => a - b);
+  const times = later.length === 1 ? "1 more time" : `${later.length} more times`;
+  const shown = later.length <= SINCE_DISTANCES_NAMED ? numberList(distances) : numberList(distances.slice(0, SINCE_DISTANCES_NAMED));
+  const named = `${later.length <= SINCE_DISTANCES_NAMED ? "" : "the nearest "}${shown} ${shown === "1" ? "block" : "blocks"} from them`;
+  const window = ageUnknown ? "" : ` in the last ${RECENT_DEATH_TICKS / TICKS_PER_MINUTE} game min`;
+  return `since the death that left them you died ${times} in this dimension${window}, ${named}`;
+}
+
+/**
+ * The label of the offer to go back for a pile's things (spec D1). Without a repeat in the bot's own record it is the bare
+ * label. A repeat (2 or more deaths within {@link DEATH_PLACE_RADIUS} of the pile in the last window, or a death during or
+ * just after one of its recent trips for lost things) adds the parts that are true, in this order: what the death lost,
+ * the deaths at the pile, the trip deaths, what the bot carries now. Facts only: nothing is hidden or refused.
+ */
+export function pileOfferLabel(pile: LastDeath, snapshot: BotSnapshot, outcomes: { readonly trips: number; readonly died: number }): string {
+  const label = "go back for your things";
+  const near = recentDeathsInWindow(snapshot).filter((death) => distanceBetween(death.position, pile.position) <= DEATH_PLACE_RADIUS).length;
+  if (near < 2 && outcomes.died === 0) return label;
+  const parts: string[] = [];
+  const lost = itemsLostAtDeath(pile.carried, snapshot.inventory);
+  if (lost !== null) {
+    const items = lost.reduce((sum, [, count]) => sum + count, 0);
+    const age = pile.worldTicksAgo === null ? "" : ` ${Math.round(pile.worldTicksAgo / TICKS_PER_MINUTE)} game min ago`;
+    parts.push(`you lost ${items} item${items === 1 ? "" : "s"} there${age}`);
+  }
+  if (near >= 2) parts.push(`you died ${near} times within ${DEATH_PLACE_RADIUS} blocks of it in the last ${RECENT_DEATH_TICKS / TICKS_PER_MINUTE} game min`);
+  const trips = tripDeathsClause(outcomes);
+  if (trips !== null) parts.push(trips);
+  const carried = snapshot.inventory.reduce((sum, item) => sum + item.count, 0);
+  parts.push(carried === 0 ? "you carry nothing" : `you carry ${carried} item${carried === 1 ? "" : "s"}`);
+  return `${label} (${parts.join(", ")})`;
 }
 
 /**

@@ -144,7 +144,8 @@ test("A3: a shout with no server distance reaches the chat tier with the distanc
   const { agent, chat } = agentFor(t, runtime);
   chat.reply({ spoken_to: ["Ayla"], asks: "", language: "English", say: "Hi!", route: "talk", request: "" });
   await agent.handle(say("Lena", "Ayla, anyone there?"));
-  assert.match(chat.requests[0]?.at(-1)?.content ?? "", /from 121 blocks away/u);
+  // Straight, as the players list prints it: 100 and 21 blocks apart are 102 (block by block 121).
+  assert.match(chat.requests[0]?.at(-1)?.content ?? "", /from 102 blocks away/u);
 });
 
 test("A3: a whisper keeps its text as it was: it carries any distance, so none is added", async (t) => {

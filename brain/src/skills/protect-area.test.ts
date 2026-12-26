@@ -3,6 +3,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
+import { planTemplate } from "../building/plan.ts";
+import { stageCells } from "../building/stage-progress.ts";
+import { TEMPLATES } from "../building/templates.ts";
 import type { KnownPen } from "../memory.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
@@ -181,6 +184,18 @@ test("release_area gives back a home plot that holds no house, with its built bo
   const second = await release(runtime);
   assert.equal(second.status, "failed");
   assert.match(second.detail ?? "", /REGION_NOT_FOUND/u);
+});
+
+// Spec 2026-12-24-door-first "What the early door changes": the door goes in with the floor, so a house is standing there
+// from its first stage on.
+test("release_area keeps the home plot of a house of which only the floor and the door stand", async () => {
+  const runtime = withHomePlot();
+  const plan = planTemplate(TEMPLATES.get("medieval-small")!, { door: HOME_DOOR, facing: "north" });
+  for (const cell of stageCells(plan, plan.stages[0]!)) runtime.world.set(`${cell.x},${cell.y},${cell.z}`, cell.block);
+  const result = await release(runtime);
+  assert.equal(result.status, "failed");
+  assert.match(result.detail ?? "", /^area #1 has a door at its middle .*: a house stands there/u);
+  assert.equal(runtime.areas.length, 2);
 });
 
 const buildRelease = (area: number) => `area #${area} is part of your land: it is given back with its build`;

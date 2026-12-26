@@ -4,7 +4,8 @@ import { describeMaterials } from "../building/blueprint.ts";
 import { plotBoxesIn } from "../chest-facts.ts";
 import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { recordLentTake } from "../gathering/lent-takes.ts";
-import { gatherMaterials, units, withMaterialsKept } from "../gathering/gather-materials.ts";
+import { gatherMaterials, units } from "../gathering/gather-materials.ts";
+import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FOOD, foodSources, type FoodSource } from "../gathering/food-source.ts";
 import { CHEST_FETCH_RANGE, FOOD_SOURCE_TRIES } from "../gathering/limits.ts";
@@ -17,7 +18,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import type { WarehouseNote } from "../village/places-note.ts";
 import { inWarehouse, tellStock, usableWarehouse, warehouseChests } from "../village/warehouse.ts";
 import { mergedKeep, NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { awayFrom, backStep, failedFetchNote, houseScaffoldKeep } from "../walks.ts";
+import { awayFrom, backStep, failedStartNote, houseScaffoldKeep } from "../walks.ts";
 import { makeRoom } from "./drop-items.ts";
 import { GO_TO_RANGE, navigateInput } from "./positions.ts";
 import { goTo, once, wearGained } from "./single-action.ts";
@@ -175,7 +176,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   // A round's progress lines say what that round still lacks (T5: "getting 1 crafting_table", not all asked items).
   const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs), walkKeep, ...(reserve !== undefined && { reserve }), ...(means !== undefined && { means }), ...(ignoreClaims === true && { ignoreClaims }), ...(options.foodLoop === true && { foodNearText: false as const }) }, targets, purpose ?? ((missing) => `getting ${describeMaterials(missing)}`), start, keep);
   // A source of the food loop leaves the walk note to the loop, which says it from where the whole step began.
-  if (gathered.status === "failed") return told(await wear(gathered), options.walksBack === false ? "" : failedFetchNote(start, startDimension, await context.runtime.status()));
+  if (gathered.status === "failed") return told(await wear(gathered), options.walksBack === false ? "" : await failedStartNote(context.runtime, { position: start, dimension: startDimension }, await context.runtime.status(), "fetch"));
   if (gathered.status !== "done") return gathered;
   const detail = `got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)} (${gathered.detail})`;
   const usedOwn = gathered.usedOwn !== undefined ? { usedOwn: gathered.usedOwn } : {};
@@ -310,14 +311,16 @@ async function fetchFood(context: SkillContext, asked: number, options: GetItems
   if (units(gained) >= asked) return { status: "done", detail: `got ${units(gained)} food (${describeMaterials(gained)})${walked}` };
   const spent = tried.size >= FOOD_SOURCE_TRIES ? `stopped after ${FOOD_SOURCE_TRIES} food sources: ask again for the rest` : "no other food source is known";
   const reason = last.status === "failed" ? last.detail : spent;
-  return { status: "failed", detail: `${foodLead(gained, asked)}${reason}${walked}` };
+  // A failed walk back leaves the bot far from where the fetch began: that is named with its way back (Task 6 of plan 2026-12-25-vg1-work).
+  const note = await failedStartNote(context.runtime, start, await context.runtime.status(), "fetch");
+  return { status: "failed", detail: `${foodLead(gained, asked)}${reason}${walked}${note}` };
 }
 
 /** A failed source's text led by what the fetch got before it, and where the bot stands when it is far from where the step began. */
 async function withFoodLead(context: SkillContext, start: BotSnapshot, foods: ReadonlySet<string>, asked: number, failed: Extract<SkillResult, { status: "failed" }>): Promise<SkillResult> {
   const now = await context.runtime.status();
   const gained = foodsGained(start.inventory, now.inventory, foods);
-  return { ...failed, detail: `${foodLead(gained, asked)}${failed.detail}${failedFetchNote(start.position, start.dimension, now)}` };
+  return { ...failed, detail: `${foodLead(gained, asked)}${failed.detail}${await failedStartNote(context.runtime, start, now, "fetch")}` };
 }
 
 /** One source: a chest gives what it holds; a kept place is walked to first; what is carried is cooked; an animal is hunted (the usual gather of the item). */
@@ -338,7 +341,7 @@ async function walkToKeptPlace(context: SkillContext, source: FoodSource): Promi
   const at = source.at!;
   context.heading?.({ x: at.x, z: at.z });
   try {
-    const walked = await goTo(context, { skill: "go_to", x: Math.floor(at.x), z: Math.floor(at.z) }, `Walk to where the ${source.mob} was last seen.`);
+    const walked = await goTo(context, { skill: "go_to", x: Math.floor(at.x), z: Math.floor(at.z) }, `Walk to where the ${source.mob} was last seen.`, { startNote: false });
     if (walked.status === "stopped") return walked;
     return walked.status === "failed" ? { status: "failed", sourceFailure: true, detail: `could not walk to where the ${source.mob} was last seen: ${walked.detail}` } : null;
   } finally {

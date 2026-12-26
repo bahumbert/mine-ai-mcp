@@ -9,6 +9,8 @@ import {
   plotBox,
   plotGap,
   plotHalf,
+  plotHalfOf,
+  SMALL_HOME_PLOT_SIDE,
   sharedSide,
   type LandRow,
   type PlotCentre,
@@ -335,3 +337,56 @@ test("a warehouse ask: touching its land or a village plot is created, apart is 
     landId: 1,
   });
 });
+
+/** A stored small home plot: its 9 x 9 box, as the store writes it (`small` is the ask's flag, not a column). */
+function smallHomeRow(regionId: number, centre: PlotCentre, owner: string, landId: number | null): LandRow {
+  const box = plotBox("home", centre, true);
+  return { regionId, dimension: DIMENSION, owner, min: box.min, max: box.max, plot: { kind: "home", centre }, landId };
+}
+
+test("a small home plot is 9 x 9 round its centre, 4 rows below and 10 above; a normal home is unchanged", () => {
+  assert.equal(SMALL_HOME_PLOT_SIDE, 9);
+  assert.deepEqual(plotBox("home", { x: 0, y: 64, z: 0 }, true), {
+    min: { x: -4, y: 60, z: -4 },
+    max: { x: 4, y: 74, z: 4 },
+  });
+  assert.deepEqual(plotBox("home", { x: 0, y: 64, z: 0 }), {
+    min: { x: -10, y: 60, z: -10 },
+    max: { x: 10, y: 74, z: 10 },
+  });
+});
+
+test("plotHalfOf reads a stored plot's own reach: 4 for a small home, 10 for a normal one", () => {
+  const centre = { x: 0, y: 64, z: 0 };
+  assert.equal(plotHalfOf(plotBox("home", centre, true)), 4);
+  assert.equal(plotHalfOf(plotBox("home", centre)), 10);
+});
+
+test("only a home can be small: a small farm has no box", () => {
+  assert.throws(() => plotBox("farm", { x: 0, y: 64, z: 0 }, true), /Only a home plot can be small/);
+});
+
+test("a normal home 14 blocks from a small home overlaps it; 15 blocks touch it and join its land", () => {
+  const rows = [smallHomeRow(1, { x: 0, y: 64, z: 0 }, "Ann", null)];
+  const normalAt = (x: number) => ({ dimension: DIMENSION, owner: "Ann", kind: "home" as const, centre: { x, y: 64, z: 0 } });
+  assert.deepEqual(decidePlot(rows, normalAt(14)), { kind: "plot_overlap", row: rows[0] }, "14 blocks: the columns overlap");
+  assert.deepEqual(decidePlot(rows, normalAt(15)), { kind: "create", box: plotBox("home", { x: 15, y: 64, z: 0 }), landId: 1 }, "15 blocks: they touch");
+});
+
+test("a normal home one block beyond touching a small home starts a land of its own", () => {
+  const rows = [smallHomeRow(1, { x: 0, y: 64, z: 0 }, "Ann", null)];
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 16, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("home", { x: 16, y: 64, z: 0 }),
+    landId: null,
+  });
+});
+
+test("a farm sharing 4 blocks of a side with a small home joins its land; 3 blocks do not", () => {
+  const rows = [smallHomeRow(1, { x: 0, y: 64, z: 0 }, "Ann", null)];
+  const farmAt = (x: number, z: number) => ({ dimension: DIMENSION, owner: "Ann", kind: "farm" as const, centre: { x, y: 64, z } });
+  // The farm's west side lies on the small home's east side (x 5 and up); its z span -13..-1 shares z -4..-1: 4 blocks.
+  assert.deepEqual(decidePlot(rows, farmAt(11, -7)), { kind: "create", box: plotBox("farm", { x: 11, y: 64, z: -7 }), landId: 1 }, "4 blocks");
+  assert.deepEqual(decidePlot(rows, farmAt(11, -8)), { kind: "not_touching" }, "3 blocks");
+});
+

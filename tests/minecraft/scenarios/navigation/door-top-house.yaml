@@ -1,0 +1,60 @@
+template: ../../templates/flat-single-action.yaml
+
+name: door-top-house
+tags: [regression]
+description: >-
+  Plan 2026-12-24-door-first-a2 Task 11 (review 2026-12-26 lp-move S1): a walk from in front of a small home to the back of its
+  roof. The home is as the templates build it: no block above the door, so the top of the door's lower half is one block up from
+  the ground and reads as a step to the roof. A centred body falls past it into the open doorway. The only way up is the stair
+  behind the home. A case is ok when its walk succeeds and ends on its cell. The driver (door-sides.ts) says what each line of
+  its detail holds.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # A door broken by the last run's fill lies loose, and in a shared lane it spoiled later runs.
+  - "kill @e[type=item,x=-16,y=-59,z=-16,dx=36,dy=19,dz=32]"
+
+geometry:
+  # The ground, and the far pad where the walk that forgets the last case's failed edges is made.
+  - fill: { block: bedrock, from: [-5, -56, -5], to: [5, -56, 8] }
+  - fill: { block: bedrock, from: [-12, -56, -1], to: [-10, -56, 3] }
+  # Walls two high round x -2..2, z 0..3, open only at the door's cell (0, z 0); the flat roof starts one row behind the front.
+  - fill: { block: bedrock, from: [-2, -55, 0], to: [-1, -54, 0] }
+  - fill: { block: bedrock, from: [1, -55, 0], to: [2, -54, 0] }
+  - fill: { block: bedrock, from: [-2, -55, 1], to: [-2, -54, 3] }
+  - fill: { block: bedrock, from: [2, -55, 1], to: [2, -54, 3] }
+  - fill: { block: bedrock, from: [-1, -55, 3], to: [1, -54, 3] }
+  - fill: { block: bedrock, from: [-2, -53, 1], to: [2, -53, 3] }
+  # The stair behind, up to the roof.
+  - fill: { block: bedrock, from: [0, -55, 4], to: [0, -53, 4] }
+  - fill: { block: bedrock, from: [0, -55, 5], to: [0, -54, 5] }
+  - fill: { block: bedrock, from: [0, -55, 6], to: [0, -55, 6] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/door-sides.ts]
+
+params:
+  # Arena-local cells; north is -z, the front of the home.
+  door: { x: 0, y: -55, z: 0 }
+  open: true
+  pad: { x: -11, y: -55, z: 0 }
+  cases:
+    - { name: front-to-roof, from: { x: 0, y: -55, z: -3 }, to: { x: 0, y: -52, z: 3 } }
+    - { name: corner-to-roof, from: { x: -1, y: -55, z: -2 }, to: { x: 0, y: -52, z: 3 } }
+
+# The bounds are not measured yet (written while a live run held the machine): measure at 20 and 10 tps and size timeout
+# to 2 x the longest trial (S1). The scene does not wait on purpose, so the joined 520-tick still guard stays.
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }

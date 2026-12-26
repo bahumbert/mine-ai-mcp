@@ -9,14 +9,14 @@ import { findCaringNeeds } from "./caring-finders.ts";
 import { answersAsked } from "./chat-reply.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
-import { chestLines } from "./relations/prompts.ts";
+import { chestLines, offerLine, relationsBlock } from "./relations/prompts.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
 import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { fullRelationLine, workHitWorst } from "./prompt-fixtures-hit.ts";
+import { askedAgainTriedWorst, situationTriedWorst } from "./prompt-fixtures-tried.ts";
 import { penWorst, pensWorst } from "./prompt-fixtures-worst.ts";
-import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { freeSignLine } from "./village/free-signs.ts";
 import { claimLostFact } from "./village/prompts.ts";
@@ -24,7 +24,7 @@ import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
 import type { WallRun } from "./village/wall-read.ts";
 import { acceptHint, answerInstructions, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
-import { findOpportunities, villageClaimMoveHint, villageMoveHint, villageSignHint } from "./opportunities.ts";
+import { findOpportunities, stepTradeWords, villageClaimMoveHint, villageMoveHint, villageSignHint } from "./opportunities.ts";
 import { offerText, openNeedText } from "./village/help-notice.ts";
 import type { Need } from "./village/need.ts";
 import { testPersona } from "./testing-model.ts";
@@ -415,7 +415,7 @@ test("the chat worst with 200 claims on one chain of shared land fits the chat r
 
 test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14-animal-farm-pen a8)", () => {
   const goal = goalWorst();
-  const pen = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, pen: { made: false, animalNear: true, home: true } }, [], []).filter((hint) => hint.activities.includes("ranching"));
+  const pen = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, temporaryHouse: null, pen: { made: false, animalNear: true, home: true, fences: 0, gates: 0 } }, [], []).filter((hint) => hint.activities.includes("ranching"));
   assert.equal(pen.length, 1, "the hint is found");
   const input = { ...goal, opportunities: [...goal.opportunities, ...pen] };
   const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
@@ -425,7 +425,7 @@ test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14
 test("the goal worst with the chest offer fits the goal room and the hint characters (plan 2026-12-23-collab-s2a-chests Task 12, spec D6)", () => {
   const goal = goalWorst();
   // The longest offer: a 16-character owner, four items of 18 to 21 characters lacked (three shown), the last ask never read.
-  const offer = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, chestOffer: { owner: "W".repeat(16), lacked: ["chiseled_stone_bricks", "chiseled_deepslate", "chiseled_quartz_block", "chiseled_sandstone"], ended: { minutesAgo: 9, state: "unread" } } }, [], []).filter((hint) => hint.text.startsWith("you lack"));
+  const offer = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, temporaryHouse: null, chestOffer: { owner: "W".repeat(16), lacked: ["chiseled_stone_bricks", "chiseled_deepslate", "chiseled_quartz_block", "chiseled_sandstone"], ended: { minutesAgo: 9, state: "unread" } } }, [], []).filter((hint) => hint.text.startsWith("you lack"));
   assert.equal(offer.length, 1, "the offer is found");
   // The worst goal's three pressing hints and the offer fit the hint cap (1 600 characters): the offer is kept whole.
   // A cap that cannot hold it drops a whole line: the several-pens test below and prompt-budget.test.ts:135 cover that.
@@ -491,7 +491,7 @@ test("the worst goal prompt with the old house's need and the worst ordinary wor
   const [house, ...rest] = goal.opportunities;
   // The longest form: three of the longest item names in full stacks, and more.
   const oldThings = ["waxed_weathered_cut_copper_stairs", "waxed_oxidized_cut_copper_stairs", "waxed_exposed_cut_copper_stairs", "waxed_weathered_cut_copper_slab"].map((item) => ({ item, count: 1728 }));
-  const oldHome = findCaringNeeds({ snapshot: workP50().snapshot, ownHome: true, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, oldLandLeft: true, oldThings }).find((need) => need.kind === "old_home")!.text;
+  const oldHome = findCaringNeeds({ snapshot: workP50().snapshot, ownHome: true, unfinished: false, ranged: null, oldLandLeft: true, oldThings }).find((need) => need.kind === "old_home")!.text;
   assert.match(oldHome, /and more of yours/u);
   const moved = { ...goal, opportunities: [{ ...house!, text: `${house!.text}; ${oldHome}` }, ...rest] };
   const fittedGoal = fitPrompt(goalSystemPrompt(moved.persona, DRAWABLE_ACTIVITIES), goalParts(moved), SHRINK_ORDER.goal, room("goal"), 3.4);
@@ -533,6 +533,80 @@ test("the worst ordinary work call with the free house's lines, the move_things 
     assert.ok(estimated <= room("work"), `${name}: ${estimated} tokens against ${room("work")}`);
     console.log(`work worst (ordinary) with the free house's and the move_things lines, warehouse ${name}: ${estimated}/${room("work")}`);
   }
+});
+
+const longItem = (index: number) => `waxed_weathered_cut_copper_${["stairs", "slab", "block", "door", "bulb", "trapdoor"][index]}`;
+/** Three acquaintances with 16-character names, the longest opinion, three said items each (not the wanted ones: those are not known). */
+const askedWorst = () => {
+  const said = [3, 4, 5].map(longItem);
+  return [1, 2, 3].map((n) => ({ name: `Bartholomew_123${n}`, opinion: `you have no strong feeling about Bartholomew_123${n}`, away: 1234, talkedMinutes: 1234, has: said.map((item) => `${item} x576`).join(", "), said }));
+};
+
+/** The longest trade hint line: three wants of long item ids, each with its own long reason; the longest acquaintances; five offer stacks. */
+function tradeHintWorst() {
+  const reasons = ["you have had your share of fighting monsters this hour", "you have had your share of exploring this hour", "you dislike fighting other players"];
+  const tradeHint = {
+    wants: reasons.map((reason, index) => ({ item: longItem(index), count: 576, reason })),
+    ask: askedWorst(),
+    offer: [0, 1, 2, 3, 4].map((index) => ({ item: longItem(index), count: 576 })),
+    // Two of the three wants left to ask anyone for: the longest such words.
+    askAnyone: [longItem(0), longItem(1)],
+  };
+  const found = findOpportunities({ now: 0, snapshot: goalP50().snapshot, farms: [], unfinished: null, ownHome: true, temporaryHouse: null, tradeHint });
+  return found.filter((hint) => hint.activities.includes("trading"));
+}
+
+test("the goal worst with the longest trade hint fits the goal room and keeps the hint and the weapon and armour lines (plan 2026-12-24-wild-trade T10)", () => {
+  const worst = goalWorst();
+  const trade = tradeHintWorst();
+  assert.equal(trade.length, 1, "one trade line");
+  const goal = { ...worst, opportunities: [...worst.opportunities.slice(0, 3), ...trade, ...worst.opportunities.slice(3, 5)] };
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, DRAWABLE_ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  for (const hint of [...trade, ...worst.opportunities.filter((hint) => hint.pressing)]) assert.ok(fitted.text.includes(hint.text), hint.text);
+  console.log(`goal worst with the longest trade hint (${trade[0]!.text.length} characters): ${fitted.estimated}/${room("goal")}`);
+});
+
+test("the work worst with the longest step hint as its last result fits the work room and keeps the hint whole (plan 2026-12-24-wild-trade T14)", () => {
+  // A failed get_items of 991 characters (the 90th percentile of the vg1 failure details), the hint named after it.
+  const hint = stepTradeWords(longItem(0), "you have had your share of fighting monsters this hour", askedWorst());
+  const detail = `${`get 64 ${longItem(0)} failed: `.padEnd(991, "far ")}; ${hint}`;
+  const worst = workWorst();
+  const failed = { step: `get 64 ${longItem(0)}`, outcome: "failed" as const, detail };
+  const input = { ...worst, situation: undefined, steps: [...worst.steps.slice(0, -1), failed] };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.text.includes(hint), "the hint is whole");
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  console.log(`work worst with the longest step hint (${detail.length} characters): ${fitted.estimated}/${room("work")}`);
+});
+
+test("the answer to an ask at its longest fits the chat room whole (plan 2026-12-24-wild-trade T15b)", async () => {
+  const { chat, calls, mind } = mindOver();
+  chat.reply({ yes: false });
+  const items = [0, 1, 2, 3].map((index) => ({ item: longItem(index), count: 576 }));
+  const bag = Array.from({ length: 36 }, (_unused, index) => ({ name: `${longItem(index % 5)}_${index}`, count: 64 }));
+  const opinion = `You and ${"N".repeat(16)}: -100, you see them as an enemy. Lately: ${Array.from({ length: 3 }, () => filler(120)).join("; ")}. 99 trades done, 99 kept late, 99 broken.`;
+  await mind.answerAsk({ persona: chatWorst().persona, asker: "N".repeat(16), want: items.map(({ item }) => item), offer: items, bag, lacks: items.map(({ item }) => item), opinion, where: `${"N".repeat(16)} is 4000 blocks away.` }, signal);
+  const budget = calls[0]?.budget;
+  assert.equal(budget?.overBudget, false);
+  assert.ok((budget?.estimated ?? Number.POSITIVE_INFINITY) <= room("chat"), `${budget?.estimated} tokens against ${room("chat")}`);
+  console.log(`ask answer worst: ${budget?.estimated}/${room("chat")}`);
+});
+
+test("the pick among three long yeses fits the chat room whole (plan 2026-12-24-wild-trade T15c)", async () => {
+  const { chat, calls, mind } = mindOver();
+  chat.reply({ pick: "" });
+  const side = [0, 1, 2, 3].map((index) => `576 ${longItem(index)} (you carry 576)`).join(", ");
+  const offers = ["A", "B", "C"].map((letter) => ({
+    name: letter.repeat(16), line: `${letter.repeat(16)}: they give ${side}, you give ${side}, they first. You cannot pay this now.`,
+    opinion: `You and ${letter.repeat(16)}: -100, you see them as an enemy. Lately: ${Array.from({ length: 3 }, () => filler(120)).join("; ")}.`,
+    where: `${letter.repeat(16)} is 4000 blocks away.`,
+  }));
+  await mind.pickOffer({ persona: chatWorst().persona, want: [0, 1, 2, 3, 4].map(longItem), offers }, signal);
+  const budget = calls[0]?.budget;
+  assert.equal(budget?.overBudget, false);
+  assert.ok((budget?.estimated ?? Number.POSITIVE_INFINITY) <= room("chat"), `${budget?.estimated} tokens against ${room("chat")}`);
+  console.log(`ask pick worst: ${budget?.estimated}/${room("chat")}`);
 });
 
 test("characters per token are learnt from the model's own first replies, clamped to 2.5..4", async () => {
@@ -872,6 +946,22 @@ test("a village answer on a line to everyone that is not hers comes back (the le
   assert.deepEqual([decision.route, decision.village], ["ignore", { action: "accept" }]);
 });
 
+test("the worst chat prompt with an offer of four items a side fits the chat room and keeps the offer line whole", () => {
+  const four = [
+    { item: "diamond_chestplate", count: 64 },
+    { item: "enchanted_golden_apple", count: 64 },
+    { item: "cooked_porkchop", count: 64 },
+    { item: "iron_ingot", count: 64 },
+  ];
+  const offer = { id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: four, get: four, first: "me" as const, postedAt: 1 };
+  // The longest bracket: two digits for what I carry, two for the free part, and "not enough" on each of the four items.
+  const line = offerLine("Bruno", offer, () => ({ bag: 63, given: 0, free: 55 }));
+  const input = { ...chatWorst(), relations: { block: line, tradeOn: true, requests: [] } };
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(fitted.text.includes(line), "the offer line is not cut");
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+});
+
 test("the worst goal prompt with a stance fits the goal room at floor", () => {
   const input = { ...goalWorst(), combatStance: stanceWorst() };
   const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
@@ -946,9 +1036,15 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The merge of main into level 6 (main's work texts: trades, relations, fights, house templates; main's budget was 10264)
 // moved the edge up 1054 tokens, from 9357 to 10411 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the budget is
 // the edge, 10411.
+// The health line of the shelter (plan 2026-12-23-r62-fixes T3): the dig_shelter usage and fact texts moved the edge up 38
+// tokens, from 10411 to 10449 (a scan in steps of 1 from 10000 to 11000: red up to 10448, green from 10449); the budget is the edge, 10449.
+// The farm usage line's "on an objective of your own" (plan 2026-12-22-live-test-faults Task 3) is 30 characters longer and moved
+// the edge up 9 tokens, from 10449 to 10458 (a scan in steps of 1 from 10400 to 10500, 2026-12-23); the budget is the edge, 10458.
+// The offer label's repeat part (plan 2026-12-23-trips-and-hunts T1, spec D1) in the worst respawn (two deaths at the pile, 999 items
+// lost, the trips at their cap of 8) moved the edge up 115 tokens, from 10458 to 10573 (a scan in steps of 1 from 10000 to 12500,
+// 2026-12-23: red up to 10572, green from 10573); the budget is the edge, 10573.
 // The join of main with the persona review track (the track's shorter init-prompt texts; plan 2026-12-22-persona-fourth-cut-a2
-// Task 1) moved the edge down 5 tokens, from 10411 to 10406 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
-// budget stays 10411.
+// Task 1) moved the edge down 5 tokens, on main from 10411 to 10406, here from 10573 to 10568 (2026-12-24: whole at 10568, shed at 10567, the test below); the budget stays 10573.
 // The raises of the collaboration track, then main's; each measured its own tree.
 // A pending village move at its longest (plan 2026-12-23-collab-s1-move-in Task 6: a 16-character partner, ROOM_PLACES places)
 // adds the end of the `build` line, which is never shed: the edge moved up 32 tokens, from 10406 to 10438 (a scan in steps of
@@ -967,32 +1063,65 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The list now opens with which step builds this wall and writes that step whole once per kind (plan 2026-12-23-collab-s5-walls
 // Task 18c; a step on every entry moves the edge to 10780): the edge moves to 10728 (a scan in steps of 1 from 10500,
 // 2026-12-25); the budget rose 10667 -> 10728.
-// The join with the relation-score range (plan 2026-12-23-relation-score-range Task 1: the trust line worded by points in the
-// persona prompt) moved the edge up 40 tokens, from 10406 to 10446 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
-// budget rose to the edge, 10446.
+// The small-homes build line (plan 2026-12-24-small-homes Task 5: the first-small-home sentence in, the materials list form out, `actions.ts` `buildUsage`) moved the edge down 11 tokens, here from 10568 to 10557 (2026-12-24: whole at 10557, shed at 10556).
+// The `improve_house` line naming which house it works on and a small home's door (plan 2026-12-24-small-homes-w2 Task 3) moved the edge up 10 tokens, from 10557 to 10567 (a scan in steps of 1 from 10400 to 10800, 2026-12-24: red up to 10566).
+// The pile sentence now gives its distance (plan 2026-12-25-vg1-work Task 8). As a sentence after the route it moved the edge up 7 tokens, from 10567 to 10574, one over the budget; inside the route sentence (the master's decision 2026-12-25) the edge
+// is 2 tokens lower, 10572 (a scan in steps of 1 from 10400 to 11000, 2026-12-25: red up to 10571, whole from 10572); the budget stays 10573.
+// The `give_item` field `in_return` (ticket #27, 47 characters) joined it on top and moved the edge up 15 tokens, from 10572 to 10587 (a scan in steps of 1 from 10000 to 12500, 2026-12-26: red up to 10586, green from 10587); the budget is the edge.
+// The relation-score track, from main's 10406 above (each edge is that track's own): the join with the relation-score range (plan 2026-12-23-relation-score-range Task 1: the trust line worded by points in the persona prompt) moved the edge up 40 tokens, from 10406 to 10446 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the budget rose to the edge, 10446.
 // The temperament words as traits (plan 2026-12-23-temperament-words Task 7) moved the edge up 65 tokens, from 10446 to 10511 (a scan in steps of 1 from 9000, 2026-12-24).
 // The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3) moved the edge up 16 tokens, from 10511 to 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24).
 // The Weigh line's boldness part names the five words or the scale (plan 2026-12-23-temperament-words Task 11) moved the edge up 5 tokens, from 10527 to 10532 (a scan in steps of 1 from 10527, 2026-12-24); the budget rises to the edge, 10532.
 // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
 // The `give_item` field `in_return` (ticket #27, 47 characters longer), joined with the relation-score track, moved the edge up 15 tokens, from 10523 to 10538 (a scan in steps of 1 from 9000 to 11000, 2026-12-26); the budget rises to the edge, 10538.
+// The join of the two tracks: 10704 (a scan in steps of 1 from 10000 to 12500, 2026-12-26: red up to 10703, green from 10704).
 // Both sides joined (2026-12-26, plan 2026-12-25-collab-after-trust Task 1): the edge is 10860 (a scan in steps of 1 from 9000 to 12000).
 // The move's build usage clause is 6 characters shorter ("Your own house beside <partner>", 98 -> 92 characters, plan 2026-12-23-collab-s1-move-in-ref 9o, 2026-12-26): the edge moves down 1 token, to 10859 (a scan in steps of 1 from 9000 to 10860, 2026-12-26).
-const DEATH_TRIP_FACTS_EDGE = 10859;
-test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10860);
-  const worst = workWorst();
-  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+// The second join of origin/main into the collaboration track (2026-12-26): main's 166 tokens (10538 -> 10704 above) on the track's 10859: the edge is 11025 (a scan in steps of 1 from 9000 to 13000: red up to 11024, green from 11025).
+const DEATH_TRIP_FACTS_EDGE = 11025;
+
+/** The village parts of the longest work call: an agreed move's room line with every place, and the longest wall list. */
+function moveAndWallWorst() {
   const partner = "Abcdefghijklmnop";
   const first = JSON.stringify({ skill: "build", own: true, beside: `${partner}'s farm 10`, side: "north-east" });
   const lead = `room for your house, your own home beside "${partner}" as you agreed (one "build" step from here walks there itself: ${first}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
   const room = `${lead}: ${Array.from({ length: ROOM_PLACES }, () => `north-east of ${partner}'s farm 10`).join(", ")}`;
-  const input = { ...worst, persona, situation: situationWorst(), villageMove: { partner, room }, wall: longestWallList() };
+  return { villageMove: { partner, room }, wall: longestWallList() };
+}
+
+test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
+  assert.equal(PROMPT_BUDGET.work, 11025);
+  const worst = workWorst();
+  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+  const input = { ...worst, persona, situation: situationWorst(), ...moveAndWallWorst() };
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageMove: input.villageMove });
   const fitAt = (tokens: number): string => fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, tokens, 3.4).text;
   assert.match(fitAt(PROMPT_BUDGET.work), /- Facts: /u);
   assert.match(fitAt(PROMPT_BUDGET.work), /14 deaths on the way in 20 game min/u);
   assert.match(fitAt(DEATH_TRIP_FACTS_EDGE), /- Facts: /u);
   assert.doesNotMatch(fitAt(DEATH_TRIP_FACTS_EDGE - 1), /- Facts: /u);
+});
+
+// The hidden go-back trip (plan 2026-12-24-r64-words-and-measures Task 1, spec D1): its reason is printed under Not listed with
+// the since-clause and three distances, and the asked-again pick points to it. Both keep the whole facts line at the work budget:
+// the raise fits whole, the asked-again form (edge 10596 with every clause, measured 2026-12-25) leaves its trip deaths out.
+test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
+  const worst = workWorst();
+  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+  for (const situation of [situationTriedWorst(), askedAgainTriedWorst()]) {
+    // With the village parts the budget is measured with (`moveAndWallWorst`): without them the asked-again form fits whole.
+    const input = { ...worst, persona, situation, ...moveAndWallWorst() };
+    const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageMove: input.villageMove });
+    const parts = workParts(withVillageRooms(input));
+    const whole = fitPrompt(system, parts, SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text;
+    const facts = whole.split("\n").find((line) => line.startsWith("- Facts: ")) ?? "no facts line";
+    const { text: fitted, shrunk } = fitPrompt(system, parts, SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
+    assert.ok(fitted.includes(facts), `the facts line is shed or shortened at ${PROMPT_BUDGET.work}: ${facts}`);
+    assert.equal(shrunk.includes("situation-event: trip deaths left out of Not listed"), situation.refused !== undefined, shrunk.join(", "));
+    assert.match(fitted, /Not listed: go back for your things: already tried from here/u);
+    if (situation.refused === undefined) assert.match(fitted, /since the death that left them you died 4 more times in this dimension in the last 20 game min, the nearest 21, 30 and 47 blocks from them/u);
+    else assert.match(fitted, /Your last answer \{"skill":"recover_items"\} was not offered: see "Not listed" above\./u);
+  }
 });
 
 // The combined case below may shed its facts line: it is the stance, refusal and respawn at once; the test keeps its

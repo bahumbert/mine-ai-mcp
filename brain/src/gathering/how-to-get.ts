@@ -1,6 +1,6 @@
 // How an item is obtained, from the runtime's game data: crafted, smelted, grown, broken from a block or hunted.
 import type { BotRuntime, CraftingNeeds, DropSource, MobSource, SmeltingRecipe } from "../runtime-client.ts";
-import { carried } from "./stacks.ts";
+import { carried, type Stacks } from "./stacks.ts";
 import type { FailedGather, GatherResult } from "./gather-materials.ts";
 import { describeSources } from "./hunt-drops.ts";
 
@@ -33,8 +33,12 @@ export interface Knowledge {
   readonly lost: Set<string>;
   /** Latest observed broken item per pending class; inherited objective losses have no invented item. */
   readonly lostItems: Map<string, string>;
-  /** Per tool class, how many times its tool broke in this gathering (a tool that keeps dying ends the step). */
+  /** Per tool class, how many times its tool broke in this gathering (a class at `MAX_STEP_TOOL_LOSSES` ends the step). */
   readonly losses: Map<string, number>;
+  /** Per tool class, the losses since the last gain: a block its loss came on was broken again (a class at `MAX_TOOL_LOSSES` ends the step). */
+  readonly dryLosses: Map<string, number>;
+  /** Per tool class, the blocks whose collect lost its tool in this gathering: a gain on one of them restarts the class's `dryLosses`. */
+  readonly lostOn: Map<string, Set<string>>;
   /** Per gathered item, the block collect_block breaks for it (game data: cobblestone from stone); null when none drops it. */
   readonly source: Map<string, string | null>;
   /** Per item, the mob hunted for it (game data: white wool from sheep), passive ones first; null when none drops it. */
@@ -76,6 +80,22 @@ export function rareNote(chance: number): string {
 }
 
 /**
+ * Says so once a rare drop has cost {@link RARE_DROP_BREAKS} blocks without being gained; null while it is still worth
+ * trying. A gain starts the count again.
+ */
+export function rareFruitless(knowledge: Knowledge, inventory: Stacks): string | null {
+  for (const fetch of knowledge.rare.values()) {
+    const now = carried(inventory, fetch.item);
+    if (now > fetch.had && fetch.had >= 0) fetch.broken = 0;
+    fetch.had = now;
+    if (fetch.broken >= RARE_DROP_BREAKS) {
+      return `broke ${fetch.broken} ${fetch.block} without gaining ${fetch.item}: it drops from ${fetch.blocks.join(", ")} but the drop is ${rareNote(fetch.chance)}, so this fetch stops here; decide whether more of it is worth the time, or do something else`;
+    }
+  }
+  return null;
+}
+
+/**
  * Where a block-only item comes from, in words, for a refusal that sends the model to get_items: "apple drops from
  * oak_leaves, dark_oak_leaves, and the drop is rare (0.5% of breaks)"; null when no block drops it.
  */
@@ -88,7 +108,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), refusedItems: new Set(), cropOnly: new Set(), woods: null, rare: new Map(), refusedFurnaces: new Set(), refusedTables: new Set() };
+  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), dryLosses: new Map(), lostOn: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), refusedItems: new Set(), cropOnly: new Set(), woods: null, rare: new Map(), refusedFurnaces: new Set(), refusedTables: new Set() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */
@@ -151,8 +171,8 @@ async function foodWayAt(runtime: BotRuntime, item: string, levels: number, onPa
       return craftWay(runtime, item, await runtime.craftingNeeds([{ item, count: 1 }]), levels, path);
     case "smelt": {
       if (levels === 0) return { way: "none" };
-      // The same furnace recipes `howToGet` reads: a recipe whose inputs are all ore is no way to get the item.
-      const recipes = ((await runtime.smeltingRecipes([item])).recipes[item] ?? []).filter((recipe) => recipe.inputs.some((input) => !isOre(input)));
+      // The same furnace recipes `howToGet` reads (`smeltRecipesOf`).
+      const recipes = smeltRecipesOf((await runtime.smeltingRecipes([item])).recipes, item);
       const inputs = [...new Set(recipes.flatMap((recipe) => recipe.inputs))];
       return combine(item, await foodWaysOf(runtime, inputs, levels - 1, path), true);
     }
@@ -204,12 +224,20 @@ async function craftWay(runtime: BotRuntime, item: string, needs: CraftingNeeds,
 }
 
 /** Whether only planted crops give an item: at least one source, and none of them a wild block (the loot tables, as `sourceBlock` reads them). */
-function onlyPlanted(sources: readonly DropSource[]): boolean {
+export function onlyPlanted(sources: readonly DropSource[]): boolean {
   return sources.length > 0 && sources.every((source) => source.planted);
 }
 
+/**
+ * The furnace recipes of `item` that `howToGet` and the walks read. Ore blocks only cook into what mining them drops (coal,
+ * diamond…): a player mines those, it smelts raw iron, so a recipe whose inputs are all ore is no way to get the item.
+ */
+export function smeltRecipesOf(recipes: Readonly<Record<string, readonly SmeltingRecipe[]>>, item: string): readonly SmeltingRecipe[] {
+  return (recipes[item] ?? []).filter((recipe) => recipe.inputs.some((input) => !isOre(input)));
+}
+
 /** Whether a wild block gives `item` (a bale drops itself, a fern drops a seed): the loot tables. */
-async function isGatheredBlock(runtime: BotRuntime, item: string): Promise<boolean> {
+export async function isGatheredBlock(runtime: BotRuntime, item: string): Promise<boolean> {
   return ((await runtime.blockSources([item]))[item] ?? []).some((source) => !source.planted);
 }
 
@@ -223,7 +251,7 @@ async function recipeWay(runtime: BotRuntime, item: string, needs: CraftingNeeds
  * The items a recipe takes that no edge of the recipe makes: its `recipes` edges, else the planner's `ingredients`, else
  * what it is missing.
  */
-function recipeLeaves(needs: CraftingNeeds): string[] {
+export function recipeLeaves(needs: CraftingNeeds): string[] {
   const edges = needs.recipes ?? [];
   if (edges.length > 0) {
     const made = new Set(edges.map((edge) => edge.result));
@@ -277,8 +305,7 @@ export async function howToGet(runtime: BotRuntime, item: string, knowledge: Kno
   let recipes = knowledge.smelted.get(item);
   if (recipes === undefined) {
     const smelting = await runtime.smeltingRecipes([item]);
-    // Ore blocks only cook into what mining them drops (coal, diamond…): a player mines those, it smelts raw iron.
-    recipes = (smelting.recipes[item] ?? []).filter((recipe) => recipe.inputs.some((input) => !isOre(input)));
+    recipes = smeltRecipesOf(smelting.recipes, item);
     if (Object.keys(smelting.fuels).length > 0) knowledge.fuels = smelting.fuels;
     knowledge.smelted.set(item, recipes);
   }

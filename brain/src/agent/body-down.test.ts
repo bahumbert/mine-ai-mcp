@@ -5,7 +5,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import { BodyDown } from "../runtime-client.ts";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, until } from "../testing.ts";
-import { agentFor, bodyDownAt, clockedJournaledAgent, failStatusReads, journaledAgent, others, say, talkOptions } from "./agent-fixtures.test.ts";
+import { agentFor, bodyDownAt, clockedJournaledAgent, failStatusReads, journaledAgent, noChanceTalkSettings, others, say, talkOptions } from "./agent-fixtures.test.ts";
 
 const DIRT = { step: { skill: "collect_block", block: "dirt", count: 2 } };
 
@@ -122,7 +122,7 @@ test("a body down met by a conversation routine is not a failed conversation", a
     return submit(tool, input);
   };
   const events: BrainEvent[] = [];
-  const { planner, chat } = agentFor(t, runtime, { goal: "Live well and be friendly." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
+  const { planner, chat } = agentFor(t, runtime, { goal: "Live well and be friendly.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
   planner.reply({ objective: "go and chat with Vex", for: "socialising" });
   chat.reply({ open: true, to: ["Vex"], topic: "the village", length: "long", say: "Vex! Walk with me?" });
   await until(() => thrown);

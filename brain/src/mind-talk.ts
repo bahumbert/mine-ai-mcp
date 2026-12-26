@@ -1,4 +1,4 @@
-// What the conversation calls of the mind are told and answer: a past talk, the running one, an opening and a gist.
+// What the mind is asked and answers about conversations: a talk's facts, its opening and its gist (split out of mind.ts, which exports them).
 import type { ConversationKind, PlannedLength } from "./conversation/state.ts";
 import type { ChatLine, TradeDecision, VillageDecision } from "./mind.ts";
 import type { Persona } from "./persona.ts";
@@ -48,6 +48,8 @@ export interface OpeningInput {
   readonly lastFailed: { readonly objective: string; readonly reason: string } | null;
   /** Social, partner out of earshot: the line is shouted to call them over. */
   readonly calling: boolean;
+  /** Social, talk held from where the character stands: nobody walks or is called over. */
+  readonly fromHere?: boolean;
   /** One summary line per nearby partner, with what they said they have against what the objective lacks. */
   readonly relations?: readonly string[];
   /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. `terms`: it was sent to propose exactly this swap. */

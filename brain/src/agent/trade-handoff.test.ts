@@ -2,10 +2,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
+import { memoryNote } from "../memory.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { newRelation, withTrade } from "../relations/record.ts";
+import { agreeTrade } from "../relations/trade.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { agentFor, bodyCalls, clockUntil, onClock, say, steveAt } from "./agent-fixtures.test.ts";
-import { ACCEPT, MIN, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+import { ACCEPT, acquaintanceNotes, failedIronObjective, MIN, PREFS, savedRelations, shutInSmallHome, smallHomeNote, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+
+const OPENING = { open: true, to: ["Theo"], topic: "iron", length: "short", say: "Theo, I need iron: what do you want for it?" };
+/** The calls that move the body or dig with it, in order. */
+const moves = (runtime: FakeRuntime) => bodyCalls(runtime).filter((tool) => tool === "raw_action" || tool === "navigate");
 
 test("work resumes after a trade hand-off", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
@@ -50,6 +57,107 @@ test("shelter keeps the trade due: a stop during the give drops the hand-off, th
   await clock.advance(300);
   const broken = savedRelations(runtime)[0]?.trades[0];
   assert.deepEqual([broken?.state, broken?.brokenBy], ["broken", "them"]);
+}));
+
+test("shut in my small home, the give and the walk of the wait after it each dig the doorway open first", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.notes.push(smallHomeNote());
+  const fillDoorway = shutInSmallHome(runtime);
+  const { agent, chat } = agentFor(t, runtime);
+  chat.reply(ACCEPT);
+  await agent.handle(say("Theo", "Ayla, 5 iron_ingot for your 5 bread?"));
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "drop_item"));
+  assert.deepEqual(moves(runtime).slice(0, 2), ["raw_action", "raw_action"], "both doorway cells before the walk to Theo");
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades[0]?.state === "i_gave");
+  const sent = moves(runtime).length;
+  fillDoorway();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 40, y: 64, z: 0 } }] };
+  await clockUntil(clock, () => moves(runtime).slice(sent).includes("navigate"));
+  assert.deepEqual(moves(runtime).slice(sent, sent + 3), ["raw_action", "raw_action", "navigate"]);
+}));
+
+/**
+ * Shut in my small home of dirt, each doorway cell I dig giving its dirt back into the bag; the answer fills the doorway again.
+ * A stopgap: it waits for a contract check of when a raw dig's drop reaches the bag.
+ */
+function shutInKeepingDirt(runtime: FakeRuntime): () => void {
+  const fill = shutInSmallHome(runtime);
+  const clear = runtime.succeedEffects.raw_action!;
+  runtime.succeedEffects.raw_action = (input) => { clear(input); if (input.operation === "dig") runtime.addItem("dirt", 1); };
+  return fill;
+}
+
+/** Theo owes 5 dirt, which my doorway is made of; `first` says who pays first. */
+const owesDirt = (first: "me" | "them") => ({ ...ACCEPT, trade: { ...ACCEPT.trade, get: [{ item: "dirt", count: 5 }], first } });
+const received = (runtime: FakeRuntime) => savedRelations(runtime)[0]?.trades[0]?.received ?? [];
+
+test("shut in my small home, the dirt the wait's walk to Theo digs out of my doorway is not counted as their payment", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.notes.push(smallHomeNote());
+  const fillDoorway = shutInKeepingDirt(runtime);
+  // Theo within hand-off distance of where I am shut in, so that what I pick up may be theirs.
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 1, y: 64, z: 5 } }] };
+  const { agent, chat } = agentFor(t, runtime);
+  chat.reply(owesDirt("me"));
+  await agent.handle(say("Theo", "Ayla, 5 dirt for your 5 bread?"));
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades[0]?.state === "i_gave");
+  await clock.advance(1_000);
+  const sent = moves(runtime).length;
+  fillDoorway();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 40, y: 64, z: 0 } }] };
+  await clockUntil(clock, () => moves(runtime).slice(sent).includes("navigate"));
+  await clock.advance(3_000);
+  assert.deepEqual(moves(runtime).slice(sent, sent + 2), ["raw_action", "raw_action"]);
+  assert.deepEqual(received(runtime), []);
+}));
+
+test("shut in my small home, the dirt a step digs out of my doorway is not counted as Theo's payment", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.notes.push(smallHomeNote());
+  shutInKeepingDirt(runtime);
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 1, y: 64, z: 5 } }] };
+  const { agent, chat, action } = agentFor(t, runtime);
+  chat.reply(owesDirt("them"));
+  await agent.handle(say("Theo", "Ayla, 5 dirt for your 5 bread?"));
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades[0]?.state === "agreed");
+  await clock.advance(1_000);
+  chat.reply({ say: "Sure.", route: "act", request: "walk to 20 64 0" }, { say: "Done." });
+  action.reply({ step: { skill: "go_to", x: 20, y: 64, z: 0 } }, { done: "there" });
+  void agent.handle(say("Steve", "Ayla, walk to 20 64 0"));
+  await clockUntil(clock, () => moves(runtime).includes("navigate"));
+  await clock.advance(3_000);
+  assert.deepEqual(moves(runtime).slice(0, 2), ["raw_action", "raw_action"]);
+  assert.deepEqual(received(runtime), []);
+}));
+
+test("shut in my small home, the dirt an ask's walk digs out of my doorway is not counted as Bruno's payment", onClock(async (clock, t) => {
+  let fillDoorway = () => {};
+  const bruno = { username: "Bruno", position: { x: 1, y: 64, z: 5 } };
+  const bot = await failedIronObjective(t, { localizedChat: { range: 48 }, journal: (event) => { if (event.kind === "objective" && event.event === "finished") fillDoorway(); } }, 24, [bruno]);
+  // Bruno broke a trade and may still pay it late: what reaches my bag near them may be that.
+  const agreed = agreeTrade(null, { self: "Ayla", partner: "Bruno", give: [{ item: "bread", count: 5 }], get: [{ item: "dirt", count: 8 }], first: "them", now: Date.now() });
+  const broken = { ...agreed, state: "broken" as const, brokenBy: "them" as const, endedAt: Date.now() };
+  bot.runtime.notes.push(smallHomeNote(), ...acquaintanceNotes("Theo"), memoryNote({ kind: "relation", relation: withTrade({ ...newRelation("Bruno", Date.now(), 0), talkedAt: Date.now() }, broken) }));
+  fillDoorway = shutInKeepingDirt(bot.runtime);
+  bot.planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  bot.chat.reply(OPENING);
+  await clockUntil(clock, () => moves(bot.runtime).includes("navigate"), 60_000);
+  await clock.advance(5_000);
+  assert.deepEqual(savedRelations(bot.runtime).find((relation) => relation.partner === "Bruno")?.trades[0]?.received, []);
+}));
+
+test("shut in my small home, an ask digs the doorway open before it walks to the partner", onClock(async (clock, t) => {
+  let fillDoorway = () => {};
+  // With a chat that carries 48 blocks words to Theo are not heard from afar; he stands within earshot and farther than
+  // the opening distance: the ask walks up to him.
+  const bot = await failedIronObjective(t, { localizedChat: { range: 48 }, journal: (event) => { if (event.kind === "objective" && event.event === "finished") fillDoorway(); } }, 24);
+  bot.runtime.notes.push(smallHomeNote(), ...acquaintanceNotes("Theo"));
+  fillDoorway = shutInSmallHome(bot.runtime);
+  bot.planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  bot.chat.reply(OPENING);
+  await clockUntil(clock, () => moves(bot.runtime).includes("navigate"), 60_000);
+  // The first objective's step dug the doorway once; it is filled again when that objective ends.
+  assert.deepEqual(moves(bot.runtime), ["raw_action", "raw_action", "raw_action", "raw_action", "navigate"]);
 }));
 
 test("a player's give_item request outside a trade is unchanged, and keeps no relation", onClock(async (clock, t) => {

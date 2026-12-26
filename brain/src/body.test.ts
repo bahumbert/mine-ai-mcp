@@ -32,6 +32,27 @@ test("a whisper is split to a shorter limit, so each line is one /tell command",
   assert.ok(lines.every((line) => line.length <= 233));
 });
 
+test("a place stays whole at the end of the last line, within each kind of line's own limit; an empty line says nothing", async () => {
+  const runtime = new FakeRuntime();
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const place = { x: -29_999_999.5, y: -63.5, z: 29_999_999 };
+  const suffix = " (I am at -30000000 -64 29999999)";
+  await body.say("word ".repeat(60).trim(), undefined, undefined, false, place);
+  assert.equal(runtime.said.length, 2, "300 characters are two lines");
+  assert.ok(runtime.said.every((line) => line.length <= 256) && runtime.said[1]!.endsWith(suffix), runtime.said.join("|"));
+  assert.ok(!runtime.said[0]!.includes("I am at"), "one place, on the last line");
+  // Public, whisper and shout: the longest words that stay one line with the place, then one character more.
+  for (const [limit, to, shout] of [[256, undefined, false], [233, "Tom", false], [249, undefined, true]] as const) {
+    const fits = "a".repeat(limit - suffix.length);
+    const before = runtime.said.length;
+    await body.say(fits, undefined, to, shout, place);
+    await body.say(`${fits}a`, undefined, to, shout, place);
+    assert.deepEqual(runtime.said.slice(before), [`${fits}${suffix}`, fits, `a${suffix}`], String(limit));
+  }
+  await body.say("   ", undefined, undefined, false, place);
+  assert.equal(runtime.said.length, 11);
+});
+
 test("a long reply is sent as two lines in order, and a whisper goes to its player", async () => {
   const runtime = new FakeRuntime();
   const body = new Body(runtime, () => undefined, INSTANT_TYPING);
@@ -159,7 +180,7 @@ test("onAction gets the outcome: a cancelled action says so, a thrown run gives 
   assert.equal(outcomes[1], null);
 });
 
-const NEVER_STARTED: ActOutcome = { status: "cancelled", error: "stopped before it started", code: null, preempted: false };
+const NEVER_STARTED: ActOutcome = { status: "cancelled", error: "stopped before it started", code: null, preempted: false, unsent: true };
 
 test("beforeSubmit is asked before each action, and true sends nothing", async () => {
   const runtime = new FakeRuntime();

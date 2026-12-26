@@ -18,9 +18,14 @@ export interface OpenedPassage {
   readonly cells: readonly BlockPosition[];
 }
 
+/** What `#obstruction` says when another block took the cell: no later run can shut that doorway. */
+const GONE_OBSTRUCTION = "The doorway blocks changed.";
+
 export interface UnrestoredPassage {
   readonly position: BlockPosition;
   readonly observation: string;
+  /** The cell holds another block now: the door will never be shut by a later run. */
+  readonly gone?: true;
 }
 
 /**
@@ -115,6 +120,11 @@ export class OpenedPassages {
 
   isInherited(passage: OpenedPassage): boolean {
     return this.#opened.get(passage.group)?.inherited === true;
+  }
+
+  /** Whether the body stands in a doorway this run opened and still owes a close: one of its cells is `feet`. */
+  holds(feet: BlockPosition): boolean {
+    return [...this.#opened.values()].some((entry) => entry.owed && !entry.inherited && this.#required(entry.passage, [feet]));
   }
 
   /**
@@ -250,7 +260,7 @@ export class OpenedPassages {
     for (const position of passage.cells) {
       const block = this.world.blockAt(position.x, position.y, position.z);
       if (block.kind === "unloaded") return "The doorway is no longer loaded.";
-      if (activationGroupAt(block, position) !== passage.group) return "The doorway blocks changed.";
+      if (activationGroupAt(block, position) !== passage.group) return GONE_OBSTRUCTION;
       if (!block.traits.open) return "The doorway is only partially confirmed open.";
     }
     // Wait until the entire body has cleared the passage, not merely the thin
@@ -344,15 +354,19 @@ export class OpenedPassages {
 
   pending(observed: NavigationObservation): readonly UnrestoredPassage[] {
     this.#refresh(observed);
-    return [...this.#opened.values()].filter((entry) => entry.owed && !entry.inherited).map(({ passage, use }) => ({
-      position: passage.position,
-      observation:
+    return [...this.#opened.values()].filter((entry) => entry.owed && !entry.inherited).map(({ passage, use }) => {
+      const observation =
         use?.opens === false && this.#awaited({ passage, use })
           ? "Closing was issued but has not been confirmed."
           : use?.opens === true && (this.#awaited({ passage, use }) || !this.#answered(passage, true))
           ? "Opening was issued but has not been confirmed."
-          : (this.#obstruction(passage, observed) ?? "The doorway has not been confirmed closed."),
-    }));
+          : (this.#obstruction(passage, observed) ?? "The doorway has not been confirmed closed.");
+      return {
+        position: passage.position,
+        observation,
+        ...(observation === GONE_OBSTRUCTION && { gone: true as const }),
+      };
+    });
   }
 
   /** Reuse the executor's confirmed activation operation for restoration of every door half. */

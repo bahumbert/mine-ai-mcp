@@ -1,0 +1,72 @@
+{
+  "id": "small-home-east-asia",
+  "family": "east-asia",
+  "name": "small east-asia home",
+  "starter": true,
+  "description": "Small home of birch with a dark oak roof.",
+  "palette": {
+    "floor": "cobblestone",
+    "wall": "birch_planks",
+    "roof": "dark_oak_planks",
+    "door": "spruce_door"
+  },
+  "sign": {
+    "x": 3,
+    "y": 1,
+    "z": 0,
+    "facing": "north"
+  },
+  "key": {
+    "g": {
+      "role": "floor"
+    },
+    "w": {
+      "role": "wall"
+    },
+    "r": {
+      "role": "roof"
+    },
+    "D": {
+      "role": "door"
+    },
+    "_": {
+      "role": "air"
+    }
+  },
+  "stages": [
+    {
+      "name": "home",
+      "top": 3
+    }
+  ],
+  "layers": [
+    [
+      ".....",
+      "..g..",
+      ".....",
+      ".....",
+      "....."
+    ],
+    [
+      ".....",
+      ".wDw.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".w.w.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".....",
+      "rrrr.",
+      ".rrr.",
+      "....."
+    ]
+  ]
+}

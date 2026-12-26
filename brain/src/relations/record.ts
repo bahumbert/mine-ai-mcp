@@ -14,8 +14,11 @@ const NO_HITS: Pick<Relation, "lastHurt" | "grudge" | "hitTimes" | "struckAt"> =
 
 /** Someone new: the score starts at the character's first impression. */
 export function newRelation(partner: string, now: number, defaultOpinion: number): Relation {
-  return { partner, score: defaultOpinion, scoredAt: now, ledger: [], requests: [], ...NO_HITS, repeats: NO_REPEATS, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
+  return { partner, score: defaultOpinion, scoredAt: now, ledger: [], requests: [], ...NO_HITS, repeats: NO_REPEATS, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now, talkedAt: null };
 }
+
+/** Whether she knows them: a bot she has talked with. The one definition: every reader asks it, so another interaction is added here. */
+export const acquaintance = (r: Relation | null): boolean => r?.talkedAt != null;
 
 /** The window a payment held for an ended trade counts in, at `now`. */
 export const heldWindow = (now: number, s: Scoring): HeldWindow => ({ now, ms: s.heldMinutes * MINUTE_MS });
@@ -107,8 +110,12 @@ function agreedHandOver(t: Trade, partner: string, progress: GiveProgress | unde
 
 /** Why my due give waits, in brackets; "it is handed over for you" when nothing holds it back. */
 function giveWait(partner: string, progress: GiveProgress | undefined): string {
+  if (progress?.busy !== undefined) return ` (${partner} ${progress.busy}; it is handed over once they are free: go on with your work)`;
   if (progress?.waits === "retake") return " (the hand-over was interrupted; it is tried again shortly)";
-  if (progress?.waits === "partner_away") return ` (the hand-over failed; it is tried again when ${partner} is within ${progress.nearWithin} blocks)`;
+  if (progress?.waits === "partner_away") {
+    const when = progress.nearWithin === null ? `once you see ${partner}` : `when ${partner} is within ${progress.nearWithin} blocks`;
+    return ` (the hand-over failed; it is tried again ${when})`;
+  }
   return " (it is handed over for you)";
 }
 
@@ -129,12 +136,14 @@ function describeHeld(t: Trade, held: readonly ItemCount[], partner: string, now
   return `${partner} handed over ${sideText(held)} for a trade that ended ${agoText(t.endedAt ?? now, now)} (${end}); you handed over ${gave} of your ${sideText(t.give)}, and you have not given their ${sideText(held)} back.`;
 }
 
+/** The items a partner said, each with the count when one was said: `bread x3, coal`. */
+export const saidList = (items: readonly SaidItem[]): string => items.map((s) => (s.count === null ? s.item : `${s.item} x${s.count}`)).join(", ");
+
 function describeSaid(partner: string, has: readonly SaidItem[], needs: readonly SaidItem[], now: number): string[] {
   const out: string[] = [];
-  const list = (items: readonly SaidItem[]) => items.map((s) => (s.count === null ? s.item : `${s.item} x${s.count}`)).join(", ");
   const newest = (items: readonly SaidItem[]) => Math.max(...items.map((s) => s.at));
-  if (has.length > 0) out.push(`${partner} said ${minutesAgo(newest(has), now)} min ago they have ${list(has)}.`);
-  if (needs.length > 0) out.push(`${partner} said ${minutesAgo(newest(needs), now)} min ago they need ${list(needs)}.`);
+  if (has.length > 0) out.push(`${partner} said ${minutesAgo(newest(has), now)} min ago they have ${saidList(has)}.`);
+  if (needs.length > 0) out.push(`${partner} said ${minutesAgo(newest(needs), now)} min ago they need ${saidList(needs)}.`);
   return out;
 }
 
@@ -186,6 +195,7 @@ const tradeSchema = z.object({
   createdAt: z.number(), agreedAt: z.number().nullable(), receivedAt: z.number().nullable().default(null), gaveAt: z.number().nullable(), received: z.array(itemCount),
   endedAt: z.number().nullable(), brokenBy: z.enum(["me", "them"]).nullable(), late: z.boolean(), note: z.string(),
   handedBack: z.array(itemCount).default([]), gaveSome: z.array(itemCount).default([]),
+  pausedMs: z.number().optional(), pausedSince: z.number().nullable().optional(),
 });
 const said = z.object({ item: z.string(), count: z.number().nullable(), at: z.number() });
 const scoreEvent = z.object({
@@ -209,7 +219,7 @@ const MIGRATED_SCORE_PER_FEELING = 30;
 function migrate({ feeling, word, why, ...old }: Omit<z.infer<typeof relationV1>, "v">): Relation {
   const score = Math.max(-100, Math.min(100, feeling * MIGRATED_SCORE_PER_FEELING));
   const earlier = word === "" ? [] : [{ kind: "earlier" as const, delta: 0, why: `${word}: ${why}`, at: old.lastDealt }];
-  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], ...NO_HITS, repeats: NO_REPEATS };
+  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], ...NO_HITS, repeats: NO_REPEATS, talkedAt: null };
 }
 
 const repeatList = z.array(z.number()).default([]);
@@ -217,7 +227,7 @@ const repeatTimes = z.object({ trade_done: repeatList, gift_received: repeatList
 
 const relationV2 = z.object({
   ...relationBase, v: z.literal(2), score: z.number(), scoredAt: z.number(), ledger: z.array(scoreEvent),
-  requests: z.array(openRequest).default([]), lastHurt: z.number().nullable().default(null),
+  requests: z.array(openRequest).default([]), lastHurt: z.number().nullable().default(null), talkedAt: z.number().nullable().default(null),
   grudge: z.number().default(0), hitTimes: z.array(z.number()).default([]), struckAt: z.number().nullable().default(null),
   repeats: repeatTimes.default({ trade_done: [], gift_received: [], order_followed: [], stock_given: [], request_helped: [] }),
 }).transform(({ v: _version, ...relation }): Relation => relation);

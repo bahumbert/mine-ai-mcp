@@ -1,14 +1,21 @@
-// The hand-off routines of a trade, as code (no work-tier call): give my side with `give_item`, or collect theirs from the ground.
+// The hand-off routines of a trade, as code (no work-tier call): give my side with `give_item` (walking to where the partner waits), wait for theirs, or collect it from the ground.
+import { BodyDown } from "../body-down.ts";
+import { type ActOutcome, type Body, MEMORY_TOOLS } from "../body.ts";
 import type { Clock } from "../conversation/socialise.ts";
 import { manhattan } from "../conversation/state.ts";
 import type { Position } from "../runtime-client.ts";
+import { openHomeDoorway } from "../shelter/doorway.ts";
+import { holeWalkField } from "../shelter/resume.ts";
+import { SITUATION_STOP } from "../actions.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { giveTo } from "../skills/give-item.ts";
-import { findPlayer } from "../skills/positions.ts";
+import { distanceBetween, findPlayer, GO_TO_RANGE, isInView, navigateInput } from "../skills/positions.ts";
+import { bodyTaken } from "../skills/step-outcome.ts";
 import { armTimeout } from "../wall-timers.ts";
-import { carriedOf, holdsBack, sideText, spareFor } from "./items.ts";
+import { RETAKE_AFTER_MS } from "./gives.ts";
+import { carriedOf, heldTotal, holdsBack, sideText } from "./items.ts";
 import { fetchFromOwnChests } from "./own-chest-fetch.ts";
-import { type ChestOfPartner, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
+import { type ChestOfPartner, type ChestResult, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
 
 /** How far around itself a collect looks for the partner's items. */
@@ -28,7 +35,8 @@ const AWAIT_POLL_MS = 1_000;
 const REWALK_MOVED = 3;
 export type Handoff =
   | { readonly kind: "give"; readonly tradeId: string; readonly partner: string; readonly items: readonly ItemCount[] }
-  | { readonly kind: "collect"; readonly tradeId: string; readonly items: readonly ItemCount[] }
+  /** `spot`: where an earlier pick-up of theirs was cut; walked back to first. */
+  | { readonly kind: "collect"; readonly tradeId: string; readonly items: readonly ItemCount[]; readonly spot?: Position }
   | { readonly kind: "await"; readonly tradeId: string; readonly partner: string }
   /** Their side, left in my own `chest` while I was out of sight: counted already, only to be taken out. */
   | { readonly kind: "fetch"; readonly tradeId: string; readonly chest: Position; readonly items: readonly ItemCount[] };
@@ -48,17 +56,33 @@ export function describeHandoff(h: Handoff): string {
 }
 
 export interface HandoffEnd {
-  readonly outcome: "done" | "items_gone" | "not_taken" | "busy" | "failed" | "dropped";
+  readonly outcome: "done" | "items_gone" | "not_taken" | "busy" | "not_there" | "failed" | "dropped";
   readonly detail: string;
+  /** A walk to where the partner waits failed: what is true next is said with the detail. */
+  readonly walk?: true;
+  /** A `dropped` the survival reflex made by taking the body: no failed try (`TradeController.handoffCut`). */
+  readonly cut?: true;
 }
 
-/** The controller's reading of a hand-off's result: stopped is dropped (the trade stays due), items gone, not taken and a busy recipient are told apart by the result's reason. */
-export function handoffOutcome(result: SkillResult): HandoffEnd {
+/** How a hand-off's routine ended: a step's result, a failed walk to where the partner waits, or nobody there. */
+export type HandoffResult = SkillResult | { readonly status: "not_there"; readonly detail: string } | { readonly status: "failed"; readonly detail: string; readonly walk: true; readonly reason?: never };
+
+/** The controller's reading of a hand-off's result: stopped is dropped (the trade stays due), and so is a body the reflex took; items gone, not taken and a busy recipient are told apart by the result's reason. */
+export function handoffOutcome(result: HandoffResult): HandoffEnd {
+  if (result.status === "not_there") return { outcome: "not_there", detail: result.detail };
   if (result.status === "stopped") return { outcome: "dropped", detail: "stopped" };
   if (result.status === "done") return { outcome: "done", detail: result.detail };
+  if (result.reason === "body_taken") return { outcome: "dropped", detail: result.detail, cut: true };
+  if ("walk" in result) return { outcome: "failed", detail: result.detail, walk: true };
   if (result.reason === "items_gone" || result.reason === "not_taken") return { outcome: result.reason, detail: result.detail };
   if (result.reason === "recipient_busy") return { outcome: "busy", detail: result.detail };
   return { outcome: "failed", detail: result.detail };
+}
+
+/** How a hand-off that threw ended: failed. A body the supervisor keeps down is no end: it is thrown on, and the work loop retries when it is back. */
+export function thrownEnd(error: unknown): HandoffEnd {
+  if (error instanceof BodyDown) throw error;
+  return { outcome: "failed", detail: error instanceof Error ? error.message : String(error) };
 }
 
 /** Tells the caller how many of an item the partner took, so a retake gives only what is left. */
@@ -71,51 +95,69 @@ export const GIVE_ALLOWANCE_MS = MINUTE_MS;
 export interface GetBack {
   /** The pay-back time left on the trade's clock: the get-back is cut after this long on the wall clock. */
   readonly getBackMs: number;
-  /** Whether the trade is still open (read after the get-back: a trade that ended meanwhile gets nothing tossed). */
+  /** Whether the trade is still open (read after the get-back and beside the partner: a trade that ended meanwhile gets nothing tossed). */
   readonly stillDue: () => boolean;
-  /** Told what the get-back goes for, and when it is over: what it brings is no partner's payment. */
-  readonly fetching?: (items: readonly ItemCount[]) => void;
-  readonly fetched?: () => void;
+  /** Aborted when the trade ends: every walk of the give and the deposit in the partner's chest stop, the toss does not. */
+  readonly closed?: AbortSignal;
 }
 
-/** An item of my side the bag cannot give: `count` as agreed, `lacking` more to get (the count beyond what is spare for the partner: the bag minus what other agreed trades owe). */
+/** An item of my side the bag cannot give: `count` as agreed, `lacking` more to get (until the bag holds it beside all that other agreed trades owe). */
 type Short = ItemCount & { readonly lacking: number };
 
 async function shortOf(context: SkillContext, partner: string, items: readonly ItemCount[]): Promise<Short[]> {
   const { inventory } = await context.runtime.status();
   const owed = context.owed?.() ?? [];
   return items.flatMap(({ item, count }) => {
-    const lacking = count - spareFor(carriedOf(inventory, item), owed, item, partner);
+    const lacking = count + heldTotal(owed, item, partner) - carriedOf(inventory, item);
     return lacking > 0 ? [{ item, count, lacking }] : [];
   });
 }
 
 /**
- * Takes what is short from the bot's own near chests, then runs `get_items` once for the rest (crafts or gathers it, as any
- * fetch), both bounded by the pay-back time left on the wall clock; null when nothing was short afterwards, else the line that
- * says what is still lacking and what the fetch said.
+ * What `run` answered, and how the last action it put on the body ended (a memory note aside), heard through
+ * `body.onAction`; who listened before hears each action too and gets the listener back.
  */
-async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], getBackMs: number): Promise<string | null> {
+async function withLastAction<T>(body: Body, run: () => Promise<T>): Promise<{ readonly value: T; readonly last: ActOutcome | null }> {
+  let last: ActOutcome | null = null;
+  const before = body.onAction;
+  const hear: NonNullable<Body["onAction"]> = (tool, input, ms, outcome) => {
+    if (!MEMORY_TOOLS.has(tool)) last = outcome;
+    before?.(tool, input, ms, outcome);
+  };
+  body.onAction = hear;
+  try {
+    const value = await run();
+    return { value, last };
+  } finally {
+    if (body.onAction === hear) body.onAction = before;
+  }
+}
+
+/**
+ * Takes what is short from the bot's own near chests, then runs `get_items` once for the rest (crafts or gathers it, as any
+ * fetch), both bounded by the pay-back time left on the wall clock; null when nothing was short afterwards, else the failure
+ * that says what is still lacking and what the fetch said: the items are gone, or the reflex had the body at the fetch's last
+ * action and the give is taken again. Each action of it that brings items tells the trades so (`takingOut`).
+ */
+async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], back: GetBack, walksOn: boolean): Promise<SkillResult | null> {
+  const { getBackMs } = back;
+  // The timer is armed for the get-back only: it is cleared when this ends, whatever ended it.
   using timeout = armTimeout(getBackMs);
   const bounded = { ...context, signal: AbortSignal.any([context.signal, timeout.signal]) };
-  await fetchFromOwnChests(bounded, partner, short.map(({ item, lacking }) => ({ item, count: lacking })));
-  const rest = await shortOf(context, partner, short);
-  if (rest.length === 0) return null;
-  const fetched = await runStep({ skill: "get_items", items: rest.map(({ item, lacking }) => ({ item, count: lacking })) }, bounded);
+  const asked = (of: readonly Short[]): ItemCount[] => of.map(({ item, lacking }) => ({ item, count: lacking }));
+  const { value: fetched, last } = await withLastAction(context.body, async () => {
+    await fetchFromOwnChests(bounded, partner, asked(short), walksOn);
+    const rest = await shortOf(context, partner, short);
+    if (rest.length === 0) return null;
+    return bounded.signal.aborted ? { status: "stopped" } : runStep({ skill: "get_items", items: asked(rest) }, bounded);
+  });
+  if (fetched === null) return null;
   const still = await shortOf(context, partner, short);
   if (still.length === 0) return null;
   const said = timeout.signal.aborted ? `the trade's clock ran out after ${Math.round(getBackMs / 1000)} s` : fetched.status === "done" ? `what it fetched is ${holdsBack(context.owed?.() ?? [], still.map((s) => s.item), partner)}` : "detail" in fetched ? fetched.detail : fetched.status;
-  return `I no longer carry ${sideText(still)}; getting it back failed: ${said}`;
-}
-
-/** `getBackShort`, told to the trades as my own fetch while it runs. */
-async function getBackCounted(context: SkillContext, partner: string, short: readonly Short[], back: GetBack): Promise<string | null> {
-  back.fetching?.(short.map(({ item, lacking }) => ({ item, count: lacking })));
-  try {
-    return await getBackShort(context, partner, short, back.getBackMs);
-  } finally {
-    back.fetched?.();
-  }
+  // The clock's own cut of the fetch is no reflex.
+  const cut = !timeout.signal.aborted && last !== null && (bodyTaken(last) || last.code === "HOSTILE_CONTACT");
+  return { status: "failed", detail: `I no longer carry ${sideText(still)}; getting it back failed: ${said}`, reason: cut ? "body_taken" : "items_gone" };
 }
 
 /** How long a toss no packet showed taken, with nothing picked back, waits for the partner's own record to show it. */
@@ -133,6 +175,16 @@ export interface PartnerWitness {
   readonly log?: (line: string) => void;
   /** The clock the wait for its record runs on (monotonic unless a test moves it). */
   readonly clock: Clock;
+  /** For a partner words carry to: my give walks to where it waits. Absent (the chat mod), a partner out of sight is not walked to. */
+  readonly walk?: WalkToWaiter;
+}
+
+/** What my give needs to walk to a partner that waits where it said: only the giver walks (plan 2026-12-24-wild-trade Task 9). */
+export interface WalkToWaiter {
+  /** Where the partner waits: the spot its wait told, else the place of its trade lines; null when neither is held. */
+  readonly spot: () => Position | null;
+  /** Tells the partner I am on my way to it; `spot`: where the walk goes. */
+  readonly onMyWay: (spot: Position) => void;
 }
 
 /** The count of an item the partner's record shows beyond my credit (0 when it holds no such trade). */
@@ -173,32 +225,133 @@ async function partnerShows(context: SkillContext, witness: PartnerWitness | und
   }
 }
 
-async function giveMySide(context: SkillContext, partner: string, items: readonly ItemCount[], credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<SkillResult> {
+/** What cuts a hand-off's drop: any stop of `signal` but a situation's, and `finishing` (shutdown). */
+function dropCut(signal: AbortSignal, finishing: AbortSignal): AbortSignal {
+  const cut = new AbortController();
+  const stop = (): void => { if (signal.reason !== SITUATION_STOP) cut.abort(signal.reason); };
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
+  return AbortSignal.any([cut.signal, finishing]);
+}
+
+const blockText = (at: Position): string => `${Math.floor(at.x)} ${Math.floor(at.z)}`;
+export const sameBlock = (a: Position, b: Position): boolean => Math.floor(a.x) === Math.floor(b.x) && Math.floor(a.y) === Math.floor(b.y) && Math.floor(a.z) === Math.floor(b.z);
+
+/** One walk from `from` to `spot`, cancelled at once when the partner comes into view. */
+function walkTo(context: SkillContext, partner: string, from: Position, spot: Position, signal: AbortSignal): Promise<ActOutcome> {
+  return context.body.act("navigate", { ...navigateInput(spot, GO_TO_RANGE), ...holeWalkField(from, context.shelter?.()) }, `Walk to where ${partner} waits.`, {
+    signal,
+    interruptWhen: () => isInView(context.runtime, partner),
+  });
+}
+
+/** How my give ends when a walk left the partner out of sight and it told no newer spot: a walk cut short drops the hand-off, one that failed fails the give, one that arrived found nobody. */
+function walkEnd(outcome: ActOutcome, partner: string, spot: Position): HandoffResult {
+  // A reflex that takes the body settles the walk cancelled: the give is taken again, no try counted.
+  if (outcome.preempted || bodyTaken(outcome)) return { status: "failed", detail: `the walk to where ${partner} waits was cut: ${outcome.error ?? `navigate ${outcome.status}`}`, reason: "body_taken" };
+  // `partial`: the walk stopped short (a tool lost in a portal), so it says nothing of who is there.
+  if (outcome.status !== "succeeded") return { status: "failed", detail: `could not walk to where ${partner} said they are (${blockText(spot)}): ${outcome.error ?? `navigate ${outcome.status}`}`, walk: true };
+  return { status: "not_there", detail: `${partner} is not where they said (${blockText(spot)})` };
+}
+
+/**
+ * Walks to where the partner waits while it is out of sight, and on to a newer spot it told meanwhile. Null: the give
+ * goes on (the partner is in view, or no spot is held); else how the give ends.
+ */
+async function walkToWaiter(context: SkillContext, partner: string, walk: WalkToWaiter, closed: AbortSignal | undefined): Promise<HandoffResult | null> {
+  const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
+  let last: { readonly spot: Position; readonly outcome: ActOutcome } | null = null;
+  for (;;) {
+    const here = await context.runtime.status();
+    const seen = findPlayer(here, partner);
+    if (context.signal.aborted) return { status: "stopped" };
+    if (closed?.aborted === true) return { status: "failed", detail: "the trade is over: nothing given" };
+    const spot = walk.spot();
+    if (seen?.position != null || spot === null) return null;
+    if (seen === undefined) return { status: "not_there", detail: `${partner} is not in the world now` };
+    if (last !== null && sameBlock(last.spot, spot)) return walkEnd(last.outcome, partner, spot);
+    walk.onMyWay(spot);
+    last = { spot, outcome: await walkTo(context, partner, here.position, spot, signal) };
+  }
+}
+
+/**
+ * How a give ends once its way to the partner missed (`missed`) and the partner's chest was tried: a chest that took
+ * nothing only adds its reason, so what counts a try stays what the way itself counted.
+ */
+function orChest(missed: Extract<HandoffResult, { readonly detail: string }>, chest: ChestResult | "in_view" | null): HandoffResult {
+  if (chest === null || chest === "in_view") return missed;
+  return "tookNothing" in chest ? { ...missed, detail: `${missed.detail}; ${chest.detail}` } : chest;
+}
+
+/** Puts my side into the partner's chest ({@link leaveInChest}); `known`: the chest it named before, for when it names none now. */
+type ByChest = (known?: Position | null) => Promise<ChestResult | "in_view" | null>;
+
+const unlessInView = (chest: ChestResult | "in_view" | null): ChestResult | null => (chest === "in_view" ? null : chest);
+
+/**
+ * How a give to a partner out of sight ends before any toss: the closer of the spot it told and its chest is tried first
+ * (as close: the spot), and the other when that one misses. When both miss it ends as the walk did. Null: toss, also when
+ * the partner came into view on either way.
+ */
+async function walkOrChest(context: SkillContext, partner: string, witness: PartnerWitness | undefined, byChest: ByChest, closed: AbortSignal | undefined): Promise<HandoffResult | null> {
+  const here = await context.runtime.status();
+  const spot = witness?.walk?.spot() ?? null;
+  if (witness?.walk === undefined || spot === null) return unlessInView(await byChest());
+  const chest = findPlayer(here, partner)?.position != null ? null : await witness.chest?.find(here) ?? null;
+  const chestFirst = chest !== null && distanceBetween(here.position, chest) < distanceBetween(here.position, spot);
+  const missed = chestFirst ? await byChest(chest) : null;
+  if (missed === "in_view") return null;
+  if (missed !== null && !("tookNothing" in missed)) return missed;
+  const walked = await walkToWaiter(context, partner, witness.walk, closed);
+  if (walked === null) return missed === null ? unlessInView(await byChest(chest)) : null;
+  if (walked.status !== "not_there" && !("walk" in walked)) return walked;
+  const left = missed ?? await byChest(chest);
+  return left === "in_view" ? null : orChest(walked, left);
+}
+
+/** A give that did not go through: the stop that came while it finished is honoured now that the credit is written (no try counted). */
+const unlessStopped = (context: SkillContext, result: HandoffResult): HandoffResult => (context.signal.aborted ? { status: "stopped" } : result);
+
+async function giveMySide(context: SkillContext, partner: string, items: readonly ItemCount[], finishing: AbortSignal, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<HandoffResult> {
+  // From a toss to its credit (the drop under a situation's stop, the pick-back, the wait for their record) a stop waits: nothing is given twice.
+  const toss: SkillContext = { ...context, signal: finishing };
+  const dropSignal = dropCut(context.signal, finishing);
   // Before a retake fetches or tosses: what the partner's record shows received since the last give ended is not given twice.
   const left = claimShown(items, witness, credit);
   if (left.length === 0) return { status: "done", detail: `gave ${sideText(items)} to ${partner} (their record shows it received)` };
   const short = await shortOf(context, partner, left);
   if (short.length > 0) {
     // Not before the first look: a give that is not short never fetches. Once only, and only while the trade is open.
-    const lacking = back === undefined ? `I no longer carry ${sideText(short)}` : await getBackCounted(context, partner, short, back);
+    const lacking: SkillResult | null = back === undefined ? { status: "failed", detail: `I no longer carry ${sideText(short)}`, reason: "items_gone" } : await getBackShort(context, partner, short, back, (witness?.walk?.spot() ?? null) !== null);
     if (context.signal.aborted) return { status: "stopped" };
-    if (lacking !== null) return { status: "failed", detail: lacking, reason: "items_gone" };
+    if (lacking !== null) return lacking;
   }
-  const byChest = async (due: readonly ItemCount[]): Promise<SkillResult | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, credit);
-  const inChest = await byChest(left);
-  if (inChest !== null) return inChest;
+  // The walks of a hand-off are no skill steps: my small home's closed doorway opens here, as `runStep` would open it.
+  if (await openHomeDoorway(context, { skill: "go_to_player", player: partner }) === "stopped") return { status: "stopped" };
+  const byChest = async (due: readonly ItemCount[], known: Position | null = null): Promise<ChestResult | "in_view" | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, { known, ...(credit !== undefined && { credit }), ...(back?.closed !== undefined && { closed: back.closed }) });
+  const before = await walkOrChest(context, partner, witness, (known) => byChest(left, known), back?.closed);
+  if (before !== null) return before;
   const unconfirmed: ItemCount[] = [];
   let sure = true;
-  for (const { item, count } of left) {
+  for (const [at, { item, count }] of left.entries()) {
+    if (context.signal.aborted) return { status: "stopped" };
     // The partner may end the trade while an item is on its way: the next item stays in the bag.
-    if (back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: nothing ${left[0]?.item === item ? "" : "more "}given` };
+    const over: HandoffResult = { status: "failed", detail: `the trade is over: nothing ${at === 0 ? "" : "more "}given` };
+    if (back?.stillDue() === false) return over;
     const before = shownOf(witness, item);
-    const { result, taken, settled, droppedAt, others } = await giveTo(context, partner, item, count);
+    const { result, taken, settled, droppedAt, others } = await giveTo(context, partner, item, count, { ...back, dropSignal });
     if (result.status !== "done") {
       tellUnreachable(result, witness);
-      // The partner may have walked out of sight while I came: nothing of this item was tossed.
-      const inChestNow = result.status === "failed" ? await byChest(left.slice(left.findIndex((l) => l.item === item))) : null;
-      return inChestNow ?? result;
+      if (droppedAt !== null) {
+        // A cut toss that left the bag short is looked for once. Whatever that finds, the give ends cut, and nothing is
+        // credited from the bag (the reflex builds with trade blocks): their record says what they got.
+        await pickBackCount(toss, partner, item, count, droppedAt);
+        return unlessStopped(context, result);
+      }
+      if (back?.stillDue() === false) return unlessStopped(context, over);
+      // The partner may have walked out of sight while I came: nothing of this item was tossed. A body the reflex holds goes nowhere.
+      return result.status === "failed" && result.reason !== "body_taken" ? orChest(result, await byChest(left.slice(at))) : result;
     }
     const seen = Math.min(count, taken ?? 0);
     // A runtime that names no recipient says nothing; for a player that stays a credit, for a partner of this brain it is a toss to confirm.
@@ -207,17 +360,22 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
       continue;
     }
     // The server sends no packet for every pickup (a partial one into a nearly full inventory): the count seen is no proof of what is left, the pick-back is.
-    const pickBack = await pickBackCount(context, partner, item, count, droppedAt);
-    if (context.signal.aborted || "interrupted" in pickBack) return { status: "stopped" };
-    // A pick-back that did not look properly says nothing about what the partner took: no credit, the give stays due.
-    if ("unknown" in pickBack) return { status: "failed", detail: `could not pick back the ${item} ${partner} may not have taken (${pickBack.unknown})` };
+    const pickBack = await pickBackCount(toss, partner, item, count, droppedAt);
+    // A pick-back that did not look properly says nothing about the unseen rest: only what packets showed taken is credited, the give stays due.
+    if (!("back" in pickBack) || finishing.aborted) {
+      if (seen > 0) credit?.({ item, count: seen });
+      if (finishing.aborted) return { status: "stopped" };
+      return unlessStopped(context, "unknown" in pickBack
+        ? { status: "failed", detail: `could not pick back the ${item} ${partner} may not have taken (${pickBack.unknown})` }
+        : { status: "failed", detail: `the pick-back of the ${item} ${partner} may not have taken was cut`, reason: "body_taken" });
+    }
     const { back: pickedBack } = pickBack;
     if (pickedBack > 0) {
       if (count - pickedBack > 0) credit?.({ item, count: count - pickedBack });
-      return notTaken(partner, { item, count: pickedBack });
+      return unlessStopped(context, notTaken(partner, { item, count: pickedBack }));
     }
     // Nothing came back and no packet showed all taken: a partner of this brain says in its own record, a player is believed.
-    const shown = await partnerShows(context, witness, back, { item, seen, unseen: count - seen, before });
+    const shown = await partnerShows(toss, witness, back, { item, seen, unseen: count - seen, before });
     if (shown === null && (others ?? []).length === 0) {
       witness?.log?.(`trade: ${partner}'s record of the trade cannot be read; the toss of ${item} counts as for a player`);
       credit?.({ item, count });
@@ -228,9 +386,9 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     // No record to read, but someone else was seen to pick the toss up: what the partner was not seen to take is not theirs.
     const got = seen + (shown ?? 0);
     if (got > 0) credit?.({ item, count: got });
-    if (context.signal.aborted) return { status: "stopped" };
-    if (shown !== null && back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: ${partner}'s record shows ${shown} of the ${count - seen} ${item} not seen taken` };
-    if (got < count) return notSeenTaken(partner, { item, count: count - got }, others);
+    if (finishing.aborted) return { status: "stopped" };
+    if (shown !== null && back !== undefined && !back.stillDue()) return unlessStopped(context, { status: "failed", detail: `the trade is over: ${partner}'s record shows ${shown} of the ${count - seen} ${item} not seen taken` });
+    if (got < count) return unlessStopped(context, notSeenTaken(partner, { item, count: count - got }, others));
   }
   const doubt = sure ? "none of it came back" : "the server had not said whether they took it";
   return { status: "done", detail: `gave ${sideText(items)} to ${partner}${unconfirmed.length > 0 ? ` (${sideText(unconfirmed)} not confirmed taken: ${doubt})` : ""}` };
@@ -242,14 +400,14 @@ type PickBack = { readonly back: number } | { readonly unknown: string } | { rea
  * How many of the item the pick-up around the toss spot got back after a toss that was not all seen taken (carried
  * after minus carried before). Nothing seen, or every item seen gone before it got there, means taken (the caller asks the partner's record first when the partner is a character of this brain). Unknown when it
  * could not look (no toss spot, an item it could not reach or had no room for, no evidence); interrupted when the
- * pick-up was refused or cancelled (the body taken by another owner): no give failure.
+ * reflex had the body (`bodyTaken`): no give failure.
  */
 async function pickBackCount(context: SkillContext, partner: string, item: string, left: number, at: Position | null): Promise<PickBack> {
   if (at === null) return { unknown: "the toss result named no spot" };
   const before = carriedOf((await context.runtime.status()).inventory, item);
   const outcome = await context.body.act("pick_up_items", { item, x: at.x, y: at.y, z: at.z, radius: PICK_BACK_RADIUS }, `Pick up the ${item} ${partner} did not take.`, { signal: context.signal });
   if (context.signal.aborted) return { back: 0 };
-  if (outcome.preempted || outcome.status === "refused" || outcome.status === "cancelled") return { interrupted: true };
+  if (outcome.preempted || bodyTaken(outcome)) return { interrupted: true };
   const back = Math.min(left, Math.max(0, carriedOf((await context.runtime.status()).inventory, item) - before));
   if (back > 0 || outcome.status === "succeeded") return { back };
   const fates = sightingOutcomes(outcome.result);
@@ -271,22 +429,48 @@ const notSeenTaken = (partner: string, left: ItemCount, others: readonly string[
 const notTaken = (partner: string, left: ItemCount): SkillResult =>
   ({ status: "failed", detail: `${partner} did not take ${sideText([left])}`, reason: "not_taken" });
 
+/** The context's skills with what my dug doorway gives back also added to `dug`. */
+const noted = (context: SkillContext, dug: ItemCount[]): SkillContext => ({ ...context, dugBack: (items, carried) => { dug.push(...items); context.dugBack?.(items, carried); } });
+
 /**
- * Picks up each item of their side around me. An item counts picked when the pick-up succeeded or the bag holds more of
- * it than before the call (items walked over while a pick-up reported a failure); the others are named in the failure.
+ * Walks back to where an earlier pick-up was cut. Null: the collect goes on (also after a walk that failed: it picks up
+ * from where she stands and says what it finds); else how the collect ends.
  */
-async function collectTheirSide(context: SkillContext, items: readonly ItemCount[]): Promise<SkillResult> {
+async function walkBackToSpot(context: SkillContext, spot: Position): Promise<SkillResult | null> {
+  const from = (await context.runtime.status()).position;
+  const outcome = await context.body.act("navigate", { ...navigateInput(spot, GO_TO_RANGE), ...holeWalkField(from, context.shelter?.()) }, "Walk back to where the pick-up was cut.", { signal: context.signal });
+  if (context.signal.aborted) return { status: "stopped" };
+  if (outcome.preempted || bodyTaken(outcome)) return { status: "failed", detail: `the walk back to the pick-up was cut: ${outcome.error ?? `navigate ${outcome.status}`}`, reason: "body_taken" };
+  return null;
+}
+
+/**
+ * Picks up each item of their side around me, after walking back to `spot` when an earlier pick-up was cut there. An item
+ * counts picked when the pick-up succeeded or the bag holds more of it than before the call (items walked over while a
+ * pick-up reported a failure); the others are named in the failure. What my own dug doorway gives back is none of theirs.
+ */
+async function collectTheirSide(context: SkillContext, items: readonly ItemCount[], spot: Position | undefined): Promise<SkillResult> {
   const picked: ItemCount[] = [];
   const failures: string[] = [];
+  const dug: ItemCount[] = [];
+  const atStart = (await context.runtime.status()).inventory;
+  if (await openHomeDoorway(noted(context, dug), { skill: "recover_items" }) === "stopped") return { status: "stopped" };
+  const walked = spot === undefined ? null : await walkBackToSpot(context, spot);
+  if (walked !== null) return walked;
   for (const wanted of items) {
     const { item } = wanted;
-    const before = carriedOf((await context.runtime.status()).inventory, item);
+    const own = dug.filter((back) => back.item === item).reduce((sum, back) => sum + back.count, 0);
+    // With blocks of my own among them, or after a walk back over the drops, the count runs from before: a drop may reach the bag before this pick-up.
+    const before = own > 0 || spot !== undefined ? carriedOf(atStart, item) + own : carriedOf((await context.runtime.status()).inventory, item);
     const outcome = await context.body.act("pick_up_items", { item, radius: COLLECT_RADIUS }, `Pick up the ${item} the partner of my trade gave me.`, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
     const gained = carriedOf((await context.runtime.status()).inventory, item) - before;
     if (gained > 0) picked.push({ item, count: Math.min(wanted.count, gained) });
-    else if (outcome.status === "succeeded") picked.push(wanted);
-    else failures.push(`${item}: ${outcome.error ?? `pick_up_items ${outcome.status}`}`);
+    // The survival reflex had the body before anything came in: the collect is tried again later, its partner is not at fault.
+    else if (outcome.preempted || bodyTaken(outcome)) return { status: "failed", detail: `the pick-up of ${item} was cut: ${outcome.error ?? `pick_up_items ${outcome.status}`}`, reason: "body_taken" };
+    else if (outcome.status !== "succeeded") failures.push(`${item}: ${outcome.error ?? `pick_up_items ${outcome.status}`}`);
+    else if (own === 0) picked.push(wanted);
+    else failures.push(`${item}: no more came in than my own doorway's blocks`);
   }
   if (failures.length === 0) return { status: "done", detail: `picked up ${sideText(picked)} around me` };
   return { status: "failed", detail: `${picked.length > 0 ? `picked up ${sideText(picked)}, but not ` : "picked up nothing: "}${failures.join("; ")}` };
@@ -300,26 +484,65 @@ export interface AwaitOptions {
   readonly clock: Clock;
   /** The wait ends failed after this long on the clock, whatever else happens. */
   readonly maxMs: number;
-  /** Farther than this from the partner at a look, the wait walks up to them. */
+  /** Farther than this from the partner at a look, the wait walks up to them (not with `tellSpot`). */
   readonly openingDistance: number;
   /** True once when the giver said it cannot reach me where I stand (a partner of this brain): the wait walks to the giver, once. */
   readonly askedToCome?: () => boolean;
+  /** For a partner words carry to: the wait tells it where I stand and stays there, since only the giver walks. */
+  readonly tellSpot?: (at: Position) => void;
+  /** The ms left of the pay-back time once the giver said it is on its way, else null: the wait then lasts that long. */
+  readonly comingMs?: () => number | null;
+  /** Why the partner that owes cannot bring its side now (`is sheltering until day`), else null: the wait then ends, told once, and my work goes on. */
+  readonly partnerBusy?: () => string | null;
+}
+
+const waitText = (ms: number): string => (Number.isInteger(ms / MINUTE_MS) ? `${ms / MINUTE_MS} min` : `${Math.round(ms / 1000)} s`);
+
+/** The spot I told the partner, and when to look again whether I have left it. */
+interface ToldSpot {
+  readonly at: Position;
+  readonly lookAt: number;
 }
 
 /**
- * Waits near a partner who owes their side (they pay first, or I paid first): a look every second until the payment is
- * credited or the bound on the clock. Whenever the partner stands farther than the opening distance at a look, and
- * somewhere new, the wait walks up to them again (a failed walk is no end: the partner may come to hand over).
+ * Tells the partner where I wait, once per retake wait: one that started again since has forgotten it. The spot stays the
+ * one told until I stand {@link REWALK_MOVED} blocks from it (a mob pushed me, a respawn). A status read that fails (a
+ * runtime restarting) is tried at the next look.
+ */
+async function tellWhereIStand(context: SkillContext, tellSpot: (at: Position) => void, clock: Clock, told: ToldSpot | null): Promise<ToldSpot | null> {
+  if (told !== null && clock.now() < told.lookAt) return told;
+  const snapshot = await context.runtime.status().catch(() => null);
+  if (snapshot === null) return told;
+  const at = told === null || manhattan(told.at, snapshot.position) >= REWALK_MOVED ? snapshot.position : told.at;
+  tellSpot(at);
+  return { at, lookAt: clock.now() + RETAKE_AFTER_MS };
+}
+
+/**
+ * Waits for a partner who owes their side (they pay first, or I paid first): a look every second until the payment is
+ * credited or the bound on the clock. A partner words carry to (`tellSpot`) is told where I stand, and I stay there.
+ * Any other partner is walked up to whenever it stands farther than the opening distance at a look, and somewhere new
+ * (a failed walk is no end: the partner may come to hand over).
  */
 export async function awaitTheirSide(context: SkillContext, partner: string, o: AwaitOptions): Promise<SkillResult> {
   const stopped: SkillResult = { status: "stopped" };
-  const deadline = o.clock.now() + o.maxMs;
+  const started = o.clock.now();
+  let deadline = started + o.maxMs;
+  let told: ToldSpot | null = null;
   let walkedTo: Position | null | undefined;
   while (o.stillAwaiting()) {
     if (context.signal.aborted) return stopped;
-    if (o.clock.now() >= deadline) return { status: "failed", detail: `${partner} did not give within ${Number.isInteger(o.maxMs / MINUTE_MS) ? `${o.maxMs / MINUTE_MS} min` : `${Math.round(o.maxMs / 1000)} s`}` };
-    if (o.askedToCome?.() === true) await runStep({ skill: "go_to_player", player: partner }, context);
-    walkedTo = await walkIfFarOrMoved(context, partner, o.openingDistance, walkedTo);
+    const busy = o.partnerBusy?.() ?? null;
+    if (busy !== null) return { status: "done", detail: `${partner} ${busy}: the trade stays and they hand over their side after; go on with your work` };
+    const comingMs = o.comingMs?.() ?? null;
+    if (comingMs !== null) deadline = Math.max(deadline, o.clock.now() + comingMs);
+    if (o.clock.now() >= deadline) return { status: "failed", detail: `${partner} did not give within ${waitText(deadline - started)}` };
+    if (o.tellSpot !== undefined) told = await tellWhereIStand(context, o.tellSpot, o.clock, told);
+    if (o.askedToCome?.() === true) {
+      await runStep({ skill: "go_to_player", player: partner }, context);
+      told = null; // it moved: the new spot is told at the next look
+    }
+    if (o.tellSpot === undefined) walkedTo = await walkIfFarOrMoved(context, partner, o.openingDistance, walkedTo);
     if (!context.signal.aborted) await o.clock.sleep(AWAIT_POLL_MS, context.signal);
   }
   if (context.signal.aborted) return stopped;
@@ -339,8 +562,12 @@ async function walkIfFarOrMoved(context: SkillContext, partner: string, openingD
   return there;
 }
 
-/** Runs one hand-off: a hand-over for each entry of my side (`credit` hears what the partner took), `pick_up_items` around me for each entry of theirs, or a walk to my chest for what they left there. */
-export function runHandoff(context: SkillContext, h: Exclude<Handoff, { kind: "await" }>, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<SkillResult> {
+/**
+ * Runs one hand-off: a hand-over for each entry of my side (`credit` hears what the partner took), `pick_up_items` around
+ * me for each entry of theirs, or a walk to my chest for what they left there. `finishing`: what a toss and its credit run
+ * under; a stop of `context` waits for them.
+ */
+export function runHandoff(context: SkillContext, h: Exclude<Handoff, { kind: "await" }>, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness, finishing: AbortSignal = context.signal): Promise<HandoffResult> {
   if (h.kind === "fetch") return fetchLeft(context, h);
-  return h.kind === "give" ? giveMySide(context, h.partner, h.items, credit, back, witness) : collectTheirSide(context, h.items);
+  return h.kind === "give" ? giveMySide(context, h.partner, h.items, finishing, credit, back, witness) : collectTheirSide(context, h.items, h.spot);
 }

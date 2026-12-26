@@ -10,6 +10,7 @@ import { plotRow } from "../village/village-fixtures.test.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
+import { agreed, BREAD, look, spotAt, tradeOf } from "./trade-pair-fixtures.test.ts";
 import type { ItemCount } from "./types.ts";
 
 type Chest = FakeRuntime["containers"][number];
@@ -33,8 +34,8 @@ function character(name: string, partner: string, board: TradeBoard, bag: ItemCo
   const handoffs: Handoff[] = [];
   const lines: string[] = [];
   const relations = new AgentRelations({
-    persona: { ...testPersona(), username: name }, mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => void handoffs.push(h), isAgent: () => true, lacks: () => [],
-    journal: () => undefined, log: (line) => lines.push(line), board, hearingRange: 32, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, monotonic: () => clock.now,
+    persona: { ...testPersona(), username: name }, mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => void handoffs.push(h), isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
+    journal: () => undefined, log: (line) => lines.push(line), board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, monotonic: () => clock.now,
   });
   const context = (signal = new AbortController().signal): SkillContext => ({ runtime, body: new Body(runtime, () => undefined), signal, self: name });
   const calls = (tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
@@ -92,11 +93,44 @@ test("a side due to a partner out of sight goes into the partner's own chest: bo
   assert.ok(fetch !== undefined, "she goes to her chest");
   const fetched = await ayla.relations.runHandoff(fetch, ayla.context());
   assert.equal(fetched.outcome, "done", fetched.detail);
-  assert.deepEqual(ayla.calls("use_container"), [{ operation: "withdraw", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
+  assert.deepEqual(ayla.calls("use_container"), [{ operation: "inspect", x: 60, y: 64, z: 0 }, { operation: "withdraw", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
   ayla.clock.now += 120_000;
   await ayla.tick();
   assert.equal(fetchOf(ayla.handoffs).length, 1, "fetched once");
   assert.deepEqual(ayla.trade().received, bread, "what she fetched is not counted a second time");
+});
+
+test("a fetch waits while I wait for a partner: a giver walks to the spot I told", async () => {
+  const t = await agreed(); // Theo waits for Ayla's bread
+  const id = tradeOf(t.theo).id;
+  assert.ok(t.theo.handoffs.some((h) => h.kind === "await"), "the wait is on his stack");
+  await t.theo.relations.trades.leftInChest("Theo-Bruno-9", "Bruno", spotAt(-50), BREAD);
+  await look(t.theo);
+  assert.deepEqual(fetchOf(t.theo.handoffs), [], "not while he waits");
+  t.theo.relations.trades.awaitEnded(id, "failed");
+  await look(t.theo);
+  assert.equal(fetchOf(t.theo.handoffs).length, 1, "then he goes to his chest");
+});
+
+test("an offer my own near chest pays for is still payable when the partner accepts it", async () => {
+  const board = new TradeBoard();
+  const finn = character("Finn", "Ayla", board, []);
+  const ayla = character("Ayla", "Finn", board, logs);
+  finn.runtime.containers = [chestAt(10, { usedSlots: 1, items: bread })];
+  await finn.relations.ownStock(finn.runtime.snapshot); // the chest read of the reply that proposes
+  await finn.tick();
+  await finn.relations.trades.onDecision({ action: "propose", give: bread, get: logs, first: "me" }, "Ayla", finn.runtime.snapshot);
+  await ayla.relations.trades.onDecision({ action: "accept", give: logs, get: bread, first: "them" }, "Finn", ayla.runtime.snapshot);
+  await finn.relations.trades.settled();
+  assert.equal(finn.trade().state, "agreed");
+});
+
+test("a deposit a reflex cuts is a give not made: no try counted, nothing credited", async () => {
+  const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+  finn.runtime.failNext.use_container = { error: "preempted by the combat reflex", status: "cancelled" };
+  const end = await run();
+  assert.deepEqual([end.outcome, end.cut], ["dropped", true], end.detail);
+  assert.deepEqual(ayla.trade().received, []);
 });
 
 test("the way back works the same: the trade ends done with the two never meeting again", async () => {
@@ -255,23 +289,143 @@ for (const kind of ["fetch", "give"] as const) {
   });
 }
 
-test("a fetch that was stopped is taken again after the retake wait, three times at the most", async () => {
+type Ayla = ReturnType<typeof character>;
+
+/** Finn's bread lies in Ayla's chest, her own side is given, and her fetch is on her stack. */
+async function fetching(): Promise<Ayla> {
   const { ayla, run } = await walkedOff([chestAt(60)]);
   await run();
   await ayla.tick();
   await handsOver(ayla);
   await ayla.tick();
-  for (const taken of [1, 2]) {
-    ayla.relations.trades.reconcileHandoffs(new Set()); // gone from the agent's stack
-    ayla.clock.now += 29_999;
-    await ayla.tick();
-    assert.equal(fetchOf(ayla.handoffs).length, taken, "not before 30 s");
-    ayla.clock.now += 1;
-    await ayla.tick();
-    assert.equal(fetchOf(ayla.handoffs).length, taken + 1);
+  assert.equal(fetchOf(ayla.handoffs).length, 1);
+  return ayla;
+}
+
+const runFetch = (ayla: Ayla, o: { readonly signal?: AbortSignal; readonly keptBelow?: () => boolean } = {}) =>
+  ayla.relations.runHandoff(fetchOf(ayla.handoffs).at(-1)!, ayla.context(o.signal), o.keptBelow === undefined ? {} : { keptBelow: o.keptBelow });
+
+for (const { how, ends, outcome, taken } of [
+  { how: "the reflex cuts", outcome: "dropped", taken: 5, ends: async (ayla: Ayla) => {
+    ayla.runtime.failNext.use_container = { error: "[HOSTILE_CONTACT] fight response for skeleton at 1,64,0 (6 blocks).", status: "cancelled" };
+    return (await runFetch(ayla)).outcome;
+  } },
+  { how: "a stop ends", outcome: "dropped", taken: 5, ends: async (ayla: Ayla) => {
+    const stop = new AbortController();
+    ayla.runtime.failNext.use_container = { error: "cancelled by caller", status: "cancelled", effect: () => stop.abort() };
+    return (await runFetch(ayla, { signal: stop.signal })).outcome;
+  } },
+  { how: "gone from the agent's stack before it ran", outcome: "dropped", taken: 5, ends: async (ayla: Ayla) => {
+    ayla.relations.trades.reconcileHandoffs(new Set());
+    return "dropped";
+  } },
+  { how: "that finds no way to the chest", outcome: "failed", taken: 3, ends: async (ayla: Ayla) => {
+    ayla.runtime.failNext.use_container = { error: "[CONTAINER_UNREACHABLE] no path" };
+    return (await runFetch(ayla)).outcome;
+  } },
+] as const) {
+  test(`a fetch ${how} is taken again after the retake wait, ${taken === 3 ? "three times at the most" : "with no try counted"}`, async () => {
+    const ayla = await fetching();
+    for (let n = 1; n < 5; n += 1) {
+      assert.equal(await ends(ayla), outcome);
+      ayla.clock.now += 29_999;
+      await ayla.tick();
+      assert.equal(fetchOf(ayla.handoffs).length, Math.min(n, taken), "not before 30 s");
+      ayla.clock.now += 1;
+      await ayla.tick();
+      assert.equal(fetchOf(ayla.handoffs).length, Math.min(n + 1, taken));
+    }
+  });
+}
+
+for (const { how, ends, outcome, taken } of [
+  { how: "cut before it took any", outcome: "dropped", taken: 0, ends: { error: "preempted by the combat reflex", status: "cancelled" } },
+  { how: "that finds no way", outcome: "failed", taken: 0, ends: { error: "[CONTAINER_UNREACHABLE] no path" } },
+  { how: "cut after 2 of 8", outcome: "done", taken: 2, ends: { error: "preempted by the combat reflex", status: "cancelled" } },
+] as const) {
+  for (const when of ["on the way to the chest", "at the chest"] as const) {
+    if (taken > 0 && when === "on the way to the chest") continue;
+    test(`3 more bread handed to her during a fetch ${how}, ${when}: they are not what came out of the chest`, async () => {
+      const ayla = await fetching();
+      ayla.runtime.containers = [chestAt(60, { items: bread })];
+      const cut = { ...ends, effect: () => {
+        ayla.runtime.addItem("bread", 3 + taken);
+        ayla.runtime.containers = [chestAt(60, { items: [{ item: "bread", count: 8 - taken }] })];
+      } };
+      const submit = ayla.runtime.submit.bind(ayla.runtime);
+      ayla.runtime.submit = async (tool, input) => {
+        if (input.operation === (when === "at the chest" ? "withdraw" : "inspect")) ayla.runtime.failNext.use_container = cut;
+        return submit(tool, input);
+      };
+      const end = await runFetch(ayla);
+      assert.equal(end.outcome, outcome, end.detail);
+      if (taken > 0) assert.match(end.detail, /^took 2 bread from the container/u);
+    });
   }
-  ayla.relations.trades.reconcileHandoffs(new Set());
+}
+
+test("a fetch cut every time is given up once the pay-back time since the deposit was told has run: the bread stays in her chest", async () => {
+  const ayla = await fetching();
+  const minutes = testPersona().settings.relations.payBackMinutes;
+  let runs = 0;
+  for (; fetchOf(ayla.handoffs).length > runs && runs < 100; runs += 1) {
+    ayla.runtime.failNext.use_container = { error: "preempted by the combat reflex", status: "cancelled" };
+    assert.equal((await runFetch(ayla)).outcome, "dropped");
+    ayla.clock.now += 30_000;
+    await ayla.tick();
+  }
+  assert.equal(runs, minutes * 2 + 1, "every 30 s, the last one at the end of that time");
+  assert.deepEqual(ayla.lines.filter((line) => /gave up/u.test(line)), ["trade: gave up fetching 8 bread left in my chest at 60 64 0: they stay there"]);
+  assert.equal(ayla.relations.trades.busy(), false);
+});
+
+test("a fetch whose bag cannot be read after the withdrawal is done all the same: the chest said what it gave", async () => {
+  const ayla = await fetching();
+  const moves = ayla.runtime.succeedEffects.use_container!;
+  ayla.runtime.succeedEffects.use_container = (input) => {
+    moves(input);
+    ayla.runtime.status = async () => { throw new Error("socket closed"); };
+  };
+  assert.equal((await runFetch(ayla)).outcome, "done");
+});
+
+test("a fetch stopped once the items came out is done: taken again it would take her own from the chest", async () => {
+  const ayla = await fetching();
+  const stop = new AbortController();
+  const moves = ayla.runtime.succeedEffects.use_container!;
+  ayla.runtime.succeedEffects.use_container = (input) => { moves(input); stop.abort(); };
+  assert.equal((await runFetch(ayla, { signal: stop.signal })).outcome, "done");
   ayla.clock.now += 60_000;
   await ayla.tick();
-  assert.equal(fetchOf(ayla.handoffs).length, 3, "then the items stay in her chest");
+  assert.equal(fetchOf(ayla.handoffs).length, 1);
+});
+
+test("a fetch the body goes down under stays the running one, for the work loop to run again; any other error is a failed try", async () => {
+  const ayla = await fetching();
+  const status = ayla.runtime.status.bind(ayla.runtime);
+  const throwsOnce = (error: Error) => { ayla.runtime.status = async () => { ayla.runtime.status = status; throw error; }; };
+  throwsOnce(new BodyDown({ at: new Date(0).toISOString(), attempt: 1, of: 6 }, new Error("[RUNTIME_UNRESPONSIVE] no heartbeat")));
+  await assert.rejects(runFetch(ayla), BodyDown);
+  ayla.clock.now += 120_000;
+  await ayla.tick();
+  assert.equal(fetchOf(ayla.handoffs).length, 1);
+  throwsOnce(new Error("socket closed"));
+  assert.deepEqual(await runFetch(ayla), { outcome: "failed", detail: "socket closed" });
+  ayla.clock.now += 30_000;
+  await ayla.tick();
+  assert.equal(fetchOf(ayla.handoffs).length, 2);
+});
+
+test("a fetch kept below a situation stays the running one until the stack lets it go", async () => {
+  const ayla = await fetching();
+  ayla.runtime.failNext.use_container = { error: "cancelled by caller", status: "cancelled" };
+  assert.equal((await runFetch(ayla, { keptBelow: () => true })).outcome, "dropped");
+  ayla.clock.now += 120_000;
+  await ayla.tick();
+  assert.equal(fetchOf(ayla.handoffs).length, 1, "not asked for a second time while it is kept");
+  ayla.relations.trades.reconcileHandoffs(new Set()); // a player's stop cleared the stack
+  ayla.clock.now += 30_000;
+  await ayla.tick();
+  assert.equal(fetchOf(ayla.handoffs).length, 2, "then it is asked for again");
+  assert.equal((await runFetch(ayla)).outcome, "done");
 });

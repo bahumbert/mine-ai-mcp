@@ -37,16 +37,25 @@ function describeTalk(talk: PastTalk): string {
   return `${talk.minutesAgo} min ago about ${talk.topic === "" ? "nothing in particular" : talk.topic}: ${talk.gist === "" ? "(no gist)" : talk.gist}`;
 }
 
+/** A trade intent's offer clause; none when there is nothing to offer (only needs and a house's blocks carried). */
+function offerClause(offer: readonly { readonly item: string; readonly count: number }[]): string {
+  return offer.length === 0 ? "" : `, offer some of ${offer.map((o) => `${o.count} ${o.item}`).join(", ")}`;
+}
+
 /** What a routine came to trade, told to the opening and to the talk's replies. With nothing to ask for, the partner said it needs what the bot carries. */
 function intentText(partner: string, { want, offer, terms }: NonNullable<OpeningInput["intent"]>, ask: string): string {
   if (terms !== undefined) return `You came to propose a swap to ${partner}, as you were asked to: you give ${sideText(terms.give)}, you get ${sideText(terms.get)}. Say what you give and what you want for it.`;
   if (want.length === 0) return `You came to offer ${partner} your ${offer.map((o) => o.item).join(", ")}: they said they need it; say what you would want for it.`;
-  return `You came to trade: ${ask}, offer some of ${offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`;
+  return `You came to trade: ${ask}${offerClause(offer)}; say what you would give.`;
 }
 
 export function describeOpening(input: OpeningInput, localizedChat?: LocalizedChat): string {
+  // Out of sight and not called over: a partner words carry to (a bot, on a server with no chat distance).
+  const unseen = !input.calling && input.near.every((near) => near.distance === null);
+  const heading = input.calling ? "You want to call over" : unseen ? "You want to talk to" : "Near you";
   const parts = [
-    `${input.calling ? "You want to call over" : "Near you"}:\n${input.near.map(describeNearby).join("\n")}`,
+    `${heading}:\n${input.near.map(describeNearby).join("\n")}`,
+    ...(unseen ? ["You cannot see them; your line still reaches them."] : []),
     `You are doing: ${input.activity}.`,
     ...(input.lately.length === 0 ? [] : [`Lately:\n${input.lately.slice(-3).map((line) => `- ${line}`).join("\n")}`]),
     ...(input.relations === undefined || input.relations.length === 0 ? [] : [`What you know of them:\n${input.relations.map((line) => `- ${line}`).join("\n")}`]),
@@ -54,7 +63,7 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
     ...(input.said === undefined || input.said.length === 0 ? [] : [`Said so far:\n${input.said.map((line) => `- ${line.speaker}: ${JSON.stringify(line.text)}`).join("\n")}`]),
     ...(input.village === undefined ? [] : [input.village.facts]),
-    input.called === true ? "You called them over and they have come." : input.kind === "social" ? "You chose to go and talk with them." : "You meet them while you work.",
+    input.called === true ? "You called them over and they have come." : input.kind === "social" ? (unseen || input.fromHere === true ? "You chose to talk with them." : "You chose to go and talk with them.") : "You meet them while you work.",
     ...(input.intent === undefined ? [] : [intentText("them", input.intent, `ask for ${input.intent.want.join(", ")}`)]),
   ];
   return parts.join("\n\n");

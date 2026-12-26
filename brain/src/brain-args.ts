@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { chatSlotsRefusal } from "./model-lanes.ts";
 import type { Persona } from "./persona.ts";
 
-/** A `--chat-slots` or `MODEL_CHAT_SLOTS` text as a number, or the reason it cannot be kept for chat. */
+/** A `--chat-slots` or `MODEL_CHAT_SLOTS` text as a number, or the reason it cannot be the bot chat cap. */
 function chatSlotsOf(text: string, slots: number | null): { readonly value: number } | { readonly refusal: string } {
   if (!/^\d+$/u.test(text.trim())) return { refusal: `"${text}" is not a whole number from 0` };
   const value = Number(text);
@@ -13,10 +13,10 @@ function chatSlotsOf(text: string, slots: number | null): { readonly value: numb
 }
 
 /**
- * How many model slots are kept for replies to a person's line (spec 2026-11-18 D1): 1 when the slots are known and at
- * least 2 (one slot cannot be kept back), else 0. The flag out of range refuses to start (`[BAD_CHAT_SLOTS]`); the env
- * value out of range is logged and the default used, so one global `.env.defaults` line never stops a one-slot or a
- * remote-provider run.
+ * The most model slots bot chat may hold at once (spec 2026-12-23-chat-lane D1; a person's line is not capped): 1 when
+ * the slots are known and at least 2 (one slot cannot be capped), else 0. The flag out of range refuses to start
+ * (`[BAD_CHAT_SLOTS]`); the env value out of range is logged and the default used, so one global `.env.defaults` line
+ * never stops a one-slot or a remote-provider run.
  */
 export function chatSlotsFor(slots: number | null, flag: string | undefined, envValue: string | undefined, log: (line: string) => void): number {
   const fallback = slots !== null && slots >= 2 ? 1 : 0;
@@ -28,7 +28,7 @@ export function chatSlotsFor(slots: number | null, flag: string | undefined, env
   if (envValue === undefined || envValue === "") return fallback;
   const read = chatSlotsOf(envValue, slots);
   if ("refusal" in read) {
-    log(`MODEL_CHAT_SLOTS=${envValue} ignored: ${read.refusal}; ${fallback} kept for chat`);
+    log(`MODEL_CHAT_SLOTS=${envValue} ignored: ${read.refusal}; bot chat at most ${fallback}`);
     return fallback;
   }
   return read.value;

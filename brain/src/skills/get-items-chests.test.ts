@@ -600,16 +600,18 @@ test("the note of a lent chest beyond the range gives what the grant still allow
 
 test("a partial withdraw the runtime cuts short with a kept code says what it took, then the runtime's own error: no `stopped short`, no `could not take`", async () => {
   const cases = [
-    // More than the grant allowed (5 taken of 3): the grant is used up, and the bot's inventory gained the 5.
-    { error: useContainerOutcomes.overGrant(5, "bread", 3, "Ayla", useContainerOutcomes.overGrantBecause.inventoryGain), gained: 5, spent: 3 },
-    { error: useContainerOutcomes.windowClosed("2 bread", true), gained: 2, spent: 2 },
+    // More than the grant allowed (5 taken of 3): the grant is used up, and the bot's inventory gained the 5. The took clause
+    // counts the 3 the stop asked for: a chest is never said to give more than was asked of it (`given`, chest-stock.ts), and
+    // the runtime's own error after it says the 5.
+    { error: useContainerOutcomes.overGrant(5, "bread", 3, "Ayla", useContainerOutcomes.overGrantBecause.inventoryGain), gained: 5, spent: 3, took: 3 },
+    { error: useContainerOutcomes.windowClosed("2 bread", true), gained: 2, spent: 2, took: 2 },
   ];
-  for (const { error, gained, spent } of cases) {
+  for (const { error, gained, spent, took } of cases) {
     const runtime = chestRuntime([]);
     runtime.chestGrantRows = [GRANT("bread", 3)];
     runtime.failNext.use_container = { error, status: "partial", effect: () => { runtime.addItem("bread", gained); spendGrant(runtime, "bread", spent); } };
     const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy([place(100, 74)]) }));
-    assert.match(detailOf(result), new RegExp(`^took ${gained} bread from the chest at x=100 y=64 z=0 lent by "Ayla"; the chest at x=100 y=64 z=0: `, "u"), detailOf(result));
+    assert.match(detailOf(result), new RegExp(`^took ${took} bread from the chest at x=100 y=64 z=0 lent by "Ayla"; the chest at x=100 y=64 z=0: `, "u"), detailOf(result));
     assert.ok(detailOf(result).includes(error), detailOf(result));
     assert.doesNotMatch(detailOf(result), /stopped short|could not take/u);
   }

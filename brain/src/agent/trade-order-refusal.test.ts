@@ -28,7 +28,7 @@ test("a yes the roll turns down is sent back and the no is spoken: the model is 
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You don't feel like doing what Theo asks right now \(you rate them -8\)\./u);
   assert.match(chat.requests[0]?.[1]?.content ?? "", /A stop is still "stop"\./u, "the line leaves a stop alone");
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /"act" is not open to you: you don't feel like doing what Theo asks right now/u);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /you do not follow Theo's orders now, so "act" and "later" would start nothing/u);
   assert.deepEqual([takenObjectives(events), runtime.said, chatRows(events).map((row) => row.unspoken)], [[], ["No, not today."], [undefined]]);
 });
 
@@ -182,7 +182,7 @@ test("three identical orders from a refused speaker: one roll, three 'not taken'
   planner.reply({ objective: "collect 16 oak_log" });
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
   await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "collect_block"));
-  chat.reply(...Array<typeof GIVE_ORDER>(6).fill(GIVE_ORDER));
+  chat.reply(...Array<typeof GIVE_ORDER>(6).fill(GIVE_ORDER)); // each line's yes goes back once
   for (let i = 0; i < 3; i++) await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.equal(logs.filter((line) => line.startsWith("not taken: Theo rated -8")).length, 3);
   assert.equal(rolled.count, 1, "repeating the request does not roll again");
@@ -203,6 +203,7 @@ test("a later order refused by the roll is not queued behind the order being wor
   const later = { say: "Later.", route: "later", request: "give Theo 5 bread" };
   chat.reply(later, later);
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
+  assert.equal(chat.requests.length, 3, "Theo's line was answered");
   assert.deepEqual(takenObjectives(events), ["Steve: collect 16 oak_log"]);
   assert.ok(!events.some((event) => event.kind === "objective" && event.event === "queued"), "not queued either");
 }));

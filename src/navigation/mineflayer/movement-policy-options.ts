@@ -1,6 +1,9 @@
 // The options a caller gives the production movement policy, and the packed cell keys they may read.
 import type { BlockObservation, BlockPosition } from "../world/world.js";
 
+/** What a route may bridge with beyond the policy's list: `true` common stock, `"with_logs"` also a carried log as its last step. */
+export type ScaffoldFallback = boolean | "with_logs";
+
 /** Packed cell keys read through `has` only; a `ReadonlySet<number>` is one. */
 export interface CellKeys {
   has(key: number): boolean;
@@ -12,8 +15,11 @@ export interface MineflayerMovementPolicyOptions {
   /** Item to the count the route keeps back of it: placed only while more are carried (a name in `protectedScaffoldNames` wins). */
   readonly reservedScaffoldCounts?: ReadonlyMap<string, number>;
   readonly scaffolding?: boolean;
-  /** Also bridge with a common block the bot carries when it has none of the policy's scaffold blocks (`fallbackScaffoldItem`). */
-  readonly scaffoldFallback?: boolean;
+  /**
+   * Also bridge with a common block the bot carries when it has none of the policy's scaffold blocks (`fallbackScaffoldItem`);
+   * `"with_logs"`: and, after that, with a carried log as the last step (`logScaffoldItem`).
+   */
+  readonly scaffoldFallback?: ScaffoldFallback;
   /** Additional route cost per placed block. Standard navigation uses 20. */
   readonly placementPenalty?: number;
   readonly allowDigging?: boolean;

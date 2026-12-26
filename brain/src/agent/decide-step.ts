@@ -140,11 +140,14 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
-    const input = { persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), ...await chestInput(host, work, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) };
+    const tradeHint = work.hint === null ? undefined : { names: work.hint.names, next: work.hint.next };
+    const input = { persona, objective: work.objective, tradeHint, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), ...await chestInput(host, work, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) };
     const decision = await mind.next(input, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();
+    // Only the very next answer after a step hint may read a walk as its trade.
+    if (work.hint !== null) work.hint.next = false;
     // Told once: a situation event leaves it out of the call, and it waits for the next one without.
     if (input.claimNews !== undefined && input.situation === undefined) host.villageMove?.claimVotes?.told(input.claimNews);
     work.badReplies = 0;

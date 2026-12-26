@@ -1,6 +1,6 @@
 /** What a `navigate` request's `keep_items` (blocks kept by name) and `reserve_items` (blocks kept by count) change in the route's scaffold. */
 import type { Bot } from "mineflayer";
-import { fallbackScaffoldItem, preferredScaffoldItem } from "../../navigation/mineflayer/movement-policy.js";
+import { fallbackScaffoldItem, logScaffoldItem, preferredScaffoldItem } from "../../navigation/mineflayer/movement-policy.js";
 import type { NavigateRequest } from "./contract.js";
 
 // The movements never place a kept block and place a reserved one only above its count; the fallback scaffold follows
@@ -26,4 +26,15 @@ export function scaffoldFallbackFor(bot: Bot, request: NavigateRequest) {
   if (!request.scaffold) return null;
   const kept = new Set(request.keepItems);
   return preferredScaffoldItem(bot, kept, request.reserveItems) === null ? fallbackScaffoldItem(bot, kept, request.reserveItems) : null;
+}
+
+/**
+ * The carried log a held walk steps on as its last step: none unless the request allows scaffold and neither a block of
+ * the policy's list nor common stock is left to place (the same set aside); then the log carried the most of, or null.
+ */
+export function logsStepFor(bot: Bot, request: NavigateRequest) {
+  if (!request.scaffold) return null;
+  const kept = new Set(request.keepItems);
+  if (preferredScaffoldItem(bot, kept, request.reserveItems) !== null || fallbackScaffoldItem(bot, kept, request.reserveItems) !== null) return null;
+  return logScaffoldItem(bot, kept, request.reserveItems);
 }

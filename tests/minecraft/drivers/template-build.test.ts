@@ -9,12 +9,13 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadScenario } from "mine-labs";
+import type { WorldCell } from "#brain/building/blueprint.ts";
 import { planTemplate } from "#brain/building/plan.ts";
-import { TEMPLATES, templateFor } from "#brain/building/templates.ts";
+import { nonStarters, TEMPLATES, templateFor } from "#brain/building/templates.ts";
 import { ZERO_ARENA, arenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "#src/survival/policy/contract.ts";
-import { buildInput, flaggedStages, partInputs, scaffoldCarriedMismatch, scaffoldListKeepingBill, stageOfCutCall, templateBuildParams } from "./template-build.ts";
+import { buildInput, doorStandingProblem, flaggedStages, handDoorCell, partInputs, scaffoldCarriedMismatch, scaffoldListKeepingBill, stageOfCutCall, templateBuildParams } from "./template-build.ts";
 
 // check-reads: tests/minecraft/scenarios/build/*.yaml, brain/building-templates/*.json
 const BUILD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "../scenarios/build");
@@ -78,7 +79,7 @@ const CLASSIC_WITH_SCENARIO = ["medieval-small", "japanese-medium"];
 
 test("every regional template and two classic ones have a template-builds scenario", () => {
   const covered = new Set(files.filter((name) => name.startsWith("template-builds-")).map((name) => name.slice("template-builds-".length, -".yaml".length)));
-  assert.deepEqual([...TEMPLATES.values()].filter((template) => template.classic === undefined && !covered.has(template.id)).map((template) => template.id), []);
+  assert.deepEqual(nonStarters(TEMPLATES).filter((template) => template.classic === undefined && !covered.has(template.id)).map((template) => template.id), []);
   assert.deepEqual(CLASSIC_WITH_SCENARIO.filter((id) => !covered.has(id)), []);
 });
 
@@ -226,4 +227,23 @@ test("with the house's protected region every call of both passes sends keep_reg
   const keeping = calls.find((call) => call.keep.length > 0)!;
   const sent: Record<string, unknown> = buildInput(keeping, false);
   assert.deepEqual(sent.keep, keeping.keep);
+});
+
+// The first-stage door check (plan 2026-12-24-door-first Task 3): a hand door stands once the first stage's last call is sent.
+test("a template whose door a hand opens has that door cell for the first-stage check; an iron door has none (it is placed last)", () => {
+  const hand = planTemplate(templateFor("medieval-small")!, { door: DOOR, facing: "north" });
+  const door = handDoorCell(hand);
+  assert.ok(door, "the hand door of the template is checked (else this test checks nothing)");
+  assert.equal(door.role, "door");
+  assert.equal(door.block.endsWith("_door"), true);
+  assert.deepEqual({ x: door.x, y: door.y, z: door.z }, DOOR, "the check reads the door's lower cell");
+  const iron = planTemplate(templateFor("medieval-small")!, { door: DOOR, facing: "north" }, { door: "iron_door" });
+  assert.equal(handDoorCell(iron), undefined, "no hand opens an iron door: nothing is read at stage 1");
+});
+
+test("a door that does not stand is named [DOOR_NOT_STANDING] with its cell, what it holds and what the plan asks; a standing door has no problem", () => {
+  const door: WorldCell = { x: 0, y: -59, z: 6, block: "oak_door", role: "door" };
+  assert.equal(doorStandingProblem(door, "oak_door"), undefined);
+  assert.match(doorStandingProblem(door, "air") ?? "", /^\[DOOR_NOT_STANDING\] 0,-59,6 holds air, wants oak_door/u);
+  assert.match(doorStandingProblem(door, undefined) ?? "", /^\[DOOR_NOT_STANDING\] 0,-59,6 holds unloaded, wants oak_door/u);
 });

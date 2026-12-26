@@ -13,6 +13,7 @@ import type { ScenarioContext } from "../scenario.ts";
 import { observeDeaths } from "./deaths.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
 import { flightEvents, setFlightPolicy, waitForNavigationStart } from "./evade-flight-policy.ts";
+import { giveEffect } from "./fixture-effect.ts";
 import { attributeCommand, createMeasureReader } from "../contract/checks/combat-data-measure.ts";
 import { SERVER_ANSWER_TICKS } from "../../../src/world/world-age.ts";
 import type { Entity } from "prismarine-entity";
@@ -193,11 +194,8 @@ async function waitResumeUntil(context: ScenarioContext, until: () => boolean): 
 }
 
 async function prepareResume(context: ScenarioContext): Promise<number> {
-  const { bot } = context;
   context.signal?.throwIfAborted();
-  bot.chat(`/effect give ${bot.username} minecraft:resistance 180 3 true`);
-  await waitResumeUntil(context, () => Object.values(bot.entity.effects).some(effect =>
-    bot.registry.effects[effect.id]?.name?.toLowerCase() === "resistance" && effect.amplifier === 3));
+  await giveEffect(context, "resistance", 3);
   await setFlightPolicy(context);
   const status = await context.call("view_status", {});
   const range = status.survivalPolicy?.effective.combat.evade_safe_range;

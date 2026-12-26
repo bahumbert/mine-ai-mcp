@@ -225,7 +225,7 @@ test("every character may wait, whatever its own list says, and its work prompt 
 test("conversation settings default", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {
-    sociability: 0.3, checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20,
+    sociability: 0.15, checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20,
     silenceSeconds: 60, groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
   };
   assert.deepEqual(personaSchema.parse(base).settings.conversation, defaults);

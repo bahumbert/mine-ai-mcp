@@ -245,10 +245,10 @@ test("settlement and a throwing cancellation release the packet and tick observe
 /** The lane of the claim tests: arena-local cells move by (64, 0, 512). */
 const LANE = arenaFrame({ x: 64, z: 512 });
 /** Tom's house of `claim-of-another.yaml`, its sign at arena 1 -60 -1 (lane 65 -60 511). */
-const CLAIM_STEP = { check: "claim", sign: { x: 1, y: -60, z: -1 }, owner: "Tom", kind: "structure", min: { x: -2, y: -61, z: 0 }, max: { x: 2, y: -57, z: 4 } };
+const CLAIM_STEP = { check: "claim", sign: { x: 1, y: -60, z: -1 }, owner: "Tom", kind: "structure", min: { x: -4, y: -64, z: -4 }, max: { x: 4, y: -50, z: 4 } };
 type ClaimRow = { owner?: string; kind?: string; pending?: number; min?: number[]; max?: number[]; sign?: number[] };
 /** One row of `signClaimsQuery` as query_bot_data answers it, in lane cells; the fields not given are the house's. */
-function claimRow({ owner = "Tom", kind = "structure", pending = 0, min = [62, -61, 512], max = [66, -57, 516], sign = [65, -60, 511] }: ClaimRow = {}) {
+function claimRow({ owner = "Tom", kind = "structure", pending = 0, min = [60, -64, 508], max = [68, -50, 516], sign = [65, -60, 511] }: ClaimRow = {}) {
   return [owner, kind, pending, "overworld", ...min, ...max, ...sign, JSON.stringify([owner, "keep out", "", ""])];
 }
 const rowsAnswer = (rows: unknown[][]) => answer("query_bot_data", { status: "succeeded", query: { columns: [], rows, returnedRows: rows.length, truncated: false } });
@@ -301,8 +301,8 @@ const WRONG_CLAIMS: [string, ClaimRow, string][] = [
   ["owner", { owner: "Ann" }, 'owner "Ann", wants "Tom"'],
   ["kind", { kind: "area" }, "kind area, wants structure"],
   ["pending", { pending: 1 }, "pending"],
-  ["box min", { min: [62, -61, 513] }, "box 62 -61 513 .. 66 -57 516, wants 62 -61 512 .. 66 -57 516"],
-  ["box max", { max: [66, -56, 516] }, "box 62 -61 512 .. 66 -56 516, wants 62 -61 512 .. 66 -57 516"],
+  ["box min", { min: [60, -64, 509] }, "box 60 -64 509 .. 68 -50 516, wants 60 -64 508 .. 68 -50 516"],
+  ["box max", { max: [68, -49, 516] }, "box 60 -64 508 .. 68 -49 516, wants 60 -64 508 .. 68 -50 516"],
 ];
 for (const [name, row, problem] of WRONG_CLAIMS) test(`claim names a wrong ${name}`, async () => {
   const { outcome, reads } = await runClaimSteps([CLAIM_STEP], () => [claimRow(row)]);

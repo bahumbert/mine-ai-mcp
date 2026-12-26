@@ -5,6 +5,7 @@ import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 import { snapshotEntityIds } from "../../../world/item-pickup.js";
 import { packKey, type BlockPosition } from "../../index.js";
 import { build, BuildProgress, type BuildRequest, type BuildResult, type PlacedScaffold } from "./build-process.js";
+import { routeDigRecorder } from "./route-digs.js";
 import { pickUpScaffoldDrops } from "./scaffold-drops.js";
 
 /** Rounds of scaffold takedown: the highest block first, and a round's own pillars are taken down in the next (live count unmeasured: a pillar is a few blocks). */
@@ -16,17 +17,24 @@ const keyOf = (position: BlockPosition) => packKey(position.x, position.y, posit
 const standsStill = (bot: Bot, placed: PlacedScaffold): boolean => bot.blockAt(asVec3(placed.position))?.stateId === placed.stateId;
 
 /**
- * One round's digs: the build's own loop with `before` as air; what its routes placed to reach them goes into `known`
- * as it is placed, abort or not: a caller's view of the request's scaffold (`keep_region`'s box keeps all but it) must
- * let the round's own routes dig down through the pillar they just put up.
+ * One round's digs: the build's own loop with `before` as air; what its routes placed to reach them goes into the
+ * request's `scaffold` as it is placed, abort or not: a caller's view of it (`keep_region`'s box keeps all but it) must
+ * let the round's own routes dig down through the pillar they just put up. A cell a route digs on the way is a hole of
+ * the build like any other, kept in `routeDigs` for the refill.
  */
-async function digRound(bot: Bot, request: BuildRequest, before: readonly PlacedScaffold[], known: Map<number, PlacedScaffold>): Promise<void> {
+async function digRound(bot: Bot, request: BuildRequest, before: readonly PlacedScaffold[], progress: BuildProgress): Promise<void> {
   const takedown = new BuildProgress();
+  const record = routeDigRecorder(progress.routeDigs, request.cells, progress.scaffold);
   const route: BuildRequest["route"] = (options) => request.route({
     ...options,
+    // The loop's own first: its walk watch counts a route's dig as progress.
+    onBreakConfirmed: (cell, stateId) => {
+      options.onBreakConfirmed?.(cell, stateId);
+      record(cell, stateId);
+    },
     onPlacement: (placed) => {
       options.onPlacement?.(placed);
-      known.set(keyOf(placed.position), placed);
+      progress.scaffold.set(keyOf(placed.position), placed);
     },
   });
   try {
@@ -58,6 +66,8 @@ export async function takeScaffoldDown(
   request: BuildRequest,
   built: BuildResult,
   progress: BuildProgress,
+  /** Cells a dropped item is left lying in: the walk to it would go into them. */
+  leaveDrop: (position: BlockPosition) => boolean = () => false,
 ): Promise<BuildResult> {
   if (progress.scaffold.size === 0) return built;
   const structure = new Set(request.cells.map((cell) => keyOf(cell.position)));
@@ -69,10 +79,10 @@ export async function takeScaffoldDown(
   const triedDrops = new Set<number>();
   for (let round = 0; round < MAX_TAKEDOWN_ROUNDS; round += 1) {
     const before = standing();
-    if (before.length > 0) await digRound(bot, request, before, known);
+    if (before.length > 0) await digRound(bot, request, before, progress);
     // The sweep belongs to its round: what its walk places stands after it and is dug by the next round, not left behind.
     try {
-      await pickUpScaffoldDrops(bot, request, progress, temporary().filter((placed) => !standsStill(bot, placed)).map(({ position }) => position), triedDrops);
+      await pickUpScaffoldDrops(bot, request, progress, temporary().filter((placed) => !standsStill(bot, placed)).map(({ position }) => position), triedDrops, leaveDrop);
     } catch (error) {
       request.signal?.throwIfAborted();
       void error;

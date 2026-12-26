@@ -65,7 +65,7 @@ function eyePoseIndex(bot: Bot): number {
 }
 
 /** Accept only the standing or crouching eye height which the client has filed for this body. */
-function qualifiedEyeHeight(bot: Bot): number | null {
+export function qualifiedEyeHeight(bot: Bot): number | null {
   const index = eyePoseIndex(bot);
   if (index < 0 || Reflect.get(bot, "vehicle") != null) return null;
   const pose: unknown = bot.entity.metadata?.[index];

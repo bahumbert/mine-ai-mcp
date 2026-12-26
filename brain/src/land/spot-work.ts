@@ -1,5 +1,5 @@
-// What one farm or pen spot costs to flatten: an estimate from the ground's columns (no block read), and the count, which
-// is the levelling the build itself runs (`planLevelFor` + `levelWork`). `survey.ts` decides which spots are measured.
+// What one farm, pen or house spot costs to flatten: an estimate from the ground's columns (no block read), and the count,
+// which is the levelling the build itself runs (`planLevelFor` + `levelWork`). `survey.ts` decides which spots are measured.
 import { soilRowOf, type SoilRowBlock } from "../../../src/world/farm-soil-row.ts";
 import type { PlotKind } from "../../../src/world/plots.ts";
 import { EMPTY, LIQUIDS, levelWork, type LevelPlan, type Zone } from "../building/terrain.ts";
@@ -9,7 +9,8 @@ import { areaKey, columnKey, type BlockArea, type SurfaceArea, type SurfaceColum
 import { planLevelFor } from "../skills/level-zone.ts";
 import { buildLevel, farmSoilTest } from "./build-level.ts";
 
-export type SurveyKind = Exclude<PlotKind, "home">;
+/** Every plot kind is surveyed: a `home` spot is the door of a house (spec 2026-12-24-small-homes D4 "Where"). */
+export type SurveyKind = PlotKind;
 
 /** The 64 x 64 tiles a judge reads at most (a 192 x 192 area), the ones nearest the bot. */
 export const SURVEY_TILES = 9;
@@ -73,11 +74,11 @@ export function zoneRead(kind: SurveyKind, centre: Position, columns: SurfaceAre
 /**
  * The estimate of a spot: the feet row is one over the lower median of the dry columns' solid tops; a farm also tries one
  * row higher (its water on the next row, a2 D4) and keeps the less work, the lower row on a tie. Null when a column is not
- * read or none is dry.
+ * read or none is dry; for a house also when a column holds water or lava (a house goes on dry ground).
  */
 export function estimateSpot(kind: SurveyKind, centre: Position, columns: SurfaceArea): { readonly level: number; readonly work: number } | null {
   const zone = columnsOf(zoneOf(kind, centre), columns);
-  if (zone === null) return null;
+  if (zone === null || (kind === "home" && zone.some(({ column }) => column.wet || column.lava))) return null;
   const tops = zone.filter(({ column }) => !column.wet && !column.lava).map(({ column }) => column.groundY - 1).sort((left, right) => left - right);
   const median = tops[Math.floor((tops.length - 1) / 2)];
   if (median === undefined) return null;

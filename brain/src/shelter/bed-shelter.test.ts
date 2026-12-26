@@ -7,6 +7,7 @@ import {
   answerNoMorning,
   BEDTIME,
   BUSY,
+  closeCellAround,
   detailOf,
   failure,
   FLOOR,
@@ -51,6 +52,32 @@ for (const [name, walkFails, words] of [
     assert.deepEqual(r.calls("sleep"), []);
   });
 }
+
+test("no pocket, and the bot stands in a closed cell with its top closed: the plain shelter says it used that cell, not tried", async () => {
+  const r = rig();
+  slabFloors(r);
+  closeCellAround(r, { x: 0, y: 64, z: 0 });
+  let checks = 0;
+  const result = await run({ ...r.context, dayCame: async () => { checks += 1; return checks > 3; } }, () => false);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: used the closed cell I stood in; waited in the closed cell I already stood in"), detailOf(result));
+  assert.deepEqual(r.digs(), []);
+  assert.deepEqual(r.calls("sleep"), []);
+});
+
+test("no pocket, a closed cell held and then left for a dug hole: the fallback says it dug, not that it used the cell", async () => {
+  const r = rig();
+  slabFloors(r);
+  closeCellAround(r, { x: 0, y: 64, z: 0 });
+  let checks = 0;
+  const dayCame = async () => {
+    checks += 1;
+    if (checks === 3) r.moveTo(0.5, 64, 3.5);
+    return checks > 30;
+  };
+  const result = await run({ ...r.context, dayCame }, () => false);
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: dug a plain shelter; "), detailOf(result));
+});
 
 test("the plain fallback reached at dawn stays done: no room for a bed, no night here, not refused", async () => {
   const r = rig();
@@ -443,6 +470,104 @@ test("a stop during the roof try after the pocket answers stopped: nothing asked
   assert.equal(result.status, "stopped", detailOf(result));
   assert.deepEqual(r.order(), [...PLACE_AT_DIG, ...POCKET_DIGS, "place"]);
   assert.equal(r.asked.length, r.order().length);
+});
+
+/** A reflex's hide under the hole (run 64, Dara): four cells under the surface cell 0 64 0, shut in and capped at 62. */
+function hideUnderTheHole(r: Rig) {
+  closeCellAround(r, { x: 0, y: 60, z: 0 });
+  r.runtime.world.set("0,60,0", "air");
+  r.runtime.world.set("0,61,0", "air");
+  r.moveTo(0.5, 60, 0.5);
+}
+
+/**
+ * The hide comes at the dig of `cell`: it cuts the dig (`hit`), holds the body as the dig is sent (`busy`), or comes
+ * just after the cell was dug (`dug`). Returns every dig asked of the body.
+ */
+function hideAtDig(r: Rig, cell: typeof FLOOR, fate: "hit" | "busy" | "dug") {
+  const asked: unknown[] = [];
+  let hidden = false;
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "dig") return null;
+    asked.push({ x: input.x, y: input.y, z: input.z });
+    if (hidden || fate === "dug" || !isCell(input, cell)) return null;
+    hidden = true; hideUnderTheHole(r);
+    return fate === "busy" ? BUSY : failure("[HOSTILE_CONTACT] a zombie hit me");
+  });
+  if (fate === "dug") r.after((input) => isCell(input, cell), () => hideUnderTheHole(r));
+  return asked;
+}
+
+const SHAFT_DIGS = [{ x: 0, y: 63, z: 0 }, { x: 0, y: 62, z: 0 }];
+
+// The shaft's other fates run the plain shelter's `digIn` (`dig-in.test.ts`); here one, for the bed's words and no sleep.
+for (const [where, cell, digs, fates] of [
+  ["the shaft's second dig", SHAFT_DIGS[1]!, SHAFT_DIGS, ["hit"]],
+  ["the pocket's second dig", POCKET[1]!, [...SHAFT_DIGS, FLOOR, POCKET[0]!, POCKET[1]!], ["hit", "busy", "dug"]],
+] as const) {
+  for (const fate of fates) {
+    test(`hidden under the hole at ${where} (${fate}): no further dig, no walk, no sleep, she waits there`, async () => {
+      const r = rig(); r.answerSleep();
+      const asked = hideAtDig(r, cell, fate);
+      let checks = 0;
+      const result = await run({ ...r.context, dayCame: async () => ++checks >= 20 });
+      assert.deepEqual(asked, digs);
+      assert.deepEqual([r.calls("navigate"), r.calls("sleep")], [[], []]);
+      assert.equal(result.status, "done", detailOf(result));
+      assert.match(detailOf(result), /waited in the closed cell I already stood in at 0 60 0.*; the bed: not used: I held a closed cell instead of sleeping$/u);
+    });
+  }
+}
+
+// A reflex holding the body refuses the call as busy: what it hid her from is not sent again.
+for (const [what, tool] of [["the walk down to the shaft floor", "navigate"], ["the sleep", "sleep"]] as const) {
+  test(`hidden under the hole while ${what} meets a busy body: not sent again, she waits there`, async () => {
+    const r = rig(); r.answerSleep();
+    if (tool === "navigate") r.after((input) => isCell(input, POCKET[3]!), () => r.moveTo(1.5, 61, 0.5));
+    let asked = 0;
+    intercept(r, (called) => {
+      if (called !== tool || ++asked > 1) return null;
+      hideUnderTheHole(r);
+      return BUSY;
+    });
+    let checks = 0;
+    const result = await run({ ...r.context, dayCame: async () => ++checks >= 40 });
+    assert.equal(asked, 1);
+    assert.match(detailOf(result), /waited in the closed cell I already stood in at 0 60 0.*resumes: 1 \(left the shaft floor\)/u);
+  });
+}
+
+// The roof retry before the sleep walks to the floor with the retrying act only after a step answered succeeded that did
+// not move her (unverified: a defensive read-back, as in the next test but one).
+test("hidden under the hole while the roof retry's walk meets a busy body: not sent again, no sleep call", async () => {
+  const r = rig({ lateFallAt: 61 }); r.answerSleep();
+  let walks = 0;
+  // Walk 1 is the roof try after the pocket, walk 2 the step before the sleep, walk 3 the roof try inside it.
+  intercept(r, (tool, input) => {
+    if (tool !== "navigate" || input.range !== 0) return null;
+    walks += 1;
+    if (walks < 3) return { status: "succeeded", error: null, code: null, preempted: false };
+    if (walks > 3) return null;
+    hideUnderTheHole(r);
+    return BUSY;
+  });
+  let checks = 0;
+  const result = await run({ ...r.context, dayCame: async () => ++checks >= 40 });
+  assert.equal(walks, 3, "the refused walk is not sent again");
+  assert.deepEqual(r.calls("sleep"), []);
+  assert.equal(result.status, "done", detailOf(result));
+});
+
+test("hidden under the hole during the wait for the bed window: no walk down, no sleep, she waits there", async () => {
+  const r = rig({ timeOfDay: 12_100 }); r.answerSleep();
+  let slices = 0;
+  const result = await run({ ...r.context, alive: () => {
+    slices += 1;
+    if (slices === 2) { hideUnderTheHole(r); r.setTime(BEDTIME); }
+    if (slices === 8) r.night.over = true;
+  } });
+  assert.deepEqual([r.calls("navigate"), r.calls("sleep")], [[], []]);
+  assert.match(detailOf(result), /waited in the closed cell I already stood in at 0 60 0.*resumes: 1 \(left the shaft floor\); the bed: not used: I held a closed cell instead of sleeping$/u);
 });
 
 test("the day comes during the roof try before the sleep: no sleep call, the shelter ended", async () => {

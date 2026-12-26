@@ -6,15 +6,16 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { boxOfHouse } from "../building/house-facts.ts";
 import { siteBox } from "../building/house-site.ts";
 import { temporaryRoles } from "../building/materials.ts";
-import { homePlotRefusal, ownSiteRule, replacedHouseNote, siteRefusal } from "../building/new-site.ts";
+import { homePlotRefusal, ownSiteRule, replacedHouseNote, siteRefusal, type NewSite } from "../building/new-site.ts";
 import type { HousePlan } from "../building/plan.ts";
-import { templateOfHouse, type FirstStepChoices } from "../building/templates.ts";
+import { templateOfHouse, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { homePlotClash, sameDimension as areaIn } from "../land/plots.ts";
+import { homePlotClash, sameDimension as areaIn, smallOf } from "../land/plots.ts";
 import { claimsOver,claimsToKeepOff, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { firstStageRefusal } from "./house-first-stage.ts";
+import { holdSite } from "./site-prep.ts";
 import { sameCell } from "./structure-audit.ts";
 import { droppedByReplacing } from "./unfinished-note.ts";
 
@@ -28,14 +29,16 @@ interface NewHouseSite {
   readonly own: boolean;
   /** Whether it reserves a home plot. */
   readonly homed: boolean;
-  /** The door the step named or a village move picked; null: built where the bot stands. */
-  readonly at: Position | null;
+  /** The door the step named, for the door words a refusal ends with (`withDoorWords`). */
+  readonly namedDoor: string | undefined;
   /** The player the house faces; null: her own. */
   readonly toward: Position | null;
   readonly unfinished: UnfinishedHouse | null | undefined;
   readonly again: FirstStepChoices;
   /** The door cell, `x,y,z`. */
   readonly site: string;
+  /** A small home says its own shortage (`smallHomeShort`), so it has no first-stage refusal. */
+  readonly ownShortage: boolean;
 }
 
 /** What a new house whose site is good ends its results with. */
@@ -47,8 +50,10 @@ interface NewHouseNotes {
 }
 
 /** The refusal of a new house's site or first stage, before anything is protected or dug; else what its results say of the note it replaces. */
-export async function checkNewHouseSite({ context, step, plan, what, snapshot, own, homed, at, toward, unfinished, again, site }: NewHouseSite): Promise<SkillResult | NewHouseNotes> {
+export async function checkNewHouseSite({ context, step, plan, what, snapshot, own, homed, namedDoor, toward, unfinished, again, site, ownShortage }: NewHouseSite): Promise<SkillResult | NewHouseNotes> {
   const { template } = plan;
+  // A starter house's home plot is 9 x 9 (spec 2026-12-24-small-homes D7): its clash and its clearance are its own.
+  const small = smallOf(template);
   // A new site clear of every protected area before anything is protected or dug, and if not, where the nearest
   // clear one is (live 2026-10-03: told only "choose another zone clear of it", she stepped one block at a time,
   // and each refused start left its site protected for good: 16 house boxes, most of them never built).
@@ -59,24 +64,19 @@ export async function checkNewHouseSite({ context, step, plan, what, snapshot, o
   const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates);
   // Others' sign claims are kept clear of too unless the step says otherwise.
   const claims = claimsToKeepOff(context, step.ignore_claims).filter((claim) => sameDimension(claim.dimension, snapshot.dimension));
-  // The home plot (21 x 21 around the door) of a house must not overlap another home plot of the same bot; a house built
+  // The home plot (21 x 21 around the door, 9 x 9 for a starter) of a house must not overlap another home plot of the same bot; a house built
   // for another player and a wall reserve none, so they clash with none. The plot rule runs on the rows of her own
   // store, as the store runs it when the plot is reserved: an area another bot holds is no row of it (the site check
   // above the plot's keeps the house clear of those).
   const stored = areas.filter((area) => area.holder === undefined);
-  const homeClash = (door: Position): ProtectedArea | undefined => !homed || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door);
-  const rule = homed && context.self !== undefined ? ownSiteRule(stored, context.self, snapshot.dimension) : null;
-  // A site over a finished house of her own is told as that house, with the swap of its temporary parts (no claim in the way: it would name them).
-  // Among the rows of her own store only: an area another bot holds is never hers, whoever it was made for.
-  const blocked = overlapsOf(stored, siteBox(plan));
-  const yours = own && blocked.length > 0 && claimsOver(claims, siteBox(plan)).length === 0 ? overHousesOfHers(context, blocked, snapshot.dimension, siteBox(plan)) : null;
-  if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}) ${yours}` };
-  const newSite = { template, plan, what, areas, claims, toward, facing: step.facing, rule, as: step.as };
-  const refused = await siteRefusal(context, { ...newSite, unfinished, untracked });
-  if (refused !== null) return refused;
-  const clashing = homeClash(plan.site.door);
-  if (clashing !== undefined) return homePlotRefusal(context, { ...newSite, clashing, from: snapshot.position });
-  const short = await firstStageRefusal({ context, step, plan, what, snapshot, own, at, untracked, again, site });
+  const homeClash = (door: Position): ProtectedArea | undefined => !homed || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door, small);
+  const rule = homed && context.self !== undefined ? ownSiteRule(stored, context.self, snapshot.dimension, small) : null;
+  const taken = await takenSite(context, { template, plan, what, areas, claims, toward, facing: step.facing, rule, as: step.as }, { own, stored, unfinished, untracked, clashing: homeClash(plan.site.door), small, snapshot });
+  if (taken !== null) {
+    await holdSite(context, plan);
+    return taken;
+  }
+  const short = ownShortage ? null : await firstStageRefusal({ context, step, plan, what, snapshot, own, untracked, namedDoor, again, site });
   if (short !== null) return short;
   // The note that leaves the record for this house: only that one is said to be no longer tracked (the one this house
   // keeps as its `previous` comes back in the slot once this house is finished or given up).
@@ -86,23 +86,58 @@ export async function checkNewHouseSite({ context, step, plan, what, snapshot, o
   return { replaced, replacedWhenBuilt };
 }
 
+/** What {@link takenSite} reads beside the site itself. */
+interface SiteAround {
+  readonly own: boolean;
+  /** The rows of her own store among the site's areas. */
+  readonly stored: readonly ProtectedArea[];
+  readonly unfinished: UnfinishedHouse | null | undefined;
+  readonly untracked: string;
+  /** The stored row the site's home plot overlaps, when it reserves one. */
+  readonly clashing: ProtectedArea | undefined;
+  readonly small: true | undefined;
+  readonly snapshot: BotSnapshot;
+}
+
+/** The refusal of a site that is taken: over a finished house of her own, over protected areas or claims, or its home plot over a stored one; null when it is free. */
+async function takenSite(context: SkillContext, site: NewSite, { own, stored, unfinished, untracked, clashing, small, snapshot }: SiteAround): Promise<SkillResult | null> {
+  const { template, plan, what, claims } = site;
+  // A site over a finished house of her own is told as that house, with the swap of its temporary parts (no claim in the way: it would name them).
+  // Among the rows of her own store only: an area another bot holds is never hers, whoever it was made for.
+  const blocked = overlapsOf(stored, siteBox(plan));
+  const yours = own && blocked.length > 0 && claimsOver(claims, siteBox(plan)).length === 0 ? overHousesOfHers(context, template, blocked, snapshot.dimension, siteBox(plan)) : null;
+  if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}) ${yours}` };
+  return await siteRefusal(context, { ...site, unfinished, untracked })
+    ?? (clashing === undefined ? null : await homePlotRefusal(context, { ...site, clashing, small, from: snapshot.position }));
+}
+
 /**
  * What a site says when each protected area it overlaps is hers, holds the door of a finished house of hers, and the site
  * overlaps that house itself (an area wider than its house, a base of radius 31, is no reason to name it): that it is
  * her house there, and that `improve_house` swaps the parts of a temporary one (when it is the house that step works
  * on); no site elsewhere is offered, the answer to "build another house here" being the house already standing (bench
  * `.agent/bench/replay-l6fix.ts` `overlap own-house`: 14 of 46 `build` steps after the answer against 41 of 46 with
- * today's text). Null for any other overlap.
+ * today's text). Null for any other overlap, and for a structure that is no starter (a normal house, a wall) over small
+ * homes only: a second house is the next goal, so `siteRefusal` names the nearest clear site (review 2026-12-24 s5 S2).
  */
-function overHousesOfHers(context: SkillContext, blocked: readonly ProtectedArea[], dimension: string, site: Box): string | null {
+function overHousesOfHers(context: SkillContext, asked: Template, blocked: readonly ProtectedArea[], dimension: string, site: Box): string | null {
   const held = blocked.map((area) => context.ownHouses?.().find(({ house }) => house !== undefined && context.self !== undefined && sameOwner(area.owner, context.self) && holdsDoor(area, house.door) && (house.dimension === undefined || sameDimension(dimension, house.dimension))));
   if (held.length === 0 || held.some((place) => place === undefined)) return null;
   if (!held.every((place) => overlapsBox(boxOfHouse(place!.house!, context.templates), site))) return null;
+  if (asked.starter !== true && held.every((place) => templateOfHouse(place!.house!, context.templates)?.starter === true)) return null;
   // `improve_house` works on one house (`ownHouse`): its parts are named only when that house is one of those held.
   const improvable = context.ownHouse?.()?.house;
   const improvableTemplate = improvable === undefined ? undefined : templateOfHouse(improvable, context.templates);
   const temporary = improvable !== undefined && improvableTemplate !== undefined && held.some((place) => sameCell(place!.house!.door, improvable.door)) && temporaryRoles(improvable.materials, improvableTemplate, improvable.plainRoles).length > 0;
-  const areas = blocked.map((area) => `#${area.regionId} '${area.label}' (yours: the house you built there)`).join(", ");
+  // A home's plot and its house box are two areas of one house, named once with both numbers.
+  const named = new Map<string, { readonly label: string | undefined; readonly numbers: string[] }>();
+  for (const [index, area] of blocked.entries()) {
+    const key = JSON.stringify([held[index]!.house!.door, area.label]);
+    const known = named.get(key) ?? { label: area.label, numbers: [] };
+    known.numbers.push(`#${area.regionId}`);
+    named.set(key, known);
+  }
+  const areas = [...named.values()].map(({ label, numbers }) => `${numbers.join(", ")} '${label}' (yours: the house you built there)`).join(", ");
   return `overlaps protected area${blocked.length === 1 ? "" : "s"} ${areas}${temporary ? "; improve_house swaps its temporary parts" : ""}`;
 }
 

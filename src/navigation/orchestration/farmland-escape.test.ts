@@ -115,3 +115,16 @@ for (const [name, move, edits] of [
     assert.equal(kept.moves.includes(move), false);
     assert.ok(kept.told > 0, "the search was told");
   });
+
+test("the caller's word is asked with held as the failed search has it: five blocks from its start is held, six is not", () => {
+  const asked: boolean[] = [];
+  const word = (failure: { readonly held: boolean }) => {
+    asked.push(failure.held);
+    return true;
+  };
+  const farmlandFailure = (farthestVisited: number) =>
+    ({ kind: "no_path", search: { refusedFarmland: true, farthestVisited } }) as unknown as NavigationCalculationFailure;
+  new FarmlandLastResort().openFor(farmlandFailure(5), feet, "first", word);
+  new FarmlandLastResort().openFor(farmlandFailure(6), feet, "first", word);
+  assert.deepEqual(asked, [true, false]);
+});

@@ -6,7 +6,8 @@ import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
-import { placeKey, type HomeRecord, type KnownPlace } from "./mind.ts";
+import { keptPlaces, noteSelects, OWN_PLACE_SQL, placeNoteKey } from "./memory-places.ts";
+import type { HomeRecord, KnownPlace } from "./mind.ts";
 import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
@@ -270,6 +271,7 @@ const unfinishedFields = {
   materials: materialsSchema.optional(),
   shapes: shapesSchema.optional(),
   plainRoles: plainRolesSchema.optional(),
+  namedDoor: z.string().min(1).optional(),
   refused: z.array(position).optional(),
   template: z.string().min(1).optional(),
   family: z.string().min(1).optional(),
@@ -281,7 +283,7 @@ const unfinishedFields = {
   ...claimFields,
 };
 /** A house built: by its template, or (an older note) by its classic size and style; a classic one carries both. */
-const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials: materialsSchema, shapes: shapesSchema.optional(), plainRoles: plainRolesSchema.optional(), forMove: z.literal(true).optional(), as: z.enum(BUILD_AS).optional(), ...claimFields });
+const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials: materialsSchema, shapes: shapesSchema.optional(), plainRoles: plainRolesSchema.optional(), starter: z.boolean().optional(), hung: z.boolean().optional(), forMove: z.literal(true).optional(), as: z.enum(BUILD_AS).optional(), ...claimFields });
 const memorySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("place"), place: z.object({ name: z.string().min(1), detail: z.string(), own: z.boolean().optional(), house: houseSchema.optional() }) }),
   z.object({ kind: z.literal("own_objective"), outcome: z.string().min(1) }),
@@ -437,18 +439,16 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
 }
 
 /**
- * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind, newest first.
+ * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind (`newestFirst` puts
+ * them in order). Its home and each house of its own are read past newer places, and are the last a cut answer leaves out.
  * `username` is a validated Minecraft username (letters, digits, underscore), so it is safe inside the literal.
  */
 export function recallQuery(username: string, limits: RecallLimits): string {
-  const latest = (kind: (typeof KINDS)[number], limit: number) => {
-    // "relation:" is followed by the partner's name, the other kinds by a space.
-    const prefix = `${PREFIX}: ${kind}${kind === "relation:" ? "" : " "}`;
-    return `SELECT * FROM (SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' ` +
-      `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
-  };
+  const { starts, latest, ownHouses } = noteSelects<(typeof KINDS)[number]>(username, PREFIX);
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("claim", 1), latest("help", 1), latest("haul", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  const kinds = [latest("place", limits.places), ownHouses, latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("claim", 1), latest("help", 1), latest("haul", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])];
+  // The order is what a cut answer keeps (rows and bytes): the home, its own houses, then the newest (`newestFirst`).
+  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY ${starts("home")} DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
 }
 
 /**
@@ -488,7 +488,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "claim") claim ??= memory;
     if (memory.kind === "help") help ??= memory;
     if (memory.kind === "haul") haul ??= memory;
-    if (memory.kind === "place" && !places.has(placeKey(memory.place)) && places.size < limits.places) places.set(placeKey(memory.place), memory.place);
+    if (memory.kind === "place" && !places.has(placeNoteKey(memory.place))) places.set(placeNoteKey(memory.place), memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
       const { house } = memory;
@@ -516,7 +516,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 /** The memory a note's context carries; null when it is not one of the brain's or does not parse. */

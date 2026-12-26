@@ -8,7 +8,7 @@ import { areaKey, type BotRuntime, type Position } from "../runtime-client.ts";
 import { overlapsBox, type Box } from "../protected-areas.ts";
 import { planTemplate, siteAt, type HousePlan, type Site } from "./plan.ts";
 import { levelBox } from "./terrain.ts";
-import type { Template } from "./templates.ts";
+import { housesOf, TEMPLATES, type Template } from "./templates.ts";
 
 /**
  * A house's protected box: its cells, a one-block ring around them and the layer under them, so gathering beside it
@@ -22,6 +22,18 @@ export function houseBox(cells: readonly Position[]): { readonly min: Position; 
     min: { x: Math.min(...xs) - 1, y: Math.min(...ys) - 1, z: Math.min(...zs) - 1 },
     max: { x: Math.max(...xs) + 1, y: Math.max(...ys), z: Math.max(...zs) + 1 },
   };
+}
+
+let footprint: Box | undefined;
+
+/**
+ * The columns (and rows) the normal houses cover with their door at `door`: the union of every house's protected box, as
+ * a build step with no `facing` builds it (facing north, spec 2026-12-24-small-homes D4's offered step).
+ */
+export function normalHouseFootprint(door: Position): Box {
+  footprint ??= houseBox(housesOf(TEMPLATES).flatMap((template) => planTemplate(template, { door: { x: 0, y: 0, z: 0 }, facing: "north" }).batches.flat()));
+  const { min, max } = footprint;
+  return { min: { x: door.x + min.x, y: door.y + min.y, z: door.z + min.z }, max: { x: door.x + max.x, y: door.y + max.y, z: door.z + max.z } };
 }
 
 /** How far around a refused house site the nearest clear one is looked for. */

@@ -36,6 +36,12 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/bucket/raised-step-fall-rescue-10.yaml", /exclusive/u],
   // Reads the server's view distance, which only its own trial server sends; its chunks sit beyond it.
   ["scenarios/explore/ground-survey.yaml", /exclusive/u],
+  // They set the time of day and read it: the server's clock is shared by every lane, so each night has a server of its own.
+  ["scenarios/build/small-home-night.yaml", /exclusive/u],
+  ["scenarios/build/small-home-night-stopped.yaml", /exclusive/u],
+  ["scenarios/build/small-home-night-stopped-closed.yaml", /exclusive/u],
+  ["scenarios/build/small-home-night-outside.yaml", /exclusive/u],
+  ["scenarios/build/small-home-night-zombie.yaml", /exclusive/u],
   ["scenarios/dragon/supported-staging-20.yaml", /world\.type/u],
   ["scenarios/dragon/supported-staging-10.yaml", /world\.type/u],
   // The mob spawning and the night are server-wide, and the spawn check reads every hostile the server makes: a server of its own.

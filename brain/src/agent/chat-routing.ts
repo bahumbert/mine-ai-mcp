@@ -3,31 +3,36 @@ import { sleepMs } from "../wall-timers.ts";
 import type { AgentOptions } from "../agent.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { ConversationController } from "../conversation/controller.ts";
+import { positionOf } from "../conversation/socialise.ts";
 import { beyondTalkRange, heardFarAway, lineDistance, noteNoPosition, type NoPositionSince } from "../conversation/state.ts";
 import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
-import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, KnownPlace } from "../mind.ts";
+import type { ChatDecision, ChatInput, ChatLine, HomeRecord, KnownPlace } from "../mind.ts";
 import { shownOrder } from "../chat-place.ts";
 import { withRiskWeighed, withStopKept } from "../order-risk.ts";
-import type { AgentRelations } from "../relations/agent-relations.ts";
+import type { AgentRelations, HandMark } from "../relations/agent-relations.ts";
 import { isMemberBot } from "../order-consent.ts";
 import { lendOnly } from "../relations/chest-asks.ts";
 import type { ChestAsk } from "../relations/chest-board.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
+import { placeSaid, withoutAnyPlaceSaid } from "../relations/places.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import type { BotRuntime, BotSnapshot, PlayerMessage, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { distanceBetween } from "../skills/positions.ts";
 import { isStopLine, stopLineIsMine } from "../stop-line.ts";
 import type { WhoWasNamed } from "../who-was-named.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { pensLine } from "../caring-finders.ts";
+import { isListedAgent, wordsCarryAnyDistance } from "../words-carry.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { refreshPen } from "./pen-census.ts";
 import { answerOnly } from "../village/answer-line.ts";
 import type { VillageController } from "../village/controller.ts";
 import { asksMe, helpOnly, shownNeed, type HelpHost, type ShownNeed } from "../village/help.ts";
 import { asksMyVote, shownVote, voteOnly } from "../village/voter.ts";
+import type { TradePlaces } from "./talk-setup.ts";
 import type { Work } from "./work.ts";
 
 /** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
@@ -95,6 +100,8 @@ export interface ChatRoutingHost {
   readonly village?: VillageController | null;
   /** What it reads of its village's needs (`village/help.ts`); absent without a village board or relations. */
   readonly help?: HelpHost;
+  /** The places told in trades (task 8a2 reads a bot's line's place here); absent in a test host that has none. */
+  readonly tradePlaces?: TradePlaces;
   readonly stack: readonly Work[];
   readonly state: TalkState;
   readonly whoWasNamed: WhoWasNamed;
@@ -157,12 +164,13 @@ async function waitToAskAgain(host: ChatRoutingHost, message: PlayerMessage, hea
   return !host.runSignal().aborted;
 }
 
-/** What the chat tier decided about a line, with the snapshot and conversation it was made in (`checked`: the world its trade was last checked on, read after the model call). */
+/** What the chat tier decided about a line, with the snapshot and talk it was made in (`checked`: the world its trade was last checked on, read after the model call). */
 export interface HeardDecision {
   readonly decision: ChatDecision;
   readonly snapshot: BotSnapshot;
   readonly checked?: BotSnapshot;
-  readonly conversation: ConversationFacts | undefined;
+  /** The id of the talk on when the call was made, absent with none: the reply counts in that talk only. */
+  readonly talkId?: string;
   readonly seenOfferId?: string;
   /** The village offer the call was shown, which alone an accept or a refuse may close. */
   readonly villageSeenOfferId?: string;
@@ -172,11 +180,38 @@ export interface HeardDecision {
   readonly need?: ShownNeed;
   /** The id of the village vote the call was shown, which alone a vote yes or no may answer. */
   readonly seenVoteId?: string;
+  /** The open trade with a bot speaker as it was before the model call; absent for a player and with no open trade. */
+  readonly handMark?: HandMark;
 }
 
 /** Whether the name is another agent of the project (not a player). */
 export function isOtherAgent(host: ChatRoutingHost, name: string): boolean {
-  return host.options.otherAgents.names().some((other) => other.toLowerCase() === name.toLowerCase());
+  return isListedAgent(host.options.otherAgents, name);
+}
+
+/**
+ * {@link wordsCarryAnyDistance} read from the start options, since a brain may run without conversations or relations.
+ * A line between such bots may end with its place (task 8a2); a player's line and a localized chat's never do: their
+ * texts stay as they were.
+ */
+export function wordsCarryToBot(host: ChatRoutingHost, name: string): boolean {
+  return wordsCarryAnyDistance({ isAgent: (other) => isOtherAgent(host, other), localized: host.options.localizedChat !== undefined }, name);
+}
+
+/**
+ * Tells the trades' places the place a bot's line ends with (before the chat call). `takeMessage` tells it per raw line,
+ * before the line joins the inbox; `decideHeard` tells it again for the line it decides, which refreshes the place's time,
+ * so a place a line carries is not pruned while that line waits or is answered.
+ */
+function toldPlaceOfLine(host: ChatRoutingHost, message: PlayerMessage): void {
+  if (!wordsCarryToBot(host, message.username)) return;
+  const at = placeSaid(message.message);
+  if (at !== null) host.tradePlaces?.places.told(message.username, at);
+}
+
+/** A line as the talk and the chat history keep it: a bot's without its place, which is told to the trades instead. */
+export function lineKept(host: ChatRoutingHost, message: PlayerMessage): string {
+  return wordsCarryToBot(host, message.username) ? withoutAnyPlaceSaid(message.message) : message.message;
 }
 
 /** What each order on the stack from `speaker` (any case) asks: as stored, and without its place words, so a restatement naming no place is that order and another place is a new one. */
@@ -241,9 +276,9 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | und
   // conversation only when it names me (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5 and -s4-votes D3).
   const asked = message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username));
   if (asked && !namesMe) return true;
-  // A village question is no answer to her goodbye: it opens a talk as any line naming her.
+  // A village question is no answer to her goodbye: the talk she closed with its speaker does not keep it from opening one, as any line naming her.
   if (proposal || asked) host.talks?.forgetGoodbye(message.username);
-  host.talks?.heard(message.username, again ? heard.lastLine : message.message, named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
+  host.talks?.heard(message.username, lineKept(host, again ? { ...message, message: heard.lastLine } : message), named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }
 
@@ -270,7 +305,8 @@ export function replyFate(host: ChatRoutingHost, message: PlayerMessage, heard: 
 /** Puts a line back in front of what its speaker said since: it leaves the history, where the joined message brings it back. False when nothing of theirs waits any more: the line is not read again. */
 export function readAgain(host: ChatRoutingHost, heard: Heard): boolean {
   if (!host.inbox.putBack(heard)) return false;
-  const at = host.history.findLastIndex((line) => line.speaker === heard.message.username && line.text === heard.message.message);
+  const kept = lineKept(host, heard.message);
+  const at = host.history.findLastIndex((line) => line.speaker === heard.message.username && line.text === kept);
   if (at !== -1) host.history.splice(at, 1);
   return true;
 }
@@ -315,6 +351,7 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
   const call = { made: false };
   try {
     if (!hears(host, message, heard, named)) return null;
+    toldPlaceOfLine(host, message);
     if (!(await conversationGate(host, message, heard, named))) return null;
     const chat = await decideChat(host, message, heard, heardAt, talkedTo, call);
     // Marked before the release below: the waiting hold must not end before the mark, or the request expires unheard.
@@ -399,13 +436,19 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       state.onlineNames = snapshot.players.map((player) => player.username);
       noteNoPosition(state.noPositionSince, snapshot.players, monotonicNow());
       const conversation = host.talks?.facts();
+      const talkId = host.talks?.current?.id;
       const claimEveryoneLine = host.options.everyone?.claimFor(message, snapshot, persona.username, heard?.lastLine ?? message.message);
-      // A shout with no server distance is as far as the speaker stands in this snapshot: the model is told how far it came (a whisper carries any distance, so it is not).
+      // A shout with no server distance is as far as the speaker is seen in this snapshot: the model is told how far it came, straight, as the players list prints it (a whisper carries any distance, so it is not).
+      // Past a chat mod's talk range, which counts block by block, it is told the range's measure: "beyond your talk range" is judged on the number.
+      const seenAt = positionOf(snapshot, message.username);
       const distance = lineDistance(message, snapshot);
-      const heardMessage = message.channel === "chat" && message.distance === undefined && distance !== undefined ? { ...message, distance } : message;
+      const blocks = distance ?? 0;
+      const pastRange = host.options.localizedChat !== undefined && blocks > host.options.localizedChat.range;
+      const heardMessage = message.channel === "chat" && message.distance === undefined && seenAt !== null ? { ...message, distance: pastRange ? blocks : distanceBetween(snapshot.position, seenAt) } : message;
       const farAway = message.channel === "chat" && heardFarAway(message, snapshot, state.noPositionSince, monotonicNow());
       // A speaker not in the player list (a spectator, one who just left) is told as far, but their line stays open to her.
-      const beyondTalk = message.channel === "chat" && (distance === undefined ? beyondTalkRange(message.username, snapshot, state.noPositionSince, talkRangeOf(host), monotonicNow()) : distance > talkRangeOf(host));
+      // A bot words carry to is never far talk: its line in a talk with me is mine to read wherever it stands.
+      const beyondTalk = message.channel === "chat" && !wordsCarryToBot(host, message.username) && (distance === undefined ? beyondTalkRange(message.username, snapshot, state.noPositionSince, talkRangeOf(host), monotonicNow()) : distance > talkRangeOf(host));
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
@@ -414,19 +457,22 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const chest = await host.relations?.chests?.shown(message.username, snapshot);
       const need = shownNeed(host.help, message.username, persona.preferences);
       const vote = shownVote(host.help, host.relations, message.username);
+      // The place a bot told in its line, for a request of it that the model writes from where it is not seen (task 8a2).
+      const heardPlace = wordsCarryToBot(host, message.username) ? host.tradePlaces?.places.of(message.username) ?? null : null;
       const ownStock = await host.relations?.ownStock(snapshot);
       const shownAreas = await host.areasToShow(snapshot);
       // Task 3b: a bot recorded as a member of her village (the share rule of order-consent `isMemberBot`, read from her own areas as the guard reads them) is named in the trust line.
       const otherAgents = host.options.otherAgents.names();
       const villagers = otherAgents.filter((name) => isMemberBot(name, { persona, otherAgents, areas: host.ownAreas() })).sort();
-      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...shownAreas], ...(villagers.length > 0 && { villagers }), claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined) }), ...(village !== undefined && { village }) };
+      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage, ...(heardPlace !== null && { heardPlace }), ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...shownAreas], ...(villagers.length > 0 && { villagers }), claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...host.relations?.chatFields(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined), ...(village !== undefined && { village }) };
+      const handMark = isOtherAgent(host, message.username) ? host.relations?.handMark(message.username) ?? null : null;
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       const first = await mind.chat(input, host.runSignal());
       call.made = first.asked !== false;
       if (call.made) host.relations?.chests?.heard(chest?.ask);
       const { decision, checked } = await checkedReply(host, first, input, village, heard, heardAt);
       host.resetModelFailures();
-      return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }), ...(vote !== undefined && { seenVoteId: vote.id }) };
+      return { decision, snapshot, ...(checked !== undefined && { checked }), ...(talkId !== undefined && { talkId }), ...(handMark !== null && { handMark }), ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }), ...(vote !== undefined && { seenVoteId: vote.id }) };
     } catch (error) {
       if (host.runSignal().aborted) return null;
       if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {
@@ -450,6 +496,7 @@ export function takeMessage(host: ChatRoutingHost, message: PlayerMessage): bool
   if (lineIsToMe(message, { self, isMember: host.talks?.isMember(message.username) === true, named }))host.relations?.heardFrom(message.username);
   if (message.channel === "chat") everyone?.heard(message.username, message.message, persona.username, message.distance ?? null);
   stopAtOnceOnStopWord(host, message);
+  toldPlaceOfLine(host, message);
   const toHer = message.addressed || message.channel === "whisper" || named.some((name) => name.toLowerCase() === self);
   host.inbox.push(message, toHer ? "her" : named.length > 0 ? "others" : undefined);
   return true;

@@ -27,6 +27,7 @@ import type { PlanningOverlay } from "../search/planning-overlay.js";
 import { type BlockObservation, type BlockPosition, UNLOADED, type WorldView } from "../world/world.js";
 import type { Dig } from "./excavation.js";
 import type { MovementPolicy, PolicyDecision } from "./policy.js";
+import { panelsNear } from "./panel-sides.js";
 
 /** The two questions a movement asks of a cell: may the feet stand in it, may the head pass through it. */
 export const FEET = 0;
@@ -76,6 +77,7 @@ export class ExpansionCells {
   #world: WorldView = UNKNOWN_WORLD;
   #overlay: PlanningOverlay | null = null;
   #untouched = true;
+  #openPanelNear: boolean | undefined;
   /** The world as this expansion sees it, each cell read once: what the pricing that takes a view reads. */
   readonly view: WorldView;
 
@@ -120,6 +122,11 @@ export class ExpansionCells {
     return this.#expansion;
   }
 
+  /** Whether an open panel is in a cell the panel rules read; asked once per expansion, when first needed. */
+  get openPanelNear(): boolean {
+    return (this.#openPanelNear ??= panelsNear(this, { x: this.#x, y: this.#y, z: this.#z }));
+  }
+
   /**
    * Start an expansion standing at `feet`, seeing `world` through `overlay`.
    *
@@ -135,6 +142,7 @@ export class ExpansionCells {
     this.#world = world;
     this.#overlay = overlay;
     this.#expansion += 1;
+    this.#openPanelNear = undefined;
     this.#overflowNext = CELL_SLOTS;
     const edited = overlay.editedCells;
     this.#untouched = edited.length === 0;

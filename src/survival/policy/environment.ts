@@ -1,3 +1,4 @@
+import type { Vec3 } from "vec3";
 import { REGENERATION_HUNGER } from "../../world/food.js";
 import type { ResponseDecision } from "../control/contract.js";
 import type { FireEscapeReason } from "../positioning/fire-escape.js";
@@ -71,6 +72,44 @@ export function decideBreathResponse(air: number): ResponseDecision<SurfaceRespo
     response: { airBefore: air, maximumTicks: SURFACE_MAXIMUM_TICKS },
     name: "surface",
     reason: `[BREATH] surface at air ${air} of 20: the bot rises to breathe; work that keeps its head under water here is cut again each time the air runs short, so do it from a spot with air above the head.`,
+  };
+}
+
+export interface UnburyResponse {
+  readonly kind: "unbury";
+  readonly cell: Vec3;
+  readonly block: string;
+}
+
+/**
+ * A block fills the head: dig the eye cell out, and again while more falls in (plan 2026-12-24-r64-body T2, D1); `aside`:
+ * that dig would let lava in, so the way out is to the side.
+ */
+export function decideUnburyResponse(cell: Vec3, block: string, aside = false): ResponseDecision<UnburyResponse> {
+  const way = aside
+    ? "digging it would let lava in, so it leaves that block and moves its head clear of it"
+    : "it digs it out, and again while more falls in";
+  return {
+    kind: "respond",
+    response: { kind: "unbury", cell, block },
+    name: "unbury",
+    reason: `[BURIED] ${block} at ${cell.x} ${cell.y} ${cell.z} fills the bot's head: ${way}.`,
+  };
+}
+
+/** The head is covered and this body may not dig the cell: the reason is the premise the model reads. */
+export function decideBuriedBlockedResponse(cell: Vec3, block: string, refusal: string): ResponseDecision<UnburyResponse> {
+  return {
+    kind: "stand_down",
+    candidates: [
+      {
+        response: "unbury",
+        excluded: {
+          kind: "infeasible_now",
+          premise: `${block} at ${cell.x} ${cell.y} ${cell.z} fills the bot's head, and ${refusal}: the head stays covered. Move out of this block.`,
+        },
+      },
+    ],
   };
 }
 

@@ -39,7 +39,7 @@ export { BREAK_UNDER_WATER };
 /** The only carried blocks standard navigation may spend to create a route: the cheap, plentiful block of each terrain. */
 export const STANDARD_SCAFFOLD_ITEMS = DEFAULT_SCAFFOLD_BLOCKS;
 
-export { fallbackScaffoldItem, isFallbackScaffoldBlock, isRouteBuildingItem, placesStandingCube, preferredScaffoldItem, scaffoldBlockNames } from "./scaffold-item.js";
+export { fallbackScaffoldItem, isFallbackScaffoldBlock, isRouteBuildingItem, logScaffoldItem, placesStandingCube, preferredScaffoldItem, scaffoldBlockNames } from "./scaffold-item.js";
 export { openRegionKey, regionsLeftShut } from "../../world/protected-regions.js";
 
 const ROUTE_PROTECTED_CROPS = [

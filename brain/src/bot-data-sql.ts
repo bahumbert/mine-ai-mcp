@@ -157,6 +157,20 @@ export function seenPlacesSql(block: string, from: Position, beyond: number, lim
     `WHERE m.material = '${block}' AND ${here} AND ${squared} > ${far * far} ORDER BY ${squared} LIMIT ${Math.max(1, Math.floor(limit))}`;
 }
 
+/**
+ * The distinct names of `blocks` seen in the explored chunks of `dimension` whose middle lies within `within` blocks of
+ * `from` (horizontally), by name. Null for no block, a block that is no Minecraft id, or a dimension that could break the
+ * literals.
+ */
+export function seenMaterialsSql(blocks: readonly string[], from: Position, within: number, dimension: string): string | null {
+  const here = sameDimensionSql("c.dimension", dimension);
+  if (blocks.length === 0 || !blocks.every(isBlockId) || here === null) return null;
+  const squared = chunkDistanceSql("c.", from.x, from.z);
+  const reach = Math.floor(within);
+  return "SELECT DISTINCT m.material FROM frontier_chunk_materials m JOIN frontier_chunks c ON c.chunk_key = m.chunk_key " +
+    `WHERE m.material IN (${blocks.map((block) => `'${block}'`).join(", ")}) AND ${here} AND ${squared} <= ${reach * reach} ORDER BY m.material`;
+}
+
 /** A neighbour of a home plot gives room to grow only when its ground rises or falls at most this many rows from the site's. */
 export const NEIGHBOUR_RISE = 4;
 

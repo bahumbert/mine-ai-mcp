@@ -4,11 +4,13 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { PenReadRuntime } from "../agent/pen-census-fixtures.test.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
+import { levelBox } from "../building/terrain.ts";
 import { buildLevel } from "../land/build-level.ts";
 import { LandSurvey } from "../land/survey.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { Box } from "../protected-areas.ts";
+import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { refusalText } from "../testing-land.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -358,6 +360,24 @@ test("a levelling that fails for want of a tool holds no place and names no othe
   assert.deepEqual(rigged.runtime.areas.map((area) => area.plot?.kind), ["home"]);
 });
 
+test("a levelling that fails after ignore_claims names the see-to-that build with ignore_claims too", async () => {
+  const rigged = rig();
+  rigged.runtime.snapshot = { ...rigged.runtime.snapshot, inventory: [{ name: "oak_fence", count: 80 }, { name: "oak_fence_gate", count: 4 }] };
+  raise(rigged, -30, -20);
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, animal: "cow", side: "west", ignore_claims: true });
+  const result = await rigged.run(step, { claims: [EVERYWHERE] });
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /: see to that, then send pen do:"build","size":5,"animal":"cow","ignore_claims":true again$/u, detailOf(result));
+});
+
+test("a note that cannot be saved after ignore_claims with no animal names the build with ignore_claims too", async () => {
+  const rigged = rig();
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, ignore_claims: true });
+  const refused = await rigged.run(step, { claims: [EVERYWHERE], rememberPen: async () => false });
+  assert.equal(refused.status, "failed");
+  assert.match(detailOf(refused), /: nothing was built; send pen do:"build","size":5,"ignore_claims":true again$/u, detailOf(refused));
+});
+
 test("a stop while a place no survey judged turns uneven judges nothing: stopped, not held", async () => {
   const rigged = rig();
   rigged.survey.judged = () => false;
@@ -417,4 +437,80 @@ test("a pen is asked for within 48 blocks of the home's land: at a second house 
     near.runtime.seedLand({ home: HOME.door });
     assert.equal((await near.run(build())).status, status, `x ${x}`);
   }
+});
+
+// Sign claims (plan 2026-12-24-small-homes Task 8e, spec D7a): a new pen keeps off the ground another's sign claims.
+const SIGN_CLAIM = (box: Box, owner = "Tom"): SignClaimFact => ({ owner, kind: "area", pending: false, dimension: "minecraft:overworld", min: box.min, max: box.max, sign: at(0, 65, 0), lines: [owner, "", "", ""] });
+/** The box a new pen's levelling works in at a spot: the one a claim must not meet to keep the spot. */
+const levelledGround = (spot: Position): Box => {
+  const { zone, level } = buildLevel("pen", spot, 5);
+  return levelBox(zone, level);
+};
+/** A claim over every place a pen could take near the home: no spot is clear of it. */
+const EVERYWHERE: SignClaimFact = SIGN_CLAIM({ min: at(-40, 60, -40), max: at(40, 75, 40) });
+/** The pen's first place with no claim, found by a run without one. */
+async function firstPlace(): Promise<Position> {
+  const rigged = rig();
+  await rigged.run(build());
+  const [pen] = pens(rigged.runtime.areas);
+  return pen!.plot!.centre;
+}
+
+test("ignore_claims keeps the first pen place even when a claim covers it", async () => {
+  const first = await firstPlace();
+  const ignored = rig();
+  assert.equal((await ignored.run(stepSchema.parse({ skill: "pen", do: "build", size: 5, ignore_claims: true }), { claims: [SIGN_CLAIM(levelledGround(first))] })).status, "done");
+  assert.deepEqual(pens(ignored.runtime.areas).map((area) => area.plot?.centre), [first], "with ignore_claims the first place is taken");
+});
+
+test("a claim over every pen place refuses the pen with the claim named and ignore_claims; nothing reserved", async () => {
+  const rigged = rig();
+  const refused = await rigged.run(build(), { claims: [EVERYWHERE] });
+  assert.equal(refused.status, "failed", JSON.stringify(refused));
+  assert.match(detailOf(refused), /^the pen places here overlap a place claimed by a sign \("Tom", sign at 0 65 0\)/u);
+  assert.match(detailOf(refused), /"ignore_claims":true/u);
+  assert.deepEqual(pens(rigged.runtime.areas), [], "no plot reserved");
+  assert.doesNotMatch(detailOf(refused), /room for a pen/u, "no room line offers the claimed places");
+  assert.equal(rigged.runtime.plotRequests.filter((request) => request.kind === "pen").length, 0, "no pen plot asked for");
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, ignore_claims: true });
+  assert.equal((await rigged.run(step, { claims: [EVERYWHERE] })).status, "done");
+  assert.deepEqual(pens(rigged.runtime.areas).map((area) => area.plot?.centre), [await firstPlace()], "the next action on the same bot takes the first place");
+});
+
+test("a claim one column past the levelled ground leaves the place; one column into it takes the place", async () => {
+  const first = await firstPlace();
+  const ground = levelledGround(first);
+  const outside = SIGN_CLAIM({ min: at(ground.max.x + 1, ground.min.y, ground.min.z), max: at(ground.max.x + 5, ground.max.y, ground.max.z) });
+  const inside = SIGN_CLAIM({ min: at(ground.max.x, ground.min.y, ground.min.z), max: at(ground.max.x + 5, ground.max.y, ground.max.z) });
+  const past = rig();
+  assert.equal((await past.run(build(), { claims: [outside] })).status, "done");
+  assert.deepEqual(pens(past.runtime.areas).map((area) => area.plot?.centre), [first], "the place one column past is kept");
+  const into = rig();
+  assert.equal((await into.run(build(), { claims: [inside] })).status, "done");
+  assert.notDeepEqual(pens(into.runtime.areas).map((area) => area.plot?.centre), [first], "a claim one column in takes the place");
+});
+
+test("an unfinished pen under a claim is finished, with no second plot", async () => {
+  const rigged = rig();
+  const [box] = seedPens(rigged, { middle: WEST, plan: WEST_PEN });
+  rigged.kept.pen = westNote("building", box!);
+  assert.equal((await rigged.run(build(), { claims: [EVERYWHERE] })).status, "done");
+  assert.equal(fenced(rigged, WEST_PEN), true);
+  assert.equal(rigged.runtime.plotRequests.filter((request) => request.kind === "pen").length, 0, "no pen plot asked for");
+});
+
+test("a place that cannot be levelled after ignore_claims names the build with ignore_claims too", async () => {
+  const rigged = rig();
+  raise(rigged, -30, -20);
+  rigged.runtime.failNext.build_structure = { error: "[BUILD_STOPPED] The build stopped: no way there." };
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, animal: "cow", side: "west", ignore_claims: true });
+  const refused = await rigged.run(step, { claims: [EVERYWHERE] });
+  assert.match(detailOf(refused), /: send pen do:"build","size":5,"animal":"cow","ignore_claims":true again for another place$/u, detailOf(refused));
+});
+
+test("a note that cannot be saved after ignore_claims names the build with ignore_claims too", async () => {
+  const rigged = rig();
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, animal: "cow", side: "west", ignore_claims: true });
+  const refused = await rigged.run(step, { claims: [EVERYWHERE], rememberPen: async () => false });
+  assert.match(detailOf(refused), /: nothing was built; send pen do:"build","size":5,"animal":"cow","ignore_claims":true again$/u, detailOf(refused));
 });

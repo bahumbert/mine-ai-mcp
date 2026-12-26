@@ -452,10 +452,12 @@ test("two replies back to back: the first call's continuations run before the se
     order.push("second");
     return rows;
   });
+  assert.equal(Atomics.load(flag, 1), 0, "no earlier commit reached the hold");
   // The worker answers both reads, then reaches this call's commit and sets word 1 of the flag: this thread, blocked
   // until then, finds both replies queued together (a state, not a delay). The commit waits for the release below.
+  // "not-equal": the worker set the word before this thread asked, both replies already queued (2026-12-24).
   const third = data.run(sqlWrite, insert("after both replies"));
-  assert.equal(Atomics.wait(flag, 1, 0, 10_000), "ok", "the worker reached the third call's commit");
+  assert.notEqual(Atomics.wait(flag, 1, 0, 10_000), "timed-out", "the worker reached the third call's commit");
   release(flag);
   await Promise.all([first, second, third]);
   assert.deepEqual(order, ["first", "first continued", "second"]);

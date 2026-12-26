@@ -56,16 +56,20 @@ test("an agent with no goal never says a body back: it met no stop, only the tes
   await stop();
 });
 
-test("the start loop meets a stopped body once, waits, and listens when it is back", async () => {
+test("a stop met after the areas read, at the status read, is waited for and said once", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const runtime = new FakeRuntime();
-  runtime.stopBody();
+  const areas = runtime.protectedRegions.bind(runtime);
+  runtime.protectedRegions = async () => {
+    const read = await areas();
+    runtime.stopBody();
+    return read;
+  };
   const logs: string[] = [];
   const { stop } = clockedAgentFor(clock, runtime, {}, { log: (line) => logs.push(line) });
   await clock.advance(MAX_ERROR_WAIT_MS * 3);
-  assert.equal(logs.filter((line) => /body|status unreadable|listening as/u.test(line)).length, 1, "one line for the whole stop: no 'status unreadable' retries");
-  assert.match(linesStarting(logs, "body stopped:")[0] ?? "", /waiting for the host to be restarted$/u);
+  assert.deepEqual(logs.filter((line) => /body|status unreadable|listening as/u.test(line)), [`body stopped: ${runtime.bodyStopped()?.message}; waiting for the host to be restarted`]);
   runtime.restoreBody();
   await clock.settle(startedListening(logs), 2 * MAX_ERROR_WAIT_MS);
   assert.equal(linesStarting(logs, "body back").length, 1, "the return is said");

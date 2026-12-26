@@ -2,6 +2,7 @@
 import { targetItems, type Step } from "./actions.ts";
 import { FOOD, isFoodStack } from "./gathering/food-source.ts";
 import type { BotRuntime, BotSnapshot } from "./runtime-client.ts";
+import { sleepsItself } from "./agent/situations.ts";
 
 /** A step out to obtain items is stopped when none of them increased in the inventory for this long (owner, 2026-10-10), looked at every {@link GAIN_SAMPLE_MS}. */
 export const NO_GAIN_MINUTES = 5;
@@ -109,10 +110,11 @@ export function watchGain(step: Step, before: BotSnapshot, controller: AbortCont
           lastGainAt = now;
         }
       }
-      // A `sleep` step answers only once the bot is out of bed, minutes later (report 2026-11-29-p410sc-sleep-answer-analysis):
-      // a sleeper whose time of day moves is alive. A stopped server freezes the time, so the stop still works.
+      // A `sleep` step, and a home shut-in that sleeps, answers only once the bot is out of bed, minutes later (report
+      // 2026-11-29-p410sc-sleep-answer-analysis): a sleeper whose time of day moves is alive. A stopped server freezes the time, so the stop still works.
       const timeOfDay = snapshot.clock?.timeOfDay;
-      if (step.skill === "sleep" && snapshot.clock?.sleeping === true && timeOfDay !== undefined && timeOfDay !== seenTimeOfDay) lastGainAt = now;
+      const sleepsInStep = sleepsItself(step);
+      if (sleepsInStep && snapshot.clock?.sleeping === true && timeOfDay !== undefined && timeOfDay !== seenTimeOfDay) lastGainAt = now;
       seenTimeOfDay = timeOfDay;
       if (targets.length === 0) {
         const inventory = signature(snapshot);

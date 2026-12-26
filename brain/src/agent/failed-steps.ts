@@ -1,6 +1,6 @@
 // The steps that failed lately for any objective, kept for the work tier, which refuses a second repeat.
 import { sameDimension } from "../bot-data-sql.ts";
-import { pileDeathsClause } from "../death-danger.ts";
+import { DEATH_AFTER_TRIP_MINUTES, pileDeathsClause } from "../death-danger.ts";
 import type { LastDeath } from "../last-death.ts";
 import { FAILED_STEP_MINUTES, MOVED_BLOCKS, type EarlierFailure, type Objective } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -9,7 +9,8 @@ import type { SkillResult } from "../skills.ts";
 import { itemsLostAtDeath, PILE_SCAN_RADIUS } from "../../../src/bot-data/death-loss.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { respawnPile } from "./situation-options.ts";
-import { bedtimeActive, coordinates, shelterNightOf } from "./situations.ts";
+import type { Step } from "../actions.ts";
+import { bedtimeActive, coordinates, isHomeShutIn, shelterNightOf } from "./situations.ts";
 import { carriedOf } from "./work.ts";
 
 /** How many failed steps are kept (live 2026-10-10). */
@@ -55,6 +56,17 @@ interface PileTrip {
   at: number;
 }
 
+/**
+ * One pile trip's span, kept apart from the trip records. `startedAt` and `endedAt` are monotonic readings: only the
+ * 30-minute window reads them. `startedWall` and `endedWall` are wall stamps taken with `Date.now()` when the span
+ * begins and ends: deaths are compared with them (`observedAt`), and a wall step after the start moves nothing. The end
+ * fields stay null while the trip runs.
+ */
+interface TripTime { readonly startedAt: number; readonly startedWall: number; endedAt: number | null; endedWall: number | null }
+
+/** The pile trips of a recent window and the deaths that followed them (`FailedSteps.tripOutcomes`). */
+export interface TripOutcomes { readonly trips: number; readonly died: number }
+
 /** The death times a snapshot shows: its last death and the recent ones. */
 function deathTimesOf(snapshot: BotSnapshot): string[] {
   return [...(snapshot.lastDeath === null || snapshot.lastDeath === undefined ? [] : [snapshot.lastDeath]), ...(snapshot.recentDeaths ?? [])].map((death) => death.observedAt);
@@ -73,6 +85,10 @@ export class FailedSteps {
   private pileTrips: PileTrip[] = [];
   /** The trip whose step is running: its end is recorded when the step ends. */
   private openTrip: PileTrip | null = null;
+  /** The span of the running trip (`tripTimes`), ended with it. */
+  private openTripTime: TripTime | null = null;
+  /** When each pile trip began and ended, the last {@link FAILED_STEP_MEMORY}; never lifted by a trip's end (`tripOutcomes`). */
+  private tripTimes: TripTime[] = [];
 
   /**
    * A trip to the pile `snapshot` shows begins: on record at once as `cut short`, appended to the earlier records (none is
@@ -81,20 +97,24 @@ export class FailedSteps {
    */
   beginPileTrip(snapshot: BotSnapshot): void {
     this.openTrip = null;
+    this.openTripTime = null;
     const pile = pileOf(snapshot);
     if (pile === null) return;
     const lost = itemsLostAtDeath(pile.carried, snapshot.inventory);
     const trip: PileTrip = { pile, items: lost === null ? null : lost.reduce((sum, [, count]) => sum + count, 0), carried: carriedOf(snapshot), from: snapshot.position, known: new Set(deathTimesOf(snapshot)), end: "cut short", at: monotonicNow() };
     this.pileTrips = [...this.pileTrips, trip].slice(-FAILED_STEP_MEMORY);
     this.openTrip = trip;
+    this.openTripTime = { startedAt: trip.at, startedWall: Date.now(), endedAt: null, endedWall: null };
+    this.tripTimes = [...this.tripTimes, this.openTripTime].slice(-FAILED_STEP_MEMORY);
   }
 
   /**
    * The running trip's step ended with `result`, after a death `died` or not. No route and a death keep the trip on
    * record; any other end (done, items not seen, a hostile close, a stop) lifts it. Without a begun trip (a refused
-   * try began none) nothing changes.
+   * try began none) nothing changes. Its span ends whatever the result (`tripTimes`).
    */
   endPileTrip(result: SkillResult, died: boolean): void {
+    this.endPileTripSpan();
     const trip = this.openTrip;
     if (trip === null) return;
     this.openTrip = null;
@@ -105,6 +125,40 @@ export class FailedSteps {
     }
     trip.end = died ? "died" : SITE_UNREACHABLE;
     trip.at = monotonicNow();
+  }
+
+  /**
+   * The running trip's span ends now, its records unchanged: a step's span ends whatever its result, and a step that
+   * rethrows (BodyDown) gives no result to end the record with. Nothing changes without a running span.
+   */
+  endPileTripSpan(): void {
+    const time = this.openTripTime;
+    this.openTripTime = null;
+    if (time === null) return;
+    time.endedAt = monotonicNow();
+    time.endedWall = Date.now();
+  }
+
+  /**
+   * How the pile trips of the last {@link FAILED_STEP_MINUTES} minutes went: how many began, and how many were followed by a
+   * death of `snapshot.recentDeaths` from the trip's start until {@link DEATH_AFTER_TRIP_MINUTES} minutes after its end (its
+   * end is now while it runs, its start when it has none). The 30-minute window reads monotonic readings; the death
+   * comparison reads the wall stamps, which the death times (`observedAt`) are on.
+   */
+  tripOutcomes(snapshot: BotSnapshot): TripOutcomes {
+    const now = monotonicNow();
+    const wallNow = Date.now();
+    const deathTimes = (snapshot.recentDeaths ?? []).map((death) => Date.parse(death.observedAt));
+    let trips = 0;
+    let died = 0;
+    for (const time of this.tripTimes) {
+      if (now - time.startedAt > FAILED_STEP_MINUTES * 60_000) continue;
+      trips += 1;
+      const endWall = time.endedWall ?? wallNow;
+      const until = endWall + DEATH_AFTER_TRIP_MINUTES * 60_000;
+      if (deathTimes.some((at) => at >= time.startedWall && at <= until)) died += 1;
+    }
+    return { trips, died };
   }
 
   /** Why a trip from `snapshot` is refused (the text the step fails with), or null: the pile was not tried from here with these things. */
@@ -178,6 +232,14 @@ export class FailedSteps {
     const sameWindow = before.filter((failure) => failure.inWindow === null || inWindow === null || failure.inWindow === inWindow);
     kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, inWindow }], carried, position, nightRule });
     this.failedSteps.splice(0, this.failedSteps.length, ...kept.slice(-FAILED_STEP_MEMORY));
+  }
+
+  /**
+   * Whether a shut-in of the small home failed within the window `snapshot` is in (the shelter night): the night menu then
+   * offers the plain dig beside it. Forgotten after {@link FAILED_STEP_MINUTES} minutes and when a shut-in succeeds.
+   */
+  homeShutInFailed(snapshot: BotSnapshot): boolean {
+    return this.earlier(snapshot).some(({ key, count }) => count > 0 && isHomeShutIn(JSON.parse(key) as Step));
   }
 
   /** A step with `key` succeeded: its remembered failure is taken back (the pile trips are not touched). */

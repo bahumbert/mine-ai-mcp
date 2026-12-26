@@ -627,6 +627,8 @@ function recordingPeer(): { peer: BoardPeer; told: string[][] } {
     partnerEnded: async () => undefined,
     receivedFor: () => null,
     cannotReach: async () => undefined,
+    waitsAt: async () => undefined,
+    onItsWay: async () => undefined,
     askAnswered: async () => undefined,
     ownChest: async () => null,
     leftInChest: async () => undefined,
@@ -686,6 +688,201 @@ test("a second leave of a name no longer on the board still ends the offers post
   board.leave("Ghost");
   assert.equal(board.isLocal("Ayla"), true, "a name with no offer and not on the board changes nothing");
   assert.equal(board.offerFrom("Ayla", "Ghost"), undefined);
+});
+
+// A trade of mine becomes agreed: my other offers that can no longer be paid (review 2026-12-24 level6-fixes s4 B1, plan review G3, G4).
+
+/** Finn with 10 bread, and Ayla and Theo on the board with him; Lena is a player (no board). */
+function trio() {
+  const board = new TradeBoard();
+  return { board, finn: bot("Finn", board), ayla: bot("Ayla", board), theo: bot("Theo", board) };
+}
+
+type Bot = ReturnType<typeof bot>;
+
+const settledAll = async (...bots: readonly Bot[]): Promise<void> => {
+  for (let pass = 0; pass < 2; pass += 1) for (const b of bots) await b.c.settled();
+};
+
+const iron: ItemCount[] = [{ item: "iron_ingot", count: 3 }];
+
+/** Finn offers `count` bread for 3 iron to `partner`. */
+const offers = async (finn: Bot, partner: string, count: number): Promise<string> => (await finn.c.onDecision(propose(bread(count), iron), partner, finn.snapshot()))!;
+/** `b` accepts Finn's offer of `count` bread. */
+const takes = (b: Bot, count: number) => b.c.onDecision(accept(iron, bread(count), "them"), "Finn", b.snapshot([{ name: "iron_ingot", count: 5 }]));
+
+test("B1: a partner's accept takes back my other offer the bag no longer pays, off the board and with no score; one it still pays stays", async () => {
+  // Of 10 bread, 6 go to Theo: an offer of the 4 left stays, one of 5 is taken back.
+  for (const [other, kept] of [[4, "proposed"], [5, "cancelled"]] as const) {
+    const { board, finn, ayla, theo } = trio();
+    await offers(finn, "Ayla", other);
+    const toTheo = await offers(finn, "Theo", 6);
+    await takes(theo, 6);
+    await settledAll(finn, ayla, theo);
+    assert.deepEqual([finn.latest("Theo")!.id, finn.latest("Theo")!.state], [toTheo, "agreed"]);
+    assert.equal(finn.latest("Ayla")!.state, kept, `${other} of the 4 left`);
+    if (kept === "proposed") continue;
+    assert.equal(board.offerFrom("Finn", "Ayla"), undefined);
+    assert.match(finn.latest("Ayla")!.note, /promised in other trades/u);
+    assert.deepEqual([finn.book.get("Ayla")!.ledger, finn.book.get("Ayla")!.facts.iFailedToPay], [[], 0]);
+  }
+});
+
+test("B1: my own accept takes back my other offer the bag no longer pays", async () => {
+  const { board, finn, theo } = trio();
+  await offers(finn, "Ayla", 8);
+  board.post({ id: "Theo-Finn-1", proposer: "Theo", partner: "Finn", give: iron, get: bread(8), first: "me", postedAt: 1 });
+  await finn.c.onDecision(accept(bread(8), iron, "them"), "Theo", finn.snapshot(), { heardAt: 2, seenOfferId: "Theo-Finn-1" });
+  await settledAll(finn, theo);
+  assert.deepEqual([finn.latest("Theo")!.state, finn.latest("Ayla")!.state, board.offerFrom("Finn", "Ayla")], ["agreed", "cancelled", undefined]);
+});
+
+test("B1: a player's payment that agrees my proposal takes back my offer to a bot", async () => {
+  const { board, finn } = trio();
+  await offers(finn, "Lena", 8);
+  await offers(finn, "Ayla", 8);
+  finn.c.heardLine("Lena", state.now, 2);
+  await finn.c.tick(finn.snapshot(), new Set(), noSignal);
+  state.now += 1_000;
+  await finn.c.tick(finn.snapshot([{ name: "bread", count: 10 }, { name: "oak_log", count: 10 }, { name: "iron_ingot", count: 3 }]), new Set(), noSignal);
+  assert.equal(finn.latest("Lena")!.state, "they_gave", "Lena paid");
+  assert.deepEqual([finn.latest("Ayla")!.state, board.offerFrom("Finn", "Ayla")], ["cancelled", undefined]);
+});
+
+test("G4: an offer to a player stays, and a bot's accept that needs the same items is refused and told before it pays", async () => {
+  const { board, finn, theo } = trio();
+  await offers(finn, "Lena", 8);
+  await offers(finn, "Theo", 8);
+  await takes(theo, 8);
+  await settledAll(finn, theo);
+  assert.deepEqual([finn.latest("Lena")!.state, finn.latest("Theo")!.state, theo.latest("Finn")!.state], ["proposed", "cancelled", "cancelled"]);
+  assert.match(finn.latest("Theo")!.note, /offered to Lena and not answered yet/u);
+  assert.deepEqual([finn.handoffs, theo.handoffs, theo.book.get("Finn")!.ledger, board.offerFrom("Finn", "Theo")], [[], [], [], undefined]);
+});
+
+test("G4: with an offer to a player open, my accept of a bot's offer for the same items is refused and turned down", async () => {
+  const { board, finn } = trio();
+  await offers(finn, "Lena", 8);
+  board.post({ id: "Theo-Finn-1", proposer: "Theo", partner: "Finn", give: iron, get: bread(8), first: "me", postedAt: 1 });
+  const deal = accept(bread(8), iron, "them");
+  assert.match(finn.c.checkDecision(deal, "Theo", finn.snapshot()) ?? "", /you carry 10 bread, 8 of them offered to Lena and not answered yet, not 8/u);
+  assert.equal(await finn.c.onDecision(deal, "Theo", finn.snapshot(), { heardAt: 2, seenOfferId: "Theo-Finn-1" }), null);
+  await finn.c.settled();
+  assert.deepEqual([finn.latest("Theo"), finn.latest("Lena")!.state, board.offerFrom("Theo", "Finn")], [undefined, "proposed", undefined]);
+});
+
+test("G4: of two players offered the same bread, the first payment agrees and the second is refused", async () => {
+  const finn = bot("Finn", new TradeBoard());
+  await offers(finn, "Lena", 8);
+  await offers(finn, "Theo", 8); // no bot joined the board as Theo: a player here
+  const near = (name: string, iron: number): BotSnapshot => ({ ...finn.snapshot([{ name: "bread", count: 10 }, { name: "iron_ingot", count: iron }]), players: [{ username: name, position: { x: 2, y: 64, z: 0 } }] });
+  finn.c.heardLine("Lena", state.now, 2);
+  await finn.c.tick(near("Lena", 0), new Set(), noSignal);
+  state.now += 1_000;
+  await finn.c.tick(near("Lena", 3), new Set(), noSignal);
+  assert.deepEqual([finn.latest("Lena")!.state, finn.latest("Theo")!.state], ["they_gave", "proposed"]);
+  state.now += 60_000;
+  finn.c.heardLine("Theo", state.now, 2);
+  await finn.c.tick(near("Theo", 3), new Set(), noSignal);
+  state.now += 1_000;
+  await finn.c.tick(near("Theo", 6), new Set(), noSignal);
+  assert.equal(finn.latest("Theo")!.state, "cancelled", "refused: the bread is Lena's");
+  assert.ok(finn.lines.some((l) => /Theo.*not agreed/u.test(l)), finn.lines.join("\n"));
+});
+
+test("G3: a bag that shrank since the offer: the accept is cancelled and told before anybody gives", async () => {
+  const { finn, ayla } = trio();
+  await offers(finn, "Ayla", 8);
+  await finn.c.tick(finn.snapshot([{ name: "bread", count: 2 }]), new Set(), noSignal);
+  await takes(ayla, 8);
+  await settledAll(finn, ayla);
+  assert.deepEqual([finn.latest("Ayla")!.state, ayla.latest("Finn")!.state], ["cancelled", "cancelled"]);
+  assert.match(finn.latest("Ayla")!.note, /you carry 2 bread, not 8/u);
+  assert.deepEqual([finn.handoffs, ayla.book.get("Finn")!.ledger], [[], []]);
+});
+
+test("G3: with no bag known an accept agrees, and the next tick checks: short, it is cancelled and told; enough, it starts", async () => {
+  for (const [carried, expected] of [[2, "cancelled"], [8, "agreed"]] as const) {
+    const { finn, ayla } = trio();
+    await offers(finn, "Ayla", 8);
+    finn.c.forgetSeen();
+    await takes(ayla, 8);
+    await settledAll(finn, ayla);
+    assert.equal(finn.latest("Ayla")!.state, "agreed", "agreed before any bag is read");
+    await finn.c.tick(finn.snapshot([{ name: "bread", count: carried }]), new Set(), noSignal);
+    await settledAll(finn, ayla);
+    assert.deepEqual([finn.latest("Ayla")!.state, ayla.latest("Finn")!.state], [expected, expected], `${carried} bread`);
+  }
+});
+
+test("G3: an accept that crosses my take-back is told the end, so the partner pays nothing", async () => {
+  const { finn, ayla, theo } = trio();
+  await offers(finn, "Ayla", 8);
+  await offers(finn, "Theo", 8);
+  // Both accepts leave the board before Finn's controller reads either.
+  await Promise.all([takes(theo, 8), takes(ayla, 8)]);
+  await settledAll(finn, ayla, theo);
+  assert.deepEqual([finn.latest("Theo")!.state, finn.latest("Ayla")!.state], ["agreed", "cancelled"]);
+  assert.deepEqual([theo.latest("Finn")!.state, ayla.latest("Finn")!.state], ["agreed", "cancelled"]);
+  assert.deepEqual([ayla.handoffs, ayla.book.get("Finn")!.ledger], [[], []]);
+});
+
+/** Lena says deal to Finn's offer of 8 bread; then Theo, a player offered 8 too, pays his 3 iron. Finn carries `left` bread then. */
+async function lenaDealsTheoPays(left: number) {
+  const finn = bot("Finn", new TradeBoard());
+  await offers(finn, "Lena", 8);
+  await offers(finn, "Theo", 8);
+  await finn.c.onDecision(accept(bread(8), iron, "them"), "Lena", finn.snapshot());
+  const near = (paid: number): BotSnapshot => ({ ...finn.snapshot([{ name: "bread", count: left }, { name: "iron_ingot", count: paid }]), players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] });
+  finn.c.heardLine("Theo", state.now, 2);
+  await finn.c.tick(near(0), new Set(), noSignal);
+  state.now += 1_000;
+  await finn.c.tick(near(3), new Set(), noSignal);
+  return { finn, near };
+}
+
+test("G4: a player who pays for items Lena's deal took keeps the payment held for them, with no score", async () => {
+  // With 10 bread the second 8 are not there; with 7 not even Lena's are, and hers still stands alone.
+  for (const left of [10, 7]) {
+    const { finn, near } = await lenaDealsTheoPays(left);
+    state.now += 3 * 60_000;
+    await finn.c.tick(near(3), new Set(), noSignal);
+    assert.equal(finn.latest("Theo")!.state, "cancelled", `${left} bread`);
+    assert.deepEqual(finn.c.owed().filter((o) => o.partner === "Theo").map((o) => [o.item, o.count]), [["iron_ingot", 3]], `${left} bread`);
+    assert.deepEqual([finn.book.get("Theo")!.ledger, finn.book.get("Theo")!.facts.iFailedToPay], [[], 0]);
+  }
+});
+
+test("G3: two accepts with no bag known and bread for one: the older stands, the newer is told", async () => {
+  const { finn, ayla, theo } = trio();
+  await offers(finn, "Ayla", 8);
+  await offers(finn, "Theo", 8);
+  finn.c.forgetSeen();
+  await takes(theo, 8);
+  await settledAll(finn, theo);
+  await takes(ayla, 8);
+  await settledAll(finn, ayla);
+  await finn.c.tick(finn.snapshot(), new Set(), noSignal);
+  await settledAll(finn, ayla, theo);
+  assert.deepEqual([finn.latest("Theo")!.state, finn.latest("Ayla")!.state, ayla.latest("Finn")!.state], ["agreed", "cancelled", "cancelled"]);
+});
+
+test("B1: a bag forgotten while an agreement is written takes no offer back", async () => {
+  const { finn, ayla, theo } = trio();
+  await finn.c.tick(finn.snapshot(), new Set(), noSignal);
+  await offers(finn, "Ayla", 2);
+  await offers(finn, "Theo", 8);
+  // A status read that fails meanwhile forgets the bag.
+  const { ledgers } = finn.c as unknown as { ledgers: { claimEarlier: (...args: unknown[]) => Promise<unknown> } };
+  const claim = ledgers.claimEarlier.bind(ledgers);
+  ledgers.claimEarlier = async (...args) => {
+    const claimed = await claim(...args);
+    finn.c.forgetSeen();
+    return claimed;
+  };
+  await takes(theo, 8);
+  await settledAll(finn, ayla, theo);
+  assert.deepEqual([finn.latest("Theo")!.state, finn.latest("Ayla")!.state], ["agreed", "proposed"]);
 });
 
 const LOG_ASK = "Ayla, 5 oak_log please";

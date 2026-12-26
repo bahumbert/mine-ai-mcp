@@ -7,11 +7,12 @@ import { FakeRuntime } from "../testing.ts";
 import { HOUSE_RECIPES, builds, contextFor, describeCall } from "./skill-fixtures.test.ts";
 
 /** A `get_items` of 3 oak_log whose collect moves the bot to `ends` and fails (or aborts `controller`), from {0.5, 64, 0.5}. */
-async function failedFetchEndingAt(ends: { x: number; y: number; z: number }, change: { dimension?: string; abort?: AbortController } = {}) {
+async function failedFetchEndingAt(ends: { x: number; y: number; z: number }, change: { dimension?: string; abort?: AbortController; wetStart?: boolean } = {}) {
   const runtime = new FakeRuntime();
   runtime.recipes = HOUSE_RECIPES;
   runtime.simulateInventory = true;
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  if (change.wetStart === true) runtime.waterCells.add("0,64,0");
   runtime.failures.collect_block = "[COLLECT_FAILED] No oak_log could be reached";
   const submit = runtime.submit.bind(runtime);
   runtime.submit = async (tool, input, ...rest) => {
@@ -98,6 +99,15 @@ test("a failed fetch in another dimension, or near its start, adds nothing; a st
   assert.doesNotMatch(near.result.status === "failed" ? near.result.detail : "", /where you started fetching/u);
   const stopped = await failedFetchEndingAt({ x: 40.5, y: 64, z: 0.5 }, { abort: new AbortController() });
   assert.deepEqual(stopped.result, { status: "stopped" });
+});
+
+// RF4b #2 (review r4 #3): the item fetch that began in water and ends on dry land names its start as in water, with no walk back.
+test("a failed item fetch begun in water that ends on dry land says where it started is in water, and no walk back", async () => {
+  const { result } = await failedFetchEndingAt({ x: 40.5, y: 64, z: 0.5 }, { wetStart: true });
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.ok(detail.endsWith("; stayed on dry land: where the fetch started is in water"), detail);
+  assert.doesNotMatch(detail, /walks back/u);
 });
 
 test("craft_item's table fetch is a means fetch: the table is made from the planks carried when no log is near", async () => {

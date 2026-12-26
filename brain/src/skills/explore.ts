@@ -15,10 +15,10 @@ import type { ActOutcome } from "../body.ts";
 import type { BotSnapshot, NearbyMob, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { houseReserve, openedClauses } from "../walks.ts";
+import { afloatWords, houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
 import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, readWhereabouts, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
 import { animalStop, offerSeenAnimals, toldPlaceAnswer } from "./explore-known.ts";
-import { EXPLORE_REACH, OPEN_SEA_NEAR, type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, onWater, openSeaWays, unseenWayList, unseenWays } from "./explore-ways.ts";
+import { EXPLORE_REACH, OPEN_SEA_NEAR, SHORE_LEG, type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, onWater, openSeaWays, overWater, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 export { biomePlaceText, fetchablePlace } from "./explore-report.ts";
 
@@ -27,8 +27,6 @@ export { biomePlaceText, fetchablePlace } from "./explore-report.ts";
  * leg of 32 blocks made the walk a stream of 2-chunk hops she could see past (owner, live 2026-10-07).
  */
 const EXPLORE_LEG = 96;
-/** A leg that ends over known water is shortened to this, so the land before the shore is still walked. */
-const SHORE_LEG = 32;
 /**
  * How far around her she sees, in blocks: chunks within it are already in her map from where she stands (the server's
  * view distance, 10 chunks, less a margin), so the walk to new land stops this short of it.
@@ -47,7 +45,7 @@ function leadingNote(result: SkillResult, note: string): SkillResult {
 }
 
 /** Whether `name` is a creature of the game (sheep, pig, zombie), by the newest entity registry: creature names stay the same across versions (new ones are only added). */
-function isCreature(name: string): boolean {
+export function isCreature(name: string): boolean {
   const entities = (minecraftData(ENTITY_REGISTRY_VERSION) as unknown as { readonly entitiesByName?: Readonly<Record<string, { readonly type?: string } | undefined>> } | undefined)?.entitiesByName;
   const type = entities?.[name]?.type;
   return type !== undefined && CREATURE_TYPES.has(type);
@@ -131,7 +129,7 @@ async function exploreFrom(context: SkillContext, step: ExploreStep, why: string
   const biomesBefore = await biomesSeenNow(context);
   const walked = await walkLegs(context, step, why, { ...way, total, boat, creatures, block, biome, houseKeep });
   if ("status" in walked) return leadingNote(walked, creatureNote);
-  return withOpened(await exploreReport(context, step, { start, creatures, drop, block, biome, knownBefore, biomesBefore }, walked), walked.opened);
+  return withOpened(await exploreReport(context, step, { start, creatures, drop, block, biome, knownBefore, biomesBefore }, walked), walked.opened, walked.leftOpen, walked.afloat);
 }
 
 /** What an explore looks for: any of `creatures` (the mobs of `drop` when it is set), a block or a biome; all empty: nothing, it just explores. */
@@ -252,7 +250,7 @@ async function refusedWay(context: SkillContext, step: ExploreStep, { start, dx,
   if (unseen === null) {
     // Said plainly that the walk itself crosses known land to the unseen (live 2026-10-07: the model tried seen ways
     // again and again, as if it had to be at the edge first).
-    const { near } = await unseenWayList(context, start);
+    const { near } = await unseenWayList(context, start, true);
     const detail = near.length > 0
       ? `${step.toward} is land you have seen as far as ${EXPLORE_REACH} blocks. Unseen land lies ${near.join(", ")}: explore one of those ways; the walk crosses the land you know to get there (up to ${EXPLORE_MAX_WALK} blocks a step)`
       : `every way from here is land you have seen as far as ${EXPLORE_REACH} blocks: go_to a place farther than that first, then explore from there`;
@@ -264,7 +262,7 @@ async function refusedWay(context: SkillContext, step: ExploreStep, { start, dx,
   // where it ended at sea, the way on is unsailed (run 14 review SF5).
   const sailed = openSeaWays(context.runtime).find((sea) => sea.toward === step.toward && Math.hypot(sea.from.x - start.x, sea.from.z - start.z) <= OPEN_SEA_NEAR && (sea.to.x - start.x) * dx + (sea.to.z - start.z) * dz > SIGHT);
   if (sailed !== undefined) {
-    return { status: "failed", detail: `${step.toward} from here is open sea: you sailed it and found no land within ${sailed.blocks} blocks: explore another way (${await unseenWays(context, start)})${knownNote}` };
+    return { status: "failed", detail: `${step.toward} from here is open sea: you sailed it and found no land within ${sailed.blocks} blocks: explore another way (${await unseenWays(context, start, true)})${knownNote}` };
   }
   return { unseen };
 }
@@ -293,8 +291,11 @@ function exploreWalk(context: SkillContext, input: Record<string, unknown>, why:
   }, isNoPath);
 }
 
-/** A walk's end ({@link Walked}), and the "; opened <area> to leave it" clauses of its legs, in leg order, each area once. */
-type WalkedLegs = Walked & { readonly opened: readonly string[] };
+/**
+ * A walk's end ({@link Walked}), and the "; opened <area> to leave it" clauses of its legs, in leg order, each area once, and the
+ * doorway its last leg left open (`leftOpen`, spec D1: the last walk only).
+ */
+type WalkedLegs = Walked & { readonly opened: readonly string[]; readonly leftOpen: string; readonly afloat: string };
 
 /** One leg's length and target from `here`, shortened toward the shore over water without a boat, run to the far side with one; with the water ahead. */
 async function nextLeg(context: SkillContext, { dx, dz, boat }: ExploreWalk, here: Position, remaining: number) {
@@ -319,10 +320,13 @@ async function waterAheadRefusal(context: SkillContext, start: Position, ahead: 
   // blocks out over water, was refused all eight ways, fifteen steps in a row). Her own chunk: a line ending where
   // she stands counts it (the start of a line never does).
   const atSea = await context.runtime.waterAlong({ x: start.x - 16, y: start.y, z: start.z }, start).catch(() => null);
-  if (atSea !== null && atSea.share > MOSTLY_WATER && await onWater(context.runtime, start)) {
+  // On a bridge over the sea the water is under her, not at her feet: the same way back, said as "over the water".
+  const inWater = atSea !== null && atSea.share > MOSTLY_WATER;
+  const at = inWater && await onWater(context.runtime, start) ? "out on" : inWater && await overWater(context.runtime, start) ? "over" : null;
+  if (at !== null) {
     const land = await context.runtime.nearestLand(start).catch(() => null);
     const back = land === null ? "you know of no land near" : `the nearest land you have seen is ${describeWay(start, land)}, around ${land.x} ${land.z}: go_to ${land.x} ${land.z} first`;
-    return { status: "failed", detail: `you are out on the water, and ${ahead}; ${back}${knownNote}` };
+    return { status: "failed", detail: `you are ${at} the water, and ${ahead}; ${back}${knownNote}` };
   }
   // Unseen land may lie only across water (live 2026-10-07: every way from Ayla's coast was seen or water, and she
   // tried them all, twice, with no boat): a boat is the way on.
@@ -338,6 +342,8 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
   let found: FreeBlocks | undefined;
   let sighted: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position } | undefined;
   const opened = new Set<string>();
+  let leftOpen = "";
+  let afloat = "";
   let biomeIn: BiomePlace | undefined;
   for (let walked = 0; walked < total;) {
     const { leg, target, water } = await nextLeg(context, walk, here, total - walked);
@@ -354,6 +360,9 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     // also from underground (owner 2026-12-12: exploring is on the overworld; `near_y` only picks among open floors).
     const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, range: 4 }, why, houseKeep, opened, toolsLost);
     if (context.signal.aborted) return { status: "stopped" };
+    // The last leg's own words replace the earlier ones: a doorway an earlier leg left open is not said after a later leg.
+    leftOpen = leftOpenWords(outcome);
+    afloat = afloatWords(outcome);
     const before = here;
     const after = await context.runtime.status();
     here = after.position;
@@ -389,14 +398,14 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     }
     // Animals met on the way that give what she lacks end the walk once per species (spec D6): the report is that answer, not a miss. A leg that failed or found its block or biome reports that first; the animals are in the next prompt's line.
     const stopped = await animalStop(context, after, here, toolsLost);
-    if (stopped !== null) return withOpened(stopped, [...opened]);
+    if (stopped !== null) return withOpened(stopped, [...opened], leftOpen, afloat);
   }
-  return { here, stop, found, sighted, toolsLost, biomeIn, opened: [...opened] };
+  return { here, stop, found, sighted, toolsLost, biomeIn, opened: [...opened], leftOpen, afloat };
 }
 
-/** A walk's result with what its legs opened to leave protected areas said after it (a stopped step has no words). */
-function withOpened(result: SkillResult, opened: readonly string[]): SkillResult {
-  return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${opened.join("")}` };
+/** A walk's result with what its legs opened to leave protected areas, then the doorway its last leg left open, said after it (a stopped step has no words). */
+function withOpened(result: SkillResult, opened: readonly string[], leftOpen: string, afloat: string): SkillResult {
+  return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${opened.join("")}${leftOpen}${afloat}` };
 }
 
 /**

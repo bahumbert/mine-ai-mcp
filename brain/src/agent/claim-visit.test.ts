@@ -62,14 +62,14 @@ for (const location of ["no houses", "far", "standing"] as const) test(`start, e
   if (location === "far") f.runtime.snapshot = { ...f.runtime.snapshot, position: { ...DOOR, x: 13 } };
   const run = await f.run();
   await f.runner.recordStep(f.work, WALK, run, f.runtime.snapshot);
-  assert.equal(f.calls.status, 4, "start baseline, the read before navigate, end read, and the read after the visit check (activityOf reuses the last)");
+  assert.equal(f.calls.status, 5, "start baseline, where the walk starts (named when it fails), the read before navigate, end read, and the read after the visit check (activityOf reuses the last)");
   assert.equal(f.calls.readSigns, near ? 1 : 0);
   assert.equal(f.calls.cellsAt + f.calls.blockKinds + f.calls.itemFamily + f.calls.craftingNeeds, 0);
   assert.equal(f.runtime.submitted.length, 1, "standing visit adds only read_signs; no house adds no call");
   if (near) {
     for (let i = 0; i < 20; i += 1) await f.run();
     assert.equal(f.calls.readSigns, 1, "staying near for 20 more step ends never checks again");
-    assert.equal(f.calls.status, 84, "four status reads per step with one action; no status call inside the standing-sign check");
+    assert.equal(f.calls.status, 105, "five status reads per step with one action; no status call inside the standing-sign check");
     assert.equal(f.runtime.submitted.length, 21, "subsequent nearby steps only navigate");
   }
 });
@@ -80,13 +80,13 @@ test("an unavailable step-end status skips the visit; activityOf retains its fal
   let reads = 0;
   f.runtime.status = async () => {
     reads += 1;
-    if (reads === 3) throw new Error("end status unavailable");
+    if (reads === 4) throw new Error("end status unavailable");
     return status();
   };
   const run = await f.run();
   assert.equal(run.after, null);
   await f.runner.recordStep(f.work, WALK, run, f.runtime.snapshot);
-  assert.equal(reads, 4);
+  assert.equal(reads, 5);
   assert.equal(f.calls.readSigns, 0);
 });
 
@@ -165,7 +165,7 @@ test("the sign of an unfinished house built \"as\" is not told of a pending move
   }
 });
 
-test("a blank sign at a visit is filled: six status reads and one model call", async () => {
+test("a blank sign at a visit is filled: seven status reads and one model call", async () => {
   const f = fixture();
   f.runtime.signs = [sign(["", "", "", ""])];
   let models = 0;
@@ -174,7 +174,7 @@ test("a blank sign at a visit is filled: six status reads and one model call", a
   const placed = f.runtime.submitted.filter(({ tool }) => tool === "place_sign");
   assert.equal(placed.length, 1);
   assert.equal(placed[0]?.input.fill_blank, true);
-  assert.equal(f.calls.status, 6, "baseline, before navigate, end, pre-fill status, before place_sign, and the status read again after the visit acted");
+  assert.equal(f.calls.status, 7, "baseline, where the walk starts, before navigate, end, pre-fill status, before place_sign, and the status read again after the visit acted");
   assert.equal(f.calls.readSigns, 1);
   assert.equal(f.calls.blockKinds + f.calls.cellsAt + f.calls.itemFamily + f.calls.craftingNeeds, 0);
   assert.equal(models, 1);
@@ -198,8 +198,8 @@ for (const row of [
   assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, row.reserved ? 0 : 1);
   assert.equal(f.calls.readSigns, 1);
   assert.ok(f.logs.some((line) => line.includes(row.reserved ? "no_sign" : "placed")));
-  if (!row.reserved) assert.equal(Object.values(f.calls).reduce((sum, count) => sum + count, 0), 15,
-    "all runtime calls of the crafting visit step: start and end status, craft, placement, the status read after the visit and one before each of the three actions");
+  if (!row.reserved) assert.equal(Object.values(f.calls).reduce((sum, count) => sum + count, 0), 16,
+    "all runtime calls of the crafting visit step: start and end status, where the walk starts, craft, placement, the status read after the visit and one before each of the three actions");
   assert.equal((await f.run()).result.status, "done", "the body remains usable after crafting or no_sign");
   assert.equal(f.calls.readSigns, 1);
 });
@@ -360,4 +360,64 @@ for (const row of [
 ]) test(`visitHouses: ${row.name}`, () => {
   const context = contextFor(new FakeRuntime(), { self: "Ayla" });
   assert.deepEqual(visitHouses(context, row.places).map(({ door, claim }) => [door, claim]), row.visits);
+});
+
+// A starter home is claimed at a visit only once its door stands (spec 2026-12-24-small-homes, task 2c): before that the
+// sign would be crafted and placed for a house that is not finished, and its door cell may be unloaded.
+const STARTER: KnownPlace = { ...HOME, house: { ...HOME.house!, template: "small-home-europe", starter: true } };
+
+/** A starter home at its door with the carried stock of a sign; `door` is the block the door cell holds (none: air). */
+function starterVisit(door?: string) {
+  const f = fixture();
+  f.memory.places.splice(0, 1, STARTER);
+  f.runtime.signs = [];
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_planks", count: 8 }, { name: "stick", count: 1 }] };
+  f.runtime.itemFamilies = { sign: ["oak_sign"] };
+  f.runtime.recipes = { oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }, { item: "stick", count: 1 }] } };
+  if (door !== undefined) f.runtime.world.set("0,64,0", door);
+  return f;
+}
+
+test("a starter home with no door, or whose door cell is unloaded, is skipped at a visit: no craft, no sign", async () => {
+  for (const door of [undefined, "unloaded"]) {
+    const f = starterVisit(door);
+    await f.run();
+    assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 0, `door: ${door ?? "none"}`);
+    assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 0, `door: ${door ?? "none"}`);
+    assert.equal(f.calls.readSigns, 0, `door: ${door ?? "none"}`);
+  }
+});
+
+// The door and sign hints read the home record, so a claim made at a visit is written there as well as on the house's note.
+test("a visit that claims the home's sign writes the claim on the home record, and leaves the record of a home elsewhere as it was (spec 2026-12-24-small-homes D2)", async () => {
+  const unclaimed = { size: "small", style: "medieval", door: DOOR, facing: "north", materials: {}, owner: "Ayla", dimension: "overworld" } as const;
+  for (const [door, expected] of [[DOOR, CLAIM], [{ ...DOOR, x: 40 }, undefined]] as const) {
+    const f = fixture();
+    f.memory.places.splice(0, 1, { ...HOME, house: unclaimed });
+    f.memory.setHome({ name: "home", door, facing: "north", dimension: "overworld", min: door, max: door, house: { ...unclaimed, door } });
+    await f.run();
+    assert.equal(f.calls.readSigns, 1, "the visit read the sign");
+    assert.deepEqual(f.memory.home?.house.claim, expected, `home door at x ${door.x}`);
+  }
+});
+
+test("a starter home whose door stands is claimed at a visit: one craft, one sign", async () => {
+  const f = starterVisit("oak_door");
+  f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
+  await f.run();
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 1);
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 1);
+});
+
+test("an unfinished starter house with no door at its site is not claimed at a visit", async () => {
+  const f = fixture();
+  f.memory.places.splice(0);
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_planks", count: 8 }, { name: "stick", count: 1 }] };
+  f.runtime.itemFamilies = { sign: ["oak_sign"] };
+  f.runtime.recipes = { oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }, { item: "stick", count: 1 }] } };
+  f.memory.building.unfinished = { kind: "small europe home", template: "small-home-europe", site: { door: DOOR, facing: "north" }, part: 0, owner: "Ayla", dimension: "overworld" };
+  await f.run();
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 0);
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 0);
+  assert.equal(f.calls.readSigns, 0);
 });

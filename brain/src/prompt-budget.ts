@@ -69,6 +69,15 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // A short count names its block (the same task's review): four short stretches of the longest block name move the edge to 10667 (a scan in steps of 1 from 10600 to 10900, 2026-12-25); raise 10638 -> 10667.
   // The wall list opens with which step builds this wall and writes that step whole once per kind (the same plan's Task 18c; on every entry the edge is 10780): the edge moves to 10728 (a scan in steps of 1 from 10500, 2026-12-25); raise 10667 -> 10728.
   // The raises above are the collaboration track's, the ones below main's; each measured its own tree.
+  // The health line of the shelter (plan 2026-12-23-r62-fixes T3, spec D3: the dig_shelter usage and fact texts name the closed cell and the food clause): the death-trip facts line is red at every budget from 10000 to 10448 and green from 10449 (estimate 10449) to 11000 (a scan in steps of 1, 2026-12-23); raise 10411 -> 10449, the smallest budget that keeps it whole (38 over the old edge).
+  // The farm usage line's "on an objective of your own" (plan 2026-12-22-live-test-faults Task 3, 30 characters): the death-trip facts line is red at every budget from 10400 to 10457 and green from 10458 (estimate 10458) to 10500 (a scan in steps of 1, 2026-12-23); raise 10449 -> 10458, the smallest budget that keeps it whole (9 over the old edge, as measured).
+  // The offer label's repeat part (plan 2026-12-23-trips-and-hunts T1, spec D1; the worst respawn of prompt-fixtures `situationWorst`:
+  // two deaths at the pile, 999 items lost, the trips at 8 of 8), with that farm line: the death-trip facts line is red at every budget
+  // from 10000 to 10572 and green from 10573 (a scan in steps of 1 to 12500, 2026-12-23); raise 10458 -> 10573 (115 over the old edge).
+  // The give_item usage field "in_return" (ticket #27, 2026-12-22: 47 more characters in a skill line shown to every bot), joined
+  // on top: the death-trip facts line is red at every budget from 10000 to 10586 and green from 10587 to 12500 (a scan in steps
+  // of 1, 2026-12-26); raise 10573 -> 10587, the smallest budget that keeps it whole.
+  // The raises of the relation-score track, joined on top of the level 6 ones above; each edge below is that track's own:
   // The join of the relation-score range (plan 2026-12-23-relation-score-range Task 1 step 4: the trust line worded by points,
   // about 115 more characters in the persona prompt) with the persona track (whose own edge was 10406): the death-trip facts line
   // is whole from 10446 (estimate 10446) to 11000 and at no budget from 9000 to 10445 (a scan in steps of 1, 2026-12-23);
@@ -89,7 +98,12 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The join of origin/main into the collaboration track (2026-12-26, plan 2026-12-25-collab-after-trust Task 1): the track's village
   // move and wall texts and main's persona, trust and give_item texts in one prompt: the death-trip facts line is red at every budget
   // from 9000 to 10859 and green from 10860 to 12000 (a scan in steps of 1); 10860, the smallest budget that keeps it whole.
-  work: 10860,
+  // The join of the two (2026-12-26): the death-trip facts line is red at every budget from 10000 to 10703 and green from 10704 (estimate 10704) to 12500
+  // (a scan in steps of 1), the two tracks' edges added up (10420 + 167 + 118) less one; raise 10573 and 10538 -> 10704, the smallest budget that keeps it whole (owner 2026-12-26).
+  // The second join of origin/main into the collaboration track (2026-12-26): main's joined texts above (10538 -> 10704, 166 tokens) on top of the
+  // track's 10859 edge: the death-trip facts line, with the track's move room and wall list, is red at every budget from 9000 to 11024 and green
+  // from 11025 to 13000 (a scan in steps of 1); raise 10860 and 10704 -> 11025, the smallest budget that keeps it whole.
+  work: 11025,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

@@ -234,6 +234,123 @@ test("pile trips: the memory is 30 minutes long: its minutes are shown, then it 
   assert.equal(failed.pileTripRefusal(atPile()), null);
 });
 
+// Trip outcomes (spec D1): a trip counts for 30 min; a death counts for it from its start to 10 min after its end.
+const MIN = 60_000;
+const T0 = Date.parse("2026-12-12T10:00:00Z");
+const EARLIER_PILE: LastDeath = { ...PILE, observedAt: new Date(T0 - 5 * MIN).toISOString() };
+/** The state of a bot whose pile died 5 min before the clock's start, and whose recent deaths are at `msAfterStart` (ms after T0). */
+function withDeaths(...msAfterStart: number[]): BotSnapshot {
+  const deaths = msAfterStart.map((ms) => ({ ...PILE, observedAt: new Date(T0 + ms).toISOString() }));
+  return { ...atPile([], HERE, EARLIER_PILE), recentDeaths: [EARLIER_PILE, ...deaths] };
+}
+
+// One row per trip shape: how it began and ended (`act`), the death times after T0, and the count it must give.
+test("trip outcomes: each trip shape counts its own deaths (no trip, done, unreachable, died during, running, end 8 and death 17, running at 15 and death 14)", async () => {
+  const done: SkillResult = { status: "done", detail: "recovered stone +4; observed 1, collected 1" };
+  type Clock = ReturnType<typeof createFakeClock>;
+  const rows: [string, (failed: FailedSteps, clock: Clock) => Promise<void>, number[], { trips: number; died: number }][] = [
+    ["no trip, no count", async () => {}, [3 * MIN], { trips: 0, died: 0 }],
+    ["a done trip, a death 3 min after its start: one trip with one death, though it is no longer tried", async (failed, clock) => {
+      tried(failed, atPile(), done);
+      await clock.advance(3 * MIN);
+    }, [3 * MIN], { trips: 1, died: 1 }],
+    ["a trip that ended unreachable counts its death 5 min after the end", async (failed, clock) => {
+      tried(failed, atPile(), { status: "failed", detail: UNREACHABLE });
+      await clock.advance(5 * MIN);
+    }, [5 * MIN], { trips: 1, died: 1 }],
+    ["a death during the trip counts, the trip having ended with the death", async (failed, clock) => {
+      failed.beginPileTrip(atPile());
+      await clock.advance(2 * MIN);
+      failed.endPileTrip({ status: "stopped" }, true);
+    }, [1 * MIN], { trips: 1, died: 1 }],
+    ["a running trip counts a death since its start, its end being now", async (failed, clock) => {
+      failed.beginPileTrip(atPile());
+      await clock.advance(4 * MIN);
+    }, [4 * MIN], { trips: 1, died: 1 }],
+    ["a death counts to 10 min after the trip's end, not its start: an ended trip at 8 min takes a death at 17 min", async (failed, clock) => {
+      failed.beginPileTrip(atPile());
+      await clock.advance(8 * MIN);
+      failed.endPileTrip(done, false);
+      await clock.advance(9 * MIN);
+    }, [17 * MIN], { trips: 1, died: 1 }],
+    ["a running trip at 15 min counts a death at 14 min (its end is now, not its start)", async (failed, clock) => {
+      failed.beginPileTrip(atPile());
+      await clock.advance(15 * MIN);
+    }, [14 * MIN], { trips: 1, died: 1 }],
+  ];
+  for (const [name, act, deaths, expected] of rows) {
+    const clock = createFakeClock({ mode: "mocked", startMs: T0 });
+    using _timers = clock.install();
+    const failed = new FailedSteps();
+    await act(failed, clock);
+    assert.deepEqual(failed.tripOutcomes(withDeaths(...deaths)), expected, name);
+  }
+});
+
+test("trip outcomes: a death counts until 10 min after the trip's end, inclusive; 10 min and 1 ms after is not one of its deaths", async () => {
+  const clock = createFakeClock({ mode: "mocked", startMs: T0 });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  tried(failed, atPile(), { status: "done", detail: "recovered stone +4; observed 1, collected 1" });
+  await clock.advance(11 * MIN);
+  assert.deepEqual(failed.tripOutcomes(withDeaths(11 * MIN)), { trips: 1, died: 0 }, "11 min: not one of its deaths");
+  assert.deepEqual(failed.tripOutcomes(withDeaths(10 * MIN)), { trips: 1, died: 1 }, "10 min: inclusive");
+  assert.deepEqual(failed.tripOutcomes(withDeaths(10 * MIN + 1)), { trips: 1, died: 0 }, "10 min and 1 ms: not");
+});
+
+test("trip outcomes: a trip is counted for 30 min from its start, exactly 30 min included; 30 min and 1 ms is not", async () => {
+  const clock = createFakeClock({ mode: "mocked", startMs: T0 });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  tried(failed, atPile(), { status: "done", detail: "recovered stone +4; observed 1, collected 1" });
+  await clock.advance(30 * MIN);
+  assert.deepEqual(failed.tripOutcomes(withDeaths()), { trips: 1, died: 0 }, "at 30 min: still counted");
+  await clock.advance(1);
+  assert.deepEqual(failed.tripOutcomes(withDeaths()), { trips: 0, died: 0 }, "at 30 min and 1 ms: gone");
+});
+
+test("trip outcomes: two trips each count their own death, and a death is counted once per trip it follows", async () => {
+  const clock = createFakeClock({ mode: "mocked", startMs: T0 });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  const done: SkillResult = { status: "done", detail: "recovered stone +4; observed 1, collected 1" };
+  tried(failed, atPile(), done);
+  await clock.advance(12 * MIN);
+  tried(failed, atPile(), done);
+  assert.deepEqual(failed.tripOutcomes(withDeaths(5 * MIN, 13 * MIN)), { trips: 2, died: 2 });
+});
+
+test("trip outcomes: at most 8 trips are counted, the oldest goes first", () => {
+  const failed = new FailedSteps();
+  const done: SkillResult = { status: "done", detail: "recovered stone +4; observed 1, collected 1" };
+  for (let index = 0; index < 9; index += 1) tried(failed, atPile(), done);
+  assert.deepEqual(failed.tripOutcomes(withDeaths()), { trips: 8, died: 0 });
+});
+
+test("trip outcomes: a body down that rethrows ends the span at the call, so a death 24 min in is not the trip's", async () => {
+  const clock = createFakeClock({ mode: "mocked", startMs: T0 });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  failed.beginPileTrip(atPile());
+  await clock.advance(30_000);
+  // The step-runner's BodyDown branch: no result, only the span ends (`endPileTripSpan`), then the error goes on.
+  failed.endPileTripSpan();
+  await clock.advance(24 * MIN - 30_000);
+  assert.deepEqual(failed.tripOutcomes(withDeaths(24 * MIN)), { trips: 1, died: 0 });
+});
+
+test("trip outcomes: a wall clock step back does not move a death from before the trip into it", async () => {
+  const clock = createFakeClock({ mode: "mocked", startMs: T0 });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  // The pile's own death, observed 10 s before the trip began: not one of the trip's deaths.
+  const ownDeath = { ...PILE, observedAt: new Date(T0 - 10_000).toISOString() };
+  const snapshot = { ...atPile([], HERE, ownDeath), recentDeaths: [ownDeath] };
+  failed.beginPileTrip(snapshot);
+  clock.stepWallClock(-20_000);
+  assert.deepEqual(failed.tripOutcomes(snapshot), { trips: 1, died: 0 });
+});
+
 test("pile trips: at most 8 piles are kept, the oldest goes first", () => {
   const failed = new FailedSteps();
   // 20 blocks apart: no two piles join, so the count of 8 is the only limit tested.
@@ -329,6 +446,20 @@ test("other steps keep the bed window: 12 100 and 12 541 are no change, 12 542 i
   assert.deepEqual([at12541?.count, at12541?.changed], [2, false]);
   const at12542 = failed.earlier(snapshotAt(12_542))[0];
   assert.deepEqual([at12542?.count, at12542?.changed], [0, true]);
+});
+
+test("the small home's shut-in counts as failed in the night it failed in, and not once it succeeded", () => {
+  // The night menu offers the plain dig beside the shut-in after it failed (review 2026-12-24 level6-fixes s6 F1).
+  const failed = new FailedSteps();
+  const night = snapshotAt(13_000);
+  const home = stepKey({ skill: "dig_shelter", home: true });
+  failed.remember(objective, "plain", stepKey({ skill: "dig_shelter" }), "no ground", null, HERE, { inWindow: true, nightRule: true });
+  assert.equal(failed.homeShutInFailed(night), false, "the plain dig's failure is not the shut-in's");
+  failed.remember(objective, "home", home, "could not walk in", null, HERE, { inWindow: true, nightRule: true });
+  assert.equal(failed.homeShutInFailed(night), true);
+  assert.equal(failed.homeShutInFailed(day), false, "by day it is not this night's");
+  failed.succeeded(home);
+  assert.equal(failed.homeShutInFailed(night), false);
 });
 
 // A success of a step takes its remembered failure back (plan 2026-12-20-ranching-r1-fixes-a3 Task a3-5).

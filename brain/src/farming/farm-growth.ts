@@ -4,7 +4,8 @@
  * farm's plot: it creates, changes or releases no plot (only the leveling margin of `levelZone`, as any leveling does).
  * The farm's built box grows with it (`protectBuilt` of the new box before the leveling), and the smaller boxes go only
  * after a grown tend, so a stopped or refused growth keeps the crops it has (spec D3). `whenFull` says what the seeds of
- * a farm that cannot grow further do (Task G2): another farm with room, or a new farm.
+ * a farm that cannot grow further do (Task G2): another farm with room, or a new farm; under an order, a tend makes no
+ * other farm (one farm per order), the seeds stay carried.
  */
 import { sameOwner } from "../../../src/world/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
@@ -112,7 +113,7 @@ function roomText({ farm, needs }: FarmRoom): string {
 /**
  * What a farm at its largest size, or one that cannot grow at any size, does with the seeds left (plan
  * 2026-12-21-farm-grows Task G2): it names another farm with room, or makes a new farm close by, unless the bot already
- * keeps as many farms as it can (`keptFarmsText`).
+ * keeps as many farms as it can (`keptFarmsText`). Under an order (`requester`) it makes no new farm: the seeds stay carried.
  */
 export async function whenFull(context: SkillContext, snapshot: BotSnapshot, known: KnownFarm, plot: Plot, why: "largest" | "blocked"): Promise<{ readonly note: string; readonly made?: true; readonly built?: true }> {
   const kept = await keptFarmsText(context, await context.runtime.protectedRegions(), snapshot);
@@ -120,9 +121,11 @@ export async function whenFull(context: SkillContext, snapshot: BotSnapshot, kno
   const seeds = carried(snapshot, known.crop);
   const roomy = await farmWithRoom(context, snapshot.dimension, known, plot, seeds);
   if (roomy !== undefined) return { note: roomText(roomy) };
+  const state = why === "largest" ? `it is ${known.size}x${known.size}, its largest` : "it cannot grow";
+  // Under an order, the seeds stay with the bot: one farm per order (the owner's choice of 2026-12-22).
+  if (context.requester !== undefined) return { note: `${state}, with ${seeds} ${known.crop} left: they stay with you for later` };
   const made = await newFarm(context, snapshot, known.crop, {}, undefined, true);
   if (made.status === "stopped") return { note: "making a new farm stopped" };
-  const state = why === "largest" ? `it is ${known.size}x${known.size}, its largest` : "it cannot grow";
   // `made`: a farm stands, part planted or not; `built`: it is whole.
   return { note: `${state}, with ${seeds} ${known.crop} left: ${made.detail}`, ...(made.status === "done" && { made: true as const, ...(made.built === true && { built: true as const }) }) };
 }

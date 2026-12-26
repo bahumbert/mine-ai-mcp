@@ -1,11 +1,18 @@
 // Tests of agent conversations: opening, groups, closing, orders ending them, status reads, requests from members.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import { LlmMind } from "../llm-mind.ts";
+import { ModelQueue } from "../model-queue.ts";
 import { ConversationBudget, type ConversationController } from "../conversation/controller.ts";
-import { FakeRuntime, testPersona, until } from "../testing.ts";
-import { agentFor, clockedAgentFor, clockUntil, heardOnce, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
+import type { ControllerDeps } from "../conversation/types.ts";
+import type { Inbox } from "../inbox.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
+import { acquaintance, newRelation, parseRelationNote, relationNote } from "../relations/record.ts";
+import { controlledModel, FakeRuntime, ScriptedModel, testPersona, until } from "../testing.ts";
+import { agentFor, clockedAgentFor, clockUntil, heardOnce, noChanceTalkSettings, onClock, others, say, talkOptions, toAyla, type Scope } from "./agent-fixtures.test.ts";
+import { tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("another agent's line is still ignored outside a conversation, and always without conversations", async (t) => {
   const runtime = new FakeRuntime();
@@ -92,22 +99,109 @@ test("close ends the conversation, journaled as goodbye with its gist", async (t
   assert.ok(chatRow?.kind === "chat" && chatRow.conversation !== undefined, "the chat row carries the conversation");
 });
 
-test("a bot's goodbye in answer to hers is not answered: no model call, nothing said; its next line and a player's are", async (t) => {
+test("a bot's line after a goodbye gets no chat call, a player's does", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, chat } = agentFor(t, runtime, {}, talkOptions());
+  const talks = (agent as unknown as { talks: ConversationController }).talks;
+  chat.reply({ ...toAyla, say: "Bye, Vex.", close: true }, { gist: "Said hello." }, { ...toAyla, say: "Hi, Steve." });
+  await agent.handle(say("Vex", "Ayla, hi"));
+  await talks.finished();
+  assert.equal(agent.conversation, null, "the goodbye ended the talk");
+  const before = chat.requests.length;
+  await agent.handle(say("Vex", "Ayla, bye"));
+  assert.equal(chat.requests.length, before, "Vex's line after the goodbye: no chat call");
+  assert.equal(agent.conversation, null);
+  await agent.handle(say("Steve", "Ayla, hi"));
+  assert.equal(chat.requests.length, before + 1, "a player's line after the goodbye is answered");
+});
+
+const insideOf = (agent: unknown) => agent as { talks: ConversationController; relations: AgentRelations };
+const talkedWith = (agent: unknown, name: string) => acquaintance(insideOf(agent).relations.book.get(name));
+
+test("a talk with a line from each side makes our bot an acquaintance, also when the gist call fails, and no bot that only stood by", async (t) => {
+  const { agent, chat } = agentFor(t, new FakeRuntime(), {}, talkOptions());
+  insideOf(agent).relations.book.load([{ ...newRelation("Vex", 1, 0), talkedAt: 1 }]);
+  chat.reply({ ...toAyla, say: "Bye, Vex.", close: true }, "no gist");
+  await agent.handle(say("Vex", "Ayla and Bruno, hello"));
+  await insideOf(agent).talks.finished();
+  await until(() => (insideOf(agent).relations.book.get("Vex")?.talkedAt ?? 0) > 1);
+  assert.equal(talkedWith(agent, "Bruno"), false, "Bruno was named and said nothing");
+});
+
+test("an opening of hers that our bot answers is a talk, one it never answers is not", async (t) => {
+  const opening = { open: true, to: ["Vex"], topic: "hello", length: "short", say: "Vex, hi" };
+  const open = async (answered: boolean) => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 10, y: 64, z: 0 } }] };
+    const { agent, chat } = agentFor(t, runtime, {}, talkOptions({ random: () => 0 }));
+    chat.reply(opening, "no gist");
+    await until(() => agent.conversation !== null);
+    const { talks } = insideOf(agent);
+    if (answered) talks.heard("Vex", "hi back", [], "chat");
+    talks.end("silence");
+    await talks.finished();
+    return agent;
+  };
+  const answered = await open(true);
+  await until(() => talkedWith(answered, "Vex"));
+  const unanswered = await open(false);
+  assert.equal(talkedWith(unanswered, "Vex"), false);
+});
+
+test("a talk with a player, or with a bot where Localized Chat limits talk, leaves no acquaintance", async (t) => {
+  for (const [name, options] of [["Steve", {}], ["Vex", { localizedChat: { range: 64 } }]] as const) {
+    const { agent, chat } = agentFor(t, new FakeRuntime(), {}, talkOptions(options));
+    chat.reply({ ...toAyla, say: "Bye.", close: true }, "no gist");
+    await agent.handle(say(name, "Ayla, hi"));
+    await insideOf(agent).talks.finished();
+    assert.equal(talkedWith(agent, name), false, name);
+    assert.equal(insideOf(agent).relations.book.get(name), null, `${name}: no record is written`);
+  }
+});
+
+test("the talk's hold reads the agent's own inbox", (t) => {
+  const { agent } = agentFor(t, new FakeRuntime(), {}, talkOptions());
+  const { talks, inbox } = agent as unknown as { talks: { deps: ControllerDeps }; inbox: Inbox };
+  assert.equal(talks.deps.waitingFrom?.("Vex"), false);
+  inbox.push(say("Vex", "one moment"));
+  assert.equal(talks.deps.waitingFrom?.("Vex"), true);
+});
+
+test("after a restart an acquaintance is one still, and its next line gets the relations block", async (t) => {
+  const { agent, chat } = agentFor(t, new FakeRuntime(), {}, talkOptions());
+  const saved = relationNote({ ...newRelation("Vex", 1, 0), talkedAt: 1 });
+  insideOf(agent).relations.book.load([parseRelationNote(saved.note)!]);
+  assert.equal(talkedWith(agent, "Vex"), true);
+  chat.reply({ ...toAyla, say: "Hi, Vex." });
+  await agent.handle(say("Vex", "Ayla, hi"));
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /You and Vex:/u);
+});
+
+test("a bot's lines right after her goodbye are not answered: no model call, nothing said; a player's are", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, chat } = agentFor(t, runtime, {}, talkOptions({}, false));
-  chat.reply({ ...toAyla, say: "Bye, Vex!", close: true }, { ...toAyla, say: "Iron? Where?" });
+  chat.reply({ ...toAyla, say: "Bye, Vex!", close: true });
   await agent.handle(say("Vex", "Ayla, I must go, bye"));
   await agent.handle(say("Vex", "Goodbye, Ayla!"));
-  assert.equal(chat.requests.length, 1, "the answer to her goodbye costs no call");
-  assert.deepEqual(runtime.said, ["Bye, Vex!"]);
   await agent.handle(say("Vex", "Ayla, wait, I found iron"));
-  assert.deepEqual(runtime.said, ["Bye, Vex!", "Iron? Where?"]);
+  assert.equal(chat.requests.length, 1, "the lines after her goodbye cost no call");
+  assert.deepEqual(runtime.said, ["Bye, Vex!"]);
 
   const withPlayer = agentFor(t, new FakeRuntime(), {}, talkOptions({}, false));
   withPlayer.chat.reply({ ...toAyla, say: "Bye, Steve!", close: true }, { ...toAyla, say: "See you!" });
   await withPlayer.agent.handle(say("Steve", "Ayla, bye"));
   await withPlayer.agent.handle(say("Steve", "Ayla, see you tomorrow"));
   assert.equal(withPlayer.chat.requests.length, 2, "a player is always answered");
+});
+
+test("a talk she closed without a spoken goodbye leaves a bot's next line answered", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, chat } = agentFor(t, runtime, {}, talkOptions({}, false));
+  chat.reply({ ...toAyla, say: "", close: true }, { ...toAyla, say: "Here." });
+  await agent.handle(say("Vex", "Ayla, I must go, bye"));
+  await agent.handle(say("Vex", "Ayla, are you there?"));
+  assert.equal(chat.requests.length, 2, "no goodbye was said, so none is the last word");
+  assert.deepEqual(runtime.said, ["Here."]);
 });
 
 test("an order ends a chance conversation taken_over", async (t) => {
@@ -174,7 +268,7 @@ test("an order ends a social conversation: its follow step is aborted, the order
   runtime.durations.navigate = 5;
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 30, y: 64, z: 0 } }] };
   const events: BrainEvent[] = [];
-  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
+  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
   planner.reply({ objective: "go and chat with Vex", for: "socialising" });
   chat.reply({ open: true, to: ["Vex"], topic: "the village", length: "long", say: "Vex! Walk with me?" }, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { gist: "Walked a bit, then an order came." });
   action.reply({ done: "got the dirt" });
@@ -188,6 +282,56 @@ test("an order ends a social conversation: its follow step is aborted, the order
   await until(() => action.requests.length >= 1);
   assert.match(action.requests[0]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u);
 });
+
+/**
+ * Ayla about to chat with Vex, next to her, while a reply to another bot holds the model queue's one bot chat slot until
+ * `free()`. Her chat and goal calls go through the queue.
+ */
+function chatSlotHeld(clock: FakeClock, scope: Scope) {
+  const queue = new ModelQueue({ slots: 3, chatSlots: 1, file: null });
+  const holder = controlledModel("holder");
+  void queue.track(holder.model, "Theo").complete([{ role: "system", content: "a reply" }], new AbortController().signal, { lane: "chat", priority: 2 });
+  const chat = new ScriptedModel("chat");
+  const planner = new ScriptedModel("planner");
+  const action = new ScriptedModel("action");
+  const mind = new LlmMind({ chat: queue.track(chat, "Ayla"), planner: queue.track(planner, "Ayla"), action: queue.track(action, "Ayla") });
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 3, y: 64, z: 0 } }] };
+  const { agent, stop } = clockedAgentFor(clock, runtime, { goal: "Live well and be friendly.", settings: noChanceTalkSettings() },
+    talkOptions({ mind, otherAgents: others("Vex"), conversations: { budget: new ConversationBudget(2), modelFree: () => queue.freeFor("Ayla") } }));
+  scope.after(async () => { await stop(); });
+  planner.reply({ objective: "go and chat with Vex", for: "socialising" });
+  return { agent, runtime, queue, chat, action, free: () => holder.settle(0) };
+}
+
+const WALK_WITH_ME = { open: true, to: ["Vex"], topic: "the village", length: "short", say: "Vex! Walk with me?" };
+
+test("a social opening that finds the model busy is said when a slot frees", onClock(async (clock, scope) => {
+  const t = chatSlotHeld(clock, scope);
+  t.chat.reply(WALK_WITH_ME);
+  await clockUntil(clock, () => t.queue.waiting() === 1);
+  await clock.advance(20_000);
+  assert.deepEqual(t.runtime.said, [], "still waiting for its slot");
+  t.free();
+  await clockUntil(clock, () => t.runtime.said.length > 0);
+  assert.deepEqual(t.runtime.said, ["Vex! Walk with me?"]);
+}));
+
+test("an order given while the social opening waits for a slot runs at once, the queued call dropped, the chat said after it", onClock(async (clock, scope) => {
+  const t = chatSlotHeld(clock, scope);
+  // The order's own reply is a person's line: it takes an idle slot, past the held bot chat slot.
+  t.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { say: "Got your dirt." }, WALK_WITH_ME);
+  t.action.reply({ done: "got the dirt" });
+  const release = t.action.hold();
+  await clockUntil(clock, () => t.queue.waiting() === 1);
+  await t.agent.handle(say("Steve", "Ayla, collect 5 dirt"));
+  await clockUntil(clock, () => t.action.requests.length >= 1);
+  assert.match(t.action.requests[0]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u);
+  assert.equal(t.queue.waiting(), 0, "the opening left the queue");
+  release();
+  t.free();
+  await clockUntil(clock, () => t.runtime.said.includes("Vex! Walk with me?"));
+}));
 
 test("socialising is never offered to a character without conversations", async (t) => {
   const runtime = new FakeRuntime();
@@ -235,11 +379,13 @@ test("no chance opening while a socialising objective is on its way to its partn
   const settings = { ...testPersona().settings, conversation: { ...testPersona().settings.conversation, checkEverySeconds: 1 } };
   const { agent, chat, planner, stop } = clockedAgentFor(clock, runtime, { goal: "Be friendly.", settings }, talkOptions({ otherAgents: others("Vex"), random: () => 0 }));
   try {
+    // While it is still idle its first look may ask about Vex, a bot in view: it says no, which rests that pair.
+    chat.reply({ open: false });
     planner.reply({ objective: "go and chat with Vex", for: "socialising" });
     await clockUntil(clock, () => agent.activity.includes("go and chat with Vex"));
     runtime.snapshot = { ...runtime.snapshot, players: [...runtime.snapshot.players, { username: "Bruno", position: { x: 4, y: 64, z: 0 } }] };
     await clock.advance(1_300); // past the conversation check period (1 s): the look ran, and the walk (1.5 s) is still on its way
-    assert.equal(chat.requests.length, 0, "no opening call to Bruno on the way");
+    assert.doesNotMatch(JSON.stringify(chat.requests), /Bruno/u, "no opening call to Bruno on the way");
     assert.equal(agent.conversation, null);
   } finally {
     await stop();
@@ -285,7 +431,7 @@ test("in a group talk her reply to the carried partner's line is the trade ask, 
   const { agent, chat } = agentFor(t, runtime, {}, talkOptions());
   const talks = (agent as unknown as { talks: { carryIntent(partner: string, intent: { kind: "trade"; want: string[]; offer: { item: string; count: number }[] }): void; facts(): unknown; askedSince(partner: string, since: number): boolean } }).talks;
   talks.carryIntent("Vex", { kind: "trade", want: ["iron_ingot"], offer: [{ item: "oak_log", count: 32 }] });
-  chat.reply({ ...toAyla, say: "Hi Bruno." }, { to: ["Bruno"], say: "", route: "ignore", request: "" }, { ...toAyla, say: "Fine, Bruno." }, { ...toAyla, say: "Vex, iron for oak?" });
+  chat.reply({ ...toAyla, say: "Hi Bruno." }, { to: ["Bruno"], say: "", route: "ignore", request: "" }, { ...toAyla, say: "Fine, Bruno." }, { ...toAyla, say: "Vex, iron for oak?", asks_of: ["Vex"], asks_what: "iron" });
   await agent.handle(say("Bruno", "Ayla, hi"));
   await agent.handle(say("Vex", "Ayla, hey"));
   assert.equal(agent.conversation?.members.length, 3, "Bruno's talk, Vex joined");
@@ -295,6 +441,27 @@ test("in a group talk her reply to the carried partner's line is the trade ask, 
   talks.facts();
   await agent.handle(say("Vex", "Ayla, so?"));
   assert.equal(talks.askedSince("Vex", 0), true, "her reply to Vex is");
+});
+
+test("only a reply that proposes to the carried partner, or names them among those it asks, is the trade ask", async (t) => {
+  const reply = { spoken_to: ["Ayla"], route: "talk", asks: "", request: "", say: "Busy day, Theo, but I am fine." };
+  const propose = { action: "propose", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" };
+  const rows = [
+    { name: "a plain answer (vg1c Dara)", reply, asked: false },
+    { name: "a proposed trade", reply: { ...reply, trade: propose }, asked: true },
+    { name: "the partner among those asked", reply: { ...reply, say: "Theo, any iron for my bread?", asks_of: ["theo"], asks_what: "iron" }, asked: true },
+    { name: "another among those asked", reply: { ...reply, say: "Bruno, any iron?", asks_of: ["Bruno"], asks_what: "iron" }, asked: false },
+  ];
+  for (const row of rows) {
+    const { agent, chat } = agentFor(t, tradingRuntime(), {}, talkOptions({ otherAgents: others("Theo", "Bruno") }));
+    const talks = (agent as unknown as { talks: ConversationController }).talks;
+    talks.carryIntent("Theo", { kind: "trade", want: ["iron_ingot"], offer: [{ item: "bread", count: 5 }] });
+    chat.reply(row.reply);
+    await agent.handle(say("Theo", "Ayla, how is your day?"));
+    assert.match(chat.requests[0]?.[1]?.content ?? "", /You came to trade/u, `${row.name}: the intent was shown`);
+    assert.equal(talks.askedSince("Theo", 0), row.asked, row.name);
+    assert.equal(talks.facts()?.intent === undefined, row.asked, `${row.name}: an unasked intent stays in the prompt`);
+  }
 });
 
 test("a player's nameless line from within talk range joins the conversation; from farther away it does not", async (t) => {
@@ -368,7 +535,7 @@ test("a favour agreed with the partner of a social conversation keeps it; the ro
   runtime.durations.navigate = 5;
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 30, y: 64, z: 0 } }] };
   const events: BrainEvent[] = [];
-  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
+  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
   planner.reply({ objective: "go and chat with Vex", for: "socialising" });
   chat.reply(
     { open: true, to: ["Vex"], topic: "the village", length: "long", say: "Vex! Walk with me?" },
@@ -383,3 +550,31 @@ test("a favour agreed with the partner of a social conversation keeps it; the ro
   await until(() => action.requests.length >= 1);
   assert.equal(events.filter((event) => event.kind === "conversation" && event.event === "opened").length, 1, "one opening only");
 });
+
+// A reply is written for the talk its line came in: the one that replaced it is another's (review 2026-12-26).
+for (const close of [true, false]) test(`a reply to Theo, its talk replaced while it was written, leaves Cleo's talk alone (close ${close})`, onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  const at = (x: number) => ({ x, y: 64, z: 0 });
+  runtime.snapshot = { ...runtime.snapshot, position: at(0), players: [{ username: "Theo", position: at(3) }, { username: "Cleo", position: at(5) }] };
+  const logs: string[] = [];
+  const events: BrainEvent[] = [];
+  const { agent, chat, mind } = agentFor(scope, runtime, {}, talkOptions({ otherAgents: others("Theo", "Cleo"), random: () => 0.99, log: (line) => logs.push(line), journal: (event) => events.push(event) }));
+  const { talks } = agent as unknown as { talks: ConversationController };
+  Object.assign(mind, { sumUpConversation: async () => ({ gist: "Talked.", partners: [] }),
+    openConversation: async () => ({ open: true, to: ["Cleo"], topic: "a swap", length: "short", say: "Cleo, 8 logs for 2 iron?" }) });
+  await clockUntil(clock, () => logs.some((line) => line.startsWith("listening as")));
+  chat.reply({ ...toAyla, say: "Bye Theo!", close });
+  const release = chat.hold();
+  const handled = agent.handle(say("Theo", "Ayla, see you later"));
+  await clockUntil(clock, () => chat.requests.length === 1);
+  const theirs = talks.current!.id;
+  talks.end("taken_over"); // what a trade errand with another partner does
+  await clock.settle(talks.openSocial("Cleo", at(5), { snapshot: runtime.snapshot, activity: "idle", lately: [], lastFailed: null }, new AbortController().signal), 5_000);
+  const id = talks.current!.id;
+  release();
+  await clock.settle(handled, 30_000);
+  assert.ok(runtime.said.includes("Bye Theo!"), "the reply is still said");
+  assert.equal(talks.current?.id, id);
+  assert.equal(talks.current?.lines, 1);
+  assert.equal(events.find((event) => event.kind === "chat")?.conversation, theirs, "the journal files the reply under the talk it was written in");
+}));

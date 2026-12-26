@@ -1,9 +1,11 @@
 /**
  * What a build does last: take its scaffold down, refill its route digs.
  *
- * The scaffold goes first, so a dug cell that held a scaffold block is clear to refill. The refill is a second pass of
- * the same loop with its own policy: it digs nothing and reopens none of the bot's own regions, so it cannot make a
- * new hole to fill. A cell it cannot fill is reported with its reason; nothing here retries it.
+ * The scaffold goes first, so a dug cell that held a scaffold block is clear to refill, and what the take-down's routes
+ * dig is refilled with the rest. The refill is a second pass of the same loop with its own policy: it digs nothing and
+ * reopens none of the bot's own regions, so it cannot make a new hole to fill; the walks that take its scaffold down
+ * follow that policy too. A cell it cannot fill is reported with its reason; another round follows one that filled a
+ * hole or freed one of its own scaffold, a few at most.
  */
 import type { Bot } from "mineflayer";
 import { asVec3 } from "../../../utils/index.js";
@@ -26,6 +28,9 @@ import {
 import type { RouteDig } from "./route-digs.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 
+/** A round of the refill pass can put scaffold where the last one took it from: this ends it. */
+const MAX_REFILL_ROUNDS = 3;
+
 /** Why a route dig was left unfilled. */
 export const HOLE_LEFT_REASONS = [
   "not_ground",
@@ -40,15 +45,16 @@ export const HOLE_LEFT_REASONS = [
 export type HoleLeft = (typeof HOLE_LEFT_REASONS)[number];
 
 interface RefillSelection {
-  /** Digs to fill, each with the block chosen for it. */
+  /** Digs to fill, each with the block chosen for it; those an earlier attempt filled with theirs included. */
   readonly cells: readonly BuildCell[];
-  /** Digs already holding the block the pass gave them, on an earlier attempt. */
-  readonly filled: number;
   readonly left: readonly { readonly position: BlockPosition; readonly reason: HoleLeft }[];
 }
 
-/** Why a route dig cannot be refilled, else null: its state, its place, what stands there, its owner. */
-function leftBy(bot: Bot, bounds: ReturnType<typeof boundsOf>, dig: RouteDig): HoleLeft | null {
+/**
+ * Why a route dig cannot be refilled, else null: its state, its place, what stands there, its owner. The pass's own
+ * `scaffold` standing there does not count: an abort left it, and the pass takes it down.
+ */
+function leftBy(bot: Bot, bounds: ReturnType<typeof boundsOf>, dig: RouteDig, scaffold: BuildProgress["scaffold"]): HoleLeft | null {
   const { x, y, z } = dig.position;
   if (!stateObservation(bot, dig.stateId).geometry.fullCube) return "not_ground";
   if (x < bounds.min.x - BUILD_REACH || x > bounds.max.x + BUILD_REACH) return "far";
@@ -57,7 +63,8 @@ function leftBy(bot: Bot, bounds: ReturnType<typeof boundsOf>, dig: RouteDig): H
   const block = bot.blockAt(asVec3(dig.position));
   if (block === null) return "not_loaded";
   const now = observeMineflayerBlock(block);
-  if (!now.traits.empty || now.traits.liquid !== null) return "occupied";
+  const ours = scaffold.get(keyOf(dig.position))?.stateId === block.stateId;
+  if (!ours && (!now.traits.empty || now.traits.liquid !== null)) return "occupied";
   if (foreignRegionAt(bot, dig.position) !== null) return "foreign_region";
   return null;
 }
@@ -95,22 +102,22 @@ function refillBlock(
 
 /**
  * Chooses what the refill pass fills: each route dig of the build, lowest first. A dig holding the block the pass gave it
- * on an earlier attempt is filled already; any other is left with its reason, or given a block.
+ * on an earlier attempt stays a cell of the pass, so its take-down never digs it (that block may have been its scaffold);
+ * any other is left with its reason, or given a block.
  */
 function selectRefill(bot: Bot, request: BuildRequest, progress: BuildProgress): RefillSelection {
   const bounds = boundsOf(request.cells);
   const carried = carriedCounts(bot);
   const cells: BuildCell[] = [];
   const left: { position: BlockPosition; reason: HoleLeft }[] = [];
-  let filled = 0;
   for (const dig of [...progress.routeDigs.values()].sort((a, b) => a.position.y - b.position.y)) {
     const given = progress.refillGiven.get(keyOf(dig.position));
     const block = bot.blockAt(asVec3(dig.position));
     if (given !== undefined && block?.name === given) {
-      filled += 1;
+      cells.push({ position: dig.position, blockName: given });
       continue;
     }
-    const reason = leftBy(bot, bounds, dig);
+    const reason = leftBy(bot, bounds, dig, progress.refill.scaffold);
     if (reason !== null) {
       left.push({ position: dig.position, reason });
       continue;
@@ -119,7 +126,59 @@ function selectRefill(bot: Bot, request: BuildRequest, progress: BuildProgress):
     if (name === null) left.push({ position: dig.position, reason: "block_not_carried" });
     else cells.push({ position: dig.position, blockName: name });
   }
-  return { cells, filled, left };
+  return { cells, left };
+}
+
+/** Whether the cell holds its block. */
+function holding(bot: Bot, cell: BuildCell): boolean {
+  const block = bot.blockAt(asVec3(cell.position));
+  return block !== null && holdsCell(block, cell);
+}
+
+/** Whether a block stands in the cell, whatever it is. */
+const solid = (bot: Bot, cell: BuildCell): boolean => bot.blockAt(asVec3(cell.position))?.boundingBox === "block";
+
+/**
+ * One round of the refill: the pass over `digs`, then its own scaffold down. Returns the digs a block of another kind
+ * kept the pass out of (its own scaffold, usually). Errors are dropped, except an abort.
+ */
+async function refillRound(
+  bot: Bot,
+  request: BuildRequest,
+  digs: readonly BuildCell[],
+  correct: readonly BuildCell[],
+  scaffolded: BuildResult,
+  progress: BuildProgress,
+): Promise<readonly BuildCell[]> {
+  const refillMovements = request.refillMovements!;
+  const names = [...new Set(digs.map((cell) => cell.blockName))];
+  const pass: BuildRequest = {
+    ...request,
+    movements: (protectedCells) => refillMovements(protectedCells, names),
+    routeMovements: undefined,
+    refillMovements: undefined,
+    stopSignal: undefined,
+    removeWrongBlocks: false,
+    cells: [...correct, ...digs],
+  };
+  let held: readonly BuildCell[] = [];
+  try {
+    await build(bot, pass, "refill", progress.refill);
+    held = digs.filter((cell) => !holding(bot, cell) && solid(bot, cell));
+    // The take-down rebuilds the cells it is given: only the digs the pass filled, never one it left unfilled (the refill never digs).
+    const cells = [...correct, ...digs.filter((cell) => holding(bot, cell))];
+    const kept = new Set(cells.map((cell) => keyOf(cell.position)));
+    // It breaks its scaffold as the build does, but walks as the refill does: a hole dug on the way would stay.
+    const route: BuildRequest["route"] = (options) => request.route({ ...options, movements: refillMovements(kept, names) });
+    // A drop in a hole still open stays there: walking in for it starts the next round down the hole, which the bot
+    // leaves by putting the same block back (rf-1).
+    const stillOpen = new Set(digs.filter((cell) => !holding(bot, cell)).map((cell) => keyOf(cell.position)));
+    await takeScaffoldDown(bot, { ...pass, cells, route, movements: request.movements }, scaffolded, progress.refill, (position) => stillOpen.has(keyOf(position)));
+  } catch (error) {
+    request.signal?.throwIfAborted();
+    void error;
+  }
+  return held;
 }
 
 /**
@@ -130,43 +189,31 @@ function selectRefill(bot: Bot, request: BuildRequest, progress: BuildProgress):
  */
 export async function finishBuild(bot: Bot, request: BuildRequest, built: BuildResult, progress: BuildProgress): Promise<BuildResult> {
   const scaffolded = built.status === "complete" ? await takeScaffoldDown(bot, request, built, progress) : built;
-  const refillMovements = request.refillMovements;
-  if (refillMovements === undefined) return scaffolded;
+  if (request.refillMovements === undefined) return scaffolded;
 
-  const selection = selectRefill(bot, request, progress);
-  const names = [...new Set(selection.cells.map((cell) => cell.blockName))];
+  let selection = selectRefill(bot, request, progress);
   const correct = built.cells.filter(({ state }) => state.kind === "correct").map(({ cell }) => cell);
-  const pass: BuildRequest = {
-    ...request,
-    movements: (protectedCells) => refillMovements(protectedCells, names),
-    routeMovements: undefined,
-    refillMovements: undefined,
-    stopSignal: undefined,
-    removeWrongBlocks: false,
-    cells: [...correct, ...selection.cells],
-  };
-  const holding = (cell: BuildCell): boolean => {
-    const block = bot.blockAt(asVec3(cell.position));
-    return block !== null && holdsCell(block, cell);
-  };
-  if (selection.cells.length > 0) {
-    try {
-      await build(bot, pass, "refill", progress.refill);
-      // The take-down rebuilds the cells it is given: only the digs the pass filled, never one it left unfilled (the refill never digs).
-      const filled = selection.cells.filter(holding);
-      await takeScaffoldDown(bot, { ...pass, cells: [...correct, ...filled], movements: request.movements, routeMovements: request.routeMovements }, scaffolded, progress.refill);
-    } catch (error) {
-      request.signal?.throwIfAborted();
-      void error;
-    }
+  const unfilled = () => selection.cells.filter((cell) => !holding(bot, cell));
+  // The pass's own scaffold may stand in a hole until it comes down, and a block may only be picked up on the way: another
+  // round follows one that filled a hole, freed one or got a block for one more. The first round runs whenever there are
+  // digs: an aborted attempt may have left its scaffold standing.
+  for (let round = 0; round < MAX_REFILL_ROUNDS && selection.cells.length > 0; round += 1) {
+    const before = unfilled().length;
+    const held = await refillRound(bot, request, selection.cells, correct, scaffolded, progress);
+    const filledOne = unfilled().length < before;
+    const freed = held.some((cell) => !solid(bot, cell));
+    const next = selectRefill(bot, request, progress);
+    const oneMore = next.cells.length > selection.cells.length;
+    selection = next;
+    if (unfilled().length === 0 || !(filledOne || freed || oneMore)) break;
   }
 
-  const notFilled = selection.cells.filter((cell) => !holding(cell)).map(({ position }) => ({ position, reason: "not_filled" as const }));
+  const notFilled = unfilled().map(({ position }) => ({ position, reason: "not_filled" as const }));
   return {
     ...scaffolded,
     holes: {
       dug: progress.routeDigs.size,
-      filled: selection.filled + selection.cells.filter(holding).length,
+      filled: selection.cells.length - notFilled.length,
       left: [...selection.left, ...notFilled],
     },
   };

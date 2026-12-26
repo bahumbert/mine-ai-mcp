@@ -57,13 +57,13 @@ test("the classic files place the cells they placed: the pinned hashes", () => {
   }
 });
 
-test("every classic file goes in layer by layer at every facing, then the clearing pass, then the door", () => {
+test("every classic file goes in layer by layer at every facing, then the air clearing pass last", () => {
   for (const template of classicFiles) {
     for (const facing of FACINGS) {
       const { batches, cells } = planTemplate(template, siteOf(facing));
-      assert.deepEqual(batches.at(-1)!.map((cell) => cell.role), ["foundation", "door"], `${template.id} ${facing}`);
-      assert.ok(batches.at(-2)!.every((cell) => cell.block === "air"), `${template.id} ${facing} clearing`);
-      const layers = batches.slice(0, -2).map((batch) => batch[0]!.y);
+      assert.ok(batches.at(-1)!.every((cell) => cell.block === "air"), `${template.id} ${facing} clearing`);
+      const body = batches.slice(0, -1);
+      const layers = body.map((batch) => batch.find((cell) => cell.role !== "door")!.y);
       assert.deepEqual([...new Set(layers)], [...new Set(cells.map((cell) => cell.y))].sort((a, b) => a - b), `${template.id} ${facing} layers bottom up`);
     }
   }
