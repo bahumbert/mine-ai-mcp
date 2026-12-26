@@ -582,7 +582,9 @@ export class StepRunner {
   /** What mining `block` gives is wanted too (game data): the fresh loot is not buried to make room (run 15 N5). */
   private async wantMinedDrops(work: Work, block: string): Promise<void> {
     work.wanted.add(block);
-    for (const drop of (await this.host.options.runtime.blockDrops([block]).catch(() => ({})))[block] ?? []) work.wanted.add(drop);
+    const drops: readonly string[] = (await this.host.options.runtime.blockDrops([block]).catch((): Readonly<Record<string, readonly string[]>> => ({})))[block] ?? [];
+    work.mined.set(block, drops);
+    for (const drop of drops) work.wanted.add(drop);
   }
 
   /** The carried items its work needs: tools, armour, stations, foods, the unfinished house's bill and what the objective is out to get. */

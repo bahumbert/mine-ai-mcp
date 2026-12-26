@@ -5,6 +5,7 @@ import type { GoalInput } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { VillageController } from "../village/controller.ts";
 import type { AgentMemory } from "./agent-memory.ts";
+import type { ChestAsks } from "../relations/chest-asks.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
 import type { OpportunitySource } from "./house-opportunities.ts";
@@ -21,6 +22,10 @@ export interface OwnObjectiveHost {
   readonly options: AgentOptions;
   readonly memory: AgentMemory;
   readonly facts: GameFacts;
+  /** The chest board whose offer the goal call is shown (spec D6); null with the chest relation off. */
+  readonly chests: ChestAsks | null;
+  /** The item names the bot lacks by its trade needs list, at this inventory. */
+  lacking(inventory: BotSnapshot["inventory"]): readonly string[];
   /** Its part in the village: the goal tier is hinted of an offer or an agreed move, the draw leaves out covered work, and its members are told the caring needs. */
   readonly village?: (NonNullable<OpportunitySource["village"]> & Pick<VillageController, "needsChanged" | "pendingMove">) | null;
   readonly stack: Work[];
@@ -52,7 +57,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   // The rows are read again before the hints: a site a new row covers is not named in this goal prompt.
   const claims = await host.memory.refreshClaims(snapshot);
-  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log, village: host.village }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
+  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log, village: host.village, chests: host.chests, lacking: (inventory) => host.lacking(inventory) }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
   host.village?.needsChanged(caring, snapshot.inventory);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   // The pending move is read before the goal tier is asked: a move made while it thinks still counts as the one it was picked for.
@@ -72,7 +77,9 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   // An order that arrived while it was thinking comes first; its own idea is dropped, it will think again.
   if (host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
-  const work = newWork({ text, requester: null, purpose });
+  // What the chest offer it was shown said was lacked, so its first work calls can offer the ask (spec D6).
+  const offerLacked = prepared.opportunities.find((hint) => hint.lacked !== undefined)?.lacked;
+  const work = newWork({ text, requester: null, purpose, ...(offerLacked !== undefined && { offerLacked }) });
   // A building objective picked while its partner is online is for that move: its end comes when the move is made (plan 2026-12-23-collab-s1-move-in Task 9m).
   if (purpose === "building" && moving?.partnerOnline === true) work.move = moving.partner;
   host.stack.push(work);

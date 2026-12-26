@@ -8,6 +8,7 @@ import { FARM_SIZES } from "./farming/plot.ts";
 import { CHEST_FETCH_RANGE, FAR_TRIES, FETCH_RANGE } from "./gathering/limits.ts";
 import { PLOT_SIDES, type PlotSide } from "./land/plots.ts";
 import type { Position } from "./runtime-client.ts";
+import { ASK_FACTS } from "./relations/chest-lines.ts";
 import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
 import { CHEST_REACH, INVENTORY_SLOTS } from "./inventory-room.ts";
 import { LEVEL_LIMITS } from "./building/terrain.ts";
@@ -107,8 +108,9 @@ const AS_HOUSE_REFUSAL = `with "as" the structure is a house: leave "structure" 
 
 /** The items a step asks another bot for: one or two kinds, each 1 to 64. */
 const askedItems = z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(64) })).min(1).max(2);
-/** The whisper that asks for them: the model's own words. */
-const askingWords = z.string().min(1).max(100);
+/** The whisper that asks for them: the model's own words, no longer than {@link ASKING_WORDS_MAX}. */
+const ASKING_WORDS_MAX = 100;
+const askingWords = z.string().min(1).max(ASKING_WORDS_MAX);
 
 /**
  * The basic functions the models compose (ADR-008, ADR-011): one is chosen at a time, validated here and run in code
@@ -406,7 +408,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<id>"}  ("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore) walk that way past the edge of the land you know (4 chunks of 16 blocks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; get_items itself goes to a block you know of; sheep need only be in sight and get_items hunts their drops (zombie: a hunt step); for a biome such as plains, it stops once one is in reach); it does not set off toward water you have seen unless you carry a boat (it then crosses by boat); you stay where it ends, so fetch or build there, or go back`;
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>,"in_return":"<what you want for it, or nothing>"}  walk to the player and hand over items you carry`;
-    case "ask_chest": return `{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<whisper>"}  ask them for items from their chest`;
+    case "ask_chest": return `{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<your words, at most ${ASKING_WORDS_MAX} characters>"}  ask them for items from their chest ${ASK_FACTS}`;
     // No usage line: no prompt offers ask_help; the result that offers it gives its form (spec 2026-12-23-collab-s2b-needs D3).
     case "ask_help": return "";
     // Shown only while a moved home leaves old land and no situation event decides (spec 2026-12-23-collab-s2b-needs D8).

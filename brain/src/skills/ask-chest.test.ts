@@ -8,6 +8,7 @@ import { ChestBoard } from "../relations/chest-board.ts";
 import type { SignClaimFact } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const askStep = stepSchema.parse({ skill: "ask_chest", owner: "Ayla", op: "take", items: [{ item: "bread", count: 3 }], say: "Could I take 3 bread from your chest, Ayla?" });
@@ -83,6 +84,20 @@ test("a bot of this brain whose claims list is empty asks an owner whose claim i
   assert.deepEqual(result, { status: "done", detail: 'asked "Ayla" to take 3 bread: no answer yet' });
   assert.equal(runtime.submitted.length, 1);
 });
+
+/** The village warehouse whose builder Ayla is, over the claim rows' door at 0 64 0. */
+const WAREHOUSE = plotRow(60, "warehouse", { x: 0, y: 64, z: 0 }, "Ayla", { village: true });
+const WAREHOUSE_CLAIM: SignClaimFact = { ...claimOf("Ayla"), door: { x: 0, y: 64, z: 0 } };
+
+for (const [where, claims, queryBotData] of [["the data", [], async (sql: string) => (sql.includes("FROM observed_claims") ? [AYLA_CLAIM_ROW] : [])], ["the claims given", [WAREHOUSE_CLAIM], DATA_DOWN]] as const) {
+  test(`an owner whose only claim in ${where} is the warehouse's sign claims no house: nothing is whispered`, async () => {
+    const runtime = world();
+    runtime.queryBotData = queryBotData;
+    const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [...claims], areas: [WAREHOUSE], chestBoard: boardWith("Theo", "Ayla") }));
+    assert.deepEqual(result, { status: "failed", detail: '"Ayla" claims no chest you know of' });
+    assert.deepEqual(runtime.submitted, []);
+  });
+}
 
 test("the bot's own claim is no other owner's claim: an ask of itself is refused, nothing is whispered", async () => {
   const runtime = world();

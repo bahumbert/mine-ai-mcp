@@ -6,6 +6,7 @@ import { readChestFacts } from "../chest-facts.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { houseClaims } from "../village/land.ts";
 import { findPlayer } from "./positions.ts";
 
 /** The step as the schema reads it: the owner's name, the items asked for, and the whisper that asks. */
@@ -27,14 +28,16 @@ export function onceEach(items: readonly ItemCount[]): ItemCount[] {
 
 /**
  * Whether `owner` claims a chest the bot knows in `dimension`: a claim in the claims the step was given, or a box of the owner's
- * in the bot's own data (`readChestFacts`), never the bot's own box. A failed read leaves only the claims given.
+ * in the bot's own data (`readChestFacts`), never the bot's own box nor a warehouse's sign (`houseClaims`). A failed read
+ * leaves only the claims given.
  */
 async function claimsChest(context: SkillContext, owner: string, dimension: string): Promise<boolean> {
   const named = (name: string) => name.toLowerCase() === owner.toLowerCase();
-  if (context.claims?.some((claim) => named(claim.owner)) === true) return true;
+  const areas = context.areas ?? [];
+  if (houseClaims(context.claims ?? [], areas, dimension).some((claim) => named(claim.owner))) return true;
   if (context.self === undefined) return false;
   const facts = await readChestFacts((sql) => context.runtime.queryBotData(sql), context.self, dimension);
-  return facts?.boxes.some((box) => !box.own && named(box.owner)) ?? false;
+  return houseClaims(facts?.boxes ?? [], areas, dimension).some((box) => !box.own && named(box.owner));
 }
 
 /** Asks `owner` for items out of its chest: refused before any whisper when the owner is no bot of this brain, claims no chest the bot knows, is already asked and still waiting, or is not in the game. */

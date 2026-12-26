@@ -63,6 +63,8 @@ export interface Work {
   readonly sentBackSteps: Set<string>;
   /** The items its get_items and craft_item steps went out to obtain: not junk when a full inventory is cleared. */
   readonly wanted: Set<string>;
+  /** Each block its collect_block steps mined, and what breaking it gives (game data): the block is had once its drop is carried. */
+  readonly mined: Map<string, readonly string[]>;
   /** A step of this work has made a farm, a pen or a house: the work turn no longer says the order's place. */
   built: boolean;
   /** The items of a refused build's or improve's bill: kept while the work goes on, cleared when a build or improve is done (a full inventory spares them). */
@@ -164,7 +166,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), mined: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

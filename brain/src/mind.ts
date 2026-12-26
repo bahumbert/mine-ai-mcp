@@ -259,6 +259,8 @@ export interface Objective {
    * chat tier's "work" for a request; null when none. Every step under the objective counts its time for it.
    */
   readonly purpose: Activity | null;
+  /** An own objective's: the items the chest offer of its goal call said were lacked; its first calls offer `ask_chest` for them. */
+  readonly offerLacked?: readonly string[];
   /** For an order: where the chat tier read it happens ("you": around the bot itself; the request carries the coordinates). */
   readonly place?: Place;
   /** The words the code wrote at the end of `text` for that place: the work turn drops them once the order has built. */
@@ -357,6 +359,8 @@ export interface WorkInput {
   readonly room?: string;
   /** A village move it has to make (spec 2026-12-23-collab-s1-move-in D5); absent: none, and the prompt is as without villages. */
   readonly villageMove?: import("./village/move.ts").MoveLines;
+  /** The offer of a chest near, what is lent to it and what became of its asks (spec 2026-12-23-collab-s2a-chests D6); absent: none. */
+  readonly chestLines?: import("./relations/chest-lines.ts").ChestWorkLines;
   /** Building the village warehouse is offered (collaboration S3 D1): the places for it, named in the prompt. */
   readonly villageWarehouse?: import("./village/build-as.ts").WarehouseLines;
   /** Building a free house is offered (collaboration S3 D4): the places for it, named in the prompt. */

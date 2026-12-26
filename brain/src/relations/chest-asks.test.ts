@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FakeRuntime } from "../testing.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { ChestAsks } from "./chest-asks.ts";
 import { ChestBoard, type ChestReport } from "./chest-board.ts";
 
@@ -31,6 +32,21 @@ test("the owner's open-grant line lists what is left of the loan, and there is n
   assert.deepEqual(await h.lentOpen(), [{ item: "bread", count: 1 }]);
   h.chestBoard.took(loan, [{ item: "bread", count: 1 }]);
   assert.equal((await h.chests.shown("Ayla", h.runtime.snapshot)).facts, undefined);
+});
+
+/** A chest of Theo's knowledge at x=`x`, holding `bread`. */
+const breadChest = (x: number, bread: number) => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: bread }] });
+
+test("the warehouse's chests are not the owner's to lend; with the protected areas not read whole the ask is not shown", async () => {
+  const h = ownerOf();
+  h.runtime.containers = [breadChest(5, 10), breadChest(-30, 2)];
+  h.runtime.areas.push(plotRow(60, "warehouse", { x: 5, y: 64, z: 0 }, "Theo", { village: true }));
+  h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+  const held = async () => (await h.chests.shown("Ayla", h.runtime.snapshot)).facts?.asked?.held;
+  assert.deepEqual(await held(), [{ item: "bread", count: 2 }]);
+  h.runtime.readProtectedRegions = async () => ({ values: [], complete: false });
+  assert.equal(await held(), undefined, "no chest is then sure to be no warehouse's");
+  assert.equal(h.logs.filter((line) => line.includes("could not read my chests")).length, 1);
 });
 
 /** What Ayla saw in Theo's chest at x=`x`, `bread` of it left at `observedAt`. */

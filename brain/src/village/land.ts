@@ -257,6 +257,12 @@ export function isWarehouseDoor(door: Position, boxes: readonly PlotBox[]): bool
   return boxes.some((box) => insideColumns({ min: door, max: door }, box));
 }
 
+/** `claims` less the warehouses': a warehouse's sign is in its builder's name, and it is no member's house (S3 D1). */
+export function houseClaims<Claim extends { readonly door?: Position | null }>(claims: readonly Claim[], areas: readonly ProtectedArea[], dimension: string): readonly Claim[] {
+  const warehouses = warehousePlots(areas, dimension);
+  return claims.filter(({ door }) => door === undefined || door === null || !isWarehouseDoor(door, warehouses));
+}
+
 /**
  * Releases one row in the store and drops it from `writer.areas`; returns the store's refusal, or null when it is released.
  * The one release of a village row (a house, a warehouse, a farm or pen) that the writers share.

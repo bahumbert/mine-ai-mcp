@@ -20,7 +20,7 @@ import { offersPen } from "./prompt-parts.ts";
 import { bodyAway } from "./runtime-errors.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
 import { AgentRelations } from "./relations/agent-relations.ts";
-import { itemsYieldedBy } from "./relations/chat-trade.ts";
+import { itemsYieldedBy, withoutMinedHad } from "./relations/chat-trade.ts";
 import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
 import { OwnWork } from "./relations/own-work.ts";
 import { TradeAsks } from "./relations/trading.ts";
@@ -197,7 +197,7 @@ export class Agent {
       // A routine ends its own objective: the same as the model's own end.
       finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),
     };
-    this.decideHost = { options, stack: this.stack, memory: this.memory, relations: this.relations, failedSteps: this.failedSteps, villageMove: this.village, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
+    this.decideHost = { options, stack: this.stack, memory: this.memory, relations: this.relations, failedSteps: this.failedSteps, villageMove: this.village, chests: this.relations?.chests, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
       workExtras: (work, snapshot) => this.workExtras(work, snapshot), bodyAwayError: (error) => this.bodyAwayError(error) };
     this.runner = new StepRunner({
       options,
@@ -223,7 +223,7 @@ export class Agent {
       options,
       memory: this.memory,
       facts: this.facts,
-      village: this.village,
+      village: this.village, chests: this.relations?.chests ?? null, lacking: (inventory) => this.asks.needs.current(monotonicNow(), inventory),
       stack: this.stack,
       guards: this.guards,
       situations: this.situations,
@@ -555,7 +555,7 @@ export class Agent {
       const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;
       if (objective.needErrand === undefined) this.lastFailed = recorded !== "done" ? { objective: objective.text, reason } : null;
       // A trading objective's own failure is not a new need: the ask would never time out. An errand's is the poster's.
-      if (outcome === "failed" && objective.purpose !== "trading" && objective.needErrand === undefined) this.asks.failed(work.wanted, this.state.lastLook?.inventory ?? [], monotonicNow());
+      if (outcome === "failed" && objective.purpose !== "trading" && objective.needErrand === undefined) this.asks.failed(withoutMinedHad(work.wanted, work.mined, work.lastSnapshot?.inventory ?? []), this.state.lastLook?.inventory ?? [], monotonicNow());
       this.memory.rememberOwnOutcome(outcomeLine);
       this.memory.memorize({ kind: "own_objective", outcome: outcomeLine });
       return;

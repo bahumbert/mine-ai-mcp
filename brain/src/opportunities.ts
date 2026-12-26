@@ -12,6 +12,8 @@ import { resumeStep } from "./building/templates.ts";
 import { carriesFamily } from "./inventory-room.ts";
 import { ownerWords } from "./land/farm-land.ts";
 import { nearestPlot } from "./land/plots.ts";
+import { chestOfferText } from "./relations/chest-lines.ts";
+import type { ChestOffer } from "./relations/chest-asks.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
@@ -26,13 +28,15 @@ import { wallHint, type WallHintFacts } from "./village/wall-facts.ts";
  * decides what to do).
  */
 export interface Opportunity {
-  /** The kinds of work it would take; several when there are several ways (food: farming, hunting or cooking). */
+  /** The kinds of work it would take; several when there are several ways (food: farming, hunting or cooking); none for the chest offer. */
   readonly activities: readonly Activity[];
   readonly text: string;
   /** A shown caring need: never dropped when the prompt budget shrinks the hint list. */
   readonly pressing?: boolean;
   /** What she agreed with a friend and has not done yet: the goal tier may pick it whatever she feels like now. */
   readonly agreed?: boolean;
+  /** The items the chest offer says are lacked: an own objective picked while it was shown keeps them (`own-objective.ts`). */
+  readonly lacked?: readonly string[];
 }
 
 /** A material a house of her own still needs, and the work that gets it (as `get_items` would). */
@@ -85,6 +89,8 @@ export interface OpportunityFacts {
   readonly heardNeeds?: readonly { readonly partner: string; readonly item: string; readonly carried: number; readonly saidAt: number }[];
   /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
+  /** The chest offer of this goal call (spec D6); absent with nothing lacked, no other house claimed, or the chest relation off. */
+  readonly chestOffer?: ChestOffer;
   /**
    * The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). And
    * of collaboration S3: whether building the village warehouse is offered to her, how many free houses stand when building
@@ -342,6 +348,15 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 }
 
 /**
+ * The chest offer (spec D6) as a hint ({@link chestOfferText}); it does not name `ask_chest`. It names no kind of work: a
+ * talk posts no ask, so the model's "for" says what the lacked item serves (plan Task 12c).
+ */
+function chestOffers(facts: OpportunityFacts): Opportunity[] {
+  const offer = facts.chestOffer;
+  return offer === undefined ? [] : [{ activities: [], text: chestOfferText(offer), lacked: offer.lacked }];
+}
+
+/**
  * Every opportunity found, at most {@link MAX_OPPORTUNITIES}: shown caring needs first, then those of the drawn
  * activities, then the rest. Cut before the drawn ones were picked, a farming lover's
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
@@ -349,7 +364,7 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
   // What a trade or a village move could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
   const pressing = [tradeNeeds, offersAsked, villageHints, () => wallHint(facts.wall)].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus, warehouseHint, freeHouseHints].flatMap((finder) => finder(facts));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus, warehouseHint, freeHouseHints, chestOffers].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }
@@ -366,8 +381,8 @@ export function describeOpportunities(opportunities: readonly Opportunity[]): st
   return opportunities.map((opportunity) => `\n${opportunityLine(opportunity)}`).join("");
 }
 
-/** One hint as the goal tier reads it, `- (farming) ...`; the prompt budget counts its characters from here too. */
+/** One hint as the goal tier reads it, `- (farming) ...`, with no brackets for no kind of work; the prompt budget counts its characters from here too. */
 export function opportunityLine(opportunity: Opportunity): string {
-  const kinds = [...opportunity.activities.map(describeActivity), ...(opportunity.agreed === true ? ["agreed"] : [])];
-  return `- (${kinds.join(", ")}) ${opportunity.text}`;
+  const kinds = [...opportunity.activities.map(describeActivity), ...(opportunity.agreed === true ? ["agreed"] : [])].join(", ");
+  return `- ${kinds === "" ? "" : `(${kinds}) `}${opportunity.text}`;
 }

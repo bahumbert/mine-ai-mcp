@@ -126,7 +126,7 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["room", "steps", "made", "failures", "players", "areas", "claims", "paused", "pen", "animals", "situation-event", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"]);
   assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "claims", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
@@ -1009,4 +1009,41 @@ test("the room part follows the places and is shed first; no room line, no part 
   assert.equal(withRoom[withRoom.findIndex((candidate) => candidate.key === "places") + 1]?.key, "room");
   assert.equal(part(withRoom, "room").render(0), `- Room: ${ROOM}.`);
   assert.equal(workParts(workP50()).some((candidate) => candidate.key === "room"), false, "no room line: no part");
+});
+
+const CHEST_OFFER = `you lack bread: "Ayla" has a house near: you can ask them for items from their chest by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest`;
+const CHEST_STATES = [`you asked "Bo" for 3 bread: no answer yet`, `"Cy" refused to lend you 2 apple`];
+const workSystem = (input: WorkInput): string => workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+
+test("the chest lines go into the work message, and the ask_chest line into the system prompt only with the offer (plan 2026-12-23-collab-s2a-chests Task 12b)", () => {
+  const offered = { ...workP50(), chestLines: { offer: CHEST_OFFER, states: CHEST_STATES } };
+  const text = unlimited(workParts(offered), "work").text;
+  for (const line of [CHEST_OFFER, ...CHEST_STATES]) assert.ok(text.includes(`\n- ${line}.`), line);
+  assert.equal(offeredLines(offered).askChest, true);
+  assert.ok(workSystem(offered).includes('{"skill":"ask_chest"'), "the usage line goes with the offer");
+  const stated = { ...workP50(), chestLines: { states: CHEST_STATES } };
+  assert.equal(offeredLines(stated).askChest, false, "no offer: no usage line");
+  assert.doesNotMatch(workSystem(stated), /ask_chest/u);
+});
+
+test("no chest line, or a situation event, leaves the work prompt byte-equal and without ask_chest (plan 2026-12-23-collab-s2a-chests Task 12b)", () => {
+  const plain = workP50();
+  const none = { ...plain, chestLines: { states: [] } };
+  assert.equal(unlimited(workParts(none), "work").text, unlimited(workParts(plain), "work").text);
+  assert.equal(workSystem(none), workSystem(plain));
+  const event = workHitWorst();
+  const offered = { ...event, chestLines: { offer: CHEST_OFFER, states: CHEST_STATES } };
+  assert.equal(unlimited(workParts(offered), "work").text, unlimited(workParts(event), "work").text);
+  assert.equal(workSystem(offered), workSystem(event));
+  assert.equal(offeredLines(offered).askChest, false);
+});
+
+test("the chest lines shed from the last under a tight budget, the offer kept and the rest counted (plan 2026-12-23-collab-s2a-chests Task 12b)", () => {
+  const states = ["one", "two", "three", "four", "five"];
+  const chests = part(workParts({ ...workP50(), chestLines: { offer: CHEST_OFFER, states } }), "chests");
+  assert.ok(SHRINK_ORDER.work.includes("chests"));
+  assert.equal(chests.render(0), [CHEST_OFFER, ...states].map((line) => `- ${line}.`).join("\n"));
+  assert.equal(chests.render(1), `${[CHEST_OFFER, "one", "two", "three"].map((line) => `- ${line}.`).join("\n")}\n- and 2 more about chests.`);
+  assert.equal(chests.render(2), `${[CHEST_OFFER, "one"].map((line) => `- ${line}.`).join("\n")}\n- and 4 more about chests.`);
+  assert.equal(chests.maxLevel, 2);
 });

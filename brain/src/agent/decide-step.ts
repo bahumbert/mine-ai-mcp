@@ -3,6 +3,9 @@ import { ModelUnavailable } from "../chat-model.ts";
 import type { ObjectiveEnd, WorkDecision, WorkInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { withoutMinedHad } from "../relations/chat-trade.ts";
+import type { ChestAsks } from "../relations/chest-asks.ts";
+import { carriedOf } from "../relations/items.ts";
 import { swapMeant } from "../relations/order-refusal.ts";
 import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
@@ -15,6 +18,7 @@ import { storeInput } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
+import { canUseChestOffer, chestOfferFor } from "./goal-input.ts";
 import { oldHouseToEmpty } from "./house-opportunities.ts";
 import { madeSoFar } from "./made-so-far.ts";
 import { askOrderCheck, orderCheckDue, partLeft } from "./order-end.ts";
@@ -35,6 +39,8 @@ export interface DecideStepHost {
   readonly failedSteps: FailedSteps;
   /** Its village agreement, whose pending move the work prompt names (`village/move.ts`); null or absent: none. */
   readonly villageMove?: VillageMoveState | null;
+  /** Its side of the chest board, whose lines the work prompt shows (`relations/chest-lines.ts`); null or absent: none. */
+  readonly chests?: ChestAsks | null;
   settled(): Promise<void>;
   /** A night or bedtime question is open: its answer decides first, so no call is made. */
   questionOpen(): boolean;
@@ -92,6 +98,26 @@ export async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): P
 }
 
 /**
+ * What the offer of this work call is made of: what the running work's steps named and none carried, and, until the
+ * objective's first done step, what its goal offer named (a failed ask can so be tried again), while no more of it is
+ * carried than when the work began (the offer also names an item partly carried); a mined block is had by its drop.
+ */
+function offerLacks(work: Work, running: readonly string[], inventory: BotSnapshot["inventory"]): string[] {
+  const kept = work.doneSteps === 0 ? (work.objective.offerLacked ?? []).filter((item) => carriedOf(inventory, item) <= (work.start?.carried.get(item) ?? 0)) : [];
+  return withoutMinedHad(new Set([...running, ...kept]), work.mined, inventory);
+}
+
+/** The work input's chest lines: the offer for what the work lacks, what is lent and how the asks stand. */
+async function chestInput(host: DecideStepHost, work: Work, snapshot: BotSnapshot): Promise<Pick<WorkInput, "chestLines">> {
+  const { chests } = host;
+  if (!chests) return {};
+  const { persona, runtime } = host.options;
+  const lacked = canUseChestOffer(persona) ? offerLacks(work, chests.lacked(snapshot.inventory), snapshot.inventory) : [];
+  const offer = await chestOfferFor({ chests, runtime, self: persona.username, memory: host.memory }, snapshot, lacked);
+  return { chestLines: await chests.lines(offer) };
+}
+
+/**
  * The model's decision for the next step of `work`. Null when the call gave none: an unusable reply is counted
  * against the objective (two in a row, or too many send-backs, end it), or the agent is stopping, a night or bedtime
  * question is open (no call made), or one stopped the call (nothing counted). After an order's finished step the turn holds
@@ -114,7 +140,7 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
-    const input = { persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) };
+    const input = { persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), ...await chestInput(host, work, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) };
     const decision = await mind.next(input, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;

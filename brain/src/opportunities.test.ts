@@ -535,6 +535,46 @@ test("a heard need is a pressing trading opportunity with the partner and the co
   assert.equal(findOpportunities(settled({ heardNeeds })).length, 3);
 });
 
+test("a chest offer names the house's owner and what is lacked, how the ask works, never what the chest holds, no ask_chest and no kind of work, and is not pressing: it comes after the pressing lines (plan 2026-12-23-collab-s2a-chests Tasks 12, 12c and 12d)", () => {
+  const trade = { partner: "Lena", item: "bread", carried: 8, saidAt: NOW };
+  const facts = settled({ heardNeeds: [trade], chestOffer: { owner: "Ayla", lacked: ["bread"] } });
+  const found = findOpportunities(facts);
+  assert.ok(found.every((hint) => !hint.text.includes("ask_chest")), "the goal line does not name ask_chest");
+  const offer = found.find((hint) => hint.text.startsWith("you lack"));
+  assert.ok(offer !== undefined);
+  assert.deepEqual(offer.activities, []);
+  assert.equal(opportunityLine(offer), `- you lack bread: "Ayla" has a house near: you can ask them for items from their chest by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest`);
+  assert.equal(offer.pressing, undefined);
+  assert.ok(found.indexOf(offer) > found.findIndex((hint) => hint.pressing === true));
+});
+
+test("a chest offer is of no drawn activity: a drawn socialising does not move it before the other hints", () => {
+  const facts = settled({ farms: [], chestOffer: { owner: "Ayla", lacked: ["bread"] } });
+  const starts = findOpportunities(facts, ["socialising"]).map((hint) => hint.text.slice(0, 8));
+  assert.deepEqual(starts, ["you have", "you lack"]);
+});
+
+test("no chest offer, no chest hint; the lacked list names at most three items, then the count of the rest", () => {
+  assert.equal(findOpportunities(settled({ chestOffer: undefined })).filter((hint) => hint.text.startsWith("you lack")).length, 0);
+  const rows: readonly [readonly string[], string][] = [
+    [["bread"], "you lack bread"],
+    [["bread", "carrot", "apple"], "you lack bread, carrot, apple:"],
+    [["bread", "carrot", "apple", "beef"], "you lack bread, carrot, apple and 1 more:"],
+  ];
+  for (const [lacked, start] of rows) {
+    const [offer] = findOpportunities(settled({ chestOffer: { owner: "Ayla", lacked } })).filter((hint) => hint.text.startsWith("you lack"));
+    assert.ok(offer?.text.startsWith(start), `${lacked.length} lacked: ${offer?.text}`);
+  }
+});
+
+test("the offer's last ask says it was refused or unanswered, with its minutes (plan 2026-12-23-collab-s2a-chests Task 12)", () => {
+  const owner = { owner: "Ayla", lacked: ["bread"] };
+  const refused = texts(settled({ chestOffer: { ...owner, ended: { minutesAgo: 4, state: "refused" } } }));
+  assert.ok(refused.some((line) => line.endsWith(`from that chest (you asked 4 min ago: they refused)`)), refused.join("\n"));
+  const silent = texts(settled({ chestOffer: { ...owner, ended: { minutesAgo: 2, state: "no answer" } } }));
+  assert.ok(silent.some((line) => line.endsWith(`from that chest (you asked 2 min ago: no answer)`)), silent.join("\n"));
+});
+
 test("an open village wall is a pressing building line that no caring weight hides", () => {
   const open = { member: true, skill: true, wall: { gates: [], standing: [], complete: true, closed: false, old: [], takeDownDue: false, runs:[{ id: "north 40,12", from: { x: 40, z: 12 }, to: { x: 40, z: 12 }, state: "to_build" as const, fill: 1, partlyStanding: false }] } };
   const hidden: WeightedNeed[] = [{ kind: "tools", urgency: 0.2, weighted: 0.1, basic: false, shown: false, text: "need tools" }];

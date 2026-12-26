@@ -84,9 +84,14 @@ export function ownChests<T extends { readonly x: number; readonly y: number; re
  */
 export async function privateContainers(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions">, self: string, near: Position3, within: number, dimension: string): Promise<readonly KnownContainer[]> {
   const chests = await runtime.knownContainers(self, near, within, dimension).catch(() => []);
-  if (chests.length === 0) return [];
-  const areas = await runtime.readProtectedRegions().catch(() => null);
-  if (areas === null || !areas.complete) return [];
+  return withoutWarehouseChests(runtime, chests, dimension).catch(() => []);
+}
+
+/** `chests` of `dimension` less a village warehouse's. Throws when the protected areas cannot be read whole: no chest is then sure to be no warehouse's. */
+export async function withoutWarehouseChests<Chest extends Position3>(runtime: Pick<BotRuntime, "readProtectedRegions">, chests: readonly Chest[], dimension: string): Promise<readonly Chest[]> {
+  if (chests.length === 0) return chests;
+  const areas = await runtime.readProtectedRegions();
+  if (!areas.complete) throw new Error("the protected areas were not read whole");
   const warehouses = plotBoxesIn(areas.values, dimension).stores;
   return chests.filter((chest) => !warehouses.some((box) => holds(box, chest)));
 }

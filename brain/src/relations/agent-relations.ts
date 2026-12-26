@@ -78,7 +78,7 @@ export class AgentRelations {
     this.recordOwnWhisper = deps.recordOwnWhisper;
     this.chests = deps.chestBoard === undefined ? null : new ChestAsks({
       self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes,
-      now: () => this.monotonicNow(), isOnline: deps.isOnline, log,
+      now: () => this.monotonicNow(), isOnline: deps.isOnline, log, lacks: deps.lacks,
       score: (partner, kind, why) => this.noteEvent(partner, kind, why),
     });
   }

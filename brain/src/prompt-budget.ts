@@ -326,6 +326,11 @@ export function capLines(
   return lines.filter((_, index) => chosen.has(index));
 }
 
+/** A shrink level's cap on a list (the last level's value for a level past the table). */
+export function shownAt(table: readonly number[], level: number): number {
+  return table[Math.min(level, table.length - 1)] ?? Infinity;
+}
+
 /** The text cut to `maxChars` characters, the last one an ellipsis; unchanged when it already fits. */
 export function cut(text: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;

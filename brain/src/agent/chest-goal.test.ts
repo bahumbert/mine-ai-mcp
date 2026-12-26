@@ -1,0 +1,86 @@
+// A running agent from the goal hint of another's house to the work call that can ask (plan 2026-12-23-collab-s2a-chests
+// Task 12c, spec D6): the goal prompt, the objective it picks, the first work call, and a mined block had by its drop.
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { ownSmallHouse } from "../building/house-facts.ts";
+import { ChestBoard } from "../relations/chest-board.ts";
+import { FakeRuntime, until } from "../testing.ts";
+import { agentFor, others, say, steveAt, talkOptions } from "./agent-fixtures.test.ts";
+
+/** How the offer line starts after the items it says are lacked. */
+const OFFER = `"Bo" has a house near: you can ask them for items`;
+const USAGE = `"skill":"ask_chest"`;
+
+/** Ayla and Bo on one chest board, Bo's claimed house two blocks off; Ayla has no house, so its house materials are lacked. */
+function nearBosHouse(t: TestContext, persona: { readonly goal?: string; readonly style?: string } = {}) {
+  const runtime = new FakeRuntime();
+  const query = runtime.queryBotData.bind(runtime);
+  runtime.queryBotData = async (sql) => (sql.includes("FROM observed_claims") ? [["Bo", "structure", 1, 63, -1, 3, 66, 1, 2, 64, 0, "2026-12-23T10:00:00.000Z"]] : query(sql));
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Bo", position: { x: 2, y: 64, z: 0 } }] };
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  board.join("Ayla");
+  board.join("Bo");
+  const tiers = agentFor(t, runtime, persona, talkOptions({ chestBoard: board, otherAgents: others("Bo") }));
+  const sent = (requests: readonly (readonly { readonly content: string }[])[], index: number) => (requests[index] ?? []).map((turn) => turn.content).join("\n");
+  return { runtime, ...tiers, sent };
+}
+
+const GOAL = { goal: "live well", style: "medieval" };
+
+test("a goal picked from the offer of a house gets the offer and the ask_chest line in its first work call, with no step between", async (t) => {
+  const h = nearBosHouse(t, GOAL);
+  h.planner.reply({ objective: "Ask Bo for planks from their chest", for: "building" });
+  h.action.reply({ give_up: "enough" });
+  await until(() => h.action.requests.length >= 1, 5_000);
+  const goal = h.sent(h.planner.requests, 0);
+  assert.match(goal, /^- you lack [^\n]*: "Bo" has a house near/mu, "the goal line names no kind of work");
+  const work = h.sent(h.action.requests, 0);
+  assert.match(work, new RegExp(`^- you lack [^\\n]*: ${OFFER}`, "mu"));
+  assert.ok(work.includes(USAGE));
+});
+
+test("a goal of asking for materials partly carried still gets the offer and the ask_chest line in its first work call", async (t) => {
+  const h = nearBosHouse(t, GOAL);
+  const bill = ownSmallHouse("medieval", h.runtime.snapshot.position)?.bill ?? [];
+  // Some of each material carried, less than the house needs: the goal call still says each is lacked.
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: bill.map(({ item }) => ({ name: item, count: 1 })) };
+  h.planner.reply({ objective: "Ask Bo for planks from their chest", for: "building" });
+  h.action.reply({ give_up: "enough" });
+  await until(() => h.action.requests.length >= 1, 5_000);
+  assert.match(h.sent(h.planner.requests, 0), /^- you lack [^\n]*: "Bo" has a house near/mu);
+  const work = h.sent(h.action.requests, 0);
+  assert.ok(work.includes(`: ${OFFER}`), work);
+  assert.ok(work.includes(USAGE));
+});
+
+test("a goal of talking to the owner of the offered house still goes to the talk, with no work call", async (t) => {
+  const h = nearBosHouse(t, GOAL);
+  h.planner.reply({ objective: "Chat with Bo", for: "chatting with someone" });
+  h.chat.reply({ open: true, to: ["Bo"], topic: "the village", length: "short", say: "Hello Bo." });
+  await until(() => h.chat.requests.length >= 1, 5_000);
+  assert.match(h.sent(h.planner.requests, 0), /has a house near/u);
+  assert.equal(h.action.requests.length, 0);
+});
+
+test("a failed objective of its own leaves a mined block whose drop is carried off the needs list: the next goal call does not lack it", async (t) => {
+  const h = nearBosHouse(t, GOAL);
+  h.runtime.simulateInventory = true;
+  h.planner.reply({ objective: "Mine iron ore", for: "mining" }, { objective: "Ask Bo for planks from their chest", for: "building" });
+  h.action.reply({ step: { skill: "collect_block", block: "iron_ore", count: 3 } }, { give_up: "enough" });
+  await until(() => h.planner.requests.length >= 2, 5_000);
+  const goal = h.sent(h.planner.requests, 1);
+  assert.match(goal, /^- you lack [^\n]*: "Bo" has a house near/mu, "the house materials are still lacked");
+  assert.doesNotMatch(goal.match(/^- you lack [^\n]*/mu)?.[0] ?? "", /iron_ore/u);
+});
+
+test("after a mined block whose drop is carried, the next work call offers no chest for the block", async (t) => {
+  const h = nearBosHouse(t);
+  h.runtime.simulateInventory = true;
+  h.chat.reply({ say: "On it.", route: "act", request: "mine iron ore" });
+  h.action.reply({ step: { skill: "collect_block", block: "iron_ore", count: 3 } }, { give_up: "enough" });
+  await h.agent.handle(say("Steve", "Ayla mine iron ore"));
+  await until(() => h.action.requests.length >= 2, 5_000);
+  const next = h.sent(h.action.requests, 1);
+  assert.match(next, /raw_iron/u);
+  assert.doesNotMatch(next, /has a house near|ask_chest/u);
+});

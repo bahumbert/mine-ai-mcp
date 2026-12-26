@@ -4,11 +4,11 @@ import { sameDimension } from "./bot-data-sql.ts";
 import { livesWith } from "./village/shared-lands.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
-import { boatMaterials } from "./boats.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
-import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
-import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
+import { INVENTORY_SLOTS } from "./inventory-room.ts";
+import { stayPart } from "./stay-part.ts";
+import { chestPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -18,7 +18,7 @@ import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
-import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
+import { capLines, cut, HINTS, shownAt, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { areaWords, areasByHolder } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
@@ -54,7 +54,7 @@ const ANIMALS_SHOWN = [Infinity, Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["room", "steps", "made", "failures", "players", "areas", "claims", "paused", "pen", "animals", "situation-event", "stay"],
+  work: ["room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"],
   goal: ["lately", "players", "areas", "claims", "hints", "stay"],
   chat: ["players", "areas", "claims", "history"],
   narrate: ["history"],
@@ -62,46 +62,6 @@ export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
   conversation: [],
   check: ["steps"],
 };
-
-/** The level's cap on a list (the last level's value for a level past the table). */
-function shownAt(table: readonly number[], level: number): number {
-  return table[Math.min(level, table.length - 1)] ?? Infinity;
-}
-
-/** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (the newest registry, read by boats.ts). */
-const BOAT_MATERIALS = boatMaterials();
-const STAY_TRIES_SHOWN = [6, 3, 1];
-
-/** Only a recorded deep-water refusal and an absent carried boat warrant the recipe fact. */
-function stayBoatClause(view: StayView, carried: BotSnapshot["inventory"]): string {
-  if (!view.tried.some((entry) => (entry.codes.NAVIGATION_DEEP_WATER ?? 0) > 0)
-    || carriesFamily(carried, "boat") || carried.some((stack) => stack.count > 0 && BOAT_MATERIALS.boats.has(stack.name))) return "";
-  const counts = [...BOAT_MATERIALS.counts].sort((a, b) => a - b).join(" or ");
-  if (counts === "") return "";
-  const planks = carried.filter((stack) => BOAT_MATERIALS.planks.has(stack.name)).reduce((total, stack) => total + stack.count, 0);
-  return ` No boat carried; a boat needs ${counts} planks of one wood (carried planks: ${planks}).`;
-}
-
-/** Each step's result remains data, quoted so a result cannot create another prompt paragraph. */
-function describeStayTry(entry: StayTry): string {
-  const outcomes: string[] = [];
-  if (entry.done > 0) outcomes.push(`done ${entry.done}`);
-  if (entry.unchanged > 0) outcomes.push(`inventory unchanged${entry.unchanged === entry.done ? "" : ` ${entry.unchanged}`}: ${JSON.stringify(cut(entry.lastUnchangedDetail ?? "", 80))}`);
-  const codes = Object.entries(entry.codes).map(([code, count]) => `${code} ${count}`).join(", ");
-  if (entry.failed > 0) outcomes.push(`failed ${entry.failed}${codes === "" ? "" : `: ${codes}`}`);
-  const interrupted = entry.count - entry.done - entry.failed;
-  if (interrupted > 0) outcomes.push(`interrupted ${interrupted}`);
-  return `${JSON.stringify(entry.step)} ${entry.count}x (${outcomes.join(", ")})`;
-}
-
-/** Facts about this stay across objectives, shortened by tried-entry count only. */
-export function stayPart(view: StayView, carried: BotSnapshot["inventory"]): PromptPart {
-  const render = (level: number): string => {
-    const tried = view.tried.slice(0, shownAt(STAY_TRIES_SHOWN, level)).map(describeStayTry).join("; ");
-    return `- You have stayed within ${STAY_RADIUS} blocks of ${Math.floor(view.x)} ${Math.floor(view.y)} ${Math.floor(view.z)} for ${view.minutes} min across ${view.objectives} objectives. Tried here: ${tried || "none"}.${stayBoatClause(view, carried)}`;
-  };
-  return { key: "stay", maxLevel: 2, render, label: (level) => `stay: ${Math.min(view.tried.length, shownAt(STAY_TRIES_SHOWN, level))} of ${view.tried.length} tried entries`, before: "\n" };
-}
 
 /** "and N more" after the shown entries, when some were left out. */
 function andMore(left: number, suffix = ""): string {
@@ -404,16 +364,16 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
   return input.canBreed === true && input.situation === undefined;
 }
 
-/** The skill lines the work system prompt shows only when this input's facts call for them (`use_on`, `pen`, `breed`, `wall`, `move_things`), each only when its flag is true. */
+/** The skill lines the work system prompt shows only when this input's facts call for them (`use_on`, `pen`, `breed`, `ask_chest`, `wall`, `move_things`), each only when its flag is true. */
 export interface OfferedLines {
   readonly useOn?: boolean;
   readonly pen?: boolean; readonly moveThings?: boolean; // moveThings: the old house's land is left to empty and no situation event decides
-  readonly breed?: boolean; readonly askChest?: boolean; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: offered once its chat tier answers (plan 2026-12-23-collab-s2a-chests Task 12)
+  readonly breed?: boolean; readonly askChest?: boolean; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: a chest offer in the chest lines
 }
 
-/** The fact-called skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`, the wall list, the old land). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "wall" | "oldHouseDoor">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined };
+/** The fact-called skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`, `offersAskChest`, the wall list, the old land). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "chestLines" | "wall" | "oldHouseDoor">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), askChest: offersAskChest(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined };
 }
 
 /**
@@ -508,7 +468,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...roomPart(input.room),
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
-    penPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
+    penPart(input), chestPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),

@@ -28,7 +28,10 @@ import { findOpportunities, villageClaimMoveHint, villageMoveHint, villageSignHi
 import { offerText, openNeedText } from "./village/help-notice.ts";
 import type { Need } from "./village/need.ts";
 import { testPersona } from "./testing-model.ts";
-import { ScriptedModel } from "./testing.ts";
+import { FakeRuntime, ScriptedModel } from "./testing.ts";
+import { ChestAsks } from "./relations/chest-asks.ts";
+import { ChestBoard } from "./relations/chest-board.ts";
+import type { ChestWorkLines } from "./relations/chest-lines.ts";
 
 const signal = new AbortController().signal;
 const done = { done: "ok" };
@@ -419,6 +422,21 @@ test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
 });
 
+test("the goal worst with the chest offer fits the goal room and the hint characters (plan 2026-12-23-collab-s2a-chests Task 12, spec D6)", () => {
+  const goal = goalWorst();
+  // The longest offer: a 16-character owner, four items of 18 to 21 characters lacked (three shown), the last ask never read.
+  const offer = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, chestOffer: { owner: "W".repeat(16), lacked: ["chiseled_stone_bricks", "chiseled_deepslate", "chiseled_quartz_block", "chiseled_sandstone"], ended: { minutesAgo: 9, state: "unread" } } }, [], []).filter((hint) => hint.text.startsWith("you lack"));
+  assert.equal(offer.length, 1, "the offer is found");
+  // The worst goal's three pressing hints and the offer fit the hint cap (1 600 characters): the offer is kept whole.
+  // A cap that cannot hold it drops a whole line: the several-pens test below and prompt-budget.test.ts:135 cover that.
+  const input = { ...goal, opportunities: [...goal.opportunities.slice(0, 3), ...offer] };
+  const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.match(fitted.text, /you lack chiseled_stone_bricks, chiseled_deepslate, chiseled_quartz_block and 1 more/u, "the fitted goal prompt keeps the offer");
+  assert.ok(fitted.text.includes(`- ${offer[0]?.text}`), "the offer is kept whole");
+  console.log(`goal worst with the chest offer: ${fitted.estimated}/${room("goal")}; the offer line ${offer[0]?.text.length} characters`);
+});
+
 test("the goal worst with the longest pen line fits the goal room (plan 2026-12-14-animal-farm-herd e4)", () => {
   const worst = goalWorst();
   // The real finder caps the goal prompt at six hints (MAX_OPPORTUNITIES) and puts a drawn activity's hint before the others:
@@ -488,14 +506,15 @@ test("the worst goal prompt with the old house's need and the worst ordinary wor
   console.log(`work worst (ordinary) with the move_things line: ${fitted.estimated}/${room("work")}`);
 });
 
-test("the worst ordinary work call with the free house's lines, the move_things line, the whole wall list, a pending move and the warehouse (offered, or known with its fact) fits the work budget (plans 2026-12-23-collab-s3-warehouse Task 14, collab-s2b-needs Task 16)", async () => {
+test("the worst ordinary work call with the free house's lines, the move_things line, the whole wall list, a pending move, the warehouse (offered, or known with its fact) and the chest offer with its usage line fits the work budget, the offer line whole (plans 2026-12-23-collab-s3-warehouse Task 14, collab-s2b-needs Task 16, collab-s2a-chests Task 12d)", async () => {
   const places = Array.from({ length: ROOM_PLACES }, () => `north of "Abcdefghijklmnop"'s farm 10`).join(", ");
   const freeSign = freeSignLine(Array.from({ length: 2 }, () => ({ door: OLD_DOOR, words: Array.from({ length: 3 }, () => "W".repeat(45)) })));
   const item = "waxed_weathered_cut_copper_stairs";
   const stock = Array.from({ length: 4 }, () => `2304 ${item}`).join(", ");
   const needs = Array.from({ length: 2 }, () => `Abcdefghijklmnop 2304 ${item}`).join(", ");
   const fact = `shared warehouse (put in and take freely), as last seen: ${stock}; needs: ${needs}.`;
-  const common = { ...workWorst(), situation: undefined, villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const };
+  const chestLines = await workChestOfferWorst();
+  const common = { ...workWorst(), situation: undefined, villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const, chestLines };
   // One call never has both: building the warehouse is offered only while none is known.
   const sides = [
     { name: "offered", input: { ...common, villageWarehouse: { room: `room for a warehouse: ${places}` } }, usage: '"as":"warehouse"', told: "" },
@@ -507,8 +526,8 @@ test("the worst ordinary work call with the free house's lines, the move_things 
     action.reply(done);
     await mind.next(input, signal);
     const [system = "", user = ""] = action.requests[0]?.map((message) => message.content) ?? [];
-    assert.ok([usage, '"as":"free"', "claim_house", MOVE_THINGS_LINE, MOVE_CLAUSE.replace("Ayla", "Abcdefghijklmnop")].every((part) => system.includes(part)), system);
-    assert.ok([told, freeSign!, `- Wall: ${input.wall}.`].every((part) => user.includes(part)), user);
+    assert.ok([usage, '"as":"free"', "claim_house", MOVE_THINGS_LINE, MOVE_CLAUSE.replace("Ayla", "Abcdefghijklmnop"), '{"skill":"ask_chest"'].every((part) => system.includes(part)), system);
+    assert.ok([told, freeSign!, `- Wall: ${input.wall}.`, `- ${chestLines.offer}.`].every((part) => user.includes(part)), user);
     const estimated = calls[0]?.budget?.estimated ?? Number.POSITIVE_INFINITY;
     assert.equal(calls[0]?.budget?.overBudget, false, `${name}: ${estimated} tokens against ${room("work")}`);
     assert.ok(estimated <= room("work"), `${name}: ${estimated} tokens against ${room("work")}`);
@@ -1016,7 +1035,7 @@ test("the worst respawn event keeps the fight reflex option at both shrink level
   }
 });
 
-const WALL_USAGE = 'Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".';
+const WALL_USAGE ='Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".';
 const WALL_TAKE_DOWN_USAGE = '{"skill":"wall","stretch":"<old id>","take_down":true} takes an old stretch down.';
 
 test("a member with stretches to build is offered wall: its usage in the skills and its stretch list (the caller's text) in the work facts; with none the prompts are today's (plan 2026-12-23-collab-s5-walls Task 16)", async () => {
@@ -1031,3 +1050,57 @@ test("a member with stretches to build is offered wall: its usage in the skills 
   assert.equal(offered?.system.replace(`- ${WALL_USAGE}\n`, ""), plain?.system, "the usage line is the only change in the system prompt");
   assert.ok(offered?.user.includes(`- Wall: ${list}.`), offered?.user);
 });
+
+/** The longest chest lines of 4 other bots, as the board and the grant rows give them: what each lends, and its second ask answered too late. */
+async function workChestLinesWorst(): Promise<ChestWorkLines> {
+  const owners = ["A", "B", "C", "D"].map((letter) => letter.repeat(16));
+  const items = [{ item: "a".repeat(21), count: 64 }, { item: "b".repeat(21), count: 64 }];
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  for (const name of [...owners, "Theo"]) board.join(name);
+  const runtime = new FakeRuntime();
+  runtime.chestGrantRows = items.map(({ item, count }) => [item, count, "2999-01-01T00:00:00.000Z"] as const);
+  const time = { at: 1_000_000 };
+  const chests = new ChestAsks({ self: "Theo", board, runtime, grantMinutes: 10, now: () => time.at, isOnline: () => true, score: async () => {}, log: () => {} });
+  const ask = (owner: string) => {
+    board.post({ owner, asker: "Theo", items, say: "Please?", postedAt: time.at, dimension: "overworld" });
+    chests.heard(board.ask(owner, "Theo"));
+  };
+  for (const owner of owners) {
+    ask(owner);
+    board.answer(owner, "Theo", { lend: "yes", places: [] }, time.at);
+    ask(owner);
+  }
+  time.at += 2 * 60_000;
+  for (const owner of owners) board.answer(owner, "Theo", { lend: "yes", places: [] }, time.at);
+  return (await chests.lines(undefined));
+}
+
+test("the longest chest lines of 4 other bots keep the work prompt within its room (plan 2026-12-23-collab-s2a-chests Task 12b)", async () => {
+  const chestLines = await workChestLinesWorst();
+  assert.equal(chestLines.states.length, 8, "a lent line and an ended ask for each of the 4");
+  const input = { ...workWorst(), situation: undefined, chestLines };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.ok(fitted.text.includes(`- ${chestLines.states[0]}.`), "the first chest line is kept");
+  const longest = Math.max(...chestLines.states.map((line) => line.length));
+  console.log(`work worst with the chest lines of 4 bots: ${fitted.estimated}/${room("work")}; the longest line ${longest} characters`);
+});
+
+/** The longest chest lines that carry an offer: it is made with no ask waiting and no loan open (spec D6), so beside it stand only asks that ended, one of each of 4 bots. */
+async function workChestOfferWorst(): Promise<ChestWorkLines> {
+  const owners = ["A", "B", "C", "D"].map((letter) => letter.repeat(16));
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  for (const name of [...owners, "Theo"]) board.join(name);
+  const time = { at: 1_000_000 };
+  const chests = new ChestAsks({ self: "Theo", board, runtime: new FakeRuntime(), grantMinutes: 10, now: () => time.at, isOnline: () => true, score: async () => {}, log: () => {} });
+  for (const owner of owners) {
+    board.post({ owner, asker: "Theo", items: [{ item: "a".repeat(21), count: 64 }, { item: "b".repeat(21), count: 64 }], say: "Please?", postedAt: time.at, dimension: "overworld" });
+    chests.heard(board.ask(owner, "Theo"));
+  }
+  time.at += 2 * 60_000;
+  for (const owner of owners) board.answer(owner, "Theo", { lend: "yes", places: [] }, time.at);
+  const lacked = ["chiseled_stone_bricks", "chiseled_deepslate", "chiseled_quartz_block", "chiseled_sandstone"];
+  const lines = await chests.lines({ owner: "W".repeat(16), lacked, ended: { minutesAgo: 9, state: "unread" } });
+  assert.equal(lines.states.length, 4, "an ended ask of each of the 4");
+  return lines;
+}

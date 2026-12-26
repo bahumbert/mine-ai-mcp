@@ -1,30 +1,43 @@
 // The chest board's asks as one bot handles them (spec 2026-12-23-collab-s2a-chests D3-D5, D7, D8): as owner, what its chat
 // call is told, the answer its reply gives and the reports of its chests it writes; as asker, the grant, the revoke and
 // the scores an answer and a take bring.
-import { grantRow, takeGrantSql } from "../bot-data-sql.ts";
+import { withoutWarehouseChests } from "../chest-facts.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport } from "./chest-board.ts";
-import type { ItemCount } from "./types.ts";
+import { chestWorkLines, itemsText, loanRows, neverRead, type ChestWorkLines } from "./chest-lines.ts";
+import type { OwnedBox } from "#src/world/chest-owner.js";
+
+const MINUTE_MS = 60_000;
 
 /** A grant, a revoke or a report the body cannot take is tried again this long after. */
 const RETRY_MS = 5_000;
 
-/**
- * A grant row ending this much before its loan still shows that grant: 2.5 times the about 2 s step of the WSL wall clock
- * (`monotonic-clock.ts`), between the write and the read. A wider margin only loses grant.
- */
-const WRITTEN_SLACK_MS = 5_000;
-
 /** A `knownContainers` reach that takes every chest known in a dimension (the world border is 30 000 000 blocks out). */
 const EVERY_CHEST = 30_000_000;
+
+/**
+ * The chest offer a goal or work call is shown (spec D6): the owner of the nearest house that is not this bot's, what it lacks (item
+ * names; the needs list has no counts) and how its last ask of that owner ended, when that was within the grant's minutes.
+ */
+export interface ChestOffer {
+  readonly owner: string;
+  readonly lacked: readonly string[];
+  readonly ended?: { readonly minutesAgo: number; readonly state: "refused" | "no answer" | "unread" };
+}
+
+/** The distance from `at` to the nearest point of `box`; 0 inside it. */
+function boxDistance(box: OwnedBox, at: Position): number {
+  const gap = (value: number, low: number, high: number) => Math.max(low - value, 0, value - high);
+  return Math.hypot(gap(at.x, box.min.x, box.max.x), gap(at.y, box.min.y, box.max.y), gap(at.z, box.min.z, box.max.z));
+}
 
 export interface ChestAsksDeps {
   readonly self: string;
   readonly board: ChestBoard;
-  readonly runtime: Pick<BotRuntime, "knownContainers" | "chestAccess" | "queryBotData">;
+  readonly runtime: Pick<BotRuntime, "knownContainers" | "chestAccess" | "queryBotData" | "readProtectedRegions">;
   readonly grantMinutes: number;
   /** The monotonic clock the board's times run on. */
   readonly now: () => number;
@@ -34,6 +47,8 @@ export interface ChestAsksDeps {
   /** Scores one event on this bot's record of `partner`. */
   readonly score: (partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string) => Promise<void>;
   readonly log: (line: string) => void;
+  /** The item names the running work lacks, which the work prompt's offer is made of; none when absent. */
+  readonly lacks?: (inventory: BotSnapshot["inventory"]) => readonly string[];
 }
 
 /** What a chat call is told of the asks between this bot and its speaker, and the ask it showed: only that one may be answered. */
@@ -47,8 +62,6 @@ interface CountedAsk {
   readonly asked: NonNullable<NonNullable<ChatInput["chest"]>["asked"]>;
   readonly places: readonly ChestPlace[];
 }
-
-const itemsText = (items: readonly ItemCount[]): string => items.map((entry) => `${entry.count} ${entry.item}`).join(" and ");
 
 /** What a loan writes: its grant or its revoke. */
 type LoanAccess = Exclude<ChestAccess, { readonly operation: "report" }>;
@@ -87,8 +100,20 @@ export class ChestAsks {
   private readonly retryAt = new WeakMap<ChestLoan, number>();
   /** As owner: the reports of my chests the runtime has neither taken nor refused, by chest. */
   private readonly unsent = new Map<string, UnsentReport>();
+  /** As asker: the loans whose grant rows could not be read for their line, logged already. */
+  private readonly unread = new WeakSet<ChestLoan>();
 
   constructor(private readonly deps: ChestAsksDeps) {}
+
+  /** As asker: what the running work lacks, by item name. */
+  lacked(inventory: BotSnapshot["inventory"]): readonly string[] {
+    return this.deps.lacks?.(inventory) ?? [];
+  }
+
+  /** As asker: the work prompt's chest lines, what this board's `offer` found among them. */
+  lines(offer: ChestOffer | undefined): Promise<ChestWorkLines> {
+    return chestWorkLines(this.deps, offer, this.unread);
+  }
 
   /** Whether `speaker` has an ask this bot can still answer. */
   awaits(speaker: string): boolean {
@@ -108,6 +133,37 @@ export class ChestAsks {
       facts: { ...(read !== undefined && { asked: read.asked }), ...(lent.length > 0 && { lentOpen: { list: lent } }) },
       ...(read !== undefined && { ask }),
     };
+  }
+
+  /**
+   * The chest offer of a goal or work call that lacks `lacked` (spec D6), or nothing: none while an ask of mine waits or a loan to
+   * me is open, none when no house of an online local bot is claimed (`claims` is read by the caller, a box of mine left out).
+   */
+  offer(claims: readonly OwnedBox[], snapshot: BotSnapshot, lacked: readonly string[]): ChestOffer | undefined {
+    if (lacked.length === 0) return undefined;
+    const { board, self, grantMinutes } = this.deps;
+    const now = this.deps.now();
+    const grantMs = grantMinutes * MINUTE_MS;
+    if (board.asksBy(self).some((ask) => board.pending(ask.owner, self, now) !== undefined)) return undefined;
+    if (board.loansTo(self).some((loan) => board.loan(loan.ask.owner, self, now, grantMs) !== undefined)) return undefined;
+    let nearest: { readonly owner: string; readonly distance: number } | undefined;
+    for (const box of claims) {
+      if (box.own || !board.isLocal(box.owner) || !this.deps.isOnline(box.owner)) continue;
+      const distance = boxDistance(box, snapshot.position);
+      if (nearest === undefined || distance < nearest.distance) nearest = { owner: box.owner, distance };
+    }
+    if (nearest === undefined) return undefined;
+    const ended = this.endedAsk(nearest.owner, now, grantMs);
+    return { owner: nearest.owner, lacked: [...lacked], ...(ended === undefined ? {} : { ended }) };
+  }
+
+  /** My last ask of `owner`, when it was refused or went unanswered within the grant's minutes: its state and its age in minutes. */
+  private endedAsk(owner: string, now: number, grantMs: number): ChestOffer["ended"] {
+    const { board, self } = this.deps;
+    const ask = board.ask(owner, self);
+    const state = board.state(owner, self, now);
+    if (ask === undefined || (state !== "refused" && state !== "no answer") || now - ask.postedAt >= grantMs) return undefined;
+    return { minutesAgo: Math.floor((now - ask.postedAt) / MINUTE_MS), state: state === "no answer" && neverRead(ask) ? "unread" : state };
   }
 
   /** As owner: the chat call that was shown `ask` was made, so my silence on it counts. */
@@ -239,18 +295,15 @@ export class ChestAsks {
    * before the loan does. A grant sent again after it was applied would give back what was taken since.
    */
   private async alreadyWritten(loan: ChestLoan): Promise<boolean> {
-    const { self, runtime, now, grantMinutes, wallNow = Date.now } = this.deps;
-    const sql = takeGrantSql(self, loan.ask.owner);
-    if (sql === null) return false;
-    const rows = (await runtime.queryBotData(sql)).map(grantRow);
-    const end = wallNow() + loan.lentAt + grantMinutes * 60_000 - now();
+    const rows = await loanRows(this.deps, loan);
     const { items } = loan.ask;
-    return rows.length === items.length && items.every(({ item, count }) => rows.some((row) => row?.item === item && row.remaining <= count && Date.parse(row.expiresAt) >= end - WRITTEN_SLACK_MS));
+    return rows.length === items.length && items.every(({ item, count }) => rows.some((row) => row?.item === item && row.ofLoan && row.remaining <= count));
   }
 
-  /** My chests of the asker's dimension that hold any item of the ask. */
+  /** My chests of the asker's dimension that hold any item of the ask: never a warehouse's, which is not mine to lend. */
   private async holding(ask: ChestAsk, near: Position): Promise<readonly KnownContainer[]> {
-    const chests = await this.deps.runtime.knownContainers(this.deps.self, near, EVERY_CHEST, ask.dimension);
+    const known = await this.deps.runtime.knownContainers(this.deps.self, near, EVERY_CHEST, ask.dimension);
+    const chests = await withoutWarehouseChests(this.deps.runtime, known, ask.dimension);
     return chests.filter((chest) => chest.items?.some(({ item }) => ask.items.some((wanted) => wanted.item === item)) === true);
   }
 

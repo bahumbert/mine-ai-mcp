@@ -383,6 +383,10 @@ test("the go_to usage line gives x z and says that y is optional", () => {
   assert.equal(skillUsage("go_to", "europe"), '{"skill":"go_to","x":0,"z":0}  walk to block x z, to the open floor there; add "y":<n> to go to a floor under the ground');
 });
 
+test("the ask_chest usage line says whose words the say holds and how long they may be, that the ask is a whisper at any distance and that get_items takes what is lent after a yes", () => {
+  assert.equal(skillUsage("ask_chest", "europe"), '{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<your words, at most 100 characters>"}  ask them for items from their chest by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest');
+});
+
 test("the explore usage line names no category word in for", () => {
   assert.doesNotMatch(skillUsage("explore", "europe"), /"for":"<block/u);
 });
