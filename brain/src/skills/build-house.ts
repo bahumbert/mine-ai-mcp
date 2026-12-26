@@ -142,7 +142,7 @@ function homed(own: boolean, template: Template, as: BuildAs | undefined): boole
 async function villageSite(context: SkillContext, step: Extract<Step, { skill: "build" }>, house: { readonly planAt: (site: Site) => HousePlan; readonly plan: HousePlan; readonly own: boolean; readonly at: Position | null }): Promise<{ readonly door: Position } | SkillResult | null> {
   const { planAt, plan, own, at } = house;
   if (step.as !== undefined) return (step.as === "warehouse" ? warehouseSite : freeHouseSite)(context, step, planAt, at);
-  return moveBuildSite(context, step, { plan, homed: homed(own, plan.template, step.as), at });
+  return moveBuildSite(context, step, { plan, homed: homed(own, plan.template, step.as), at, other: !own && plan.template.structure === "house" });
 }
 
 /** The unfinished house a `build` goes on with: its own template and `as`, with the bot (or the step's place) near its door or inside its house box. */

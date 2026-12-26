@@ -98,6 +98,28 @@ export interface MoveWish {
   readonly side?: PlotSide;
 }
 
+/** A build step's fields that a move refusal reads: the wish, and what the build is for. */
+type MoveStep = MoveWish & {
+  readonly skill?: string;
+  readonly for?: string;
+  readonly own?: boolean;
+  readonly structure?: string;
+  readonly template?: string;
+  readonly as?: string;
+  readonly ignore_claims?: boolean | undefined;
+};
+
+/** The refusal when a house for someone else asks for a beside: the step that builds the agreed house, and the step for the other one. */
+function otherHouseWords(step: MoveStep, partner: string, requester: string | undefined): string {
+  const who = step.for ?? requester ?? "";
+  const agreed: Record<string, unknown> = { skill: "build", own: true };
+  for (const [key, value] of Object.entries(step)) {
+    if (value === undefined || ["skill", "for", "structure", "as", "own"].includes(key)) continue;
+    agreed[key] = value;
+  }
+  return `"beside" and "side" place your own house beside ${partner}, and this build is for ${JSON.stringify(who)}. To build the house you agreed to move into, send ${JSON.stringify(agreed)}; to build for ${JSON.stringify(who)}, send it without "beside" and "side"`;
+}
+
 /** The partner's land as the mover holds it: its plots with each one's owner. */
 interface PartnerLand {
   readonly partner: string;
@@ -351,14 +373,17 @@ export async function moveHouseLeft(context: SkillContext, step: { readonly own?
  */
 export async function moveBuildSite(
   context: SkillContext,
-  step: MoveWish & { readonly ignore_claims?: boolean | undefined },
-  house: { readonly plan: HousePlan; readonly homed: boolean; readonly at: Position | null },
+  step: MoveStep,
+  house: { readonly plan: HousePlan; readonly homed: boolean; readonly at: Position | null; readonly other: boolean },
 ): Promise<{ readonly door: Position } | SkillResult | null> {
   const wish = step.beside !== undefined || step.side !== undefined;
   const refused = (detail: string): SkillResult => ({ status: "failed", detail });
   const move = context.villageMove?.pendingMove() ?? null;
   if (move === null) return wish ? refused("beside and side are for moving next to someone you agreed to live with") : null;
-  if (!house.homed) return wish ? refused(`"beside" and "side" place your own house beside ${move.partner}: leave them out of this build`) : null;
+  if (!house.homed) {
+    if (!wish) return null;
+    return refused(house.other && move.partnerOnline ? otherHouseWords(step, move.partner, context.requester) : `"beside" and "side" place your own house beside ${move.partner}: leave them out of this build`);
+  }
   if (!move.partnerOnline) return wish ? refused(`${move.partner} is away: "beside" and "side" wait until they are back; leave them out to build where you are or at "x","y","z"`) : null;
   if (!wish && house.at !== null) return null;
   const status = await context.runtime.status();

@@ -240,13 +240,14 @@ test("moveOfHouse: a house is the move's from 4 blocks of shared side, or lying 
 // ---- the move through `build` ----------------------------------------------------------------------------------------
 
 /** A mover ready to build a signed house: its state, its home record and the places it remembers, and what the sign was told. */
-function mover(options: { sign?: boolean; online?: boolean; rows?: readonly ProtectedArea[] } = {}) {
+function mover(options: { sign?: boolean; online?: boolean; partner?: string; rows?: readonly ProtectedArea[] } = {}) {
   const homes: HomeRecord[] = [];
   const places: KnownPlace[] = [];
   const told: string[] = [];
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   const world = scene({
     online: options.online,
+    partner: options.partner,
     rows: options.rows,
     extra: {
       building, templates: SIGNED_TEMPLATES, home: () => homes.at(-1) ?? null, setHome: (home) => void homes.push(home),
@@ -411,12 +412,48 @@ test("build: with the partner away a new house is an ordinary one, and beside wa
   assert.equal(world.homes.at(-1)?.moved, undefined);
 });
 
-test("build: a house for another player takes no beside", async () => {
-  const world = mover();
-  const result = await runStep({ ...BUILD, for: "Steve", side: "south" }, world.context);
+/** The step of run 4 (Dirk's `build` for Theo, with `beside` and `side` of his own house beside Theo's land). */
+const RECORDED = { skill: "build", structure: "house", template: "medieval-medium", for: "Theo", beside: "Theo's home", side: "south" } as const;
+
+test("build: a house for another player beside the partner's land says which step builds the agreed house, and what is built for them", async () => {
+  const world = mover({ partner: "Theo" });
+  const result = await runStep(RECORDED, world.context);
   assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /"beside" and "side" place your own house/u);
+  assert.equal(detailOf(result), `"beside" and "side" place your own house beside Theo, and this build is for "Theo". To build the house you agreed to move into, send {"skill":"build","own":true,"template":"medieval-medium","beside":"Theo's home","side":"south"}; to build for "Theo", send it without "beside" and "side"`);
   assert.equal(built(world), false);
+});
+
+test("build: the step the refusal names builds the agreed house beside the partner's land", async () => {
+  const world = mover({ partner: "Theo" });
+  world.runtime.snapshot = { ...world.runtime.snapshot, inventory: [...world.runtime.snapshot.inventory, { name: "cobblestone", count: 256 }] };
+  const sent = detailOf(await runStep(RECORDED, world.context)).match(/send (\{[^}]*\}); to build for/u)?.[1];
+  assert.ok(sent !== undefined, "the refusal names a step");
+  const result = await runStep(stepSchema.parse(JSON.parse(sent)), world.context);
+  assert.equal(result.status, "done", detailOf(result));
+  const [mine] = homePlotsOf(world, "Dirk");
+  assert.ok(mine !== undefined && sharedSide(mine, plotBox("home", HOST)) >= PLOT_CONTACT, "the home plot touches Theo's land");
+});
+
+test("build: with \"side\" alone for a requester, the refusal names the step with own and the build for the requester", async () => {
+  const world = mover({ partner: "Theo" });
+  const result = await runStep({ skill: "build", structure: "house", side: "south" }, fresh(world.context, { requester: "Vex" }));
+  assert.equal(result.status, "failed");
+  assert.equal(detailOf(result), `"beside" and "side" place your own house beside Theo, and this build is for "Vex". To build the house you agreed to move into, send {"skill":"build","own":true,"side":"south"}; to build for "Vex", send it without "beside" and "side"`);
+});
+
+const OLD_WORDS = /"beside" and "side" place your own house beside Theo: leave them out of this build$/u;
+
+test("build: a wall for another player, or a house with the partner away, keeps the words that leave beside and side out", async () => {
+  const cases = [
+    { name: "a wall beside the partner's land", world: mover({ partner: "Theo" }), step: { skill: "build", structure: "wall", template: "stone-wall", for: "Theo", beside: "Theo's home", side: "south" } },
+    { name: "the recorded house with the partner away", world: mover({ partner: "Theo", online: false }), step: RECORDED },
+  ] as const;
+  for (const { name, world, step } of cases) {
+    const result = await runStep(step, world.context);
+    assert.equal(result.status, "failed", name);
+    assert.match(detailOf(result), OLD_WORDS, name);
+    assert.equal(built(world), false, name);
+  }
 });
 
 test("build: a wait aborted on the walk to the partner's land builds nothing", async () => {
