@@ -116,6 +116,8 @@ export type BrainEvent =
     readonly told?: true;
     /** The part a done result did when the job goes on (a stage, a tile, a farm left empty); absent otherwise (plan 2026-12-10-order-completion-a1 T6c). */
     readonly goesOn?: string;
+    /** A `done` step whose job is all done (`StepRecord` `whole`): no part of it goes on; an own goal's end check reads it. */
+    readonly whole?: true;
     readonly ms: number;
     readonly caves?: StepCaves;
     /** What a `light_zone` step found after its call (spec 2026-12-11-l6-light-at-home D4); absent for any other step and for a refusal before the read. */

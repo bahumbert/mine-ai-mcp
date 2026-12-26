@@ -264,6 +264,8 @@ export interface StepRecord {
   readonly sendAgain?: true;
   readonly unconfirmed?: true;
   readonly site?: string;
+  /** `SkillResult` `whole`: nothing of the step's work is left (a done step only); an own goal's end check reads it. */
+  readonly whole?: true;
   /** The skill the step ran (`trade`: the ask a step hint offered); not shown to the model. */
   readonly skill?: Step["skill"] | "trade";
   /** The trade hint a short fetch was given (`trade-step-hint.ts`): shown to the model after the detail, never part of it. */

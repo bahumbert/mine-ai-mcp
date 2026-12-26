@@ -283,6 +283,8 @@ export type SkillResult =
     readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt;
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;
+    /** Nothing of the step's work is left: the job it was for is done, no part of it goes on (spec 2026-12-26-l7-goal-end D1). */
+    readonly whole?: true;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
     /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
