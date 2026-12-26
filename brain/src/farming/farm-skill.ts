@@ -122,6 +122,9 @@ function withNote(result: SkillResult, note: string): SkillResult {
   return result.status === "done" && note !== "" ? { ...result, detail: `${result.detail}; ${note}` } : result;
 }
 
+/** The result without its `whole` mark: the step has work of its own beyond the tend that set it. */
+const notWhole = ({ whole: _covered, ...rest }: SkillResult & { readonly whole?: true }): SkillResult => rest as SkillResult;
+
 /**
  * The first of these remembered farms whose ground is still soil. One whose ground is no soil any more (a plot made
  * on stone) is skipped: it is not tended again and does not shadow a farm made since (run 13 review).
@@ -396,10 +399,12 @@ export async function tendKnown(context: SkillContext, snapshot: BotSnapshot, kn
   // Read after the tend: the seeds the harvest gave count.
   const after = await context.runtime.status();
   const grown = await growFarm(context, after, known, step.size, first.state?.lost);
-  const noted = withNote(tended, growthNote(grown));
+  // A ring grown, failed or left for a hoe is more work of the step than the tend's `whole` covers; so is the seeds' rest.
+  const noted = withNote(grown.kind === "none" || grown.kind === "full" || grown.kind === "blocked" ? tended : notWhole(tended), growthNote(grown));
   if ((grown.kind !== "full" && grown.kind !== "blocked") || carried(after, known.crop) === 0 || context.signal.aborted) return noNewFarm(context, after, noted);
   const full = await whenFull(context, after, known, grown.plot, grown.kind === "full" ? "largest" : "blocked");
-  const told = withNote(noted, full.note);
+  // The note names a farm made or refused, or the step for the seeds left: not whole.
+  const told = withNote(notWhole(noted), full.note);
   if (full.built === true) return tookGround(told);
   return full.made === true ? told : noNewFarm(context, after, told);
 }
@@ -438,7 +443,7 @@ async function pourBackWater(context: SkillContext, snapshot: BotSnapshot, plot:
 
 /** A failed pour back is named in the tend's result; the tend itself went on, so its status stands. */
 function withPourNote(result: SkillResult, note: string): SkillResult {
-  return note === "" || result.status === "stopped" ? result : { ...result, detail: `${result.detail}; ${note}` };
+  return note === "" || result.status === "stopped" ? result : notWhole({ ...result, detail: `${result.detail}; ${note}` });
 }
 
 /** The skipped cells of a tend by reason, without the `growing` and `water` ones: the cells a tend left and could have tilled. */
@@ -561,7 +566,9 @@ export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: stri
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
   const known = made.previous !== undefined || made.standing === true;
   const told = stepResult({ outcome, tended, plot, crop, doneDetail, summary, known });
-  const result = more && told.status === "done" ? { ...told, goesOn: `empty ${state.empty}` } : told;
+  // Nothing of the tend is left only when the farm, read after it, is planted in every cell (spec 2026-12-26-l7-goal-end D1).
+  const left = more ? { goesOn: `empty ${state.empty}` } : outcome.status === "succeeded" && after !== undefined && state.empty === 0 ? { whole: true as const } : {};
+  const result = told.status === "done" ? { ...told, ...left } : told;
   return { result, grown, state: after === undefined ? null : state };
 }
 

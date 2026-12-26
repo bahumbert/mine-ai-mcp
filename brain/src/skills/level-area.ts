@@ -85,11 +85,15 @@ function zoneWords(zone: Zone, level: number): string {
 /** The options every tile of one step levels with (the step's claims are checked once, over the whole zone). */
 type TileOptions = LevelOptions & { readonly fillWith?: string; readonly part: true; readonly ownWay?: () => Promise<string> };
 
-/** A zone of one tile; when the step leveled only a part of it, the result says what is left and that the step goes on. */
+/**
+ * A zone of one tile; when the step leveled only a part of it, the result says what is left and that the step goes on.
+ * Else nothing of the zone is left to do (`whole`), unless every cell to move was refused (spec 2026-12-26-l7-goal-end D1).
+ */
 async function levelOneTile(context: SkillContext, zone: Zone, level: number, what: string, options: TileOptions & { readonly claims: readonly SignClaimFact[] }): Promise<SkillResult> {
   let counts: LevelCounts = { moved: 0, left: 0 };
   const result = await levelZone(context, zone, level, what, { ...options, report: (got) => { counts = got; } });
-  if (result.status !== "done" || counts.part === undefined) return result;
+  if (result.status !== "done") return result;
+  if (counts.part === undefined) return counts.moved === 0 && counts.left > 0 ? result : { ...result, whole: true };
   return { status: "done", detail: `${result.detail}; about ${blocks(counts.rest)} left to move in it: send the same level_area step again to go on`, goesOn: partKey(counts.part) };
 }
 
@@ -157,10 +161,11 @@ async function levelNearestTile(context: SkillContext, job: TiledZone, options: 
       return { status: "done", detail: `${result.detail}; about ${blocks(counts.rest)} left in this tile, ${index} of ${tiles.length} tiles level before it: send the same level_area step again until it says the whole zone is level`, goesOn: `tile ${tile.minX},${tile.minZ} ${partKey(counts.part)}` };
     }
     const checked = index + 1;
-    if (checked === tiles.length) return { status: "done", detail: `${result.detail}; ${wholeZoneLevel(job, left)}` };
+    if (checked === tiles.length) return { status: "done", whole: true, detail: `${result.detail}; ${wholeZoneLevel(job, left)}` };
     return { status: "done", detail: `${result.detail}; ${checked} of ${tiles.length} tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level`, goesOn: `tile ${tile.minX},${tile.minZ}` };
   }
-  return { status: "done", detail: wholeZoneLevel(job, left) };
+  // No tile moved a block: cells left in them were refused, so the zone is not said whole.
+  return { status: "done", ...(left === 0 && { whole: true as const }), detail: wholeZoneLevel(job, left) };
 }
 
 /** The tiles by the squared horizontal distance of their middle from `from`, nearest first (ties keep their order). */

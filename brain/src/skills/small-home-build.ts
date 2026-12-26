@@ -20,7 +20,7 @@ import { BUILD_COMPLETE, RESUME_RANGE } from "./build-house.ts";
 import { claimHouse } from "./claim-sign.ts";
 import type { DoorChoice } from "./house-materials.ts";
 import { buildParts, DOORS_TAG } from "./house-parts.ts";
-import { claimClause, claimWritten, houseDetail } from "./house-finished.ts";
+import { claimClause, claimWritten, houseDetail, wholeIfComplete } from "./house-finished.ts";
 import { distanceBetween } from "./positions.ts";
 import { isHomeHouse } from "./set-home.ts";
 
@@ -327,7 +327,7 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   if (claim?.status === "stopped" || context.signal.aborted) return { status: "stopped" };
   if (claim?.claim && JSON.stringify(claim.claim) !== JSON.stringify(house.claim)) rememberStanding(context, place, plan, { ...updated, claim: claim.claim });
   const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "");
-  if (unchanged && claim?.status === "standing") return { status: "done", detail: `your small home at ${placeText(house.door)} is already finished: nothing was built` };
-  if (unchanged) return { status: "done", detail: `your small home at ${placeText(house.door)}: nothing was built${claimClause(claim, house.owner)}${complete}` };
-  return { status: "done", detail: `your small home at ${placeText(house.door)} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
+  if (unchanged && claim?.status === "standing") return { status: "done", whole: true, detail: `your small home at ${placeText(house.door)} is already finished: nothing was built` };
+  if (unchanged) return { status: "done", ...wholeIfComplete(complete), detail: `your small home at ${placeText(house.door)}: nothing was built${claimClause(claim, house.owner)}${complete}` };
+  return { status: "done", ...wholeIfComplete(complete), detail: `your small home at ${placeText(house.door)} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
 }

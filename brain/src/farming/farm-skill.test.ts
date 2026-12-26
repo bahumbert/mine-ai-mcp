@@ -299,6 +299,29 @@ test("an abort during the pour back stops the farm before its tend", async () =>
   assert.deepEqual(calls(runtime), ["use_bucket pour"]);
 });
 
+// Spec 2026-12-26-l7-goal-end D1: an own goal's end check is asked on `whole`, so it is said only of a farm read planted.
+test("a tend is whole only when the farm read after it has no empty cell, every cell was tended and no water is left unpoured", async () => {
+  const planted = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  const empty = { ...planted, emptyFarmland: 4 };
+  const rows: { name: string; after: Record<string, unknown>; seeds?: number; arrange?: (runtime: FakeRuntime) => void; whole?: true }[] = [
+    { name: "planted whole", after: planted, whole: true },
+    { name: "empty left, no seeds", after: empty },
+    { name: "empty left, seeds carried", after: empty, seeds: 30 },
+    // Not a game answer (the runtime's contract requires `after`): the brain's branch for an answer it could not read.
+    { name: "the farm not read", after: planted, arrange: (runtime) => { runtime.succeedNext.tend_crops = { result: { tended: { skipped: {} } } }; } },
+    { name: "a cell left untended", after: planted, arrange: (runtime) => { runtime.tendSkipped = { "unreachable: no path": [{ x: 3, z: 5 }] }; } },
+    { name: "the water not poured back", after: planted, arrange: (runtime) => { runtime.world.set("4,63,6", "air"); runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_hoe", count: 1 }, { name: "water_bucket", count: 1 }] }; runtime.failNext.use_bucket = { error: "no water in reach", status: "failed" }; } },
+  ];
+  for (const { name, after, seeds, arrange, whole } of rows) {
+    const { runtime, farms } = grownFarm(after);
+    if (seeds !== undefined) runtime.addItem("wheat_seeds", seeds);
+    arrange?.(runtime);
+    const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms }));
+    assert.equal(result.status, "done", `${name}: ${JSON.stringify(result)}`);
+    assert.equal(result.status === "done" ? result.whole : "not done", whole, `${name}: ${JSON.stringify(result)}`);
+  }
+});
+
 test("a tend left with a cell that is not the middle stays failed, though the middle is dry", async () => {
   const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 }, water: 0 });
   runtime.tendSkipped = { "not tillable (cobblestone)": [{ x: 3, z: 6 }], "not tillable (air)": [{ x: 4, z: 6 }] };

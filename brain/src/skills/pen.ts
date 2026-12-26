@@ -250,13 +250,15 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
  * reads shut after the step.
  * Part done (`partly`): a gate not read, or the caller's `partly` (a ready note not saved, a build part done). A gate read
  * shut keeps the caller's `partly`, so a note not saved is still sent again with the gate shut.
+ * Nothing of the pen is left (`whole`, spec 2026-12-26-l7-goal-end D1) only when neither part done nor left inside it.
  */
 async function shutGate(context: SkillContext, pen: KnownPen, detail: string, partly: boolean): Promise<SkillResult> {
   const shut: ShutResult = await shutGates(context, pen);
   if (shut.kind === "stopped") return { status: "stopped" };
   if (shut.kind === "failed") return fail(`${detail}; ${notShutClause(shut.text, penWords(pen))}`);
   const answer = shut.kind === "unread" ? `${detail}; the gates were not read` : `${detail}; gate shut${shut.stillInside === undefined ? "" : `; ${stillInsideClause(shut.stillInside, penWords(pen))}`}`;
-  return partly || shut.kind === "unread" ? { status: "done", partly: true, detail: answer } : { status: "done", detail: answer };
+  if (partly || shut.kind === "unread") return { status: "done", partly: true, detail: answer };
+  return { status: "done", ...(shut.stillInside === undefined && { whole: true as const }), detail: answer };
 }
 
 /** The part a bare pen build's done answer at a standing pen gets: it builds no other pen, and how a pen for one kind is asked. */
@@ -310,7 +312,10 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
     return fail(`${penWords(kept)} at ${cellText(kept.gate)} is ${away} blocks from your home; ${penStep(kept, "release")} frees it`);
   }
   const answer = await mendPen(context, kept, step.beside !== undefined || step.side !== undefined, step.animal === undefined);
-  return answer.status === "done" && step.size !== kept.size ? { ...answer, detail: `${answer.detail}${keptSizeClause(kept)}` } : answer;
+  if (answer.status !== "done" || step.size === kept.size) return answer;
+  // The size asked does not stand and the clause names the step to it: the answer is not `whole`.
+  const { whole: _keptSize, ...rest } = answer;
+  return { ...rest, detail: `${answer.detail}${keptSizeClause(kept)}` };
 }
 
 /**

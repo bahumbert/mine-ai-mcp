@@ -284,8 +284,26 @@ test("a full farm's next farm left part-planted is never told as no new farm", a
 test("n6 a 9x9 farm with no seeds left answers as its tend does, with nothing more", async () => {
   const runtime = await fullScene([STONE_HOE, BUCKET]);
   const { result } = await fullStep(runtime);
-  assert.deepEqual(result, { status: "done", detail: `tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty; ${NONE_MADE}` });
+  assert.deepEqual(result, { status: "done", whole: true, detail: `tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty; ${NONE_MADE}` });
   assert.equal(runtime.submitted.length, 1);
+});
+
+// Spec 2026-12-26-l7-goal-end D1: the tend's `whole` does not cover the work the step did after it.
+test("a full or grown farm's tend is not whole once the step goes on: a new farm made or refused, a ring grown or part done, a hoe still lacking", async () => {
+  const rows: { name: string; inventory: { name: string; count: number }[]; size: number; told: RegExp; arrange?: (runtime: FakeRuntime) => void }[] = [
+    { name: "a new farm refused for want of a bucket", inventory: [STONE_HOE, SEEDS], size: 9, told: /needs 1 bucket \(not carried\): fetch exactly those with get_items/u },
+    { name: "a ring tended part done", inventory: [STONE_HOE, { name: "wheat_seeds", count: 40 }, BUCKET], size: 7, told: /; it stays 7x7 for now: the new ring was tended part done/u, arrange: (runtime) => beforeSubmit(runtime, "tend_crops", 2, () => { runtime.tendSkipped = { "unreachable: no path": [{ x: 4, z: 4 }] }; }) },
+    { name: "a new farm made with the seeds left", inventory: [STONE_HOE, SEEDS, BUCKET], size: 9, told: /made a 3x3 wheat_seeds farm/u },
+    { name: "a ring grown", inventory: [STONE_HOE, { name: "wheat_seeds", count: 40 }, BUCKET], size: 7, told: /; grew it to 9x9 /u },
+    { name: "a ring left for want of a hoe", inventory: [SEEDS, BUCKET], size: 3, told: /with a hoe: get_items wooden_hoe 1/u },
+  ];
+  for (const { name, inventory, size, told, arrange } of rows) {
+    const runtime = await fullScene(inventory);
+    arrange?.(runtime);
+    const { result } = await fullStep(runtime, [{ ...FULL, size }]);
+    assert.match(detailOf(result), told, name);
+    assert.equal(result.status === "done" ? result.whole : "not done", undefined, name);
+  }
 });
 
 test("n7 the next step, standing on the new farm, tends the new farm", async () => {
@@ -305,7 +323,7 @@ test("n8c an old farm with no plot is only tended, at any size: never full, so n
   // The bot has a home plot, and this farm was made before farms had one.
   old.areas = old.areas.filter((area) => area.plot?.kind !== "farm");
   const { result } = await fullStep(old);
-  assert.deepEqual(result, { status: "done", detail: `tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty; ${NONE_MADE}` });
+  assert.deepEqual(result, { status: "done", whole: true, detail: `tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty; ${NONE_MADE}` });
   assert.equal(old.plotRequests.length, 0);
 });
 
@@ -335,7 +353,7 @@ test("n9b an abort while the growth of a full farm reads the land makes no new f
   };
   const { result } = await fullStep(runtime, [FULL], { signal: controller.signal });
   // No new farm is even started: the tend's answer stands alone.
-  assert.deepEqual(result, { status: "done", detail: "tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty" });
+  assert.deepEqual(result, { status: "done", whole: true, detail: "tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty" });
   assert.equal(runtime.plotRequests.length, 0);
   assert.equal(runtime.submitted.length, 1);
 });
