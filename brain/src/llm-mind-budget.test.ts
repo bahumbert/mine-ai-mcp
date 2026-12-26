@@ -406,7 +406,7 @@ test("the goal worst with the longest of the three agreed lines of a pending mov
 
 test("the chat worst with 200 claims on one chain of shared land fits the chat room, and every lives-with clause stays whole (plan 2026-12-23-collab-s4-votes Task 7)", () => {
   const input: ChatInput = { ...chatWorst(), claims: houseChain() };
-  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, false, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, { villageOn: true, villagers: VILLAGE_FOUR }), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
   const clauses = assertLivesWithWhole(fitted.text);
   assert.equal(clauses, 3, "the fitted chat worst keeps 3 lives-with clauses (the suffix is in the prompt, and each stays whole)");
@@ -658,7 +658,7 @@ test("the worst work prompt with a stance, its refusal and eight fights fits the
 
 test("the worst chat prompt with a stance fits the chat room at floor", () => {
   const input = { ...chatWorst(), combatStance: stanceWorst() };
-  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, { villagers: VILLAGE_FOUR }), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
 });
@@ -666,7 +666,7 @@ test("the worst chat prompt with a stance fits the chat room at floor", () => {
 test("the worst chat prompt with a pen line fits the chat room and keeps the line whole", () => {
   const pen = penWorst()[0]!.text;
   const input = { ...chatWorst(), pen };
-  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, { villagers: VILLAGE_FOUR }), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.ok(fitted.text.includes(`Your pen: ${pen}`), "the pen line is not cut");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
 });
@@ -683,11 +683,13 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
     village: { facts, offered: true, proposer: speaker, mover: "them", hint },
     chest: { asked: { list: twoItems, held: twoItems }, lentOpen: { list: twoItems } },
     need: { from: speaker, list: twoItems, work: "woodcutting", theirs: "dislikes", mine: "likes", held: 9 },
+    villagers: VILLAGE_FOUR,
   };
   const line = `"${speaker}" asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log (woodcutting: they dislike it, you like it). You hold 9 such requests. Say in "help": "yes" or "no".`;
-  const system = chatSystemPrompt(input.persona, true, undefined, false, false, true, answersAsked(input));
+  const system = chatSystemPrompt(input.persona, true, undefined, false, { villageOn: true, asked: answersAsked(input), villagers: input.villagers ?? [] });
   const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.ok(system.includes(answerInstructions()) && system.includes(`"help": null, "lend": null, "village": null, "say"`), "the worst chat carries the answer fields' line and keys");
+  assert.ok(system.includes(`${VILLAGE_FOUR.slice(0, -1).join(", ")} and ${VILLAGE_FOUR.at(-1)} live in your village and may ask for all of it.`), "the village member sentence is in the worst chat");
   assert.equal(PROMPT_BUDGET.chat, 6000);
   assert.ok(fitted.text.includes(line), "the need line is whole");
   assert.ok(fitted.text.includes(facts) && fitted.text.includes(`${openOfferLine(speaker, "them")}\n${hint}`), "the village facts, offer and hint are whole");
@@ -766,14 +768,16 @@ function villageWorst(speaker: string): ChatInput {
     message: { ...base.message, username: speaker },
     chest: { asked: { list: twoItems, held: twoItems }, lentOpen: { list: twoItems } },
     need: { from: speaker, list: twoItems, work: "woodcutting", theirs: "dislikes", mine: "likes", held: 9 },
+    villagers: VILLAGE_FOUR,
   };
 }
 
 /** `input` fitted as the chat tier sends it with the village field, and held to the chat room. */
 function fitVillageChat(input: ChatInput): string {
-  const system = chatSystemPrompt(input.persona, true, undefined, false, false, true, answersAsked(input));
+  const system = chatSystemPrompt(input.persona, true, undefined, false, { villageOn: true, asked: answersAsked(input), villagers: input.villagers ?? [] });
   const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.ok(system.includes(answerInstructions()), "the worst chat carries the answer fields' line");
+  assert.ok(system.includes(`${VILLAGE_FOUR.slice(0, -1).join(", ")} and ${VILLAGE_FOUR.at(-1)} live in your village and may ask for all of it.`), "the village member sentence is in the worst chat");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
   console.log(`chat worst of a village vote: ${fitted.estimated}/${room("chat")}, shrunk ${fitted.shrunk.join(", ") || "nothing"}`);
   return fitted.text;
@@ -813,8 +817,11 @@ test("a chat with village state offers the village field, and the reply's decisi
 const VILLAGE_OFFER = { facts: "Living together with Dirk.", offered: true, proposer: "Dirk", mover: "me" as const };
 
 /** The raw estimate of the chat prompt (no shrinking): what the village text adds is read from two of these. */
+/** The worst village of the chat budget: four members of 16 characters each (the budget test has no larger village). */
+const VILLAGE_FOUR: readonly string[] = ["Ayla_the_builder", "Dirk_the_farmers", "Mia_the_warden_1", "Tomas_the_scribe"];
+
 function rawChat(input: ChatInput, tradeOn: boolean, villageOn: boolean): number {
-  return fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, tradeOn, villageOn), chatParts(input, true), [], Number.POSITIVE_INFINITY, 3.4).estimated;
+  return fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, { tradeOn, villageOn }), chatParts(input, true), [], Number.POSITIVE_INFINITY, 3.4).estimated;
 }
 
 // Spec D5 estimated +210; the measured bullet of plan 2026-12-23-collab-s1-move-in Task 5h and its example key made it 236, and the cut wording of Task 9j made it 239; the facts line of Task 9k (plan 2026-12-23-collab-s1-move-in Task 9k) makes it 237.
@@ -883,7 +890,7 @@ test("chat, goal and narrate worst prompts fit with every longest preference", (
   const narrateInput = { ...narrate, persona: { ...narrate.persona, preferences } };
   const { news, tell } = narrateText(narrateInput);
   const cases = [
-    { tier: "chat" as const, system: chatSystemPrompt(chatInput.persona, true), parts: chatParts(chatInput, true) },
+    { tier: "chat" as const, system: chatSystemPrompt(chatInput.persona, true, undefined, false, { villagers: VILLAGE_FOUR }), parts: chatParts(chatInput, true) },
     { tier: "goal" as const, system: goalSystemPrompt(goalInput.persona, DRAWABLE_ACTIVITIES), parts: goalParts(goalInput) },
     { tier: "narrate" as const, system: narrateSystemPrompt(narrateInput.persona), parts: narrateParts(narrateInput, news, tell) },
   ];

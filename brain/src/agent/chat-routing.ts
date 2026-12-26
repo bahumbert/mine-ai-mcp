@@ -12,6 +12,7 @@ import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, 
 import { shownOrder } from "../chat-place.ts";
 import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { isMemberBot } from "../order-consent.ts";
 import { lendOnly } from "../relations/chest-asks.ts";
 import type { ChestAsk } from "../relations/chest-board.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
@@ -82,6 +83,8 @@ export interface ChatRoutingHost {
   readonly inbox: Inbox;
   /** Her own areas and the other bots' near `snapshot` (the list the model reads). */
   areasToShow(snapshot: BotSnapshot): Promise<readonly ProtectedArea[]>;
+  /** Her own areas alone (`memory.areas`, what the consent guard reads): the village member rule (Task 3b) reads them, never the shown list. */
+  ownAreas(): readonly ProtectedArea[];
   /** Others' sign claims around where `snapshot` stands, read again for this line (the last list when the read fails). */
   refreshClaims(snapshot: BotSnapshot): Promise<readonly SignClaimFact[]>;
   /** Its conversations; null when the brain runs without them. */
@@ -412,7 +415,11 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const need = shownNeed(host.help, message.username, persona.preferences);
       const vote = shownVote(host.help, host.relations, message.username);
       const ownStock = await host.relations?.ownStock(snapshot);
-      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined) }), ...(village !== undefined && { village }) };
+      const shownAreas = await host.areasToShow(snapshot);
+      // Task 3b: a bot recorded as a member of her village (the share rule of order-consent `isMemberBot`, read from her own areas as the guard reads them) is named in the trust line.
+      const otherAgents = host.options.otherAgents.names();
+      const villagers = otherAgents.filter((name) => isMemberBot(name, { persona, otherAgents, areas: host.ownAreas() })).sort();
+      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...shownAreas], ...(villagers.length > 0 && { villagers }), claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined) }), ...(village !== undefined && { village }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       const first = await mind.chat(input, host.runSignal());
       call.made = first.asked !== false;

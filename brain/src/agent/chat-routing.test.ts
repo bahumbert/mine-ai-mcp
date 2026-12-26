@@ -96,6 +96,33 @@ test("chat reads the chosen stance without keeping it, and a host without a keep
   assert.equal(seen[1]?.combatStance, undefined);
 });
 
+test("the chat tier names the village members of her own rows, sorted, so a peer's copy of the same row does not hide a member and a human with a house is not named (plan 2026-12-26-collab-share-and-lend Task 3b)", async () => {
+  const bobRow = plotRow(52, "home", { x: 42, y: 64, z: 0 }, "Bob", { village: true });
+  const dirkRow = plotRow(53, "home", { x: 44, y: 64, z: 0 }, "Dirk", { village: true });
+  const daveRow = plotRow(54, "home", { x: 60, y: 64, z: 0 }, "Dave", { village: true });
+  const peerCopy = { regionId: -1, holder: "Bob", label: bobRow.label, owner: bobRow.owner, min: bobRow.min, max: bobRow.max };
+  const cases: { rows: (typeof bobRow)[]; peers: (typeof peerCopy)[]; bots: string[]; told: string[] | undefined }[] = [
+    { rows: [], peers: [], bots: ["Bob"], told: undefined },
+    { rows: [bobRow], peers: [], bots: ["Bob"], told: ["Bob"] },
+    { rows: [bobRow], peers: [peerCopy], bots: ["Bob"], told: ["Bob"] },
+    { rows: [dirkRow, bobRow], peers: [], bots: ["Dirk", "Bob"], told: ["Bob", "Dirk"] },
+    { rows: [daveRow], peers: [], bots: ["Bob"], told: undefined },
+  ];
+  for (const { rows, peers, bots, told } of cases) {
+    const runtime = new FakeRuntime();
+    runtime.areas.push(...rows);
+    runtime.peers = [...peers];
+    const seen: ChatInput[] = [];
+    const mind = scriptedMind().mind;
+    mind.chat = async (input) => { seen.push(input); return { route: "ignore", say: "", request: "" }; };
+    const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(...bots), log: () => {} });
+    agent["memory"].areas.push(...rows);
+    await agent.handle(say("Steve", "hello"));
+    assert.equal(seen.length, 1, `the chat model is asked once (own rows ${rows.length}, peer copies ${peers.length})`);
+    assert.deepEqual(seen[0]?.villagers, told, `own rows ${rows.length}, peer copies ${peers.length}, bots ${bots.join(" ")}`);
+  }
+});
+
 test("chatting while working is answered at once and the work goes on", async (t) => {
   const runtime = new FakeRuntime();
   runtime.durations.collect_block = 200;

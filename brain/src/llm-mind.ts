@@ -146,7 +146,7 @@ export class LlmMind implements Mind {
     // (review 2026-10-19: the greeting the nearest bot claimed went unanswered by all after one send-back).
     let claimed: boolean | undefined;
     const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
-    const system = chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true, input.village !== undefined, answersAsked(input));
+    const system = chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, { tradeOn: input.relations?.tradeOn === true, villageOn: input.village !== undefined, asked: answersAsked(input), villagers: input.villagers ?? [] });
     const line: LineFacts = { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" };
     let sent = "";
     const decision = await this.ask<ChatDecision>("chat", this.models.chat, system, parts, signal, (json): ChatDecision => {
@@ -386,7 +386,7 @@ const describeAuthority = (persona: Persona): string => persona.authority.map((n
  * The init prompt (ADR-011): who the character is, its style, its own goal, whom it always obeys, and its
  * freedom to decide. Shared by every tier (same prefix helps provider prompt caching).
  */
-export function personaPrompt(persona: Persona, includeFeelings = true, includeSafety = true): string {
+export function personaPrompt(persona: Persona, includeFeelings = true, includeSafety = true, villagers: readonly string[] = []): string {
   const traitPhrases = [boldnessPhrase(persona), ...persona.wordTraits, ...persona.traits].filter((phrase): phrase is string => phrase !== null);
   const traits = traitPhrases.length > 0 ? `\nTraits: ${traitPhrases.join(", ")}.` : "";
   const feelings = includeFeelings ? describePreferences(persona) : "";
@@ -396,7 +396,7 @@ export function personaPrompt(persona: Persona, includeFeelings = true, includeS
   const style = liking === undefined ? "" : `\nYou like building in the ${liking.family} way: ${liking.description}\nChoose what suits the request; you may build any house you know.`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
   const manner = [persona.voice && `How you talk: ${persona.voice}`, persona.stance && STANCE_GUIDE[persona.stance], style.trimStart()].filter(Boolean).map((line) => `${line}\n`).join("");
-  const trust = describeTrust(persona);
+  const trust = describeTrust(persona, villagers);
   return `You are ${persona.username}, a character living in a Minecraft world.
 ${persona.description}${traits}${preferences}
 ${manner}${goal}
@@ -414,16 +414,26 @@ export const OBJECTIVE_FACT = "An objective says what you want to achieve and wh
 /** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
 export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed" && skill !== "ask_chest" && skill !== "ask_help" && skill !== "move_things" && skill !== "wall" && skill !== "claim_house").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
+/** The optional parts of the chat prompt: a trade or village field offered, the answers asked, a village member among the bots. */
+export interface ChatPromptFlags {
+  readonly tradeOn?: boolean;
+  readonly villageOn?: boolean;
+  readonly asked?: readonly AnswerField[];
+  readonly villagers?: readonly string[];
+}
+
 /**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
  * 2026-10-01); offered while she was on her own goal, qwen3 kept routing plain orders "later" and replying "just a sec to finish this one first" (live 2026-10-02), even with a prompt rule against it.
+ * `flags.villagers`: the other bots recorded as members of her village, so its trust line names them as able to ask for all of it (`describeTrust`).
  */
-export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, tradeOn = false, villageOn = false, asked: readonly AnswerField[] = []): string {
+export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, flags: ChatPromptFlags = {}): string {
+  const { tradeOn = false, villageOn = false, asked = [], villagers = [] } = flags;
   // Shouting is only for calling someone over, never offered inside a conversation (spec 2026-10-18).
   const shouts = localizedChat !== undefined && !inConversation;
   const shoutField = (shouts ? ` "shout": false,` : "") + (inConversation ? ` "close": false,` : "");
   const requestSafety = chatSafetyRequestClause(persona);
-  return `${personaPrompt(persona)}
+  return `${personaPrompt(persona, true, true, villagers)}
 
 ${capabilities(persona)}
 For each message you hear, reply with only a JSON object ${replyExample(persona.preferences !== undefined, shoutField, asked, villageOn)}.

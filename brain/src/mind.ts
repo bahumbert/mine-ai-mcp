@@ -137,6 +137,8 @@ export interface ChatInput {
   readonly fromAgent?: boolean;
   /** How many earlier lines of the speaker were left out because they came faster than the message could be read (spec 2026-11-18-chat-flood-bounds D1). */
   readonly unreadLines?: number;
+  /** The other bots recorded as members of the character's village (`isMemberBot`, Task 3b), by name: its trust line names them as able to ask for all of it; absent when none. */
+  readonly villagers?: readonly string[];
   /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. `texts`: what each asks, so a line repeating one is told from a new request. */
   readonly speakerOrders?: { readonly open: number; readonly max: number; readonly texts?: readonly string[] };
   /** What the agent is doing now, e.g. `idle` or `follow StarOr1 at 3 blocks`. */

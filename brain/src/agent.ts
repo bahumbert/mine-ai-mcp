@@ -164,7 +164,7 @@ export class Agent {
       options,
       history: this.history,
       inbox: this.inbox,
-      areasToShow: (snapshot) => this.memory.areasToShow(snapshot),
+      areasToShow: (snapshot) => this.memory.areasToShow(snapshot), ownAreas: () => this.memory.areas,
       refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
       talks: this.talks,
       relations: this.relations, village: this.village, help: createHelpHost(options, this.memory, this.relations, this.facts),

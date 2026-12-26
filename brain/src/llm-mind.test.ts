@@ -503,6 +503,32 @@ test("the init prompt says whom the character trusts with what it has; trusting 
   assert.match(trustsAll, /in character\. Chatting never stops your work\.\nYou decide how to do things\./u, "no line, no extra space");
 });
 
+// Plan 2026-12-26-collab-share-and-lend Task 3b: a bot with a village member says the village may ask for all of it.
+const VILLAGE_SENTENCE = "Bob lives in your village and may ask for all of it.";
+const countOf = (text: string, part: string): number => text.split(part).length - 1;
+
+test("describeTrust names the village members right after the trusted names, and only when there are some", () => {
+  const persona = untrustingPersona({ authority: ["Server"] });
+  const plain = describeTrust(persona);
+  assert.equal(describeTrust(persona, []), plain, "no villagers: the plain line");
+  assert.equal(describeTrust(persona, ["Bob"]), plain.replace("Server may have all of it.", `Server may have all of it. ${VILLAGE_SENTENCE}`), "the sentence follows the trusted names");
+  assert.equal(describeTrust(testPersona({ authority: ["Server"] }), ["Bob"]), "", "trusting everybody: no line, village or not");
+});
+
+test("the chat prompt says the village may ask for all of it once when the bot has a village member; a bot with none, and the work prompt, never say it", async () => {
+  const persona = untrustingPersona({ authority: ["Server"] });
+  const work = await workPrompt(persona);
+  assert.match(work, /What you own/u, "the work prompt carries the trust line, so the count below can fail");
+  assert.equal(countOf(work, VILLAGE_SENTENCE), 0, "the work prompt is unchanged");
+  const { chat, mind } = scriptedMind();
+  chat.reply({ say: "Hi.", route: "talk" }, { say: "Hi.", route: "talk" });
+  const hello = { ...chatInput("hello"), persona };
+  await mind.chat({ ...hello, villagers: ["Bob"] }, signal);
+  await mind.chat(hello, signal);
+  assert.equal(countOf(chat.requests[0]?.[0]?.content ?? "", VILLAGE_SENTENCE), 1, "the chat call with villagers carries the sentence");
+  assert.equal(countOf(chat.requests[1]?.[0]?.content ?? "", VILLAGE_SENTENCE), 0, "the chat call without it does not");
+});
+
 test("the init prompt carries the style, the own goal, whom it always obeys, and the freedom to decide", () => {
   const prompt = personaPrompt(testPersona({ style: "medieval", goal: "build yourself a base", authority: ["Server", "Tom"] }));
   assert.match(prompt, /You like building in the europe way: Timber-framed cottage/u);
@@ -2857,7 +2883,7 @@ for (const [who, preferences, before] of [
 ] as const) {
   test(`with the village field, the reply example of ${who} lists "village" right before "say", after any asked field`, () => {
     const persona = testPersona(preferences === undefined ? {} : { preferences });
-    const system = (asked: readonly "vote"[]): string => chatSystemPrompt(persona, true, undefined, false, false, true, asked);
+    const system = (asked: readonly "vote"[]): string => chatSystemPrompt(persona, true, undefined, false, { villageOn: true, asked });
     assert.ok(system([]).includes(`${before} "village": null, "say": "...",`), system([]));
     assert.ok(system(["vote"]).includes(`${before} "vote": null, "village": null, "say": "...",`), system(["vote"]));
   });

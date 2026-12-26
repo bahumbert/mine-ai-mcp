@@ -271,15 +271,19 @@ export function letGo(step: Step, before: Stacks, after: Stacks, gained: (item: 
  * and protected areas (given up for the names or a friend; for anyone else only when it was made for them).
  * The numbers of the friend band and of the top are not said: in chat the relation line names the band, and a
  * stranger's line shows a band word and no number. Each clause keeps its owner, as the guard does: the model must not
- * refuse a player their own area or house (owner Q1).
+ * refuse a player their own area or house (owner Q1). `villagers` (the other bots that are members of her village, Task 3b of
+ * plan 2026-12-26-collab-share-and-lend) adds, right after the trusted names, that they may ask for all of it: a name
+ * already trusted is left out, its clause says it. The share they are given is `take.atMember`, the wording of that rule.
  */
-export function describeTrust(persona: Persona): string {
+export function describeTrust(persona: Persona, villagers: readonly string[] = []): string {
   const names = trustedNames(persona);
   if (names.includes(EVERYBODY)) return "";
   const { take } = persona.settings.relations.score;
   const owns = names.length === 0 ? "" : ` ${namesWords(names, "and")} may have all of it.`;
+  const members = villagers.filter((name) => !names.includes(name));
+  const village = members.length === 0 ? "" : ` ${namesWords(members, "and")} ${members.length === 1 ? "lives" : "live"} in your village and may ask for all of it.`;
   return [
-    `What you own, in your bag and your chests:${owns} A friend may ask for part of it: ${shareWords(take.atFriend)} of each kind, up to ${shareWords(take.atTop)} as the friendship grows. With anyone else you trade it.`,
+    `What you own, in your bag and your chests:${owns}${village} A friend may ask for part of it: ${shareWords(take.atFriend)} of each kind, up to ${shareWords(take.atTop)} as the friendship grows. With anyone else you trade it.`,
     "What you fetch because someone asked: you hand it over to them.",
     `Your houses and protected areas: only ${namesWords([...names, "a friend"], "or")} may ask you to give one up, unless it was made for them.`,
   ].join("\n");

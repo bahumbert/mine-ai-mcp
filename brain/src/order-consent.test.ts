@@ -345,6 +345,17 @@ test("describeTrust gives three labelled lines, one subject each; names join wit
   assert.equal(describeTrust(persona(["Server"], { trusted: ["*"] })), "", "everybody trusted: no line");
 });
 
+// Plan 2026-12-26-collab-share-and-lend Task 3b: the sentence names the village members it holds for, after the trusted names.
+test("describeTrust names the village members who may ask for all of it, right after the trusted names: one name, two names, a name already trusted left out", () => {
+  const plain = describeTrust(persona(["Server"], { trusted: [] }));
+  const first = (text: string): string => text.split("\n")[0] ?? "";
+  assert.equal(describeTrust(persona(["Server"], { trusted: [] }), []), plain, "no village members: byte-equal to the plain line");
+  assert.equal(first(describeTrust(persona(["Server"], { trusted: [] }), ["Ayla"])), "What you own, in your bag and your chests: Server may have all of it. Ayla lives in your village and may ask for all of it. A friend may ask for part of it: a quarter of each kind, up to half as the friendship grows. With anyone else you trade it.", "one name");
+  assert.equal(first(describeTrust(persona(["Server"], { trusted: [] }), ["Ayla", "Dirk"])), "What you own, in your bag and your chests: Server may have all of it. Ayla and Dirk live in your village and may ask for all of it. A friend may ask for part of it: a quarter of each kind, up to half as the friendship grows. With anyone else you trade it.", "two names");
+  assert.equal(first(describeTrust(persona(["Server"], { trusted: ["Tom"] }), ["Server", "Ayla"])), "What you own, in your bag and your chests: Server and Tom may have all of it. Ayla lives in your village and may ask for all of it. A friend may ask for part of it: a quarter of each kind, up to half as the friendship grows. With anyone else you trade it.", "a name also in authority is left out: its clause already says it");
+  assert.equal(describeTrust(persona(["Server"], { trusted: [] }), ["Server"]), plain, "only trusted names given: no sentence");
+});
+
 // T1b review item 1: owner Q1 lets the player a house is built for have it given up; the line must not forbid it.
 test("the trust line forbids giving up only a house not built for the speaker, as the guard does", () => {
   const line = describeTrust(persona(["Server"], { trusted: ["Tom"] }));

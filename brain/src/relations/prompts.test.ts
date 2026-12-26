@@ -45,7 +45,7 @@ test("relationsBlock tells how feelings show, in the character's own measure", (
 });
 
 test("no threshold in the prompt", () => {
-  const prompt = chatSystemPrompt(testPersona({ preferences: { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } }), true, undefined, false, true);
+  const prompt = chatSystemPrompt(testPersona({ preferences: { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } }), true, undefined, false, { tradeOn: true });
   const text = `${prompt}\n${relationsBlock(["You and Theo: 45, you like Theo."], [])}`;
   assert.doesNotMatch(text, /score[^.\n]*-?(60|20)\b|-?(60|20)\b[^.\n]*score/iu);
   assert.doesNotMatch(text, /\b(enemy|dislike|friend)\b[^.\n]*\b(at|below|above|under|over) -?\d+/iu);

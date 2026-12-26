@@ -129,7 +129,7 @@ test("a need adds its one line to the chat message, right above the new message,
 });
 
 test("with no village field the chat prompts are byte-equal to today's, and the village field adds only its own text", () => {
-  const on = chatSystemPrompt(testPersona(), true, undefined, false, false, true);
+  const on = chatSystemPrompt(testPersona(), true, undefined, false, { villageOn: true });
   assert.ok(on.includes(villageInstructions()));
   assert.equal(chatSystemPrompt(testPersona()), on.replace(`${villageInstructions()}\n`, "").replace(`"village": null, `, ""));
   assert.ok(!chatText(chatP50()).includes("Living together"));
