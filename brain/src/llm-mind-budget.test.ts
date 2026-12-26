@@ -517,8 +517,10 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
 // The `give_item` field `in_return` (ticket #27, 47 characters longer), joined with the relation-score track, moved the edge up 15 tokens, from 10523 to 10538 (a scan in steps of 1 from 9000 to 11000, 2026-12-26); the budget rises to the edge, 10538.
 // The join of the two tracks: 10704 (a scan in steps of 1 from 10000 to 12500, 2026-12-26: red up to 10703, green from 10704).
-// The shorter `explore` line (plan 2026-12-26-l7-find-words Task 1) moved the edge down 7 tokens, from 10704 to 10697 (a scan in steps of 1 from 10001 to 12500, 2026-12-26: red up to 10696, green from 10697); the budget stays 10704.
-const DEATH_TRIP_FACTS_EDGE = 10697;
+// The shorter `explore` usage line (level 7, "it stops at wide water") moved the edge down 7 tokens, from 10704 to 10697, and
+// the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3) 37 more, to 10660 (a scan in steps of 1 from 10000
+// to 11000, 2026-12-26: red up to 10659, green from 10660); the budget is unchanged.
+const DEATH_TRIP_FACTS_EDGE = 10660;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();
@@ -533,8 +535,12 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 });
 
 // The hidden go-back trip (plan 2026-12-24-r64-words-and-measures Task 1, spec D1): its reason is printed under Not listed with
-// the since-clause and three distances, and the asked-again pick points to it. Both keep the whole facts line at the work budget:
-// the raise fits whole, the asked-again form (edge 10596 with every clause, measured 2026-12-25) leaves its trip deaths out.
+// the since-clause and three distances, and the asked-again pick points to it. Both keep the whole facts line at the work budget.
+// Both fit with every clause: the asked-again form keeps them from 10684 (a scan in steps of 1 from 10000 to 11000, 2026-12-26;
+// the shorter "steps so far" rule of plan 2026-12-26-l7-talk-cost Task 3 moved it under the budget, from 10721) and leaves
+// its trip deaths out one token under.
+const ASKED_AGAIN_WHOLE_EDGE = 10684;
+const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
@@ -546,7 +552,12 @@ test("the respawn with the go-back trip hidden as tried, and its asked-again for
     const facts = whole.split("\n").find((line) => line.startsWith("- Facts: ")) ?? "no facts line";
     const { text: fitted, shrunk } = fitPrompt(system, parts, SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
     assert.ok(fitted.includes(facts), `the facts line is shed or shortened at ${PROMPT_BUDGET.work}: ${facts}`);
-    assert.equal(shrunk.includes("situation-event: trip deaths left out of Not listed"), situation.refused !== undefined, shrunk.join(", "));
+    assert.equal(shrunk.includes(TRIP_DEATHS_LEFT_OUT), false, shrunk.join(", "));
+    if (situation.refused !== undefined) {
+      const under = fitPrompt(system, parts, SHRINK_ORDER.work, ASKED_AGAIN_WHOLE_EDGE - 1, 3.4);
+      assert.ok(under.shrunk.includes(TRIP_DEATHS_LEFT_OUT) && under.text.includes(facts), under.shrunk.join(", "));
+      assert.equal(fitPrompt(system, parts, SHRINK_ORDER.work, ASKED_AGAIN_WHOLE_EDGE, 3.4).shrunk.includes(TRIP_DEATHS_LEFT_OUT), false);
+    }
     assert.match(fitted, /Not listed: go back for your things: already tried from here/u);
     if (situation.refused === undefined) assert.match(fitted, /since the death that left them you died 4 more times in this dimension in the last 20 game min, the nearest 21, 30 and 47 blocks from them/u);
     else assert.match(fitted, /Your last answer \{"skill":"recover_items"\} was not offered: see "Not listed" above\./u);

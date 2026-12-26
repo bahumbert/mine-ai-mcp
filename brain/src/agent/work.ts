@@ -4,7 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
 import type { SituationInfo } from "./situations.ts";
@@ -94,6 +94,8 @@ export interface Work {
   readonly wanted: Map<string, number>;
   /** A step of this work has made a farm, a pen or a house: the work turn no longer says the order's place. */
   built: boolean;
+  /** The doors of the house sites the goal of an own house objective was chosen from (`pickOwnObjective`); else empty. */
+  sites: readonly Position[];
   /** The items of a refused build's or improve's bill: kept while the work goes on, cleared when a build or improve is done (a full inventory spares them). */
   readonly billed: Set<string>;
   /** Where a level_area around each player (lower-case name) was first aimed in this objective: later steps reuse it (run 13). */
@@ -198,7 +200,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, hint: null, asked: null, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, askedPartner: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
+  return { objective, hint: null, asked: null, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, askedPartner: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), built: false, sites: [], billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
 }
 
 /**

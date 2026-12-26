@@ -524,10 +524,8 @@ Rules:
   A step that failed twice is refused ("refused now"): never send it again until ${REFUSAL_LIFTS}. When nothing works for an objective,
   give it up: giving up is better than trying again.
 ${MINECRAFT_FACTS}
-- Read the steps so far: never repeat a step that changed nothing (same place, same
-  inventory); try another way, or give up. A drop that succeeded is not repeated: if the inventory fills again, drop
-  something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
-  to look for things first.
+- Read the steps so far: never repeat a step that changed nothing, or a drop that succeeded: try another way,
+  drop something else, or give up. Skills find their own blocks and mobs: do not walk to look first.
 - When the last result shows the objective reached, answer done now. Send a step that just succeeded again only if the
   objective needs it done once more. Done needs the steps so far to have done every part of it: making something for
   someone is not giving it to them (a give step must have succeeded); never claim what no step did. "Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed. When it is impossible, unclear, or you do not know how, give up and

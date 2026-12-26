@@ -64,7 +64,9 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
     const tradeHint = work.hint === null ? undefined : { names: work.hint.names, next: work.hint.next };
-    const decision = await mind.next({ persona, objective: work.objective, tradeHint, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) }, signal);
+    // A house had or begun gets no second site.
+    const sites = !memory.hasOwnHome() && memory.building.unfinished === null ? work.sites : [];
+    const decision = await mind.next({ persona, objective: work.objective, tradeHint, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), sites, situation: await host.laterInput(work, snapshot) }, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();

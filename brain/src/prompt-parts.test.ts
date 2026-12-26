@@ -437,6 +437,17 @@ test("the pen part sits after the animals part and the work shrink order sheds i
   assert.equal(keys[keys.indexOf("animals") + 1], "pen");
 });
 
+test("the work prompt lists the house sites after the places and the room, each with its way from where the bot stands now, and no line without one (plan 2026-12-26-l7-talk-cost Task 3)", () => {
+  const sites = [{ x: 56, y: 70, z: 37 }, { x: -40, y: 64, z: 21 }];
+  const from = (x: number, z: number): WorkInput => ({ ...workP50(), sites, room: ROOM, snapshot: { ...workP50().snapshot, position: { x, y: 64, z } } });
+  assert.equal(part(workParts(from(0, 0)), "sites").render(0), "- House sites: x=56 y=70 z=37 (67 blocks south-east); x=-40 y=64 z=21 (45 blocks south-west).");
+  assert.equal(part(workParts(from(56, 17)), "sites").render(0), "- House sites: x=56 y=70 z=37 (20 blocks south); x=-40 y=64 z=21 (96 blocks west).");
+  const keys = workParts(from(0, 0)).map((candidate) => candidate.key);
+  assert.deepEqual(keys.slice(keys.indexOf("places"), keys.indexOf("places") + 3), ["places", "room", "sites"]);
+  // No `sites` at all is the golden text's own case.
+  assert.equal(fitPrompt("", workParts({ ...workP50(), sites: [] }), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text, golden("work-p50"));
+});
+
 test("the animals line shows a pen clause after a use, the use first; a situation event keeps the clause out", () => {
   const clause = "could be penned: they follow wheat";
   const cows = [mob("cow", "animal", 3, 14.4)];

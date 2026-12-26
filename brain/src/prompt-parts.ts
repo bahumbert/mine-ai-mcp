@@ -4,11 +4,10 @@ import { sameDimension } from "./bot-data-sql.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";
-import { boatMaterials } from "./boats.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
-import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
-import { INVENTORY_SLOTS, carriedRows, carriesFamily } from "./inventory-room.ts";
+import { stayPart } from "./prompt-parts-stay.ts";
+import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -21,7 +20,7 @@ import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } 
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { isOwnPlot } from "../../src/world/protected-regions.ts";
-import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
 
@@ -66,41 +65,6 @@ export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
 /** The level's cap on a list (the last level's value for a level past the table). */
 function shownAt(table: readonly number[], level: number): number {
   return table[Math.min(level, table.length - 1)] ?? Infinity;
-}
-
-/** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (the newest registry, read by boats.ts). */
-const BOAT_MATERIALS = boatMaterials();
-const STAY_TRIES_SHOWN = [6, 3, 1];
-
-/** Only a recorded deep-water refusal and an absent carried boat warrant the recipe fact. */
-function stayBoatClause(view: StayView, carried: BotSnapshot["inventory"]): string {
-  if (!view.tried.some((entry) => (entry.codes.NAVIGATION_DEEP_WATER ?? 0) > 0)
-    || carriesFamily(carried, "boat") || carried.some((stack) => stack.count > 0 && BOAT_MATERIALS.boats.has(stack.name))) return "";
-  const counts = [...BOAT_MATERIALS.counts].sort((a, b) => a - b).join(" or ");
-  if (counts === "") return "";
-  const planks = carried.filter((stack) => BOAT_MATERIALS.planks.has(stack.name)).reduce((total, stack) => total + stack.count, 0);
-  return ` No boat carried; a boat needs ${counts} planks of one wood (carried planks: ${planks}).`;
-}
-
-/** Each step's result remains data, quoted so a result cannot create another prompt paragraph. */
-function describeStayTry(entry: StayTry): string {
-  const outcomes: string[] = [];
-  if (entry.done > 0) outcomes.push(`done ${entry.done}`);
-  if (entry.unchanged > 0) outcomes.push(`inventory unchanged${entry.unchanged === entry.done ? "" : ` ${entry.unchanged}`}: ${JSON.stringify(cut(entry.lastUnchangedDetail ?? "", 80))}`);
-  const codes = Object.entries(entry.codes).map(([code, count]) => `${code} ${count}`).join(", ");
-  if (entry.failed > 0) outcomes.push(`failed ${entry.failed}${codes === "" ? "" : `: ${codes}`}`);
-  const interrupted = entry.count - entry.done - entry.failed;
-  if (interrupted > 0) outcomes.push(`interrupted ${interrupted}`);
-  return `${JSON.stringify(entry.step)} ${entry.count}x (${outcomes.join(", ")})`;
-}
-
-/** Facts about this stay across objectives, shortened by tried-entry count only. */
-export function stayPart(view: StayView, carried: BotSnapshot["inventory"]): PromptPart {
-  const render = (level: number): string => {
-    const tried = view.tried.slice(0, shownAt(STAY_TRIES_SHOWN, level)).map(describeStayTry).join("; ");
-    return `- You have stayed within ${STAY_RADIUS} blocks of ${Math.floor(view.x)} ${Math.floor(view.y)} ${Math.floor(view.z)} for ${view.minutes} min across ${view.objectives} objectives. Tried here: ${tried || "none"}.${stayBoatClause(view, carried)}`;
-  };
-  return { key: "stay", maxLevel: 2, render, label: (level) => `stay: ${Math.min(view.tried.length, shownAt(STAY_TRIES_SHOWN, level))} of ${view.tried.length} tried entries`, before: "\n" };
 }
 
 /** "and N more" after the shown entries, when some were left out. */
@@ -515,6 +479,12 @@ function roomPart(room: string | undefined): PromptPart[] {
   return [{ key: "room", render: (level: number) => (level === 0 ? `- Room: ${room}.` : ""), maxLevel: 1, before: "\n" }];
 }
 
+/** The house sites an own house objective was chosen from, each with its way from where the bot stands now; "" with none. */
+export function houseSitesLine(sites: readonly Position[], from: BotSnapshot["position"]): string {
+  const told = sites.map((site) => `x=${site.x} y=${site.y} z=${site.z} (${describeWay(from, site)})`);
+  return told.length === 0 ? "" : `- House sites: ${told.join("; ")}.`;
+}
+
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
@@ -525,6 +495,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   return [
     ...situation.slice(0, afterPlaces),
     ...roomPart(input.room),
+    fixedPart("sites", houseSitesLine(input.sites ?? [], input.snapshot.position)),
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
     penPart(input),
