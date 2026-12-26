@@ -2,7 +2,7 @@
 import { swappableRoles } from "../building/house-swap.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { heldKinds } from "../inventory-room.ts";
-import type { HomeRecord, KnownPlace } from "../mind.ts";
+import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 
 /** Whether a position lies inside the home's box, its edges included. */
@@ -79,25 +79,4 @@ export function homeDetail(home: HomeRecord, respawn: BotSnapshot["respawn"] | u
   if (respawn !== undefined) parts.push(bedClause(home, respawn));
   if (chests !== null) parts.push(chestClause(home, chests));
   return parts.join("; ");
-}
-
-/**
- * What a small home (a starter) still lacks, as the home's place says it: `; no door yet`, then `; no sign yet` (`, a sign
- * carried` when the bag holds one); `""` for a home that is not a starter or has its sign up.
- */
-export function smallHomeClause(house: HomeRecord["house"], signCarried: boolean): string {
-  if (house.starter !== true) return "";
-  if (house.hung !== true) return "; no door yet";
-  if (house.claim === undefined) return signCarried ? "; no sign yet, a sign carried" : "; no sign yet";
-  return "";
-}
-
-/**
- * The home record as a place the models read: its door and facing, then its temporary parts, bed and chests once a goal
- * call has read them (`read`, null before: the door alone), then its small-home clause. A house of its own, and the home.
- */
-export function homePlaceView(home: HomeRecord, read: { readonly respawn: BotSnapshot["respawn"]; readonly chests: readonly KnownContainer[] | null } | null, signCarried: boolean): KnownPlace {
-  const { x, y, z } = home.door;
-  const detail = (read === null ? `door ${x} ${y} ${z} facing ${home.facing}` : homeDetail(home, read.respawn, read.chests)) + smallHomeClause(home.house, signCarried);
-  return { name: `your home: ${home.name}`, detail, own: true, home: true, house: { ...home.house, dimension: home.dimension } };
 }

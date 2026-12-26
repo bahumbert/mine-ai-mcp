@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, KnownContainer } from "../runtime-client.ts";
-import { homeChestRoom, homeDetail, smallHomeClause } from "./home-view.ts";
+import { homeChestRoom, homeDetail } from "./home-view.ts";
 
 type Respawn = BotSnapshot["respawn"];
 
@@ -80,19 +80,6 @@ test("a small home (a starter) gives its temporary clause once its door hangs an
   assert.equal(detail({ ...starter, hung: true, claim }), `${DOOR_TEXT}; temporary: wall dirt`);
   assert.equal(detail({ ...starter, claim }), DOOR_TEXT, "no door");
   assert.equal(detail({ ...starter, hung: true }), DOOR_TEXT, "no sign");
-});
-
-test("smallHomeClause names a starter's missing door, then its missing sign (a sign carried said); a finished starter and any other house name none (spec 2026-12-26-l7-goal-end D3)", () => {
-  const starter = { ...finishedHome.house, template: "small-home-europe", starter: true, materials: { wall: "dirt" } };
-  const claim = { position: { x: 1, y: 64, z: 1 }, facing: "north" as const, attach: "ground" as const, placed: true };
-  assert.equal(smallHomeClause({ ...starter }, false), "; no door yet", "no door, no sign carried");
-  assert.equal(smallHomeClause({ ...starter }, true), "; no door yet", "no door, a sign carried: the door comes first");
-  assert.equal(smallHomeClause({ ...starter, hung: true }, false), "; no sign yet", "door hung, no sign");
-  assert.equal(smallHomeClause({ ...starter, hung: true }, true), "; no sign yet, a sign carried", "door hung, a sign carried");
-  assert.equal(smallHomeClause({ ...starter, hung: true, claim }, false), "", "door hung and sign up");
-  assert.equal(smallHomeClause({ ...starter, hung: true, claim }, true), "", "door hung and sign up, a sign carried too");
-  assert.equal(smallHomeClause({ ...finishedHome.house }, false), "", "not a starter: no door named");
-  assert.equal(smallHomeClause({ ...finishedHome.house, hung: false }, true), "", "not a starter with no door: nothing named");
 });
 
 test("the home's detail puts the temporary clause, the bed and the chests in that order", () => {

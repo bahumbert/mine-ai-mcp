@@ -468,7 +468,7 @@ export class Agent {
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "socialising") return socialiseStep(this.tradeHost, work);
     if (work.situation === null && (work.objective.errand !== undefined || (work.objective.requester === null && work.objective.purpose === "trading"))) return tradeStep(this.tradeHost, work);
     let snapshot = await runtime.status();
-    this.memory.noteStatus(snapshot);
+    this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.situations.observe(snapshot);
     if (this.stack.at(-1) !== work) return;
     snapshot = await this.keepSettings(snapshot);

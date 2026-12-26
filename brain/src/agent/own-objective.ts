@@ -64,7 +64,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   if (persona.goal === undefined || monotonicNow() < host.restUntil()) return false;
   if (!(await host.guards.waitForGoalBudget())) return true;
   const observed = await runtime.status();
-  host.memory.noteStatus(observed);
+  host.memory.notePosition(observed.position, observed.dimension, monotonicNow(), observed.lastDeath?.observedAt, observed.health);
   host.situations.observe(observed);
   const snapshot = await host.keepSettings(observed);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;

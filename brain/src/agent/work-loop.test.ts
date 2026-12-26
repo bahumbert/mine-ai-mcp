@@ -250,33 +250,6 @@ function stanceRuntime(): FakeRuntime {
   return runtime;
 }
 
-test("an own goal's next work prompt names the small home's missing sign, and the sign carried once a fetch brings one, with no goal call between (spec 2026-12-26-l7-goal-end D3)", async () => {
-  const runtime = new FakeRuntime();
-  const mind = scriptedMind().mind;
-  const inputs: WorkInput[] = [];
-  let goalCalls = 0;
-  mind.chooseObjective = async () => { goalCalls++; return { text: "live well", purpose: null }; };
-  mind.next = async (input) => { inputs.push(input); return { kind: "step", step: { skill: "collect_block", block: `block_${inputs.length}`, count: 1 }, thought: "" }; };
-  const agent = new Agent({ persona: testPersona({ goal: "live well", settings: { ...testPersona().settings, goalCallsPerMinute: Number.MAX_SAFE_INTEGER, maxStepsPerObjective: 40 } }), runtime, mind, otherAgents: others(), log: () => {} });
-  const door = { x: 0, y: 64, z: 2 };
-  agent["memory"].setHome({ name: "your home", door, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", door, facing: "north", materials: {}, dimension: "overworld", starter: true, hung: true } });
-  const homeDetail = () => inputs.at(-1)?.places.find((place) => place.home === true)?.detail;
-  // The build at the hung door is done with no sign; the next step fetches one.
-  agent["runner"].runChosenStep = async (_work, decision) => {
-    if (decision.step.skill === "collect_block" && decision.step.block === "block_2") runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_sign", count: 1, families: ["sign"] }] };
-    return { label: decision.step.skill, result: { status: "done", detail: "done" }, started: monotonicNow(), actions: [], phases: [], after: runtime.snapshot, stalled: null, died: null };
-  };
-  const work = newWork({ text: "build the home", requester: null, purpose: null });
-  agent["stack"].push(work);
-  await agent["advance"](work);
-  assert.equal(homeDetail(), "door 0 64 2 facing north; no sign yet", "first work prompt: no sign yet");
-  await agent["advance"](work);
-  assert.equal(homeDetail(), "door 0 64 2 facing north; no sign yet", "second work prompt: the fetch has not run yet");
-  await agent["advance"](work);
-  assert.equal(homeDetail(), "door 0 64 2 facing north; no sign yet, a sign carried", "third work prompt: the fetched sign is carried");
-  assert.equal(goalCalls, 0, "no goal call between the work prompts");
-});
-
 test("startup keeps streamed fights and continues when fight history query fails", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
