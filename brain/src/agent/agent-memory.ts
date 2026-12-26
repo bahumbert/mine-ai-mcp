@@ -29,7 +29,7 @@ import { UnfinishedHouseSaver } from "../unfinished-house-saver.ts";
 import { dropPen, keepSeenPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
 import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
 import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
-import { homeChestRoom, homeDetail } from "./home-view.ts";
+import { homeChestRoom, homePlaceView } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
 import { readMemoryRows, readOnce, recallProtectedAreas, type StartReader } from "./start-reads.ts";
 
@@ -115,6 +115,7 @@ export class AgentMemory {
   home: HomeRecord | null = null;
   /** The home's bed and chests as the last goal call saw them (see {@link refreshHome}). */
   private homeRead: HomeRead | null = null;
+  private signCarried = false;
   /** A `store_items` found no free cell at this home for the carried chest (see {@link keepNoFreeCell}); never persisted: a restart forgets it. */
   private noFreeCell: { readonly home: string; readonly chests: string; readonly at: number } | null = null;
   /** The light each block name gives, asked of the runtime once (game data). */
@@ -182,14 +183,12 @@ export class AgentMemory {
 
   /** The home record as a place the models read (its name, door and facing), or null when none is known. */
   homePlace(): KnownPlace | null {
-    const home = this.home;
-    if (home === null) return null;
-    const { x, y, z } = home.door;
-    // Its temporary parts, bed and chests are named once a goal call has read them (refreshHome); before, the door alone.
-    const read = this.homeRead?.home === home ? this.homeRead : null;
-    const detail = read === null ? `door ${x} ${y} ${z} facing ${home.facing}` : homeDetail(home, read.respawn, read.chests);
-    return { name: `your home: ${home.name}`, detail, own: true, home: true, house: { ...home.house, dimension: home.dimension } };
+    if (this.home === null) return null;
+    return homePlaceView(this.home, this.homeRead?.home === this.home ? this.homeRead : null, this.signCarried);
   }
+
+  /** Notes a status read: its position as {@link notePosition} does, and whether the bag holds a sign (the family `sign`: a small home names its missing sign). */
+  noteStatus(snapshot: BotSnapshot): void { this.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health); this.signCarried = carriesFamily(snapshot.inventory, "sign"); }
 
   /** Sets the home: its first own house, or the one set with `set_home`; saved, so the next brain knows it. */
   setHome(home: HomeRecord): void {
@@ -214,6 +213,7 @@ export class AgentMemory {
     const read = this.homeRead;
     read.respawn = snapshot.respawn;
     read.bot = { position: snapshot.position, dimension: snapshot.dimension };
+    this.signCarried = carriesFamily(snapshot.inventory, "sign");
     await this.readHomeChests(runtime, read, snapshot, now);
     await this.readHomeLight(runtime, read, snapshot, now);
   }

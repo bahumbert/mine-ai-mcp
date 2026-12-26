@@ -8,6 +8,7 @@ import { memoryNote, recall, type KnownFarm, type KnownHerd,type KnownPen, type 
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
 import type { KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { goalWorst } from "../prompt-fixtures.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -956,6 +957,25 @@ test("a home record of the same house (improve_house, set_home again) keeps its 
   assert.equal(memory.knownPlaces().find((place) => place.home === true)?.detail, "door 0 64 2 facing north; temporary: wall dirt, roof oak_planks; your bed there is your respawn point; chests there: 1 (5 of 27 slots used)");
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
   assert.equal(runtime.containerQueries.length, 1, "the same house is not read again inside 30 s");
+});
+
+test("the small home's clause fits the longest home place: a starter with no sign up, a sign carried, its bed and four chests is no longer than goalWorst's", async () => {
+  const runtime = new FakeRuntime();
+  const door = { x: 400, y: 64, z: 0 };
+  const worstChests = Array.from({ length: 4 }, (_, index) => ({ x: 398 + index, y: 64, z: 2, blockName: "container_block", slotCount: 27, usedSlots: 27, items: Array.from({ length: 6 }, (__, kind) => ({ item: `stored_kind_${kind}`.padEnd(30, "x"), count: 99_999 - kind })) }));
+  runtime.snapshot = { ...runtime.snapshot, respawn: { kind: "bed", position: { x: 399, y: 64, z: 1 }, distance: 400 }, inventory: [{ name: "oak_sign", count: 1, families: ["sign"] }] };
+  runtime.containers = worstChests;
+  const memory = memoryWith(runtime);
+  memory.setHome({ name: "the small medieval house you built", door, facing: "north", dimension: "overworld", min: { x: 397, y: 63, z: -3 }, max: { x: 403, y: 70, z: 3 }, house: { ...MEDIEVAL, door, materials: { wall: "temporary_block".padEnd(30, "x") }, dimension: "overworld", starter: true, hung: true } });
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  const starterDetail = memory.knownPlaces().find((place) => place.home === true)?.detail ?? "";
+  assert.ok(starterDetail.includes("your bed there is your respawn point"), "the goal read's bed is named");
+  assert.match(starterDetail, /; no sign yet, a sign carried$/u);
+  const worst = goalWorst().places.find((place) => place.home === true)?.detail ?? "";
+  assert.ok(worst.length > 0, "goalWorst names its home place");
+  assert.ok(starterDetail.length <= worst.length, `${starterDetail.length} characters, goalWorst's home place ${worst.length}`);
+  memory.noteStatus({ ...runtime.snapshot, inventory: [{ name: "dirt", count: 4 }] });
+  assert.match(memory.knownPlaces().find((place) => place.home === true)?.detail ?? "", /; no sign yet$/u, "the sign is gone from the bag");
 });
 
 test("the agent keeps the pen once its note is saved, keeps the older one when the save fails, and has it back after a restart (plan 2026-12-14-animal-farm-pen a6)", async () => {
