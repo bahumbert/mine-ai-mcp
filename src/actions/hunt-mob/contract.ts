@@ -290,7 +290,7 @@ export const huntMobOutcomes = {
   noLoadedTarget: (mob: string, drop: string, gained: number, requested: number, onlyYoungLoaded = false) =>
     onlyYoungLoaded
       ? `[HUNT_TARGET_NOT_LOADED] Only young ${mob} loaded (they drop nothing) after observing ${drop} ${gained}/${requested}.`
-      : `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} remained after observing ${drop} ${gained}/${requested}.`,
+      : `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} to hunt in sight after observing ${drop} ${gained}/${requested}.`,
   /** Before the body: the region is not one of this bot's own in this dimension (never made, released, someone else's). */
   regionNotOwn: (regionId: number) =>
     `[HUNT_REGION_NOT_OWN] Region #${regionId} is not one of your protected areas here (it does not exist, was released, is in another dimension or belongs to someone else), so nothing was hunted. Use the id protect_region gave for your own area.`,

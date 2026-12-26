@@ -25,7 +25,7 @@ test("a young is never the target: the grown cow farther away is engaged", async
 
 // The code and the start `No loaded` of the plain answer stay (`l6fix-counts.py`, the recorded benches); only young loaded is the new variant.
 for (const row of [
-  { name: "no cow loaded keeps today's text", youngCows: 0, error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/1." },
+  { name: "no cow loaded says none in sight", youngCows: 0, error: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight after observing beef 0/1." },
   { name: "only young loaded says so, and engages none", youngCows: 2, error: "[HUNT_TARGET_NOT_LOADED] Only young cow loaded (they drop nothing) after observing beef 0/1." },
 ]) test(`the not-loaded answer: ${row.name}`, async () => {
   const inventory = { count: 0 };

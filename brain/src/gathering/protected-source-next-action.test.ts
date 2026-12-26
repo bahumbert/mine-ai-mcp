@@ -7,7 +7,7 @@ import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 
-const PROTECTED_SKIP = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/1. (2 more inside protected areas). They are never hunted; look for cow elsewhere.";
+const PROTECTED_SKIP = "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight after observing beef 0/1. (2 more inside protected areas). They are never hunted; look for cow elsewhere.";
 const PENNED_COW = { mob: "cow", chance: 1, hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], sightings: [] };
 const MOOSHROOM = { mob: "mooshroom", chance: 1, hostile: false, loaded: 1 };
 

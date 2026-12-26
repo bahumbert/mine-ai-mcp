@@ -141,7 +141,7 @@ test("a hunt for a cooked item stopped before the hunt answered is stopped", asy
 });
 
 // (e) and (f): a part-done hunt (1 of 3, the target no longer loaded) is done partly with the source leads, and is never cooked.
-const notLoaded = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained.";
+const notLoaded = "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight.";
 const oneOfThree = () => ({ status: "partial" as const, error: notLoaded, result: { status: "partial", error: notLoaded } });
 
 // The asked drop itself, and a raw drop hunted for a cooked item (never cooked: no get_items, no smelt).
@@ -151,7 +151,7 @@ for (const drop of ["beef", "cooked_beef"]) test(`a part-done hunt for ${drop} i
   const result = await hunt(runtime, "cow", drop, 3);
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.equal("partly" in result && result.partly, true);
-  assert.match(detailOf(result), /^part done: \[HUNT_TARGET_NOT_LOADED\] No loaded cow remained\. \(.*hunted cow for beef/u);
+  assert.match(detailOf(result), /^part done: \[HUNT_TARGET_NOT_LOADED\] No loaded cow to hunt in sight\. \(.*hunted cow for beef/u);
   assert.deepEqual(tools(runtime).filter((tool) => tool !== "navigate"), ["collect_mob_drop"]);
 });
 
@@ -167,10 +167,10 @@ test("a part-done hunt whose source read is stopped keeps the part done answer",
 
 test("a refused hunt of the raw drop fails with the refusal as today, and nothing is cooked", async () => {
   const runtime = huntWorld();
-  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight." };
   const result = await hunt(runtime, "cow", "cooked_beef", 5);
   assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(detailOf(result), /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow remained\./u);
+  assert.match(detailOf(result), /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow to hunt in sight\./u);
   assert.deepEqual(tools(runtime).filter((tool) => tool !== "navigate"), ["collect_mob_drop"]);
 });
 
@@ -180,8 +180,8 @@ test("a cooked hunt's refusal leads with the herd", async () => {
   using _timers = clock.install();
   const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 14 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
   const runtime = huntWorld();
-  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight." };
   const result = await runStep({ skill: "hunt", mob: "cow", drop: "cooked_beef", count: 5 }, { ...context(runtime), herds: () => [herd] });
   assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(detailOf(result), /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow remained\. \(you bred cow at 12 -16, 20 blocks away, 14 min ago; /u);
+  assert.match(detailOf(result), /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow to hunt in sight\. \(you bred cow at 12 -16, 20 blocks away, 14 min ago; /u);
 });

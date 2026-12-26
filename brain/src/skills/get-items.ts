@@ -38,7 +38,7 @@ interface FetchOptions extends GetItemsOptions {
   readonly chestsOnly?: boolean;
   /** False: the fetch does not walk back to where it began (the food loop walks back once, after its last source). */
   readonly walksBack?: boolean;
-  /** True for a gather that is one source of the food loop: a refused hunt names no other food near (the loop reads the sources again for its next one). */
+  /** True for a gather that is one source of the food loop: a refused hunt names no other food animals (the loop reads the sources again for its next one). */
   readonly foodLoop?: true;
 }
 

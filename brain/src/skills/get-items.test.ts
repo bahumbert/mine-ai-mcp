@@ -703,7 +703,7 @@ test("a cooked food with no pickaxe: the pickaxe is crafted before the temporary
 });
 
 const COW = [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }];
-const NO_COW = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/1.";
+const NO_COW = "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight after observing beef 0/1.";
 const FOOD_HOME = { x: 0, y: 64, z: 0 };
 
 /**
@@ -2264,9 +2264,9 @@ test("a stop after the first of two hunts is stopped: the second hunt is not tri
 });
 
 // Several hunts of one ask (plan 2026-12-21-meat-asks Task 1): a source refusal does not end the round, the other items are hunted.
-const COW_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/4.";
-const PIG_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded pig remained after observing porkchop 0/4.";
-const SHEEP_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded sheep remained after observing mutton 0/4.";
+const COW_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight after observing beef 0/4.";
+const PIG_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded pig to hunt in sight after observing porkchop 0/4.";
+const SHEEP_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded sheep to hunt in sight after observing mutton 0/4.";
 const INVENTORY_FULL = "[INVENTORY_FULL] No free slot or matching stack space for the drops: inventory full after 0 kills. Make room (drop or store items), then hunt again.";
 const BEEF_AND_PORK = () => new Map([["beef", { mob: "cow", count: 4 }], ["porkchop", { mob: "pig", count: 4 }]]);
 /** A cow and a pig loaded; the beef hunt is of the cow, the porkchop hunt of the pig. */

@@ -990,7 +990,7 @@ const breedReceipt = {
 /** The cow hunt the herd lead answers: no loaded cow remains, and only the cow drops beef. */
 function refusedCowHunt(runtime: FakeRuntime): void {
   runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: ["plains"], explored: null }] };
-  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight." };
 }
 
 test("the step context carries the learned herds", async () => {
@@ -1052,7 +1052,7 @@ test("a done breed, then a refused hunt, leads with the herd", async () => {
   await clock.settle(runner.recordStep(work, bred, run, await runtime.status()), 1_000);
   const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
   const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
-  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 3 -3, 4 blocks away, just now; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight. (you bred cow at 3 -3, 4 blocks away, just now; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
 });
 
 // Plan 2026-12-22-house-climb-and-bill Task 1: a refused build's bill stays with its work until a build is done.
@@ -1222,5 +1222,5 @@ test("after a restart the lead's age comes from the stored time", async () => {
   const work = newWork({ text: "hunt the cow", requester: null, purpose: null });
   const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
   const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
-  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 12 -16, 20 blocks away, 44 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight. (you bred cow at 12 -16, 20 blocks away, 44 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
 });
