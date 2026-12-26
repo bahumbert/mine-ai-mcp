@@ -66,6 +66,10 @@ export class TradeController implements BoardPeer {
   private readonly pauses: PayBackPauses;
   /** What a situation has me busy with, as my partners are told it; null with none. */
   private busyWhy: string | null = null;
+  /** Why I can take no goods now, as a partner reads it from the board; null while I can. */
+  private cannotTakeWhy: string | null = null;
+  /** I am away on a player's order. */
+  private onOrder = false;
   private readonly running = new Set<Promise<void>>();
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -92,7 +96,7 @@ export class TradeController implements BoardPeer {
       whyUnpayable: (t) => this.whyUnpayableNow(t), tellEnd: (t, why) => this.tellEnd(t, why),
       find: (id) => this.find(id), tracked: (step) => this.tracked(step), record: (t, event) => this.record(t, event), startAgreed: (t, partner) => startAgreed(this.host, t, partner, this.clocks()),
       waiting: (id) => this.queue.awaiting.has(id), comeTo: (id) => void this.cameDown.add(id), keepSpot: (id, at) => this.queue.keepSpot(id, at), holdWait: (id) => this.queue.giverComing(id),
-      partnerPause: (trade, why) => this.pauseForPartner(trade, why),
+      partnerPause: (trade, why, clockOnly) => this.pauseForPartner(trade, why, clockOnly),
       book: deps.book, journal: deps.journal, codeClosed: (partner, now) => this.codeClosed(partner, now),
       ownChest: async (from) => await deps.ownChest?.(from) ?? null, received: (t) => this.recordStep(t, "received"), toFetch: (id, chest, items) => this.leftForMe.add(id, chest, items),
     });
@@ -117,20 +121,27 @@ export class TradeController implements BoardPeer {
   leftInChest(tradeId: string, by: string, at: Position, items: readonly ItemCount[]): Promise<void> { return this.peer.leftInChest(tradeId, by, at, items); }
   waitsAt(tradeId: string, by: string, at: Position): Promise<void> { return this.peer.waitsAt(tradeId, by, at); }
   onItsWay(tradeId: string, by: string): Promise<void> { return this.peer.onItsWay(tradeId, by); }
-  payBackPaused(tradeId: string, by: string, why: string | null): Promise<void> { return this.peer.payBackPaused!(tradeId, by, why); }
+  payBackPaused(tradeId: string, by: string, why: string | null, clockOnly?: boolean): Promise<void> { return this.peer.payBackPaused!(tradeId, by, why, clockOnly); }
 
   /** A situation has me busy (`why`, as partners are told it), or no longer (null): the next tick pauses or resumes the clocks of the trades I paid on. */
   busyWith(why: string | null): void { this.busyWhy = why; }
 
-  /** What situation the trade's partner is in, as it told it; null with none. */
+  /** I am shut in and can take no goods (`why`), or can again (null): a giver reads it before its toss, and the next tick holds the clocks of the trades that bring me goods. */
+  cannotTakeNow(why: string | null): void { this.cannotTakeWhy = why; }
+  cannotTake(): string | null { return this.cannotTakeWhy; }
+
+  /** I run a player's order (`on`), or no longer: the next tick holds the clocks alone of the paid trades I owe on. */
+  awayOnOrder(on: boolean): void { this.onOrder = on; }
+
+  /** Why the trade's partner can deal with no give or wait of it, as it told it (a situation, shut in); null while it can. */
   partnerBusy(tradeId: string): string | null { return this.pauses.theirReason(tradeId); }
 
   /** The partner paused the trade's clock (`why`), or ended its pause (null). */
-  private async pauseForPartner(trade: Trade, why: string | null): Promise<void> {
-    const held = this.pauses.holds(trade.id, "them");
-    const moved = why === null ? this.pauses.end(trade, "them") : this.pauses.begin(trade, "them", why);
+  private async pauseForPartner(trade: Trade, why: string | null, clockOnly?: boolean): Promise<void> {
+    const held = this.pauses.holdsFully(trade.id, "them");
+    const moved = why === null ? this.pauses.end(trade, "them") : this.pauses.begin(trade, "them", why, clockOnly);
     if (why !== null) this.deps.log(`trade: ${trade.partner} ${why}; the pay-back clock of ${trade.id} waits`);
-    else if (held) {
+    if (held && !this.pauses.holdsFully(trade.id, "them")) {
       // The pause ended my wait, and what a give found during it says nothing of now: both are due again.
       this.queue.retakeWait(trade.id);
       this.queue.giveAgain(trade.id, this.walksTo(trade.partner));
@@ -435,7 +446,7 @@ export class TradeController implements BoardPeer {
       } else this.ledgers.rebase(this.deps.book.trades(), snapshot);
       await this.proposals.agreePaid(snapshot.inventory, at);
       await creditArrived(creditHostOf(this.host), snapshot.inventory, ownStepYields, at);
-      await syncPauses(this.host, this.busyWhy); // after the credits: a trade paid now pauses at once
+      await syncPauses(this.host, { busyWith: this.busyWhy, cannotTake: this.cannotTakeWhy, onOrder: this.onOrder }); // after the credits: a trade paid now pauses at once
       await settleOpenTrades(this.host, at.wallNow);
       await this.shown.claimAll();
       this.ledgers.startCollects(collectViewOf(this.host), at.now, this.deps.takeHandoff, { yields: ownStepYields, work: ownWork });

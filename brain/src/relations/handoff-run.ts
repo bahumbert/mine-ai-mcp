@@ -60,9 +60,9 @@ export class HandoffRunner {
       if (end.cut === true) trades.handoffCut(h.tradeId, end.detail);
       else trades.handoffDropped(h.tradeId);
     }
-    if (h.kind !== "give" || (end.walk !== true && end.outcome !== "not_there")) return end;
+    if (h.kind !== "give" || (end.walk !== true && end.outcome !== "not_there" && end.cannotTake === undefined)) return end;
     const said = end.detail.endsWith(".") ? end.detail : `${end.detail}.`;
-    return { outcome: end.outcome, detail: `${said} ${this.afterWalk(h.tradeId, h.partner, end.outcome === "not_there")}` };
+    return { outcome: end.outcome, detail: `${said} ${this.afterMissedGive(h, end)}` };
   }
 
   /** What a step's or a hand-off's context hears of the trade ledger and tells it: what my trades are owed, and what my own dug doorway gave back. */
@@ -156,15 +156,16 @@ export class HandoffRunner {
     return { ...context, ...this.ledgerFacts(), takingOut: (asked, before) => this.deps.trades.takingOut(asked, before) };
   }
 
-  /** What is true next after a walk to a waiting partner failed or found nobody, once the controller counted it. */
-  private afterWalk(tradeId: string, partner: string, nobody: boolean): string {
+  /** What is true next after a give that did not reach its partner (a failed or empty walk, a partner that can take nothing), once the controller counted it. */
+  private afterMissedGive({ tradeId, partner }: Give, { outcome, cannotTake }: HandoffEnd): string {
     const { trades } = this.deps;
     const closed = trades.closedAs(tradeId);
     if (closed !== null) return overWords(closed);
     if (trades.leftToGive(tradeId) === null) return "Your side is given: nothing more to hand over.";
-    const busy = trades.partnerBusy(tradeId);
+    // The reason it pauses the clock for; the reason it gave at the toss while its pause has not arrived.
+    const busy = trades.partnerBusy(tradeId) ?? cannotTake ?? null;
     if (busy !== null) return `The trade stays: ${partner} ${busy}; your give is tried again by itself once they are free.`;
-    return `The trade stays: your give is tried again by itself${nobody ? ` once you see ${partner}` : ""}.`;
+    return `The trade stays: your give is tried again by itself${outcome === "not_there" ? ` once you see ${partner}` : ""}.`;
   }
 
   private meetingWith(partner: string): MeetingHost {

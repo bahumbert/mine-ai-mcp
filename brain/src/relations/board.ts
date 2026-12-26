@@ -45,8 +45,8 @@ export interface BoardPeer {
   waitsAt(id: string, by: string, at: Position): Promise<void>;
   /** `by` walks to where this character waits for it: the wait lasts until the pay-back time. */
   onItsWay(id: string, by: string): Promise<void>;
-  /** `by`, the partner in the trade, is in a situation (`why`): the pay-back clock waits; `why` null: it goes on. */
-  payBackPaused?(id: string, by: string, why: string | null): Promise<void>;
+  /** `by`, the partner in the trade, is away (`why`): the pay-back clock waits, and with `clockOnly` gives and waits go on; `why` null: it goes on. */
+  payBackPaused?(id: string, by: string, why: string | null, clockOnly?: boolean): Promise<void>;
   /**
    * `by` answered a request this character made of it, `heard` being the text it heard: this character's record of `by` scores
    * the answer. `what`: `by`'s words for the order it agreed to, for a request this character's reply did not mark.
@@ -56,6 +56,8 @@ export interface BoardPeer {
   ownChest(from: Place): Promise<Position | null>;
   /** `by` left `items` of its side of the trade in this character's chest at `at`. */
   leftInChest(id: string, by: string, at: Position, items: readonly ItemCount[]): Promise<void>;
+  /** Why this character can take no goods now ("is sheltering until day"), else null (a read, nothing changes). */
+  cannotTake?(): string | null;
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -149,6 +151,11 @@ export class TradeBoard {
     return this.peers.get(partner.toLowerCase())?.receivedFor(id) ?? null;
   }
 
+  /** Why `partner`, a character of this brain, can take no goods now; null when it can, or is none. */
+  cannotTake(partner: string): string | null {
+    return this.peers.get(partner.toLowerCase())?.cannotTake?.() ?? null;
+  }
+
   /** `by` cannot reach `partner` (a character of this brain) for a hand-over of trade `id`: it is told in the background, so its wait walks to `by`. */
   cannotReach(id: string, by: string, partner: string): void {
     this.tellPartner(partner, (peer) => peer.cannotReach(id, by), `${by} cannot reach it for ${id}`);
@@ -165,8 +172,8 @@ export class TradeBoard {
   }
 
   /** The pay-back clock of trade `id` waits for `by` (`why`), or goes on (`why` null): `partner`, a character of this brain, is told in the background. */
-  payBackPaused(id: string, by: string, partner: string, why: string | null): void {
-    this.tellPartner(partner, async (peer) => peer.payBackPaused?.(id, by, why), `${by} ${why ?? "is back"} for ${id}`);
+  payBackPaused(id: string, by: string, partner: string, why: string | null, clockOnly?: boolean): void {
+    this.tellPartner(partner, async (peer) => peer.payBackPaused?.(id, by, why, clockOnly), `${by} ${why ?? "is back"} for ${id}`);
   }
 
   /** Tells a character of this brain something in the background; nothing for a partner outside the brain. */

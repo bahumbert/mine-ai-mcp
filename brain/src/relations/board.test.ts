@@ -845,3 +845,13 @@ test("askAnswered from a character that is not of this brain, or about a partner
   assert.equal(finn.book.get("Zed"), null, "no record of a stranger is made");
   assert.equal(finn.book.get("Ayla"), null);
 });
+
+test("the board reads from a character whether it can take goods, in any letter case; a name not on the board reads null", () => {
+  const { board, ayla } = pair();
+  assert.equal(board.cannotTake("Ayla"), null);
+  ayla.c.cannotTakeNow("is sheltering until day");
+  assert.equal(board.cannotTake("ayla"), "is sheltering until day");
+  assert.equal(board.cannotTake("Steve"), null, "a player");
+  ayla.c.cannotTakeNow(null);
+  assert.equal(board.cannotTake("Ayla"), null);
+});

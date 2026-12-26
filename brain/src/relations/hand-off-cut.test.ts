@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { SITUATION_STOP } from "../actions.ts";
+import { BodyDown } from "../body-down.ts";
 import type { FakeRuntime } from "../testing.ts";
 import type { HandoffEnd } from "./handoff.ts";
 import { MINUTE_MS } from "./types.ts";
@@ -91,6 +92,64 @@ for (const { name, start, at, cut, given } of [
     assert.equal(submits(t.ayla, "pick_up_items").length, 0, "nothing left the bag: nothing to pick back");
   }));
 }
+
+/** Theo's toss to Ayla is refused as she walks out of his view to `to`, where she says she waits. */
+function missesAsSheLeaves(t: Pair, to: number): void {
+  t.theo.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_PLAYER_LEFT] Ayla stopped being observed before the items were tossed.", dropped: [], effect: () => {
+    t.move(t.ayla, to);
+    void t.theo.relations.trades.waitsAt(tradeOf(t.theo).id, "Ayla", spotAt(to));
+  } });
+}
+
+test("a miss after the partner left view counts no try: two leave the trade open, and 30 s later the give walks there and is done", onMockedClock(async (clock) => {
+  const t = await agreed({ view: 20 });
+  t.ayla.runtime.addItem("bread", -5);
+  t.theo.runtime.addItem("bread", 5);
+  await t.ayla.relations.trades.tookInHandoff(tradeOf(t.ayla).id, BREAD);
+  await t.ayla.relations.trades.handoffEnded(tradeOf(t.ayla).id, "done", "gave 5 bread to Theo");
+  await look(t.theo);
+  await look(t.ayla);
+  const step = t.theo.runtime.wait.bind(t.theo.runtime);
+  t.theo.runtime.wait = async (action) => { const answer = await step(action); t.sync(); return answer; };
+  t.theo.runtime.durations.navigate = 1;
+  for (const [time, to] of [[1, 40], [2, 80]] as const) {
+    missesAsSheLeaves(t, to);
+    const end = await give(clock, t.theo);
+    assert.equal(end.outcome, "dropped", `miss ${time}: ${end.detail}`);
+    assert.match(end.detail, /before the items were tossed\.; Ayla went out of view$/u, `miss ${time}`);
+    assert.deepEqual([tradeOf(t.theo).state, tradeOf(t.ayla).state], ["they_gave", "i_gave"], `miss ${time}: the trade stays`);
+    await t.theo.relations.trades.settled();
+    const before = gives(t.theo);
+    await clock.advance(31_000);
+    await look(t.theo);
+    assert.equal(gives(t.theo), before + 1, `miss ${time}: taken again`);
+  }
+  t.theo.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "iron_ingot", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true }, effect: () => t.theo.runtime.addItem("iron_ingot", -5) });
+  const end = await give(clock, t.theo);
+  assert.equal(end.outcome, "done", end.detail);
+  assert.equal(submits(t.theo, "navigate").some((call) => call.input.x === 80), true, "walked to the spot told");
+  assert.equal(tradeOf(t.theo).state, "done");
+}));
+
+test("a body down in the pick-back keeps what was seen taken: the error goes on, and the next give hands over the rest", onMockedClock(async (clock) => {
+  const t = await agreed();
+  const runtime = t.ayla.runtime;
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 3, settled: true }, effect: () => runtime.addItem("bread", -5) });
+  const submit = runtime.submit;
+  runtime.submit = async (tool, input) => {
+    if (tool === "pick_up_items") throw new BodyDown(null, new Error("the host is down"));
+    return submit.call(runtime, tool, input);
+  };
+  await assert.rejects(give(clock, t.ayla), BodyDown);
+  assert.deepEqual(t.ayla.relations.trades.leftToGive(tradeOf(t.ayla).id), [{ item: "bread", count: 2 }]);
+  runtime.submit = submit;
+  runtime.addItem("bread", 2);
+  takes(t.ayla, 2);
+  const end = await give(clock, t.ayla);
+  assert.equal(end.outcome, "done", end.detail);
+  assert.deepEqual(submits(t.ayla, "drop_item").at(-1)?.input.items, [{ item_name: "bread", count: 2 }], "only what was left");
+  assert.equal(tradeOf(t.ayla).state, "i_gave");
+}));
 
 /** A toss cut after `thrown` of the bread left the bag, of which `onFloor` lies on the ground; the reflex moves her to x 9. */
 const cutToss = (w: Walker, thrown: number, onFloor: number): Cut => cuts("drop_item", () => {

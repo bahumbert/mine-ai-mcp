@@ -3,7 +3,7 @@ import type { HandoffHost } from "./handoff-lifecycle.ts";
 import { awaitsOnPaid, MAX_PAUSE_MS, owesOnPaid } from "./pay-back-pause.ts";
 import { withTrade } from "./record.ts";
 import { type KeptCount, scoreEndedTrade, uncountedGift } from "./trade-score.ts";
-import { giveLate, isOpen, settleTrade } from "./trade.ts";
+import { giveLate, isOpen, owedItems, settleTrade } from "./trade.ts";
 import type { RelationEvent, Trade, TradeState } from "./types.ts";
 import { giveRunning, type TradeEventName } from "./views.ts";
 
@@ -55,12 +55,35 @@ export async function savePause(host: HandoffHost, { id, partner, pausedMs, paus
   await host.deps.book.update(partner, (r) => ({ ...r, trades: r.trades.map((t) => (t.id === id ? { ...t, pausedMs, pausedSince } : t)) }));
 }
 
+/** What has me away from my trades now, each null or false while it does not. */
+export interface Occupied {
+  /** A situation, as partners are told it. */
+  readonly busyWith: string | null;
+  /** Shut in: why no giver can toss to me. */
+  readonly cannotTake: string | null;
+  /** On a player's order. */
+  readonly onOrder: boolean;
+}
+
+/** What a payer's partner is told while the payer runs a player's order. */
+const ON_ORDER = "is doing what a player asked";
+
+/** How my side holds a trade's clock: what the partner is told, and whether the clock alone waits; null while it runs. */
+function myPause(host: HandoffHost, trade: Trade, { busyWith, cannotTake, onOrder }: Occupied): { readonly why: string; readonly clockOnly: boolean } | null {
+  if (cannotTake !== null && isOpen(trade) && trade.state !== "proposed" && owedItems(trade).length > 0) return { why: cannotTake, clockOnly: false };
+  const owes = owesOnPaid(trade, host.gives.givenOf(trade.id));
+  if (busyWith !== null && (owes || awaitsOnPaid(trade))) return { why: busyWith, clockOnly: false };
+  // An order stops my clock only where I owe: what is owed to me still comes, and I still take it.
+  return onOrder && owes ? { why: ON_ORDER, clockOnly: true } : null;
+}
+
 /**
- * Pauses the pay-back clock of each paid trade I still owe on or await (a gift to me too) while I am busy with a situation
- * (`busyWith`, null: with none), ends the pause once I am not, and tells a partner of this brain of both. A pause a
- * restart left open ends, and the partner is told.
+ * Pauses the pay-back clock of each paid trade I still owe on or await (a gift to me too) while I am busy with a
+ * situation, of each agreed trade that still brings me goods, paid or not, while I am shut in (no giver can toss to me),
+ * and the clock alone of each paid trade I owe on while I run a player's order. Ends the pause once none holds, and tells
+ * a partner of this brain of each change. A pause a restart left open ends, and the partner is told.
  */
-export async function syncPauses(host: HandoffHost, busyWith: string | null): Promise<void> {
+export async function syncPauses(host: HandoffHost, occupied: Occupied): Promise<void> {
   for (const stored of host.deps.book.trades()) {
     const left = host.pauses.endLeftOpen(stored);
     if (left !== null) {
@@ -69,11 +92,11 @@ export async function syncPauses(host: HandoffHost, busyWith: string | null): Pr
     }
     const trade = left ?? stored;
     // A pause used up is over: the partner is told the clock runs again, and no new one begins.
-    const held = busyWith !== null && (owesOnPaid(trade, host.gives.givenOf(trade.id)) || awaitsOnPaid(trade)) && host.pauses.pausedMs(trade) < MAX_PAUSE_MS;
-    if (held === host.pauses.holds(trade.id, "me")) continue;
-    const moved = held ? host.pauses.begin(trade, "me") : host.pauses.end(trade, "me");
+    const pause = host.pauses.pausedMs(trade) < MAX_PAUSE_MS ? myPause(host, trade, occupied) : null;
+    if ((pause?.clockOnly ?? null) === host.pauses.clockOnlyOf(trade.id, "me")) continue;
+    const moved = pause === null ? host.pauses.end(trade, "me") : host.pauses.begin(trade, "me", undefined, pause.clockOnly);
     if (moved !== null) await savePause(host, moved);
-    host.deps.board?.payBackPaused(trade.id, host.deps.self, trade.partner, held ? busyWith : null);
+    host.deps.board?.payBackPaused(trade.id, host.deps.self, trade.partner, pause?.why ?? null, pause?.clockOnly);
   }
 }
 
@@ -92,6 +115,6 @@ export async function settleOpenTrades(host: HandoffHost, now: number): Promise<
     // No give while the partner's situation pauses the clock: it could not take it.
     if (isOpen(settled.trade) && !host.pauses.partnerHeld(settled.trade) && host.queue.giveDue(settled.trade, () => host.retakeReady(settled.trade, host.position()))) host.queue.takeGive(settled.trade);
     // No wait while the partner's situation pauses the clock: their side cannot come now.
-    if (isOpen(settled.trade) && !host.pauses.holds(trade.id, "them") && host.queue.awaitDue(settled.trade)) host.queue.takeAwait(settled.trade);
+    if (isOpen(settled.trade) && !host.pauses.holdsFully(trade.id, "them") && host.queue.awaitDue(settled.trade)) host.queue.takeAwait(settled.trade);
   }
 }

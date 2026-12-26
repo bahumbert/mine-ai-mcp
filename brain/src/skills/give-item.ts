@@ -51,7 +51,7 @@ export interface GiveBounds {
   readonly dropSignal?: AbortSignal;
   /** Aborted when the items are not due any more: the walk up to the player stops. */
   readonly closed?: AbortSignal;
-  /** Read once beside the player: false, and nothing is dropped (the answer is "stopped"). */
+  /** Read once beside the player: false (the trade over, the partner unable to take), and nothing is dropped (the answer is "stopped"). */
   readonly stillDue?: () => boolean;
 }
 

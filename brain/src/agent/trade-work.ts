@@ -5,6 +5,7 @@ import type { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
 import { pickPartner, socialise, type SocialiseDeps } from "../conversation/socialise.ts";
 import type { ConversationController } from "../conversation/controller.ts";
+import type { TradeBoard } from "../relations/board.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
@@ -219,19 +220,41 @@ function withAskAnyone(host: TradeWorkHost, hint: TradeHint): TradeHint & { read
 /** What a situation that is no night has the bot busy with, as a trade partner is told it. */
 const BUSY_WITH: Record<Exclude<SituationKind, "night" | "bedtime">, string> = { hit: "was hit and is dealing with it", low_health: "is badly hurt and looking after that", hungry: "is getting food", respawn: "died and is getting back on its feet" };
 
+/**
+ * What a trade partner is told while the bot is shut in and can take no goods (a shelter or a sleep, running or planned, a
+ * situation's or a plain step), null while it can. A running one counts under a choice pushed over it; a planned one on top
+ * only. Low health alone says nothing of reach (vg4: the toss was taken at 2.8).
+ */
+export function cannotTakeWords(stack: readonly Work[]): string | null {
+  const top = stack.at(-1);
+  const shutIn = stack.some((work) => shelters(work.running?.step)) || shelters(top?.running?.step ?? top?.planned?.step);
+  return shutIn ? "is sheltering until day" : null;
+}
+
+const shelters = (step: Step | undefined): boolean => step?.skill === "dig_shelter" || step?.skill === "sleep";
+
+/** Whether the work on top is a player's order (no situation, no hand-off, asked by no character of this brain): the bot may be away a long while. */
+export function isAwayOnPlayerOrder(work: Work | undefined, board: TradeBoard | undefined): boolean {
+  if (work === undefined || work.situation !== null || work.objective.handoff !== undefined) return false;
+  const { requester } = work.objective;
+  return requester !== null && board?.isLocal(requester) !== true;
+}
+
 /** What the situation on top of the stack has the bot busy with ("Theo <this>"), which pauses the pay-back clocks of its paid trades; null with none. */
-function busyWithSituation(work: Work | undefined): string | null {
-  if (work?.situation == null) return null;
-  const { kind } = work.situation.info;
+function busyWithSituation(stack: readonly Work[]): string | null {
+  const situation = stack.at(-1)?.situation;
+  if (situation == null) return null;
+  const { kind } = situation.info;
   if (kind !== "night" && kind !== "bedtime") return BUSY_WITH[kind];
-  const skill = work.running?.step.skill ?? work.planned?.step.skill;
-  return skill === "dig_shelter" || skill === "sleep" ? "is sheltering until day" : "is busy with the night";
+  return cannotTakeWords(stack) ?? "is busy with the night";
 }
 
 /** The relations' look at the bag: what the steps and hand-offs explain is told, a tick that counted one moved the window. The places of trades that are over go. */
 export function tickRelations(host: TradeWorkHost, signal: AbortSignal): void {
   host.tradePlaces.places.prune(host.tradePlaces.live, monotonicNow());
-  host.relations?.trades.busyWith(busyWithSituation(host.stack.at(-1)));
+  host.relations?.trades.busyWith(busyWithSituation(host.stack));
+  host.relations?.trades.cannotTakeNow(cannotTakeWords(host.stack));
+  host.relations?.trades.awayOnOrder(isAwayOnPlayerOrder(host.stack.at(-1), host.options.tradeBoard));
   host.own.advance(host.relations?.countedTicks() ?? 0);
   const handoffs = new Set(host.stack.flatMap((work) => work.objective.handoff === undefined ? [] : [handoffKey(work.objective.handoff)]));
   const answer = host.relations?.look(host.own.yields(), handoffs, signal, host.own.active());

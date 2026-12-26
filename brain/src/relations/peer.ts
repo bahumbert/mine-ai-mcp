@@ -37,8 +37,8 @@ export interface PeerHost {
   keepSpot(tradeId: string, at: Position): void;
   /** The partner walks to where I wait for it. */
   holdWait(tradeId: string): void;
-  /** The partner pauses the trade's pay-back clock for its situation (`why`), or ends its pause (null). */
-  partnerPause(trade: Trade, why: string | null): Promise<void>;
+  /** The partner pauses the trade's pay-back clock, being away (`why`), or ends its pause (null). */
+  partnerPause(trade: Trade, why: string | null, clockOnly?: boolean): Promise<void>;
   /** One of my own chests for a giver who cannot see me. */
   ownChest(from: Place): Promise<Position | null>;
   /** Saves a trade their side was credited to. */
@@ -112,10 +112,10 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       const trade = tradeWith(host, tradeId, by, "comes to me for");
       if (trade !== undefined && isOpen(trade)) host.holdWait(tradeId);
     }),
-    payBackPaused: (tradeId, by, why) => host.tracked(async () => {
+    payBackPaused: (tradeId, by, why, clockOnly) => host.tracked(async () => {
       const trade = tradeWith(host, tradeId, by, why === null ? "is back for" : "pauses");
       // An end comes to a trade that may be over here already: its pause is closed all the same.
-      if (trade !== undefined && (why === null || isOpen(trade))) await host.partnerPause(trade, why);
+      if (trade !== undefined && (why === null || isOpen(trade))) await host.partnerPause(trade, why, clockOnly);
     }),
     askAnswered: (by, heard, answer, what) => scoreAnswer(host, by, heard, answer, what),
     ownChest: (from) => host.ownChest(from),

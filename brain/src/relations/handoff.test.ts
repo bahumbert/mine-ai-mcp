@@ -10,7 +10,7 @@ import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import type { OwedItem } from "./items.ts";
 import type { ItemCount, RelationEvent, TradeEvent } from "./types.ts";
-import { awaitTheirSide, describeHandoff, handoffKey, handoffOutcome, PICK_BACK_RADIUS, runHandoff, UNCONFIRMED_WAIT_MS, type AwaitOptions, type Handoff } from "./handoff.ts";
+import { awaitTheirSide, describeHandoff, handoffKey, handoffOutcome, PICK_BACK_RADIUS, runHandoff, UNCONFIRMED_WAIT_MS, type AwaitOptions, type Handoff, type PartnerWitness } from "./handoff.ts";
 import type { Position } from "../runtime-client.ts";
 
 function contextFor(runtime: FakeRuntime): SkillContext {
@@ -1399,4 +1399,78 @@ test("T9: a giver on its way moves the end of the wait to the pay-back time left
   const w: ReturnType<typeof waiting> = waiting(runtime, null, { comingMs: () => (++looks < 60 ? null : 8 * MIN - w.now()) });
   assert.deepEqual(await w.run(), { status: "failed", detail: "Theo did not give within 8 min" });
   assert.equal(w.now(), 8 * MIN);
+});
+
+/** A partner of this brain that says `why()` when asked whether it can take goods; its record shows nothing. */
+const askedIfShut = (why: () => string | null): PartnerWitness => ({ unclaimed: () => [], cannotReach: () => {}, clock: { now: () => 0, sleep: async () => {} }, blocked: why });
+const SHELTERING = "is sheltering until day";
+const breadAndLogs: Handoff = { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 5 }, { item: "oak_log", count: 2 }] };
+
+test("a partner that shuts itself in during the walk up gets no toss", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  let why: string | null = null;
+  runtime.succeedEffects.navigate = () => { why = SHELTERING; };
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), breadAndLogs, undefined, undefined, askedIfShut(() => why)));
+  assert.deepEqual([ended.outcome, ended.detail], ["busy", "Theo is sheltering until day: nothing given"]);
+  assert.equal(dropCalls(runtime), 0);
+});
+
+test("a partner that shuts itself in after the first of two items keeps the first credited and gets no more", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  let why: string | null = null;
+  runtime.dropOutcomes.push({ ...tossed("bread", 5, 5), effect: () => { why = SHELTERING; } });
+  const taken: ItemCount[] = [];
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), breadAndLogs, (credit) => taken.push(credit), undefined, askedIfShut(() => why)));
+  assert.deepEqual([ended.outcome, ended.detail], ["busy", "Theo is sheltering until day: nothing more given"]);
+  assert.deepEqual(taken, [{ item: "bread", count: 5 }]);
+  assert.equal(dropCalls(runtime), 1);
+});
+
+test("a drop refused for its height at a shut-in partner tells it nothing and counts no try", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  let why: string | null = null;
+  runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_OUT_OF_REACH] Theo stands still 3 blocks below me; nothing was tossed.", dropped: [], effect: () => { why = SHELTERING; } });
+  let told = 0;
+  const witness: PartnerWitness = { ...askedIfShut(() => why), cannotReach: () => { told += 1; } };
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), breadAndLogs, undefined, undefined, witness));
+  assert.equal(ended.outcome, "busy");
+  assert.equal(told, 0);
+});
+
+// Two hand-off edges (plan 2026-12-26-l7-trade-count T3).
+
+const LEFT_DROP = "[DROP_PLAYER_LEFT] Theo stopped being observed before the items were tossed.";
+
+/** A partner of this brain the give walks to (it told x 30); its record shows nothing. */
+const walkable: PartnerWitness = { unclaimed: () => [], cannotReach: () => {}, clock: { now: () => 0, sleep: async () => {} }, walk: { spot: () => ({ x: 30, y: 64, z: 0 }), onMyWay: () => {} } };
+const leavesView = (runtime: FakeRuntime): void => { runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: null }] }; };
+
+/** 5 bread tossed to Theo, the drop refused; `left`: Theo is out of view by then. */
+async function refusedToss(witness: PartnerWitness | undefined, left: boolean, setUp: (runtime: FakeRuntime) => void = () => {}) {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  runtime.dropOutcomes.push({ status: "failed", error: LEFT_DROP, dropped: [], ...(left && { effect: () => leavesView(runtime) }) });
+  setUp(runtime);
+  return handoffOutcome(await runHandoff(contextFor(runtime), { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 5 }] }, undefined, undefined, witness));
+}
+
+test("a miss at a partner in view, at a player, or at a partner no give walks to is a failed try", async () => {
+  const { walk: _walk, ...standing } = walkable;
+  assert.equal((await refusedToss(walkable, false)).outcome, "failed");
+  assert.equal((await refusedToss(undefined, true)).outcome, "failed", "a player");
+  assert.equal((await refusedToss(standing, true)).outcome, "failed", "no walk to it");
+});
+
+test("a miss whose look for the partner fails stays a failed try", async () => {
+  const ended = await refusedToss(walkable, true, (runtime) => {
+    const status = runtime.status.bind(runtime);
+    runtime.status = async () => {
+      if (runtime.submitted.some((call) => call.tool === "drop_item")) throw new Error("the runtime is restarting");
+      return status();
+    };
+  });
+  assert.deepEqual([ended.outcome, ended.detail], ["failed", LEFT_DROP]);
 });
