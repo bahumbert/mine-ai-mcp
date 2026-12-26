@@ -2,9 +2,10 @@
 // bot's placed containers, read from its data, and the rows that a claim judges to be another's chest (`chestOwnerOf`, the
 // rule the runtime refuses by, D1).
 import { QUERY_BOT_DATA_MAX_ROWS } from "#src/bot-data/query-result.js";
-import { chestOwnerOf, NO_PLOTS, type OwnedBox, type PlotBoxes, type Position3 } from "#src/world/chest-owner.js";
+import { chestOwnerOf, holds, NO_PLOTS, type OwnedBox, type PlotBoxes, type Position3 } from "#src/world/chest-owner.js";
 import { sameOwner } from "#src/world/plots.js";
 import { containerRow, type KnownContainer, sameDimension, sameDimensionSql } from "./bot-data-sql.ts";
+import type { BotRuntime } from "./runtime-client.ts";
 import type { KnowledgeRead } from "./runtime-query.ts";
 import { plotBoxesFor, type ProtectedRegion } from "../../src/world/protected-regions.ts";
 
@@ -74,6 +75,20 @@ function boxOfRow(row: readonly (string | number | null)[], self: string): Owned
 export function ownChests<T extends { readonly x: number; readonly y: number; readonly z: number }>(rows: readonly T[], facts: ChestFacts | null, plots: PlotBoxes = NO_PLOTS): readonly T[] {
   if (facts === null || facts.boxes.length === 0) return rows;
   return rows.filter((row) => chestOwnerOf(facts.boxes, [row], [], facts.placed.has(`${row.x},${row.y},${row.z}`), plots) === null);
+}
+
+/**
+ * The containers `self` knows near a point that are its private stores: none of a village warehouse's, whose chests every
+ * member shares, even one it placed (collaboration S3 D5; plan 2026-12-25-collab-after-trust Task 1b). None when either
+ * read fails or the protected areas are not read whole: no chest is then sure to be no warehouse's.
+ */
+export async function privateContainers(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions">, self: string, near: Position3, within: number, dimension: string): Promise<readonly KnownContainer[]> {
+  const chests = await runtime.knownContainers(self, near, within, dimension).catch(() => []);
+  if (chests.length === 0) return [];
+  const areas = await runtime.readProtectedRegions().catch(() => null);
+  if (areas === null || !areas.complete) return [];
+  const warehouses = plotBoxesIn(areas.values, dimension).stores;
+  return chests.filter((chest) => !warehouses.some((box) => holds(box, chest)));
 }
 
 /** The plot boxes of the bot's protected areas in `dimension` (an area without a dimension counts in it): what `ownChests` reads for the warehouses. */

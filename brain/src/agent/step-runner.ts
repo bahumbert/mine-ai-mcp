@@ -388,19 +388,19 @@ export class StepRunner {
   }
 
   /**
-   * A step's give, as the order's answer and the trade see it: a give to the requester that the consent check refused
-   * (`stockRefused`), one that reached them (`handed`), and a give of an objective but the trade's own hand-off and an
-   * errand's hand-over (`errand.ts`) counts for the trade with that player (B1). Only what the partner took counts; a
-   * toss left at their feet is not a give (s1d, F6).
+   * A step's give, as the order's answer and the trade see it: a give to the requester, or a store into the warehouse on
+   * their order, that the consent check refused (`stockRefused`) or that went through (`handed`), and a give of an
+   * objective but the trade's own hand-off and an errand's hand-over (`errand.ts`) counts for the trade with that player
+   * (B1). Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
    */
   private noteGives(work: Work, step: Step, outcome: StepRecord["outcome"], detail: string, result: SkillResult): void {
-    if (step.skill !== "give_item") return;
     const { requester } = work.objective;
-    if (requester !== null && same(step.player, requester)) {
+    const stored = step.skill === "store_items" && step.to === "warehouse";
+    if (requester !== null && (stored || (step.skill === "give_item" && same(step.player, requester)))) {
       if (isStockRefusal(detail)) work.stockRefused = true;
-      if (result.status === "done" && (result.taken ?? 0) > 0) work.handed = true;
+      if (result.status === "done" && (stored || (result.taken ?? 0) > 0)) work.handed = true;
     }
-    if (outcome !== "done" || work.objective.handoff !== undefined || isHandOver(work.objective, step)) return;
+    if (step.skill !== "give_item" || outcome !== "done" || work.objective.handoff !== undefined || isHandOver(work.objective, step)) return;
     const taken = result.status === "done" ? result.taken ?? step.count : 0;
     if (taken > 0) this.host.relations?.gaveOutside(step.player, step.item, taken);
   }

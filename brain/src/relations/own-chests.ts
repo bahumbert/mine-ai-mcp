@@ -1,7 +1,8 @@
 // What the bot's own chests hold, as its trades count it (private ticket #27): near ones can be promised, farther ones only spoken of.
+import { privateContainers } from "../chest-facts.ts";
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import { CHEST_FETCH_RANGE } from "../gathering/limits.ts";
-import type { BotRuntime, BotSnapshot, KnownContainer } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 
 /** How far (horizontally) an own chest may be for its items to be promised in a trade: the partner waits during the walk (owner 2026-12-22). */
 export const TRADE_CHEST_REACH = 64;
@@ -20,11 +21,11 @@ export const NO_STOCK: OwnStock = { near: [], far: [] };
 
 /**
  * The stock of the bot's own chests: the ones it placed, and the ones it opened inside a protected region it owns
- * (`knownContainers`), never another's. A failed read counts as no chest.
+ * (`knownContainers`), never another's nor the village warehouse's ({@link privateContainers}). A failed read counts as no chest.
  */
-export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers">, self: string, snapshot: BotSnapshot): Promise<OwnStock> {
+export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions">, self: string, snapshot: BotSnapshot): Promise<OwnStock> {
   const { position, dimension } = snapshot;
-  const known: readonly KnownContainer[] = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => []);
+  const known = await privateContainers(runtime, self, position, CHEST_FETCH_RANGE, dimension);
   const rows = known.flatMap(({ x, y, z, blockName, items = [] }) => {
     const distance = Math.hypot(x - position.x, z - position.z);
     return items.filter(({ count }) => count > 0).map(({ item, count }): HeldStock => ({ x, y, z, blockName, item, count, distance }));

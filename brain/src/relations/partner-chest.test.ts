@@ -6,6 +6,7 @@ import { BodyDown } from "../body-down.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
@@ -151,6 +152,13 @@ for (const [why, chests, aylaAt] of [
 
 test("chests at exactly 64 blocks count, and the nearest to the giver with room is used", async () => {
   const { finn, run } = await walkedOff([chestAt(64), chestAt(30, { usedSlots: 27 })], { aylaAt: { x: 128, y: 64, z: 0 } });
+  await run();
+  assert.deepEqual(finn.calls("use_container").map((c) => c.x), [64]);
+});
+
+test("a partner's chest in the village warehouse is not named for its payment: its own chest is", async () => {
+  const { finn, ayla, run } = await walkedOff([chestAt(64), chestAt(30)]);
+  ayla.runtime.areas.push(plotRow(60, "warehouse", { x: 30, y: 64, z: 0 }, "Ayla", { village: true }));
   await run();
   assert.deepEqual(finn.calls("use_container").map((c) => c.x), [64]);
 });

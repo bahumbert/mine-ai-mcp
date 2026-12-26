@@ -52,10 +52,10 @@ function answerOf(decision: ChatDecision, input: Pick<ChatInput, "vote" | "villa
 export function voteOnly(decision: ChatDecision, input: Pick<ChatInput, "vote" | "village">, speaker: string, log: (line: string) => void): ChatDecision {
   const vote = answerOf(decision, input);
   if (vote === undefined) return decision;
-  const { trade, village, asksOf, asksWhat, close, shout, ...rest } = decision;
+  const { trade, errand, village, asksOf, asksWhat, close, shout, ...rest } = decision;
   const order = decision.route === "act" || decision.route === "later" || decision.route === "stop";
   const only: ChatDecision = { ...rest, vote, say: "", route: order ? "talk" : decision.route, request: "" };
-  const extra = [trade, village, asksOf, asksWhat, close, shout].some((value) => value !== undefined);
+  const extra = [trade, errand, village, asksOf, asksWhat, close, shout].some((value) => value !== undefined);
   if (!extra && !order && decision.say === "" && decision.request === "") return only;
   log(`the line answers ${speaker}'s vote (${vote}): its words, order and trade are not sent or taken (say ${JSON.stringify(decision.say)}, request ${JSON.stringify(decision.request)})`);
   return only;

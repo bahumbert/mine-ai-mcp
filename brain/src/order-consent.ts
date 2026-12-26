@@ -118,14 +118,20 @@ export function consentRefusal(input: ConsentInput): string | null {
   if (refusal === null) return null;
   const rated = Math.round(input.score);
   const bot = lowerCased(input.otherAgents).has(requester.toLowerCase());
-  const lead = isStockStep(input.step) ? stockLead(requester, rated, bot) : bot
+  const lead = takesFromStock(input.step) ? stockLead(requester, rated, bot) : bot
     ? `${requester} is another bot of this world and you do not trust it enough (you rate it ${rated})`
     : `you do not trust ${requester} enough for that (you rate them ${rated})`;
   return `${NOT_TRUSTED} ${lead}: ${refusal}`;
 }
 
-/** A give or drop: the step takes from the stock, whose refusal has its own lead. */
-const isStockStep = (step: Step): boolean => step.skill === "give_item" || step.skill === "drop_item";
+/** A step whose items leave the bot's stock: a give, a drop, or a store into the village's shared warehouse. */
+export type StockStep = Extract<Step, { skill: "give_item" | "drop_item" }> | (Extract<Step, { skill: "store_items" }> & { readonly to: "warehouse" });
+
+/**
+ * Whether the step takes from the stock. Every member takes freely from the shared warehouse, so what goes into it is let
+ * go (plan 2026-12-25-collab-after-trust Task 1b); a store into its own home chest stays the bot's.
+ */
+export const takesFromStock = (step: Step): step is StockStep => step.skill === "give_item" || step.skill === "drop_item" || (step.skill === "store_items" && step.to === "warehouse");
 
 /** The lead of a give or drop refused on an untrusted word: the requester may not take that much of the stock. */
 function stockLead(requester: string, rated: number, bot: boolean): string {
@@ -177,12 +183,12 @@ function areaRefusal(input: ConsentInput, requester: string, regionId: number): 
   return `only ${owner} or someone you trust may have you release area #${area.regionId} ${words.label}`;
 }
 
-/** How many of each item kind a give or drop takes out (a drop entry without a count: all carried of it), else null. */
+/** How many of each item kind a stock step takes out (a drop or store entry without a count: all carried of it), else null. */
 function askedToLetGo(step: Step, inventory: Stacks): ReadonlyMap<string, number> | null {
+  if (!takesFromStock(step)) return null;
   if (step.skill === "give_item") return new Map([[step.item, step.count]]);
-  if (step.skill !== "drop_item") return null;
   const asked = new Map<string, number>();
-  for (const entry of dropEntries(step)) asked.set(entry.item, (asked.get(entry.item) ?? 0) + (entry.count ?? carried(inventory, entry.item)));
+  for (const entry of step.skill === "drop_item" ? dropEntries(step) : step.items) asked.set(entry.item, (asked.get(entry.item) ?? 0) + (entry.count ?? carried(inventory, entry.item)));
   return asked;
 }
 

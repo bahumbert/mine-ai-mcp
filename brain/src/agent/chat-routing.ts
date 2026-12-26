@@ -236,7 +236,10 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | und
   if (proposal && !(idle && namesMe)) return true;
   // So is the whisper of a bot that asks for items out of my chest, asks me to fetch some, or asks my vote: it joins a
   // conversation only when it names me (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5 and -s4-votes D3).
-  if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username)) && !namesMe) return true;
+  const asked = message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username));
+  if (asked && !namesMe) return true;
+  // A village question is no answer to her goodbye: it opens a talk as any line naming her.
+  if (proposal || asked) host.talks?.forgetGoodbye(message.username);
   host.talks?.heard(message.username, again ? heard.lastLine : message.message, named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }

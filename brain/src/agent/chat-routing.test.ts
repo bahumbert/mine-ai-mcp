@@ -5,7 +5,11 @@ import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import type { ChatInput, HomeRecord } from "../mind.ts";
+import type { ChatDecision, ChatInput, HomeRecord } from "../mind.ts";
+import { lendOnly } from "../relations/chest-asks.ts";
+import { answerOnly } from "../village/answer-line.ts";
+import { helpOnly } from "../village/help.ts";
+import { voteOnly } from "../village/voter.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { AnimalsRead, PlayerMessage } from "../runtime-client.ts";
 import { cowsRead, FENCED, fencedRuntime, holdQueue, penMemory, PenReadRuntime, standAt, twoPens } from "./pen-census-fixtures.test.ts";
@@ -1898,3 +1902,98 @@ test("a proposing whisper that names the bot does not join its talk with a third
   await until(() => runtime.said.length === 2);
   assert.equal(agent["talks"]?.isMember("Ayla"), false, "the proposer does not join a talk with a third bot");
 });
+
+// A goodbye's last word (main) opens no talk; a line that carries a village question to her is no last word: it is heard
+// and answered, within `silenceSeconds` of her goodbye too (plan 2026-12-25-collab-after-trust Task 1b). A plain line
+// after her goodbye stays unanswered (controller.test.ts).
+type Helper = ReturnType<typeof helperAgent>;
+const GOODBYE = { spoken_to: ["Ayla"], say: "Bye Theo.", route: "talk", request: "", close: true };
+const goodbyeLine = { username: "Theo", channel: "chat" as const, message: "Ayla, see you", addressed: true, distance: 3 };
+
+/** A helper to whom one kind of village question can be put, what Theo whispers with it, her answer and what that answer does. */
+interface Question {
+  readonly question: string;
+  readonly line: string;
+  readonly reply: object;
+  readonly arrange: () => { readonly bot: Helper; readonly ask: () => void; readonly answered: () => void };
+}
+
+const QUESTIONS: readonly Question[] = [
+  {
+    question: "a need",
+    line: "Ayla, could you fetch me some spruce logs?",
+    reply: helpReply("yes"),
+    arrange: () => {
+      const { board } = needBoard();
+      const bot = helperAgent(board);
+      return { bot, ask: () => post(board, "wood"), answered: () => assert.deepEqual(onStack(bot.stack), ["wood"]) };
+    },
+  },
+  {
+    question: "a vote",
+    line: "Ayla, could I live beside you all?",
+    reply: voteReply("yes"),
+    arrange: () => {
+      const vb = votingBoard();
+      return { bot: helperAgent(vb.board), ask: () => void vb.ask(), answered: () => assert.deepEqual(vb.counted, ["Ayla yes"]) };
+    },
+  },
+  {
+    question: "a move proposal",
+    line: "Ayla, shall we live side by side?",
+    reply: hostReply({ village: { action: "refuse" } }),
+    arrange: () => {
+      const vb = votingBoard();
+      const bot = helperAgent(vb.board);
+      bot.agent["memory"].home = homeAt(AYLA_DOOR);
+      const ask = () => void vb.board.propose({ id: "o1", proposer: "Theo", partner: "Ayla", mover: "proposer", postedAt: monotonicNow(), proposerFacts: MOVER });
+      return { bot, ask, answered: () => assert.equal(vb.board.offerBetween("Ayla", "Theo"), null) };
+    },
+  },
+  {
+    question: "a chest ask",
+    line: "Ayla, could I have 3 bread?",
+    reply: lendReply("no"),
+    arrange: () => {
+      const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+      chestBoard.join("Ayla");
+      chestBoard.join("Theo");
+      const bot = helperAgent(new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }), "Ayla", { chestBoard });
+      bot.runtime.containers = [chestAt(1, "bread", 10)];
+      const ask = () => void chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "Could I have 3 bread?", postedAt: monotonicNow(), dimension: "overworld" });
+      return { bot, ask, answered: () => assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "refused") };
+    },
+  },
+];
+
+// An order to make a swap with someone else (main's `errand`) is an order too: a line that answers a village question takes
+// none of it, so it is neither judged nor taken on.
+test("a line that answers a village question drops the swap it was sent to make", () => {
+  const errand = { partner: "Vex", give: [{ item: "oak_log", count: 8 }], get: [{ item: "iron_ingot", count: 2 }], first: "them" } as const;
+  const reply: ChatDecision = { say: "Yes.", route: "act", request: "trade with Vex", errand };
+  const offered = { offered: true, seenOfferId: "o1" } as NonNullable<ChatInput["village"]>;
+  const vote = { seenVoteId: "v1", kind: "join" } as unknown as NonNullable<ChatInput["vote"]>;
+  const log = () => undefined;
+  const stripped = [
+    answerOnly({ ...reply, village: { action: "refuse" } }, offered, log),
+    helpOnly({ ...reply, help: "yes" }, "Theo", log),
+    lendOnly({ ...reply, lend: "no" }, "Theo", log),
+    voteOnly({ ...reply, vote: "yes" }, { vote }, "Theo", log),
+  ];
+  for (const answer of stripped) assert.equal("errand" in answer, false, JSON.stringify(answer));
+  assert.equal(helpOnly(reply, "Theo", log).errand, errand, "a reply that answers nothing keeps it");
+});
+
+for (const { question, line, reply, arrange } of QUESTIONS) {
+  test(`${question} whispered right after her goodbye is no last word: it is heard and answered`, onClock(async (clock) => {
+    const { bot, ask, answered } = arrange();
+    bot.chat.reply(GOODBYE, reply);
+    await handled(clock, bot, goodbyeLine);
+    assert.equal(bot.agent["talks"]?.isMember("Theo"), false, "her goodbye ends the talk");
+    await clock.advance(5_000);
+    ask();
+    await handled(clock, bot, theoWhisper(line));
+    assert.equal(bot.chat.requests.length, 2, bot.logs.join("\n"));
+    answered();
+  }));
+}

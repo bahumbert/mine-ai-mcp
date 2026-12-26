@@ -4,11 +4,12 @@ import type { Step } from "../actions.ts";
 import { same } from "../conversation/state.ts";
 import type { Stacks } from "../gathering/stacks.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { consentRefusal, isTrusted, letGo, LetGoTally, type ConsentInput } from "../order-consent.ts";
+import { consentRefusal, isTrusted, letGo, LetGoTally, takesFromStock, type ConsentInput, type StockStep } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
+import { isHandOver } from "../village/errand.ts";
 import { arrivalsSince, eventsOfOrder, fromChestsSince, goneBy, madeBy, madeFromStock, stockLevels, type DeathAt, type StockEvent } from "../stock-log.ts";
 import { bagUnreadAfter, chargeStock } from "./stock-charge.ts";
 import { inventoryTotals, type StepRun, type Work } from "./work.ts";
@@ -223,7 +224,7 @@ export class OrderStock {
    * length when it started.
    */
   noteStepEnd(relations: AgentRelations | null, persona: Persona, work: Work, step: Step, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
-    if (step.skill === "give_item" || step.skill === "drop_item") {
+    if (takesFromStock(step)) {
       // The count of what was let go reads the bag before the step, so the step's own losses are logged after it.
       this.noteLetGo(relations, persona, work, step, run, snapshot, startMark);
       this.noteGone(run, snapshot, startMark);
@@ -261,14 +262,17 @@ export class OrderStock {
    * with the inventory after unread, the bag no longer tells: only what the recipient took of a give counts. A give of its
    * own goal takes what was fetched for the receiver as free.
    */
-  private noteLetGo(relations: AgentRelations | null, persona: Persona, work: Work, step: Extract<Step, { skill: "give_item" | "drop_item" }>, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
+  private noteLetGo(relations: AgentRelations | null, persona: Persona, work: Work, step: StockStep, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
     const { requester, handoff } = work.objective;
     if (handoff !== undefined) return;
     const receiver = requester ?? (step.skill === "give_item" ? step.player : null);
     if (receiver === null) return;
     const unread = bagUnreadAfter(run, snapshot);
     const deaths = this.deathsSince(startMark);
-    const free = requester === null ? (item: string) => this.keptFor(persona, receiver, item, deaths) : this.gainedIn(work, snapshot.inventory, unread ? startMark : this.log.length);
+    // An errand has no requester, yet what its own work fetched is free for the one who asked, as an order's is, and so
+    // is what earlier orders of theirs fetched and kept. A gift of an own goal has only the latter.
+    const gained = requester !== null || isHandOver(work.objective, step) ? this.gainedIn(work, snapshot.inventory, unread ? startMark : this.log.length) : () => 0;
+    const free = requester !== null ? gained : (item: string) => gained(item) + this.keptFor(persona, receiver, item, deaths);
     if (relations !== null) chargeStock(relations, work, step, run, snapshot, free);
     const owed = (item: string) => (step.skill === "give_item" && same(step.player, receiver) ? relations?.trades.owedTo(receiver, item) ?? 0 : 0);
     const taken = step.skill === "give_item" && run.result.status === "done" ? [{ item: step.item, count: run.result.taken ?? 0 }] : [];

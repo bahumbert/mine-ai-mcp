@@ -6,6 +6,7 @@ import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { checkTradeDecision } from "./checks.ts";
 import { handoffOutcome, runHandoff } from "./handoff.ts";
 import { ownChestsLines, ownChestWith, readOwnStock, storedOf, withStored } from "./own-chests.ts";
@@ -42,6 +43,18 @@ test("a chest 64 blocks away is near, one 65 blocks away is far; another bot's i
 test("a failed read of the chests counts as no chest", async () => {
   const runtime = atHome([]);
   runtime.knownContainers = async () => { throw new Error("busy"); };
+  assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
+});
+
+test("a chest it placed in the village warehouse is no private stock: it can be neither promised nor spoken of", async () => {
+  const runtime = atHome([chest(3, [{ item: "oak_log", count: 5 }]), chest(90, [{ item: "coal", count: 7 }])]);
+  runtime.areas.push(plotRow(60, "warehouse", { x: 3, y: 64, z: 0 }, "Ayla", { village: true }), plotRow(61, "warehouse", { x: 90, y: 64, z: 0 }, "Ayla", { village: true }));
+  assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
+});
+
+test("with the protected areas unread whole, no chest is sure to be none of a warehouse's: no stock", async () => {
+  const runtime = atHome([chest(3, [{ item: "oak_log", count: 5 }])]);
+  runtime.readProtectedRegions = async () => ({ values: [], complete: false });
   assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
 });
 

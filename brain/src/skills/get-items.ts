@@ -1,5 +1,7 @@
 // Getting items like a player (get_items): the known chests first, then the gathering engine, then the walk back to where it started.
+import { holds } from "#src/world/chest-owner.js";
 import { describeMaterials } from "../building/blueprint.ts";
+import { plotBoxesIn } from "../chest-facts.ts";
 import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { recordLentTake } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units, withMaterialsKept } from "../gathering/gather-materials.ts";
@@ -130,15 +132,19 @@ async function lookInWarehouse(context: SkillContext, shared: WarehouseNote, dim
 }
 
 /**
- * Which stops are the character's own chests, so that what they give is its stock: a chest found beside a known own one is
- * the other half of it, and with the list unread each may be its own. A lent chest (`owner` set) is never its own.
+ * Which stops give the character's stock, not fetched work (plan 2026-12-25-collab-after-trust Task 1b): a lent chest
+ * (`owner` set), a chest of a village warehouse (the fetch's `shared` one, or a warehouse plot's, whoever placed it) and its
+ * own chests. A chest found beside a known own one is the other half of it, and with the list unread each may be its own.
  */
-async function ownStops({ tookStock, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, chestsKnown: boolean): Promise<(stop: ChestStop) => boolean> {
-  const notLent = (stop: ChestStop) => stop.owner === undefined;
-  if (tookStock === undefined || self === undefined || !chestsKnown) return notLent;
+async function stockStops({ tookStock, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, chestsKnown: boolean, shared: WarehouseNote | undefined): Promise<(stop: ChestStop) => boolean> {
+  const every = () => true;
+  if (tookStock === undefined || self === undefined || !chestsKnown) return every;
   // A little farther than the stops go: the question counts from the block it stands in, and the known half may be the farther one.
   const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE + 3, dimension).catch(() => null);
-  return own === null ? notLent : (stop) => notLent(stop) && own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1);
+  if (own === null) return every;
+  const plots = plotBoxesIn(await runtime.protectedRegions().catch(() => []), dimension);
+  const warehouses = [...plots.stores, ...(shared === undefined ? [] : [shared])];
+  return (stop) => stop.owner !== undefined || warehouses.some((box) => holds(box, stop)) || own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1);
 }
 
 async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: FetchOptions, chests: Chests): Promise<SkillResult> {
@@ -153,7 +159,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const taking = await takeFromChests(context, items, chests.nextStop, async (stop) => {
     fromShared ||= shared !== undefined && stop.gave.length > 0 && inWarehouse(shared, stop.stop);
     await recordLentTake(context, chests.loans, stop);
-  }, await ownStops(context, before, chests.stock.length > 0));
+  }, await stockStops(context, before, chests.stock.length > 0, shared));
   if (shared !== undefined && fromShared) await tellStock(context, shared, startDimension, []);
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);

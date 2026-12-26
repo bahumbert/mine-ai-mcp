@@ -4,7 +4,7 @@ import { same } from "../conversation/state.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { stockShare } from "../relations/asking-cost.ts";
 import { sideText } from "../relations/items.ts";
-import { letGo } from "../order-consent.ts";
+import { letGo, takesFromStock } from "../order-consent.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { StepRun, Work } from "./work.ts";
 
@@ -20,7 +20,7 @@ export function bagUnreadAfter(run: StepRun, snapshot: BotSnapshot): boolean {
  */
 export function chargeStock(relations: AgentRelations, work: Work, step: Step, run: StepRun, snapshot: BotSnapshot, gained: (item: string) => number): void {
   const { requester, handoff } = work.objective;
-  if (work.stockCharged || handoff !== undefined || (step.skill !== "give_item" && step.skill !== "drop_item")) return;
+  if (work.stockCharged || handoff !== undefined || !takesFromStock(step)) return;
   const receiver = requester ?? (step.skill === "give_item" ? step.player : null);
   if (receiver === null) return;
   const { after, result } = run;

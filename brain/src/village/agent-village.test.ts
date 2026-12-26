@@ -695,6 +695,46 @@ for (const [had, carried, given, owed] of [["nothing", 0, 0, 4], ["the logs carr
   });
 }
 
+// An errand has no requester, yet its hand-over is judged as an order's (plan 2026-12-25-collab-after-trust Task 1b; spec
+// 2026-12-23-relation-score-range section 9): what its own work fetched costs nothing, what it takes from stock costs.
+const charging = () => { const base = testPersona(); return { ...base.settings, safety: { ...base.settings.safety, trusted: [] } }; };
+
+for (const { had, carried, fetch, charged } of [
+  { had: "what it fetched", carried: 0, fetch: 4, charged: [] },
+  { had: "logs from its own stock", carried: 4, fetch: 0, charged: ["you gave 4 spruce_log"] },
+  { had: "half from its stock and half fetched", carried: 2, fetch: 2, charged: ["you gave 2 spruce_log"] },
+]) {
+  test(`an errand that hands over ${had} charges its poster ${charged.length === 0 ? "nothing" : "for the stock"}, once`, async (t) => {
+    const { theo } = await theoOnErrand(t, carried, (bot) => {
+      bot.runtime.simulateInventory = true;
+      bot.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "spruce_log", dropped: 4 }], recipient: { collected: true, collectedCount: 4 }, effect: () => bot.runtime.addItem("spruce_log", -4) });
+      const collect = fetch > 0 ? [{ step: { skill: "collect_block", block: "spruce_log", count: fetch } }] : [];
+      bot.action.reply(...collect, { step: { skill: "give_item", player: "Ayla", item: "spruce_log", count: 4 } }, { done: "given" });
+    }, { settings: charging() });
+    await until(() => finished(theo).length === 1);
+    const costs = theo.events.flatMap((event) => (event.kind === "relation" && (event.scoreKind === "stock_given" || event.scoreKind === "request_helped") ? [`${event.scoreKind}: ${event.why}`] : []));
+    assert.deepEqual(costs, charged.map((why) => `stock_given: ${why}`));
+  });
+}
+
+test("an errand's hand-over of what an earlier order of its poster fetched and kept charges nothing", async (t) => {
+  const board = newBoard();
+  board.join("Ayla", { position: () => ({ x: 3, y: 64, z: 3 }) });
+  const theo = await resident(t, board, "Theo", ["Ayla", "Theo"], { door: DIRK_DOOR, settings: charging() });
+  theo.runtime.walkOnNavigate = true;
+  theo.runtime.simulateInventory = true;
+  theo.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "spruce_log", dropped: 4 }], recipient: { collected: true, collectedCount: 4 }, effect: () => theo.runtime.addItem("spruce_log", -4) });
+  theo.chat.reply({ spoken_to: ["Theo"], say: "On it.", route: "act", request: "collect 4 spruce logs" }, { say: "There." }, { spoken_to: ["Theo"], say: "Sure.", route: "talk", request: "", help: "yes" });
+  theo.action.reply({ step: { skill: "collect_block", block: "spruce_log", count: 4 } }, { done: "collected" }, { step: { skill: "give_item", player: "Ayla", item: "spruce_log", count: 4 } }, { done: "given" });
+  theo.runtime.inbox.push(whisper("Ayla", "Theo, collect 4 spruce logs"));
+  await until(() => finished(theo).length === 1 && theo.chat.requests.length === 2);
+  board.postNeed(logNeed("Ayla", "Theo"));
+  board.whispered("n1", ["Theo"]);
+  theo.runtime.inbox.push(whisper("Ayla", "Theo, could you fetch me 4 spruce logs?"));
+  await until(() => finished(theo).length === 2);
+  assert.deepEqual(theo.events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "stock_given" ? [event.why] : [])), []);
+});
+
 test("a failed errand records no want of its own: what its fetch did not get is not asked for in a trade", async (t) => {
   const { theo } = await theoOnErrand(t, 0, (bot) => {
     bot.runtime.failNext.collect_block = { error: "[NO_BLOCK] No spruce_log near." };

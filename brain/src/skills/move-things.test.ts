@@ -116,6 +116,15 @@ test("one trip takes what the old chest holds, walks home, stores it and leaves 
   assert.deepEqual(actions(world.runtime), ["inspect 2,-2", "withdraw 2,-2", "navigate", "deposit 199,-1", "unprotect_region"]);
 });
 
+// What comes out of the old house's chests is the bot's stock, on an order too (plan 2026-12-25-collab-after-trust Task 1b).
+test("what a trip takes out of the old chests is told as stock", async () => {
+  const world = trip();
+  const told: unknown[] = [];
+  const result = await runStep(stepSchema.parse({ skill: "move_things" }), { ...world.context, tookStock: (items) => told.push(...items) });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(told, TAKEN);
+});
+
 test("a bot with no old land is refused before any action: no move, no noted door, no home, or gone back to its old house", async () => {
   for (const setup of [{ home: { ...homeAt(NEW) } }, { note: haulOf([], null) }, { note: null }, { home: null }, { home: { ...homeAt(OLD), moved: true } }] as const) {
     const world = trip(setup);

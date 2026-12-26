@@ -258,7 +258,11 @@ export function settleRow(r: Relation, delta: number): RelationEvent {
   return fightRow(r, "settled", delta, SETTLE_WHY);
 }
 
-/** The word of a score: the prompts' words, and the village offer's friend test (`village/offer.ts`) only; no other code decides by a band. Thresholds from the settings. */
+/**
+ * The word of a score, thresholds from the settings: the prompts' words. Code decides by the friend band only: the village
+ * offer (`village/offer.ts`, and the board before a move), `isFriend` (another's area or house) and `orderShare` (the stock
+ * an order may take).
+ */
 export function band(score: number, bands: ScoreSettings["bands"]): Band {
   if (score <= bands.enemy) return "enemy";
   if (score <= bands.dislike) return "dislike";

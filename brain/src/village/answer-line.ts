@@ -15,9 +15,9 @@ export function answerOnly(decision: ChatDecision, village: ChatInput["village"]
   const action = decision.village?.action;
   if (village?.offered !== true || village.seenOfferId === undefined || (action !== "accept" && action !== "refuse")) return decision;
   const order = decision.route === "act" || decision.route === "later";
-  if (!order && decision.trade === undefined && decision.request === "") return decision;
+  if (!order && decision.trade === undefined && decision.errand === undefined && decision.request === "") return decision;
   log(`the line answers the village offer (${action}): its ${order ? "request" : "trade"} is not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, ...rest } = decision;
+  const { trade: _trade, errand: _errand, ...rest } = decision;
   return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
 

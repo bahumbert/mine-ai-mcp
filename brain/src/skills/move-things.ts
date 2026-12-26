@@ -224,16 +224,19 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
   haul.keep(planned);
   const outcome = await context.body.act("use_container", { operation: "withdraw", x, y, z, items: entriesOf(takes).map(({ item, count }) => ({ item_name: item, count })) }, WHY, { signal: context.signal });
   const after = (await context.runtime.status()).inventory;
-  let gave = 0;
+  const out: { item: string; count: number }[] = [];
   for (const item of takes.keys()) {
     const gained = Math.max(0, carried(after, item) - carried(before, item));
-    gave += gained;
+    if (gained > 0) out.push({ item, count: gained });
     add(noted, item, gained);
     add(taking.took, item, gained);
     const rest = holding.get(item)! - gained;
     if (rest > 0) holding.set(item, rest);
     else holding.delete(item);
   }
+  const gave = out.length;
+  // What comes out of its own chests is its stock, on an order too: not fetched work.
+  if (gave > 0) context.tookStock?.(out);
   haul.keep(noted);
   taking.end = endOf(context, outcome);
   if (gave === 0 && taking.end === undefined) taking.problems.push(`could not take from ${where}: ${outcome.error ?? outcome.status}`);

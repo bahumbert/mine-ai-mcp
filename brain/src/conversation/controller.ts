@@ -423,6 +423,11 @@ export class ConversationController {
     }
   }
 
+  /** `speaker`'s next line is no answer to her goodbye, so no last word: it carries a question of theirs to her. */
+  forgetGoodbye(speaker: string): void {
+    this.goodbyeTo.delete(speaker.toLowerCase());
+  }
+
   /**
    * Whether `speaker`'s line is another bot's answer to her goodbye: their first line while the ended talk would still
    * have been open (`silenceSeconds`). It opens no talk, else two bots answer each other's goodbye without end (run 49

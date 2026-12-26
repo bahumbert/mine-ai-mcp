@@ -1,5 +1,6 @@
 // A trade's side left in the partner's own chest while the partner is out of sight (private ticket #27): the partner, a
 // character of this brain, names the chest itself (nobody reads its files), counts what was left, and fetches it.
+import { privateContainers } from "../chest-facts.ts";
 import { chestKey, takeFromChests } from "../gathering/chest-stock.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -18,11 +19,14 @@ export interface Place { readonly position: Position; readonly dimension: string
 
 const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
 
-/** My own chest with room nearest to a giver at `from`, within {@link TRADE_CHEST_REACH} of the giver and of me; null when I have none. A failed read counts as none. */
-export async function ownChestFor(runtime: Pick<BotRuntime, "knownContainers" | "status">, self: string, from: Place): Promise<Position | null> {
+/**
+ * My own chest with room nearest to a giver at `from`, within {@link TRADE_CHEST_REACH} of the giver and of me, the village
+ * warehouse's chests left out; null when I have none. A failed read counts as none.
+ */
+export async function ownChestFor(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions" | "status">, self: string, from: Place): Promise<Position | null> {
   const me = await runtime.status().catch(() => null);
   if (me === null || me.dimension !== from.dimension) return null;
-  const known = await runtime.knownContainers(self, from.position, TRADE_CHEST_REACH, from.dimension).catch(() => []);
+  const known = await privateContainers(runtime, self, from.position, TRADE_CHEST_REACH, from.dimension);
   const away = (chest: Position, to: Position): number => Math.hypot(chest.x - to.x, chest.z - to.z);
   const [nearest] = known
     .filter((chest) => (chest.slotCount === null || chest.usedSlots < chest.slotCount) && away(chest, from.position) <= TRADE_CHEST_REACH && away(chest, me.position) <= TRADE_CHEST_REACH)

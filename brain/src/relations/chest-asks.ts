@@ -69,9 +69,9 @@ const reportKey = ({ dimension, position }: ChestReport): string => `${dimension
 export function lendOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
   if (decision.lend === undefined) return decision;
   const order = decision.route === "act" || decision.route === "later";
-  if (!order && decision.trade === undefined && decision.request === "") return decision;
+  if (!order && decision.trade === undefined && decision.errand === undefined && decision.request === "") return decision;
   log(`the line answers ${speaker}'s chest ask (lend ${decision.lend}): its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, ...rest } = decision;
+  const { trade: _trade, errand: _errand, ...rest } = decision;
   return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
 
