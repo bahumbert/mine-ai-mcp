@@ -172,6 +172,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.nearby.hostiles === undefined ? {} : { hostiles: situation.nearby.hostiles }),
     players: situation.nearby.players,
     ...(situation.foes === undefined ? {} : { foes: situation.foes }),
+    ...(situation.pickedUp === undefined ? {} : { pickedUp: situation.pickedUp }),
     ...(situation.clock === undefined ? {} : { clock: situation.clock }),
     ...(situation.navigation?.coverExit === undefined ? {} : { coverExit: situation.navigation.coverExit }),
     ...(situation.sightings === undefined ? {} : { sightings: situation.sightings }),

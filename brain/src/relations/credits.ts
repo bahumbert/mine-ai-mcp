@@ -3,6 +3,7 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { CollectFallback, CollectView } from "./collects.ts";
 import { EARLIER_GIVE_MS, type EarlierLedger, type NearLedger } from "./earlier.ts";
 import { sideText } from "./items.ts";
+import type { PickupAllowance } from "./pickup-allowance.ts";
 import { attributeGains, creditTrade, inventoryGains, isOpen, lessCounts, owedItems, ownGains, settleTrade } from "./trade.ts";
 import { type Clocks, type ItemCount, MINUTE_MS, type Trade, type TradeSettings } from "./types.ts";
 
@@ -22,6 +23,9 @@ export interface CreditHost {
   collectView(): CollectView;
 }
 
+/** The host with what pickups cover: nothing more than that is credited as a payment. */
+export type CappedCreditHost = CreditHost & { readonly allowance: PickupAllowance };
+
 /**
  * `attributeGains`, run twice: a trade I give something in is paid first, and what it does not take goes to the rest. A
  * gift to me is owed by nobody, so an older one never takes the payment of a swap that owes the same item.
@@ -34,30 +38,34 @@ function attributePaymentsFirst(o: Parameters<typeof attributeGains>[0]): Map<st
 }
 
 /** What the bag gained since the last tick goes to the trades it pays (or to the earlier ledger, or to nobody). `at`: the ledgers' windows read `now`, a credit is written on `wallNow`. */
-export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previous: Previous, ownStepYields: ReadonlySet<string>, at: Clocks, ownWork: boolean): Promise<void> {
+export async function creditGains(host: CappedCreditHost, snapshot: BotSnapshot, previous: Previous, ownStepYields: ReadonlySet<string>, at: Clocks, ownWork: boolean): Promise<void> {
   const { collects } = host;
   // Seen at every tick, gain or none: her own goods picked up again are no part of what anyone handed over.
   const again = collects.seeGround(host.trades, previous.inventory, snapshot);
   const near = host.near.recently(at.now);
+  collects.arrivals.gone(inventoryGains(snapshot.inventory, previous.inventory)); // what the bag lost since the last tick
   // Goods an action of mine did not bring after all: whoever paid them stood near when they came in, and may be gone by now.
   for (const { item, count, near: then, unread } of collects.arrivals.notMine()) {
     const recentlyNear = unread ? new Set([...then, ...near]) : then;
-    await creditThese(host, [{ item, count }], { self: snapshot.position, partners: new Map(), previous: new Map(), recentlyNear }, { yields: new Set(), work: false }, at);
+    await creditThese(host, [{ item, count }], { self: snapshot.position, partners: new Map(), previous: new Map(), recentlyNear, bag: snapshot.inventory }, { yields: new Set(), work: false }, at);
   }
   const gains = collects.arrivals.withoutOwn(inventoryGains(previous.inventory, snapshot.inventory), previous.inventory, at.now, { again, near });
-  await creditThese(host, gains, { self: snapshot.position, partners: host.partners, previous: previous.partners, recentlyNear: near }, { yields: ownStepYields, work: ownWork }, at);
+  await creditThese(host, gains, { self: snapshot.position, partners: host.partners, previous: previous.partners, recentlyNear: near, bag: snapshot.inventory }, { yields: ownStepYields, work: ownWork }, at);
 }
 
 /** The tick before: the bag, and where the partners stood. */
 interface Previous { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null> }
 
-/** Who may have handed over some gains: where I and the partners stand, and who was near me when they came in. */
-type Around = Pick<Parameters<typeof attributeGains>[0], "self" | "partners" | "previous" | "recentlyNear">;
+/** Who may have handed over some gains: where I and the partners stand, and who was near me when they came in; `bag`: what I hold now. */
+type Around = Pick<Parameters<typeof attributeGains>[0], "self" | "partners" | "previous" | "recentlyNear"> & { readonly bag: BotSnapshot["inventory"] };
 
 /** Credits `gains`, none of them brought by an action of mine that answers for them, to who may have handed them over. `own`: what my own step yields, and whether one runs. */
-async function creditThese(host: CreditHost, gains: readonly ItemCount[], around: Around, own: { readonly yields: ReadonlySet<string>; readonly work: boolean }, at: Clocks): Promise<void> {
-  const { earlier, collects } = host;
+async function creditThese(host: CappedCreditHost, gained: readonly ItemCount[], around: Around, own: { readonly yields: ReadonlySet<string>; readonly work: boolean }, at: Clocks): Promise<void> {
+  const { earlier, collects, allowance } = host;
   const { yields: ownStepYields, work: ownWork } = own;
+  // What no pickup brought in (made, or handed back by a furnace) pays nothing, and is no unseen arrival later either.
+  const gains = allowance.cap(gained);
+  collects.arrivals.notPickedUp(lessCounts(gained, gains), around.bag);
   if (gains.length === 0) return;
   // A player's gift is paid by its own collect, or by what comes while no step of mine runs: never by my work. A collect
   // of it asked for and not run yet (queued behind an order) takes nothing.
@@ -78,6 +86,7 @@ async function creditThese(host: CreditHost, gains: readonly ItemCount[], around
     if (used.length === 0) continue;
     // A payment kept for this partner before this tick (a tick that had no baseline) must not stay kept for their next trade (review 2026-10-29 S1).
     earlier.consume(trade.partner, used, at.now);
+    allowance.spend(used);
     collects.arrivals.explain(used);
     collects.paid(id, owedItems(next).length > 0);
     crediting.push(next);
@@ -87,6 +96,7 @@ async function creditThese(host: CreditHost, gains: readonly ItemCount[], around
   const kept = earlier.keepUnpaidFor({ gains, credited, mined, ...where }, at.now);
   // A kept payment is another player's (or this partner's later trade): no arrival for any trade open now.
   if (kept !== null) {
+    allowance.spend(kept.items);
     collects.arrivals.explain(kept.items);
     host.log(`trade: ${sideText(kept.items)} picked up while a player talked to me (kept for ${kept.player}), with no trade agreed yet; kept for a trade agreed within ${EARLIER_GIVE_MS / MINUTE_MS} min`);
   }
@@ -94,10 +104,10 @@ async function creditThese(host: CreditHost, gains: readonly ItemCount[], around
 }
 
 /** Credits what reached the bag unseen (walked over after the agreement) to the trades whose collect ended, is about to start, or which the clock ends. */
-export async function creditArrived(host: CreditHost, inventory: BotSnapshot["inventory"], ownStepYields: ReadonlySet<string>, at: Clocks): Promise<void> {
+export async function creditArrived(host: CappedCreditHost, inventory: BotSnapshot["inventory"], ownStepYields: ReadonlySet<string>, at: Clocks): Promise<void> {
   const due = host.collects.readNow(host.collectView(), at.now);
   const ends = (t: Trade): boolean => !isOpen(settleTrade(t, at.wallNow, host.settings, { pausedMs: host.pausedMs(t), givePending: host.giveRunning(t.id) }).trade);
-  for (const { trade, next, used } of host.collects.arrivals.credits(host.trades, { inventory, ownStepYields, wallNow: at.wallNow, wanted: (t) => due.has(t.id) || ends(t) })) {
+  for (const { trade, next, used } of host.collects.arrivals.credits(host.trades, { inventory, ownStepYields, wallNow: at.wallNow, wanted: (t) => due.has(t.id) || ends(t), allowance: host.allowance })) {
     host.log(`trade: ${sideText(used)} from ${trade.partner} found in the bag, walked over after the agreement`);
     host.earlier.consume(trade.partner, used, at.now);
     await host.recordReceived(next);

@@ -7,6 +7,7 @@ import { distanceBetween } from "../skills/positions.ts";
 import { COLLECT_RADIUS, type Handoff } from "./handoff.ts";
 import { carriedOf } from "./items.ts";
 import { type Answered, type NotMine, OwnTakings } from "./own-takings.ts";
+import type { PickupAllowance } from "./pickup-allowance.ts";
 import { creditTrade, isOpen, lessCounts, mergeCounts, owedItems, partnerPosition } from "./trade.ts";
 import { type Clocks, type ItemCount, MINUTE_MS, type Trade } from "./types.ts";
 
@@ -21,6 +22,8 @@ const TICKS_AFTER_COLLECT = 2;
 interface Baseline {
   carried: number;
   readonly explained: number;
+  /** Of `carried`, the goods no pickup brought in: counted no longer once the bag loses them. */
+  unpicked: number;
 }
 
 /**
@@ -226,6 +229,29 @@ export class Arrivals {
     }
   }
 
+  /** Goods no pickup brought in (made, handed back) are no arrival while the bag holds them: of `items`, what `bag` holds beyond each baseline. */
+  notPickedUp(items: readonly ItemCount[], bag: BotSnapshot["inventory"]): void {
+    for (const { item, count } of items) {
+      for (const at of this.baselinesOf(item)) {
+        const beyond = carriedOf(bag, item) - at.carried - ((this.explained.get(item) ?? 0) - at.explained);
+        const held = Math.min(count, Math.max(0, beyond));
+        at.carried += held;
+        at.unpicked += held;
+      }
+    }
+  }
+
+  /** The bag lost these: the ones no pickup brought go first, so that as many picked up later still arrive. */
+  gone(items: readonly ItemCount[]): void {
+    for (const { item, count } of items) {
+      for (const at of this.baselinesOf(item)) {
+        const back = Math.min(count, at.unpicked);
+        at.carried -= back;
+        at.unpicked -= back;
+      }
+    }
+  }
+
   private baselinesOf(item: string): Baseline[] {
     return [...this.baselines.values()].flatMap((base) => base.get(item) ?? []);
   }
@@ -235,11 +261,18 @@ export class Arrivals {
     for (const { item, count } of items) this.explained.set(item, (this.explained.get(item) ?? 0) + Math.max(0, count));
   }
 
-  /** The baseline of an agreed trade: what the bag holds of each owed item now, after the earlier ledger's credit. */
+  /**
+   * The baseline of an agreed trade: what the bag holds of each owed item now, after the earlier ledger's credit. One
+   * started again still knows which of those no pickup brought.
+   */
   start(trade: Trade, carried: BotSnapshot["inventory"]): void {
     const owed = owedItems(trade);
     if (owed.length === 0) return;
-    this.baselines.set(trade.id, new Map(owed.map((o) => [o.item, { carried: carriedOf(carried, o.item), explained: this.explained.get(o.item) ?? 0 }])));
+    const before = this.baselines.get(trade.id);
+    this.baselines.set(trade.id, new Map(owed.map(({ item }) => {
+      const now = carriedOf(carried, item);
+      return [item, { carried: now, explained: this.explained.get(item) ?? 0, unpicked: Math.min(before?.get(item)?.unpicked ?? 0, now) }];
+    })));
   }
 
   forget(tradeId: string): void { this.baselines.delete(tradeId); }
@@ -264,17 +297,22 @@ export class Arrivals {
   /**
    * The open trades the unseen arrivals pay, for those `wanted`: the ones I give something in before the gifts to me (a
    * gift is owed to nobody), oldest agreement first. Each credit is explained at once, so a later trade owing the same
-   * item shares only what is left.
+   * item shares only what is left. `allowance`: no more than pickups cover, spent as each trade takes it.
    */
-  credits(trades: readonly Trade[], o: { readonly inventory: BotSnapshot["inventory"]; readonly ownStepYields: ReadonlySet<string>; readonly wallNow: number; readonly wanted: (t: Trade) => boolean }): { trade: Trade; next: Trade; used: readonly ItemCount[] }[] {
+  credits(trades: readonly Trade[], o: { readonly inventory: BotSnapshot["inventory"]; readonly ownStepYields: ReadonlySet<string>; readonly wallNow: number; readonly wanted: (t: Trade) => boolean; readonly allowance?: Pick<PickupAllowance, "cap" | "spend"> }): { trade: Trade; next: Trade; used: readonly ItemCount[] }[] {
     const out: { trade: Trade; next: Trade; used: readonly ItemCount[] }[] = [];
     const open = trades.filter((t) => isOpen(t) && owedItems(t).length > 0)
       .sort((a, b) => Number(a.give.length === 0) - Number(b.give.length === 0) || (a.agreedAt ?? a.createdAt) - (b.agreedAt ?? b.createdAt));
     for (const trade of open.filter(o.wanted)) {
-      const { trade: next, used } = creditTrade(trade, this.arrived(trade, o.inventory, o.ownStepYields), o.wallNow);
-      if (used.length === 0) continue;
-      this.explain(used);
-      out.push({ trade, next, used });
+      const arrived = this.arrived(trade, o.inventory, o.ownStepYields);
+      const covered = o.allowance?.cap(arrived) ?? arrived;
+      const { trade: next, used } = creditTrade(trade, covered, o.wallNow);
+      if (used.length > 0) {
+        o.allowance?.spend(used);
+        this.explain(used);
+        out.push({ trade, next, used });
+      }
+      this.notPickedUp(lessCounts(arrived, covered), o.inventory); // as at a tick: what no pickup covers arrives no more
     }
     return out;
   }

@@ -44,6 +44,7 @@ export const viewStatusSchema = z.object({
         rawFood: z.object({ allow: z.enum(["emergency_only", "always", "never"]), hungerAtMost: z.number(), healthBelow: z.number(), regenerationHunger: z.number() }).optional(),
       }),
       foes: z.array(z.string()).optional(),
+      pickedUp: z.object({ session: z.string(), complete: z.boolean(), items: z.record(z.string(), z.number()) }).optional(),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
         /** Every hostile the combat policy counts within its range, one entry each; unset from an older runtime. */

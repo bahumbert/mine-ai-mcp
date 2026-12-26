@@ -16,15 +16,25 @@ interface Taking {
   held: number;
   /** How many of the ticks' gains were read as these. */
   seen: number;
-  /** The players (lower case) who stood near me at the ticks that read them. */
-  readonly near: Set<string>;
+  /** Each tick's gain read as these: how many, and the players (lower case) who stood near me then. */
+  readonly gains: { readonly count: number; readonly near: ReadonlySet<string> }[];
   /** The ticks left to see them; null while the action has not answered. */
   ticks: number | null;
 }
 
 /**
+ * Who may have handed over `others` of what came in: the one group of players near at a gain large enough to hold them;
+ * with no such gain, or two groups, everybody who stood near at any gain.
+ */
+function nearAt(gains: Taking["gains"], others: number): ReadonlySet<string> {
+  const groups = new Map(gains.filter(({ count, near }) => count >= others && near.size > 0).map(({ near }) => [[...near].sort().join("\n"), near]));
+  const [only] = groups.values();
+  return groups.size === 1 ? only! : new Set(gains.flatMap(({ near }) => [...near]));
+}
+
+/**
  * Goods that came in while an action of mine ran, and that it did not bring: somebody else's, one of those near me when they
- * did (`near`: lower case), or of those near me now when no tick has read some of them yet (`unread`).
+ * did (`near`: lower case, see `nearAt`), or of those near me now when no tick has read some of them yet (`unread`).
  */
 export interface NotMine extends ItemCount {
   readonly near: ReadonlySet<string>;
@@ -44,7 +54,7 @@ export class OwnTakings {
    * what else the bag gained meanwhile, read by a tick or not, is not mine.
    */
   begin(asked: readonly ItemCount[], carried: BotSnapshot["inventory"]): Answered {
-    const begun = mergeCounts([], asked).map(({ item, count }): Taking => ({ item, left: count, held: carriedOf(carried, item), seen: 0, near: new Set(), ticks: null }));
+    const begun = mergeCounts([], asked).map(({ item, count }): Taking => ({ item, left: count, held: carriedOf(carried, item), seen: 0, gains: [], ticks: null }));
     this.takings.push(...begun);
     return (gave, after = null) => {
       for (const taking of begun) this.answer(taking, gave.filter(({ item }) => item === taking.item).reduce((sum, given) => sum + given.count, 0), after);
@@ -56,7 +66,7 @@ export class OwnTakings {
     const awaited = this.takings.filter((t) => t !== taking && t.item === taking.item && t.ticks !== null).reduce((sum, t) => sum + t.left, 0);
     const unread = after === null ? 0 : Math.max(0, carriedOf(after, taking.item) - taking.held - awaited);
     const others = Math.max(0, taking.seen + unread - count);
-    if (others > 0) this.notMine.push({ item: taking.item, count: others, near: taking.near, unread: unread > 0 });
+    if (others > 0) this.notMine.push({ item: taking.item, count: others, near: nearAt(taking.gains, others), unread: unread > 0 });
     // What no tick has read is answered for now, so the tick that does counts none of it again.
     taking.left = Math.max(unread, count - taking.seen);
     taking.ticks = TICKS_TO_ARRIVE;
@@ -70,7 +80,7 @@ export class OwnTakings {
       taking.left -= seen;
       taking.seen += seen;
       taking.held += count;
-      if (seen > 0) for (const name of near) taking.near.add(name);
+      if (seen > 0) taking.gains.push({ count: seen, near });
       mine += seen;
     }
     return mine;
@@ -78,7 +88,7 @@ export class OwnTakings {
 
   /** Whether some of what came in while an action still runs may be `player`'s (lower case), who stood near me then. */
   mayBe(item: string, player: string): boolean {
-    return this.takings.some((t) => t.item === item && t.ticks === null && t.seen > 0 && t.near.has(player));
+    return this.takings.some((t) => t.item === item && t.ticks === null && t.gains.some(({ near }) => near.has(player)));
   }
 
   /** What was read as mine and was not, once. */

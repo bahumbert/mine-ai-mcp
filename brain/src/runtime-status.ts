@@ -83,6 +83,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly recentDeaths?: readonly LastDeath[];
   /** The players she marked to fight (sorted); unset: none. */
   readonly foes?: readonly string[];
+  /** What the bot picked up from the ground on this connection, by item; `complete` false: it undercounts. Unset from an older runtime. */
+  readonly pickedUp?: { readonly session: string; readonly complete: boolean; readonly items: Readonly<Record<string, number>> };
 }
 
 /** The snapshot one `view_status` reply stands for: the runtime's schema first, then the copy into BotSnapshot. */

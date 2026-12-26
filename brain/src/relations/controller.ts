@@ -23,6 +23,7 @@ import { OwnProposals } from "./proposals.ts";
 import { LeftForMe, type Place } from "./partner-chest.ts";
 import { PartnerRecord } from "./partner-record.ts";
 import { PayBackPauses } from "./pay-back-pause.ts";
+import { PickupAllowance } from "./pickup-allowance.ts";
 import { heldAwaits } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, savePause, settleOpenTrades, syncPauses } from "./trade-writes.ts";
@@ -48,6 +49,7 @@ export class TradeController implements BoardPeer {
   readonly holdings: DealHoldings;
   /** The earlier ledger, who stood near, and the collect fallback. */
   private readonly ledgers: TradeLedgers;
+  private readonly allowance = new PickupAllowance();
   /** The gifts of players still to come. */
   private readonly gifts: AwaitedGifts;
   /** My proposals: made, replaced, and agreed when paid or asked for. */
@@ -439,13 +441,14 @@ export class TradeController implements BoardPeer {
       this.position = snapshot.position;
       this.ledgers.noteTick(snapshot, this.deps.settings.handoffDistance, at.now);
       this.ledgers.collects.look(snapshot);
+      this.allowance.read(snapshot);
       await startDeferred(this.host, previous, snapshot, at);
       if (previous !== null) {
-        await creditGains(creditHostOf(this.host), snapshot, previous, ownStepYields, at, ownWork);
+        await creditGains({ ...creditHostOf(this.host), allowance: this.allowance }, snapshot, previous, ownStepYields, at, ownWork);
         this.ticksCounted += 1; // after the gains were counted: a tick that threw before counted none
       } else this.ledgers.rebase(this.deps.book.trades(), snapshot);
       await this.proposals.agreePaid(snapshot.inventory, at);
-      await creditArrived(creditHostOf(this.host), snapshot.inventory, ownStepYields, at);
+      await creditArrived({ ...creditHostOf(this.host), allowance: this.allowance }, snapshot.inventory, ownStepYields, at);
       await syncPauses(this.host, { busyWith: this.busyWhy, cannotTake: this.cannotTakeWhy, onOrder: this.onOrder }); // after the credits: a trade paid now pauses at once
       await settleOpenTrades(this.host, at.wallNow);
       await this.shown.claimAll();
