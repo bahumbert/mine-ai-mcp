@@ -1007,7 +1007,8 @@ test("a member's village wall is read on the home's refresh: a failed read goes 
   const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
   await memory.recallAreas();
   memory.setHome(homeA);
-  const now = monotonicNow();
+  // A whole start time: a fraction of the running clock plus 300 s can round to a hair under the period.
+  const now = 1_000;
   await memory.refreshHome(runtime, { ...runtime.snapshot }, now);
   assert.ok(lines.includes("could not read your village wall: Error: view_blocks failed"));
   runtime.blocksIn = read;
