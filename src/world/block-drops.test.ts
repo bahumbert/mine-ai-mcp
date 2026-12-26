@@ -70,4 +70,6 @@ test("a break is expected to drop only what the loot table guarantees with the t
   assert.equal(expectedDrop("oak_door", "1.21.4", { ...bare, state: { half: "lower" } }), "drops");
   assert.equal(expectedDrop("oak_door", "1.21.4", { ...bare, state: { half: "upper" } }), "nothing");
   assert.equal(expectedDrop("stone", "1.20.1", bare), "unknown", "a version with no shipped table is unknown, never guessed");
+  assert.equal(expectedDrop("brown_mushroom_block", "1.21.4", bare), "nothing", "its mushroom is 2 of 9 draws, not a sure drop");
+  assert.equal(expectedDrop("dead_bush", "1.21.4", bare), "nothing", "its stick is 2 of 3 draws, not a sure drop");
 });
