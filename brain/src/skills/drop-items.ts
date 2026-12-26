@@ -6,7 +6,7 @@ import { homeChestRoom } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { bestTool, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
-import { carriedOf, heldKinds, owedSentence, spareFor } from "../relations/items.ts";
+import { carriedOf, heldKinds, spareEntry } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { answered } from "./step-outcome.ts";
@@ -24,7 +24,7 @@ export async function makeRoom(context: SkillContext, inputs: ReadonlySet<string
     const before = await context.runtime.status();
     // The kind junkStacks lists first (most stacks: a lone bucket or pair of shears is never first), and a count drops
     // the kind's stacks in inventory order: the first stack's count frees exactly the first stack.
-    // A kind an open trade owes all of is never junk; a partly owed one is dropped down to its spare (spareDrop).
+    // A kind an open trade owes all of is never junk; a partly owed one is dropped down to its spare (spareEntry).
     const [kind] = junkStacks(before, new Set([...context.needed(before), ...(context.billed ?? []), ...inputs, ...heldKinds(context.owed?.() ?? [], before.inventory)]));
     if (kind === undefined) return false;
     const dropped = await dropItems(context, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
@@ -138,7 +138,7 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
     return false;
   });
   const entries = wanted.flatMap((entry) => {
-    const spare = spareDrop(context, before.inventory, entry);
+    const spare = spareEntry(context.owed?.() ?? [], before.inventory, entry, "drop");
     if (spare.kept !== null) kept.push(spare.kept);
     return spare.entry === null ? [] : [spare.entry];
   });
@@ -187,15 +187,4 @@ async function bury(context: SkillContext, entries: readonly { item: string; cou
   const failedPart = outcome.status === "partial" && outcome.error !== null ? ` (${outcome.error})` : "";
   const keptNote = kept.length > 0 ? `; ${kept.join("; ")}` : "";
   return { status: "done", detail: `${onGround ? "dropped" : "buried"} ${what}${onGround ? " on the ground" : ""}${failedPart}${keptNote}; ${room}` };
-}
-
-/** The drop entry cut to what no agreed trade owes (orders too), with the line that says what was kept; the entry is null when nothing of it may go. */
-function spareDrop(context: SkillContext, inventory: BotSnapshot["inventory"], entry: { readonly item: string; readonly count?: number | undefined }): { readonly entry: typeof entry | null; readonly kept: string | null } {
-  const owed = context.owed?.() ?? [];
-  const holding = owedSentence(owed, entry.item);
-  if (holding === "") return { entry, kept: null };
-  const carried = carriedOf(inventory, entry.item);
-  const spare = spareFor(carried, owed, entry.item);
-  if (entry.count !== undefined && entry.count <= spare) return { entry, kept: null };
-  return { entry: spare === 0 ? null : { item: entry.item, count: entry.count === undefined ? spare : Math.min(entry.count, spare) }, kept: `kept ${carried - spare} ${entry.item}: ${holding}: you can drop ${spare}` };
 }

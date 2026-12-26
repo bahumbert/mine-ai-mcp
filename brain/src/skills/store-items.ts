@@ -16,6 +16,7 @@ import { keepLastOfKind } from "./drop-items.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { ActOutcome } from "../body.ts";
 import { GO_TO_RANGE, navigateInput } from "./positions.ts";
+import { freeStacks, heldCounts, spareEntry, type OwedItem } from "../relations/items.ts";
 
 /** Spots tried for a placed container: a refusal the world read cannot see (a body in the cell, the bot's own) ends one try. */
 export const CHEST_PLACE_TRIES = 3;
@@ -66,6 +67,22 @@ function itemsToStore(items: readonly { item: string; count?: number | undefined
   }
   const absent = [...new Set(items.map((entry) => entry.item))].filter((item) => carriedOf(inventory, item) === 0);
   return { target, notes: [...own.kept, ...(absent.length === 0 ? [] : [`you carry no ${absent.join(", ")}`])] };
+}
+
+/**
+ * The step's entries cut to what no open trade owes (`spareEntry`, the warehouse store only: the bot's own chest is its own
+ * goods). Entries of one item are judged together: owed 5 of 8 carried, entries 2 and 3 store 3 in all.
+ */
+function sparedEntries(owed: readonly OwedItem[], items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[]): { entries: { item: string; count?: number | undefined }[]; kept: string[] } {
+  const merged = new Map<string, { item: string; count?: number | undefined }>();
+  for (const entry of items) {
+    const prior = merged.get(entry.item);
+    const count = prior === undefined ? entry.count : prior.count === undefined || entry.count === undefined ? undefined : prior.count + entry.count;
+    merged.set(entry.item, { item: entry.item, count });
+  }
+  // An item not carried is passed on uncut: `itemsToStore` names it ("you carry no ..."), where a "kept 0" line would hide that.
+  const cut = [...merged.values()].map((entry) => (carriedOf(inventory, entry.item) === 0 ? { entry, kept: null } : spareEntry(owed, inventory, entry, "store")));
+  return { entries: cut.flatMap((spare) => (spare.entry === null ? [] : [spare.entry])), kept: cut.flatMap((spare) => (spare.kept === null ? [] : [spare.kept])) };
 }
 
 /** What is still to store: each item's target less what went in, never more than is carried now (a placed container may be one of them). */
@@ -202,26 +219,32 @@ async function storeShared(context: SkillContext, step: Extract<Step, { skill: "
   const before = await context.runtime.status();
   const note = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
   if (note === null) return { status: "failed", detail: await hasHomeHere(context) ? NO_WAREHOUSE : NO_WAREHOUSE_NO_HOME };
-  const { target, notes } = itemsToStore(step.items, before.inventory);
-  if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
+  const owed = context.owed?.() ?? [];
+  const spared = sparedEntries(owed, step.items, before.inventory);
+  const { target, notes } = itemsToStore(spared.entries, before.inventory);
+  const kept = [...spared.kept, ...notes];
+  if (target.size === 0) return { status: "failed", detail: `nothing stored; ${kept.join("; ")}` };
   const unreached = await walkToDoor(context, note.door, "the shared warehouse", why);
   if (unreached !== null) return unreached;
   const chests = await warehouseChests(context.runtime, note);
   const ledger = await ledgerOf(context, target);
-  const placement = await depositAndPlace(context, ledger, chests, why, (container) => placeShared(context, note, container, [...chests], ledger, why));
+  const placement = await depositAndPlace(context, ledger, chests, why, (container) => placeShared(context, note, container, [...chests], ledger, why), owed);
   // What went in before a stop is told too: it is in the chests.
   const stored = [...ledger.moved].flatMap(([item, count]) => (count > 0 ? [{ item, count }] : []));
   if (stored.length > 0) await tellStock(context, note, before.dimension, stored);
   if (placement === "stopped") return { status: "stopped" };
   const none = placement.at === null && placement.error === null && !ledger.interrupted && listItems(remainingOf(ledger)) !== "";
-  const full = `no chest in the shared warehouse took them and you carry none (${ledger.lastError ?? "no chest stands there"})${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}`;
-  return describeOutcome(ledger, none ? { at: null, error: full } : placement, notes, "the shared warehouse");
+  const full = `no chest in the shared warehouse took them and you carry none to spare (${ledger.lastError ?? "no chest stands there"})${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}`;
+  return describeOutcome(ledger, none ? { at: null, error: full } : placement, kept, "the shared warehouse");
 }
 
-/** Deposits into `chests`, then places a carried container with `place` when something is left, and deposits there. */
-async function depositAndPlace(context: SkillContext, ledger: Ledger, chests: readonly Position[], why: string, place: (container: CarriedStack) => Promise<Placement | "stopped">): Promise<Placement | "stopped"> {
+/**
+ * Deposits into `chests`, then places a carried container with `place` when something is left, and deposits there. The container is
+ * one the open trades in `owed` do not hold (`freeStacks`): a chest owed to a trade stays in the bag.
+ */
+async function depositAndPlace(context: SkillContext, ledger: Ledger, chests: readonly Position[], why: string, place: (container: CarriedStack) => Promise<Placement | "stopped">, owed: readonly OwedItem[] = []): Promise<Placement | "stopped"> {
   if (await depositInto(context, ledger, chests, why) === "stopped") return "stopped";
-  const carried = ledger.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
+  const carried = freeStacks(ledger.inventory, heldCounts(owed, ledger.inventory)).find((stack) => stack.families?.includes(STORAGE_FAMILY));
   if (ledger.interrupted || listItems(remainingOf(ledger)) === "" || carried === undefined) return { at: null, error: null };
   const placed = await place(carried);
   if (placed === "stopped") return "stopped";

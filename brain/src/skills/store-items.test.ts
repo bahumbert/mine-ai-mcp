@@ -7,10 +7,10 @@ import { classicTemplate } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
 import type { CarriedStack, ForegroundState, ForegroundTool, KnownContainer, Position } from "../runtime-client.ts";
-import { runStep, type SkillResult } from "../skills.ts";
+import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { houseBox } from "../building/house-site.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { contextFor, owing } from "./skill-fixtures.test.ts";
 import { warehouseMember } from "../village/village-fixtures.test.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
 
@@ -424,7 +424,7 @@ function shared(inventory: CarriedStack[], chests: readonly Position[] = [{ x: 1
   return { world, ayla, runtime };
 }
 
-async function storeShared(bot: ReturnType<typeof shared>, items: unknown[], extra: { signal?: AbortSignal } = {}): Promise<SkillResult> {
+async function storeShared(bot: ReturnType<typeof shared>, items: unknown[], extra: Partial<SkillContext> = {}): Promise<SkillResult> {
   const step = stepSchema.parse({ skill: "store_items", items, to: "warehouse" });
   const { ayla, runtime } = bot;
   return runStep(step, contextFor(runtime, { self: "Ayla", areas: ayla.memory.areas, villageMove: ayla.controller, home: () => ayla.memory.home, ...extra }));
@@ -482,11 +482,11 @@ test("full chests with no chest carried, and no chest at all, say what to get; a
   failInTurn(full.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);
   const refused = await storeShared(full, [{ item: "cobblestone" }]);
   assert.equal(refused.status, "failed");
-  assert.match(detailOf(refused), /^no chest in the shared warehouse took them and you carry none \(\[CONTAINER_BATCH_INCOMPLETE\] the chest is full\): get_items chest makes one/u);
+  assert.match(detailOf(refused), /^no chest in the shared warehouse took them and you carry none to spare \(\[CONTAINER_BATCH_INCOMPLETE\] the chest is full\): get_items chest makes one/u);
   assert.equal("noFreeCell" in refused, false);
   assert.equal(storedIn(full).length, 0);
   const empty = await storeShared(shared([COBBLE(64)], []), [{ item: "cobblestone" }]);
-  assert.match(detailOf(empty), /^no chest in the shared warehouse took them and you carry none \(no chest stands there\): get_items chest makes one/u);
+  assert.match(detailOf(empty), /^no chest in the shared warehouse took them and you carry none to spare \(no chest stands there\): get_items chest makes one/u);
 });
 
 test("a chest gone from the warehouse is reported and the next one takes the items", async () => {
@@ -548,4 +548,76 @@ test("the shared warehouse's full text offers to take from its chests only when 
   for (let x = -6; x <= 6; x += 1) for (let z = 11; z <= 23; z += 1) if (x !== 1 || z !== 14) bot.runtime.world.set(`${x},64,${z}`, "white_bed");
   failInTurn(bot.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);
   assert.match(detailOf(await storeShared(bot, [{ item: "cobblestone" }])), /^no free cell in the shared warehouse to put the chest on: take something out of its chests, or store at home \(leave "to" out\)/u);
+});
+
+// Goods an open trade owes stay out of the warehouse (plan 2026-12-26-collab-share-and-lend Task 3c): the warehouse keeps
+// only the spare, and the store's own line says what was kept.
+
+test("owed 5 of 8 carried: with no count 3 are stored and the kept line says 5 are owed; with a count of 2, 2 are stored and no kept line", async () => {
+  const noCount = shared([{ name: "oak_log", count: 8 }]);
+  const whole = await storeShared(noCount, [{ item: "oak_log" }], { owed: () => [owing("oak_log", 5)] });
+  assert.equal(whole.status, "done", detailOf(whole));
+  assert.deepEqual(calls(noCount.runtime, "use_container")[0]?.items, [{ item_name: "oak_log", count: 3 }]);
+  assert.match(detailOf(whole), /; kept 5 oak_log: you owe 5 oak_log to Ayla \(trade\): you can store 3$/u);
+  const counted = shared([{ name: "oak_log", count: 8 }]);
+  const two = await storeShared(counted, [{ item: "oak_log", count: 2 }], { owed: () => [owing("oak_log", 5)] });
+  assert.equal(two.status, "done", detailOf(two));
+  assert.deepEqual(calls(counted.runtime, "use_container")[0]?.items, [{ item_name: "oak_log", count: 2 }]);
+  assert.equal(detailOf(two).includes("kept"), false, detailOf(two));
+});
+
+test("an owed item not carried is named as not carried, not as kept: nothing stored, no walk", async () => {
+  const bot = shared([{ name: "dirt", count: 4 }]);
+  const result = await storeShared(bot, [{ item: "oak_log" }], { owed: () => [owing("oak_log", 5)] });
+  assert.deepEqual(result, { status: "failed", detail: "nothing stored; you carry no oak_log" });
+  assert.deepEqual(bot.runtime.submitted, [], "no walk, no deposit");
+});
+
+test("an owed chest is not placed in the warehouse: the chest carried for an open trade stays in the bag", async () => {
+  const bot = shared([{ name: "chest", count: 1, families: vanillaItemFamilies("chest") }, COBBLE(64)], []);
+  const result = await storeShared(bot, [{ item: "cobblestone" }], { owed: () => [owing("chest", 1)] });
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.deepEqual(calls(bot.runtime, "place_block"), []);
+  assert.match(detailOf(result), /^no chest in the shared warehouse took them and you carry none to spare \(no chest stands there\)/u);
+});
+
+test("two chests carried in one stack, one owed: the spare one is placed", async () => {
+  const bot = shared([{ name: "chest", count: 2, families: vanillaItemFamilies("chest") }, COBBLE(64)], []);
+  await storeShared(bot, [{ item: "cobblestone" }], { owed: () => [owing("chest", 1)] });
+  assert.deepEqual(calls(bot.runtime, "place_block").map((call) => call.block_name), ["chest"]);
+});
+
+test("owed all 8 carried: nothing stored, no walk, the kept line says store 0; the next store runs", async () => {
+  const bot = shared([{ name: "oak_log", count: 8 }, { name: "dirt", count: 4 }]);
+  const refused = await storeShared(bot, [{ item: "oak_log" }], { owed: () => [owing("oak_log", 8)] });
+  assert.deepEqual(refused, { status: "failed", detail: "nothing stored; kept 8 oak_log: you owe 8 oak_log to Ayla (trade): you can store 0" });
+  assert.deepEqual(bot.runtime.submitted, [], "no walk, no deposit");
+  const next = await storeShared(bot, [{ item: "dirt" }], { owed: () => [owing("oak_log", 8)] });
+  assert.equal(next.status, "done", detailOf(next));
+  assert.deepEqual(calls(bot.runtime, "use_container")[0]?.items, [{ item_name: "dirt", count: 4 }]);
+});
+
+test("two entries of one kind are judged together: owed 5 of 8 carried, entries 2 and 3: 3 stored in all, not 5", async () => {
+  const bot = shared([{ name: "oak_log", count: 8 }]);
+  const result = await storeShared(bot, [{ item: "oak_log", count: 2 }, { item: "oak_log", count: 3 }], { owed: () => [owing("oak_log", 5)] });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(calls(bot.runtime, "use_container")[0]?.items, [{ item_name: "oak_log", count: 3 }]);
+  assert.match(detailOf(result), /; kept 5 oak_log: you owe 5 oak_log to Ayla \(trade\): you can store 3$/u);
+});
+
+test("the owed count holds back a warehouse store with a requester (an order) as it does on the bot's own goal", async () => {
+  const own = await storeShared(shared([{ name: "oak_log", count: 8 }]), [{ item: "oak_log" }], { owed: () => [owing("oak_log", 5)] });
+  const order = shared([{ name: "oak_log", count: 8 }]);
+  const ordered = await storeShared(order, [{ item: "oak_log" }], { owed: () => [owing("oak_log", 5)], requester: "Finn" });
+  assert.equal(ordered.status, "done", detailOf(ordered));
+  assert.equal(detailOf(ordered), detailOf(own));
+  assert.deepEqual(calls(order.runtime, "use_container")[0]?.items, [{ item_name: "oak_log", count: 3 }]);
+});
+
+test("the same owed goods stored in the home go in whole: the home branch keeps its own chest as before", async () => {
+  const runtime = homeRuntime([{ name: "oak_log", count: 8 }]);
+  const result = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "oak_log" }] }), contextFor(runtime, { self: "Ayla", home: () => HOME, owed: () => [owing("oak_log", 5)] }));
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(calls(runtime, "use_container")[0]?.items, [{ item_name: "oak_log", count: 8 }]);
+  assert.equal(detailOf(result).includes("kept"), false, detailOf(result));
 });
