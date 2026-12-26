@@ -336,7 +336,6 @@ export interface WorkInput {
   readonly steps: readonly StepRecord[];
   /** A step of the order has made a farm, a pen or a house: its place is served, and the objective line no longer says it. */
   readonly built?: boolean;
-  readonly sites?: readonly Position[];
   /** Objectives set aside for this one, to resume afterwards. */
   readonly paused: readonly Objective[];
   /** Steps that failed lately for any of its objectives, most recent first: sent again once they run, after a second failure they are refused. */

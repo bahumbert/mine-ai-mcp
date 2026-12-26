@@ -20,9 +20,6 @@ import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.t
 import { ModelQueue } from "./model-queue.ts";
 import { personaSchema } from "./persona.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
-import { pickOwnObjective } from "./agent/own-objective.ts";
-import { setup } from "./agent/situation-fixtures.test.ts";
-import { newWork } from "./agent/work.ts";
 
 const signal = new AbortController().signal;
 
@@ -1525,89 +1522,6 @@ test("the steps-so-far rule no longer repeats the retry rule", async () => {
   const system = (action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " ");
   assert.ok(system.includes("- Read the steps so far: never repeat a step that changed nothing, or a drop that succeeded: try another way, drop something else, or give up. Skills find their own blocks and mobs: do not walk to look first."));
   assert.doesNotMatch(system, /failed the same way/u);
-});
-
-/** `homeSitesSql` rows of three surveyed sites, best first: their doors are (56 70 37), (-40 64 21) and (88 64 85). */
-const SITE_ROWS = [[3, 2, 70, 1, 0, 4, 5, 6], [-3, 1, 64, 1, 0, 4, 5, 6], [5, 5, 64, 1, 0, 4, 5, 6]];
-const TWO_SITES = "- House sites: x=56 y=70 z=37 (67 blocks south-east); x=-40 y=64 z=21 (45 blocks south-west).";
-/** Carried and fought with so that no basic caring need stands: a house is then what caring is about. */
-const KITTED = [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }, { name: "stone_axe", count: 1 }, { name: "bread", count: 10 }];
-
-type SitedAgent = ReturnType<typeof setup>["agent"];
-interface SitedSetup {
-  /** What it carries, with a stone sword in hand; absent: nothing carried, no weapon. */
-  readonly carried?: typeof KITTED;
-  readonly preferences?: NonNullable<Parameters<typeof testPersona>[0]>["preferences"];
-  /** Changes the agent before the goal is chosen, and between the goal and the step. */
-  readonly before?: (agent: SitedAgent) => void;
-  readonly arrange?: (agent: SitedAgent) => void;
-  /** Puts a player's building order above the own objective and asks for that one first. */
-  readonly order?: boolean;
-}
-
-/** A bot with no house takes its own objective for `purpose` among three surveyed sites, then is asked for a step. */
-async function workPrompts(purpose: string, { carried, preferences, before, arrange, order = false }: SitedSetup = {}) {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
-  const runtime = new FakeRuntime();
-  runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? SITE_ROWS : []);
-  const h = setup(clock, { persona: testPersona({ goal: "live well", preferences }) }, runtime);
-  if (carried !== undefined) runtime.snapshot = { ...runtime.snapshot, inventory: carried, combat: { melee: "stone_sword", bow: null, arrows: 0, shield: null } };
-  before?.(h.agent);
-  h.planner.reply({ objective: "make a place to live", for: purpose });
-  h.action.reply({ done: "that is done" }, { done: "that is done" });
-  h.chat.reply({ say: "" }, { say: "" });
-  await clock.settle(pickOwnObjective(h.agent["ownObjective"]), 10_000);
-  const own = h.stack.at(-1)!;
-  arrange?.(h.agent);
-  if (order) h.stack.push(newWork({ text: "build me a house", requester: "Steve", purpose: "building" }));
-  await clock.settle(h.agent["advance"](h.stack.at(-1)!), 10_000);
-  const prompt = () => h.action.requests.at(-1)?.at(-1)?.content ?? "";
-  const first = prompt();
-  assert.match(first, /Objective \(/u, "a work call was made");
-  const chosen = h.events.flatMap((event) => (event.kind === "objective" && event.event === "own" ? [event.purpose] : []));
-  if (!order) return { first, resumed: null, chosen };
-  await clock.settle(h.agent["advance"](own), 10_000);
-  return { first, resumed: prompt(), chosen };
-}
-
-const siteLine = (prompt: string): string | null => /^- House sites: .*$/mu.exec(prompt)?.[0] ?? null;
-
-test("an own building objective's work prompt lists the two sites the goal was chosen from", async () => {
-  const { first } = await workPrompts("building");
-  assert.match(first, /Objective \(your own goal\)/u);
-  assert.equal(siteLine(first), TWO_SITES, first);
-});
-
-test("an own caring objective gets the sites only when a house is the need shown and no basic need is shown with it", async () => {
-  const caring = async (setup: SitedSetup) => siteLine((await workPrompts("caring", setup)).first);
-  assert.equal(await caring({ carried: KITTED }), TWO_SITES);
-  assert.equal(await caring({}), null, "no weapon: a basic need is shown");
-  const no = { loves: [], likes: [], dislikes: [], hates: [] };
-  assert.equal(await caring({ carried: KITTED, preferences: { ...no, hates: ["caring"] } }), null, "the home need is under the show threshold");
-  const noTools = KITTED.filter(({ name }) => name !== "stone_pickaxe" && name !== "stone_axe");
-  assert.equal(await caring({ carried: noTools, preferences: { ...no, dislikes: ["caring"] } }), TWO_SITES, "the tools need is found but not shown");
-});
-
-test("no house sites in the work prompt of another kind of work, of a player's order, or once a house is had or begun; the paused objective keeps them", async () => {
-  // A farm is offered to a bot with no house only once it keeps one.
-  const keepsAFarm = (agent: SitedAgent) => agent["memory"].learnFarm({ crop: "wheat_seeds", size: 3, centre: { x: 200, y: 64, z: 200 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 }, dimension: "overworld" });
-  for (const purpose of ["farming", "mining"]) {
-    const { first, chosen } = await workPrompts(purpose, { carried: KITTED, before: keepsAFarm });
-    assert.deepEqual(chosen, [purpose]);
-    assert.equal(siteLine(first), null, purpose);
-  }
-  const ordered = await workPrompts("building", { order: true });
-  assert.match(ordered.first, /Objective \(asked by Steve\)/u);
-  assert.equal(siteLine(ordered.first), null, "a player's order");
-  assert.match(ordered.resumed ?? "", /Objective \(your own goal\)/u);
-  assert.equal(siteLine(ordered.resumed ?? ""), TWO_SITES, "the resumed objective");
-  const arrangements = {
-    "a home": (agent: SitedAgent) => agent["memory"].setHome({ name: "your home", door: { x: 0, y: 64, z: 0 }, facing: "north", dimension: "overworld", min: { x: -2, y: 63, z: 0 }, max: { x: 2, y: 68, z: 4 }, house: { size: "small", style: "medieval", door: { x: 0, y: 64, z: 0 }, facing: "north", materials: {} } }),
-    "a build stopped part way": (agent: SitedAgent) => {agent["memory"].building.unfinished = { kind: "small medieval house", template: "medieval-small", site: { door: { x: 40, y: 64, z: 0 }, facing: "north" }, part: 1, prepared: true }; },
-    "an own place with no home record": (agent: SitedAgent) =>agent["memory"].learnPlace({ name: "the small house you built", detail: "door 0 64 2 facing north", own: true }),
-  };
-  for (const [what, arrange] of Object.entries(arrangements)) assert.equal(siteLine((await workPrompts("building", { arrange })).first), null, what);
 });
 
 test("the work prompt lists improve_house only for a character that owns a temporary house (live 2026-10-10 run 9: chosen 3 times with none)", async () => {

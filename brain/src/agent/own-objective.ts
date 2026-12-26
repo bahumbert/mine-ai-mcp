@@ -1,7 +1,5 @@
 // Picks the character's own objective from its goal when no order or work is on the stack.
-import type { Activity } from "../activities.ts";
 import type { AgentOptions } from "../agent.ts";
-import type { WeightedNeed } from "../caring.ts";
 import type { LandSurvey } from "../land/survey.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { GoalInput } from "../mind.ts";
@@ -17,18 +15,6 @@ import { newWork, type Work } from "./work.ts";
 
 /** Chances of the likeliest activities kept in the brain log with each own objective. */
 const TOP_CHANCES = 5;
-/** Surveyed house sites told to the work of an objective that is to build one, best first. */
-const SITES_TOLD = 2;
-
-/**
- * Whether an own objective is about a house of its own: it builds, or it is for caring while the home need is shown and
- * no basic need (which would come first) stands with it. Read from the needs, never from the objective's words.
- */
-function buildsHouse(purpose: Activity | null, caring: readonly WeightedNeed[]): boolean {
-  if (purpose === "building") return true;
-  const shown = caring.filter((need) => need.shown);
-  return purpose === "caring" && shown.some((need) => need.kind === "home") && !shown.some((need) => need.basic);
-}
 
 /** What picking an own objective reads from the agent it belongs to. The getters are read at each use: the agent changes them. */
 export interface OwnObjectiveHost {
@@ -71,7 +57,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   const source = { memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log, owed: () => host.owed(), shutInFailed: (now: BotSnapshot) => host.shutInFailed(now), landSurvey: host.landSurvey, signal: host.runSignal() };
   // Read before the preparation: the normal house offer names no spot under another's claim.
   const claims = await host.memory.refreshClaims(snapshot);
-  const { caring, sites, ...prepared } = await prepareGoalInput(source, snapshot, persona, host.options.random ?? Math.random, host.draw(snapshot));
+  const { caring, ...prepared } = await prepareGoalInput(source, snapshot, persona, host.options.random ?? Math.random, host.draw(snapshot));
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {
@@ -88,9 +74,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   // An order that arrived while it was thinking comes first; its own idea is dropped, it will think again.
   if (host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
-  const work = newWork({ text, requester: null, purpose });
-  work.sites = buildsHouse(purpose, caring) ? sites.slice(0, SITES_TOLD) : [];
-  host.stack.push(work);
+  host.stack.push(newWork({ text, requester: null, purpose }));
   host.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities: prepared.opportunities, time: prepared.time, purpose, drawn: prepared.drawn, chances: prepared.chances.slice(0, TOP_CHANCES), eligible: prepared.chances.map(({ activity }) => activity), multipliers: persona.settings.feelingMultipliers, caring: caring.map(({ kind, weighted, shown, item }) => ({ kind, weighted: weighted > Number.MAX_VALUE / 100 ? weighted : Math.round(weighted * 100) / 100, shown, ...(item === undefined ? {} : { item }) })) });
   host.journalState(null);
   return true;

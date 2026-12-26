@@ -4,7 +4,7 @@ import { basicsMissing, caringWeight, type WeightedNeed } from "../caring.ts";
 import type { GoalInput } from "../mind.ts";
 import { personaSkills, type Persona } from "../persona.ts";
 import { freeInventory } from "../relations/items.ts";
-import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
 import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts";
 import { houseMaterials, houseTradeNeeds, type DrawPull } from "./house-trade-needs.ts";
 import { caringFor, opportunitiesFor, type OpportunitySource } from "./house-opportunities.ts";
@@ -27,10 +27,9 @@ export function drawPull(source: OpportunitySource, snapshot: BotSnapshot, perso
  * Prepare the goal's activity choices and hints from one set of house facts. `trade` is the agent's own draw (trading
  * is drawn only when a partner can be asked, and the opportunities know what a trade could do); the number of caring
  * needs is told to it, and, when it can name an acquaintance, the house's materials worth a trade. Without it the draw is
- * the plain one, with no trading facts. `caring` and `sites` (the surveyed house doors) are for the objective it leads to,
- * not for the goal prompt.
+ * the plain one, with no trading facts.
  */
-export async function prepareGoalInput(source: OpportunitySource, snapshot: BotSnapshot, persona: Persona, random: () => number, trade?: GoalTrade): Promise<Pick<GoalInput, "opportunities" | "time" | "drawn" | "chances" | "basics" | "farmOffered"> & { readonly caring: readonly WeightedNeed[]; readonly sites: readonly Position[] }> {
+export async function prepareGoalInput(source: OpportunitySource, snapshot: BotSnapshot, persona: Persona, random: () => number, trade?: GoalTrade): Promise<Pick<GoalInput, "opportunities" | "time" | "drawn" | "chances" | "basics" | "farmOffered"> & { readonly caring: readonly WeightedNeed[] }> {
   // No work stands yet: what is kept back is what she needs whatever she does next. What her trades owe is taken off the
   // bag before it is counted (`caringFor`), so it is not taken off again here.
   const shutIn = { boldness: persona.boldness, reserved: (current: BotSnapshot) => reservedKinds(current, { memory: source.memory, persona }) };
@@ -45,5 +44,5 @@ export async function prepareGoalInput(source: OpportunitySource, snapshot: BotS
   const farmOffered = source.memory.farmOffered();
   const chances = own?.chances ?? activityChances(availableActivities(personaSkills(persona, farmOffered), snapshot, [], caring.needs.length), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   const drawn = own?.drawn ?? drawTwo(chances, random);
-  return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, own?.trading), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered, sites: caring.sites };
+  return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, own?.trading), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered };
 }

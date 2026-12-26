@@ -82,8 +82,8 @@ async function carriedPen(source: OpportunitySource, snapshot: BotSnapshot): Pro
   }
 }
 
-/** The caring needs, weighted by the persona's feeling, the house facts read once for the hints, and the doors of the sites surveyed for them (best first). */
-export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts; readonly carriedPen: CarriedPen; readonly sites: readonly Position[] }> {
+/** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
+export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts; readonly carriedPen: CarriedPen }> {
   const { memory } = source;
   await memory.refreshHome(source.runtime, snapshot, monotonicNow());
   await refreshPen(memory, source.runtime, snapshot, source.log);
@@ -118,7 +118,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const bed = await bedFor(source, snapshot);
   const chest = await chestFor(source, snapshot);
   const pen = await carriedPen(source, snapshot);
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed }, weight), houseFacts, carriedPen: pen, sites: homeRead.sites.map((site) => site.door) };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed }, weight), houseFacts, carriedPen: pen };
 }
 
 /** The bag less what trades are owed (`freeInventory`). */

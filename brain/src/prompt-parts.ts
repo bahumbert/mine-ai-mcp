@@ -20,7 +20,7 @@ import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } 
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { isOwnPlot } from "../../src/world/protected-regions.ts";
-import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
 
@@ -483,12 +483,6 @@ function roomPart(room: string | undefined): PromptPart[] {
   return [{ key: "room", render: (level: number) => (level === 0 ? `- Room: ${room}.` : ""), maxLevel: 1, before: "\n" }];
 }
 
-/** The house sites an own house objective was chosen from, each with its way from where the bot stands now; "" with none. */
-export function houseSitesLine(sites: readonly Position[], from: BotSnapshot["position"]): string {
-  const told = sites.map((site) => `x=${site.x} y=${site.y} z=${site.z} (${describeWay(from, site)})`);
-  return told.length === 0 ? "" : `- House sites: ${told.join("; ")}.`;
-}
-
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
@@ -499,7 +493,6 @@ export function workParts(input: WorkInput): PromptPart[] {
   return [
     ...situation.slice(0, afterPlaces),
     ...roomPart(input.room),
-    fixedPart("sites", houseSitesLine(input.sites ?? [], input.snapshot.position)),
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
     penPart(input),

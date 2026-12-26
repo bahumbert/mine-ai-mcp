@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { farmPromptFacts, goalP50, orderCheckWorst, ownCheckWorst, workP50 } from "./prompt-fixtures.ts";
-import type { WorkInput } from "./mind.ts";
+import { farmPromptFacts, goalP50, orderCheckWorst, ownCheckWorst } from "./prompt-fixtures.ts";
 import { opportunityLine } from "./opportunities.ts";
-import { goalParts, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
-import { personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { goalParts, SHRINK_ORDER } from "./prompt-parts.ts";
+import { personaPrompt } from "./llm-mind.ts";
 import { ORDER_CHECK_RULES, OWN_GOAL_CHECK_RULES, orderCheckParts, orderCheckSystemPrompt } from "./order-end-check.ts";
 import { HINTS } from "./prompt-budget.ts";
 import {
@@ -31,25 +30,6 @@ test("the order check's worst case fits its budget at level 0, and one token les
   assert.deepEqual(fitted(PROMPT_BUDGET.check).shrunk, []);
   assert.equal(fitted(PROMPT_BUDGET.check).overBudget, false);
   assert.deepEqual(fitted(PROMPT_BUDGET.check - 1).shrunk, ["steps: older details cut to 160 characters"]);
-});
-
-/** The work rule's "steps so far" bullet before the house sites line (plan 2026-12-26-l7-talk-cost Task 3): what it cut pays for the line. */
-const LONGER_STEPS_RULE = `- Read the steps so far: never repeat a step that changed nothing (same place, same
-  inventory); try another way, or give up. A drop that succeeded is not repeated: if the inventory fills again, drop
-  something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
-  to look for things first.
-`;
-
-test("an own objective's work prompt with no home and two far house sites is no longer than it was before them", () => {
-  const base = workP50();
-  const input: WorkInput = { ...base, objective: { text: "build a small house next to the river", requester: null, purpose: "building" }, snapshot: { ...base.snapshot, position: { x: -1134, y: 64, z: -5578 } } };
-  const sites = [{ x: -1234, y: -60, z: -5678 }, { x: -1034, y: -60, z: -5678 }];
-  const system = workSystemPrompt(input.persona, false);
-  const user = (value: WorkInput): string => fitPrompt(system, workParts(value), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, DEFAULT_CHARS_PER_TOKEN).text;
-  const added = user({ ...input, sites }).length - user(input).length;
-  assert.ok(user({ ...input, sites }).includes("- House sites: x=-1234 y=-60 z=-5678 (141 blocks north-west); x=-1034 y=-60 z=-5678 (141 blocks north-east)."), user({ ...input, sites }));
-  const rule = system.slice(system.indexOf("- Read the steps so far"), system.indexOf("- When the last result"));
-  assert.ok(added <= LONGER_STEPS_RULE.length - rule.length, `the line adds ${added} characters, the shorter rule saves ${LONGER_STEPS_RULE.length - rule.length}`);
 });
 
 test("an own goal's check worst case fits its budget with nothing shrunk, and its rules are no longer than the order's", () => {
