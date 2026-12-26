@@ -35,7 +35,7 @@ export interface OpportunitySource {
   readonly self: string;
   readonly log: (line: string) => void;
   /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), and the haul note; absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; haulNote?(): HaulNote | null } | null;
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; haulNote?(): HaulNote | null } | null;
 }
 
 /** The door of the old house while a moved home still leaves land of it in this dimension, so that `move_things` has something to do; else undefined. */

@@ -106,3 +106,14 @@ export function drawTwo(chances: readonly ActivityChance[], random: () => number
   const rest = open.filter((entry) => entry !== first);
   return rest.length === 0 ? [first.activity] : [first.activity, pick(rest, random()).activity];
 }
+
+/**
+ * The agreed activity (a pending move's work the bot has agreed to) takes the second place of the draw, as trading does
+ * (plan 2026-12-23-collab-s1-move-in-ref Task 9l): not when none is agreed, when it is not among the `chances`, or when
+ * it is drawn already. The first place stays the character's own feeling. A trade to make takes the second place over it
+ * after this (`withTrading`, `trade-work.ts`).
+ */
+export function withAgreed(drawn: readonly Activity[], chances: readonly ActivityChance[], agreed: Activity | null): Activity[] {
+  if (agreed === null || !chances.some((entry) => entry.activity === agreed) || drawn.includes(agreed)) return [...drawn];
+  return drawn[0] === undefined ? [agreed] : [drawn[0], agreed];
+}

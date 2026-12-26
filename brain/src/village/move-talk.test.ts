@@ -83,7 +83,7 @@ for (const [rating, hint] of [[59.6, "You feel like accepting: you count Ayla a 
 test("a proposal that names no mover moves the side with less, stated by the facts line", () => {
   const { world, ayla, dirk } = friends({ ayla: { plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] } });
   const facts = ayla.controller.talk.chatInput("Dirk", ayla.snapshot())!.facts;
-  assert.match(facts, /By default the one with less moves: Dirk\./u);
+  assert.match(facts, /By default Dirk would move to your land\./u);
   ayla.controller.talk.speaking(talk({ action: "propose" }), "Dirk", undefined, ayla.snapshot());
   assert.equal(world.board.offerBetween("Ayla", "Dirk")?.mover, "partner");
   assert.equal(dirk.controller.talk.chatInput("Ayla", dirk.snapshot())?.mover, "me");
@@ -233,7 +233,7 @@ test("an open offer's facts name the same mover as the offer, from the proposer'
   assert.equal(world.board.offerBetween("Ayla", "Dirk")?.mover, "proposer");
   const seen = dirk.controller.talk.chatInput("Ayla", dirk.snapshot());
   assert.equal(seen?.mover, "them");
-  assert.match(seen!.facts, /By default the one with less moves: Ayla\./u);
+  assert.match(seen!.facts, /By default Ayla would move to your land\./u);
 });
 
 test("a proposer with no home is as far as it stands, and no distance is told when it is not known", () => {

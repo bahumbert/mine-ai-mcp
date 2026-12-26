@@ -1,5 +1,5 @@
 // Gather the facts shared by the activity draw, goal prompt and objective journal.
-import { activityChances, availableActivities, drawTwo } from "../activity-draw.ts";
+import { activityChances, availableActivities, drawTwo, withAgreed } from "../activity-draw.ts";
 import { basicsMissing, caringWeight, type WeightedNeed } from "../caring.ts";
 import type { GoalInput } from "../mind.ts";
 import { personaSkills, type Persona } from "../persona.ts";
@@ -21,6 +21,6 @@ export async function prepareGoalInput(source: OpportunitySource, snapshot: BotS
   const spent = new Map(minutesForDraw(hour).map(({ activity, minutes }) => [activity, minutes]));
   const farmOffered = source.memory.farmOffered();
   const chances = own?.chances ?? activityChances(availableActivities(personaSkills(persona, farmOffered), snapshot, [], caring.needs.length), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
-  const drawn = own?.drawn ?? drawTwo(chances, random, source.village?.coveredWork(snapshot));
+  const drawn = own?.drawn ?? withAgreed(drawTwo(chances, random, source.village?.coveredWork(snapshot)), chances, source.village?.agreedWork(snapshot) ?? null);
   return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, own?.trading, personaSkills(persona, farmOffered).includes("wall")), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered };
 }

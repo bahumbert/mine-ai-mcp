@@ -31,6 +31,8 @@ export interface Opportunity {
   readonly text: string;
   /** A shown caring need: never dropped when the prompt budget shrinks the hint list. */
   readonly pressing?: boolean;
+  /** What she agreed with a friend and has not done yet: the goal tier may pick it whatever she feels like now. */
+  readonly agreed?: boolean;
 }
 
 /** A material a house of her own still needs, and the work that gets it (as `get_items` would). */
@@ -117,11 +119,11 @@ export function villageOfferHint(partner: string): string {
 
 /** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */
 export function villageMoveHint(partner: string): string {
-  return `move beside "${partner}" as you agreed: build your house next to their land`;
+  return `move beside "${partner}" as you agreed: build your house next to their land. You are the one who moves and "${partner}" stays: what you agreed is not done until your house stands there`;
 }
 
 /** The pressing hint once the mover's house stands unsigned: the move is done when its claim is written (spec D4, D5). */
-function villageSignHint(partner: string): string {
+export function villageSignHint(partner: string): string {
   return `your house beside "${partner}" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`;
 }
 
@@ -138,8 +140,9 @@ function villageHints(facts: OpportunityFacts): Opportunity[] {
   const village = facts.village;
   if (village?.pending?.role === "mover") {
     const { partner, built } = village.pending;
-    if (built === true) return [{ activities: ["building"], text: villageSignHint(partner) }];
-    return [{ activities: ["building"], text: village.claim === undefined ? villageMoveHint(partner) : villageClaimMoveHint(partner, village.claim) }];
+    if (built === true) return [{ activities: ["building"], text: villageSignHint(partner), agreed: true }];
+    if (village.claim === undefined) return [{ activities: ["building"], text: villageMoveHint(partner), agreed: true }];
+    return [{ activities: ["building"], text: villageClaimMoveHint(partner, village.claim), agreed: true }];
   }
   if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
   return [];
@@ -365,5 +368,6 @@ export function describeOpportunities(opportunities: readonly Opportunity[]): st
 
 /** One hint as the goal tier reads it, `- (farming) ...`; the prompt budget counts its characters from here too. */
 export function opportunityLine(opportunity: Opportunity): string {
-  return `- (${opportunity.activities.map(describeActivity).join(", ")}) ${opportunity.text}`;
+  const kinds = [...opportunity.activities.map(describeActivity), ...(opportunity.agreed === true ? ["agreed"] : [])];
+  return `- (${kinds.join(", ")}) ${opportunity.text}`;
 }

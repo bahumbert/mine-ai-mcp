@@ -343,7 +343,7 @@ test("caringFor finds the old house's need only with a moved home, a noted old d
     memory.home = home;
     memory.areas.push(plotRow(1, "home", OLD_DOOR, persona.username), { ...plotRow(2, "home", NEW_DOOR, persona.username), landId: 2 });
     const note: HaulNote | null = oldDoor === undefined ? null : { kind: "haul", oldDoor, carried: [], released: { doors: [], centres: [] } };
-    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), haulNote: () => note };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, haulNote: () => note };
     const snapshot = { ...snapshotWith([]), dimension };
     const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: persona.username, village }, snapshot, 1);
     return needs.some((entry) => entry.kind === "old_home");
@@ -372,7 +372,7 @@ test("caringFor names what the known chests of the old land held, each chest onc
     if (broken) runtime.knownContainers = async () => { throw new Error("database is locked"); };
     prepare(runtime);
     const note: HaulNote = { kind: "haul", oldDoor: OLD_DOOR, carried: [], released: { doors: [], centres: [] } };
-    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), haulNote: () => note };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, haulNote: () => note };
     const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username, village }, snapshotWith([]), 1);
     return { text: needs.find((entry) => entry.kind === "old_home")?.text, lines };
   };
@@ -411,7 +411,7 @@ test("a persona without move_things is not told of the old house's need (plan 20
     memory.home = { ...homeAt(NEW_DOOR), moved: true };
     memory.areas.push(plotRow(1, "home", OLD_DOOR, persona.username), { ...plotRow(2, "home", NEW_DOOR, persona.username), landId: 2 });
     const note: HaulNote = { kind: "haul", oldDoor: OLD_DOOR, carried: [], released: { doors: [], centres: [] } };
-    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), haulNote: () => note };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, haulNote: () => note };
     const { caring } = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username, village }, snapshotWith([]), persona, () => 0.5);
     return caring.some((entry) => entry.kind === "old_home");
   };

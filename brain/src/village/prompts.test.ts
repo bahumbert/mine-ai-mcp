@@ -6,12 +6,12 @@ import type { ChatInput } from "../mind.ts";
 import { fitPrompt } from "../prompt-budget.ts";
 import { chatP50 } from "../prompt-fixtures.ts";
 import { testPersona } from "../testing-model.ts";
-import { acceptHint, answerInstructions, claimAskedText,claimLostFact, claimPassedFact, claimRefusedText, CLAIM_STILL_OPEN_TEXT, helpReplyFields, MEMBERS_VOTING_TEXT, needLine, NOBODY_TO_ASK_TEXT, openOfferLine, parseVillage, refusedFact, villageFactsText, villageInstructions, villageOfferBlock, villageReplyFields, villageSizeFact, voteBlock, voteClashText, voteReplyFields, votesFirstFact, votingFact } from "./prompts.ts";
+import { acceptHint, answerInstructions, claimAskedText,claimLostFact, claimPassedFact, claimRefusedText, CLAIM_STILL_OPEN_TEXT, helpReplyFields, MEMBERS_VOTING_TEXT, needLine, NOBODY_TO_ASK_TEXT, openingVillageInstructions, openOfferLine, parseVillage, refusedFact, villageFactsText, villageInstructions, villageOfferBlock, villageReplyFields, villageSizeFact, voteBlock, voteClashText, voteReplyFields, votesFirstFact, votingFact } from "./prompts.ts";
 
 const PROPOSER = "Ayla_the_builder";
 const NEED: NonNullable<ChatInput["need"]> = { from: "Theo", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 1 };
 const NEED_LINE = `"Theo" asks you for 64 spruce_log (woodcutting: they hate it, you love it). You hold 1 such request. Say in "help": "yes" or "no".`;
-const FACTS = "Living together with Ayla_the_builder: their land: home (a temporary house), 2 farms, 2 pens, 1000 blocks away. Yours: no home, 0 farms, 0 pens. By default the one with less moves: you. Members share farms; each keeps its own house.";
+const FACTS = "Living together with Ayla_the_builder: their land: home (a temporary house), 2 farms, 2 pens, 1000 blocks away. Yours: no home, 0 farms, 0 pens. By default you would move to Ayla_the_builder's land. Members share farms; each keeps its own house.";
 
 /** The chat user message as its parts render it (no budget cut). */
 function chatText(input: ChatInput): string {
@@ -31,16 +31,21 @@ test("the enemy line of a 16-character name is the 68 characters of the offer's 
   assert.equal(acceptHint("enemy", PROPOSER)?.length, 68);
 });
 
-test("the open-offer line names the proposer, who moves as the asked bot sees it, and the two answers", () => {
-  assert.equal(openOfferLine("Dirk", "me"), `Dirk proposed living together, you would move: answer with "village" "accept" or "refuse".`);
-  assert.equal(openOfferLine("Dirk", "them"), `Dirk proposed living together, they would move: answer with "village" "accept" or "refuse".`);
+test("the open-offer line names the proposer, who moves and who stays as the asked bot sees it, and the two answers", () => {
+  assert.equal(openOfferLine("Dirk", "me"), `Dirk proposed living together: you would move, Dirk stays: answer with "village" "accept" or "refuse".`);
+  assert.equal(openOfferLine("Dirk", "them"), `Dirk proposed living together: Dirk would move, you stay: answer with "village" "accept" or "refuse".`);
+});
+
+// Planted mutant: "you would build and move" in openOfferLine turns this red (quoted in the report).
+test("the open-offer line says nothing of building: a free house may stand, and then nothing is built", () => {
+  assert.doesNotMatch(openOfferLine("Dirk", "me") + openOfferLine("Dirk", "them"), /build/u);
 });
 
 test("the facts line gives both lands, the distance and the default mover", () => {
   assert.equal(villageFactsText(PROPOSER, { home: "temporary", farms: 2, pens: 2 }, { home: "none", farms: 0, pens: 0 }, 1000, "me"), FACTS);
   assert.equal(
     villageFactsText(PROPOSER, { home: "real", farms: 2, pens: 0 }, { home: "none", farms: 0, pens: 0 }, 40, "them"),
-    "Living together with Ayla_the_builder: their land: home, 2 farms, 0 pens, 40 blocks away. Yours: no home, 0 farms, 0 pens. By default the one with less moves: Ayla_the_builder. Members share farms; each keeps its own house.",
+    "Living together with Ayla_the_builder: their land: home, 2 farms, 0 pens, 40 blocks away. Yours: no home, 0 farms, 0 pens. By default Ayla_the_builder would move to your land. Members share farms; each keeps its own house.",
   );
 });
 
@@ -64,10 +69,11 @@ test("a village decision is read only when the chat input shows the village fiel
 test("the village field's instructions place it before \"say\", with null as the answer to nothing, the four actions, the mover, and \"say\" asking a proposal", () => {
   const text = villageInstructions();
   assert.equal(text.split("\n").length, 1);
-  assert.match(text, /^- "village" \(before "say"\): null, unless your line /u);
-  assert.match(text, /"action": "propose" \| "accept" \| "refuse" \| "cancel"/u);
-  assert.match(text, /"mover": "me" \| "them"/u);
-  assert.match(text, /With "propose", "say" asks them to live together, in your own words\.$/u);
+  assert.equal(text, `- "village" (before "say"): null, unless it proposes living together, answers an open offer, or cancels a move: then {"action": "propose" | "accept" | "refuse" | "cancel", "mover": "me" | "them"}. "mover" is who moves to the other's land; left out, as "By default" says. A proposal's "say" asks exactly that, in your own words.`);
+});
+
+test("the opening's village bullet says who moves to the other's land, the same way, and that \"say\" asks for exactly that", () => {
+  assert.equal(openingVillageInstructions(), `- "village": null, or {"action": "propose", "mover": "me" | "them"} when your line asks them to live together; "mover" is who moves to the other's land: "me" you, "them" they; left out, as "By default" says. With it, "say" asks for exactly that, in your own words.`);
 });
 
 test("the hint stands on the line right under the open-offer line, and no hint line is shown when it is unset", () => {

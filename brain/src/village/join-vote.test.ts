@@ -359,7 +359,7 @@ test("a named mover that is the member is refused: nothing is posted", async () 
 test("a newcomer with more plots than the member still moves", async () => {
   const { world, ayla } = land();
   ayla.memory.areas.push(plotRow(970, "farm", { x: 0, y: 64, z: 17 }, "Ayla"), plotRow(971, "farm", { x: 0, y: 64, z: 34 }, "Ayla"));
-  assert.match(ayla.controller.talk.chatInput("Hana", ayla.snapshot())!.facts, /By default the one with less moves: you\./u);
+  assert.match(ayla.controller.talk.chatInput("Hana", ayla.snapshot())!.facts, /By default you would move to Hana's land\./u);
   await propose(ayla);
   assert.equal(offerBetween(world)?.mover, "proposer");
 });

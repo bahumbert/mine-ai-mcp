@@ -21,7 +21,7 @@ import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
 import type { WallRun } from "./village/wall-read.ts";
 import { acceptHint, answerInstructions, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
-import { findOpportunities } from "./opportunities.ts";
+import { findOpportunities, villageClaimMoveHint, villageMoveHint, villageSignHint } from "./opportunities.ts";
 import { offerText, openNeedText } from "./village/help-notice.ts";
 import type { Need } from "./village/need.ts";
 import { testPersona } from "./testing-model.ts";
@@ -368,6 +368,34 @@ test("the goal worst with 200 claims on one chain of shared land fits the goal r
   const clauses = assertLivesWithWhole(fitted.text);
   assert.equal(clauses, 6, "the fitted goal worst keeps 6 lives-with clauses (the suffix is in the prompt, and each stays whole)");
   console.log(`goal worst with 200 claims on shared land: ${fitted.estimated}/${room("goal")}, ${clauses} lives-with clauses`);
+});
+
+// Planted mutant for this test (and the 9j test it replaces): a villageMoveHint grown by 2000 characters (quoted in the report).
+test("the goal worst with the agreed move's hint, marked agreed, and the agreed sentence fits the goal room, the hint whole (plan 2026-12-23-collab-s1-move-in Task 9k, commit B)", () => {
+  const worst = goalWorst();
+  const text = villageMoveHint("Bartholomew_Zedd");
+  const input = { ...worst, opportunities: [{ activities: ["building"] as const, pressing: true, agreed: true, text }, ...worst.opportunities] };
+  const system = goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES, true, true);
+  const fitted = fitPrompt(system, goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.ok(fitted.text.includes(text), "the move hint is whole");
+  assert.ok(fitted.text.includes(`- (building, agreed) ${text}`), "the move line is marked agreed in the fitted prompt");
+  assert.ok(system.includes("Things marked agreed are what you agreed with someone and have not done yet: you may pick one whatever you feel like now."), "the agreed sentence is whole in the system prompt the fit is measured with");
+  console.log(`goal worst with the agreed move and its sentence: ${fitted.estimated}/${room("goal")}`);
+});
+
+test("the goal worst with the longest of the three agreed lines of a pending mover (move, claim, sign), a 16-character partner and a door at the world's edge, fits the goal room, the line whole and marked (plan 2026-12-23-collab-s1-move-in-ref Task 9k, commit C)", () => {
+  const worst = goalWorst();
+  const partner = "Bartholomew_Zedd";
+  const door = { x: -29999984, y: 320, z: -29999984 };
+  const lines = [villageMoveHint(partner), villageClaimMoveHint(partner, door), villageSignHint(partner)];
+  const text = lines.reduce((longest, line) => (line.length > longest.length ? line : longest));
+  const input = { ...worst, opportunities: [{ activities: ["building"] as const, pressing: true, agreed: true, text }, ...worst.opportunities] };
+  const system = goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES, true, true);
+  const fitted = fitPrompt(system, goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.ok(fitted.text.includes(`- (building, agreed) ${text}`), "the longest agreed line is whole and marked in the fitted prompt");
+  console.log(`goal worst with the longest agreed line (${text.length} characters): ${fitted.estimated}/${room("goal")}`);
 });
 
 test("the chat worst with 200 claims on one chain of shared land fits the chat room, and every lives-with clause stays whole (plan 2026-12-23-collab-s4-votes Task 7)", () => {
@@ -767,7 +795,7 @@ function rawChat(input: ChatInput, tradeOn: boolean, villageOn: boolean): number
   return fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, tradeOn, villageOn), chatParts(input, true), [], Number.POSITIVE_INFINITY, 3.4).estimated;
 }
 
-// Spec D5 estimated +210; the measured bullet of plan 2026-12-23-collab-s1-move-in Task 5h and its example key make it 236.
+// Spec D5 estimated +210; the measured bullet of plan 2026-12-23-collab-s1-move-in Task 5h and its example key made it 236, and the cut wording of Task 9j made it 239; the facts line of Task 9k (plan 2026-12-23-collab-s1-move-in Task 9k) makes it 237.
 test("the village text adds at most 240 tokens to the longest chat prompt, with trade on or off (spec D5, plan Task 5h)", () => {
   const proposer = "Ayla_the_builder";
   const facts = villageFactsText(proposer, { home: "temporary", farms: 9, pens: 9 }, { home: "temporary", farms: 9, pens: 9 }, 99_999, "them");

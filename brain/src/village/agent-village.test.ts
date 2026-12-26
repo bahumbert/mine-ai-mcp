@@ -117,7 +117,7 @@ for (const action of ["accept", "refuse"] as const) {
       dirk.runtime.inbox.push(offer);
       await ends(action, ayla, dirk);
       assert.match(prompt(dirk, 0), /You do not feel like accepting: /u);
-      assert.match(prompt(dirk, 0), /Ayla proposed living together, they would move/u);
+      assert.match(prompt(dirk, 0), /Ayla proposed living together: Ayla would move, you stay/u);
       assert.match(prompt(dirk, 0), /their land: home, 1 farms, 0 pens/u, "the proposer's land is read from its card");
       const after = board.cardOf("Ayla", "Dirk");
       if (action === "accept" || route !== "ignore") assert.notEqual(after, before, "an accept or a sent line tells Ayla Dirk's card anew");
@@ -463,6 +463,40 @@ for (const [note, hint] of [["offer", /"Dirk", your best friend, does not live w
     else assert.match(asked, hint);
   });
 }
+
+test("the agreed move's work takes the second place of the goal's own draw: a mover that loves farming and hates building is told farming, or else building", async (t) => {
+  const board = newBoard();
+  board.join("Dirk", { bestFriend: () => "Ayla" });
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Dirk", position: { x: 3, y: 64, z: 3 } }] };
+  runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+  runtime.notes.push(memoryNote({ kind: "home", home: homeAt(AYLA_DOOR) }), memoryNote({ kind: "relation", relation: newRelation("Dirk", Date.now(), 70) }));
+  runtime.notes.push(memoryNote({ kind: "village", pending: { partner: "Dirk", role: "mover", door: DIRK_DOOR, at: new Date().toISOString() }, refusedBy: null }));
+  const persona = { goal: "Make a good life here.", settings: testPersona().settings, preferences: { loves: ["farming" as const], likes: ["mining" as const], dislikes: [], hates: ["building" as const] } };
+  const { planner } = journaledAgent(t, runtime, persona, { otherAgents: others("Dirk"), villageBoard: board, random: () => 0 });
+  planner.reply({ objective: "rest a while" });
+  await until(() => planner.requests.length >= 1);
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like farming, or else building\./u);
+});
+
+test("an agreed move's work takes the second place after trading: with a need to trade and a partner in reach the draw is farming, or else trading, not building (plan 2026-12-23-collab-s1-move-in-ref Task 9l, trade case)", async (t) => {
+  const board = newBoard();
+  board.join("Dirk", { bestFriend: () => "Ayla" });
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Dirk", position: { x: 3, y: 64, z: 3 } }] };
+  runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+  runtime.notes.push(memoryNote({ kind: "home", home: homeAt(AYLA_DOOR) }), memoryNote({ kind: "relation", relation: newRelation("Dirk", Date.now(), 70) }));
+  runtime.notes.push(memoryNote({ kind: "village", pending: { partner: "Dirk", role: "mover", door: DIRK_DOOR, at: new Date().toISOString() }, refusedBy: null }));
+  const persona = { goal: "Make a good life here.", settings: testPersona().settings, preferences: { loves: ["farming" as const], likes: ["mining" as const], dislikes: [], hates: ["building" as const] } };
+  // Trading is drawn only with a partner (a talk controller makes one count) and something to give (10 bread).
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }] };
+  const conversations = { budget: new ConversationBudget(2), modelFree: () => true };
+  const { agent, planner } = journaledAgent(t, runtime, persona, { conversations, otherAgents: others("Dirk"), villageBoard: board, random: () => 0 });
+  (agent as unknown as { asks: TradeAsks }).asks.needs.set(["iron_ingot"], monotonicNow());
+  planner.reply({ objective: "rest a while" });
+  await until(() => planner.requests.length >= 1);
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like farming, or else trading items with someone\./u);
+});
 
 test("the goal pick puts the bot's caring needs on the card its member is told", async (t) => {
   const board = newBoard();

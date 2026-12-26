@@ -45,7 +45,7 @@ test("the goal's own draw leaves out the work a partner covers, and its chances 
   const source = { memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username };
   // The highest number draws the least likely activity first: woodcutting, the only hated one.
   const draw = (covered: readonly Activity[]) => prepareGoalInput(
-    { ...source, village: { opportunityFacts: () => undefined, coveredWork: () => new Set(covered) } }, snapshotWith([]), persona, () => 0.999999);
+    { ...source, village: { opportunityFacts: () => undefined, coveredWork: () => new Set(covered), agreedWork: () => null } }, snapshotWith([]), persona, () => 0.999999);
   assert.equal((await draw([])).drawn[0], "woodcutting", "nothing covered: it is drawn");
   const covered = await draw(["woodcutting"]);
   assert.ok(!covered.drawn.includes("woodcutting"), covered.drawn.join());
@@ -116,5 +116,23 @@ test("an order that arrives as the wait for the next goal call ends does not use
   await agent.handle(say("Steve", "mine stone"));
   await until(() => action.requests.length === 2);
   assert.match(action.requests[1]?.[1]?.content ?? "", /Objective \(your own goal\): "rest a while"/u, "the goal's step came right after the order, not 10 s later");
+});
+
+test("an agreed move's work takes the second place of the plain draw, the pending move of the village being the agreement", async () => {
+  const runtime = new FakeRuntime();
+  const persona = testPersona({ preferences: { loves: ["farming"], likes: ["mining"], dislikes: [], hates: ["building"] } });
+  const log = () => {};
+  const memory = new AgentMemory({ runtime, persona, log }, new Body(runtime, log, INSTANT_TYPING));
+  const source = { memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username };
+  // The partner is in the game, so a pending move of this bot gives its agreed work; without the move there is none.
+  const snapshot = { ...snapshotWith([]), players: [{ username: "Ayla", position: { x: 3, y: 64, z: 3 } }] };
+  const draw = (agreed: boolean) => prepareGoalInput({ ...source, village: {
+    opportunityFacts: () => (agreed ? { pending: { partner: "Ayla", role: "mover" as const } } : undefined),
+    coveredWork: () => new Set<never>(),
+    agreedWork: () => (agreed ? "building" : null),
+  } }, snapshot, persona, () => 0);
+  const plain = await draw(false);
+  assert.ok(!plain.drawn.includes("building"), `the plain draw never has the hated building: ${plain.drawn.join()}`);
+  assert.deepEqual((await draw(true)).drawn, [plain.drawn[0], "building"]);
 });
 

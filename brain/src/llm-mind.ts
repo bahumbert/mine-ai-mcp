@@ -300,7 +300,7 @@ export class LlmMind implements Mind {
     let sentBack = false;
     // In our own order, not the chances': the list says what exists, the draw says what is likely.
     const available = ACTIVITIES.filter((activity) => input.chances.some((entry) => entry.activity === activity));
-    return this.ask("goal", this.models.planner, goalSystemPrompt(input.persona, available, input.farmOffered !== false), goalParts(input), signal, (json) => {
+    return this.ask("goal", this.models.planner, goalSystemPrompt(input.persona, available, input.farmOffered !== false, input.opportunities.some((opportunity) => opportunity.agreed === true)), goalParts(input), signal, (json) => {
       const { objective, for: purpose } = goalReplySchema.parse(json);
       const failed = input.lastFailed;
       if (failed !== undefined && failed !== null && !sentBack && sameWords(objective, failed.objective)) {
@@ -569,14 +569,14 @@ or {"give_up": "<why>"}.`;
 }
 
 /** The goal tier (ADR-011): the next concrete objective towards the character's own goal. */
-export function goalSystemPrompt(persona: Persona, available: readonly Activity[], farmOffered = true): string {
+export function goalSystemPrompt(persona: Persona, available: readonly Activity[], farmOffered = true, agreed = false): string {
   const kinds = `one of ${[...available, ...(available.includes("caring") ? [] : ["caring" as const])].map(describeActivity).join(", ")}`;
   return `${personaPrompt(persona)}
 
 Nobody needs you right now. Pick your next objective towards your own goal: one concrete thing to do now that a few
 steps of these skills can achieve, given what you carry, where you are and what you did lately. The situation says
 what you feel like doing now and lists things that could use doing. Pick an objective for what you feel like now (the
-first, else the second), using the things that could use doing. Things marked (caring) keep you alive (food, gear, a bed, a safe night); urgent ones (starving, no weapon at night) come first, and then say so.
+first, else the second), using the things that could use doing. Things marked (caring) keep you alive (food, gear, a bed, a safe night); urgent ones (starving, no weapon at night) come first, and then say so.${agreed ? " Things marked agreed are what you agreed with someone and have not done yet: you may pick one whatever you feel like now." : ""}
 ${capabilities(persona, farmOffered)}${OBJECTIVE_FACT}\n${MINECRAFT_FACTS}
 - Tools and weapons come in tiers: wooden (planks), stone (cobblestone), iron (iron_ingot), diamond. Players usually get a weapon, a pickaxe, an axe and some food before going far from where they start: far from them a night or a fight kills.
 Reply with only a JSON object: {"objective": "<one sentence>", "for": "<kind of work>"}. "for" is what the objective

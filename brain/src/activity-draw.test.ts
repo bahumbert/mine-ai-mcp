@@ -3,7 +3,7 @@ import test from "node:test";
 import type { Step } from "./actions.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { ACTIVITIES, activityOf, SKILL_ACTIVITIES, type Activity, type ActivityFacts } from "./activities.ts";
-import { activityChances, availableActivities, DRAWABLE_ACTIVITIES, drawTwo, type FeelingMultipliers } from "./activity-draw.ts";
+import { activityChances, availableActivities, DRAWABLE_ACTIVITIES, drawTwo, type FeelingMultipliers, withAgreed } from "./activity-draw.ts";
 import { preferencesSchema, type Preferences } from "./persona.ts";
 import type { BotSnapshot, NearbyMob } from "./runtime-client.ts";
 
@@ -285,6 +285,18 @@ test("drawTwo never draws a covered activity, first or second, and draws as befo
   assert.deepEqual(drawTwo(chances, () => 0, new Set<Activity>(["building", "mining", "exploring"])), [], "none left");
   assert.deepEqual(drawTwo(chances, () => 0, new Set()), ["building", "exploring"], "an empty set covers nothing");
   assert.deepEqual(chances, before, "the chances still hold the covered activity");
+});
+
+test("an agreed activity takes the second place of the draw; not when none is agreed, it has no chance here, or it is drawn already (plan 2026-12-23-collab-s1-move-in-ref Task 9l, step 1)", () => {
+  const chances = activityChances(["building", "farming", "mining"], PREFERENCES, MULTIPLIERS, noTime);
+  const noBuilding = activityChances(["farming", "mining"], PREFERENCES, MULTIPLIERS, noTime);
+  assert.deepEqual(withAgreed(["farming", "mining"], chances, null), ["farming", "mining"], "nothing agreed");
+  assert.deepEqual(withAgreed(["farming", "mining"], noBuilding, "building"), ["farming", "mining"], "no chance of it");
+  assert.deepEqual(withAgreed(["building", "mining"], chances, "building"), ["building", "mining"], "drawn first");
+  assert.deepEqual(withAgreed(["farming", "building"], chances, "building"), ["farming", "building"], "drawn second");
+  assert.deepEqual(withAgreed([], chances, "building"), ["building"], "nothing drawn: it alone");
+  assert.deepEqual(withAgreed(["farming"], chances, "building"), ["farming", "building"], "one drawn: it is the second");
+  assert.deepEqual(withAgreed(["farming", "mining"], chances, "building"), ["farming", "building"], "two drawn: the second is taken, the first stays");
 });
 
 test("a persona that loves trading draws it more often than one that hates it", () => {

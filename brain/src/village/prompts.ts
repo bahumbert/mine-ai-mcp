@@ -23,18 +23,19 @@ export function acceptHint(b: Band, partner: string): string | null {
 
 /** The line that tells the one asked what the open offer is and how to answer it (spec D5); `mover` is who moves, as the one asked sees it. */
 export function openOfferLine(proposer: string, mover: "me" | "them"): string {
-  const moves = mover === "me" ? "you would move" : "they would move";
-  return `${proposer} proposed living together, ${moves}: answer with "village" "accept" or "refuse".`;
+  const moves = mover === "me" ? "you would move" : `${proposer} would move`;
+  const stays = mover === "me" ? `${proposer} stays` : "you stay";
+  return `${proposer} proposed living together: ${moves}, ${stays}: answer with "village" "accept" or "refuse".`;
 }
 
 /** The system prompt's bullet for the `village` field, shown only with the village field (spec D5). */
 export function villageInstructions(): string {
-  return `- "village" (before "say"): null, unless your line proposes living together, answers an open offer, or cancels a move: then {"action": "propose" | "accept" | "refuse" | "cancel", "mover": "me" | "them"}. "mover" is who moves; left out, the one named after "By default" moves. With "propose", "say" asks them to live together, in your own words.`;
+  return `- "village" (before "say"): null, unless it proposes living together, answers an open offer, or cancels a move: then {"action": "propose" | "accept" | "refuse" | "cancel", "mover": "me" | "them"}. "mover" is who moves to the other's land; left out, as "By default" says. A proposal's "say" asks exactly that, in your own words.`;
 }
 
 /** The opening prompt's bullet for the `village` field: the opening call proposes living together, and its `say` asks it (plan 2026-12-23-collab-s1-move-in Task 5e). */
 export function openingVillageInstructions(): string {
-  return `- "village": null, or {"action": "propose", "mover": "me" | "them"} when your line asks them to live together; "mover" is who moves, left out, the one named after "By default" moves. With it, "say" is that question, in your own words.`;
+  return `- "village": null, or {"action": "propose", "mover": "me" | "them"} when your line asks them to live together; "mover" is who moves to the other's land: "me" you, "them" they; left out, as "By default" says. With it, "say" asks for exactly that, in your own words.`;
 }
 
 /**
@@ -70,10 +71,10 @@ export const PROPOSABLE_LINE = `No proposal between you is open: your line can p
  * (S3 D5). The text states facts; the model answers.
  */
 export function villageFactsText(partner: string, theirs: VillageLand, yours: VillageLand, blocksAway: number | null, defaultMover: "me" | "them", freeHouse = false): string {
-  const mover = defaultMover === "me" ? "you" : partner;
+  const mover = defaultMover === "me" ? `you would move to ${partner}'s land` : `${partner} would move to your land`;
   const away = blocksAway === null ? "" : `, ${blocksAway} blocks away`; // unknown: no home of theirs and not seen
   const free = freeHouse ? " A free house of theirs stands there." : "";
-  return `Living together with ${partner}: their land: ${landWords(theirs)}${away}. Yours: ${landWords(yours)}. By default the one with less moves: ${mover}. Members share farms; each keeps its own house.${free}`;
+  return `Living together with ${partner}: their land: ${landWords(theirs)}${away}. Yours: ${landWords(yours)}. By default ${mover}. Members share farms; each keeps its own house.${free}`;
 }
 
 const villageSchema = z.object({

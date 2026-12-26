@@ -1232,6 +1232,20 @@ test("the goal prompt asks for what it feels like now, urgent things first, and 
   assert.doesNotMatch(system, /follow your tastes, or vary/u);
 });
 
+test("an agreed move among the opportunities lets the goal tier pick it whatever it feels like; with none marked agreed, the goal prompt has no such line (plan 2026-12-23-collab-s1-move-in Task 9k, commit B)", async () => {
+  const { planner, mind } = scriptedMind();
+  planner.reply({ objective: "Build the house beside Ayla." });
+  planner.reply({ objective: "Build the house beside Ayla." });
+  const move = { activities: ["building"] as const, text: "move beside \"Ayla\" as you agreed: build your house next to their land", pressing: true, agreed: true };
+  const base = { persona: testPersona({ goal: "build yourself a base" }), snapshot: new FakeRuntime().snapshot, places: [], areas: [], lately: [], time: [], drawn: [], chances: [] };
+  const signal = new AbortController().signal;
+  await mind.chooseObjective({ ...base, opportunities: [move] }, signal);
+  await mind.chooseObjective({ ...base, opportunities: [{ ...move, agreed: undefined }] }, signal);
+  const [withAgreed, without] = [planner.requests[0]?.[0]?.content ?? "", planner.requests[1]?.[0]?.content ?? ""];
+  assert.match(withAgreed, /Things marked \(caring\) keep you alive[\s\S]*come first, and then say so\. Things marked agreed are what you agreed with someone and have not done yet: you may pick one whatever you feel like now\./u);
+  assert.doesNotMatch(without, /marked agreed/u);
+});
+
 test("caring is offered once whether drawn or absent, and tier facts stay in the goal tier", () => {
   const persona = testPersona();
   for (const available of [[], ["building"], ["building", "caring"]] as const) {

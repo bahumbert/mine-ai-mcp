@@ -147,6 +147,11 @@ export class VillageController implements VillagePeer {
   haulNote(): HaulNote | null { return this.needs.notes.haulNote(); }
   journalHaul(event: Extract<BrainEvent, { kind: "village" }>): void { this.deps.journal(event); }
   coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity> { return this.needs.coveredWork(snapshot.players); }
+  /** The work the agreed move asks of this bot, which the draw gives the second place (`withAgreed`): building for the mover of a pending move whose partner is in the game; else none. */
+  agreedWork(snapshot: BotSnapshot): Activity | null {
+    this.saw(snapshot);
+    return this.moveFacts(snapshot)?.pending?.role === "mover" ? "building" : null;
+  }
 
   // --- what the goal tier is shown ---
 

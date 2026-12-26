@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { KnownFarm, KnownPen, PenCensus } from "./memory.ts";
-import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, villageMoveHint, type OpportunityFacts } from "./opportunities.ts";
+import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, opportunityLine, villageMoveHint, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
 import { PEN_SIZES, planPen } from "./building/pen.ts";
+import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
+import { goalSystemPrompt } from "./llm-mind.ts";
+import { goalWorst } from "./prompt-fixtures.ts";
 
 const NOW = Date.parse("2026-10-03T12:00:00Z");
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -70,8 +73,9 @@ test("a village offer is a pressing socialising hint with the best friend's name
 test("a move agreed as the mover is a pressing building hint; as the host it gives none", () => {
   assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover" } } }), [{
     activities: ["building"],
-    text: `move beside "Ayla" as you agreed: build your house next to their land`,
+    text: `move beside "Ayla" as you agreed: build your house next to their land. You are the one who moves and "Ayla" stays: what you agreed is not done until your house stands there`,
     pressing: true,
+    agreed: true,
   }]);
   assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "host" } } }), []);
 });
@@ -81,6 +85,7 @@ test("while the move's house stands the mover's hint says to sign it, not to bui
     activities: ["building"],
     text: `your house beside "Ayla" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`,
     pressing: true,
+    agreed: true,
   }]);
 });
 
@@ -109,6 +114,7 @@ test("a claim is pressing for a mover, in place of moving beside; a member's is 
     activities: ["building"],
     text: `the free house with door x=0 y=64 z=21 is for your move beside "Ayla": claim_house makes it your home, nothing to build`,
     pressing: true,
+    agreed: true,
   }]);
   assert.deepEqual(villageFound({ claim: FREE_DOOR }), [{
     activities: ["building"], text: "you could claim the free house with door x=0 y=64 z=21: claim_house makes it your home",
@@ -119,10 +125,33 @@ test("a claim is pressing for a mover, in place of moving beside; a member's is 
   assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "host" } }), []);
 });
 
+test("the three lines of a pending mover (move, claim, sign) are marked agreed, and each puts the goal tier's sentence in its instruction; a claim with no move and a sign with no move are not (plan 2026-12-23-collab-s1-move-in-ref Task 9k, commit C)", () => {
+  const mover = { partner: "Ayla", role: "mover" as const };
+  const lines: readonly [string, VillageFacts][] = [
+    ["move", { pending: mover }],
+    ["claim", { pending: mover, claim: FREE_DOOR }],
+    ["sign", { pending: { ...mover, built: true } }],
+  ];
+  for (const [name, village] of lines) {
+    const found = villageFound(village);
+    assert.equal(found.length, 1, `${name}: one line`);
+    assert.equal(found[0]?.agreed, true, `${name}: marked agreed`);
+    const goal = goalSystemPrompt(goalWorst().persona, DRAWABLE_ACTIVITIES, true, found.some((opportunity) => opportunity.agreed === true));
+    assert.ok(goal.includes("Things marked agreed are what you agreed with someone and have not done yet: you may pick one whatever you feel like now."), `${name}: the goal instruction holds the sentence`);
+  }
+  assert.equal(villageFound({ claim: FREE_DOOR })[0]?.agreed, undefined, "a claim with no move is not marked");
+  assert.deepEqual(villageFound({ claim: FREE_DOOR }).filter((found) => found.text.includes("claim sign")), [], "an unsigned house with no move has no sign line");
+});
+
 test("an invitation names the friend and the free house, a socialising hint that is not pressing", () => {
   assert.deepEqual(villageFound({ invite: { partner: "Tom" } }), [{
     activities: ["socialising"], text: `you could invite "Tom", your friend, to live on your village's land: a free house stands there`,
   }]);
+});
+
+test("an agreed move's line reads \"agreed\" beside its kind; a line with no agreed mark reads as before (plan 2026-12-23-collab-s1-move-in Task 9k, commit B)", () => {
+  assert.equal(opportunityLine({ activities: ["building"], text: "a house", agreed: true }), "- (building, agreed) a house");
+  assert.equal(opportunityLine({ activities: ["building"], text: "a house" }), "- (building) a house");
 });
 
 test("a move agreed as the mover is the village hint, ahead of an open offer", () => {

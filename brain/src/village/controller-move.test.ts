@@ -187,10 +187,25 @@ for (const { when, arrange } of STANDING) {
     assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover" } }, "no house yet");
     arrange(dirk);
     assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover", built: true } });
+    assert.equal(dirk.controller.agreedWork(dirk.snapshot()), "building", "the house stands, unsigned: the move is still the mover's to finish");
     dirk.controller.moveDone(BESIDE_AYLA);
     assert.equal(dirk.controller.opportunityFacts(dirk.snapshot()), undefined);
   });
 }
+
+test("agreedWork is building for the mover while its move is pending and the partner is in the game; nothing for the host, before an agreement, with the partner away, once the move is done (plan 2026-12-23-collab-s1-move-in-ref Task 9l, step 2)", async () => {
+  const { world, ayla, dirk } = friends();
+  assert.equal(dirk.controller.agreedWork(dirk.snapshot()), null, "no agreement");
+  await agreed(world, ayla, dirk);
+  assert.equal(dirk.controller.agreedWork(dirk.snapshot()), "building", "the mover");
+  assert.equal(ayla.controller.agreedWork(ayla.snapshot()), null, "the host");
+  const players = dirk.runtime.snapshot.players;
+  dirk.runtime.snapshot = { ...dirk.runtime.snapshot, players: [] };
+  assert.equal(dirk.controller.agreedWork(dirk.snapshot()), null, "partner away");
+  dirk.runtime.snapshot = { ...dirk.runtime.snapshot, players };
+  dirk.controller.moveDone(BESIDE_AYLA);
+  assert.equal(dirk.controller.agreedWork(dirk.snapshot()), null, "move done");
+});
 
 test("a moved home whose house was not built for the move does not stand for it", async () => {
   const { world, ayla, dirk } = friends();
