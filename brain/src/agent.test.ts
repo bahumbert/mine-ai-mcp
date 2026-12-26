@@ -19,9 +19,9 @@ const HOST_DOOR = { x: 60, y: 64, z: 0 };
 const HOUSE = { skill: "build", structure: "house", size: "small", own: true } as const;
 const BESIDE = { ...HOUSE, beside: "home", side: "south" } as const;
 /** What the work prompt says only while a move is to be made: the usage clause, and a place named by the partner's plot. */
-const USAGE = /To move beside Ayla: "beside" and "side"/u;
-const ROOM = /room for your house \([^\n]*\): [^\n]*of Ayla's home/u;
-const MOVE_LINES = /To move beside|of Ayla's home/u;
+const USAGE = /Your own house beside Ayla: "own":true, "beside", "side"/u;
+const ROOM = /room for your house, your own home beside "Ayla" as you agreed \([^\n]*\): [^\n]*of Ayla's home/u;
+const MOVE_LINES = /Your own house beside|of Ayla's home/u;
 /** Fake time within which each awaited state is reached: a hang guard, no measure of speed. */
 const HANG_MS = 60_000;
 

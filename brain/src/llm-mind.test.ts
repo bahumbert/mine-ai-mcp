@@ -1361,7 +1361,7 @@ test("an agreed move among the opportunities lets the goal tier pick it whatever
   const { planner, mind } = scriptedMind();
   planner.reply({ objective: "Build the house beside Ayla." });
   planner.reply({ objective: "Build the house beside Ayla." });
-  const move = { activities: ["building"] as const, text: "move beside \"Ayla\" as you agreed: build your house next to their land", pressing: true, agreed: true };
+  const move = { activities: ["building"] as const, text: "move beside \"Ayla\" as you agreed: build your own house, to live in, next to their land", pressing: true, agreed: true };
   const base = { persona: testPersona({ goal: "build yourself a base" }), snapshot: new FakeRuntime().snapshot, places: [], areas: [], lately: [], time: [], drawn: [], chances: [] };
   const signal = new AbortController().signal;
   await mind.chooseObjective({ ...base, opportunities: [move] }, signal);

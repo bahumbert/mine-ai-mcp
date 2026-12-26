@@ -119,7 +119,7 @@ export function villageOfferHint(partner: string): string {
 
 /** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */
 export function villageMoveHint(partner: string): string {
-  return `move beside "${partner}" as you agreed: build your house next to their land. You are the one who moves and "${partner}" stays: what you agreed is not done until your house stands there`;
+  return `move beside "${partner}" as you agreed: build your own house, to live in, next to their land. You are the one who moves and "${partner}" stays: what you agreed is not done until your house stands there`;
 }
 
 /** The pressing hint once the mover's house stands unsigned: the move is done when its claim is written (spec D4, D5). */

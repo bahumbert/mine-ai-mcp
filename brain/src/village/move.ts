@@ -406,7 +406,7 @@ export interface MoveLines {
 
 /** The move's end of the `build` usage line, only while a move is pending with places to name (spec 2026-12-23-collab-s1-move-in D5). */
 export function moveUsage(move: MoveLines | undefined): string {
-  return move === undefined || move.room === null ? "" : ` To move beside ${move.partner}: "beside" and "side" of a room line place, no x y z or go_to; it walks there.`;
+  return move === undefined || move.room === null ? "" : ` Your own house beside ${move.partner}: "own":true, "beside", "side" of a room line, no x y z or go_to.`;
 }
 
 /**
@@ -414,9 +414,9 @@ export function moveUsage(move: MoveLines | undefined): string {
  * spot first, or gave x y z (bench 2026-12-24); the line is shed before the facts, so it can say more than the usage line.
  * The step holds no placeholder (`template` is a list of ids): without one `build` takes the persona's own small house.
  */
-function moveRoomLead(beside: string, side: PlotSide): string {
+export function moveRoomLead(partner: string, beside: string, side: PlotSide): string {
   const step = JSON.stringify({ skill: "build", own: true, beside, side });
-  return `room for your house (one "build" step from here walks there itself: ${step}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
+  return `room for your house, your own home beside "${partner}" as you agreed (one "build" step from here walks there itself: ${step}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
 }
 
 /** The work input with the move's places (D5) and the warehouse's and free house's (S3) after the room line it has; unchanged with none to name. */
@@ -427,7 +427,7 @@ export function withVillageRooms<T extends { readonly room?: string; readonly vi
 }
 
 /**
- * The places the work prompt names while a move is to be made: "room for your house (<a ready step>): south of Ayla's
+ * The places the work prompt names while a move is to be made: "room for your house, your own home beside "<partner>" as you agreed (one "build" step from here walks there itself: <step>; ...): south of Ayla's
  * home, ..." (places with no row and no claim in them; the ground is judged by the build). Undefined with no move to show: none pending,
  * the partner away, the house already standing, or begun (`unfinished`: a `build` then goes back to it).
  */
@@ -445,6 +445,6 @@ export function villageMoveLines(state: VillageMoveState | undefined, facts: Mov
   // The ready step names the partner's own plot when one has a place: another member's name is a sign's text.
   const ordered = lineOrder(work);
   const first = ordered.find((place) => sameOwner(land.owners.get(place.beside.regionId) ?? land.partner, land.partner)) ?? ordered[0];
-  const room = first === undefined ? null : placesLine(moveRoomLead(theirPlotName(land, first.beside), first.side), work, (plot) => theirPlotName(land, plot), () => "");
+  const room = first === undefined ? null : placesLine(moveRoomLead(move.partner, theirPlotName(land, first.beside), first.side), work, (plot) => theirPlotName(land, plot), () => "");
   return { partner: move.partner, room };
 }

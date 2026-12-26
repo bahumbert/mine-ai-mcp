@@ -73,7 +73,7 @@ test("a village offer is a pressing socialising hint with the best friend's name
 test("a move agreed as the mover is a pressing building hint; as the host it gives none", () => {
   assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover" } } }), [{
     activities: ["building"],
-    text: `move beside "Ayla" as you agreed: build your house next to their land. You are the one who moves and "Ayla" stays: what you agreed is not done until your house stands there`,
+    text: `move beside "Ayla" as you agreed: build your own house, to live in, next to their land. You are the one who moves and "Ayla" stays: what you agreed is not done until your house stands there`,
     pressing: true,
     agreed: true,
   }]);

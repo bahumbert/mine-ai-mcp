@@ -19,7 +19,7 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, SIGNED_TEMPLATES } from "../skills/skill-fixtures.test.ts";
 import { abortAtBuild, BUILD, builder, detailOf, fresh } from "../skills/unfinished-note-fixtures.test.ts";
-import { moveHouseLeft, moveOfHouse, moveSite, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
+import { moveHouseLeft, moveOfHouse, moveSite, moveUsage, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
 import { haulNoteSchema, type HaulNote } from "./notes.ts";
 import { plotRow } from "./village-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -558,16 +558,22 @@ test("villageMoveLines: the partner and the places for your house, at most ROOM_
   const lines = villageMoveLines(world.move, facts(world));
   assert.equal(lines?.partner, PARTNER);
   // The lead is a ready step on the first place the line names (the answers walked to the land before building, bench 2026-12-24).
-  const found = /^room for your house \(one "build" step from here walks there itself: (\{[^}]+\}); "template" picks another of your houses; or take "beside" and "side" from another of these places\): (\S+) of ([^,]+), /u.exec(lines?.room ?? "");
+  const found = /^room for your house, your own home beside "Ayla" as you agreed \(one "build" step from here walks there itself: (\{[^}]+\}); "template" picks another of your houses; or take "beside" and "side" from another of these places\): (\S+) of ([^,]+), /u.exec(lines?.room ?? "");
   assert.ok(found, lines?.room ?? "no room line");
   const [, step = "", side, plot = ""] = found;
   assert.match(plot, /^(?:Ayla|"Theo")'s (?:home|farm)$/u);
   // Sent as it stands, the step is one `build` takes: no placeholder in it.
   assert.equal(stepSchema.safeParse(JSON.parse(step)).success, true, step);
   assert.deepEqual(JSON.parse(step), { skill: "build", own: true, beside: plot, side });
-  assert.equal((lines?.room ?? "").split(", ").length, ROOM_PLACES);
+  assert.equal((lines?.room ?? "").split("from another of these places): ")[1]?.split(", ").length, ROOM_PLACES);
   const everywhere = claim({ x: -100, y: 0, z: -100 }, { x: 200, y: 200, z: 100 });
   assert.deepEqual(villageMoveLines(world.move, facts(world, { claims: [everywhere] })), { partner: PARTNER, room: null });
+});
+
+test("moveUsage: the build usage names the bot's own house beside the partner, and nothing without a room to name", () => {
+  assert.equal(moveUsage({ partner: PARTNER, room: "room" }), ' Your own house beside Ayla: "own":true, "beside", "side" of a room line, no x y z or go_to.');
+  assert.equal(moveUsage({ partner: PARTNER, room: null }), "");
+  assert.equal(moveUsage(undefined), "");
 });
 
 test("villageMoveLines: nothing with no pending move, a partner away, or the move's house already standing beside them", () => {

@@ -72,14 +72,14 @@ test("the work call carries the animals rule only when its animals line says wha
   assert.ok(plain?.user.includes("3 sheep 14 blocks away.") && !plain.user.includes("mutton"), "no uses: today's line");
 });
 
-const MOVE_CLAUSE = ' To move beside Ayla: "beside" and "side" of a room line place, no x y z or go_to; it walks there.';
+const MOVE_CLAUSE = ' Your own house beside Ayla: "own":true, "beside", "side" of a room line, no x y z or go_to.';
 
 test("the build line and the room line name a pending move, and neither does without one (plan 2026-12-23-collab-s1-move-in Task 6)", async () => {
   const base = { ...workP50(), room: undefined };
   const move = { partner: "Ayla", room: "room for your house: south of Ayla's home" };
   const [plain, pending, withFarm, noPlace] = await workTexts(base, { ...base, villageMove: move },
     { ...base, room: "room for a farm: east of your home", villageMove: move }, { ...base, villageMove: { partner: "Ayla", room: null } });
-  assert.ok(!plain?.system.includes("To move beside"), "no move: today's build line");
+  assert.ok(!plain?.system.includes("Your own house beside"), "no move: today's build line");
   assert.doesNotMatch(plain?.user ?? "", /- Room: /u);
   assert.equal(pending?.system, plain?.system.replace(/^(- \{"skill":"build".*)$/mu, (line) => `${line}${MOVE_CLAUSE}`), "the clause ends the build line, nothing else changes");
   assert.ok(pending?.system.includes(MOVE_CLAUSE));
@@ -950,14 +950,15 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
 // The `give_item` field `in_return` (ticket #27, 47 characters longer), joined with the relation-score track, moved the edge up 15 tokens, from 10523 to 10538 (a scan in steps of 1 from 9000 to 11000, 2026-12-26); the budget rises to the edge, 10538.
 // Both sides joined (2026-12-26, plan 2026-12-25-collab-after-trust Task 1): the edge is 10860 (a scan in steps of 1 from 9000 to 12000).
-const DEATH_TRIP_FACTS_EDGE = 10860;
+// The move's build usage clause is 6 characters shorter ("Your own house beside <partner>", 98 -> 92 characters, plan 2026-12-23-collab-s1-move-in-ref 9o, 2026-12-26): the edge moves down 1 token, to 10859 (a scan in steps of 1 from 9000 to 10860, 2026-12-26).
+const DEATH_TRIP_FACTS_EDGE = 10859;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10860);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const partner = "Abcdefghijklmnop";
   const first = JSON.stringify({ skill: "build", own: true, beside: `${partner}'s farm 10`, side: "north-east" });
-  const lead = `room for your house (one "build" step from here walks there itself: ${first}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
+  const lead = `room for your house, your own home beside "${partner}" as you agreed (one "build" step from here walks there itself: ${first}; "template" picks another of your houses; or take "beside" and "side" from another of these places)`;
   const room = `${lead}: ${Array.from({ length: ROOM_PLACES }, () => `north-east of ${partner}'s farm 10`).join(", ")}`;
   const input = { ...worst, persona, situation: situationWorst(), villageMove: { partner, room }, wall: longestWallList() };
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageMove: input.villageMove });
