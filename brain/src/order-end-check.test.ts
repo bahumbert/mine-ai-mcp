@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Objective, StepRecord } from "./mind.ts";
-import { ORDER_CHECK_RULES, orderCheckParts, orderCheckRuns, orderCheckSystemPrompt, readOrderCheck, workGoesOn } from "./order-end-check.ts";
+import { ORDER_CHECK_RULES, OWN_GOAL_CHECK_RULES, orderCheckParts, orderCheckRuns, orderCheckSystemPrompt, readOrderCheck, workGoesOn } from "./order-end-check.ts";
 import { filler, stepRecords } from "./prompt-fixtures.ts";
 import { fitPrompt } from "./prompt-budget.ts";
 
@@ -16,7 +16,7 @@ const wallSteps: readonly StepRecord[] = [
 
 const lineCut = (detail: string, chars: number) => `${detail.slice(0, chars - 1)}…`;
 
-test("the check runs only after an order's step that ended done and does not go on", () => {
+test("the check runs only after an order's step that ended done and does not go on, not for an own objective or a situation event", () => {
   const done: StepRecord = { step: "build stone-wall", outcome: "done", detail: "finished" };
   assert.equal(orderCheckRuns(order, false, done), true, "an order's last step done");
   assert.equal(orderCheckRuns(order, false, { ...done, goesOn: "tile 16,-76" }), false, "goes on");
@@ -27,8 +27,25 @@ test("the check runs only after an order's step that ended done and does not go 
   assert.equal(orderCheckRuns(order, false, undefined), false, "no step yet");
 });
 
-test("the system prompt is the persona and then the check's rules", () => {
+test("an own goal's check runs only after a step that ended done whole, not one that goes on, is partly, or is a situation event", () => {
+  const own: Objective = { ...order, requester: null };
+  const done: StepRecord = { step: "build stone-wall", outcome: "done", detail: "finished" };
+  const whole: StepRecord = { ...done, whole: true };
+  assert.equal(orderCheckRuns(own, false, whole), true, "an own goal's step done whole");
+  assert.equal(orderCheckRuns(own, false, done), false, "an own goal's step done, not whole");
+  assert.equal(orderCheckRuns(own, false, { ...whole, goesOn: "stage 2" }), false, "whole, but it goes on");
+  assert.equal(orderCheckRuns(own, false, { ...whole, partly: true }), false, "whole, but partly");
+  assert.equal(orderCheckRuns(own, true, whole), false, "whole, but a situation event");
+});
+
+test("the system prompt is the persona and then the check's rules; an own goal's prompt has its own rules", () => {
   assert.equal(orderCheckSystemPrompt("P"), `P\n\n${ORDER_CHECK_RULES}`);
+  assert.equal(orderCheckSystemPrompt("P", false), `P\n\n${ORDER_CHECK_RULES}`);
+  assert.equal(orderCheckSystemPrompt("P", true), `P\n\n${OWN_GOAL_CHECK_RULES}`);
+  assert.equal(
+    OWN_GOAL_CHECK_RULES,
+    'You now check one goal you chose yourself, without taking any step: is every part of it done? You get the goal and the steps you took for it, numbered, each with its result.\n- The parts of a goal are each thing to make, build, level, fetch or place, and each place to be at; why you want it is no part.\n- A part is done only when a step\'s result shows it done. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it; another kind or a smaller thing than the goal names did not either. Never count what no result says.\n- "finished" is true only when every part is done.\nReply with only one JSON object: {"finished": <true or false>}.',
+  );
   assert.equal(
     ORDER_CHECK_RULES,
     // The bench's B8 (plan 2026-12-10-order-completion-a8): the plain question, a give to the one named.
@@ -82,6 +99,14 @@ test("at every level only the last 20 steps are shown, numbered from 1", () => {
     const lines = stepsBlock(stepRecords(21, 40), level).slice(1);
     assert.deepEqual(lines.map((line) => line.split(" ").slice(0, 3).join(" ")), expected, `level ${level}`);
   }
+});
+
+test("an own goal's user message names the goal as the bot's own choice, and asks whether every part of the goal is done", () => {
+  const goal: Objective = { text: "build a stone wall", requester: null, purpose: null };
+  const shown = fitPrompt("", orderCheckParts({ objective: goal, steps: wallSteps }), ["steps"], Number.POSITIVE_INFINITY, 3.4).text;
+  assert.equal(shown.split("\n\n")[0], 'Goal (your own choice): "build a stone wall"');
+  assert.equal(shown.split("\n\n").at(-1), "Is every part of the goal done?");
+  assert.ok(shown.includes("\n\nSteps you took for it, oldest first:\n"), "the steps block is kept");
 });
 
 const yes = { finished: true };

@@ -1,5 +1,6 @@
 // The order end check: its prompt and the reading of its reply, a second model call that asks the plain question "is every
-// part of the order done?" after a finished step (plan 2026-12-10-order-completion-a4 T15; owner 2026-12-12: "Plan 1(b),
+// part of the order done?" after a finished step, and for an own goal "is every part of the goal done?" after a step done
+// whole (T3, plan 2026-12-26-l7-goal-end) (plan 2026-12-10-order-completion-a4 T15; owner 2026-12-12: "Plan 1(b),
 // bench it"; its asked wording is arm B8 of plan 2026-12-10-order-completion-a8, which moved the parts-listing arm B1 to
 // `.agent/bench/order-parts-check.ts`). Pure.
 import { z } from "zod";
@@ -16,6 +17,9 @@ export const ORDER_CHECK_SUMMARY_CHARS = 200;
 
 export const ORDER_CHECK_RULES = 'You now check one order you were given, without taking any step: is every part of it done? You get the order, who gave it, and the steps you took for it, numbered, each with its result.\n- The parts of an order are each thing to make, build, level, fetch, place or give, and each place to be at. "me" in the order is whoever gave it.\n- A part is done only when a step\'s result shows it done. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it. Making or fetching something for someone is not giving it to them, and giving it to someone else than the one the order names is not either, also when that is whoever gave the order: only a step that gave it to the one named did it. Never count what no result says.\n- "finished" is true only when every part is done.\nReply with only one JSON object: {"finished": <true or false>}.';
 
+/** The check of an own goal (requester null): the same question about a goal the bot chose itself (T3). */
+export const OWN_GOAL_CHECK_RULES = 'You now check one goal you chose yourself, without taking any step: is every part of it done? You get the goal and the steps you took for it, numbered, each with its result.\n- The parts of a goal are each thing to make, build, level, fetch or place, and each place to be at; why you want it is no part.\n- A part is done only when a step\'s result shows it done. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it; another kind or a smaller thing than the goal names did not either. Never count what no result says.\n- "finished" is true only when every part is done.\nReply with only one JSON object: {"finished": <true or false>}.';
+
 export interface OrderCheckInput {
   readonly persona: Persona;
   readonly objective: Objective;
@@ -30,14 +34,17 @@ const orderCheckSchema = z.object({ finished: z.boolean() });
 /**
  * Whether the check is asked: an order's last step ended done and does not go on, outside a situation event. After a step
  * whose result is not confirmed yet (a give still at the player's feet) the work call decides: the check once closed an
- * order on it and the items were lost (live 2026-12-19).
+ * order on it and the items were lost (live 2026-12-19). An own goal (requester null) is checked only after a step that ended
+ * done whole (`StepRecord.whole`): a goal the bot chose is not asked about after each step, only after the step that
+ * finished the thing it makes (T3, plan 2026-12-26-l7-goal-end).
  */
 export function orderCheckRuns(objective: Objective, isEvent: boolean, last: StepRecord | undefined): boolean {
-  return objective.requester !== null && !isEvent && last?.outcome === "done" && last.goesOn === undefined && last.unconfirmed !== true;
+  if (isEvent || last?.outcome !== "done" || last.goesOn !== undefined || last.unconfirmed === true) return false;
+  return objective.requester !== null || (last.whole === true && last.partly !== true);
 }
 
-export function orderCheckSystemPrompt(personaText: string): string {
-  return `${personaText}\n\n${ORDER_CHECK_RULES}`;
+export function orderCheckSystemPrompt(personaText: string, own = false): string {
+  return `${personaText}\n\n${own ? OWN_GOAL_CHECK_RULES : ORDER_CHECK_RULES}`;
 }
 
 /** The steps the model is shown: line `n` of the prompt is entry `n - 1`. */
@@ -45,10 +52,10 @@ function stepsShown(steps: readonly StepRecord[]): readonly StepRecord[] {
   return steps.slice(-ORDER_CHECK_STEPS);
 }
 
-const endedDoneWhole = (step: StepRecord): boolean => step.outcome === "done" && step.goesOn === undefined;
+const endedDone = (step: StepRecord): boolean => step.outcome === "done" && step.goesOn === undefined;
 
-/** A later step that ended done whole closes an earlier one that went on when both ran the same skill; with no skill on either, the same label does. */
-const closes = (later: StepRecord, earlier: StepRecord): boolean => endedDoneWhole(later) && (later.skill !== undefined && earlier.skill !== undefined ? later.skill === earlier.skill : later.step === earlier.step);
+/** A later step that ended done without `goesOn` closes an earlier one that went on when both ran the same skill; with no skill on either, the same label does. */
+const closes = (later: StepRecord, earlier: StepRecord): boolean => endedDone(later) && (later.skill !== undefined && earlier.skill !== undefined ? later.skill === earlier.skill : later.step === earlier.step);
 
 /**
  * Whether the work still goes on: among the steps shown to the check, one says more of it is left (`goesOn`) and no later
@@ -69,20 +76,25 @@ function orderCheckStepsText(shown: readonly StepRecord[], detailChars: number):
   return ["Steps you took for it, oldest first:", ...describeStepLines(shown, detailChars)].join("\n");
 }
 
-/** The user message of the check: the order, the steps, the question. */
+/** The user message of the check: the order (or the own goal), the steps, the question. */
 export function orderCheckParts(input: { readonly objective: Objective; readonly steps: readonly StepRecord[] }): PromptPart[] {
   const { requester, text } = input.objective;
   const shown = stepsShown(input.steps);
   const detailChars = (level: number): number => ORDER_CHECK_DETAIL_CHARS[level] ?? ORDER_CHECK_DETAIL_CHARS[1];
+  const own = requester === null;
   return [
-    { key: "order", maxLevel: 0, render: () => `Order (asked by ${requester}): ${JSON.stringify(text)}` },
+    {
+      key: "order",
+      maxLevel: 0,
+      render: () => (own ? `Goal (your own choice): ${JSON.stringify(text)}` : `Order (asked by ${requester}): ${JSON.stringify(text)}`),
+    },
     {
       key: "steps",
       maxLevel: ORDER_CHECK_DETAIL_CHARS.length - 1,
       render: (level) => orderCheckStepsText(shown, detailChars(level)),
       label: (level) => `steps: older details cut to ${detailChars(level)} characters`,
     },
-    { key: "ask", maxLevel: 0, render: () => "Is every part of the order done?" },
+    { key: "ask", maxLevel: 0, render: () => (own ? "Is every part of the goal done?" : "Is every part of the order done?") },
   ];
 }
 
@@ -93,6 +105,6 @@ export function orderCheckParts(input: { readonly objective: Objective; readonly
  */
 export function readOrderCheck(json: unknown, steps: readonly StepRecord[]): OrderCheckAnswer {
   if (!orderCheckSchema.parse(json).finished) return { finished: false };
-  const labels = stepsShown(steps).filter(endedDoneWhole).map(({ step }) => step).reverse();
+  const labels = stepsShown(steps).filter(endedDone).map(({ step }) => step).reverse();
   return { finished: true, summary: cut([...new Set(labels)].join("; "), ORDER_CHECK_SUMMARY_CHARS) };
 }

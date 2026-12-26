@@ -517,7 +517,8 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
 // The `give_item` field `in_return` (ticket #27, 47 characters longer), joined with the relation-score track, moved the edge up 15 tokens, from 10523 to 10538 (a scan in steps of 1 from 9000 to 11000, 2026-12-26); the budget rises to the edge, 10538.
 // The join of the two tracks: 10704 (a scan in steps of 1 from 10000 to 12500, 2026-12-26: red up to 10703, green from 10704).
-const DEATH_TRIP_FACTS_EDGE = 10704;
+// The shorter `explore` line (plan 2026-12-26-l7-find-words Task 1) moved the edge down 7 tokens, from 10704 to 10697 (a scan in steps of 1 from 10001 to 12500, 2026-12-26: red up to 10696, green from 10697); the budget stays 10704.
+const DEATH_TRIP_FACTS_EDGE = 10697;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();

@@ -72,7 +72,7 @@ export class LlmMind implements Mind {
     const { check } = this.models;
     if (check === undefined) throw new Error("no check model");
     // The check writes no chat line: its persona text has no family-safe clause, as the work prompt's (the check's budget was measured without it).
-    return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona, true, false)), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
+    return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona, true, false), input.objective.requester === null), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
   }
 
   judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement> { return this.ask("chat", this.models.chat, swapSystemPrompt(personaPrompt(input.persona)), swapParts(input), signal, readSwap, { line: input.line }); }

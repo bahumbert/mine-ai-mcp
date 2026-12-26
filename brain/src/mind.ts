@@ -533,7 +533,7 @@ export interface Mind {
   next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision>;
   /** Whether a check model is set: with none, `checkOrder` is never asked (plan 2026-12-10-order-completion-a8 T37). */
   readonly checksOrders: boolean;
-  /** Check tier (action model): after an order's finished step, whether every part of the order is done; throws with no check model. */
+  /** Check tier (action model): after an order's finished step or an own goal's whole step, whether every part of the order or goal is done; throws with no check model. */
   checkOrder(input: OrderCheckInput, signal: AbortSignal): Promise<OrderCheckAnswer>;
   /** Goal tier (planner model): the next concrete objective towards the character's own goal. */
   chooseObjective(input: GoalInput, signal: AbortSignal): Promise<ChosenObjective>;

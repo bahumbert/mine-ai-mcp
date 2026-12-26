@@ -37,6 +37,16 @@ test("a finished reply is the answer and a goes-on reply is not; the request is 
   assert.deepEqual(await mind.checkOrder({ persona, objective, steps }, signal), { finished: false }, "a goes-on reply");
 });
 
+test("an own goal's check is asked with its own rules, and the goal named as the bot's own choice", async () => {
+  const { mind, check } = mindWithCheck();
+  check.reply({ finished: true });
+  const goal: Objective = { text: "collect 2 dirt", requester: null, purpose: null };
+  assert.deepEqual(await mind.checkOrder({ persona, objective: goal, steps }, signal), { finished: true, summary: "collect 2 dirt" });
+  const system = orderCheckSystemPrompt(personaPrompt(persona, true, false), true);
+  const user = fitPrompt(system, orderCheckParts({ objective: goal, steps }), SHRINK_ORDER.check, PROMPT_BUDGET.check, 3.4).text;
+  assert.deepEqual(check.requests[0], [{ role: "system", content: system }, { role: "user", content: user }]);
+});
+
 test("a reply that is not a yes or no is repaired twice, then rejected as a bad reply after 3 requests", async () => {
   const { mind, check } = mindWithCheck();
   check.reply({ finished: "yes" }, { finished: "yes" }, { finished: "yes" });
