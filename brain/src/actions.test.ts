@@ -146,7 +146,7 @@ test("improve_house names which house it works on, what it swaps when no role is
 });
 
 test("the wait line says what it does and when to use it", () => {
-  assert.equal(skillUsage("wait", "europe"), '{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)');
+  assert.equal(skillUsage("wait", "europe"), '{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still that long; "for" (optional): only until that player has moved, when a result says a player must move first');
 });
 
 test("dig_shelter takes home: true with minutes 1 to 15 or none, and its line says it shuts you in your small home; the plain step is unchanged (plan 2026-12-24-small-homes-w2 Task 2e)", () => {
@@ -164,16 +164,27 @@ test("dig_shelter takes home: true with minutes 1 to 15 or none, and its line sa
   assert.equal(describeStep({ skill: "dig_shelter", minutes: 5 }), "dig in and wait for the day (5 min if begun by day)");
 });
 
-test("a wait takes 5 to 60 whole seconds and the player it waits for", () => {
+test("a wait takes 5 to 60 whole seconds, and optionally the player it waits for", () => {
   const parses = (fields: object) => stepSchema.safeParse({ skill: "wait", ...fields }).success;
   assert.deepEqual(stepSchema.parse({ skill: "wait", seconds: 5, for: "Tester" }), { skill: "wait", seconds: 5, for: "Tester" });
   assert.equal(parses({ seconds: 60, for: "Tester" }), true);
   assert.equal(parses({ seconds: 4, for: "Tester" }), false);
   assert.equal(parses({ seconds: 61, for: "Tester" }), false);
   assert.equal(parses({ seconds: 5.5, for: "Tester" }), false);
-  assert.equal(parses({ seconds: 30 }), false, "for whom");
   assert.equal(parses({ for: "Tester" }), false, "how long");
   assert.equal(describeStep({ skill: "wait", seconds: 30, for: "Tester" }), "wait up to 30 s for Tester to move");
+  assert.equal(describeStep({ skill: "wait", seconds: 30 }), "wait up to 30 s");
+});
+
+test("\"none\" in for of a wait or an explore reads as not given (plan 2026-12-26-l7-find-words Task 2 step 1)", () => {
+  const wait = stepSchema.parse({ skill: "wait", seconds: 30, for: "none" });
+  assert.ok(wait.skill === "wait");
+  assert.equal(wait.for, undefined);
+  assert.deepEqual(stepSchema.parse({ skill: "wait", seconds: 30 }), { skill: "wait", seconds: 30 });
+  const explore = stepSchema.parse({ skill: "explore", toward: "east", for: "none" });
+  assert.ok(explore.skill === "explore");
+  assert.equal(explore.for, undefined);
+  assert.equal(describeStep(explore), "explore 4 chunks east");
 });
 
 test("collect_block, get_items, farm and level_area accept ignore_claims, a boolean, absent by default; no usage line names it", () => {

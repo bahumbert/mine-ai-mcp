@@ -520,7 +520,8 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The shorter `explore` usage line (level 7, "it stops at wide water") moved the edge down 7 tokens, from 10704 to 10697, and
 // the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3) 37 more, to 10660 (a scan in steps of 1 from 10000
 // to 11000, 2026-12-26: red up to 10659, green from 10660); the budget is unchanged.
-const DEATH_TRIP_FACTS_EDGE = 10660;
+// The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2) moved the edge down 4 tokens, from 10660 to 10656 (checked at both sides, 10655 red and 10656 green, 2026-12-26).
+const DEATH_TRIP_FACTS_EDGE = 10656;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();
@@ -538,8 +539,8 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 // the since-clause and three distances, and the asked-again pick points to it. Both keep the whole facts line at the work budget.
 // Both fit with every clause: the asked-again form keeps them from 10684 (a scan in steps of 1 from 10000 to 11000, 2026-12-26;
 // the shorter "steps so far" rule of plan 2026-12-26-l7-talk-cost Task 3 moved it under the budget, from 10721) and leaves
-// its trip deaths out one token under.
-const ASKED_AGAIN_WHOLE_EDGE = 10684;
+// its trip deaths out one token under. The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2): 10684 -> 10680.
+const ASKED_AGAIN_WHOLE_EDGE = 10680;
 const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();

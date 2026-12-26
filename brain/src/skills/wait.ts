@@ -1,4 +1,4 @@
-// The wait step: stand still until a named player has moved, at most the seconds asked for.
+// The wait step: stand still for the seconds asked for, or until a named player has moved, whichever comes first.
 import type { Step } from "../actions.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -29,6 +29,7 @@ function lookAgain(snapshot: BotSnapshot, username: string, start: Position): Lo
  * until the loop rule ended the order). It sends no action, so the body stays free; an abort ends it at once.
  */
 export async function waitFor(context: SkillContext, step: Extract<Step, { skill: "wait" }>): Promise<SkillResult> {
+  if (step.for === undefined) return await standStill(context, step.seconds);
   const { runtime, signal } = context;
   // The status lists only the others: without this the result would call the character itself offline.
   if (isSelf(step.for, context.self)) return { status: "failed", detail: `${step.for} is you: wait is for another player to move; to move yourself, send go_to` };
@@ -44,6 +45,14 @@ export async function waitFor(context: SkillContext, step: Extract<Step, { skill
     if ("moved" in look) return waited(`waited ${Math.round(elapsedSince(began) / 1_000)} s: ${look.moved}`);
     if (monotonicNow() >= deadline) return waited(`waited ${step.seconds} s: ${player.username} did not move (at ${cellOf(look.stillAt)})`);
   }
+}
+
+/** A wait with no player: it stands still for its seconds and reads no status; a stop ends it at once. */
+async function standStill(context: SkillContext, seconds: number): Promise<SkillResult> {
+  const { signal } = context;
+  await sleepMs(seconds * 1_000, signal).catch(() => undefined);
+  if (signal.aborted) return { status: "stopped" };
+  return waited(`waited ${seconds} s`);
 }
 
 /** A wait that ran its course: another one is a normal next move. */

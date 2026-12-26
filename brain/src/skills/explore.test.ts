@@ -506,15 +506,15 @@ test("explore for an item that only drops from blocks names those blocks and say
   assert.deepEqual(runtime.submitted, []);
 });
 
-test("the explore template marks for as optional, and the refusal of a word like none says to leave it out", async () => {
+test("the explore template marks for as optional, and the refusal of a word like unknown says to leave it out", async () => {
   // Run 15: 86 explore steps with "for": "none", 6 with "unknown".
   assert.match(skillUsage("explore", "europe"), /"for":"<id>"\}  \("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore\) walk that way /u);
   assert.match(skillUsage("explore", "europe"), /for a biome such as plains, it stops once one is in reach/u);
   // A hostile mob is hunted with a hunt step: get_items does not hunt it (spec D5).
   assert.match(skillUsage("explore", "europe"), /get_items hunts their drops \(zombie: a hunt step\)/u);
   const runtime = new FakeRuntime();
-  runtime.notBlocks = new Set(["none"]);
-  const refused = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "none" }), contextFor(runtime));
+  runtime.notBlocks = new Set(["unknown"]);
+  const refused = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "unknown" }), contextFor(runtime));
   assert.equal(refused.status, "failed");
   assert.match("detail" in refused ? refused.detail : "", /leave "for" out to just explore/u);
 });

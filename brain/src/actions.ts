@@ -45,7 +45,7 @@ export const SET_HOME_RANGE = 16;
 export const FOLLOW_OWN_MINUTES = 5;
 /** A place a farm or a pen names by its plot ("home", "pen 1", the room line's "south-east of your farm 64", and, for a pen only, the bot's own area: "#1 small rustic house (x y z to x y z)", a box or a point, read by plot-said.ts): the model's own words, 1 to 96 characters. */
 const placeName = z.string().trim().min(1).max(96).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters");
-/** `"none"` in a farm's or a pen's `beside` or `side` reads as not given (plan 2026-12-22-one-farm-per-order Task 1 step 1); any other word is parsed as before. */
+/** `"none"` in a farm's or a pen's `beside` or `side`, or in an explore's or a wait's `for`, reads as not given (plan 2026-12-22-one-farm-per-order Task 1 step 1; plan 2026-12-26-l7-find-words Task 2); any other word is parsed as before. */
 const noneIsNotGiven = (value: unknown): unknown => (value === "none" ? undefined : value);
 const besideField = z.preprocess(noneIsNotGiven, placeName.optional()).optional();
 const sideField = z.preprocess(noneIsNotGiven, z.enum(PLOT_SIDES).optional()).optional();
@@ -106,7 +106,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     skill: z.literal("explore"),
     toward: z.enum(COMPASS_WORDS),
     chunks: z.number().int().min(1).max(MAX_EXPLORE_CHUNKS).default(4),
-    for: minecraftId.optional(),
+    for: z.preprocess(noneIsNotGiven, minecraftId.optional()).optional(),
   }),
   z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), caves: z.enum(["avoid", "accept"]).optional(), ignore_claims: ignoreClaims }),
   z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1), in_return: wantedBack }),
@@ -191,7 +191,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),
   z.strictObject({ skill: z.literal("list_houses"), family: z.string().trim().min(1).max(40) }),
-  z.strictObject({ skill: z.literal("wait"), seconds: z.number().int().min(5).max(60), for: playerName }),
+  z.strictObject({ skill: z.literal("wait"), seconds: z.number().int().min(5).max(60), for: z.preprocess(noneIsNotGiven, playerName.optional()).optional() }),
   z.strictObject({ skill: z.literal("set_home") }),
   // No spacing key: the grid's spacing is code, from the light of the block placed (owner 2026-12-11, spec 2026-12-11-l6-light-at-home O2).
   z.strictObject({ skill: z.literal("light_zone"), zone: z.enum(["interior", "area"]), block: minecraftId.optional() }),
@@ -363,7 +363,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap your home's swappable temporary parts (else your latest temporary house's) for the house's own blocks, in place: the roles listed, or all but a small home's door; carry every block first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;
-    case "wait": return `{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)`;
+    case "wait": return `{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still that long; "for" (optional): only until that player has moved, when a result says a player must move first`;
     case "set_home": return `{"skill":"set_home"}  make the house of yours you stand in (or the nearest within ${SET_HOME_RANGE} blocks) your home: the house your situation calls home, where improve_house works first`;
     case "light_zone": return `{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home's room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry`;
     case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
@@ -446,7 +446,7 @@ export function describeStep(step: Step): string {
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
     case "list_houses": return `look up the houses of the family ${JSON.stringify(step.family)}`;
-    case "wait": return `wait up to ${step.seconds} s for ${step.for} to move`;
+    case "wait": return step.for === undefined ? `wait up to ${step.seconds} s` : `wait up to ${step.seconds} s for ${step.for} to move`;
     case "set_home": return "make this house your home";
     case "light_zone": return `light your home's ${step.zone === "interior" ? "inside" : "area"}${step.block === undefined ? "" : ` with ${step.block}`}`;
     case "use_on": return `use ${step.item} on ${step.animal}`;
