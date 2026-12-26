@@ -4,7 +4,7 @@ import { shownOrder } from "../chat-place.ts";
 import { repeatsOrder, tradeDecides } from "../chat-reply-checks.ts";
 import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
-import { isGiveTo } from "../relations/handoff.ts";
+import { holdsForPartner } from "../relations/handoff.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
 import { orderVerdict } from "../relations/order-refusal.ts";
@@ -230,8 +230,8 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   const cost = host.relations?.orderTaken(message.username) ?? 0;
   const priced: Objective = cost === 0 ? asked : { ...asked, cost };
   const order: Objective = verdict.tradeCameToNothing === true ? { ...priced, tradeCameToNothing: true } : priced;
-  // The partner's give runs first: the order was let through because of the trade (spec 2026-11-08-trading-p2-fixes D3).
-  if (verdict.duringTrade !== undefined && isGiveTo(topWork(host.stack)?.objective.handoff, message.username)) host.queue(order, whisperTo, verdict.duringTrade);
+  // The partner's give runs first: the order was let through because of the trade (spec 2026-11-08-trading-p2-fixes D3). A bot partner's wait for its side, whose give walks to me, runs first too (K2a).
+  if (verdict.duringTrade !== undefined && holdsForPartner(topWork(host.stack)?.objective.handoff, message.username, (partner) => host.relations?.trades.walksTo(partner) === true)) host.queue(order, whisperTo, verdict.duringTrade);
   else if (routed === "act") host.take(order, whisperTo, verdict.duringTrade);
   else takeAfterOwnGoal(host, order, whisperTo, verdict.duringTrade);
   // A taken or queued order is agreed to, one taken during a trade too (spec 2026-12-23-relation-score-range, section 9).

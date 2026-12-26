@@ -21,7 +21,7 @@ import { bodyAway } from "./runtime-errors.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
 import { AgentRelations } from "./relations/agent-relations.ts";
 import { itemsYieldedBy } from "./relations/chat-trade.ts";
-import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
+import { describeHandoff, holdsForPartner, type Handoff, tradingOrderUnderWait } from "./relations/handoff.ts";
 import { OwnWork } from "./relations/own-work.ts";
 import { TradeAsks } from "./relations/trading.ts";
 import { readStartupFights, type BotSnapshot, type PlayerMessage, type Position } from "./runtime-client.ts";
@@ -363,11 +363,11 @@ export class Agent {
     this.wake?.();
   }
 
-  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, and the trade the order was to make, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either (`pushHandoff`). */
+  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, the trade the order was to make, and (K2a) a wait for a bot partner whose give walks to me, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either (`pushHandoff`). */
   private takeHandoff(h: Handoff): void {
     const objective = { text: describeHandoff(h), requester: null, purpose: null, handoff: h };
     const { requester: running = null, errand } = topWork(this.stack)?.objective ?? {};
-    if (running !== null && !("partner" in h && h.partner === errand?.partner) && !isGiveTo(h, running)) return this.queue(objective);
+    if (running !== null && !("partner" in h && h.partner === errand?.partner) && !holdsForPartner(h, running, (partner) => this.relations?.trades.walksTo(partner) === true)) return this.queue(objective);
     this.journalObjective(pushHandoff(this.stack, newWork(objective)) ? "queued" : "taken", objective);
     this.wake?.();
   }
@@ -540,7 +540,7 @@ export class Agent {
     const { recorded, progress, reason, label } = endTexts(made, work.doneSteps, outcome, detail);
     this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${reason})`);
     this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome: recorded, ended, detail, made: made === null ? null : { gained: made.gained, used: made.used, doneSteps: made.doneSteps, stepsTaken: made.stepsTaken } });
-    this.journalState(null); answerOrderEnd(this.relations, work, outcome);
+    this.journalState(null); answerOrderEnd(this.relations, work, outcome); const under = tradingOrderUnderWait(work.objective.handoff, outcome, this.relations, this.stack.slice(0, index)); if (under !== undefined) this.finish(under.order, "done", under.detail, "model");
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
       const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;

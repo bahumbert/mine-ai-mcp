@@ -47,7 +47,27 @@ export const handoffKey = (h: Handoff): string => (h.kind === "await" ? awaitKey
 export const awaitKey = (tradeId: string): string => `await:${tradeId}`;
 
 /** Whether `h` is my give for a trade with `name` (any case): the hand-off an order of theirs, let through by that trade, waits below or goes under (spec 2026-11-08-trading-p2-fixes D3). */
-export const isGiveTo = (h: Handoff | undefined, name: string | null): boolean => h?.kind === "give" && name !== null && h.partner.toLowerCase() === name.toLowerCase();
+const isGiveTo = (h: Handoff | undefined, name: string | null): boolean => h?.kind === "give" && name !== null && h.partner.toLowerCase() === name.toLowerCase();
+
+/** Whether `h` holds an order of `name` back: my give to them (`isGiveTo`), or, for a bot partner whose give walks to me (`walks`), my wait for their side of our trade (plan 2026-12-26-l7-trade-talk T2, K2a). */
+export const holdsForPartner = (h: Handoff | undefined, name: string | null, walks: (partner: string) => boolean): boolean =>
+  isGiveTo(h, name) || (h?.kind === "await" && name !== null && h.partner.toLowerCase() === name.toLowerCase() && walks(h.partner));
+
+/**
+ * K2a: the trading order a wait for a partner's side ends with, when that wait ended done (`h`, its end `outcome`), and the detail
+ * it ends with: the last of `below` (the stack under the wait, bottom first) with the partner as requester, purpose trading and no
+ * errand; null when none, or when the trade is not done on their side (state `done`, or `they_gave` when they paid first: my give
+ * is still to come, and the detail says so).
+ */
+export function tradingOrderUnderWait<W extends { readonly objective: { readonly requester: string | null; readonly purpose: string | null; readonly errand?: unknown } }>(h: Handoff | undefined, outcome: string, relations: { readonly book: { trades(): readonly { readonly id: string; readonly state: string }[] } } | null, below: readonly W[]): { readonly order: W; readonly detail: string } | undefined {
+  if (h?.kind !== "await" || outcome !== "done") return undefined;
+  const state = relations?.book.trades().find((trade) => trade.id === h.tradeId)?.state;
+  if (state !== "done" && state !== "they_gave") return undefined;
+  const partner = h.partner.toLowerCase();
+  const order = below.findLast((w) => w.objective.requester?.toLowerCase() === partner && w.objective.purpose === "trading" && w.objective.errand === undefined);
+  if (order === undefined) return undefined;
+  return { order, detail: state === "done" ? `the trade with ${h.partner} is done` : `${h.partner}'s side of the trade is in; my give is still to come` };
+}
 
 /** The objective text of a hand-off, as the monitor and the logs show it. */
 export function describeHandoff(h: Handoff): string {
