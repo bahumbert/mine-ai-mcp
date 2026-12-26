@@ -12,7 +12,7 @@ import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
 import type { ExploreOutcome, SkillContext, SkillResult } from "../skills.ts";
-import { type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, openSeaWays, unseenWays } from "./explore-ways.ts";
+import { type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, openSeaWays, unseenWays, waterFirstWays } from "./explore-ways.ts";
 
 export type ExploreStep = Extract<Step, { skill: "explore" }>;
 
@@ -163,7 +163,10 @@ export async function exploreReport(context: SkillContext, step: ExploreStep, lo
   parts.push(...toolsLost.map(lostToolDetail));
   const newHere = newBiomesText(biomesBefore, await biomesSeenNow(context));
   if (newHere !== "") parts.push(newHere);
-  parts.push(`unseen land from here: ${await unseenWays(context, here)}`);
+  parts.push(`unseen land: ${await unseenWays(context, here)}`);
+  // The ways that begin on water, named after the unseen land: a walk into the sea is the first thing to avoid (live 2026-12-25).
+  const water = await waterFirstWays(context, here);
+  if (water.length > 0) parts.push(`water first: ${water.join(", ")}`);
   const noLand = /no land within (\d+) blocks/u.exec(stop ?? "");
   if (noLand !== null) openSeaWays(context.runtime).push({ toward: step.toward, from: { x: start.x, z: start.z }, to: { x: here.x, z: here.z }, blocks: Number(noLand[1]) });
   // Done only when the walk went its whole way or found what it was for within reach: a walk that stopped says why,
