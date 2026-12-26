@@ -290,8 +290,24 @@ test("the latest two steps keep their whole detail at every level", () => {
   const level1 = steps.render(1).split("\n");
   assert.equal(level1.filter((line) => /^\d+\. /u.test(line)).length, 6);
   assert.match(level1[1]!, /^1\. get 5 oak_log -> done: .{150,160}…$/u);
-  assert.match(steps.render(2), /^Steps so far, oldest first:\n1\. get 8 oak_log -> .*…\n2\. /u);
+  assert.match(steps.render(2), /^Steps so far \(last 3 of 40\), oldest first:\n1\. get 8 oak_log -> .*…\n2\. /u);
   assert.equal(steps.render(2).split("\n").filter((line) => /^\d+\. /u.test(line)).length, 3);
+});
+
+test("the steps header says how many recorded steps it shows, and only when it shows fewer", () => {
+  const record = (index: number): StepRecord => ({ step: `get ${index} oak_log`, outcome: "done", detail: `got ${index} oak_log` });
+  const thirteen = part(workParts({ ...workP50(), steps: Array.from({ length: 13 }, (_, index) => record(index + 1)) }), "steps");
+  assert.match(thirteen.render(0), /^Steps so far \(last 10 of 13\), oldest first:\n1\. get 4 oak_log -> done: got 4 oak_log\n/u);
+  assert.match(thirteen.render(1), /^Steps so far \(last 6 of 13\), oldest first:\n1\. get 8 oak_log -> done: got 8 oak_log\n/u);
+  const five = part(workParts({ ...workP50(), steps: Array.from({ length: 5 }, (_, index) => record(index + 1)) }), "steps");
+  assert.match(five.render(0), /^Steps so far, oldest first:\n1\. get 1 oak_log -> done: got 1 oak_log\n/u);
+});
+
+test("the steps header counts the steps taken past the twenty the work keeps", () => {
+  const kept = Array.from({ length: 20 }, (_, index) => ({ step: `get ${index + 16} oak_log`, outcome: "done" as const, detail: "done" }));
+  const made = { gained: [], used: [], doneSteps: 35, doneLabels: [], stepsTaken: 35, minutes: 12 };
+  const steps = part(workParts({ ...workP50(), steps: kept, made }), "steps");
+  assert.match(steps.render(0), /^Steps so far \(last 10 of 35\), oldest first:\n/u);
 });
 
 test("the failures header says the reason tells what to do", () => {

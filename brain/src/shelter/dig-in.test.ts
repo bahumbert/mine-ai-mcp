@@ -795,6 +795,20 @@ test("a roof the server refuses leaves the hole open and says so", async () => {
   assert.match(detailOf(result), /open hole \(the roof was not placed\) at 0 61 0 for 3 min/u);
 });
 
+test("a day that comes before the roof: the open hole says the shelter ended before the roof was on", async () => {
+  let now = 0;
+  const r = rig({ dayCame: async () => true, timings: { minuteMs: 10 } });
+  // The first dig makes the hole; the deadline passes on the second, refused as busy, so the shelter ends with no roof tried.
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "dig" || input.y !== 62) return null;
+    now = 20;
+    return failed("ACTION_BUSY: reflex", "refused");
+  });
+  const result = await digShelterFlow({ ...r.context, now: () => now }, { minutes: 2 });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /in an open hole \(the shelter ended before the roof was on\)/u);
+});
+
 test("a stop ends the long shelter wait and permits the next order", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();

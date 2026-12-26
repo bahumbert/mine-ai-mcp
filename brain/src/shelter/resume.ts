@@ -69,8 +69,11 @@ export interface Roof {
   readonly words: string;
 }
 
-/** The roof of a hole where none was tried. */
+/** The roof of a hole whose roof retry placed none. */
 export const NOT_PLACED: Roof = { block: null, placed: false, words: "in an open hole (the roof was not placed)" };
+
+/** The roof of a hole the shelter left before any roof was tried (the day came, or the time ended, first). */
+const ENDED_BEFORE_ROOF: Roof = { block: null, placed: false, words: "in an open hole (the shelter ended before the roof was on)" };
 
 /** What the model can do from inside the hole. */
 const leaveHint = (spot: ShelterSpot) => `go_to a spot on the surface nearby (${spot.x} ${spot.y} ${spot.z}) to get out`;
@@ -261,7 +264,7 @@ export async function roofFromFloor(context: ShelterContext, act: ShelterAct, st
 
 /** Retry a failed climb once, preserving the first failure's roof and next-step detail. */
 export async function finishShelter(context: ShelterContext, act: ShelterAct, state: ShelterProgress, waitedMs: number): Promise<SkillResult> {
-  const roof = state.roof ?? NOT_PLACED;
+  const roof = state.roof ?? ENDED_BEFORE_ROOF;
   let climbError = "climb failed";
   let busy = false;
   const recordClimb: ShelterAct = async (tool, input) => {

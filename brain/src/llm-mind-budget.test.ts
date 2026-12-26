@@ -523,7 +523,8 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3) 37 more, to 10660 (a scan in steps of 1 from 10000
 // to 11000, 2026-12-26: red up to 10659, green from 10660); the budget is unchanged.
 // The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2) moved the edge down 4 tokens, from 10660 to 10656 (checked at both sides, 10655 red and 10656 green, 2026-12-26).
-const DEATH_TRIP_FACTS_EDGE = 10656;
+// The shorter build line and the steps header's count (plan 2026-12-26-l7-body-tools Task 5) together moved it down 3 more, to 10653 (a scan in steps of 1 from 10000 to 11000 on the merged base, 2026-12-26: red up to 10652, green from 10653).
+const DEATH_TRIP_FACTS_EDGE = 10653;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();
@@ -542,7 +543,8 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 // Both fit with every clause: the asked-again form keeps them from 10684 (a scan in steps of 1 from 10000 to 11000, 2026-12-26;
 // the shorter "steps so far" rule of plan 2026-12-26-l7-talk-cost Task 3 moved it under the budget, from 10721) and leaves
 // its trip deaths out one token under. The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2): 10684 -> 10680.
-const ASKED_AGAIN_WHOLE_EDGE = 10680;
+// The shorter build line and the steps header's count (plan 2026-12-26-l7-body-tools Task 5) together moved it down 3 more, to 10677 (a scan in steps of 1 from 10000 to 11000 on the merged base, 2026-12-26: red up to 10676, green from 10677).
+const ASKED_AGAIN_WHOLE_EDGE = 10677;
 const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();

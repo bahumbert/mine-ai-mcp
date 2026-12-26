@@ -267,13 +267,17 @@ export function describeStepLines(shown: readonly StepRecord[], detailChars: num
 }
 
 /** The latest steps, numbered within the shown slice; at a shrunk level the older details are cut, the last two never. */
-function stepsPart(steps: readonly StepRecord[]): PromptPart {
+function stepsPart(steps: readonly StepRecord[], taken?: number): PromptPart {
   const recent = steps.slice(-PROMPT_STEPS);
+  // The work keeps only its last 20 records, so the steps taken count the ones it has dropped too.
+  const recorded = Math.max(steps.length, taken ?? 0);
   const shownAtLevel = (level: number) => recent.slice(-shownAt(STEPS_SHOWN, level));
   const render = (level: number): string => {
     if (recent.length === 0) return "Steps so far: none yet.";
+    const shown = shownAtLevel(level).length;
     const lines = describeStepLines(shownAtLevel(level), level > 0 ? STEP_DETAIL_CHARS : Infinity);
-    return `Steps so far, oldest first:\n${lines.join("\n")}`;
+    const head = shown < recorded ? `Steps so far (last ${shown} of ${recorded}), oldest first:` : "Steps so far, oldest first:";
+    return `${head}\n${lines.join("\n")}`;
   };
   const label = (level: number) => {
     const shown = shownAtLevel(level).length;
@@ -503,7 +507,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
-    stepsPart(input.steps),
+    stepsPart(input.steps, input.made?.stepsTaken),
     madePart(input.made),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
     fixedPart("carried", carriedNote(input), "\n\n"),
