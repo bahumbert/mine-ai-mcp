@@ -2741,7 +2741,7 @@ test("what the errand reported as taken stays the need's when the poster looks a
 test("only an open, agreed trade has a partner still owe an item: a proposal and an ended one do not", async () => {
   const { h } = await neededAndTraded();
   const agreed = theirTrade(h);
-  const cases = [["agreed", agreed, true], ["proposed", { ...agreed, state: "proposed" as const }, false], ["cancelled", cancelTrade(agreed, "over", h.state.now), false]] as const;
+  const cases = [["agreed", agreed, true], ["proposed", { ...agreed, state: "proposed" as const }, false], ["cancelled", cancelTrade(agreed, h.state.now, "over"), false]] as const;
   for (const [what, trade, owes] of cases) assert.equal(stillOwesMe([trade], "theo", "iron_ingot"), owes, what);
 });
 
