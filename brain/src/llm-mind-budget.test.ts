@@ -9,7 +9,8 @@ import { findCaringNeeds } from "./caring-finders.ts";
 import { answersAsked } from "./chat-reply.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
-import { chestLines, offerLine, relationsBlock } from "./relations/prompts.ts";
+import { chestLines } from "./relations/chest-chat-lines.ts";
+import { offerLine, relationsBlock } from "./relations/prompts.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
