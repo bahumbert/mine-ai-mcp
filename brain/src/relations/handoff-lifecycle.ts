@@ -115,11 +115,16 @@ async function cancelledUnpayable(host: HandoffHost, trade: Trade, carried: BotS
   return true;
 }
 
-/** How much of a give of `count` `item` to `partner` outside a hand-off the trades take (`gaveOutside` below): the open one it counts toward, else the held ones. A read. */
+/**
+ * How much of a give of `count` `item` to `partner` outside a hand-off the trades take: what `gaveOutside` below counts it
+ * to (the open trade, else the held ones), or what the partner's standing offer to me asks, not yet a trade of mine. A read.
+ */
 export function wantedByTrades(host: HandoffHost, partner: string, item: string, count: number): number {
   const trade = host.outsideGiveTarget(partner, item, false);
-  if (trade === undefined) return heldWanted(host.deps.book.trades(), partner, item, count, host.heldWindow());
-  return Math.min(count, host.gives.leftOf(trade)?.find((left) => left.item === item)?.count ?? 0);
+  const booked = trade === undefined ? heldWanted(host.deps.book.trades(), partner, item, count, host.heldWindow())
+    : host.gives.leftOf(trade)?.find((left) => left.item === item)?.count ?? 0;
+  const asked = host.deps.board?.offerFrom(partner, host.deps.self)?.get.find((want) => want.item === item)?.count ?? 0;
+  return Math.min(count, Math.max(booked, asked));
 }
 
 /** A `give_item` the partner took, outside the trade's hand-off, counts toward my side of the oldest open trade with them whose side has the item (a proposed one too; capped at what is lacking); the side covered and agreed, the trade is given. */

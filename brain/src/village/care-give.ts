@@ -8,6 +8,7 @@ import { isHomeKind, type MemberNeed } from "../caring-finders.ts";
 import { same } from "../conversation/state.ts";
 import { isFoodStack } from "../gathering/food-source.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { carriedOf } from "../relations/items.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { isHandOver } from "./errand.ts";
@@ -39,14 +40,19 @@ function offeredFamily(host: CareGiveHost, work: Work, step: GiveStep, snapshot:
     && (need.kind === "food" ? isFoodStack(stack) : stack.families?.includes(need.family) === true)) ?? null;
 }
 
+/** How many of `tossed` the member's trades want: they take those first, only the rest is a care. */
+function tradePart(host: CareGiveHost, step: GiveStep, tossed: number): number {
+  return host.relations?.trades.wantedByTrades(step.player, step.item, tossed) ?? 0;
+}
+
 /**
- * The count of a give that ran: what trades want of it first, the rest a care. Nothing for a give that did not end done
- * (refused, cut or stopped). A runtime that names no recipient count: the whole give was taken.
+ * The count of a give of `tossed` items that ran: what trades want of it first, the rest a care. Nothing for a give that did
+ * not end done (refused, cut or stopped). A runtime that names no recipient count: the whole give was taken.
  */
-function careCount(host: CareGiveHost, step: GiveStep, result: SkillResult | undefined): CareCount {
+function careCount(host: CareGiveHost, step: GiveStep, tossed: number, result: SkillResult | undefined): CareCount {
   if (result?.status !== "done") return NO_CARE;
-  const wanted = host.relations?.trades.wantedByTrades(step.player, step.item, step.count) ?? 0;
-  return { given: Math.max(0, (result.taken ?? step.count) - wanted), free: Math.max(0, step.count - wanted) };
+  const wanted = tradePart(host, step, tossed);
+  return { given: Math.max(0, (result.taken ?? tossed) - wanted), free: Math.max(0, tossed - wanted) };
 }
 
 /** Runs a step; a give that is a care is held, counted and recorded around it. Any other step just runs. */
@@ -58,13 +64,15 @@ export async function careStep(host: CareGiveHost, work: Work, step: Step, snaps
   const { member, family } = need;
   // Offered just now, so no other carer holds it: the take cannot be refused.
   book.hold(member, family, self);
-  const settle = book.sending(self, member, step.item, step.count);
+  // A drop tosses no more than is carried; the member may take them before the give answers, so the trade part is off from the start.
+  const tossed = Math.min(step.count, carriedOf(snapshot.inventory, step.item));
+  const settle = book.sending(self, member, step.item, tossed - tradePart(host, step, tossed));
   let result: SkillResult | undefined;
   let care = NO_CARE;
   try {
     result = await run();
   } finally {
-    care = careCount(host, step, result);
+    care = careCount(host, step, tossed, result);
     settle(care.free);
     if (care.given > 0) {
       book.given(self, member, family);

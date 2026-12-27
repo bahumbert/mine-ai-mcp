@@ -33,10 +33,10 @@ function rig(clock: FakeClock, need: NeedTold = FOOD) {
     await clock.settle(t.ayla.relations.trades.settled(), 1_000);
     await clock.settle(t.theo.relations.trades.settled(), 1_000);
   };
-  /** The step `give_item count bread` to Theo, of an own goal unless `requester` ordered it. */
-  const give = async (count: number, requester: string | null = null) => {
+  /** The step `give_item count item` to Theo, of an own goal unless `requester` ordered it. */
+  const give = async (count: number, requester: string | null = null, item = "bread") => {
     const work = newWork({ text: "look after the village", requester, purpose: null });
-    const decision = { kind: "step", thought: "", step: { skill: "give_item", player: "Theo", item: "bread", count } } as const;
+    const decision = { kind: "step", thought: "", step: { skill: "give_item", player: "Theo", item, count } } as const;
     const snapshot = await t.ayla.runtime.status();
     const sent = (async () => {
       const run = await runner.runChosenStep(work, decision, snapshot);
@@ -240,14 +240,74 @@ test("a give cut by a body that is down frees the hold", onClock(async (clock) =
   assert.deepEqual(r.cared(), []);
 }));
 
-test("a give the member asked for is its answered request, scored once: no hold and no care", onClock(async (clock) => {
+test("a give the member asked for is its answered request: no hold, no care, and its stock charged once", onClock(async (clock) => {
   const r = rig(clock);
+  const before = await r.scored();
+  const written = r.t.ayla.journal.length;
   let during: string | null = "unread";
   r.tossNext(2, 2, () => { during = r.holder(); });
   const { work } = await r.give(2, "Theo");
   assert.equal(work.handed, true);
   assert.equal(during, null);
   assert.equal(r.offered(), true);
+  assert.deepEqual(r.cared(), []);
+  assert.ok(r.t.ayla.relations.rating("Theo") < before);
+  assert.equal(r.t.ayla.journal.slice(written).filter((row) => row.kind === "relation").length, 1);
+}));
+
+test("a member tick while the give runs takes only the care part: the rest still pays my proposal", onClock(async (clock) => {
+  const r = rig(clock);
+  await theoListens(r);
+  await r.t.ayla.relations.trades.onDecision({ action: "propose", give: bread(3), get: IRON, first: "me" }, "Theo", await r.t.ayla.runtime.status());
+  await r.settled();
+  const submit = r.t.ayla.runtime.submit.bind(r.t.ayla.runtime);
+  r.t.ayla.runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    if (tool === "drop_item") await look(r.t.theo);
+    return state;
+  };
+  r.tossNext(5);
+  await r.give(5);
+  await look(r.t.theo);
+  await r.t.theo.relations.trades.onDecision({ action: "accept", give: IRON, get: bread(3), first: "them" }, "Ayla", await r.t.theo.runtime.status());
+  await r.settled();
+  assert.deepEqual(tradeOf(r.t.theo).received, bread(3));
+}));
+
+test("a give that answers the member's standing offer is the trade's, not a care, and is not given twice", onClock(async (clock) => {
+  const r = rig(clock);
+  await theoListens(r);
+  await r.t.theo.relations.trades.onDecision({ action: "propose", give: IRON, get: bread(2), first: "them" }, "Ayla", await r.t.theo.runtime.status());
+  await r.settled();
+  await look(r.t.theo);
+  r.tossNext(2);
+  await r.give(2);
+  assert.deepEqual(r.cared(), []);
+  assert.equal(r.holder(), null);
+  await r.t.ayla.relations.trades.onDecision({ action: "accept", give: bread(2), get: IRON, first: "me" }, "Theo", await r.t.ayla.runtime.status());
+  await r.settled();
+  assert.notEqual(tradeOf(r.t.ayla).gaveAt, null);
+}));
+
+test("a give of more than is carried waits for no more than left the bag", onClock(async (clock) => {
+  const r = rig(clock);
+  r.tossNext(5);
+  await r.give(64);
+  assert.deepEqual(r.board.care.receive("Theo", bread(64), new Set(["ayla"]), () => 0), bread(5));
+}));
+
+test("a care of a family other than food is one too", onClock(async (clock) => {
+  const r = rig(clock, WEAPON);
+  r.t.ayla.runtime.snapshot = { ...r.t.ayla.runtime.snapshot, inventory: [{ name: "stone_sword", count: 2, families: ["sword"] }] };
+  await r.give(1, null, "stone_sword");
+  assert.deepEqual(r.cared(), [{ kind: "village", event: "cared", member: "Theo", family: "sword", detail: "1 stone_sword to Theo" }]);
+}));
+
+test("a member's home need is never answered by a care", onClock(async (clock) => {
+  const r = rig(clock, { kind: "home_bed", families: ["bed"] });
+  r.t.ayla.runtime.snapshot = { ...r.t.ayla.runtime.snapshot, inventory: [{ name: "red_bed", count: 1, families: ["bed"] }] };
+  await r.give(1, null, "red_bed");
+  assert.equal(r.board.care.holderOf("Theo", "bed"), null);
   assert.deepEqual(r.cared(), []);
 }));
 
