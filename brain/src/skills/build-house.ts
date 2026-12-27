@@ -29,7 +29,7 @@ import { houseInPlot, releaseArea } from "./protect-area.ts";
 import type { Cell } from "./structure-audit.ts";
 import { previousOfReplaced, resumedClause, type PreviousNote } from "./unfinished-note.ts";
 import { holdSite, prepareSite } from "./site-prep.ts";
-import { smallHomePlanAt, smallHomeShort, standingSmallHome } from "./small-home-build.ts";
+import { mayFinishStandingHome, smallHomePlanAt, smallHomeShort, standingSmallHome } from "./small-home-build.ts";
 
 export { houseBox, siteBox };
 
@@ -69,8 +69,8 @@ async function buildFromStep(context: SkillContext, step: Extract<Step, { skill:
   // A small home takes none: its blocks are chosen from those carried (`smallHomePlan`).
   const small = smallOf(template);
   // A build at the door of its own starter house finishes that house, never a new site (spec 2026-12-24-small-homes D2).
-  // A house built "as" (the warehouse, a free house) is never the bot's own home: it starts its own site.
-  const standing = resumed === null && small !== undefined && step.as === undefined && (own || started.at !== null) ? await standingSmallHome(context, template, started.at, snapshot) : null;
+  // One beside someone, or a move's, starts its own site (`mayFinishStandingHome`).
+  const standing = resumed === null && small !== undefined && mayFinishStandingHome(context, step) && (own || started.at !== null) ? await standingSmallHome(context, template, started.at, snapshot) : null;
   if (standing !== null) return standing;
   const chosen = resumed === null && small === undefined ? await newHouseMaterials(context, template, step, snapshot, own) : { materials: resumed?.materials ?? {}, shapes: resumed?.shapes ?? {}, plainRoles: resumed?.plainRoles ?? [] };
   if (typeof chosen === "string") return context.signal.aborted ? { status: "stopped" } : { status: "failed", detail: `cannot build ${what} with those materials: ${chosen}` };

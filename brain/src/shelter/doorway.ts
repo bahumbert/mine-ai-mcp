@@ -8,6 +8,7 @@ import { carriesFamily } from "../inventory-room.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
+import { mayFinishStandingHome } from "../skills/small-home-build.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { isHomeHouse, markHomeHung } from "../skills/set-home.ts";
 import type { SkillContext } from "../skills.ts";
@@ -42,6 +43,7 @@ async function usesHome(context: SkillContext, step: Step, snapshot: BotSnapshot
     case "build":
       if (step.structure !== "house") return false;
       // As `standingSmallHome` picks the house a build step is at.
+      if (!mayFinishStandingHome(context, step)) return false;
       if (step.x !== undefined && step.z !== undefined) return onColumn(step.x, step.z);
       return step.template === house.template && distanceBetween(house.door, snapshot.position) <= RESUME_RANGE;
     case "improve_house": {

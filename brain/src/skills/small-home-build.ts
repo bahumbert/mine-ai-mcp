@@ -1,5 +1,6 @@
 // The build of a small home (a starter template): its plan filled from the blocks carried (and, on a resume, those standing), with a door and sign only when they can be hung.
 import { isAir } from "../../../src/world/block-classification.ts";
+import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { billOfMaterials, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
 import { houseBox } from "../building/house-site.ts";
@@ -254,6 +255,16 @@ function standingDoor(world: BlockArea | null, at: Position): string | undefined
 
 /** A place with its house record (a starter house the bot owns). */
 type StarterPlace = KnownPlace & { readonly house: NonNullable<KnownPlace["house"]> };
+
+/**
+ * Whether a build step may be the one that goes on with a standing small home: not one that places the house beside
+ * someone, not one "as" the warehouse or a free house, and, while a move is pending with its partner online, only one
+ * that names x y z (else the move picks its site).
+ */
+export function mayFinishStandingHome(context: Pick<SkillContext, "villageMove">, step: Extract<Step, { skill: "build" }>): boolean {
+  if (step.beside !== undefined || step.side !== undefined || step.as !== undefined) return false;
+  return step.x !== undefined || context.villageMove?.pendingMove()?.partnerOnline !== true;
+}
 
 /**
  * The own starter house a build step of the starter `asked` is at, in the bot's dimension, with the template it was built

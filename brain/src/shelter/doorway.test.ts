@@ -182,6 +182,26 @@ test("outside at night, building or improving that home opens it; building anoth
   }
 });
 
+test("outside at night, a build that will not finish this home does not open it: one beside someone, or with a move pending and no x y z", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const beside: Position = { x: 0, y: 64, z: -6 };
+  const own = { skill: "build", template: "small-home-europe", own: true };
+  const moving = { pendingMove: () => ({ partner: "Bruno", door: { x: 100, y: 64, z: 100 }, partnerOnline: true, dimension: "overworld" }), moveDone: () => {} };
+  const away = { ...moving, pendingMove: () => ({ ...moving.pendingMove(), partnerOnline: false }) };
+  const uses: ReadonlyArray<readonly [Record<string, unknown>, Partial<SkillContext>, boolean]> = [
+    [{ ...own, beside: "Bruno's home" }, {}, false],
+    [{ ...own, side: "west" }, {}, false],
+    [own, { villageMove: moving }, false],
+    [{ ...own, x: DOOR.x, y: DOOR.y, z: DOOR.z }, { villageMove: moving }, true],
+    [own, { villageMove: away }, true],
+  ];
+  for (const [step, extra, opens] of uses) {
+    const r = shut(beside);
+    await doStep(clock, r, stepSchema.parse(step), skills(r, extra));
+    assert.equal(r.digs().includes(LOWER_KEY), opens, `${JSON.stringify(step)}, move ${extra.villageMove === undefined ? "none" : extra.villageMove.pendingMove()?.partnerOnline}`);
+  }
+});
+
 test("the home shelter step itself is not opened for: its own run finds the doorway shut and waits", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const r = shut();

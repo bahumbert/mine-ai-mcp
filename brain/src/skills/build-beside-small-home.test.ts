@@ -62,6 +62,30 @@ test("only a half-built small home of her own in this dimension takes the offer 
   }
 });
 
+/** A move to Bruno's home, 40 blocks east of the small home, agreed and not made. */
+const toBruno = (partnerOnline: boolean) => ({ pendingMove: () => ({ partner: "Bruno", door: { x: 40, y: 64, z: 2 }, partnerOnline, dimension: "overworld" }), moveDone: () => {} });
+
+// Join review B3: the move is agreed while the bot stands at home, and its build step there finished the old home instead.
+test("a build beside the partner, or with a move pending and no x y z, does not finish the old small home: it builds beside them", async () => {
+  for (const step of [{ ...STEP, beside: "Bruno's home" }, { ...STEP, side: "west" }, STEP] as const) {
+    const { runtime, context } = await builtHome();
+    const result = await runStep(step, { ...fresh(context), villageMove: toBruno(true) });
+    assert.doesNotMatch(detailOf(result), /already finished/u, JSON.stringify(step));
+    assert.equal(result.status, "done", detailOf(result));
+    assert.ok(Math.abs(context.home!()!.door.x - 40) <= 21, `${JSON.stringify(step)}: the new home stands beside Bruno, at x ${context.home!()!.door.x}`);
+    assert.ok(runtime.areas.length > 0);
+  }
+});
+
+test("main's rule stays for every other step: a move whose partner is away, or x y z at the old door, finishes that home", async () => {
+  for (const [step, partnerOnline] of [[STEP, false], [AT_DOOR, true]] as const) {
+    const { context } = await builtHome();
+    const result = await runStep(step, { ...fresh(context), villageMove: toBruno(partnerOnline) });
+    assert.match(detailOf(result), /^your small home at x=0 y=64 z=2 /u, `${JSON.stringify(step)}, partner online ${partnerOnline}: that home is gone on with`);
+    assert.deepEqual(context.home!()!.door, { x: 0, y: 64, z: 2 });
+  }
+});
+
 // The offer says "from the blocks you carry": under a door on ground that cannot be kept, the build takes one more.
 test("a refused house offers the small home only when the blocks carried cover its ground too", async () => {
   for (const [ground, blocks, offered] of [["grass_block", 25, true], ["sand", 25, false], ["sand", 26, true]] as const) {
