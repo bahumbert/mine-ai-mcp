@@ -97,14 +97,17 @@ function connectedBot(t: TestContext, slots: FakeBotOptions["slots"] = {}) {
     // No chunk column is loaded: the frontier observes none.
     loadedColumns: [],
   });
-  t.mock.method(mineflayer, "createBot", () => {
+  // The options each `createBot` call got, for a test of what the host asks the client for.
+  const created: unknown[] = [];
+  t.mock.method(mineflayer, "createBot", (settings: unknown) => {
+    created.push(settings);
     queueMicrotask(() => {
       bot._client.emit("login", { worldState: { hashedSeed: 1n } });
       bot.emit("spawn");
     });
     return bot;
   });
-  return { bot, clock };
+  return { bot, clock, created };
 }
 
 function failures(error: unknown): unknown[] {
@@ -367,6 +370,60 @@ test("a connection that ends while the runtime starts fails the start", async (t
     error.message === "Minecraft connection ended: socketClosed" &&
     error.loss.final === null,
   );
+});
+
+test("the bot is created with a keep-alive check past any silence the watch allows, and without a keepAlive switch", async (t) => {
+  const options = await configuration(t);
+  const { created } = connectedBot(t);
+  await using _host = await startRuntimeHost(source, options);
+  assert.equal(created.length, 1);
+  const settings = created[0];
+  assert.ok(settings !== null && typeof settings === "object");
+  assert.equal(Reflect.get(settings, "checkTimeoutInterval"), 2 ** 31 - 1);
+  assert.equal("keepAlive" in settings, false);
+});
+
+test("30 s without a packet from the server ends the connection once: the lost callback gets the silence", async (t) => {
+  captureStderr(t);
+  const options = await configuration(t);
+  const { bot, clock } = connectedBot(t);
+  const lost: unknown[] = [];
+  // Mineflayer's loader hands a client error to the bot (`loader.js:109`); the shared fake's plugin loader does not.
+  (bot._client as EventEmitter).on("error", (error: Error) => bot.emit("error", error));
+  await using host = await startRuntimeHost(source, options, undefined, (loss) => lost.push(loss));
+  using _timers = clock.install();
+  bot._client.emit("packet", {}, { name: "update_time" });
+  await clock.advance(31_000);
+  assert.deepEqual(lost, [{ reason: "no data from the server for 30 s", final: null }]);
+  await clock.advance(10_000);
+  assert.equal(lost.length, 1);
+  // The step the process takes next from this state: its runtime closes, and the HTTP server stays up. The close waits on the
+  // bot-data worker thread (real I/O, about 200 ms measured), so it is bounded in real time beside the installed clock.
+  await answeredWhileClockMoves(clock, host.closeRuntime());
+  assert.equal(host.server.listening, true);
+  assert.equal(lost.length, 1);
+});
+
+test("a start that fails after a packet leaves no silence timer behind", async (t) => {
+  const options = await configuration(t);
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock, loadedColumns: [] });
+  // The real client ends only once its socket closes, after `end` returns; the fake's `end` emits at once and would stop the watch by itself.
+  bot._client.end = () => {};
+  t.mock.method(mineflayer, "createBot", () => {
+    queueMicrotask(() => {
+      bot._client.emit("packet", {}, { name: "update_time" });
+      bot.emit("end", "socketClosed");
+    });
+    return bot;
+  });
+  await assert.rejects(startRuntimeHost(source, options), (error: unknown) =>
+    error instanceof ConnectionFailed && error.message === "Minecraft connection ended: socketClosed",
+  );
+  // The tool plugin's pathfinder load is a 0 ms timer of its own (see `pathfinderLoaded`): one tick runs it out, so only a leaked timer is left.
+  await clock.advance(1);
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 test("closing the host ends its runtime without a lost-connection callback", async (t) => {

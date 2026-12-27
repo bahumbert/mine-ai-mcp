@@ -30,8 +30,11 @@ import { watchAirHistory } from "../world/air-supply.js";
 import { watchPlacedLights } from "../world/placed-lights.js";
 import { watchSyncSections } from "../diagnostics/sync-sections.js";
 import { ConnectionFailed, finalRefusal, type ConnectionLoss } from "./lost-connection.js";
+import { watchSilence } from "./silence-watch.js";
 
 const DEBUG_CONNECTION_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
+/** The largest delay a timer takes: the client's keep-alive check set to it never fires in a run (`watchSilence` replaces it). */
+const KEEP_ALIVE_CHECK_NEVER_MS = 2 ** 31 - 1;
 /** `send_message` itself gives up on the echo after 5 s; this bounds a call that never settles at all. */
 const CHAT_COMMAND_WHISPER_TIMEOUT_MS = 10_000;
 
@@ -128,6 +131,9 @@ function createWatchedBot(configuration: HostOptions): Bot {
     username: configuration.username,
     auth: configuration.auth,
     version: configuration.version,
+    // The client's own keep-alive check never fires: `watchSilence` ends a silent connection. `keepAlive: false` is not used,
+    // since it stops the answers to the server's keep-alive packets.
+    checkTimeoutInterval: KEEP_ALIVE_CHECK_NEVER_MS,
     ...BOT_PHYSICS_OPTIONS,
   });
   attachBotWatchers(bot);
@@ -155,6 +161,7 @@ async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {
   // so a genuine listener leak still warns.
   bot.setMaxListeners(40);
   resources.defer(() => bot.quit("Minecraft MCP server stopped."));
+  resources.use(watchSilence(bot._client));
   loadBotPlugins(bot);
 
   using listeners = new DisposableStack();
