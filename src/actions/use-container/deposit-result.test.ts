@@ -252,7 +252,8 @@ const HEARD = [
 ] as const;
 
 for (const { name, grant } of CHESTS) {
-  for (const { how, fill } of HEARD) {
+  // The grant differs only in what it has left: one way of hearing it is enough there.
+  for (const { how, fill } of grant === null ? HEARD : [HEARD[0]]) {
     for (const { to, took, chest, bag, status, left } of FILLED) {
       atEachRate(`a deposit of 3 ${name}, its stack of 61 filled to ${to} by another player, ${how}: only what left the bag is said put in (${took} there)`, async (t, ticksPerSecond) => {
         const built = await arranged(t, ticksPerSecond, { contents: [cobble(how === "not told yet" ? to : 61)], grant });

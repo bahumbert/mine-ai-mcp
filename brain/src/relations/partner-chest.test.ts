@@ -229,18 +229,6 @@ function unanswered(finn: Awaited<ReturnType<typeof walkedOff>>["finn"], wentIn:
   finn.runtime.succeedNext.use_container = { result: { container: { operation: "inspect" } }, effect: () => finn.runtime.addItem("bread", 8 - wentIn) };
 }
 
-test("an unanswered deposit that did go in is counted once the chest was opened again, not on the guess", async () => {
-  const { finn, ayla, run } = await walkedOff([chestAt(60)]);
-  unanswered(finn, 8);
-
-  const end = await run();
-
-  assert.equal(end.outcome, "done", end.detail);
-  assert.deepEqual(finn.calls("use_container").slice(1), [INSPECT]);
-  assert.deepEqual(ayla.trade().received, bread);
-  assert.equal(finn.trade().state, "i_gave");
-});
-
 test("an unanswered deposit that never reached the chest is not counted: the bread stays due", async () => {
   const { finn, ayla, run } = await walkedOff([chestAt(60)]);
   unanswered(finn, 0);
@@ -273,6 +261,8 @@ for (const [really, deposits] of [[8, 0], [0, 1]] as const) {
     assert.equal(end.outcome, "done", end.detail);
     assert.equal(finn.calls("use_container").filter((call) => call.operation === "deposit").length, 1 + deposits, "given again only what never went in");
     assert.deepEqual(ayla.trade().received, bread, "paid once");
+    assert.deepEqual(finn.calls("use_container")[1], INSPECT, "the chest is opened again, not guessed");
+    assert.equal(finn.trade().state, "i_gave");
   });
 }
 
