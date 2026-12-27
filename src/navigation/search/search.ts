@@ -30,7 +30,7 @@ import type { ClosestNodeEvidence, SearchLimitEvidence } from "../orchestration/
 import { type PartialRouteCheckpoint, type SearchLimits, type SearchEvidence, SearchRefusals } from "./search-result.js";
 import { lavaWatchCells, routeLavaDependencies } from "../world/lava-watch.js";
 import { blockKey, packKey, type NavigationObservation, type WorldView } from "../world/world.js";
-import { routeMayEndAt } from "./route-end.js";
+import { cutShortMayEndAt, partialNodeMayEndAt, routeMayEndAt } from "./route-end.js";
 import { breakRemovesEdgeSupport } from "../world/body-support.js";
 import type { GenerationContext, MovementCatalogue, PlanningState } from "../movements/catalogue.js";
 import { digContextAt } from "./dig-context.js";
@@ -317,12 +317,12 @@ function attemptSegment(
   visited: number,
 ): SegmentAttempt {
   if (store.parent[selection.node] === NO_NODE) return { kind: "none" };
-  if (selection.selectedBy === "closest" && !selection.travelled) return { kind: "none" };
+  if (selection.selectedBy === "closest" && (!selection.travelled || !partialNodeMayEndAt(store, selection.node, options.context.world, options.context.policy.maximumDrop))) return { kind: "none" };
   // Keep the useful endpoint that earned this selection. A fixed prefix can
   // end during a detour's initial retreat, where the next search cheaply walks
   // straight back and repeats the same detour forever.
   const plan = buildPlan(options, store, selection.node, visited, false);
-  if (!plan) return { kind: "stale" };
+  if (!plan || !cutShortMayEndAt(store, selection.node, plan.steps.length, options.context.world, options.context.policy.maximumDrop)) return { kind: "stale" };
   // Out of one breath of air at its end, under a roof: the search goes on (or fails) rather than commit the dive.
   if (!plan.complete && endsStrandedUnderWater(options.context.world, options.context.policy, plan)) return { kind: "none" };
   return { kind: "segment", plan };
@@ -637,7 +637,7 @@ export class IncrementalSearch {
       if (routeMayEndAt(this.#goal, arrival.node, arrival.overlay.view(context.world), store.feet(current)) && (this.#bestGoal === NO_NODE || cost < store.cost[this.#bestGoal]!)) {
         this.#bestGoal = node;
       }
-      this.#candidates.consider(node);
+      if (partialNodeMayEndAt(store, node, context.world, context.policy.maximumDrop)) this.#candidates.consider(node);
       this.#open.push(node);
     }
   }
