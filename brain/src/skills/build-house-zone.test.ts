@@ -184,7 +184,7 @@ test("an own house whose planned door is under water names no coordinates", asyn
   assert.ok(short.includes("} (add no coordinates) again"), short);
 });
 
-test("inside a village, beside a member, and with coordinates of the model's own, the step is repeated with them", async () => {
+test("inside a village, beside a member, with coordinates of the model's own, and once a build is begun, the step names them", async () => {
   const village = atDusk(besideAyla());
   village.areas.push(box("Ayla", { x: 41, y: 60, z: -10 }, { x: 61, y: 70, z: 10 }, { regionId: 50, village: true }));
   for (const [step, runtime] of [[HOUSE, village], [STARTER, village], [ASKED, atDusk(besideAyla())]] as const) {
@@ -192,6 +192,11 @@ test("inside a village, beside a member, and with coordinates of the model's own
     assert.match(short, /"x":0,"y":64,/u, short);
     assert.doesNotMatch(short, /add no coordinates/u, short);
   }
+  // Begun near another's land (parts refused): the house keeps its place, and its resume step names it.
+  const begun = atDusk(besideAyla(SMALL_MEDIEVAL_HOUSE));
+  begun.failures.build_structure = "[BUILD_STOPPED] The build stopped: no progress in two passes.";
+  const detail = await detailOf(HOUSE, tom(begun, { building: { unfinished: null } }));
+  assert.match(detail, /"x":0,"y":64,"z":2\b.*resumes it/u, detail);
 });
 
 test("a small home's site that cannot be read, near another's land, is not named", async () => {
@@ -200,14 +205,6 @@ test("a small home's site that cannot be read, near another's land, is not named
   const detail = await detailOf(STARTER, tom(runtime));
   assert.ok(detail.startsWith("the blocks of the site of a small europe home could not all be read: {"), detail);
   assert.ok(detail.endsWith("} (add no coordinates) tries again"), detail);
-});
-
-test("a build begun near another's land keeps its place: the resume step names it", async () => {
-  const runtime = atDusk(besideAyla(SMALL_MEDIEVAL_HOUSE));
-  runtime.failures.build_structure = "[BUILD_STOPPED] The build stopped: no progress in two passes.";
-  const context = tom(runtime, { building: { unfinished: null } });
-  const detail = await detailOf(HOUSE, context);
-  assert.match(detail, /"x":0,"y":64,"z":2\b.*resumes it/u, detail);
 });
 
 test("a taken spot near another's land is told without its coordinates, and the clear site it names is taken as given", async () => {
