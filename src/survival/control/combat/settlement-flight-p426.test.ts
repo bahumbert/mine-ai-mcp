@@ -130,9 +130,11 @@ for (const ticksPerSecond of [20, 10]) test(`an occupied shell's follow-up that 
   const physical = await shell.run();
   assert.equal(physical.response === "hide" ? physical.followUp?.response : null, "evade");
   assert.equal(shell.bot.entity.position.floored().x, 8, "the follow-up moved the bot to B");
-  const held = () => answeredResponses(shell.bot, contextPolicy(shell.context), shell.context.survival).has("evade");
+  const held = (...contacts: number[]) =>
+    answeredResponses(shell.bot, contextPolicy(shell.context), shell.context.survival, contacts).has("evade");
   shell.bot.entity.position.x = 0.5;
-  assert.equal(held(), true, "A stays answered while the blaze lives");
+  assert.equal(held(61), true, "A stays answered while the blaze lives");
+  assert.equal(held(61, 62), false, "one more attacker: the start answer says nothing about it");
   shell.entities.remove(61);
   assert.equal(held(), false, "the blaze gone: A is an ordinary cell again");
 });

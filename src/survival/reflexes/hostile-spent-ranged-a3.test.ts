@@ -28,11 +28,12 @@ const SKELETON = 7;
 const HURT = 6; // under critical_health 8: the cover is not permitted here, so a flight is the answer
 
 async function scene(ticksPerSecond: number,
-  options: { readonly moveOnSecond?: boolean; readonly finishFirst?: boolean; readonly placesBlock?: boolean } = {}) {
+  options: { readonly moveOnSecond?: boolean; readonly finishFirst?: boolean; readonly placesBlock?: boolean;
+    readonly health?: number; readonly carried?: Record<string, number>; readonly keepsDefaultCover?: boolean } = {}) {
   const clock = createFakeClock({ mode: "mocked" });
   const installed = clock.install();
   const h = createFakeBot({ clock, server: { ticksPerSecond, startAge: 1_000 }, username: "SpentRangedBot", position: CELL_A.clone(),
-    groundY: null, carried: { diamond_sword: 1 }, health: HURT,
+    groundY: null, carried: options.carried ?? { diamond_sword: 1 }, health: options.health ?? HURT,
     entities: { [SKELETON]: { name: "skeleton", kind: "Hostile mobs", position: new Vec3(5.5, 64, 0) } } });
   const { bot } = h;
   // Ranged by what it holds (`isRangedAttacker`), not by its species.
@@ -77,8 +78,9 @@ async function scene(ticksPerSecond: number,
     const reason = (event.evidence as { decision?: { reason?: string } }).decision?.reason;
     if (reason) reasons.push(reason);
   });
-  await controller.policy.edit({ operation: "set", expected_revision: controller.policy.snapshot().revision,
-    changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "No cover is permitted: the flight is the answer" });
+  if (!options.keepsDefaultCover)
+    await controller.policy.edit({ operation: "set", expected_revision: controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "No cover is permitted: the flight is the answer" });
   const policy = () => controller.policy.effective;
   /** Advance the fake clock until the condition holds; the bound is game time and holds at 10 tps too. */
   async function until(description: string, condition: () => boolean, maxMs = 90_000): Promise<void> {
@@ -113,7 +115,7 @@ for (const rate of [20, 10]) test(`a spent ranged flight gets one second flight 
   await using f = await scene(rate, { moveOnSecond: true });
   await firstFlightSpent(f, "flight_ran_out");
   assert.equal(answeredEvadeKind(f.bot, f.policy, f.driver), "flight_ran_out");
-  assert.equal(answeredResponses(f.bot, f.policy, f.driver).has("evade_second"), false, "the second flight is still open at A");
+  assert.equal(answeredResponses(f.bot, f.policy, f.driver, [SKELETON]).has("evade_second"), false, "the second flight is still open at A");
 
   await f.until("the second flight is admitted and runs", () => f.routes.count === 2);
   assert.match(f.reasons.at(-1) ?? "", /second_flight: the first flight ran out of time; one more before contact defence/);
@@ -133,11 +135,96 @@ for (const rate of [20, 10]) test(`a spent ranged flight gets one second flight 
   assert.equal(f.routes.count, 2, "no third flight under unchanged premises");
   // N1: the second flight's start cell A is answered with both entries; a walk back there starts no third flight.
   f.bot.entity.position.x = CELL_A.x;
-  assert.deepEqual([...answeredResponses(f.bot, f.policy, f.driver)].sort(), ["evade", "evade_second"],
+  assert.deepEqual([...answeredResponses(f.bot, f.policy, f.driver, [SKELETON])].sort(), ["evade", "evade_second"],
     "the second flight's start cell A is answered too");
   await f.clock.advance(10_000);
   assert.equal(f.routes.count, 2, "no third flight from A");
   assert.match(JSON.stringify(f.decisions.at(-1)), /COMBAT_CONSTRAINED/);
+});
+
+const CREEPER = 9;
+const SECOND_SKELETON = 8;
+/** Health 20 and nothing carried: a creeper at 3 blocks is an explosive escape, and no weapon or block answers it. */
+const BARE_HANDED = { health: 20, carried: {} };
+
+/** Retain start answers at A, as a whole flight stores them, claimed against `claimed`. */
+function seedStartAnswers(f: Scene, answers: readonly (readonly ["first" | "second", string])[], claimed: readonly number[] = [SKELETON]) {
+  return answers.map(([flight, kind]) => {
+    const base = flight === "first" ? responseScope(f.bot, f.policy, "evade") : secondFlightScope(f.bot, f.policy);
+    return f.driver.answered.remember(evadeStartScope(f.bot, base, claimed), { kind, why: "seeded: a flight from A failed" });
+  });
+}
+
+/** A creeper 3 blocks from A, after the start answers were claimed. */
+function creeperWalksUp(f: Scene): void {
+  f.entities.spawn({ id: CREEPER, name: "creeper", kind: "Hostile mobs", position: new Vec3(3, 64, 0) });
+}
+
+// B1 of the level 7 pre-push review: the start answer of a flight from the skeleton also refused the flight from a creeper
+// that walked up later, and the bot fought it bare-handed or stood still.
+for (const rate of [20, 10]) for (const row of [
+  { name: "no start answer", answers: [], keepsDefaultCover: true },
+  { name: "a first flight that ran out", answers: [["first", "flight_ran_out"]], keepsDefaultCover: true },
+  { name: "a blocked first flight", answers: [["first", "blocked"]], keepsDefaultCover: true },
+  { name: "both flights spent", answers: [["first", "flight_ran_out"], ["second", "second_flight_spent"]], keepsDefaultCover: true },
+  { name: "a blocked first flight and no cover permitted", answers: [["first", "blocked"]], keepsDefaultCover: false },
+] as const) test(`after ${row.name} against a skeleton still tracked, a new creeper is fled from A (${rate} tps)`, async () => {
+  await using f = await scene(rate, { ...BARE_HANDED, keepsDefaultCover: row.keepsDefaultCover });
+  f.bot.entities[SKELETON]!.position.x = 60;
+  seedStartAnswers(f, row.answers);
+  creeperWalksUp(f);
+  await f.until("the flight from the creeper runs", () => f.routes.count === 1, 5_000);
+  assert.match(f.reasons.at(-1) ?? "", /evade response for creeper#9 .*explosive: creeper at 3 blocks/);
+});
+
+for (const rate of [20, 10]) test(`the skeleton that only moved keeps the start answer, a creeper reads it as absent, and with the creeper gone it holds again (${rate} tps)`, async () => {
+  await using f = await scene(rate, BARE_HANDED);
+  const [start] = seedStartAnswers(f, [["first", "blocked"]]);
+  f.bot.entities[SKELETON]!.position.x = 7.5;
+  const standsDownOnStart = () => {
+    const last = JSON.stringify(f.decisions.at(-1) ?? null);
+    return last.includes("COMBAT_CONSTRAINED") && last.includes(`"evade","entry":${start!.id}`);
+  };
+  await f.until("the reflex stands down on the start answer", standsDownOnStart, 5_000);
+  assert.equal(f.routes.count, 0, "the same shooter, moved, is still answered");
+  assert.equal(answeredEvadeKind(f.bot, f.policy, f.driver, [SKELETON]), "blocked");
+
+  creeperWalksUp(f);
+  await f.until("the flight from the creeper runs", () => f.routes.count === 1, 5_000);
+  assert.equal(answeredResponses(f.bot, f.policy, f.driver, [SKELETON, CREEPER]).has("evade"), false);
+  assert.equal(answeredEvadeKind(f.bot, f.policy, f.driver, [SKELETON, CREEPER]), null);
+
+  // A cancel stores no answer: what A holds after it is what was seeded.
+  await f.driver.cancel("hostile_reflex", new BodyAbort({ kind: "cancelled", by: "runtime" }, "Test cancels the flight."));
+  f.entities.remove(CREEPER);
+  await f.until("the reflex stands down on the start answer again", standsDownOnStart, 5_000);
+  await f.clock.advance(5_000);
+  assert.equal(f.routes.count, 1, "the newcomer gone: no further flight");
+});
+
+// Attackers that take turns: the second failed flight from A must not drop the first attacker from A's start answer.
+for (const rate of [20, 10]) test(`a failed flight from A against a creeper keeps A answered for the skeleton fled before (${rate} tps)`, async () => {
+  await using f = await scene(rate, { ...BARE_HANDED, finishFirst: true });
+  seedStartAnswers(f, [["first", "blocked"]]);
+  f.bot.entities[SKELETON]!.position.x = 60;
+  creeperWalksUp(f);
+  await f.until("the flight from the creeper is settled at B", () => f.answeredAt("combat.evade") !== null);
+  assert.equal(f.routes.starts[0], CELL_A.toString());
+  await f.driver.cancel("hostile_reflex", new BodyAbort({ kind: "cancelled", by: "runtime" }, "Test walks the bot back."));
+  f.bot.entity.position.x = CELL_A.x;
+  for (const id of [SKELETON, CREEPER])
+    assert.equal(answeredResponses(f.bot, f.policy, f.driver, [id]).has("evade"), true, `entity ${id} was fled from A`);
+});
+
+for (const rate of [20, 10]) test(`of two skeletons claimed, one that walked off keeps the start answer and one gone from the client ends it (${rate} tps)`, async () => {
+  await using f = await scene(rate, BARE_HANDED);
+  f.entities.spawn({ id: SECOND_SKELETON, name: "skeleton", kind: "Hostile mobs", position: new Vec3(6.5, 64, 1.5) });
+  seedStartAnswers(f, [["first", "blocked"]], [SKELETON, SECOND_SKELETON]);
+  f.bot.entities[SECOND_SKELETON]!.position.x = 60;
+  await f.until("the reflex stands down", () => /COMBAT_CONSTRAINED/.test(JSON.stringify(f.decisions.at(-1))), 5_000);
+  assert.equal(f.routes.count, 0, "the one left in contact was claimed: still answered");
+  f.entities.remove(SECOND_SKELETON);
+  await f.until("the flight runs once a claimed threat is gone", () => f.routes.count === 1, 5_000);
 });
 
 // A flight settled at B (route 1 completed there, its clock ended the flight at B) is also answered at A, where it started:
@@ -150,10 +237,10 @@ for (const rate of [20, 10]) test(`a flight that ends at B stays answered at its
   assert.equal(f.answeredAt("combat.evade")?.failure.kind, "flight_ran_out");
   assert.equal(f.bot.entity.position.floored().x, MOVE_TO_B, "the flight ended at B");
   f.bot.entity.position.x = CELL_A.x;
-  assert.ok(answeredResponses(f.bot, f.policy, f.driver).has("evade"),
+  assert.ok(answeredResponses(f.bot, f.policy, f.driver, [SKELETON]).has("evade"),
     "the start cell A stays answered after the flight's own block placement");
   f.entities.remove(SKELETON);
-  assert.equal(answeredResponses(f.bot, f.policy, f.driver).has("evade"), false,
+  assert.equal(answeredResponses(f.bot, f.policy, f.driver, []).has("evade"), false,
     "the shooter gone: A is no longer answered, so an ordinary first flight may start there");
 });
 
