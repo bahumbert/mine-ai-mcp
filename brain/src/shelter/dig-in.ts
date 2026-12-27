@@ -8,6 +8,7 @@ import { distanceBetween } from "../skills/positions.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
 import { closedAt, holdIfClosed } from "./closed-cell.ts";
 import { shelterHealthWords } from "./health-words.ts";
+import { foodToEat } from "../agent/food-options.ts";
 import { cellOf, finishShelter, heldBelow, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 
 export type { ShelterContext, ShelterHole, ShelterTimings } from "./resume.ts";
@@ -300,11 +301,11 @@ export function outsideWords(status: Pick<BotSnapshot, "position" | "clock" | "h
   return [night, mobs].filter((words) => words !== null).join("; ");
 }
 
-/** Her health, food, carried food points and what is outside, as the status shows them now; null when the read fails. */
-async function healthNow(runtime: BotRuntime): Promise<{ readonly health: number; readonly food: number; readonly carriedFoodPoints: number; readonly outside: string } | null> {
+/** Her health, food, the name of the food she eats now (null for none) and what is outside, as the status shows them now; null when the read fails. */
+async function healthNow(runtime: BotRuntime): Promise<{ readonly health: number; readonly food: number; readonly carried: string | null; readonly outside: string } | null> {
   const status = await runtime.status().catch(() => null);
   if (status === null) return null;
-  return { health: status.health, food: status.food, carriedFoodPoints: status.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0), outside: outsideWords(status) };
+  return { health: status.health, food: status.food, carried: foodToEat(status)?.name ?? null, outside: outsideWords(status) };
 }
 
 /**
@@ -315,7 +316,7 @@ async function withHealthLine(result: SkillResult, healthBefore: number | null, 
   if (!reached || healthBefore === null || (result.status !== "done" && result.status !== "failed")) return result;
   const now = await healthNow(runtime);
   if (now === null) return result;
-  return { ...result, detail: `${result.detail ?? ""}; ${shelterHealthWords(healthBefore, now.health, now.food, now.carriedFoodPoints, now.outside)}` };
+  return { ...result, detail: `${result.detail ?? ""}; ${shelterHealthWords(healthBefore, now.health, now.food, now.carried, now.outside)}` };
 }
 
 /**

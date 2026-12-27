@@ -581,6 +581,38 @@ test("low health with food: eat the most filling", () => {
   assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"cooked_beef"}' });
 });
 
+test("low health: eat the most filling food the bot carries, not an avoided one with more points", () => {
+  // Rotten flesh (avoided food, 4 points, 3 carried) and mutton (2 points, 11 carried): mutton is the food the bot may eat now.
+  const v = view({
+    info: lowHealthInfo,
+    snapshot: snapshot({
+      health: 6,
+      food: 12,
+      foods: [{ name: "rotten_flesh", count: 3, points: 4, saturation: 1 }, { name: "mutton", count: 11, points: 2, saturation: 1 }],
+      inventory: [{ name: "rotten_flesh", count: 3, families: ["food", "avoided_food"] }, { name: "mutton", count: 11, families: ["food"] }],
+    }),
+  });
+  assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"mutton"}' });
+});
+
+test("low health with only avoided food carried: eat the most filling of it, as before", () => {
+  const v = view({
+    info: lowHealthInfo,
+    snapshot: snapshot({
+      health: 6,
+      food: 12,
+      foods: [{ name: "rotten_flesh", count: 3, points: 4, saturation: 1 }],
+      inventory: [{ name: "rotten_flesh", count: 3, families: ["food", "avoided_food"] }],
+    }),
+  });
+  assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"rotten_flesh"}' });
+});
+
+test("low health with no food carried: no eat option", () => {
+  const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 12, foods: [] }) });
+  assert.equal(hasOption(v, "eat"), false);
+});
+
 test("low health: the hunger glosses are in the food entry, not in the facts", () => {
   const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 5 }) });
   assert.equal(v.facts.some((text) => text.includes("food 5/20")), false);
