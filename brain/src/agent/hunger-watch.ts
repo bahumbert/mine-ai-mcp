@@ -28,7 +28,7 @@ export const hungerCause = ({ food }: HungerState): string => `You are hungry ($
 export const hungerObjective = ({ food }: HungerState): string => `you are hungry (${food}/20) with no food: decide what to do now`;
 
 /** Whether the status says what each stack is: an older runtime sends no families, and then nothing says that no food is carried. */
-function carriedKnown(snapshot: Pick<BotSnapshot, "inventory">): boolean {
+export function carriedKnown(snapshot: Pick<BotSnapshot, "inventory">): boolean {
   return snapshot.inventory.every((stack) => stack.families !== undefined);
 }
 

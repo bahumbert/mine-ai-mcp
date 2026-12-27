@@ -5,6 +5,7 @@ import { isAir } from "../../../src/world/block-classification.ts";
 import { DIG_ROLE, freeBedPairs, type Blueprint, type Facing } from "../building/blueprint.ts";
 import { planTemplate, siteAt } from "../building/plan.ts";
 import { templateOfHouse, type Template } from "../building/templates.ts";
+import { hideHealsNothing } from "../skills/dig-shelter.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
@@ -103,7 +104,7 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
   const layout = homeLayout(home);
   const startedByDay = await context.dayCame();
   // The day can break after the step's own check: without minutes the wait below would have no end (review 2026-12-26).
-  if (startedByDay && options.minutes === undefined) return withResumes(failed(HOME_NO_NIGHT), []);
+  if (startedByDay && options.minutes === undefined) return withResumes(failed(HOME_NO_NIGHT + hideHealsNothing(await context.runtime.status())), []);
   if (layout === null) return failed(`my small home has no room beside its door to shut myself in: dig in with ${plainDigStep(startedByDay)} instead`);
   onBegun?.(startedByDay && options.minutes !== undefined);
   const now = context.now ?? (() => performance.now());

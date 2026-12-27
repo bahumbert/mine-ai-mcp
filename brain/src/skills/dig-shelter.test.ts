@@ -9,11 +9,18 @@ import { digShelterFlow } from "../shelter/dig-in.ts";
 import { runStep } from "../skills.ts";
 import { shelterNightOf } from "../agent/situations.ts";
 import type { HomeRecord } from "../mind.ts";
+import { HOME_NO_NIGHT } from "../shelter/home-shelter.ts";
 import { digShelter, SHELTER_NO_NIGHT } from "../skills/dig-shelter.ts";
 import { holding, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, RECORD, run, said, UPPER_KEY, type HomeRig } from "../shelter/home-shelter-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
 import { builtBox, homePlot, setShelterTime, shelterRuntime } from "./dig-shelter-fixture.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
+import { REGENERATION_HUNGER } from "../../../src/world/food.ts";
+
+const HIDE_SENTENCE = ` Your food is 14/20: a hide heals nothing under ${REGENERATION_HUNGER}.`;
+const MUTTON = { name: "cooked_mutton", count: 2, families: ["food"] };
+const ROTTEN = { name: "rotten_flesh", count: 3, families: ["food", "avoided_food"] };
+const UNKNOWN_STACK = { name: "dirt", count: 4 };
 
 test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both forms", () => {
   for (const minutes of [undefined, 1, 5, 15]) {
@@ -333,6 +340,8 @@ for (const [name, rig, step] of [
 ] as const) test(`day breaks right after the step's own night check, ${name}: the step ends and touches nothing`, async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const { r, context } = rig();
+  // Hungry with no food carried: the race path's home refusal adds the hide sentence (homeRig holds cobblestone only).
+  if (step === STAY) r.runtime.snapshot = { ...r.runtime.snapshot, food: 14 };
   const status = r.runtime.status.bind(r.runtime);
   let reads = 0;
   r.runtime.status = async () => {
@@ -342,8 +351,31 @@ for (const [name, rig, step] of [
   };
   const result = await run(clock, r, digShelter(context, step), 60_000, 1_000);
   assert.equal(said(result), step === STAY
-    ? 'no night here: shutting myself in my small home by day needs minutes: {"skill":"dig_shelter","home":true,"minutes":<1-15>}.; resumes: 0'
+    ? `no night here: shutting myself in my small home by day needs minutes: {"skill":"dig_shelter","home":true,"minutes":<1-15>}.${HIDE_SENTENCE}; resumes: 0`
     : "no night here: nothing to shelter from; give minutes to stay in a while; resumes: 0");
   assert.equal(result.status, step === STAY ? "failed" : "done");
   assert.deepEqual([r.places(), r.digs(), r.walks()], [[], [], []]);
+});
+
+test("a daytime refusal says a hide heals nothing only at food under 18 with no food carried and the stacks' families known", async () => {
+  const rows = [
+    { food: 14, inventory: [], sentence: true, home: false },
+    { food: 14, inventory: [MUTTON], sentence: false, home: false },
+    { food: 18, inventory: [], sentence: false, home: false },
+    { food: 14, inventory: [ROTTEN], sentence: true, home: false },
+    { food: 14, inventory: [UNKNOWN_STACK], sentence: false, home: false },
+    { food: 14, inventory: [], sentence: true, home: true },
+  ];
+  for (const row of rows) {
+    const runtime = new FakeRuntime();
+    setShelterTime(runtime, 6_000);
+    // The fake fills in families for unlabelled stacks, as the real runtime does; an older runtime sends none, so every row's status is read as is.
+    const snapshot = { ...runtime.snapshot, food: row.food, inventory: row.inventory };
+    runtime.status = async () => snapshot;
+    const context = contextFor(runtime, row.home ? { home: () => RECORD } : {});
+    const result = await digShelter(context, row.home ? { skill: "dig_shelter", home: true } : { skill: "dig_shelter" });
+    assert.equal(result.status, "failed");
+    assert.equal(result.detail, `${row.home ? HOME_NO_NIGHT : SHELTER_NO_NIGHT}${row.sentence ? HIDE_SENTENCE : ""}; resumes: 0`, JSON.stringify(row));
+    assert.deepEqual(runtime.submitted, []);
+  }
 });

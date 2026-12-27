@@ -1,20 +1,28 @@
 // The model-callable shelter skill supplies objective, memory and liveness context to the shelter flow.
 import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
 import type { Step } from "../actions.ts";
+import { carriedKnown } from "../agent/hunger-watch.ts";
 import { shelterNightOf } from "../agent/situations.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { templateOfHouse } from "../building/templates.ts";
+import { carriesFood } from "../gathering/food-source.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import { digShelterFlow } from "../shelter/dig-in.ts";
 import { HOME_NO_NIGHT, homeLayout, homeShelterFlow } from "../shelter/home-shelter.ts";
 import { doorGone, plainDigStep, readDoorway } from "../shelter/home-shut.ts";
 import { withResumes, type ShelterContext } from "../shelter/resume.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { REGENERATION_HUNGER } from "../../../src/world/food.ts";
 import { placeText } from "#src/world/place-text.js";
 import { markHomeHung } from "./set-home.ts";
 
 /** The result of a daytime dig_shelter without minutes: it is refused, so the work tier sees it failed (plan 2026-12-19-day-dig-in). */
 export const SHELTER_NO_NIGHT = '[SHELTER_NO_NIGHT] no night here: dig_shelter without "minutes" digs nothing while it is not night, and it never waits for night. To hide now: {"skill":"dig_shelter","minutes":<1-15>}.';
+
+/** The sentence a daytime refusal adds when a hide heals nothing: food under the regeneration bar and no food carried (`""` otherwise). */
+export function hideHealsNothing(snapshot: BotSnapshot): string {
+  return snapshot.food < REGENERATION_HUNGER && carriedKnown(snapshot) && !carriesFood(snapshot) ? ` Your food is ${snapshot.food}/20: a hide heals nothing under ${REGENERATION_HUNGER}.` : "";
+}
 
 /** Whether it is a night to shelter from: the game's night, or the evening before it. */
 export async function shelterNight(runtime: Pick<BotRuntime, "status">): Promise<boolean> {
@@ -25,7 +33,7 @@ export async function shelterNight(runtime: Pick<BotRuntime, "status">): Promise
 export async function digShelter(context: SkillContext, step: Extract<Step, { skill: "dig_shelter" }>): Promise<SkillResult> {
   const snapshot = await context.runtime.status();
   if (step.home === true) return shutInHome(context, step.minutes, snapshot);
-  if (step.minutes === undefined && !shelterNightOf(snapshot)) return withResumes({ status: "failed", detail: SHELTER_NO_NIGHT }, []);
+  if (step.minutes === undefined && !shelterNightOf(snapshot)) return withResumes({ status: "failed", detail: SHELTER_NO_NIGHT + hideHealsNothing(snapshot) }, []);
   return digShelterFlow(shelterContextOf(context, snapshot), step, context.shelterExitRequested, context.shelterBegunByDay);
 }
 
@@ -66,7 +74,7 @@ async function shutInHome(context: SkillContext, minutes: number | undefined, sn
   const layout = house.hung === true ? homeLayout({ template, house }) : null;
   const gone = layout !== null && doorGone({ doorway: await readDoorway(context.runtime, layout) });
   if (gone) unhung();
-  if (minutes === undefined && byDay) return withResumes({ status: "failed", detail: HOME_NO_NIGHT }, []);
+  if (minutes === undefined && byDay) return withResumes({ status: "failed", detail: HOME_NO_NIGHT + hideHealsNothing(snapshot) }, []);
   const shelter: ShelterContext = { ...shelterContextOf(context, snapshot), onDoorFound: () => markHomeHung(context, house.door, record.dimension) };
   const home = { template, house: gone ? { ...house, hung: false } : house };
   return homeShelterFlow(shelter, home, { minutes, onDoorGone: unhung }, context.shelterExitRequested, context.shelterBegunByDay);
