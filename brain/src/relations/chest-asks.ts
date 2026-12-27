@@ -1,6 +1,6 @@
 // The chest board's asks as one bot handles them (spec 2026-12-23-collab-s2a-chests D3-D5, D7, D8): as owner, what its chat
 // call is told, the answer its reply gives and the reports of its chests it writes; as asker, the grant, the revoke and
-// the scores an answer and a take bring.
+// the scores an answer and a take bring, and what a player it asked says in chat (D10).
 import { withoutOrder } from "../answer-reply.ts";
 import { hasRoom } from "../bot-data-sql.ts";
 import { areasOnce, withoutWarehouseChests } from "../chest-facts.ts";
@@ -10,7 +10,7 @@ import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { ItemCount } from "./types.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
-import { leftToTake, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type ChestReport, type LendNo } from "./chest-board.ts";
+import { isPlayerOwner, leftToTake, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type ChestReport, type LendNo } from "./chest-board.ts";
 import { askedFor, chestWorkLines, itemsText, loanRows, neverRead, refusalBecause, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
 import type { LendShares } from "./lend-share.ts";
 import { freeToLend, lendable, namableFor, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
@@ -55,6 +55,8 @@ export interface ChestAsksDeps {
   /** The wall clock a grant's end is written on; `Date.now` when absent. */
   readonly wallNow?: () => number;
   readonly isOnline: (name: string) => boolean;
+  /** Whether the name is a bot the brain lists: a house of any other name is a player's, who may be asked too. Absent: only bots of the board. */
+  readonly isAgent?: (name: string) => boolean;
   /** What no deal of mine keeps of each item, with `rows` of my chests counted, for a deal with `asker`: the trades' own count. Absent: there are no deals. */
   readonly freeOf?: (asker: string, snapshot: BotSnapshot, rows: readonly HeldStock[]) => (item: string) => { readonly free: number };
   /** How much an asker may borrow, and my loans in its orders' tally. Absent: a yes is not cut by a share. */
@@ -128,13 +130,15 @@ export function barredOnly(decision: ChatDecision, barred: boolean, speaker: str
 const reportKey = ({ dimension, position }: ChestReport): string => `${dimension} ${position.x} ${position.y} ${position.z}`;
 
 /**
- * A reply with `lend` is an answer about chests, not an order (spec D4): its trade, the request it would take as an order
- * and what it asks of others (`asksOf`) are dropped (logged), so the asker is not served twice. Its words are sent as any line's.
+ * A reply with `lend` (my answer about my chests, spec D4) or `lent` (a player's words on my ask, D10) is an answer about
+ * chests, not an order: its trade, the request it would take as an order and what it asks of others (`asksOf`) are dropped
+ * (logged), so the asker is not served twice and a player's yes is rolled and charged as no order. Its words are sent as any line's.
  */
 export function lendOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
-  const answer = decision.lend === undefined ? null : withoutOrder(decision);
+  const answer = decision.lend === undefined && decision.lent === undefined ? null : withoutOrder(decision);
   if (answer === null) return decision;
-  log(`the line answers ${speaker}'s chest ask (lend ${decision.lend}): its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
+  const answered = decision.lend === undefined ? `my chest ask to ${speaker} (lent ${decision.lent})` : `${speaker}'s chest ask (lend ${decision.lend})`;
+  log(`the line answers ${answered}: its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
   return answer;
 }
 
@@ -181,17 +185,49 @@ export class ChestAsks {
     const [lent, room] = [left("take"), left("put")];
     const read = ask === undefined ? undefined : await this.asked(ask, snapshot);
     if (ask !== undefined && read !== undefined) this.offers.set(ask, read);
-    if (read === undefined && lent.length === 0 && room.length === 0) return {};
+    if (read === undefined && lent.length === 0 && room.length === 0) return this.playerShown(speaker);
     return {
       facts: { ...read?.facts, ...(lent.length > 0 && { lentOpen: { list: lent } }), ...(room.length > 0 && { putOpen: { list: room } }) },
       ...(read !== undefined && { ask }),
     };
   }
 
+  /** As asker: what I asked the player `speaker` and what they lend me, which their line answers (D10); nothing for a bot of the board. */
+  private playerShown(speaker: string): ShownChest {
+    const { board, self, now, grantMinutes } = this.deps;
+    const pending = board.pending(speaker, self, now());
+    const ask = pending?.player === true ? pending : undefined;
+    const left = (op: ChestOp): readonly ItemCount[] => {
+      const loan = board.loan(speaker, self, now(), grantMinutes * MINUTE_MS, op);
+      return loan?.ask.player === true ? leftToTake(loan) : [];
+    };
+    const [lent, room] = [left("take"), left("put")];
+    if (ask === undefined && lent.length === 0 && room.length === 0) return {};
+    return {
+      facts: { ...(ask !== undefined && { iAsked: { list: ask.items, ...(ask.op === "put" && { put: true as const }) } }), ...(lent.length > 0 && { lentToMe: { list: lent } }), ...(room.length > 0 && { putToMe: { list: room } }) },
+      ...(ask !== undefined && { ask }),
+    };
+  }
+
+  /**
+   * As asker: a player's words on my ask or on what they lent me, as the reply read them (`lent`, D10): a yes lends the
+   * asked counts with no chest named, a no refuses, and a stop takes back the open grant.
+   */
+  playerAnswered(speaker: string, lent: NonNullable<ChatDecision["lent"]>, shown: ChestAsk | undefined): void {
+    const { board, self, now, log } = this.deps;
+    if (lent === "stop") {
+      if (board.stop(speaker, self)) log(`${speaker} took back what they lent me from their chests, and any leave to put items in them`);
+      return;
+    }
+    if (shown === undefined || board.ask(speaker, self) !== shown) return log(`my chest ask to ${speaker} is gone: their ${lent} is not taken`);
+    if (!board.answer(speaker, self, lent === "yes" ? { lend: "yes", places: [] } : { lend: "no" }, now())) return log(`my chest ask to ${speaker} had ended: their ${lent} is not taken`);
+    log(`${speaker} answered my chest ask: ${lent}`);
+  }
+
   /**
    * The chest offer of a goal or work call that lacks `lacked` (spec D6), or, with `op` "put", of a work call after a store
    * that found no room (D11): none while an ask of mine waits or a loan or put leave to me is open, none when no house of an
-   * online local bot is claimed (`claims` is read by the caller, a box of mine left out).
+   * online bot of the board or player (D10) is claimed (`claims` is read by the caller, a box of mine left out).
    */
   offer(claims: readonly OwnedBox[], snapshot: BotSnapshot, lacked: readonly string[], op: ChestOp = "take"): ChestOffer | undefined {
     if (op === "take" && lacked.length === 0) return undefined;
@@ -202,7 +238,7 @@ export class ChestAsks {
     if (board.loansTo(self).some((loan) => board.loan(loan.ask.owner, self, now, grantMs, opOf(loan.ask)) !== undefined)) return undefined;
     let nearest: { readonly owner: string; readonly distance: number } | undefined;
     for (const box of claims) {
-      if (box.own || !board.isLocal(box.owner) || !this.deps.isOnline(box.owner)) continue;
+      if (box.own || !this.deps.isOnline(box.owner) || !(board.isLocal(box.owner) || isPlayerOwner(board, this.deps.isAgent, box.owner))) continue;
       const distance = boxDistance(box, snapshot.position);
       if (nearest === undefined || distance < nearest.distance) nearest = { owner: box.owner, distance };
     }
@@ -229,7 +265,8 @@ export class ChestAsks {
    * lend: that no is the code's and is fixed by now, though it lands only once the reply is checked.
    */
   heard(ask: ChestAsk | undefined): void {
-    if (ask === undefined) return;
+    // My own ask to a player, shown to my call, is not the player reading it.
+    if (ask === undefined || ask.player === true) return;
     ask.heard = true;
     ask.noneToLend = saysNone(this.offers.get(ask)?.facts.barred?.why);
   }
@@ -393,6 +430,7 @@ export class ChestAsks {
       return this.deps.score(ask.owner, "request_refused", put ? `refused to keep ${what} in their chest for you` : `refused to lend you ${what}${refusalBecause(ask)}`);
     }
     if (!this.deps.isOnline(ask.owner)) return log(`no answer to my ask ${asked}: ${ask.owner} is not in the game, so it is not held against them`);
+    if (ask.player === true) return log(`no answer to my ask ${asked}: ${ask.owner} is a player, whose silence is not held against them`);
     if (ask.heard !== true) return log(`${ask.owner} had not read my ask ${asked} in time: no answer is not held against them`);
     if (ask.noneToLend === true) return log(hadNone);
     return this.deps.score(ask.owner, "request_ignored", put ? `did not answer when you asked to keep ${what} in their chest` : `did not answer when you asked for ${what} from their chest`);
@@ -431,7 +469,8 @@ export class ChestAsks {
     if (access.operation === "revoke") return board.endLoan(loan);
     this.written.add(loan);
     const { answer } = loan.ask;
-    if (answer?.lend === "yes" && answer.places.length === 0) this.deps.log(`${owner} said yes but named no chest ${kind === "put" ? "with room" : `that holds ${itemsText(items)}`}`);
+    // A player's yes never names a chest.
+    if (answer?.lend === "yes" && answer.places.length === 0 && loan.ask.player !== true) this.deps.log(`${owner} said yes but named no chest ${kind === "put" ? "with room" : `that holds ${itemsText(items)}`}`);
   }
 
   /**

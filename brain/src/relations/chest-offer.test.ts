@@ -66,6 +66,18 @@ test("no offer to an owner that is offline, or for a house whose claim is of no 
   assert.equal(h.chests.offer([claim("Cy", 5)], h.snapshot, BREAD), undefined, "Cy claims a house but is not a bot of this brain");
 });
 
+test("a player in the game who claims a house is offered as an owner to ask; a bot of the brain's list that is not on its board is not (spec D10)", () => {
+  const runtime = new FakeRuntime();
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  board.join("Theo");
+  const offered = (isAgent: (name: string) => boolean, online = true) => new ChestAsks({
+    self: "Theo", board, runtime, grantMinutes: 10, now: () => NOW, isOnline: () => online, isAgent, score: async () => {}, log: () => {},
+  }).offer([claim("Cy", 5)], { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 } }, BREAD);
+  assert.deepEqual(offered(() => false), { owner: "Cy", lacked: BREAD });
+  assert.equal(offered(() => true), undefined, "Cy is a bot the brain knows: not one this brain's bot can ask");
+  assert.equal(offered(() => false, false), undefined, "a player who is not in the game");
+});
+
 test("one offer names the owner of the nearest house that is not the bot's own, with what is lacked", () => {
   const h = setup();
   // Bo's house is neither the first nor the last askable claim: a choice of the first or of the last askable one fails here.

@@ -6,7 +6,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { chatSystemPrompt, goalSystemPrompt, workSystemPrompt } from "../llm-mind.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import type { SignClaimFact } from "../runtime-client.ts";
-import { runStep } from "../skills.ts";
+import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -292,3 +292,46 @@ test("an ask to put whispers the owner, posts a put on the board and returns no 
   assert.equal(taking.ask("Ayla", "Theo")?.op, undefined);
   assert.equal(describeStep(askStep), "ask Ayla for 3 bread out of their chest");
 });
+
+// A player lends in chat (spec D10): a name that is no bot of the brain, neither on the board nor in the list of agents.
+const NOBODY_IS_A_BOT = () => false;
+const playerContext = (runtime: FakeRuntime, chestBoard: ChestBoard, extra: Partial<SkillContext> = {}) => contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard, isAgent: NOBODY_IS_A_BOT, ...extra });
+
+for (const [step, asked, op] of [[askStep, "to take 3 bread", undefined], [putStep, "to keep 3 cobblestone in their chest", "put"]] as const) {
+  test(`ask_chest ${op ?? "take"} to a player claiming a place whispers, keeps the ask and records the line, and a second one waits`, async () => {
+    const runtime = world();
+    const chestBoard = boardWith("Theo");
+    const cards = cardRecorder();
+    const lines = lineRecorder();
+    const context = playerContext(runtime, chestBoard, { tellCard: cards.tellCard, recordOwnWhisper: lines.recordOwnWhisper });
+    assert.deepEqual(await runStep(step, context), { status: "done", detail: `asked "Ayla" ${asked}: no answer yet` });
+    assert.equal(runtime.submitted.length, 1);
+    const ask = chestBoard.ask("Ayla", "Theo");
+    assert.deepEqual([ask?.player, ask?.op, chestBoard.state("Ayla", "Theo", monotonicNow())], [true, op, "waiting"]);
+    assert.equal(lines.lines.length, 1);
+    assert.deepEqual(cards.told, [], "a player is told no village card");
+    assert.deepEqual(await runStep(step, context), { status: "failed", detail: 'you already asked "Ayla": no answer yet' });
+    assert.equal(runtime.submitted.length, 1);
+  });
+}
+
+test("a bot the brain knows that is not on its board is refused (one brain per bot): nothing is whispered", async () => {
+  const runtime = world();
+  const chestBoard = boardWith("Theo");
+  const result = await runStep(askStep, playerContext(runtime, chestBoard, { isAgent: (name) => name === "Ayla" }));
+  assert.deepEqual(result, { status: "failed", detail: '"Ayla" is not a bot you can ask: leave their chest' });
+  assert.deepEqual([runtime.submitted, chestBoard.ask("Ayla", "Theo")], [[], undefined]);
+});
+
+for (const [why, players, claims, detail] of [
+  ["who is not in the game", [], [claimOf("Ayla")], '"Ayla" is not in the game'],
+  ["who claims no chest the bot knows", ["Ayla"], [claimOf("Finn")], '"Ayla" claims no chest you know of'],
+] as const) {
+  test(`a player ${why} is refused, nothing is whispered or kept`, async () => {
+    const runtime = world(players);
+    const chestBoard = boardWith("Theo");
+    const result = await runStep(askStep, playerContext(runtime, chestBoard, { claims: [...claims] }));
+    assert.deepEqual(result, { status: "failed", detail });
+    assert.deepEqual([runtime.submitted, chestBoard.ask("Ayla", "Theo")], [[], undefined]);
+  });
+}

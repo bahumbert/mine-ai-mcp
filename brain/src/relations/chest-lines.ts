@@ -119,8 +119,11 @@ export interface ChestLinesDeps {
 /** How an ask that ended is put after the offer. */
 const ENDED_WORDS = { refused: "they refused", "no answer": "no answer", unread: "they had not read it in time" } as const;
 
-/** Whether an ask that ran out was never read by its owner: that is not their silence. A late answer shows they read it. */
-export const neverRead = ({ heard, late }: ChestAsk): boolean => heard !== true && late === undefined;
+/**
+ * Whether an ask that ran out was never read by its owner: that is not their silence. A late answer shows they read it. A
+ * player was whispered it, with no chat call of this brain to show it was read: it reads as not answered.
+ */
+export const neverRead = ({ player, heard, late }: ChestAsk): boolean => player !== true && heard !== true && late === undefined;
 
 /** What the offer says in place of an ask, for an owner that lends me nothing: a fact, so no ask goes with it. */
 const closedOffer = ({ owner, ended }: ChestOffer): string | undefined => (ended?.why === undefined ? undefined : LEND_NO[ended.why].offer?.(quotedName(owner)));

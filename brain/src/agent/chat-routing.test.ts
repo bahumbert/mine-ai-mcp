@@ -1199,6 +1199,124 @@ test("the answer to an asker already in the talk is a line of it", onClock(async
   assert.equal(agent["talks"]?.isMember("Theo"), false, "its goodbye ends the talk");
 }));
 
+// A player lends in chat (spec 2026-12-23-collab-s2a-chests D10): Ayla has asked the player Theo, and only Theo's own line answers.
+const playerReply = (lent?: "yes" | "no" | "stop", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "Thanks.", route: "talk", request: "", ...(lent !== undefined && { lent }), ...extra });
+const playerSays = (message: string, username = "Theo") => ({ username, channel: "chat" as const, message, addressed: false, distance: 3 });
+const playerWhispers = (message: string, username = "Theo") => ({ username, channel: "whisper" as const, message, addressed: false });
+const breadGrant = { operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 };
+
+/** Ayla, whose brain's other bot is Vex, beside the players Theo and Steve; `ask`: she has asked Theo for 3 bread (`op` "put": to keep 3 in his chest). */
+function askingPlayer(scope: Parameters<typeof agentFor>[0], { ask = true, op }: { ask?: boolean; op?: "put" } = {}, options: Partial<AgentOptions> = {}) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 3, y: 64, z: 0 } }, { username: "Steve", position: { x: 4, y: 64, z: 0 } }] };
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  const post = () => chestBoard.post({ owner: "Theo", asker: "Ayla", player: true, ...(op !== undefined && { op }), items: [{ item: "bread", count: 3 }], say: "Could I have 3 bread?", postedAt: monotonicNow(), dimension: "overworld" });
+  if (ask) post();
+  const lines: string[] = [];
+  const made = journaledAgent(scope, runtime, {}, talkOptions({ otherAgents: others("Vex"), chestBoard, log: (line) => lines.push(line), random: () => 0.999, ...options }));
+  const scored = (kind: string) => made.agent["relations"]?.book.get("Theo")?.ledger.filter((entry) => entry.kind === kind).length ?? 0;
+  return { ...made, runtime, chestBoard, lines, post, scored };
+}
+
+test("a player's line naming nobody is heard while my ask waits, though others just talked, and their yes writes one grant of the asked counts", onClock(async (clock, scope) => {
+  const { runtime, chat } = askingPlayer(scope);
+  chat.reply({ spoken_to: ["unclear"], say: "", route: "ignore", request: "" }, playerReply("yes"));
+  runtime.inbox.push(playerSays("anyone seen my dog?", "Steve"));
+  await clockUntil(clock, () => chat.requests.length === 1);
+  runtime.inbox.push(playerSays("sure, go ahead"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1 && runtime.said.length === 1);
+  await clock.advance(30_000);
+  assert.deepEqual(runtime.chestAccesses, [breadGrant]);
+  const [system, user] = chat.requests[1] ?? [];
+  assert.match(user?.content ?? "", /You asked "Theo" for 3 bread from their chests\./u);
+  assert.match(system?.content ?? "", /"lent": null/u);
+  assert.equal(chat.requests.length, 2, "no gift is asked about");
+}));
+
+test("a third player's yes lends nothing, and a line of the owner's that is no answer changes nothing: their yes after it counts", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = askingPlayer(scope);
+  chat.reply(playerReply("yes"), playerReply(), playerReply("yes"));
+  runtime.inbox.push(playerWhispers("yes, take it", "Steve"));
+  await clockUntil(clock, () => runtime.said.length === 1);
+  runtime.inbox.push(playerWhispers("what do you want it for?"));
+  await clockUntil(clock, () => runtime.said.length === 2);
+  await clock.advance(5_000);
+  assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You asked/u);
+  assert.deepEqual([runtime.chestAccesses, chestBoard.state("Theo", "Ayla", monotonicNow())], [[], "waiting"]);
+  runtime.inbox.push(playerWhispers("fine, take it"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+  assert.deepEqual(runtime.chestAccesses, [breadGrant]);
+}));
+
+test("after requestAnswerMinutes a player's yes lends nothing, their silence is not scored, and my line says they did not answer", onClock(async (clock, scope) => {
+  const { runtime, chat, agent, scored } = askingPlayer(scope);
+  chat.reply(playerReply("yes"));
+  await clock.advance(2 * 60_000 + 1_000);
+  runtime.inbox.push(playerWhispers("yes, take it"));
+  await clockUntil(clock, () => runtime.said.length === 1);
+  await clock.advance(30_000);
+  assert.deepEqual(runtime.chestAccesses, []);
+  assert.equal(scored("request_ignored"), 0);
+  assert.deepEqual((await agent["relations"]?.chests?.lines(undefined))?.states, ['"Theo" did not answer your ask for 3 bread']);
+}));
+
+for (const [why, ask] of [["posted during the call, which was not shown it", false], ["replaced by a newer one during the call", true]] as const) {
+  test(`a player's yes does not lend for an ask ${why}`, onClock(async (clock, scope) => {
+    const { runtime, chestBoard, chat, post } = askingPlayer(scope, { ask });
+    chat.reply(playerReply("yes"));
+    const release = chat.hold();
+    runtime.inbox.push(playerWhispers("yes, take it"));
+    await clockUntil(clock, () => chat.requests.length === 1);
+    post();
+    release();
+    await clockUntil(clock, () => runtime.said.length === 1);
+    await clock.advance(5_000);
+    assert.deepEqual([runtime.chestAccesses, chestBoard.state("Theo", "Ayla", monotonicNow())], [[], "waiting"]);
+  }));
+}
+
+test("a player's no refuses my ask and is scored once", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, agent, scored } = askingPlayer(scope);
+  chat.reply(playerReply("no"));
+  runtime.inbox.push(playerWhispers("no, sorry"));
+  await clockUntil(clock, () => scored("request_refused") === 1);
+  await clock.advance(30_000);
+  assert.deepEqual([chestBoard.state("Theo", "Ayla", monotonicNow()), scored("request_refused"), runtime.chestAccesses], ["refused", 1, []]);
+  assert.deepEqual((await agent["relations"]?.chests?.lines(undefined))?.states, ['"Theo" refused to lend you 3 bread']);
+}));
+
+test("a player's stop takes back what they lent: the grant is revoked", onClock(async (clock, scope) => {
+  const { runtime, chat } = askingPlayer(scope);
+  chat.reply(playerReply("yes"), playerReply("stop"));
+  runtime.inbox.push(playerWhispers("yes, take it"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+  runtime.inbox.push(playerWhispers("no wait, leave my things"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 2);
+  await clock.advance(30_000);
+  assert.deepEqual(runtime.chestAccesses, [breadGrant, { operation: "revoke", kind: "take", owner: "Theo" }]);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /"Theo" lends you 3 bread from their chests\. "lent": "stop"/u);
+}));
+
+test("a player's yes to an ask to put writes a put grant of the asked counts", onClock(async (clock, scope) => {
+  const { runtime, chat } = askingPlayer(scope, { op: "put" });
+  chat.reply(playerReply("yes"));
+  runtime.inbox.push(playerWhispers("sure, put it in"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+  assert.deepEqual(runtime.chestAccesses, [{ ...breadGrant, kind: "put" }]);
+}));
+
+test("a player's yes is no order: with the roll against them it lends all the same, is said, and takes on no order", onClock(async (clock, scope) => {
+  const { runtime, chat, action, events, lines } = askingPlayer(scope, {}, ROLLED_NO);
+  // An "act" of a remark is sent back, and a turned-down order's line is not said: neither touches an answer to my ask.
+  chat.reply(playerReply("yes", { type: "remark", route: "act", request: "take 3 bread from Theo's chest", starts_now: true }));
+  runtime.inbox.push(playerWhispers("yes, take it"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1 && runtime.said.length === 1);
+  await clock.advance(5_000);
+  assert.deepEqual([chat.requests.length, takenOrders(events), action.requests.length], [1, [], 0]);
+  assert.equal(lines.filter((line) => line.includes("answers my chest ask to Theo (lent yes)")).length, 1);
+}));
+
 test("what left the bag while the yes was being made is counted: bread I promised a player is then not lent from the chest", onClock(async (clock, scope) => {
   const { runtime, chestBoard, chat, agent, lines } = chestOwner(scope);
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], players: [...runtime.snapshot.players, { username: "Steve", position: { x: 2, y: 64, z: 0 } }] };

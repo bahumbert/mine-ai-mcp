@@ -790,6 +790,22 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
   console.log(`chat worst with village, a put ask, both open lines and a need: ${putFitted.estimated}/${room("chat")}`);
 });
 
+test("the worst chat prompt with my ask to a player and both things they lent me open fits the chat room, each line whole (spec 2026-12-23-collab-s2a-chests D10)", () => {
+  const speaker = "Ayla_the_builder";
+  const twoItems = [{ item: "stripped_dark_oak_log", count: 64 }, { item: "stripped_dark_oak_log", count: 64 }];
+  const base = chatWorst();
+  const input: ChatInput = { ...base, message: { ...base.message, username: speaker }, chest: { iAsked: { list: twoItems }, lentToMe: { list: twoItems }, putToMe: { list: twoItems } }, villagers: VILLAGE_FOUR };
+  const asked = answersAsked(input);
+  const system = chatSystemPrompt(input.persona, true, undefined, false, { villageOn: true, asked, villagers: VILLAGE_FOUR });
+  const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(system.includes(answerInstructions(asked)) && system.includes(`"lent": null, "village": null, "say"`), "the reply field's line and key");
+  assert.ok(fitted.text.includes(chestLines(speaker, input.chest)), "both chest lines are whole");
+  assert.match(fitted.text, /You asked "Ayla_the_builder" for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from their chests\./u, "my ask's wording");
+  assert.match(fitted.text, /"Ayla_the_builder" lends you 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from their chests and lets you put 64 stripped_dark_oak_log, 64 stripped_dark_oak_log there\./u, "the open leaves' wording");
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+  console.log(`chat worst with a player's ask and leaves: ${fitted.estimated}/${room("chat")}`);
+});
+
 test("the worst opening with village facts, two relation lines and 16-character names fits the conversation budget with nothing shed (plan 2026-12-23-collab-s1-move-in Task 5e)", () => {
   const partners = ["Theo_the_builder", "Lena_the_builder"];
   const facts = villageFactsText(partners[0] ?? "", { home: "real", farms: 9, pens: 9 }, { home: "real", farms: 9, pens: 9 }, 99_999, "them");

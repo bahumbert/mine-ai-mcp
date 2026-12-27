@@ -1,5 +1,6 @@
-// The chest board: the asks one bot of this brain makes to another for items out of its chest, the answer the owner
-// gives in time, and the loan a yes opens (spec 2026-12-23-collab-s2a-chests D4). In memory only: a restart empties it.
+// The chest board: the asks a bot of this brain makes to another, or to a player, for items out of their chest, the
+// answer given in time, and the loan a yes opens (spec 2026-12-23-collab-s2a-chests D4, D10). In memory only: a restart
+// empties it.
 // An ask is its own record, not a trade: it is kept apart from the trade board.
 import type { ContainerContent } from "#src/bot-data/container-observations.js";
 import type { ItemCount } from "./types.ts";
@@ -32,6 +33,12 @@ export type LendNo = "stranger" | "limit" | "none-known" | "none-free";
 /** Whether a no is for want of goods: the owner had none it could lend, which its asker does not hold against it. */
 export const saysNone = (why: LendNo | undefined): boolean => why === "none-known" || why === "none-free";
 
+/**
+ * Whether `name` is a player, who lends in chat and not through the board (spec 2026-12-23-collab-s2a-chests D10): no bot
+ * of the board and none the brain lists (a bot of another brain stays refused). False with no list of the brain's bots.
+ */
+export const isPlayerOwner = (board: Pick<ChestBoard, "isLocal">, isAgent: ((name: string) => boolean) | undefined, name: string): boolean => !board.isLocal(name) && isAgent?.(name) === false;
+
 /** The owner's answer: yes lends the chest at the places it names, no refuses. */
 export type ChestAnswer = {
   readonly lend: "yes";
@@ -61,6 +68,8 @@ export interface ChestAsk {
   readonly asker: string;
   /** Room is asked, not goods: the owner loses nothing, so nothing is counted as lent or charged. Absent: a take. */
   readonly op?: "put";
+  /** The owner is a player ({@link isPlayerOwner}): it answers in chat, which the asker's own chat call reads; its silence costs it nothing. */
+  readonly player?: true;
   readonly items: readonly ItemCount[];
   readonly say: string;
   readonly postedAt: number;

@@ -186,6 +186,40 @@ test("chestLines quotes the name, cut to the sign line length, and escapes quote
   assert.ok(chestLines(name, askedChest).startsWith(`${JSON.stringify(name)} asks you`));
 });
 
+const bread = [{ item: "bread", count: 3 }];
+const dirt = [{ item: "dirt", count: 2 }];
+
+test("chestLines says my ask to a player and what they lend or let me put, each with its \"lent\" answers; nothing of \"lend\" (spec D10)", () => {
+  const asked = chestLines("Theo", { iAsked: { list: bread } });
+  assert.match(asked, /^You asked "Theo" for 3 bread from their chests\. /u);
+  assert.match(asked, /"lent": "yes".*"lent": "no".*leave "lent" out/u);
+  assert.match(chestLines("Theo", { iAsked: { list: dirt, put: true } }), /^You asked "Theo" to let you put 2 dirt in their chest\. /u);
+  const taking = chestLines("Theo", { lentToMe: { list: bread } });
+  assert.match(taking, /^"Theo" lends you 3 bread from their chests\. "lent": "stop" /u);
+  assert.match(chestLines("Theo", { putToMe: { list: dirt } }), /^"Theo" lets you put 2 dirt in their chests\. "lent": "stop" /u);
+  const both = chestLines("Theo", { lentToMe: { list: bread }, putToMe: { list: dirt } });
+  assert.equal(both.split("\n").length, 1, "one stop ends both");
+  assert.match(both, /^"Theo" lends you 3 bread from their chests and lets you put 2 dirt there\. "lent": "stop" /u);
+  for (const text of [asked, taking, both]) assert.doesNotMatch(text, /"lend"/u);
+  assert.doesNotMatch(taking, /"yes"/u);
+});
+
+test("chestReplyFields reads \"lent\" yes or no only with my ask shown, stop only with their leave open, and never from the other side's facts", () => {
+  const mine = { iAsked: { list: bread } };
+  const theirs = { lentToMe: { list: bread } };
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "yes" }), { lent: "yes" });
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "no" }), { lent: "no" });
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "stop" }), {}, "nothing is lent yet");
+  assert.deepEqual(chestReplyFields({ chest: theirs }, { lent: "stop" }), { lent: "stop" });
+  assert.deepEqual(chestReplyFields({ chest: { putToMe: { list: dirt } } }, { lent: "stop" }), { lent: "stop" });
+  assert.deepEqual(chestReplyFields({ chest: theirs }, { lent: "yes" }), {}, "no ask of mine is shown");
+  assert.deepEqual(chestReplyFields({}, { lent: "yes" }), {}, "a third player's line shows no ask");
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, { lent: "yes" }), {}, "an ask to me is answered by lend");
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lend: "yes" }), {}, "an ask of mine is not answered by lend");
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "maybe" }), {});
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: true }), {});
+});
+
 test("chestReplyFields reads yes or no only with an ask shown, stop only with a grant open, and drops lend with no facts or a malformed one", () => {
   assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: "yes" }), { lend: "yes" });
   assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: "no" }), { lend: "no" });

@@ -130,8 +130,10 @@ export interface SkillContext {
   readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
-  /** The asks of the bots of this brain for items out of their chests (spec 2026-12-23-collab-s2a-chests D4); absent: no bot of the brain is asked. */
+  /** The asks of the bots of this brain for items out of another's chests (spec 2026-12-23-collab-s2a-chests D4, D10); absent: nobody is asked. */
   readonly chestBoard?: ChestBoard;
+  /** Whether the name is a bot the brain lists: with a chest board, any other name is a player, whom `ask_chest` may ask too (D10); absent: none is. */
+  readonly isAgent?: (name: string) => boolean;
   /** A line a skill whispered itself (`ask_chest`, `ask_help`, not through the agent's speech): it enters the chat history as its own, said to `to`. */
   readonly recordOwnWhisper?: (text: string, to: string) => void;
   /** Tells `to` this bot's village card, as every line it says to another bot does (`ask_chest` whispers without the agent's speech). */

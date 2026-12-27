@@ -43,8 +43,10 @@ export function openingVillageInstructions(): string {
  * 2026-12-23-collab-s2b-needs Task 11b): a field the reply object never named was answered in words instead. The reply
  * example lists the asked one before "say" (`replyExample`, `chat-reply.ts`).
  */
-export function answerInstructions(): string {
-  return `- "help", "vote", "lend" (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" "yes", "no" or "stop"; null gives no answer.`;
+export function answerInstructions(asked: readonly string[] = []): string {
+  // "lent" (a player's words on this bot's own chest ask) is named only for the call that asks it: every other prompt stays as it was.
+  const [field, words] = asked.includes("lent") ? [`, "lent"`, `, "lent" what their message says to yours: "yes", "no" or "stop"`] : ["", ""];
+  return `- "help", "vote", "lend"${field} (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" "yes", "no" or "stop"${words}; null gives no answer.`;
 }
 
 /** A bot's land as the facts line shows it: its home (none, a temporary house or a real one), farms and pens. */

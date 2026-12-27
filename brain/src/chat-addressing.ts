@@ -47,13 +47,15 @@ export function talkingWithHer(input: Pick<ChatInput, "message" | "persona" | "h
 
 /**
  * Whether the line is hers to read as spoken to her: it names her, is a whisper, or its speaker is talking with her (an
- * exchange just before, or a member of her conversation: that line is hers without her name, spec 2026-10-18). From
- * beyond talk range, which a server without Localized Chat carries to everyone, only an exchange with her that the
+ * exchange just before, or a member of her conversation: that line is hers without her name, spec 2026-10-18), or she
+ * waits for its speaker, a player, to answer her chest ask and it names nobody else. From beyond talk range, which a server without Localized Chat carries to everyone, only an exchange with her that the
  * speaker has not left for someone else counts (live t27o: "come here please", right after a line about Bruno, made Lena set off from 90 blocks away too).
  */
 export function openToHer(input: ChatInput): boolean {
   const { message } = input;
   if (message.addressed || message.channel === "whisper") return true;
+  // A player this bot asked for their chest may answer in public, naming nobody (spec 2026-12-23-collab-s2a-chests D10).
+  if (input.chest?.iAsked !== undefined && !namesSomeoneElse(input)) return true;
   if (input.beyondTalk === true) return input.talkedTo === undefined && !namesSomeoneElse(input) && talkingWithHer(input);
   return talkingWithHer(input) || input.conversation?.others.some((name) => name.toLowerCase() === message.username.toLowerCase()) === true;
 }

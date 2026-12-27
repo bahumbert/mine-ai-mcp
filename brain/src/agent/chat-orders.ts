@@ -156,6 +156,8 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   // An ask the call was told it may not lend for has no "lend" field: its no is the code's.
   const barred = host.relations?.chests?.answerBarred(speaker, chestAsk);
   if (barred?.lend === "no" && barred.why !== undefined) journalNoAsk(host, speaker, "lend", barred.why, "code");
+  // A player's words on my own ask, or on what they lent me (spec 2026-12-23-collab-s2a-chests D10): no roll applies to them.
+  if (answered.lent !== undefined) host.relations?.chests?.playerAnswered(speaker, answered.lent, chestAsk);
   return answered;
 }
 

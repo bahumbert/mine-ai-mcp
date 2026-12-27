@@ -15,7 +15,8 @@ import { giftQuestion, parseGift } from "./prompts.ts";
 function asksAboutGift(input: ChatInput, decision: ChatDecision): boolean {
   const { relations, persona } = input;
   if (relations?.tradeOn !== true || relations.swapOpen === true || input.fromAgent === true) return false;
-  if (decision.route !== "talk" || decision.say.trim() === "" || decision.trade !== undefined) return false;
+  // A player's yes to my chest ask (`lent`) is items in their chest, not a gift they toss.
+  if (decision.route !== "talk" || decision.say.trim() === "" || decision.trade !== undefined || decision.lent !== undefined) return false;
   return decision.to?.some((name) => name.toLowerCase() === persona.username.toLowerCase()) === true;
 }
 

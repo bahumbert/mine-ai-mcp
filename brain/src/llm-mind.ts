@@ -179,8 +179,9 @@ export class LlmMind implements Mind {
       if (refusedYes !== null) throw new SendBack(refusedYes, "accept-refused");
       // The roll also decides a "lend" and a "help" yes; a reply still saying one after its send-back is read as "no".
       const askRefused = requestHold.checkAsk(answerFields(input, reply));
-      // A "help" or "vote" answer is no order (specs 2026-12-23-collab-s2b-needs D5, -s4-votes D3): no order check sends it back or drops it; the agent drops what else it says to do.
-      if (answerFields(input, reply).help !== undefined || answerFields(input, reply).vote !== undefined) {
+      // A "help", "vote" or "lent" answer is no order (specs 2026-12-23-collab-s2b-needs D5, -s4-votes D3, -s2a-chests D10): no order check sends it back or drops it; the agent drops what else it says to do.
+      const { help, vote, lent } = answerFields(input, reply);
+      if (help !== undefined || vote !== undefined || lent !== undefined) {
         const answered = chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
         return askRefused ? refuseAsks(answered) : answered;
       }

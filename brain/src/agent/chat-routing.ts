@@ -174,7 +174,7 @@ export interface HeardDecision {
   readonly seenOfferId?: string;
   /** The village offer the call was shown, which alone an accept or a refuse may close. */
   readonly villageSeenOfferId?: string;
-  /** The chest ask the call was shown, which alone a lend yes or no may answer. */
+  /** The chest ask the call was shown (the speaker's to me, or mine to a player), which alone a lend or lent yes or no may answer. */
   readonly chestAsk?: ChestAsk;
   /** The member's need the call was shown, which alone a help yes or no may answer. */
   readonly need?: ShownNeed;

@@ -7,6 +7,7 @@ import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
 import { markWallStale } from "../village/wall-read.ts";
 import { wallMemoFor } from "../village/wall-watch.ts";
+import { isListedAgent } from "../words-carry.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { isOwnGoal, type Work } from "./work.ts";
 
@@ -19,12 +20,12 @@ interface VillageContextHost {
   readonly villageMove?: VillageMoveState | null;
 }
 
-/** What `ask_chest` needs of the brain: the chest board and where its whisper is recorded. Left out with relations off: no bot could be answered. */
-export function chestContext(host: VillageContextHost): Pick<SkillContext, "chestBoard" | "recordOwnWhisper"> {
-  const { chestBoard } = host.options;
+/** What `ask_chest` needs of the brain: the chest board, which names are bots and where its whisper is recorded. Left out with relations off: no ask could be answered. */
+export function chestContext(host: VillageContextHost): Pick<SkillContext, "chestBoard" | "isAgent" | "recordOwnWhisper"> {
+  const { chestBoard, otherAgents } = host.options;
   if (chestBoard === undefined || host.relations === null) return {};
   const { recordOwnWhisper } = host.relations;
-  return { chestBoard, ...(recordOwnWhisper !== undefined && { recordOwnWhisper }) };
+  return { chestBoard, isAgent: (name) => isListedAgent(otherAgents, name), ...(recordOwnWhisper !== undefined && { recordOwnWhisper }) };
 }
 
 /**

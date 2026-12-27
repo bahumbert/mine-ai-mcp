@@ -1,8 +1,9 @@
-// ask_chest: one bot of this brain asks another for items out of its chest. The asker posts the ask on the chest board,
-// whispers the owner and does not wait: the owner answers through its own chat, and the asker reads the answer later
-// (spec 2026-12-23-collab-s2a-chests D3-D6).
+// ask_chest: a bot asks another bot of this brain, or a player, for items out of their chest. The asker posts the ask on
+// the chest board, whispers the owner and does not wait: a bot owner answers through its own chat, a player's words are
+// read by the asker's chat, and the asker reads the answer later (spec 2026-12-23-collab-s2a-chests D3-D6, D10).
 import { describeItemList } from "../actions.ts";
 import { readChestFacts } from "../chest-facts.ts";
+import { isPlayerOwner } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -41,12 +42,13 @@ async function claimsChest(context: SkillContext, owner: string, dimension: stri
   return houseClaims(facts?.boxes ?? [], areas, dimension).some((box) => !box.own && named(box.owner));
 }
 
-/** Asks `owner` for items out of its chest, or to keep items in it: refused before any whisper when the owner is no bot of this brain, claims no chest the bot knows, is already asked and still waiting, or is not in the game. */
+/** Asks `owner` for items out of its chest, or to keep items in it: refused before any whisper when the owner is neither a bot of this brain's board nor a player, claims no chest the bot knows, is already asked and still waiting, or is not in the game. */
 export async function askChest(context: SkillContext, step: AskChestStep): Promise<SkillResult> {
   const board = context.chestBoard;
   const { owner } = step;
   const asker = context.self ?? "";
-  if (board === undefined || !board.isLocal(owner)) return { status: "failed", detail: `"${owner}" is not a bot you can ask: leave their chest` };
+  const player = board !== undefined && isPlayerOwner(board, context.isAgent, owner);
+  if (board === undefined || !(board.isLocal(owner) || player)) return { status: "failed", detail: `"${owner}" is not a bot you can ask: leave their chest` };
   const snapshot = await context.runtime.status();
   if (!await claimsChest(context, owner, snapshot.dimension)) return { status: "failed", detail: `"${owner}" claims no chest you know of` };
   if (board.state(owner, asker, monotonicNow()) === "waiting") return { status: "failed", detail: `you already asked "${owner}": no answer yet` };
@@ -54,7 +56,7 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
   const items = onceEach(step.items);
   // Posted before the whisper: the owner's chat may read the line before the send returns, and it must find the ask then.
   const put = step.op === "put";
-  const takeBack = board.post({ owner, asker, ...(put && { op: "put" }), items, say: step.say, postedAt: monotonicNow(), dimension: snapshot.dimension });
+  const takeBack = board.post({ owner, asker, ...(put && { op: "put" }), ...(player && { player }), items, say: step.say, postedAt: monotonicNow(), dimension: snapshot.dimension });
   let sent = false;
   try {
     const said = await context.runtime.say(step.say, owner);
@@ -64,7 +66,8 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
     if (!sent) takeBack();
   }
   context.recordOwnWhisper?.(step.say, owner);
-  context.tellCard?.(owner);
+  // A village card is for bots.
+  if (!player) context.tellCard?.(owner);
   const asked = put ? `to keep ${describeItemList(items)} in their chest` : `to take ${describeItemList(items)}`;
   return { status: "done", detail: `asked "${owner}" ${asked}: no answer yet` };
 }

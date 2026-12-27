@@ -34,6 +34,8 @@ export const chatReplySchema = z.object({
   village: z.unknown().optional(),
   // Only offered when a chest ask or grant of the speaker is shown (spec 2026-12-23-collab-s2a-chests D4): read by `chestReplyFields`, a malformed one is dropped.
   lend: z.unknown().optional(),
+  // Only offered when this bot's chest ask to a player, or their grant, is shown (D10): read by `chestReplyFields` too.
+  lent: z.unknown().optional(),
   // Only offered when a member's need is shown (spec 2026-12-23-collab-s2b-needs D5): read by `helpReplyFields`, a malformed one is dropped.
   help: z.unknown().optional(),
   // Only offered when a village vote of the speaker is shown (spec 2026-12-23-collab-s4-votes D3): read by `voteReplyFields`, a malformed one is dropped.
@@ -77,21 +79,21 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
 }
 
 /** The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
-export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "help" | "vote"> {
+export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "lent" | "help" | "vote"> {
   return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
 }
 
 /** A reply field that answers a question shown in the message. */
-export type AnswerField = "help" | "vote" | "lend";
+export type AnswerField = "help" | "vote" | "lend" | "lent";
 
 /**
- * The answer fields the message asks for: a member's need, a village vote or a chest ask. The system prompt names them
- * only then. An open grant asks nothing (its "stop" is offered by the user line), and an offer to live together has its
- * own `village` bullet.
+ * The answer fields the message asks for: a member's need, a village vote, a chest ask of the speaker's ("lend") or this
+ * bot's own to a player ("lent"). The system prompt names them only then. An open grant asks nothing (its "stop" is
+ * offered by the user line), and an offer to live together has its own `village` bullet.
  */
 export function answersAsked(input: ChatInput): AnswerField[] {
-  const lend = input.chest?.asked !== undefined;
-  return [...(input.need !== undefined ? ["help" as const] : []), ...(input.vote !== undefined ? ["vote" as const] : []), ...(lend ? ["lend" as const] : [])];
+  const [lend, lent] = [input.chest?.asked !== undefined, input.chest?.iAsked !== undefined];
+  return [...(input.need !== undefined ? ["help" as const] : []), ...(input.vote !== undefined ? ["vote" as const] : []), ...(lend ? ["lend" as const] : []), ...(lent ? ["lent" as const] : [])];
 }
 
 /**
@@ -111,9 +113,9 @@ export function replyExample(work: boolean, talkFields: string, asked: readonly 
  * (what may be lent) is decided elsewhere.
  */
 export function answersShownQuestion(input: ChatInput, reply: ChatReply): boolean {
-  const { village, lend, help, vote } = answerFields(input, reply);
+  const { village, lend, lent, help, vote } = answerFields(input, reply);
   const offerAnswered = input.village?.offered === true && (village?.action === "accept" || village?.action === "refuse");
-  return offerAnswered || lend !== undefined || help !== undefined || vote !== undefined;
+  return offerAnswered || lend !== undefined || lent !== undefined || help !== undefined || vote !== undefined;
 }
 
 /** The decision of a reply that passed every check; `type` is the one held for the line, else the reply's; `mayShout`: a server that limits talk, outside a conversation. */
@@ -164,7 +166,7 @@ function withPlace(request: string, place: Place | undefined, input: ChatInput):
 
 /** The chat system prompt's bullets for the fields only some calls show: `village`, then the asked answer fields; "" when neither. */
 export function optionalFieldBullets(villageOn: boolean, asked: readonly AnswerField[]): string {
-  return `${villageOn ? `${villageInstructions()}\n` : ""}${asked.length > 0 ? `${answerInstructions()}\n` : ""}`;
+  return `${villageOn ? `${villageInstructions()}\n` : ""}${asked.length > 0 ? `${answerInstructions(asked)}\n` : ""}`;
 }
 
 /** The chat prompt's "type" bullet: the four kinds of message, so only a request is taken on (spec 2026-11-18-complaint-not-order A). */

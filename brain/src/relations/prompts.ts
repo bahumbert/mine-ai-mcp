@@ -410,10 +410,26 @@ function takeAskLine(name: string, { list, held, kept, most }: NonNullable<NonNu
 }
 
 /**
+ * This bot's lines for a player it asked (spec D10): its pending ask, and what they lend it or let it put, each read in
+ * "lent". One "stop" ends both leaves, so they are one line.
+ */
+function playerLines(name: string, chest: ChatInput["chest"]): readonly string[] {
+  const { iAsked, lentToMe, putToMe } = chest ?? {};
+  const asked = iAsked === undefined ? "" : `You asked ${name} ${iAsked.put === true ? `to let you put ${sideText(iAsked.list)} in their chest` : `for ${sideText(iAsked.list)} from their chests`}. "lent": "yes" when their message says you may, "lent": "no" when it refuses; leave "lent" out when it says neither.`;
+  const leaves = [
+    ...(lentToMe === undefined ? [] : [`lends you ${sideText(lentToMe.list)} from their chests`]),
+    ...(putToMe === undefined ? [] : [`lets you put ${sideText(putToMe.list)} ${lentToMe === undefined ? "in their chests" : "there"}`]),
+  ];
+  const open = leaves.length === 0 ? "" : `${name} ${leaves.join(" and ")}. "lent": "stop" when their message takes that back; else leave "lent" out.`;
+  return [asked, open];
+}
+
+/**
  * The owner's chest lines for the speaker (spec 2026-12-23-collab-s2a-chests D4, D11): the ask pending from it, what this
  * bot's chests hold of it (or how many have room), and the "lend" answer, or why this bot may not lend for it, with no answer
- * to give; and a grant or a leave to put open to it, with its "stop". "" when none is open, so a prompt without chest facts
- * is unchanged. `refuses`: the roll turned the speaker down, so only "no" is offered.
+ * to give; and a grant or a leave to put open to it, with its "stop". Then this bot's own lines for a player it asked
+ * ({@link playerLines}). "" when none is open, so a prompt without chest facts is unchanged. `refuses`: the roll turned the
+ * speaker down, so only "no" is offered to lend; a player's words on my ask are read all the same.
  */
 export function chestLines(speaker: string, chest: ChatInput["chest"], refuses = false): string {
   const name = quotedSignText(speaker);
@@ -423,13 +439,20 @@ export function chestLines(speaker: string, chest: ChatInput["chest"], refuses =
   // One "stop" ends both, so beside a loan the put leave says so.
   const stop = lent === "" ? `"lend": "stop" takes that back; leave "lend" out to keep it as it is` : `that "stop" takes this back too`;
   const put = chest?.putOpen === undefined ? "" : `You let ${name} put ${sideText(chest.putOpen.list)} in your chests, not yet there: ${stop}.`;
-  return [barred, asked, lent, put].filter((line) => line !== "").join("\n");
+  return [barred, asked, lent, put, ...playerLines(name, chest)].filter((line) => line !== "").join("\n");
 }
 
-/** Reads the reply's `lend`: "yes" or "no" only when an ask is shown, "stop" only when a grant or a leave to put is open; anything else is dropped. */
-export function chestReplyFields(input: Pick<ChatInput, "chest">, reply: { readonly lend?: unknown }): Pick<ChatDecision, "lend"> {
-  const lend = LEND_ANSWERS.find((answer) => answer === reply.lend);
-  if (lend === undefined || (lend === "yes" && input.chest?.asked?.kept === "all")) return {};
-  const shown = lend === "stop" ? input.chest?.lentOpen !== undefined || input.chest?.putOpen !== undefined : input.chest?.asked !== undefined;
-  return shown ? { lend } : {};
+/**
+ * Reads the reply's `lend` and `lent`: "yes" or "no" only when an ask is shown (the speaker's for `lend`, this bot's for
+ * `lent`), "stop" only when a grant or a leave to put is open that way; anything else is dropped.
+ */
+export function chestReplyFields(input: Pick<ChatInput, "chest">, reply: { readonly lend?: unknown; readonly lent?: unknown }): Pick<ChatDecision, "lend" | "lent"> {
+  const { asked, lentOpen, putOpen, iAsked, lentToMe, putToMe } = input.chest ?? {};
+  const answered = (value: unknown, ask: object | undefined, open: boolean) => {
+    const answer = LEND_ANSWERS.find((known) => known === value);
+    return answer !== undefined && (answer === "stop" ? open : ask !== undefined) ? answer : undefined;
+  };
+  const lend = answered(reply.lend, asked, lentOpen !== undefined || putOpen !== undefined);
+  const lent = answered(reply.lent, iAsked, lentToMe !== undefined || putToMe !== undefined);
+  return { ...(lend !== undefined && !(lend === "yes" && asked?.kept === "all") && { lend }), ...(lent !== undefined && { lent }) };
 }
