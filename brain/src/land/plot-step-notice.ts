@@ -122,3 +122,8 @@ function newFarmAsked(step: FarmStep, land: Land): SendBack | null {
   const again = full ? "" : "; for a new farm, send the same step again";
   return new SendBack(`this farm step asks for a new farm${asked}: ${list}. To tend one, send ${tend} with no "side"; if your objective is already met, answer done${again}`, "farm-new", `farm-new ${landKey(held)}`);
 }
+
+/** Forgets the "asks for a new farm" notices in `sent`, so the next new farm asked is told again (a farm step not done ends here). */
+export function forgetFarmNotice(sent: Set<string>): void {
+  for (const key of [...sent]) if (key.startsWith("farm-new ")) sent.delete(key);
+}

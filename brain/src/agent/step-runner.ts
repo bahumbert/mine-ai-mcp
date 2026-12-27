@@ -14,6 +14,7 @@ import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain, type GainWatch } from "../g
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, storeHintFor } from "../inventory-room.ts";
+import { forgetFarmNotice } from "../land/plot-step-notice.ts";
 import { stepDetailWithHint, type StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
@@ -516,6 +517,8 @@ export class StepRunner {
     if (told) record = { ...record, told: true };
     if (record.outcome === "done") learnFromStep(memory, result, endedAt, options.log);
     work.steps.push(record);
+    // A farm step not done forgets its "asks for a new farm" notice, so the next new farm asked is told again.
+    if (decision.step.skill === "farm" && record.outcome !== "done") forgetFarmNotice(work.sentBackSteps);
     if (!told) memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
       skill: decision.step.skill, inventoryUnchanged: carried !== null && carried === carriedOf(snapshot),
       life: this.starts.get(run)?.life ?? memory.stay.life });
