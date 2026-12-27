@@ -15,28 +15,16 @@ import { isLocationOwnedContainer } from "../../world/containers.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
-import { wornSlot } from "../worn-slot.js";
 import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-sight.js";
-import {
-  OpenedContainer,
-  UseContainerActionError,
-  type ContainerBlock,
-  type ContainerLayoutAttempt,
-} from "./opened-container.js";
+import { OpenedContainer, UseContainerActionError, type ContainerBlock } from "./opened-container.js";
 import { ownerGate, type OwnerGate } from "./container-owner.js";
-import { carriedOf, itemCount, reserveFromGrant, type AttemptGrant, type GrantReservation } from "./grant-use.js";
+import { itemCount, reserveFromGrant, carriedOf, type AttemptGrant, type GrantReservation } from "./grant-use.js";
 import type { ClickWaitTiming } from "./window-answer.js";
 import {
-  attemptSentences,
   carriedCounts,
-  countsByTransfer,
-  depositedCounts,
   movedByEarlierAttempts,
-  movedSomething,
   newAttemptCounts,
   recordAttemptCounts,
-  refusalThen,
-  settleTransfers,
   type TransferExecution,
   withEarlierMoves,
   type AttemptCounts,
@@ -50,19 +38,19 @@ import {
   useContainerAnnotations,
   useContainerOutcomes,
   type ContainerTarget,
-  type ContainerTransferResult,
   type ContainerUseEvidence,
   type UseContainerRequest,
   type UseContainerResult,
 } from "./contract.js";
-
-interface TransferBatchExecution {
-  readonly items: readonly TransferExecution[];
-  readonly compaction: ContainerLayoutAttempt | { readonly kind: "not_attempted" };
-}
+import {
+  finishedTransfer,
+  refusedRemainder,
+  type ContainerObservation,
+  type TransferBatchExecution,
+  type TransferRequest,
+} from "./transfer-result.js";
 
 type InspectRequest = Extract<UseContainerRequest, { readonly operation: "inspect" }>;
-type TransferRequest = Extract<UseContainerRequest, { readonly operation: "deposit" | "withdraw" }>;
 type OrganizeRequest = Extract<UseContainerRequest, { readonly operation: "organize" }>;
 type InspectTarget = Extract<ContainerTarget, { readonly operation: "inspect" }>;
 type TransferTarget = Extract<ContainerTarget, { readonly operation: "deposit" | "withdraw" }>;
@@ -139,8 +127,6 @@ interface ContainerProgress {
   /** What the ended attempts moved, and how they ended. */
   readonly counts: AttemptCounts;
 }
-
-type ContainerObservation = Pick<ContainerUseEvidence, "blockName" | "slotCount" | "contents" | "observedAt">;
 
 async function executeTransferBatch(
   bot: Bot,
@@ -225,49 +211,6 @@ interface TransferAttempt {
   readonly forgetIfGone: () => void;
 }
 
-/** A reflex split an earlier attempt that did move items, and the grant now refuses the rest: report what moved. */
-function refusedRemainder(
-  bot: Bot,
-  request: TransferRequest,
-  counts: AttemptCounts,
-  before: ContainerObservation,
-  refusal: string,
-  alreadyMoved: readonly number[],
-): UseContainerResult {
-  const notAttempted = request.items.map((item) => ({
-    ...item,
-    available: request.operation === "deposit" ? carriedOf(bot, item.itemName) : itemCount(before.contents, item.itemName),
-    attempt: { kind: "not_attempted" as const },
-  }));
-  const moved = request.operation === "withdraw" ? countsByTransfer(notAttempted, counts.moved) : alreadyMoved;
-  const transfers = settleTransfers(request.operation, notAttempted, moved, (item) => wornSlot(bot, item));
-  const error = refusalThen(refusal, attemptSentences(counts, true));
-  return { status: "partial", error, container: { ...target(bot, request), ...before, transfers } };
-}
-
-/** The status of a finished batch: its own error first, then what the withdraw says about how its attempts ended. */
-function transferOutcome(
-  transferTarget: TransferTarget,
-  containerEvidence: ContainerUseEvidence,
-  transfers: readonly ContainerTransferResult[],
-  compaction: TransferBatchExecution["compaction"],
-  counts: AttemptCounts,
-  listsOpening: boolean,
-): UseContainerResult {
-  const batchError =
-    compaction.kind === "failed"
-      ? useContainerOutcomes.compactionFailed(compaction.cause)
-      : transfers.every(({ status }) => status === "succeeded")
-        ? null
-        : useContainerOutcomes.batchIncomplete(transfers);
-  const errors = [...(batchError === null ? [] : [batchError]), ...attemptSentences(counts, listsOpening)];
-  if (errors.length === 0) return { status: "succeeded", container: containerEvidence };
-  const error = errors.join(" ");
-  return transfers.some(({ transferred }) => transferred > 0) || movedSomething(counts)
-    ? { status: "partial", error, container: containerEvidence }
-    : { status: "failed", error, target: transferTarget, container: containerEvidence };
-}
-
 /** Deposit or withdraw what earlier attempts have not moved yet, and judge the whole request by what moved in all. */
 async function transferResult(
   bot: Bot,
@@ -287,7 +230,7 @@ async function transferResult(
   if (grant !== null) {
     const reserved = await reserveFromGrant(bot, grant, request.items, alreadyMoved, before.blockName, asVec3(request));
     if ("refusal" in reserved) {
-      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, request, counts, before, reserved.refusal, alreadyMoved);
+      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, transferTarget, request, counts, before, reserved.refusal, alreadyMoved);
       return { status: "failed", error: withEarlierMoves(counts, reserved.refusal), target: transferTarget };
     }
     reservation = reserved.reservation;
@@ -323,16 +266,7 @@ async function transferResult(
   if (request.operation === "withdraw" && !container.isCurrent()) attempt.forgetIfGone();
   if (counts.unknown !== null) return { status: "failed", error: counts.unknown, target: transferTarget };
 
-  // A granted put counts what left the bag, as its grant does: the chest's gain would count another player's add too.
-  const moved =
-    request.operation === "withdraw"
-      ? countsByTransfer(execution.items, counts.moved)
-      : grant?.kind === "put"
-        ? countsByTransfer(execution.items, attemptMoved).map((share, index) => alreadyMoved[index]! + share)
-        : depositedCounts(execution.items, before.contents, after.contents, alreadyMoved);
-  const transfers = settleTransfers(request.operation, execution.items, moved, (item) => wornSlot(bot, item));
-  // `after` is the opening's read when the server closed this attempt's window.
-  return transferOutcome(transferTarget, { ...transferTarget, ...after, transfers }, transfers, execution.compaction, counts, after === before);
+  return finishedTransfer(bot, transferTarget, request, { execution, before, after, grant, counts, alreadyMoved, attemptMoved });
 }
 
 /** Lay the container out in the requested order; the plan is made again from what the container holds now. */
