@@ -83,12 +83,24 @@ export function refusalBecause(ask: ChestAsk): string {
   return why === undefined ? "" : `: ${LEND_NO[why].because}`;
 }
 
-/** What `ask` asked for, after "your ask": goods out of their chest, or to keep the asker's in it. */
-export const askedFor = (ask: ChestAsk): string => (opOf(ask) === "put" ? `to keep ${itemsText(ask.items)} in their chest` : `for ${itemsText(ask.items)}`);
+/** What `ask` asked for, after "your ask": goods out of their chest, the asker's own back, or to keep the asker's in it. */
+export function askedFor(ask: ChestAsk): string {
+  if (opOf(ask) === "put") return `to keep ${itemsText(ask.items)} in their chest`;
+  return ask.back === true ? `for your ${itemsText(ask.items)} back` : `for ${itemsText(ask.items)}`;
+}
 
-/** The asker's line for a refused ask; a put has no code's reason to say (no share bounds it). */
+/** What the ledger keeps of a no, or of a silence, to `ask`. */
+export function deniedWhy(ask: ChestAsk): { readonly refused: string; readonly ignored: string } {
+  const what = itemsText(ask.items);
+  if (opOf(ask) === "put") return { refused: `refused to keep ${what} in their chest for you`, ignored: `did not answer when you asked to keep ${what} in their chest` };
+  if (ask.back === true) return { refused: `refused to give you back ${what} that you put in their chest`, ignored: `did not answer when you asked for your ${what} back` };
+  return { refused: `refused to lend you ${what}${refusalBecause(ask)}`, ignored: `did not answer when you asked for ${what} from their chest` };
+}
+
+/** The asker's line for a refused ask; a put and an ask of one's own goods back have no code's reason to say (no share bounds them). */
 function refusedLine(ask: ChestAsk, owner: string, what: string): string {
   if (opOf(ask) === "put") return `${owner} refused to keep ${what} for you`;
+  if (ask.back === true) return `${owner} refused to give your ${what} back`;
   const why = whyRefused(ask);
   return (why === undefined ? undefined : LEND_NO[why].line?.(owner, what)) ?? `${owner} refused to lend you ${what}${refusalBecause(ask)}`;
 }
@@ -191,7 +203,7 @@ function openLine(name: string, { ask }: ChestLoan, left: readonly ItemCount[]):
     return `${name} lets you put ${itemsText(left)} in their chests${how}`;
   }
   const how = ask.player === true ? looks("get_items") : none ? ", but you know no chest of theirs that holds it" : "";
-  return `${name} lends you ${itemsText(left)} from their chests${how}`;
+  return `${name} ${ask.back === true ? "gives you back" : "lends you"} ${itemsText(left)} from their chests${how}`;
 }
 
 /**

@@ -2366,6 +2366,20 @@ test("rolled no: a lend yes on a line held as for someone else is applied as a n
   assert.ok(lines.includes("answered Theo's chest ask: no"), lines.join("\n"));
 }));
 
+for (const [answer, ends] of [["yes", "lent"], ["no", "refused"]] as const) {
+  test(`rolled no: an owner's "${answer}" to giving an asker's own goods back stands, and no refusal of the roll is journaled`, onClock(async (clock, scope) => {
+    const { runtime, chestBoard, chat, events } = chestOwner(scope, false, {}, ROLLED_NO);
+    chestBoard.left.put({ owner: "Ayla", asker: "Theo", dimension: "overworld" }, breadPlace(1, 3), [{ item: "bread", count: 3 }], new Date().toISOString());
+    chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "My bread?", postedAt: monotonicNow(), dimension: "overworld" });
+    chat.reply(lendReply(answer));
+    runtime.inbox.push(askWhisper);
+    await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === ends);
+    await clock.advance(5_000);
+    assert.equal(chat.requests.length, 1);
+    assert.deepEqual(events.filter((event) => event.kind === "ask_refused"), []);
+  }));
+}
+
 // The journal's row of each ask that ends no for a reason of code, or of the model's no under the roll (plan 2026-12-26-collab-share-and-lend Task 7).
 const refusals = (events: readonly BrainEvent[]) => events.filter((event) => event.kind === "ask_refused");
 

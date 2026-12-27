@@ -2,6 +2,7 @@
 // 2026-12-23-collab-s2a-chests-a2 Task 33a). In memory, as the chest board: after a restart an ask is an ordinary one.
 import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownContainer, Position } from "../runtime-client.ts";
+import type { ChestPlace } from "./chest-board.ts";
 import type { ItemCount } from "./types.ts";
 
 /** Whose chests, who put the goods in them and in which dimension: an ask carries all three. */
@@ -52,6 +53,22 @@ export class LeftGoods {
   covers(pair: Pair, items: readonly ItemCount[]): boolean {
     const left = this.of(pair);
     return items.length > 0 && items.every(({ item, count }) => left.filter((cell) => cell.item === item).reduce((sum, cell) => sum + cell.count, 0) >= count);
+  }
+
+  /** The chests a yes to an ask back names: where `items` were left, no more of each than asked. */
+  places(pair: Pair, items: readonly ItemCount[]): readonly ChestPlace[] {
+    const rest = new Map(items.map(({ item, count }) => [item, count]));
+    const places = new Map<string, ChestPlace>();
+    for (const { x, y, z, blockName, item, count } of this.of(pair)) {
+      const asked = rest.get(item) ?? 0;
+      const out = Math.min(count, asked);
+      if (out === 0) continue;
+      rest.set(item, asked - out);
+      const at = `${x} ${y} ${z}`;
+      const place = places.get(at) ?? { x, y, z, blockName, items: [] };
+      places.set(at, { ...place, items: [...place.items, { item, count: out }] });
+    }
+    return [...places.values()];
   }
 
   /** A take out of the owner's chest at `chest` gave `gave`: lowered there first, then in the item's other chests. */

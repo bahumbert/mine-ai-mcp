@@ -1,7 +1,7 @@
 // The asker's side of how its asks end: a late answer is logged, a no or a silence is scored once.
 import type { ChestAsksDeps } from "./chest-asks.ts";
-import { opOf, saysNone, type ChestAsk } from "./chest-board.ts";
-import { askedFor, itemsText, refusalBecause, whyRefused } from "./chest-lines.ts";
+import { saysNone, type ChestAsk } from "./chest-board.ts";
+import { askedFor, deniedWhy, itemsText, whyRefused } from "./chest-lines.ts";
 
 export class AskEnds {
   /** The asks whose end (refused, no answer, owner left) this bot has acted on. */
@@ -18,7 +18,6 @@ export class AskEnds {
     const { board, self, now, log } = this.deps;
     const what = itemsText(ask.items);
     const asked = askedFor(ask);
-    const put = opOf(ask) === "put";
     // Before the return on an ended ask: the look at the deadline runs before a late reply lands.
     if (ask.late !== undefined && !this.lateLogged.has(ask)) {
       this.lateLogged.add(ask);
@@ -32,12 +31,12 @@ export class AskEnds {
     const hadNone = `${ask.owner} had none of ${what} to lend me: not held against them`;
     if (state === "refused") {
       if (saysNone(whyRefused(ask))) return log(hadNone);
-      return this.deps.score(ask.owner, "request_refused", put ? `refused to keep ${what} in their chest for you` : `refused to lend you ${what}${refusalBecause(ask)}`);
+      return this.deps.score(ask.owner, "request_refused", deniedWhy(ask).refused);
     }
     if (!this.deps.isOnline(ask.owner)) return log(`no answer to my ask ${asked}: ${ask.owner} is not in the game, so it is not held against them`);
     if (ask.player === true) return log(`no answer to my ask ${asked}: ${ask.owner} is a player, whose silence is not held against them`);
     if (ask.heard !== true) return log(`${ask.owner} had not read my ask ${asked} in time: no answer is not held against them`);
     if (ask.noneToLend === true) return log(hadNone);
-    return this.deps.score(ask.owner, "request_ignored", put ? `did not answer when you asked to keep ${what} in their chest` : `did not answer when you asked for ${what} from their chest`);
+    return this.deps.score(ask.owner, "request_ignored", deniedWhy(ask).ignored);
   }
 }

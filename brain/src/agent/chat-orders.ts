@@ -138,7 +138,8 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   await host.relations?.answered(read, speaker);
   // The chat call was told the roll turned the speaker down, but a reply read some other way (held, left alone) was never sent back for its yes.
   const rolled = turnedDown(host.relations, speaker);
-  const open = rolled ? refuseAsks(read) : read;
+  // No roll decides an ask of the speaker's own goods back.
+  const open = rolled ? refuseAsks(read, chestAsk?.back) : read;
   if (rolled) journalRolledHelp(host, speaker, read);
   const answered = await host.village?.talk.answer(open, speaker, villageSeenOfferId, snapshot) ?? open;
   const errand = answerNeed(host.help, answered.help, need, log);
@@ -149,7 +150,7 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
     const taken = await answerChestAsk(host, speaker, answered.lend, chestAsk, snapshot);
     // A row only where the answer is taken: a roll's no has its "rolled" why whatever the board says; `by: model` is a no the model said and the roll did not turn.
     if (taken?.lend === "no") {
-      const why = rolled ? "rolled" : taken.why;
+      const why = rolled && chestAsk?.back !== true ? "rolled" : taken.why;
       if (why !== undefined) journalNoAsk(host, speaker, "lend", why, read.lend === "no" && read.refusedByCode?.lend !== true ? "model" : "code");
     }
   }

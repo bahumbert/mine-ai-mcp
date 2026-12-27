@@ -320,7 +320,8 @@ export class ChestBoard {
     if (from !== undefined && opOf(loan.ask) === "take") this.left.took(loan.ask, from.position, gave);
     const booked = opOf(loan.ask) === "take" && loan.ask.player !== true;
     if (from !== undefined && booked) this.noteTaking(loan.ask, gave, from);
-    if (!first || loan.taken.size === 0) return;
+    // Their own goods back are no help to them and nothing lent.
+    if (loan.ask.back === true || !first || loan.taken.size === 0) return;
     const asker = loan.ask.asker.toLowerCase();
     this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
     if (!booked) return;

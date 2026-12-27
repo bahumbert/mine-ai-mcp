@@ -73,9 +73,10 @@ export class LendShares {
     }
   }
 
+  /** My open loans of my own goods: an asker's goods given back are none of what I lend. */
   private openLoans(): readonly ChestLoan[] {
     const { board, persona, now } = this.deps;
-    return board.loansBy(persona.username, now(), this.grantMs());
+    return board.loansBy(persona.username, now(), this.grantMs()).filter((loan) => loan.ask.back !== true);
   }
 
   private grantMs(): number {
