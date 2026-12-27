@@ -4,7 +4,7 @@ import type { TestContext } from "node:test";
 import { Vec3 } from "vec3";
 import { openGrants, setGrant } from "../../bot-data/index.js";
 import { holdBotDataRuns } from "../../test-support/bot-data.js";
-import { GRANT_NOW, atEachRate, claimsHeldBy, errorOf } from "../../test-support/chest-grant-scene.js";
+import { GRANT_NOW, NOT_PUT, atEachRate,claimsHeldBy, errorOf } from "../../test-support/chest-grant-scene.js";
 import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
 import { type ContainerStack, itemOf } from "../../test-support/fake-bot/index.js";
 import { scene } from "../../test-support/use-container-scene.js";
@@ -22,7 +22,6 @@ const UNCONFIRMED_CLOSE =
   "[CONTAINER_COUNT_UNCONFIRMED] the server closed the chest window during the deposit and did not resend your inventory: how much you put in is unknown. Check what you carry before putting more.";
 const UNCONFIRMED_OWN_CLOSE =
   "[CONTAINER_COUNT_UNCONFIRMED] the chest window was closed with a stack in your hand and the server did not resend your inventory: how much you put in is unknown. Check what you carry before putting more.";
-const NOT_PUT = 'the chest at 1 64 1 is "Theo"\'s, not yours: nothing is put in it or sorted; use a chest of your own, or give them the items';
 const CUT = "[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: ";
 
 interface Arrangement {

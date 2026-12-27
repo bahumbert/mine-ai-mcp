@@ -20,7 +20,9 @@ export const SEEN = new Date("2026-12-23T10:00:00.000Z");
 
 /** The text of a refusal of Theo's chest at CELL, the owner line `owner`. */
 export const notYours = (owner: string) => `the chest at 1 64 1 is ${JSON.stringify(owner)}'s, not yours: ask them (ask_chest) and wait for their yes`;
-export const errorOf = (result: { readonly status: string; readonly error?: string }) => result.error;
+/** The refusal of a put or an organize in Theo's chest at CELL. */
+export const NOT_PUT = 'the chest at 1 64 1 is "Theo"\'s, not yours: nothing is put in it or sorted; use a chest of your own, or give them the items';
+export const errorOf =(result: { readonly status: string; readonly error?: string }) => result.error;
 
 /** The bot's sign memory holds `owner`'s room: the rows are read on the store, so the memory answers before the call. */
 export async function claimsHeldBy(data: SceneData, bot: Bot, owner: string, claim: SignClaim = roomClaim(owner), sign: SignObservation = THEO_SIGN): Promise<void> {
