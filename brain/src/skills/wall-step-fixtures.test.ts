@@ -43,6 +43,7 @@ export function village(extra: Partial<SkillContext> = {}, runtime = world()): W
   reader.home = HOME;
   const host = {
     board, memo: () => memo, stale: () => { stales += 1; markWallStale(memo); },
+    keepRead: (facts: WallFacts) => { reader.facts = facts; },
     built: () => reader.built,
     noteBuilt: (cells: readonly BuiltCell[]) => { noted.push([...cells]); addBuiltCells(reader, cells); },
     forget: (cells: readonly BuiltCell[]) => { forgetBuiltCells(reader, cells); },
@@ -81,8 +82,8 @@ export async function watchPass(w: World): Promise<void> {
 export const wallStep = (fields: Record<string, unknown>): Step => stepSchema.parse({ skill: "wall", ...fields });
 export const run = (w: World, step: Step): Promise<SkillResult> => runStep(step, w.context);
 
-/** The next step, after one that was stopped: the same bot under a signal of its own. */
-export const next = (w: World, step: Step): Promise<SkillResult> => runStep(step, { ...w.context, signal: new AbortController().signal });
+/** The next step, after one that was stopped: the same bot under a signal of its own; its outcome alone, as {@link runOutcome}. */
+export const next = (w: World, step: Step): Promise<SkillResult> => runOutcome({ ...w, context: { ...w.context, signal: new AbortController().signal } }, step);
 
 export type BuildCall = { blocks: { x: number; y: number; z: number; block_name: string; facing?: string }[]; remove_wrong_blocks: boolean; village_wall?: boolean };
 
@@ -99,6 +100,18 @@ export async function refused(w: World, step: Step): Promise<string> {
   assert.equal(result.status, "failed");
   return result.status === "failed" ? result.detail : "";
 }
+
+/** The next part an answer names, or why it names none: its words are held by wall-next-step.test.ts. */
+const NEXT_PART = /; (?:nearest open part: [^{]*\{[^}]*\}|(?:nothing else of the wall|every (?:other open part|missing gate)|part of the wall could not)[^;]*)/u;
+
+/** {@link run} without that clause: the outcome of the step alone. */
+export async function runOutcome(w: World, step: Step): Promise<SkillResult> {
+  const result = await run(w, step);
+  return "detail" in result && result.detail !== undefined ? { ...result, detail: result.detail.replace(NEXT_PART, "") } : result;
+}
+
+/** {@link refused} without that clause. */
+export const refusedOutcome = async (w: World, step: Step): Promise<string> => (await refused(w, step)).replace(NEXT_PART, "");
 
 export const done = (detail: string): SkillResult => ({ status: "done", detail });
 

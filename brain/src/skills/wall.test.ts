@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema, type Step } from "../actions.ts";
 import { areaKey } from "../runtime-client.ts";
-import { runStep, type SkillContext } from "../skills.ts";
+import type { SkillContext } from "../skills.ts";
 import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "../village/notes.ts";
 import { addBuiltCells, newWallReader, readVillageWall } from "../village/wall-watch.ts";
 import { cellsIn, DIM, EAST_WALL, HOME, HOME_ROW, SELF, VILLAGE, wallUp } from "../village/wall-fixtures.test.ts";
 import { columnKey, type Column, stretches } from "../village/wall-line.ts";
 import { wallSite } from "../village/wall-read.ts";
-import { at, buildCalls, carry, done, next, notedAt, refused, run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
+// These hold the outcome alone: the next part each answer names is held by wall-next-step.test.ts.
+import { at, buildCalls, carry, done, next, notedAt, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 
 /** The village of {@link VILLAGE}: the line runs x -10..31, z -10..10; on flat ground its one new gate is at 0,-10. */
 const GATE = "gate north 0,-10";
@@ -513,7 +514,7 @@ function leftAudit(groups: readonly { reason: string; count: number }[]): Record
 }
 
 /** The end of an answer when another try of the same step may help, and when it cannot. */
-const AGAIN = "send wall again to go on";
+const AGAIN = `send ${JSON.stringify({ skill: "wall", stretch: STRETCH, block: "cobblestone" })} to go on`;
 const OTHER = "pick another stretch or gate, or do something else";
 
 test("a build that does not finish says how many columns are left, why and what next; what it placed is noted", async () => {
@@ -647,7 +648,7 @@ test("a stop mid-build notes what was placed, and the same step again places onl
   assert.deepEqual(w.noted.map(sorted), [sorted(cellsOf([-10, -9, -8, -7, -6], [64, 65]))]);
   assert.deepEqual(w.board.heldColumns(DIM), []);
   assert.equal(w.stales(), 1);
-  const again = await runStep(build(STRETCH), { ...w.context, signal: new AbortController().signal });
+  const again = await next(w, build(STRETCH));
   assert.deepEqual(again, done("built the north wall, north -10,-10: 4 cobblestone placed"));
   assert.deepEqual(buildCalls(w.runtime).at(-1)!.blocks.map((block) => `${block.x},${block.y}`).sort(), ["-4,64", "-4,65", "-5,64", "-5,65"]);
   assert.deepEqual(sorted(w.noted[1]!), sorted(cellsOf([-5, -4], [64, 65])));
@@ -785,7 +786,7 @@ test("a cut dug but with its gate refused: on the line it says to send it again 
   carryGate(line.runtime);
   await watched(line);
   afterBuild(line, "dig", () => { line.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] no route" }; });
-  assert.equal(await refused(line, putGate(GATE)), `could not put a gate through your old wall at ${GATE}: [BUILD_INCOMPLETE] no route; send wall again to go on`);
+  assert.equal(await refused(line, putGate(GATE)), `could not put a gate through your old wall at ${GATE}: [BUILD_INCOMPLETE] no route; send ${JSON.stringify({ skill: "wall", stretch: GATE, gate: "oak_fence_gate" })} to go on`);
   assert.equal((await run(line, putGate(GATE))).status, "done");
   const inner = village();
   innerCutWall(inner);

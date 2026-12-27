@@ -1,8 +1,9 @@
-// The village wall's facts for the bots (collaboration S5): the hint (Task 15, spec D7 and D10) and the work prompt's stretch
-// list (Task 16, spec D6 and D10). A member's wall with work tells what it can do: gates first, then stretches to build, then
-// the partly standing ones, each named with what it takes and, in the list, whether the bot carries it; with none left, the
-// bot's old stretches to take down (Task 20, spec D9). The list also says which step builds this wall and writes it whole
-// (Task 18c). No taste gates the hint or the list: building is the model's choice.
+// The village wall's facts for the bots (collaboration S5): the hint (Task 15, spec D7 and D10), the work prompt's stretch
+// list (Task 16, spec D6 and D10) and the next part a `wall` step's answer names (amendment a1). A member's wall with work
+// tells what it can do: gates first, then stretches to build, then the partly standing ones, each named with what it takes
+// and, in the list, whether the bot carries it; with none left, the bot's old stretches to take down (Task 20, spec D9).
+// The list and the answers say which step does it, written whole (Task 18c). No taste gates them: building is the model's
+// choice.
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
 import { feelingOf } from "../activity-draw.ts";
@@ -36,7 +37,7 @@ export const fitsWallPart = (gate: boolean, kind: BlockKind | null | undefined):
   gate ? kind?.tags?.includes("fence_gates") === true : kind?.fullCube === true;
 
 /** What the bot carries for the wall, kind by kind, in the inventory's order. */
-function carriedForWall(inventory: Stacks, kinds: ReadonlyMap<string, BlockKind | null>): WallCarried {
+export function carriedForWall(inventory: Stacks, kinds: ReadonlyMap<string, BlockKind | null>): WallCarried {
   const names = [...new Set(inventory.map((stack) => stack.name))];
   const fitting = (gate: boolean): CarriedKind[] => names.filter((name) => fitsWallPart(gate, kinds.get(name))).map((name) => ({ name, count: carried(inventory, name) }));
   return { blocks: fitting(false), gates: fitting(true) };
@@ -145,14 +146,22 @@ function takesOf(run: WallRun, gate: boolean, carries: WallCarried | undefined):
 /** How many of one kind the step takes for a part. */
 const neededOf = (run: WallRun, gate: boolean): number => (gate ? 1 : run.fill);
 
+/** The carried kinds that are each enough for the part on their own, in the inventory's order. */
+export function enoughFor(run: WallRun, gate: boolean, carries: WallCarried | undefined): readonly CarriedKind[] {
+  return (gate ? carries?.gates : carries?.blocks)?.filter((kind) => kind.count >= neededOf(run, gate)) ?? [];
+}
+
+type WallStep = Extract<Step, { skill: "wall" }>;
+
 /**
- * The material a written step names: the one carried kind that is enough for the part. With none or several the choice
- * stays the model's, and a place for the id is left.
+ * The step that builds a part, with the item `named`; with none named, the one carried kind that is enough for it. With
+ * none or several of those the choice stays the model's, and a place for the id is left.
  */
-function materialOf(run: WallRun, gate: boolean, carries: WallCarried | undefined): { gate: string } | { block: string } {
-  const enough = (gate ? carries?.gates : carries?.blocks)?.filter((kind) => kind.count >= neededOf(run, gate)) ?? [];
-  const only = enough.length === 1 ? enough[0]!.name : undefined;
-  return gate ? { gate: only ?? "<fence gate id>" } : { block: only ?? "<block id>" };
+export function wallStepOf(run: WallRun, gate: boolean, carries: WallCarried | undefined, named?: string): WallStep {
+  const enough = enoughFor(run, gate, carries);
+  const item = named ?? (enough.length === 1 ? enough[0]!.name : undefined);
+  const material = gate ? { gate: item ?? "<fence gate id>" } : { block: item ?? "<block id>" };
+  return { skill: "wall", stretch: run.id, ...material };
 }
 
 /**
@@ -165,7 +174,7 @@ const WALL_STEP_FACT = `your village's wall is built and taken down with the "wa
 type EntryKind = "a gate" | "a stretch" | "an old stretch";
 
 /** One list entry: what is said of it, and the step that does it (absent while the step would be refused). */
-type Entry = { readonly kind: EntryKind; readonly words: string; readonly step?: Extract<Step, { skill: "wall" }> };
+type Entry = { readonly kind: EntryKind; readonly words: string; readonly step?: WallStep };
 
 /**
  * One entry of a part to build: the id in quotes, apart its length and what it takes, then who is building it. A part
@@ -176,7 +185,7 @@ function entryOf(run: WallRun, gate: boolean, host: WallListHost, waits = false)
   const words = `"${run.id}" (${lengthOf(run)} long, ${takesOf(run, gate, host.carries)})`;
   const holder = host.holderOf(run);
   if (holder !== undefined) return { kind, words: `${words}, ${holder} is building it` };
-  return waits ? { kind, words } : { kind, words, step: { skill: "wall", stretch: run.id, ...materialOf(run, gate, host.carries) } };
+  return waits ? { kind, words } : { kind, words, step: wallStepOf(run, gate, host.carries) };
 }
 
 /**
@@ -210,6 +219,39 @@ function oldEntryOf(old: OldStretch, host: WallListHost): Entry {
   return holder === undefined ? { kind, words, step: { skill: "wall", stretch: old.id, take_down: true } } : { kind, words: `${words}, ${holder} is on it` };
 }
 
+/** Runs, or old stretches as runs, nearest first. */
+const byDistance = <T extends Pick<WallRun, "from" | "to">>(runs: readonly T[], at: WallListHost["at"]): T[] => [...runs].sort((a, b) => distanceOf(a, at) - distanceOf(b, at));
+
+const oldByDistance = (old: readonly OldStretch[], at: WallListHost["at"]): OldStretch[] =>
+  byDistance(old.map((stretch) => ({ ...endsOf(stretch), stretch })), at).map(({ stretch }) => stretch);
+
+/** Why an answer names no next part: others hold what is open, some of the wall was not read, or nothing is open. */
+function noNextPart(wall: WallFacts, open: readonly WallRun[], host: WallListHost, gateMissing: boolean, not: string | undefined): string {
+  if (open.some((run) => run.id !== not && host.holderOf(run) !== undefined)) {
+    return `every ${gateMissing ? "missing gate" : "other open part of the wall"} is being built by another member: do something else`;
+  }
+  if (!wall.complete || wall.runs.some((run) => run.state === "unread")) return "part of the wall could not be read yet: do something else, or go closer to it";
+  return "nothing else of the wall is open to you";
+}
+
+/**
+ * The nearest part the `wall` step would take from this bot now, with its step, as the list writes it: gates alone while one
+ * is missing; never the last open stretch of a wall no gate leads out of; then an old stretch that is due. With none, why.
+ * Undefined when the wall is closed and nothing is due: the answer has said so. `not`: a part the answer has just set aside.
+ */
+export function nextWallPart(wall: WallFacts, host: WallListHost, not?: string): string | undefined {
+  const { gates, stretches, partlyStanding, old, gateMissing } = workOf(wall);
+  const open = byDistance(gateMissing ? gates : [...stretches, ...partlyStanding], host.at);
+  const free = open.filter((run) => host.holderOf(run) === undefined);
+  const trapped = !gateMissing && free.length === 1 && !wall.gates.some((gate) => gate.leadsOut);
+  const run = trapped ? undefined : free.find((candidate) => candidate.id !== not);
+  if (run !== undefined) return `nearest open part: ${written([entryOf(run, gateMissing, host)])[0]}`;
+  const stretch = oldByDistance(old, host.at).find((candidate) => candidate.id !== not && host.holderOf(endsOf(candidate)) === undefined);
+  if (stretch !== undefined) return `nearest open part: ${written([oldEntryOf(stretch, host)])[0]}`;
+  if (wall.closed) return undefined;
+  return trapped ? "nothing else of the wall is open to you" : noNextPart(wall, open, host, gateMissing, not);
+}
+
 /**
  * The work prompt's stretch list: which step builds this wall; the gates first, then the stretches to build and the partly
  * standing ones, then the old stretches to take down, each nearest first; at most four, the rest `; ..`; then each other
@@ -220,12 +262,11 @@ export function wallStretchList(facts: WallHintFacts | undefined, host: WallList
   const work = memberWork(facts);
   if (work === undefined) return undefined;
   const { gates, stretches, partlyStanding, old, gateMissing } = work;
-  const byDistance = <T extends Pick<WallRun, "from" | "to">>(runs: readonly T[]) => [...runs].sort((a, b) => distanceOf(a, host.at) - distanceOf(b, host.at));
   const built = [
-    ...byDistance(gates).map((run) => entryOf(run, true, host)),
-    ...byDistance([...stretches, ...partlyStanding]).map((run) => entryOf(run, false, host, gateMissing)),
+    ...byDistance(gates, host.at).map((run) => entryOf(run, true, host)),
+    ...byDistance([...stretches, ...partlyStanding], host.at).map((run) => entryOf(run, false, host, gateMissing)),
   ];
-  const oldEntries = byDistance(old.map((stretch) => ({ ...endsOf(stretch), stretch }))).map(({ stretch }) => oldEntryOf(stretch, host));
+  const oldEntries = oldByDistance(old, host.at).map((stretch) => oldEntryOf(stretch, host));
   const ordered = [...built, ...oldEntries];
   if (ordered.length === 0) return undefined;
   const shown = written(ordered.slice(0, LIST_SHOWN));
@@ -261,7 +302,7 @@ export function wallListHost(input: {
 }
 
 /** What the bot carries for the wall; undefined when the block kinds cannot be read, so the list says nothing of it. */
-async function readCarried(inventory: Stacks, kindsOf: WallExtraInput["kindsOf"]): Promise<WallCarried | undefined> {
+export async function readCarried(inventory: Stacks, kindsOf: WallExtraInput["kindsOf"]): Promise<WallCarried | undefined> {
   const kinds = await kindsOf(inventory.map((stack) => stack.name)).catch(() => null);
   return kinds === null ? undefined : carriedForWall(inventory, kinds);
 }

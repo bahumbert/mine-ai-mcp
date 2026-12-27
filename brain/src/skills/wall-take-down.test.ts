@@ -9,7 +9,8 @@ import { wallHint } from "../village/wall-facts.ts";
 import { cellsIn, DIM, EAST_WALL, HOME, HOST, plotRow, SELF, VILLAGE, wallUp } from "../village/wall-fixtures.test.ts";
 import { type Column, range } from "../village/wall-line.ts";
 import { wallSite } from "../village/wall-read.ts";
-import { at, buildCalls, carry, done, next, refused, run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
+// These hold the outcome alone: the next part each answer names is held by wall-next-step.test.ts.
+import { at, buildCalls, carry, done, next, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 
 const OLD = "old 10,-9";
 /** The columns of {@link OLD}: the old east side between the two plots, its first seven. */
@@ -179,7 +180,7 @@ test("no old wall, an id that is no old stretch, and an old id sent as a stretch
   const w = walledWorld();
   await watched(w);
   assert.equal(await refused(w, takeDown("old 10,99")), `there is no old wall stretch "old 10,99"; old: "${OLD}", "old 10,-2", "old 10,5"`);
-  assert.equal(await refused(w, wallStep({ stretch: OLD, block: "cobblestone" })), `"${OLD}" is an old stretch: send it with "take_down": true alone`);
+  assert.equal(await refused(w, wallStep({ stretch: OLD, block: "cobblestone" })), `"${OLD}" is an old stretch: send ${JSON.stringify({ skill: "wall", stretch: OLD, take_down: true })}`);
   assert.equal(w.runtime.submitted.length, 0);
 });
 
@@ -231,7 +232,7 @@ test("a dig refused for good says so and does not ask to send it again; a dig th
   const short = walledWorld();
   await watched(short);
   short.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 8 cells still wrong", effect: () => digSome(short) };
-  assert.equal(await refused(short, takeDown()), `could not take down all of ${OLD}: 8 of 14 blocks still stand ([BUILD_INCOMPLETE] 8 cells still wrong); send wall again to go on`);
+  assert.equal(await refused(short, takeDown()), `could not take down all of ${OLD}: 8 of 14 blocks still stand ([BUILD_INCOMPLETE] 8 cells still wrong); send ${JSON.stringify({ skill: "wall", stretch: OLD, take_down: true })} to go on`);
   assert.deepEqual(keysOf(short.built.filter((cell) => cell.z <= -3)), keysOf(cellsIn(OLD_COLUMNS.slice(3))));
 });
 

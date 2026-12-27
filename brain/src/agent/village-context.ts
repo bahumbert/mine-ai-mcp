@@ -54,6 +54,8 @@ export function wallContext(host: VillageContextHost): Pick<SkillContext, "wall"
   return { wall: {
     board,
     memo: (home) => wallMemoFor(memory.wall, home), stale: () => markWallStale(memory.wall.memo),
+    // The prompt's list and the hint read these; the watch's own pass runs at goal calls alone.
+    keepRead: (facts) => { memory.wall.facts = facts; },
     built: () => memory.wall.built,
     noteBuilt: (cells) => { memory.keepWallBuilt(cells); }, forget: (cells) => { memory.keepWallBuilt([], cells); },
     unseen: (cells) => { memory.wall.unsettled = [...memory.wall.unsettled, ...cells]; },

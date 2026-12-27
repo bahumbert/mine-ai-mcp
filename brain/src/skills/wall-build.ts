@@ -47,6 +47,14 @@ export interface PartJob {
   readonly forget: (cells: readonly BuiltCell[]) => void;
   /** The note's cells as they are now: `site.built` is the list the step started with. */
   readonly built: () => readonly BuiltCell[];
+  /** What the answer says to send next, read after the work (`not`: a part it sets aside); none once nothing is left. */
+  readonly next: (not?: string) => Promise<string | undefined>;
+}
+
+/** Why nothing was sent to a part; `elsewhere`: the same step would be refused again, so the answer names another. */
+interface Refused {
+  readonly detail: string;
+  readonly elsewhere?: true;
 }
 
 /** What `build_structure` left unbuilt, in its own words; `repeats`: the same call would be refused again. */
@@ -67,7 +75,7 @@ interface ColumnNow {
 interface PartNow {
   readonly read?: BlockArea;
   readonly columns: readonly ColumnNow[];
-  readonly refusal?: string;
+  readonly refusal?: Refused;
 }
 
 const UNREAD_COLUMN: ColumnNow = { unread: true, fill: [], clear: [] };
@@ -86,11 +94,11 @@ function gateNow(read: BlockArea, job: PartJob): PartNow {
   const { site, part } = job;
   const column = part.columns[0]!;
   const gate = surveyGate(read, column, site.land, site.line, site.houses);
-  if (gate.state === "unread") return { read, columns: [UNREAD_COLUMN], refusal: `could not read ${part.id}: go closer to it, then send wall again` };
+  if (gate.state === "unread") return { read, columns: [UNREAD_COLUMN], refusal: { detail: couldNotRead(part.id) } };
   if (gate.state === "standing") return { read, columns: [STANDING_COLUMN] };
-  if (gate.y === undefined) return { read, columns: [UNREAD_COLUMN], refusal: `the ground at ${part.id} is too steep for a gate now: pick another stretch or gate, or do something else` };
+  if (gate.y === undefined) return { read, columns: [UNREAD_COLUMN], refusal: { detail: `the ground at ${part.id} is too steep for a gate now: ${PICK_ANOTHER}`, elsewhere: true } };
   if (!level(read, column, site.land, site.line, site.foreign, site.houses)) {
-    return { read, columns: [UNREAD_COLUMN], refusal: `${part.id} takes no gate now: the ground there is not flat or something stands in its two cells; clear them, or pick another stretch or gate` };
+    return { read, columns: [UNREAD_COLUMN], refusal: { detail: `${part.id} takes no gate now: the ground there is not flat or something stands in its two cells; clear them, or pick another stretch or gate`, elsewhere: true } };
   }
   return { read, columns: [{ unread: false, fill: [{ x: column.x, y: gate.y, z: column.z }], clear: [] }] };
 }
@@ -112,7 +120,7 @@ async function surveyPart(job: PartJob): Promise<PartNow> {
   const box = boxOfUnit(job.site, job.part.columns);
   const read = await job.read.source.blocksIn(box.min, box.max).catch(() => undefined);
   if (read !== undefined) return job.part.gate ? gateNow(read, job) : stretchNow(read, job);
-  const refusal = job.part.gate ? { refusal: `could not read ${job.part.id}: go closer to it, then send wall again` } : {};
+  const refusal = job.part.gate ? { refusal: { detail: couldNotRead(job.part.id) } } : {};
   return { columns: job.part.columns.map(() => UNREAD_COLUMN), ...refusal };
 }
 
@@ -247,29 +255,46 @@ function leftWhy(left: readonly ColumnNow[], reasons: readonly string[]): string
   return [...causes].map(([cause, count]) => `${count} ${cause}${cause === "not filled" ? why : ""}`).join(", ");
 }
 
+const PICK_ANOTHER = "pick another stretch or gate, or do something else";
+const couldNotRead = (id: string): string => `could not read ${id}: go closer to it, then send wall again`;
+
+/** The answer with what to send next, when the wall has something to say. */
+async function thenNext(job: PartJob, detail: string, not?: string): Promise<string> {
+  const next = await job.next(not);
+  return next === undefined ? detail : `${detail}; ${next}`;
+}
+
+/** This part set aside for good, and another named. */
+const elsewhere = (job: PartJob, detail: string): Promise<string> => thenNext(job, detail, job.part.id);
+
+/** The step that goes on with this part, written whole. */
+function sameStep({ part, material }: PartJob): string {
+  const does = part.takeDown !== undefined ? { take_down: true } : part.gate ? { gate: material } : { block: material };
+  return `send ${JSON.stringify({ skill: "wall", stretch: part.id, ...does })} to go on`;
+}
+
+const refusedPart = async (job: PartJob, refusal: Refused): Promise<SkillResult> => failed(refusal.elsewhere === true ? await elsewhere(job, refusal.detail) : refusal.detail);
+
 /** What stands now: done when every column does, else failed with how many are left, why, and what to do next. */
 async function answer(job: PartJob, now: PartNow, placed: number, { reasons, repeats }: BuildSaid): Promise<SkillResult> {
   const where = `the ${job.part.side} wall, ${job.part.id}`;
   const built = `built ${where}: ${placed} ${job.material} placed`;
   const left = now.columns.filter((column) => !stands(column));
-  if (left.length === 0) return { status: "done", detail: `${placed === 0 ? `${where}, already stands: nothing placed` : built}${await closedClause(job)}` };
+  if (left.length === 0) return { status: "done", detail: await thenNext(job, `${placed === 0 ? `${where}, already stands: nothing placed` : built}${await closedClause(job)}`) };
   // Another try helps a column with no lasting gap, unless the build placed nothing for a reason that stays.
   const again = left.some((column) => column.gap === undefined) && !(placed === 0 && repeats);
-  const next = again ? "send wall again to go on" : "pick another stretch or gate, or do something else";
-  return failed(`${placed === 0 ? `nothing placed in ${where}` : built}; ${left.length} column${left.length === 1 ? "" : "s"} left: ${leftWhy(left, reasons)}; ${next}`);
+  const short = `${placed === 0 ? `nothing placed in ${where}` : built}; ${left.length} column${left.length === 1 ? "" : "s"} left: ${leftWhy(left, reasons)}`;
+  return failed(again ? `${short}; ${sameStep(job)}` : await elsewhere(job, `${short}; ${PICK_ANOTHER}`));
 }
-
-const PICK_ANOTHER = "pick another stretch or gate, or do something else";
-const couldNotRead = (id: string): string => `could not read ${id}: go closer to it, then send wall again`;
 
 /** True when the read saw every one of the cells: the call answered and none is in an unloaded chunk. */
 const sawAll = (read: BlockArea | undefined, cells: readonly Position[]): read is BlockArea =>
   cells.every((cell) => (read?.blocks.get(areaKey(cell.x, cell.y, cell.z)) ?? "unloaded") !== "unloaded");
 
 /** Why a cut gate cannot be built now: its cells could not be read, or none of its noted cells holds its block. */
-function cutRefusal(id: string, read: BlockArea | undefined, cells: readonly BuiltCell[], holding: readonly BuiltCell[], gateY: number): string | undefined {
-  if (!sawAll(read, cells)) return couldNotRead(id);
-  if (!holding.some((cell) => cell.y === gateY)) return `there is no wall stretch or gate "${id}" now: ${PICK_ANOTHER}`;
+function cutRefusal(id: string, read: BlockArea | undefined, cells: readonly BuiltCell[], holding: readonly BuiltCell[], gateY: number): Refused | undefined {
+  if (!sawAll(read, cells)) return { detail: couldNotRead(id) };
+  if (!holding.some((cell) => cell.y === gateY)) return { detail: `there is no wall stretch or gate "${id}" now: ${PICK_ANOTHER}`, elsewhere: true };
   return undefined;
 }
 
@@ -319,7 +344,7 @@ async function settleCut(job: PartJob, { holding, sentGate }: Cut, box: { min: P
 
 /** A cut's way out: why nothing was dug (`refusal`), a stop, and the read of its cells afterwards. */
 interface CutDone {
-  readonly refusal?: string;
+  readonly refusal?: Refused;
   readonly stopped: boolean;
   readonly after?: BlockArea;
 }
@@ -332,11 +357,11 @@ async function cutNoted(
   job: PartJob,
   cells: readonly BuiltCell[],
   cut: Cut,
-  refuse: (read: BlockArea | undefined, holding: readonly BuiltCell[]) => string | undefined,
+  refuse: (read: BlockArea | undefined, holding: readonly BuiltCell[]) => Refused | undefined,
   dig: () => Promise<boolean>,
 ): Promise<CutDone> {
   const box = boxOfUnit(job.site, job.part.columns);
-  let refusal: string | undefined;
+  let refusal: Refused | undefined;
   let stopped = false;
   let after: BlockArea | undefined;
   try {
@@ -358,11 +383,12 @@ async function cutNoted(
 }
 
 /** Why the gate is not in, and what to do next: the same call again only while the gate is still listed and may be taken. */
-async function cutFailed({ context, read, site, memo, part, built }: PartJob, { reasons, repeats }: BuildSaid): Promise<SkillResult> {
+async function cutFailed(job: PartJob, { reasons, repeats }: BuildSaid): Promise<SkillResult> {
+  const { context, read, site, memo, part, built } = job;
   const { facts } = await rereadUnits(read, { ...site, built: built() }, memo, () => false, context.signal);
   const again = !repeats && facts.gates.some((gate) => gate.id === part.id && !gate.standing);
-  const why = reasons.length > 0 ? reasons.join(", ") : "nothing placed";
-  return failed(`could not put a gate through your old wall at ${part.id}: ${why}; ${again ? "send wall again to go on" : PICK_ANOTHER}`);
+  const why = `could not put a gate through your old wall at ${part.id}: ${reasons.length > 0 ? reasons.join(", ") : "nothing placed"}`;
+  return failed(again ? `${why}; ${sameStep(job)}` : await elsewhere(job, `${why}; ${PICK_ANOTHER}`));
 }
 
 /**
@@ -376,11 +402,11 @@ async function buildCut(job: PartJob, cells: readonly BuiltCell[]): Promise<Skil
   const said: BuildSaid = { reasons: [], repeats: false };
   const cut: Cut = { holding: [], said };
   const { refusal, stopped, after } = await cutNoted(job, cells, cut, (read, holding) => cutRefusal(part.id, read, cells, holding, gateCell.y), () => digAndGate(job, cut, gateCell));
-  if (refusal !== undefined) return failed(refusal);
+  if (refusal !== undefined) return refusedPart(job, refusal);
   if (stopped) return { status: "stopped" };
   if (!sawAll(after, [gateCell])) return failed(couldNotRead(part.id));
   if (after.blocks.get(areaKey(gateCell.x, gateCell.y, gateCell.z)) === material) {
-    return { status: "done", detail: `put a gate through your old wall at ${part.id}, the ${part.side} side${await closedClause(job)}` };
+    return { status: "done", detail: await thenNext(job, `put a gate through your old wall at ${part.id}, the ${part.side} side${await closedClause(job)}`) };
   }
   return cutFailed(job, said);
 }
@@ -397,9 +423,10 @@ async function takeDownAnswer(job: PartJob, { holding, said }: Cut, after: Block
   const { part } = job;
   if (!sawAll(after, holding)) return failed(couldNotRead(part.id));
   const standing = holding.filter((cell) => after.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block).length;
-  if (standing === 0) return { status: "done", detail: `took down the old wall ${part.id}: ${holding.length} blocks dug${await oldLeft(job)}` };
+  if (standing === 0) return { status: "done", detail: await thenNext(job, `took down the old wall ${part.id}: ${holding.length} blocks dug${await oldLeft(job)}`) };
   const why = said.reasons.length > 0 ? ` (${said.reasons.join(", ")})` : "";
-  return failed(`could not take down all of ${part.id}: ${standing} of ${holding.length} blocks still stand${why}; ${said.repeats ? PICK_ANOTHER : "send wall again to go on"}`);
+  const short = `could not take down all of ${part.id}: ${standing} of ${holding.length} blocks still stand${why}`;
+  return failed(said.repeats ? await elsewhere(job, `${short}; ${PICK_ANOTHER}`) : `${short}; ${sameStep(job)}`);
 }
 
 /**
@@ -409,12 +436,12 @@ async function takeDownAnswer(job: PartJob, { holding, said }: Cut, after: Block
 async function takeDown(job: PartJob, cells: readonly BuiltCell[]): Promise<SkillResult> {
   const { part } = job;
   const cut: Cut = { holding: [], said: { reasons: [], repeats: false } };
-  const refuse = (read: BlockArea | undefined, holding: readonly BuiltCell[]) => {
-    if (!sawAll(read, cells)) return couldNotRead(part.id);
-    return holding.length === 0 ? `there is no old wall stretch "${part.id}" now: ${PICK_ANOTHER}` : undefined;
+  const refuse = (read: BlockArea | undefined, holding: readonly BuiltCell[]): Refused | undefined => {
+    if (!sawAll(read, cells)) return { detail: couldNotRead(part.id) };
+    return holding.length === 0 ? { detail: `there is no old wall stretch "${part.id}" now: ${PICK_ANOTHER}`, elsewhere: true } : undefined;
   };
   const { refusal, stopped, after } = await cutNoted(job, cells, cut, refuse, () => digNoted(job, cut, []));
-  if (refusal !== undefined) return failed(refusal);
+  if (refusal !== undefined) return refusedPart(job, refusal);
   return stopped ? { status: "stopped" } : takeDownAnswer(job, cut, after);
 }
 
@@ -425,7 +452,7 @@ export async function buildPart(job: PartJob): Promise<SkillResult> {
   if (await walkToPart(job)) return { status: "stopped" };
   job.context.signal.throwIfAborted();
   const plan = await surveyPart(job);
-  if (plan.refusal !== undefined) return failed(plan.refusal);
+  if (plan.refusal !== undefined) return refusedPart(job, plan.refusal);
   if (plan.columns.every((column) => column.fill.length === 0)) return answer(job, plan, 0, { reasons: [], repeats: false });
   const refusal = await job.closingRefusal();
   if (refusal !== null) return failed(refusal);
