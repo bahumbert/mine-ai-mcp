@@ -125,19 +125,8 @@ test("a side that names an item twice is one entry of the grant, which names eac
   assert.deepEqual(finn.calls("use_container"), [{ operation: "deposit", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
 });
 
-test("a put grant the runtime refuses, or cannot be asked for, is said in the log with why", async () => {
-  for (const fault of ["refused", "thrown"] as const) {
-    const { finn, run } = await walkedOff([chestAt(60)]);
-    if (fault === "refused") finn.runtime.chestAccessRefusal = "items: each item is named once";
-    else finn.runtime.chestAccessFails.push("the bot database is locked");
-    await run();
-    const why = fault === "refused" ? "items: each item is named once" : "the bot database is locked";
-    assert.ok(finn.lines.some((line) => line.includes("Ayla's chest may refuse my side") && line.includes(why)), `${fault}: ${finn.lines.join("\n")}`);
-  }
-});
-
-test("a put grant that cannot be written or taken back never stops the deposit, and a deposit that throws still ends its grant", async () => {
-  for (const fault of ["grant", "deposit", "revoke"] as const) {
+test("a put grant that cannot be written or taken back never stops the deposit, an unwritten one is logged with why, and a deposit that throws still ends its grant", async () => {
+  for (const fault of ["grant", "refused grant", "deposit", "revoke"] as const) {
     const { finn, run } = await walkedOff([chestAt(60)]);
     const move = finn.runtime.succeedEffects.use_container!;
     finn.runtime.succeedEffects.use_container = (input) => {
@@ -146,9 +135,12 @@ test("a put grant that cannot be written or taken back never stops the deposit, 
       if (fault === "revoke") finn.runtime.chestAccessFails.push("the bot database is locked");
     };
     if (fault === "grant") finn.runtime.chestAccessFails.push("the bot database is locked");
+    if (fault === "refused grant") finn.runtime.chestAccessRefusal = "items: each item is named once";
     const end = await run().then((done) => done.outcome, () => "threw");
     assert.deepEqual(finn.runtime.chestAccesses.map((access) => access.operation), ["grant", "revoke"], fault);
     if (fault !== "deposit") assert.equal(end, "done", fault);
+    const why = fault === "grant" ? "the bot database is locked" : fault === "refused grant" ? "items: each item is named once" : undefined;
+    if (why !== undefined) assert.ok(finn.lines.some((line) => line.includes("Ayla's chest may refuse my side") && line.includes(why)), `${fault}: ${finn.lines.join("\n")}`);
   }
 });
 
