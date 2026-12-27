@@ -103,7 +103,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The second join of origin/main into the collaboration track (2026-12-26): main's joined texts above (10538 -> 10704, 166 tokens) on top of the
   // track's 10859 edge: the death-trip facts line, with the track's move room and wall list, is red at every budget from 9000 to 11024 and green
   // from 11025 to 13000 (a scan in steps of 1); raise 10860 and 10704 -> 11025, the smallest budget that keeps it whole.
-  work: 11025,
+  // The farm line says whose a member's harvest is (plan 2026-12-27-collab-live-finds Task 3, 57 characters): the
+  // death-trip facts line is whole from 11042; raise 11025 -> 11042, the smallest budget that keeps it whole.
+  work: 11042,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

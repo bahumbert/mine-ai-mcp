@@ -328,13 +328,14 @@ export async function tendKnown(context: SkillContext, snapshot: BotSnapshot, kn
   // Planting is asked only with the item carried: without it the harvest still replants its own cells from the drops.
   const plant = carried(snapshot, wanted) > 0 ? wanted : null;
   // A noted farm of another member is tended as it stands: never made over, protected, grown or watered (Task 7 item 2).
-  const mine = farmMember(await context.runtime.protectedRegions(), context.self ?? "", known) === undefined;
+  const member = farmMember(await context.runtime.protectedRegions(), context.self ?? "", known);
+  const mine = member === undefined;
   const pourNote = mine ? await pourBackWater(context, snapshot, plot, known.crop) : "";
   if (pourNote === "stopped") return { status: "stopped" };
   context.progress?.(`tending ${mine ? "my" : "a member's"} ${known.crop} farm: harvesting what is ripe and replanting`);
   const where = `${known.centre.x} ${known.centre.y} ${known.centre.z}`;
   const doneDetail = mine ? `tended your ${known.crop} farm around ${where}` : `tended ${known.crop} farm around ${where}, another member's: its farm is not yours to make`;
-  const first = await tendPlot(context, plot, known.crop, plant, { madeAt: known.madeAt, previous: known, member: !mine }, doneDetail);
+  const first = await tendPlot(context, plot, known.crop, plant, { madeAt: known.madeAt, previous: known, member }, doneDetail);
   const tended = withNote(withPourNote(first.result, pourNote), planting.note);
   const grows = mine && !context.signal.aborted && first.result.status === "done" && first.result.partly !== true && first.state?.empty === 0 && step.grow !== false && wanted === known.crop;
   if (!grows) return noNewFarm(context, snapshot, tended);

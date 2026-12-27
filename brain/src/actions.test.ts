@@ -470,12 +470,12 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
   // The template holds the crop alone (plan 2026-12-22-one-farm-per-order a2 Task a2-1): a template with "beside" and "side" was copied by a step that meant to tend.
-  assert.equal(usage("farm").length, 702, usage("farm"));
+  assert.equal(usage("farm").length, 759, usage("farm"));
   assert.ok(usage("farm").includes("then, on an objective of your own, makes a new one close by"), usage("farm"));
   assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot|<plot>|<direction>/u);
   assert.ok(usage("farm").startsWith('{"skill":"farm","crop":"<item to plant>"}  '), usage("farm"));
   assert.ok(usage("farm").includes('within 8 blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2")'), usage("farm"));
-  assert.ok(usage("farm").endsWith('takes "beside" and "side" of a place of the room line'), usage("farm"));
+  assert.ok(usage("farm").endsWith('takes "beside" and "side" of a place of the room line; what you reap on another member\'s farm is that member\'s'), usage("farm"));
 });
 
 test("a farm step with a string size is refused, a size of 4 is refused and 5 kept, and no size is kept absent (spec D6)", () => {
@@ -617,6 +617,8 @@ test("the farm line has no item names and no ripening clause (the room the breed
   for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
   // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.
   assert.ok(usage.includes("on a plot touching your land:"), usage);
+  // Seeded runs 13, 14 and 17 (2026-12-26/27): a tender stored another member's harvest as its own.
+  assert.equal(usage.split("what you reap on another member's farm is that member's").length, 2, usage);
   // Plan 2026-12-22-one-farm-per-order Task 1 step 5: no size of the plot, and no line offers "none" (the schema reads it as not given).
   assert.doesNotMatch(usage, /13 x 13|none/u);
 });

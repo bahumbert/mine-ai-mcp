@@ -2,6 +2,7 @@
 // taught, and the step that tends a farm named from elsewhere.
 import { z } from "zod";
 import { carried } from "../gathering/stacks.ts";
+import { ownerWords } from "../land/farm-land.ts";
 import type { FarmState, KnownFarm } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -63,9 +64,10 @@ function skippedCells(skipped: Readonly<Record<string, readonly unknown[]>> | un
  * What a known farm's tend harvested, as its answer leads with it (plan 2026-12-20-ranching-r1-fixes Task R5): the
  * count, what the harvest gave (most first), what it left on the ground. Empty for a new farm or a runtime that reports
  * no harvest: the answer then reads as it did. A part-done tend that harvested nothing says so: "nothing was ripe" would
- * claim the whole plot was checked (plan 2026-12-21-level6-c-review-fixes-part2 Task 19).
+ * claim the whole plot was checked (plan 2026-12-21-level6-c-review-fixes-part2 Task 19). On another member's farm
+ * (`member`, its owner) it says whose the harvest is: it goes into the tender's bag (runs 13, 14, 17).
  */
-function harvestedText(tended: z.infer<typeof tendedSchema>["tended"] | undefined, known: boolean, partial: boolean): string {
+function harvestedText(tended: z.infer<typeof tendedSchema>["tended"] | undefined, known: boolean, partial: boolean, member: string | undefined): string {
   if (!known || tended?.harvested === undefined) return "";
   if (tended.harvested === 0) return partial ? "nothing harvested; now " : "nothing was ripe; now ";
   const got = Object.entries(tended.gained ?? {})
@@ -78,7 +80,9 @@ function harvestedText(tended: z.infer<typeof tendedSchema>["tended"] | undefine
     ...(left.length > 0 ? [`left on the ground: ${left.join(", ")}`] : []),
   ];
   const count = tended.harvested === 1 ? "1 ripe crop" : `${tended.harvested} ripe crops`;
-  return `harvested ${count}${parts.length > 0 ? ` (${parts.join("; ")})` : ""}; now `;
+  const what = parts.length > 0 ? ` (${parts.join("; ")})` : "";
+  if (member === undefined) return `harvested ${count}${what}; now `;
+  return `harvested ${count} from ${ownerWords(member)} farm${what}: that harvest is ${ownerWords(member)}; now `;
 }
 
 /** The skipped cells of a tend by reason, without the `growing` and `water` ones: the cells a tend left and could have tilled. */
@@ -138,8 +142,8 @@ export interface TendMade {
   /** A farm that stood before this step, with no note: its harvest is told, as a known farm's is. */
   readonly standing?: boolean;
   readonly remember?: "always" | "if-grown";
-  /** The farm is another member's: no step that waters it is named. */
-  readonly member?: boolean;
+  /** The farm is another member's (its owner): no step that waters it is named, and its harvest is said to be theirs. */
+  readonly member?: string | undefined;
 }
 
 /**
@@ -197,7 +201,7 @@ export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: stri
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
   const known = made.previous !== undefined || made.standing === true;
-  const told = stepResult({ outcome, tended, plot, crop, doneDetail, summary, known, member: made.member === true });
+  const told = stepResult({ outcome, tended, plot, crop, doneDetail, summary, known, member: made.member });
   const result = more && told.status === "done" ? { ...told, goesOn: `empty ${state.empty}` } : told;
   return { result, grown, state: after === undefined ? null : state };
 }
@@ -211,18 +215,19 @@ interface StepResultInput {
   readonly doneDetail: string;
   readonly summary: string;
   readonly known: boolean;
-  readonly member: boolean;
+  readonly member: string | undefined;
 }
 
 /** The step result of a tend that answered: done, part done with its fix named, or failed with its cause. */
 function stepResult({ outcome, tended, plot, crop, doneDetail, summary, known, member }: StepResultInput): SkillResult {
   const left = skippedCells(tended?.skipped);
-  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${harvestedText(tended, known, false)}${summary}` };
-  if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvestedText(tended, known, true)}${summary}; ${left ?? outcome.error ?? ""}` };
+  const harvest = harvestedText(tended, known, outcome.status !== "succeeded", member);
+  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${harvest}${summary}` };
+  if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; ${left ?? outcome.error ?? ""}` };
   // The rest of the farm was tended and only its middle is dry: part done, the fix named (plan 2026-12-20-farm-by-home-a2 T4).
   if (onlyMiddleLeft(outcome.error, tended?.skipped, plot.water)) {
-    const fix = member ? "it is another member's, not yours to water" : `${tendHow(plot.water)} carrying a water_bucket to pour it back`;
-    return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvestedText(tended, known, true)}${summary}; its middle at ${plot.water.x} ${plot.water.y} ${plot.water.z} has no water (it is gone): ${fix}` };
+    const fix = member !== undefined ? "it is another member's, not yours to water" : `${tendHow(plot.water)} carrying a water_bucket to pour it back`;
+    return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; its middle at ${plot.water.x} ${plot.water.y} ${plot.water.z} has no water (it is gone): ${fix}` };
   }
   // Ground of air: the plot hangs in a cave or over a pit (live 2026-10-09: Ayla, in a cave at y 10, farmed "near my
   // current position" 20 times, each "25 not tillable (air)").
