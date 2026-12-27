@@ -2,19 +2,11 @@ import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { createMinecraftRuntime } from "../../../src/runtime/minecraft-runtime.ts";
 import type { MineAiScenario } from "../../src/scenario-client.ts";
 import { readEncounters } from "./reflex.ts";
+import { wearFightKit } from "../../src/runtime.ts";
 
 export const run: MineAiScenario = async (context) => {
   const { bot, signal, log } = context;
-  for (const [name, slot] of [
-    ["iron_helmet", "head"],
-    ["iron_chestplate", "torso"],
-    ["iron_leggings", "legs"],
-    ["golden_boots", "feet"],
-    ["shield", "off-hand"],
-  ] as const) {
-    const item = bot.inventory.items().find((item) => item.name === name);
-    if (item) await bot.equip(item, slot);
-  }
+  await wearFightKit({ bot, signal });
   const runtime = await createMinecraftRuntime(bot, {
     botData: {
       storage: { kind: "temporary" },

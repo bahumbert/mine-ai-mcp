@@ -5,7 +5,8 @@ import { Vec3 } from "vec3";
 import { getEventListeners } from "node:events";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../src/test-support/fake-bot/index.ts";
 import { watch } from "../../src/test-support/pending.ts";
-import { declaredEntitiesArranged, openRuntimeWith, waitForScenarioChunks } from "./runtime.ts";
+import { armourPoints } from "../../src/world/armour-points.ts";
+import { declaredEntitiesArranged, openRuntimeWith, waitForScenarioChunks, wearArmor, wearFightKit } from "./runtime.ts";
 import { observe } from "../default/nether/hazards/pit.ts";
 import type { MineAiScenarioContext } from "./scenario-client.ts";
 
@@ -261,3 +262,103 @@ for (const rate of [20, 10]) {
     assert.equal(clock.pendingGlobalTimers(), 0);
   });
 }
+
+// After a wait ends, by completion, timeout, abort or death: no listener of the wait is left, no timer either (test-writing T6).
+function assertNothingLeft(added: ReturnType<typeof listenersAddedSince>, signal: AbortSignal, clock: ReturnType<typeof createFakeClock>): void {
+  for (const event of ["death", "end"]) assert.equal(added(event), 0, event);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+}
+
+// wearArmor: the fake counts chestplates only (fake-bot-armour.ts): iron_chestplate is counted, iron_helmet never is.
+for (const rate of [20, 10] as const) {
+  test(`wearArmor resolves once the server counts the worn chestplate at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const h = createFakeBot({ clock, carried: { iron_chestplate: 1 }, server: { startAge: 0, ticksPerSecond: rate }, simulatePhysics: false });
+    const stop = new AbortController();
+    const added = listenersAddedSince(h.bot);
+    await clock.settle(wearArmor({ bot: h.bot, signal: stop.signal }), 10_000);
+    assert.deepEqual(armourPoints(h.bot), { armor: 6, toughness: 0 });
+    assertNothingLeft(added, stop.signal, clock);
+  });
+
+  test(`wearArmor gives up on a worn helmet the server never counts, at the answer window, at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const h = createFakeBot({ clock, carried: { iron_helmet: 1 }, server: { startAge: 0, ticksPerSecond: rate }, simulatePhysics: false });
+    const stop = new AbortController();
+    const added = listenersAddedSince(h.bot);
+    const pending = wearArmor({ bot: h.bot, signal: stop.signal });
+    const state = watch(pending);
+    const rejection = assert.rejects(pending, /counted \(2 points\): moved/u);
+    await clock.advance(20 * 1_000 / rate);
+    assert.equal(h.bot.time.age, 20);
+    assert.equal(state.over, false, "still waiting at 20 server ticks: the answer window is 40");
+    await clock.advance(20 * 1_000 / rate);
+    await clock.settle(rejection, 100);
+    assert.equal(h.bot.time.age, 40);
+    assertNothingLeft(added, stop.signal, clock);
+  });
+}
+
+test("wearArmor is refused, not waited out, when the server stops before it counts the chestplate", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = createFakeBot({ clock, carried: { iron_chestplate: 1 }, simulatePhysics: false });
+  h.server.stop();
+  const stop = new AbortController();
+  const added = listenersAddedSince(h.bot);
+  await assert.rejects(
+    clock.settle(wearArmor({ bot: h.bot, signal: stop.signal }), 120_000),
+    /Did not observe the worn armour counted \(6 points\): stalled/u,
+  );
+  assertNothingLeft(added, stop.signal, clock);
+});
+
+const armourWaitExits = { abort: /scenario cancelled/u, death: /died/u, disconnect: /disconnected/u } as const;
+for (const rate of [20, 10, "stopped"] as const) for (const ending of ["abort", "death", "disconnect"] as const) {
+  test(`wearArmor's wait ends on ${ending} at ${rate} tps, with no listener or timer left`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const h = createFakeBot({ clock, carried: { iron_helmet: 1 }, server: { startAge: 0, ticksPerSecond: rate === "stopped" ? 20 : rate },
+      simulatePhysics: false });
+    if (rate === "stopped") h.server.stop();
+    const stop = new AbortController();
+    const added = listenersAddedSince(h.bot);
+    const pending = wearArmor({ bot: h.bot, signal: stop.signal });
+    const state = watch(pending);
+    const rejection = assert.rejects(pending, armourWaitExits[ending]);
+    await clock.advance(50);
+    assert.equal(state.over, false, "the wait is still open before the exit");
+    if (ending === "abort") stop.abort(new Error("scenario cancelled"));
+    else if (ending === "death") h.combat.setHealth(0);
+    else h.bot.emit("end", "fixture disconnect");
+    await clock.advance(50);
+    assert.equal(state.over, true, "the wait settles without a time packet");
+    await rejection;
+    assertNothingLeft(added, stop.signal, clock);
+  });
+}
+
+test("wearArmor waits for nothing when it puts nothing on, even with a chestplate the server has not counted", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  // The chestplate was dressed before the call: nothing is put on, so there is nothing to wait for. The server is stopped:
+  // a wait would be refused as stalled.
+  const h = createFakeBot({ clock, slots: { 6: { name: "iron_chestplate" } }, simulatePhysics: false });
+  h.server.stop();
+  await clock.settle(wearArmor({ bot: h.bot, signal: new AbortController().signal }), 10);
+});
+
+test("wearFightKit resolves only once the server counts the chestplate it put on", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  // The fake counts the chestplate only; the shield is not armour and is not counted.
+  const h = createFakeBot({ clock, carried: { iron_chestplate: 1, shield: 1 }, simulatePhysics: false });
+  const stop = new AbortController();
+  const added = listenersAddedSince(h.bot);
+  await clock.settle(wearFightKit({ bot: h.bot, signal: stop.signal }), 10_000);
+  assert.deepEqual(armourPoints(h.bot), { armor: 6, toughness: 0 });
+  assertNothingLeft(added, stop.signal, clock);
+});

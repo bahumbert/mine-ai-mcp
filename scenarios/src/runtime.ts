@@ -7,7 +7,10 @@ import {
 import type { MineAiScenarioContext } from "./scenario-client.ts";
 import path from "node:path";
 import { Vec3 } from "vec3";
-import { waitForWorldAge } from "../../src/world/world-age.ts";
+import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../src/world/world-age.ts";
+import { armourPoints } from "../../src/world/armour-points.ts";
+import { armourValue } from "../../src/world/combat-data.ts";
+import { wornArmour } from "../../src/runtime/respawn-point.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "../../tests/minecraft/drivers/server-ticks.ts";
 import { startFreezeWatch, type FreezeWatch, type FreezeWatchOptions } from "../../src/diagnostics/freeze-watch.ts";
 
@@ -144,18 +147,52 @@ export async function standStill(context: Pick<MineAiScenarioContext, "bot" | "s
  * be wearing.
  */
 // @function-metrics size=4 branches=2 fan-out=4 depth=2 interface=1 fan-in=2
-export async function wearArmor(context: MineAiScenarioContext): Promise<void> {
+export async function wearArmor(context: Pick<MineAiScenarioContext, "bot" | "signal">): Promise<void> {
   const destinations = [
     ["_helmet", "head"],
     ["_chestplate", "torso"],
     ["_leggings", "legs"],
     ["_boots", "feet"],
   ] as const;
+  let equipped = false;
   for (const [suffix, destination] of destinations) {
     const piece = context.bot.inventory.items().find((item) => item.name.endsWith(suffix));
-    if (piece) await context.bot.equip(piece, destination);
+    if (piece) {
+      await context.bot.equip(piece, destination);
+      equipped = true;
+    }
     context.signal.throwIfAborted();
   }
+  if (equipped) await armourCounted(context);
+}
+
+/** Equip the fight kit the fixture granted (helmet, chestplate, leggings, boots, shield), then wait until the server counts the armour. */
+export async function wearFightKit(context: Pick<MineAiScenarioContext, "bot" | "signal">): Promise<void> {
+  const { bot } = context;
+  for (const [name, slot] of [
+    ["iron_helmet", "head"],
+    ["iron_chestplate", "torso"],
+    ["iron_leggings", "legs"],
+    ["golden_boots", "feet"],
+    ["shield", "off-hand"],
+  ] as const) {
+    const item = bot.inventory.items().find((item) => item.name === name);
+    if (item) await bot.equip(item, slot);
+  }
+  await armourCounted(context);
+}
+
+/**
+ * `bot.equip` resolves on the client's own slot change: wait for the server's armour points before a reader needs them.
+ * The expected points are the measured armour of the pieces worn now (game data, `combat-data.ts`).
+ */
+// @function-metrics size=6 branches=2 fan-out=5 depth=2 interface=1 fan-in=2
+async function armourCounted(context: Pick<MineAiScenarioContext, "bot" | "signal">): Promise<void> {
+  const { bot } = context;
+  const expected = Object.values(wornArmour(bot))
+    .reduce((sum, item) => sum + (item ? armourValue(item, bot.version)?.armor ?? 0 : 0), 0);
+  await waitForScenarioFact(context, () => armourPoints(bot)?.armor === expected,
+    `the worn armour counted (${expected} points)`, SERVER_ANSWER_TICKS);
 }
 
 /**
