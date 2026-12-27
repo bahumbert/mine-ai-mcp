@@ -19,6 +19,7 @@ import type { TradeBoard } from "./relations/board.ts";
 import type { BotRuntime } from "./runtime-client.ts";
 import type { SpeakerBudget } from "./speaker-budget.ts";
 import type { TillFacts } from "./farming/site.ts";
+import { Follows } from "./skills/follows.ts";
 import type { VillageBoard } from "./village/board.ts";
 
 /** A runtime the roster closes when its bot leaves. */
@@ -95,6 +96,8 @@ interface Entry {
 
 export class BrainRoster {
   private readonly entries = new Map<string, Entry>();
+  /** Who follows whom among its bots. */
+  private readonly follows = new Follows();
   private readonly runs = new Set<Promise<void>>();
   /** The `done()` calls waiting now: a remove that stops waiting for a run wakes them, so they check the runs again. */
   private readonly doneWaiters = new Set<() => void>();
@@ -163,6 +166,7 @@ export class BrainRoster {
       speakerBudget: this.shared.speakerBudget,
       stopWords: this.shared.stopWords,
       tradeBoard: this.shared.tradeBoard,
+      follows: this.follows,
       villageBoard: this.shared.village,
       ...(this.shared.chestBoard !== undefined && { chestBoard: this.shared.chestBoard }),
       conversations: {

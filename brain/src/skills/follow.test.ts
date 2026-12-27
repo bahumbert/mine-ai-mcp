@@ -1,12 +1,13 @@
 // Tests of the follow_player skill: a follow ends after ten minutes of silence, in monotonic time.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { skillUsage, stepSchema } from "../actions.ts";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { ShelterHole } from "../memory.ts";
-import { runStep } from "../skills.ts";
+import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime, steppedClocks } from "../testing.ts";
 import { come, follow } from "./follow.ts";
+import { Follows } from "./follows.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 test("go_to_player explains an unseen online or offline player without navigating", async () => {
@@ -128,6 +129,53 @@ test("a follow that holds beside its player polls again when the mocked clock pa
   assert.equal(status.mock.callCount(), 2);
   controller.abort();
   assert.deepEqual(await following, { status: "stopped" });
+});
+
+/** A follow by `self` of `player`, who stands beside it, on the brain's shared register; `end` stops it. */
+function followingBeside(follows: Follows, self: string, player: string, t: TestContext) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: player, position: { x: 1, y: 64, z: 0 } }] };
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const result = runStep({ skill: "follow_player", player, distance: 3, minutes: 2 }, contextFor(runtime, { signal: controller.signal, self, follows }));
+  return { runtime, result, end: async () => { controller.abort(); return await result; } };
+}
+
+const refused = (player: string): SkillResult => ({ status: "failed", detail: `${player} is following you already, so following ${player} would leave you both standing still: do something else, ${player} comes with you` });
+
+test("a follow of a bot that follows me is refused, straight or through another, until that follow ends (run 19: two bots stood still)", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const follows = new Follows();
+  const dirk = followingBeside(follows, "Dirk", "Ayla", t);
+  await flush();
+  const ayla = followingBeside(follows, "Ayla", "dirk", t);
+  /** A refusal answers at once: a follow that started is still running after a turn. */
+  const atOnce = (result: Promise<SkillResult>) => Promise.race([result, flush().then(() => "still following")]);
+  assert.deepEqual(await atOnce(ayla.result), refused("dirk"));
+  assert.equal(ayla.runtime.submitted.length, 0, "nothing was sent to the body");
+  const vex = followingBeside(follows, "Vex", "Dirk", t);
+  const ring = followingBeside(follows, "Ayla", "Vex", t);
+  assert.deepEqual(await atOnce(ring.result), refused("Vex"), "Vex follows Dirk, who follows Ayla");
+  await vex.end();
+  await dirk.end();
+  const after = followingBeside(follows, "Ayla", "Dirk", t);
+  await flush();
+  assert.deepEqual(await after.end(), { status: "stopped" }, "freed by the stop: Ayla follows Dirk");
+});
+
+test("a follow that fails frees the register, and a follow of one outside it is as before", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const follows = new Follows();
+  const dirk = followingBeside(follows, "Dirk", "Ayla", t);
+  dirk.runtime.snapshot = { ...dirk.runtime.snapshot, players: [] };
+  for (let i = 0; i < 9; i++) await clock.advance(750);
+  assert.equal((await dirk.result).status, "failed", "Ayla is lost from sight");
+  const ayla = followingBeside(follows, "Ayla", "Dirk", t);
+  const tom = followingBeside(follows, "Dirk", "Tom", t);
+  await flush();
+  assert.deepEqual([await ayla.end(), await tom.end()], [{ status: "stopped" }, { status: "stopped" }]);
 });
 
 // Plan 2026-12-20-goal-met-reads-done Task 6c: `come` (go_to_player) answers by the navigate answer, read before the stop; a partial

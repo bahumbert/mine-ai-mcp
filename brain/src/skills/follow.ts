@@ -41,7 +41,22 @@ export function planFollowStep(snapshot: BotSnapshot, player: string, distance: 
   return { kind: "move", target };
 }
 
+/**
+ * Follows `player`, noted in the brain's register for as long as it runs: a bot that already follows this one is not
+ * followed back, or both would stand still (live run 19).
+ */
 export async function follow(context: SkillContext, player: string, distance: number, minutes?: number): Promise<SkillResult> {
+  const { follows, self } = context;
+  const release = follows === undefined || self === undefined ? () => {} : follows.start(self, player);
+  if (release === null) return { status: "failed", detail: `${player} is following you already, so following ${player} would leave you both standing still: do something else, ${player} comes with you` };
+  try {
+    return await followUntilDone(context, player, distance, minutes);
+  } finally {
+    release();
+  }
+}
+
+async function followUntilDone(context: SkillContext, player: string, distance: number, minutes: number | undefined): Promise<SkillResult> {
   const { runtime, body, signal, heardFrom, alive } = context;
   const started = monotonicNow();
   const until = started + (minutes ?? FOLLOW_OWN_MINUTES) * 60_000;
