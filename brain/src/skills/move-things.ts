@@ -8,7 +8,7 @@ import { sameDimension as inDimension } from "../land/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
-import { seenContents, tellingTrades } from "../gathering/chest-stock.ts";
+import { lookAnswer, tellingTrades } from "../gathering/chest-stock.ts";
 import { carried } from "../gathering/stacks.ts";
 import { INVENTORY_SLOTS } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
@@ -205,12 +205,12 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
   if (taking.end !== undefined) return;
   // A gone chest is empty.
   if (opened.code === "CONTAINER_NOT_PRESENT") return;
-  const contents = seenContents(opened);
-  if (opened.status !== "succeeded" || contents === null) {
+  const seen = lookAnswer(opened);
+  if (opened.status !== "succeeded" || seen === null) {
     taking.problems.push(`could not open ${where}: ${opened.error ?? opened.status}`);
     return noteLeft(taking, knownHolding(chest));
   }
-  const holding = countsOf(contents);
+  const holding = countsOf(seen.contents);
   const snapshot = await context.runtime.status();
   const before = snapshot.inventory;
   const takes = takesFor(snapshot, holding);

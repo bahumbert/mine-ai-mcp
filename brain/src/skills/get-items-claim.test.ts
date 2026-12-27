@@ -6,7 +6,7 @@ import { recordLoanUse } from "../gathering/lent-takes.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChestBoard } from "../relations/chest-board.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
-import { claimRow, claimWorld, DOOR, granted, IN_HOUSE, MALLORYS, ON_PLOT, opened, playerLeave, type ClaimWorld } from "./claim-chest-fixtures.test.ts";
+import { carriedOf, claimRow, claimWorld, DOOR, granted, IN_HOUSE, MALLORYS, ON_PLOT, onContainer, opened, playerLeave, SIX_MORE, type ClaimWorld } from "./claim-chest-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const bread = (count: number) => [{ item: "bread", count }];
@@ -84,6 +84,52 @@ test("a player's stop between two chests ends the take there, before the grant i
   assert.deepEqual(withdrawn(world), [2]);
 });
 
+const looks = (world: ClaimWorld) => opened(world.runtime).filter(([operation]) => operation === "inspect").length;
+const playerGone = (world: ClaimWorld) => () => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; };
+
+test("a player's stop after the first look: no other chest of theirs is opened, and said", async () => {
+  const { world, board } = lent(3, 2, 5);
+  onContainer(world.runtime, "inspect", 1, () => void board.stop("Theo", "Tester"));
+  const result = await get(world, board, 3);
+  assert.equal(looks(world), 1);
+  assert.deepEqual(withdrawn(world), []);
+  assert.match(detailOf(result), /"Theo" took back what they lent you: nothing more is taken from their chests; ask_chest asks again/u);
+});
+
+test("a player who leaves once their chests were looked into has nothing taken, and said", async () => {
+  const { world, board } = lent(3, 2, 5);
+  onContainer(world.runtime, "inspect", 2, playerGone(world));
+  const result = await get(world, board, 3);
+  assert.deepEqual(withdrawn(world), []);
+  assert.match(detailOf(result), /"Theo" is not in the game: their chests are left alone/u);
+});
+
+test("seven chests of theirs: the seventh is opened too", async () => {
+  const world = claimWorld([...SIX_MORE, IN_HOUSE].map((at) => ({ at, holds: {} })).concat([{ at: ON_PLOT, holds: { bread: 5 } }]));
+  granted(world.runtime, { bread: 3 });
+  const result = await get(world, playerLeave("Tester", bread(3)), 3);
+  assert.equal(looks(world), 8);
+  assert.deepEqual(withdrawn(world), [3], detailOf(result));
+});
+
+test("the two halves of a double chest are one store: what it holds is counted once", async () => {
+  const { world, board } = lent(3, 2, 5);
+  const half = { x: IN_HOUSE.x + 1, y: 64, z: 0 };
+  world.runtime.world.set(`${half.x},64,0`, "chest");
+  const whole = world.held.get(`${IN_HOUSE.x},64,0`)!;
+  world.held.set(`${half.x},64,0`, whole);
+  world.doubles.add(`${IN_HOUSE.x},64,0`).add(`${half.x},64,0`);
+  await get(world, board, 3);
+  assert.deepEqual(opened(world.runtime).filter(([operation]) => operation === "withdraw").map(([, x]) => x), [IN_HOUSE.x, ON_PLOT.x]);
+  assert.deepEqual(taken(board), [["bread", 3]]);
+});
+
+test("an item asked twice is looked for in all", async () => {
+  const { world, board } = lent(5, 3, 2);
+  await runStep({ skill: "get_items", items: [...bread(2), ...bread(3)] }, contextFor(world.runtime, { self: "Tester", chestBoard: board }));
+  assert.deepEqual(withdrawn(world), [3, 2]);
+});
+
 test("a chest of its own that holds what is asked is enough: no walk to the player's claim", async () => {
   const { world, board } = lent(3, 2, 5);
   world.runtime.queryBotData = async (sql) => {
@@ -93,7 +139,7 @@ test("a chest of its own that holds what is asked is enough: no walk to the play
     return sql.includes("observed_container_items") ? [[2, 64, 0, "chest", "bread", 8]] : [];
   };
   await get(world, board, 3);
-  assert.equal(world.runtime.queries.length, 0);
+  assert.equal(tools(world).includes("navigate"), false);
   assert.deepEqual(opened(world.runtime), [["withdraw", 2, 0]]);
 });
 
@@ -117,6 +163,8 @@ for (const { title, arrange, said, walks } of NOTHING) {
     assert.equal(tools(world).includes("navigate"), walks);
     assert.deepEqual(withdrawn(world), []);
     assert.deepEqual(taken(board), []);
+    // Today's fetch gathered it.
+    assert.equal(carriedOf(world.runtime, "bread"), 3, detailOf(result));
     // It was left free: the next step runs.
     const next = await runStep({ skill: "go_to", x: 0, z: 0 }, contextFor(world.runtime, { self: "Tester" }));
     assert.equal(next.status, world.runtime.failures.navigate === undefined ? "done" : "failed", detailOf(next));
@@ -141,7 +189,7 @@ test("a chest of theirs that cannot be opened is said, and the next one is looke
 
 /** What the player may do while the bot is on its way: its words reach the board, its minutes end the grant's rows. */
 const ON_THE_WAY: readonly { title: string; happens: (world: ClaimWorld, board: ChestBoard) => void; said: RegExp }[] = [
-  { title: "says stop", happens: (_world, board) => void board.stop("Theo", "Tester"), said: /"Theo" took back what they lent you: nothing is taken/u },
+  { title: "says stop", happens: (_world, board) => void board.stop("Theo", "Tester"), said: /"Theo" took back what they lent you: nothing more is taken/u },
   { title: "lends for minutes that end", happens: (world) => { world.runtime.chestGrantRows = [["bread", 3, "2000-01-01T00:00:00.000Z"]]; }, said: /what "Theo" lent you has ended or is not recorded yet/u },
   { title: "leaves the game", happens: (world) => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; }, said: /"Theo" is not in the game: their chests are left alone/u },
 ];
@@ -165,16 +213,18 @@ test("a grant not written yet: said, no walk", async () => {
   assert.equal(tools(world).includes("navigate"), false);
 });
 
-test("a reflex that takes the body on the way to the claim ends the step, and get_items again takes", async () => {
-  const { world, board } = lent(3, 2, 5);
-  world.runtime.failNext.navigate = { error: "cancelled by a reflex", status: "cancelled" };
-  const cut = await get(world, board, 3);
-  assert.equal(cut.status, "failed");
-  assert.match(detailOf(cut), /cancelled by a reflex \(the body was taken: a reflex or an event cut it short; send get_items again when it is over\)/u);
-  assert.deepEqual(opened(world.runtime), []);
-  await get(world, board, 3);
-  assert.deepEqual(withdrawn(world), [2, 1]);
-});
+for (const [tool, when] of [["navigate", "on the way to the claim"], ["use_container", "during a look into their chest"]] as const) {
+  test(`a reflex that takes the body ${when} ends the step, and get_items again takes`, async () => {
+    const { world, board } = lent(3, 2, 5);
+    world.runtime.failNext[tool] = { error: "cancelled by a reflex", status: "cancelled" };
+    const cut = await get(world, board, 3);
+    assert.equal(cut.status, "failed");
+    assert.match(detailOf(cut), /cancelled by a reflex \(the body was taken: a reflex or an event cut it short; send get_items again when it is over\)/u);
+    assert.deepEqual(withdrawn(world), []);
+    await get(world, board, 3);
+    assert.deepEqual(withdrawn(world), [2, 1]);
+  });
+}
 
 for (const tool of ["navigate", "use_container"] as const) {
   test(`a stop during the ${tool} of a look for their chests ends the step with nothing taken`, async () => {

@@ -2,7 +2,7 @@
 import { holds } from "#src/world/chest-owner.js";
 import { describeMaterials } from "../building/blueprint.ts";
 import { plotBoxesIn } from "../chest-facts.ts";
-import { claimStock } from "../gathering/claim-chests.ts";
+import { claimStock, stillLent } from "../gathering/claim-chests.ts";
 import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { recordLentTake } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
@@ -90,9 +90,9 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
   // The grants read now: each stop and the note are planned from what the grant rows allow at that moment.
   const grantsNow = async (): Promise<Map<string, number>> => self === null || lenders.length === 0 ? new Map<string, number>() : grantsLeft(context.runtime, self, lenders);
   // One stop per call, planned from what is still short and the grants left now: a chest that gave less than its stock said leaves the rest to the next (takeFromChests asks again).
-  // A lender's stop between two chests ends what is taken from them at once, before the grant is revoked.
-  const openRows = (visited: ReadonlySet<string>) => stock.filter((row) => !visited.has(chestKey(row)) && loans.get(row.owner ?? "")?.stopped !== true);
-  const nextStop: NextStop = async (short, visited) => nextChestStop(short, openRows(visited), CHEST_FETCH_RANGE, await grantsNow());
+  // A lender who stopped, left or whose grant ended gives no more from the next stop on, before the grant is revoked.
+  const openRows = (short: Asked, visited: ReadonlySet<string>) => stillLent(context, loans, stock.filter((row) => !visited.has(chestKey(row))), short, claim.notes);
+  const nextStop: NextStop = async (short, visited) => nextChestStop(short, await openRows(short, visited), CHEST_FETCH_RANGE, await grantsNow());
   const chests: Chests = { stock, loans, nextStop, grantsNow };
   const fetch = () => fetchAndReturn(context, before, items, options, shared === null ? chests : { ...chests, shared });
   // What the chests give is not scaffolding either, on the way there and back (the gather keeps its own items likewise).

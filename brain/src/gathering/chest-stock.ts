@@ -136,7 +136,7 @@ interface Need {
 }
 
 /** What is still needed, per item (an item asked twice is one need of the sum), the met ones left out. */
-function neededOf(needs: readonly Need[]): Map<string, number> {
+export function neededOf(needs: readonly Need[]): Map<string, number> {
   const left = new Map<string, number>();
   for (const { item, count } of needs) if (count > 0) left.set(item, (left.get(item) ?? 0) + count);
   return left;
@@ -366,12 +366,12 @@ const given = ({ takes }: ChestStop, lost: (item: string) => number): readonly I
 
 const countOf = (items: readonly ItemCount[], item: string): number => items.filter((entry) => entry.item === item).reduce((sum, { count }) => sum + count, 0);
 
-const contentsSchema = z.object({ container: z.object({ contents: z.array(containerContentSchema) }) });
+const lookSchema = z.object({ container: z.object({ contents: z.array(containerContentSchema), slotCount: z.number().optional() }) });
 
-/** What a look into a chest says it holds, slot by slot; null for an answer that says nothing. */
-export function seenContents({ result }: ActOutcome): readonly ItemCount[] | null {
-  const answer = contentsSchema.safeParse(result);
-  return answer.success ? answer.data.container.contents : null;
+/** What a look into a chest says: what it holds, slot by slot, and how many slots it has (0 when not said); null for an answer that says nothing. */
+export function lookAnswer({ result }: ActOutcome): { readonly contents: readonly ItemCount[]; readonly slotCount: number } | null {
+  const answer = lookSchema.safeParse(result);
+  return answer.success ? { contents: answer.data.container.contents, slotCount: answer.data.container.slotCount ?? 0 } : null;
 }
 
 const movedSchema = z.array(z.object({ item: z.string(), transferred: z.number() }));

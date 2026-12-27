@@ -41,6 +41,8 @@ export interface ClaimWorld {
   readonly held: Map<string, Map<string, number>>;
   /** The claim rows the data answers; a test empties or replaces them. */
   claims: ClaimRow[];
+  /** The cells that are a half of a double chest: a look there answers 54 slots. A test gives both halves one contents map. */
+  readonly doubles: Set<string>;
 }
 
 /** How far from the claim's door its chunks are loaded in the fake world: the bot at 0 64 0 starts with them unloaded. */
@@ -53,7 +55,7 @@ const LOADED_WITHIN = 24;
  */
 export function claimWorld(chests: readonly Chest[], inventory: readonly CarriedStack[] = []): ClaimWorld {
   const runtime = new FakeRuntime();
-  const world: ClaimWorld = { runtime, held: new Map(chests.map(({ at, holds }) => [key(at), new Map(Object.entries(holds))])), claims: [THEOS_CLAIM, MALLORY_CLAIM] };
+  const world: ClaimWorld = { runtime, held: new Map(chests.map(({ at, holds }) => [key(at), new Map(Object.entries(holds))])), claims: [THEOS_CLAIM, MALLORY_CLAIM], doubles: new Set() };
   runtime.recipes = HOUSE_RECIPES;
   runtime.simulateInventory = true;
   runtime.walkOnNavigate = true;
@@ -95,7 +97,8 @@ function answerChests(world: ClaimWorld): void {
   runtime.submit = (tool, input) => {
     if (tool === "use_container" && input.operation === "inspect") {
       const contents = [...(held.get(key(input as unknown as Position)) ?? [])].filter(([, count]) => count > 0).map(([item, count], slot) => ({ slot, item, count }));
-      runtime.succeedNext.use_container = { result: { container: { contents } } };
+      const slotCount = world.doubles.has(key(input as unknown as Position)) ? 54 : 27;
+      runtime.succeedNext.use_container = { result: { container: { slotCount, contents } } };
     }
     return submit(tool, input);
   };
@@ -124,6 +127,19 @@ export function playerLeave(self: string, items: readonly ItemCount[], op: "take
   board.post({ owner: "Theo", asker: self, ...(op === "put" && { op }), player: true, items, say: "May I?", postedAt: at, dimension });
   assert.equal(board.answer("Theo", self, { lend: "yes", places: [] }, at), true);
   return board;
+}
+
+/** Six chests of Theo's in the house beside {@link IN_HOUSE}: with it, seven chests nearer than {@link ON_PLOT}. */
+export const SIX_MORE: readonly Position[] = [38, 39, 41, 42].map((x) => ({ x, y: 64, z: 0 })).concat([{ x: 40, y: 64, z: 1 }, { x: 40, y: 64, z: 2 }]);
+
+/** Runs `then` as the `nth` `use_container` of `operation` is sent. */
+export function onContainer(runtime: FakeRuntime, operation: string, nth: number, then: () => void): void {
+  const submit = runtime.submit.bind(runtime);
+  let sent = 0;
+  runtime.submit = (tool, input) => {
+    if (tool === "use_container" && input.operation === operation && ++sent === nth) then();
+    return submit(tool, input);
+  };
 }
 
 /** The `use_container` calls as `[operation, x, z]`. */
