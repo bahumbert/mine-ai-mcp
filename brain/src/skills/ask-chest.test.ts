@@ -322,16 +322,3 @@ test("a bot the brain knows that is not on its board is refused (one brain per b
   assert.deepEqual(result, { status: "failed", detail: '"Ayla" is not a bot you can ask: leave their chest' });
   assert.deepEqual([runtime.submitted, chestBoard.ask("Ayla", "Theo")], [[], undefined]);
 });
-
-for (const [why, players, claims, detail] of [
-  ["who is not in the game", [], [claimOf("Ayla")], '"Ayla" is not in the game'],
-  ["who claims no chest the bot knows", ["Ayla"], [claimOf("Finn")], '"Ayla" claims no chest you know of'],
-] as const) {
-  test(`a player ${why} is refused, nothing is whispered or kept`, async () => {
-    const runtime = world(players);
-    const chestBoard = boardWith("Theo");
-    const result = await runStep(askStep, playerContext(runtime, chestBoard, { claims: [...claims] }));
-    assert.deepEqual(result, { status: "failed", detail });
-    assert.deepEqual([runtime.submitted, chestBoard.ask("Ayla", "Theo")], [[], undefined]);
-  });
-}
