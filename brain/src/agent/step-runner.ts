@@ -2,15 +2,16 @@
 import { describeStep, SKILL_TRAITS, stepKey, targetItems, type Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
-import { MEMORY_TOOLS, type Body } from "../body.ts";
+import type { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
 import { caringAnswer } from "../caring.ts";
 import { prefersRanged } from "../caring-finders.ts";
 import { resolveCavePolicy } from "../cave-caution.ts";
 import { createCaveEvidence } from "../cave-evidence.ts";
-import { watchDeath, type DeathWatch } from "../death-watch.ts";
+import { watchDeath } from "../death-watch.ts";
 import type { TillFacts } from "../farming/site.ts";
 import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain, type GainWatch } from "../gain-watch.ts";
+import { wireBody, wireShelter } from "./step-wiring.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, storeHintFor } from "../inventory-room.ts";
@@ -87,41 +88,6 @@ interface StepRunnerHost {
   runSignal(): AbortSignal;
   neededWork(work: Work): Work;
   observe?(snapshot: BotSnapshot): void;
-}
-
-/**
- * A `dig_shelter` step, and a `sleep` step that may dig one, can be asked to end cooperatively: the ask goes on the
- * running record, and the skill gets the hooks that answer it and report back to that record.
- */
-function wireShelter(running: NonNullable<Work["running"]>): Pick<SkillContext, "shelterExitRequested" | "shelterBegunByDay" | "shelterPhase"> {
-  if (running.step.skill !== "dig_shelter" && running.step.skill !== "sleep") return {};
-  let exitRequested = false;
-  running.requestShelterExit = (requested) => { exitRequested = requested; };
-  return {
-    shelterExitRequested: () => exitRequested,
-    shelterBegunByDay: (byDay) => { running.shelterBegunByDay = byDay; },
-    shelterPhase: (on) => { running.shelterPhase = on; },
-  };
-}
-
-/**
- * Puts the running step on the body: no action but a memory note is sent once the bot has died during the step, and
- * every action is told to both watches and timed. The returned release clears only what is still this step's: a newer
- * step may have replaced it while this one unwound.
- */
-function wireBody(body: Body, death: DeathWatch, gain: GainWatch, actions: ActionTime[]): () => void {
-  const gate: NonNullable<Body["beforeSubmit"]> = (tool) => MEMORY_TOOLS.has(tool) ? Promise.resolve(false) : death.check();
-  const report: NonNullable<Body["onAction"]> = (tool, input, ms, outcome) => {
-    gain.alive();
-    death.actionEnded(outcome);
-    if (!MEMORY_TOOLS.has(tool)) actions.push({ tool, input, ms, ended: monotonicNow() });
-  };
-  body.beforeSubmit = gate;
-  body.onAction = report;
-  return () => {
-    if (body.beforeSubmit === gate) body.beforeSubmit = null;
-    if (body.onAction === report) body.onAction = null;
-  };
 }
 
 /**
