@@ -92,7 +92,7 @@ function stepFor(bot: Bot, block: FallenBlock): string {
 async function buildAsItStood(bot: Bot, request: BuildRequest, record: FallenRecord, blocks: readonly FallenBlock[]): Promise<Map<number, BuildCellState>> {
   const cells = blocks.flatMap((block) => {
     const made = itemFor(bot, block);
-    return "item" in made ? [cellOf(bot, block, made.item)] : [];
+    return "reason" in made ? [] : [cellOf(bot, block, made.item)];
   });
   if (cells.length === 0) return new Map();
   const again: BuildRequest = { ...request, cells, removeWrongBlocks: false };
