@@ -21,8 +21,9 @@ import { stepFault } from "./village/move-owner.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
+import { refuseAsks } from "./relations/order-refusal.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
+import { checkReplyAgainstFacts, checkTakenOn, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
 import { addressees, answerFields, answersShownQuestion, answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, mayBeHers, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
@@ -176,8 +177,13 @@ export class LlmMind implements Mind {
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
       const refusedYes = acceptHold.check(input, reply);
       if (refusedYes !== null) throw new SendBack(refusedYes, "accept-refused");
+      // The roll also decides a "lend" and a "help" yes; a reply still saying one after its send-back is read as "no".
+      const askRefused = requestHold.checkAsk(answerFields(input, reply));
       // A "help" or "vote" answer is no order (specs 2026-12-23-collab-s2b-needs D5, -s4-votes D3): no order check sends it back or drops it; the agent drops what else it says to do.
-      if (answerFields(input, reply).help !== undefined || answerFields(input, reply).vote !== undefined) return chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
+      if (answerFields(input, reply).help !== undefined || answerFields(input, reply).vote !== undefined) {
+        const answered = chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
+        return askRefused ? refuseAsks(answered) : answered;
+      }
       reply = remarkSaidAsTalk(input, reply, typeHold.type); // before every check below: each reads it as talk
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
       const acts = reply.route === "act" || reply.route === "later";
@@ -188,13 +194,9 @@ export class LlmMind implements Mind {
       }
       const decision = withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
       // Returned at once, its line unsaid: nothing after this call reads a promise the agent does not keep.
+      if (askRefused) return refuseAsks(decision);
       if (requestHold.check(reply, decision)) return { ...decision, say: "" };
-      // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
-      // though the rule says so). The model judges its own line, in the language it wrote it.
-      if (reply.route === "act" && reply.starts_now === false) {
-        throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`, "starts-now-false");
-      }
-      if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
+      checkTakenOn(reply, canWait);
       return decision;
     }, { line, fittedText: (text) => { sent = text; } });
     return withGiftAsked(input, acceptHold.apply(decision), { sent, signal, log: this.log, ask: (asked, read) => this.ask("chat", this.models.chat, system, asked, signal, read, { line, event: "gift-question", oneReply: giftWords }) });

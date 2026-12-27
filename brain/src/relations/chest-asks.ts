@@ -76,15 +76,15 @@ interface UnsentReport {
 const reportKey = ({ dimension, position }: ChestReport): string => `${dimension} ${position.x} ${position.y} ${position.z}`;
 
 /**
- * A reply with `lend` is an answer about chests, not an order (spec D4): its trade and the request it would take as an
- * order are dropped (logged), so the asker is not served twice. Its words are sent as any line's.
+ * A reply with `lend` is an answer about chests, not an order (spec D4): its trade, the request it would take as an order
+ * and what it asks of others (`asksOf`) are dropped (logged), so the asker is not served twice. Its words are sent as any line's.
  */
 export function lendOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
   if (decision.lend === undefined) return decision;
   const order = decision.route === "act" || decision.route === "later";
-  if (!order && decision.trade === undefined && decision.errand === undefined && decision.request === "") return decision;
+  if (!order && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined && decision.request === "") return decision;
   log(`the line answers ${speaker}'s chest ask (lend ${decision.lend}): its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, errand: _errand, ...rest } = decision;
+  const { trade: _trade, errand: _errand, asksOf: _asksOf, asksWhat: _asksWhat, ...rest } = decision;
   return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
 

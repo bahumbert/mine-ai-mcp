@@ -2186,6 +2186,84 @@ test("on a turned-down roll a question read as act goes back for its type first,
   assert.deepEqual([chat.requests.length, decision.route, decision.say], [2, "talk", ""]);
 });
 
+// The roll also decides a "lend" and a "help" answer (plan 2026-12-26-collab-share-and-lend Task 4).
+const ASKED_CHEST: ChatInput["chest"] = { asked: { list: [{ item: "bread", count: 3 }], held: [{ item: "bread", count: 10 }] } };
+const ASKED_NEED: ChatInput["need"] = { from: "Steve", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 0 };
+const ASKED_VOTE: ChatInput["vote"] = { id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 };
+/** Steve's line with a chest ask or a need shown, his roll turned down unless `rolledNo` is false. */
+const askingInput = (shown: Pick<ChatInput, "chest" | "need" | "vote">, rolledNo = true): ChatInput => ({
+  ...refusingInput("Ayla, could you help me out?"), ...shown, ...(!rolledNo && { relations: { block: "", tradeOn: true } }),
+});
+const ASKED_REPLY = { spoken_to: ["Ayla"], say: "Sure thing!", route: "talk", request: "" };
+const sentBackText = (field: string) => `"${field}": "yes" is not open to you: you don't feel like doing what Steve asks right now; answer "${field}": "no", and "say" turns it down in your own words`;
+const lastContent = (requests: readonly (readonly { readonly content: string }[])[]) => requests.at(-1)?.at(-1)?.content ?? "";
+
+for (const [field, shown] of [["help", { need: ASKED_NEED }], ["lend", { chest: ASKED_CHEST }]] as const) {
+  test(`a "${field}" yes on a turned-down roll goes back once, and a second yes is a "no" with nothing said`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...ASKED_REPLY, [field]: "yes" }, { ...ASKED_REPLY, [field]: "yes" });
+    const decision = await mind.chat(askingInput(shown), signal);
+    assert.equal(chat.requests.length, 2);
+    assert.ok(lastContent(chat.requests).startsWith(`That was not valid (${sentBackText(field)})`), lastContent(chat.requests));
+    assert.deepEqual([decision[field], decision.say], ["no", ""]);
+  });
+
+  test(`a "${field}" yes sent back once, then a "no" with its words, is said`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...ASKED_REPLY, [field]: "yes" }, { ...ASKED_REPLY, say: "Not today.", [field]: "no" });
+    const decision = await mind.chat(askingInput(shown), signal);
+    assert.deepEqual([chat.requests.length, decision[field], decision.say], [2, "no", "Not today."]);
+  });
+}
+
+test("yes to both a need and a chest ask on a turned-down roll goes back once naming both", async () => {
+  const { chat, mind } = scriptedMind();
+  const both = { ...ASKED_REPLY, help: "yes", lend: "yes" };
+  chat.reply(both, both);
+  const decision = await mind.chat(askingInput({ need: ASKED_NEED, chest: ASKED_CHEST }), signal);
+  assert.equal(chat.requests.length, 2);
+  assert.match(lastContent(chat.requests), /^That was not valid \("lend": "yes" and "help": "yes" are not open to you: you don't feel like doing what Steve asks right now; answer "lend": "no" and "help": "no", and "say" turns it down in your own words\)/u);
+  assert.deepEqual([decision.lend, decision.help, decision.say], ["no", "no", ""]);
+});
+
+test("a help yes beside a vote yes on a turned-down roll: the help is refused and the vote stands", async () => {
+  const { chat, mind } = scriptedMind();
+  const both = { ...ASKED_REPLY, help: "yes", vote: "yes" };
+  chat.reply(both, both);
+  const decision = await mind.chat(askingInput({ need: ASKED_NEED, vote: ASKED_VOTE }), signal);
+  assert.deepEqual([chat.requests.length, decision.help, decision.vote], [2, "no", "yes"]);
+});
+
+test("a lend \"stop\", a \"no\", and a yes with no turned-down roll are not sent back", async () => {
+  const { chat, mind } = scriptedMind();
+  const lentOpen: ChatInput["chest"] = { lentOpen: { list: [{ item: "bread", count: 3 }] } };
+  chat.reply({ ...ASKED_REPLY, lend: "stop" });
+  assert.equal((await mind.chat(askingInput({ chest: lentOpen }), signal)).lend, "stop");
+  chat.reply({ ...ASKED_REPLY, help: "no" });
+  assert.equal((await mind.chat(askingInput({ need: ASKED_NEED }), signal)).help, "no");
+  for (const [field, shown] of [["help", { need: ASKED_NEED }], ["lend", { chest: ASKED_CHEST }]] as const) {
+    chat.reply({ ...ASKED_REPLY, [field]: "yes" });
+    const decision = await mind.chat(askingInput(shown, false), signal);
+    assert.deepEqual([decision[field], decision.say], ["yes", "Sure thing!"]);
+  }
+  assert.equal(chat.requests.length, 4, "one call each");
+});
+
+test("on a turned-down roll the need line and the lend line offer only \"no\"; without it they are as before", async () => {
+  const { chat, mind } = scriptedMind();
+  const reply = { ...ASKED_REPLY, say: "Hi." };
+  chat.reply(reply, reply);
+  const shown = { need: ASKED_NEED, chest: ASKED_CHEST };
+  await mind.chat(askingInput(shown), signal);
+  await mind.chat(askingInput(shown, false), signal);
+  const [refused = "", open = ""] = chat.requests.map((request) => request[1]?.content ?? "");
+  assert.ok(refused.includes(`Answer "lend": "no" to refuse; leave "lend" out to say nothing about it.`), refused);
+  assert.ok(refused.includes(`Say in "help": "no".`), refused);
+  assert.doesNotMatch(refused, /"yes"/u);
+  assert.ok(open.includes(`Answer "lend": "yes" to lend it out of your chests, "lend": "no" to refuse; leave "lend" out to say nothing about it.`), open);
+  assert.ok(open.includes(`Say in "help": "yes" or "no".`), open);
+});
+
 test("sumUpConversation returns the gist", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply({ gist: "Talked with Theo about the mine." });
@@ -3065,14 +3143,16 @@ const askedVote: ChatInput["vote"] ={ id: "vote-1", kind: "join", asker: "Steve"
 /** A vote's whisper naming nobody, as the chat tier reads it when the vote is shown. */
 const voteWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "may I live by your village?", addressed: false }, vote: askedVote });
 
-// What the code does now, no spec decides it: the help or vote answer returns before the order-refusal hold reads the reply.
-test("under an order refusal an act that answers a need or a vote is taken in one call, its line kept and its answer with it: it is not sent back for the roll (the join of main's order-refusal hold and the collaboration track's help and vote answers)", async () => {
-  for (const [field, input] of [["help", needWhisper()], ["vote", voteWhisper()]] as const) {
+// What the code does now, no spec decides it: a help or vote answer returns before the order-refusal hold reads the
+// reply. The roll decides a help "yes" (it goes back once, the tests of `askingInput` above); a vote's yes and a help's
+// no are open on a turned-down roll, and the "act" beside them is not sent back.
+test("on a turned-down roll an act that answers a vote with yes or a need with no is taken in one call, its line kept and its answer with it: it is not sent back for the roll (the join of main's order-refusal hold and the collaboration track's help and vote answers)", async () => {
+  for (const [field, answer, input] of [["vote", "yes", voteWhisper()], ["help", "no", needWhisper()]] as const) {
     const { chat, mind } = scriptedMind();
-    const yes = { ...YES_TO_STEVE, [field]: "yes" };
-    chat.reply(yes, yes);
-    const decision = await mind.chat({ ...input, orderRefusal: REFUSAL }, signal);
-    assert.deepEqual([chat.requests.length, decision.route, decision.say, decision[field]], [1, "act", YES_TO_STEVE.say, "yes"], field);
+    const reply = { ...YES_TO_STEVE, [field]: answer };
+    chat.reply(reply, reply);
+    const decision = await mind.chat({ ...input, relations: { block: "", tradeOn: true, refuses: true }, orderRefusal: REFUSAL }, signal);
+    assert.deepEqual([chat.requests.length, decision.route, decision.say, decision[field]], [1, "act", YES_TO_STEVE.say, answer], field);
   }
 });
 

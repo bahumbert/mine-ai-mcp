@@ -8,16 +8,16 @@ import type { JoinVotes } from "./join-vote.ts";
 import { acceptRefusal, type VillageFacts } from "./offer.ts";
 
 /**
- * The reply to an open offer is an answer, not an order: its `act`/`later` route, the request and the trade are dropped
- * (logged); its words are sent as any line's. Any other reply is returned as it is.
+ * The reply to an open offer is an answer, not an order: its `act`/`later` route, the request, the trade and what it asks
+ * of others (`asksOf`) are dropped (logged); its words are sent as any line's. Any other reply is returned as it is.
  */
 export function answerOnly(decision: ChatDecision, village: ChatInput["village"], log: (line: string) => void): ChatDecision {
   const action = decision.village?.action;
   if (village?.offered !== true || village.seenOfferId === undefined || (action !== "accept" && action !== "refuse")) return decision;
   const order = decision.route === "act" || decision.route === "later";
-  if (!order && decision.trade === undefined && decision.errand === undefined && decision.request === "") return decision;
+  if (!order && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined && decision.request === "") return decision;
   log(`the line answers the village offer (${action}): its ${order ? "request" : "trade"} is not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, errand: _errand, ...rest } = decision;
+  const { trade: _trade, errand: _errand, asksOf: _asksOf, asksWhat: _asksWhat, ...rest } = decision;
   return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
 

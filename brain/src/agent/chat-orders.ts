@@ -8,7 +8,7 @@ import { isGiveTo } from "../relations/handoff.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { withoutTrade } from "../relations/chat-trade.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
-import { orderVerdict } from "../relations/order-refusal.ts";
+import { orderVerdict, refuseAsks, turnedDown } from "../relations/order-refusal.ts";
 import { reachedBy } from "../relations/checks.ts";
 import { placedLine, withoutAnyPlaceSaid } from "../relations/places.ts";
 import type { TradeAsks } from "../relations/trading.ts";
@@ -136,7 +136,9 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   const { decision: read, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
   const { log } = host.options;
   await host.relations?.answered(read, speaker);
-  const answered = await host.village?.talk.answer(read, speaker, villageSeenOfferId, snapshot) ?? read;
+  // The chat call was told the roll turned the speaker down, but a reply read some other way (held, left alone) was never sent back for its yes.
+  const open = turnedDown(host.relations, speaker) ? refuseAsks(read) : read;
+  const answered = await host.village?.talk.answer(open, speaker, villageSeenOfferId, snapshot) ?? open;
   const errand = answerNeed(host.help, answered.help, need, log);
   if (errand !== null) takeErrand(host, errand);
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
@@ -157,10 +159,10 @@ function isForOneNamedBefore(host: HandleHost, speaker: string, decision: ChatDe
   return true;
 }
 
-/** Whether the roll made for the speaker's line turned their orders down (never for a name in `authority`) and decides this line: an open trade decides its own (`tradeDecides`). */
+/** Whether the roll turned the speaker's orders down ({@link turnedDown}) and decides this line: an open trade decides its own (`tradeDecides`). */
 function rolledNo(host: HandleHost, speaker: string, line: ChatDecision): boolean {
   const relations = host.relations;
-  return relations?.obeys(speaker)?.obeys === false && !tradeDecides(relations.tradeOpenWith(speaker) !== null, line);
+  return relations !== null && turnedDown(relations, speaker) && !tradeDecides(relations.tradeOpenWith(speaker) !== null, line);
 }
 
 /**

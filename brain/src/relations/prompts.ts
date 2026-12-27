@@ -394,10 +394,11 @@ function heldText(held: readonly ItemCount[]): string {
 /**
  * The owner's chest lines for the speaker (spec 2026-12-23-collab-s2a-chests D4): the ask pending from it, what this bot's
  * chests hold of it, and the "lend" answer; and a grant open to it, with its "stop". "" when neither is open, so a prompt
- * without chest facts is unchanged.
+ * without chest facts is unchanged. `refuses`: the roll turned the speaker down, so only "no" is offered.
  */
-export function chestLines(speaker: string, chest: ChatInput["chest"]): string {
-  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; your chests hold ${heldText(chest.asked.held)}. Answer "lend": "yes" to lend it out of your chests, "lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+export function chestLines(speaker: string, chest: ChatInput["chest"], refuses = false): string {
+  const yes = refuses ? "" : `"lend": "yes" to lend it out of your chests, `;
+  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; your chests hold ${heldText(chest.asked.held)}. Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
   const lent = chest?.lentOpen === undefined ? "" : `You lent ${quotedSignText(speaker)} ${sideText(chest.lentOpen.list)} from your chests, not yet taken: "lend": "stop" takes the grant back; leave "lend" out to keep it as it is.`;
   return [asked, lent].filter((line) => line !== "").join("\n");
 }
