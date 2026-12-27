@@ -2,6 +2,7 @@
 import { placeText } from "#src/world/place-text.js";
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
+import { shelterNightOf } from "../agent/situations.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { boxOfHouse } from "../building/house-facts.ts";
 import { siteBox } from "../building/house-site.ts";
@@ -29,17 +30,20 @@ async function siteReads(context: SkillContext, step: Extract<Step, { skill: "bu
 
 /**
  * The door of an own new house that names no site, when the planned one is too near another's land (`doorAwayFromBases`).
- * Null at night too: no rule lets a bot walk far for a site then, so the house goes where it was planned.
+ * Null in the shelter night too: a walk to a far site would end in the dark, so the house goes where it was planned.
+ * A pending move's partner keeps no distance: with them away the house is planned here, and they are whom it lives beside.
  */
 export async function ownDoorAway(context: SkillContext, step: Extract<Step, { skill: "build" }>, house: { readonly plan: HousePlan; readonly toward: Position | null; readonly snapshot: BotSnapshot }): Promise<MovedDoor | SkillResult | null> {
   const { plan, toward, snapshot } = house;
   const { template } = plan;
-  if (context.self === undefined || snapshot.clock?.phase === "night") return null;
+  if (context.self === undefined || shelterNightOf(snapshot)) return null;
   const { areas, stored, claims } = await siteReads(context, step, plan.site.door, snapshot.dimension);
   // A spot that is taken keeps its own refusal, which searches a site with the same rule.
   const box = siteBox(plan);
   if (overlapsOf(areas, box).length > 0 || claimsOver(claims, box).length > 0 || homePlotClash(stored, context.self, snapshot.dimension, plan.site.door, smallOf(template)) !== undefined) return null;
-  const rule = ownSiteRule(stored, context.self, snapshot.dimension, smallOf(template));
+  const move = context.villageMove?.pendingMove() ?? null;
+  const others = move === null ? stored : stored.filter((area) => !sameOwner(area.owner, move.partner));
+  const rule = ownSiteRule(others, context.self, snapshot.dimension, smallOf(template));
   return doorAwayFromBases(context, { template, plan, what: `a ${template.kind}`, areas, claims, toward, facing: step.facing, rule, as: step.as });
 }
 

@@ -22,12 +22,8 @@ function botAtOrigin(inventory: FakeRuntime["snapshot"]["inventory"] = []): Fake
 
 const tom = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) => contextFor(runtime, { style: "medieval", self: "Tom", ...extra });
 
-async function detailOf(step: Parameters<typeof runStep>[0], context: SkillContext): Promise<string> {
-  const result = await runStep(step, context);
-  return result.status === "stopped" ? "stopped" : result.detail ?? "";
-}
-
 const detailText = (result: Awaited<ReturnType<typeof runStep>>): string => result.status === "stopped" ? "stopped" : result.detail ?? "";
+const detailOf = async (step: Parameters<typeof runStep>[0], context: SkillContext): Promise<string> => detailText(await runStep(step, context));
 
 /** The build passes the site check: nothing carried, so it stops at the first stage's shortfall before any write. */
 async function assertStarts(step: Parameters<typeof runStep>[0], context: SkillContext): Promise<void> {
@@ -59,7 +55,7 @@ test("a given site 5 free blocks from a seen land, or sharing a side with it, is
 
 /** Ayla's home 30 blocks east of the bot: clear of it where it stands, but closer than the distance kept. */
 const AYLA_NEAR: Position = { x: 30, y: 64, z: 0 };
-const MOVED = `not built where you stood: "Ayla"'s land lies 30 blocks east, and a house of yours keeps 60 free blocks from it`;
+const MOVED = `not built where you stood: "Ayla"'s land lies 30 blocks east of that spot, and a house of yours keeps 60 free blocks from it`;
 
 function besideAyla(inventory: FakeRuntime["snapshot"]["inventory"] = []): FakeRuntime {
   const runtime = botAtOrigin(inventory);
@@ -86,7 +82,10 @@ test("an own house that names no site stays where the bot stands far enough from
   far.seedLand({ home: { x: 100, y: 64, z: 0 }, owner: "Ayla", seen: true });
   const dark = besideAyla();
   dark.snapshot = { ...dark.snapshot, clock: { phase: "night", minutesUntilChange: 5 } };
-  for (const runtime of [far, dark]) {
+  // The shelter night begins at dusk, before the game's night: a walk to a far site would end in the dark.
+  const dusk = besideAyla();
+  dusk.snapshot = { ...dusk.snapshot, clock: { phase: "day", minutesUntilChange: 0.5, timeOfDay: 12_400 } };
+  for (const runtime of [far, dark, dusk]) {
     const detail = await detailOf(HOUSE, tom(runtime));
     assert.doesNotMatch(detail, /not built where you stood/u);
     assert.match(detail, /"x":0,"y":64,/u);
@@ -99,9 +98,40 @@ test("an own house that names no site stays where the bot stands far enough from
 
 test("an own house that names no site, whose site found has no ground read, is told to walk there first", async () => {
   const runtime = besideAyla();
-  runtime.blocksIn = async () => ({ blocks: new Map(), kinds: {} });
+  for (let y = 48; y <= 80; y += 1) runtime.world.set(`-51,${y},2`, "unloaded");
   const detail = await detailOf(HOUSE, tom(runtime));
   assert.match(detail, /too close to another's land; the nearest site clear of them and 60 free blocks from another's land has its door .*\(height not read\): walk there with go_to -\d+ -?\d+, then send build without coordinates$/u);
+});
+
+test("an own house whose site found has water or lava at its door is refused with no coordinates, and nothing is built", async () => {
+  for (const [liquid, held] of [["water", "water"], ["lava", "lava"], ["seagrass", "water"]] as const) {
+    const runtime = besideAyla(SMALL_MEDIEVAL_HOUSE);
+    // The ground under the liquid is read as the door's height: the sea or lava bed. Seagrass is no solid block.
+    runtime.blockKindOverrides = { seagrass: { solid: false, fullCube: false } };
+    runtime.world.set("-51,55,2", "stone");
+    for (let y = 56; y <= 63; y += 1) runtime.world.set(`-51,${y},2`, held);
+    runtime.world.set("-51,56,2", liquid);
+    if (held === "water") runtime.waterCells.add("-51,56,2");
+    const detail = await detailOf(HOUSE, tom(runtime));
+    assert.match(detail, new RegExp(`too close to another's land; the nearest site clear of them and 60 free blocks from another's land, 51 blocks west, is under ${held}: walk away from "Ayla"'s land and build there$`, "u"));
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "build_structure"), [], liquid);
+  }
+});
+
+test("while a move to a partner is pending and they are away, the partner's land keeps no distance", async () => {
+  const detail = await detailOf(HOUSE, tom(besideAyla(), { villageMove: { pendingMove: () => ({ partner: "Ayla", partnerOnline: false }) } as never }));
+  assert.match(detail, /"x":0,"y":64,/u, detail);
+  assert.doesNotMatch(detail, /not built where you stood/u);
+});
+
+test("near another's land, a house for another player stays where the bot stands, and a taken spot keeps its own refusal", async () => {
+  const theirs = await detailOf(HOUSE, tom(besideAyla(), { requester: "Bob" }));
+  assert.match(theirs, /"x":0,"y":64,/u, theirs);
+  assert.doesNotMatch(theirs, /not built where you stood/u);
+  const runtime = besideAyla();
+  runtime.areas.push(box("Bob", { x: -2, y: 60, z: -2 }, { x: 2, y: 70, z: 8 }));
+  const taken = await detailOf(HOUSE, tom(runtime));
+  assert.match(taken, /overlaps protected area/u, taken);
 });
 
 test("a site asked on Ayla's door names the nearest door 60 free blocks from that land, and a build there is finished", async () => {

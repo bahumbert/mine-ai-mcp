@@ -6,6 +6,7 @@ import { plotBox, plotGap, sameOwner, SMALL_HOME_PLOT_SIDE } from "../../../src/
 import { quotedSignText } from "../../../src/world/protected-regions.ts";
 import { askerWay } from "../asker-words.ts";
 import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
+import { LAVA } from "../farming/site.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { FREE_PLOT_LABEL, homeClearance, homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
 import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlockers, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
@@ -84,11 +85,18 @@ function noOwnSite(rule: OwnSiteRule, asked: Position, orAsk: string): string {
     : `${head}: ${land.owner}'s lies ${describeWay(asked, land.middle)}; ${orAsk}walk away from it and build there`;
 }
 
-/** Why a home plot here is too near `land`, the way told from `from`. */
-function tooNearWords(land: NonNullable<ReturnType<typeof landByDoor>>, from: Position): string {
+/** Why a home plot here is too near `land`, the way told from `from`; `spot` names `from` where the words are read elsewhere. */
+function tooNearWords(land: NonNullable<ReturnType<typeof landByDoor>>, from: Position, spot = ""): string {
   return land.on
     ? `its home plot would overlap ${land.owner}'s land`
-    : `${land.owner}'s land lies ${describeWay(from, land.middle)}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
+    : `${land.owner}'s land lies ${describeWay(from, land.middle)}${spot}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
+}
+
+/** What fills the cell a door would stand in: water (a water plant or a waterlogged block too), lava, or null. */
+async function liquidAt(context: SkillContext, door: Position): Promise<"water" | "lava" | null> {
+  const [cell] = await context.runtime.cellsAt([door]);
+  if (cell!.name === LAVA) return "lava";
+  return cell!.holdsWater ? "water" : null;
 }
 
 /** The door of a new house taken instead of the one it was planned on, and what its results say of it. */
@@ -101,7 +109,8 @@ export interface MovedDoor {
  * A new house whose site nothing named stands on the planned door (where the bot stands) only when that door keeps the
  * rule's distance to every known base: a code-chosen door repeated in a refusal reaches the model as coordinates, which
  * the rule never tests (run Z3). Else the nearest door the rule accepts; the search's refusal when there is none, and
- * the walk there when its ground is not read. Null: the planned door stands.
+ * the walk there when its ground is not read, and no coordinates for a door on a sea or lava bed (the search is geometry
+ * only, and the ground read passes through a liquid). Null: the planned door stands.
  */
 export async function doorAwayFromBases(context: SkillContext, site: NewSite & { readonly rule: OwnSiteRule }): Promise<MovedDoor | SkillResult | null> {
   const { plan, what, rule } = site;
@@ -113,7 +122,9 @@ export async function doorAwayFromBases(context: SkillContext, site: NewSite & {
   if (found === null) return refused(noOwnSite(rule, planned, context.requester ? `${askerWay(context.requester)}, or ` : ""));
   const door = await standingDoor(context.runtime, found);
   if (door === null) return refused(await namedSite(context, found, site, { entry: "door", from: planned, of: "" }));
-  return { door, why: `; not built where you stood: ${tooNearWords(land, planned)}` };
+  const liquid = await liquidAt(context, door);
+  if (liquid !== null) return refused(`the nearest site clear of them and ${ZONE_KEEP_DISTANCE} free blocks from another's land, ${describeWay(planned, door)}, is under ${liquid}: walk away from ${land.owner}'s land and build there`);
+  return { door, why: `; not built where you stood: ${tooNearWords(land, planned, " of that spot")}` };
 }
 
 /**
