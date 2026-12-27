@@ -262,7 +262,7 @@ test("a member of the village may have all of each kind at any score, and no mor
   const inventory = stacks(["oak_log", 100]);
   for (const score of [-100, -40, 0, 59, 100]) {
     assert.equal(consentRefusal(input({ inventory, score, member: true, step: give(100) })), null, `all of it at ${score}`);
-    assert.match(consentRefusal(input({ inventory, score, member: true, step: give(101) })) ?? "", /at most 100 more oak_log \(you carry 100\)/u, `one more at ${score}`);
+    assert.equal(consentRefusal(input({ inventory, score, member: true, step: give(101) })), null, `one more than it carries is no matter of trust at ${score}: give_item says how many it carries`);
   }
   assert.notEqual(consentRefusal(input({ inventory, score: 0, step: give(1) })), null, "a speaker who is no member keeps the score's share");
 });

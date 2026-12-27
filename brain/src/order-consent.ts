@@ -213,8 +213,9 @@ function askedToLetGo(step: Step, inventory: Stacks): ReadonlyMap<string, number
 function shareRefusal(input: ConsentInput, requester: string, trusted: readonly string[], asked: ReadonlyMap<string, number>): string | null {
   const { step } = input;
   const owed = (item: string) => (step.skill === "give_item" && same(step.player, requester) ? input.owed?.(item) ?? 0 : 0);
+  // A member who may have all that is carried is refused nothing by asking for more: the give itself says how many there are.
   const over = [...asked].map(([item, count]) => ({ item, count, held: carried(input.inventory, item), allowed: allowedToLetGo(input, requester, item) + owed(item) }))
-    .filter((kind) => kind.count > kind.allowed);
+    .filter((kind) => kind.count > kind.allowed && !(input.member && kind.allowed >= kind.held));
   if (over.length === 0) return null;
   const limits = over.map((kind) => {
     const carriedNote = kind.count > kind.held ? ` (you carry ${kind.held === 0 ? "none" : kind.held})` : "";
