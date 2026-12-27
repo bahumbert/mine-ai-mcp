@@ -55,7 +55,9 @@ test("an ask back passes no bar, share, deal or roll: its line offers the yes, w
   const h = theo();
   const shown = await h.ask();
   assert.deepEqual(shown.facts, { asked: { list: cobble(3), held: [], back: true } });
-  assert.equal(chestLines("Ayla", shown.facts, true), BACK_LINE);
+  assert.equal(chestLines("Ayla", shown.facts), BACK_LINE);
+  // The turned-down line, beside this one, asks for a no to anything they ask to be handed: not to their own goods.
+  assert.equal(chestLines("Ayla", shown.facts, true), `${BACK_LINE} These are "Ayla"'s own goods: what you were told about turning "Ayla" down does not cover them.`);
   h.chests.answer("Ayla", "yes", shown.ask, h.runtime.snapshot);
   assert.deepEqual(h.board.ask("Theo", "Ayla")?.answer, { lend: "yes", places: [{ ...CHEST, items: cobble(3) }] });
 });
@@ -102,6 +104,18 @@ test("the asker scores a refused or unanswered ask back as goods not given back,
     const { states } = await h.chests.lines(undefined);
     assert.equal(states[0], answer === "no" ? `"Theo" refused to give your 3 cobblestone back` : `"Theo" did not answer your ask for your 3 cobblestone back`);
   }
+});
+
+test("a player's no to an ask back is scored as goods not given back, said so, and leaves them recorded", async () => {
+  const board = leftBoard();
+  board.left.put({ owner: "Steve", asker: "Ayla", dimension: "overworld" }, CHEST, cobble(3), PUT_AT);
+  const h = side(board, "Ayla");
+  board.post({ owner: "Steve", asker: "Ayla", player: true, items: cobble(3), say: "My cobblestone?", postedAt: NOW, dimension: "overworld" });
+  h.chests.playerAnswered("Steve", "no", (await h.chests.shown("Steve", h.runtime.snapshot)).ask);
+  await h.chests.settle();
+  assert.deepEqual(h.scores, ["request_refused Steve: refused to give you back 3 cobblestone that you put in their chest"]);
+  assert.equal((await h.chests.lines(undefined)).states[0], `"Steve" refused to give your 3 cobblestone back`);
+  assert.deepEqual(board.left.of({ owner: "Steve", asker: "Ayla", dimension: "overworld" }).map(({ count }) => count), [3]);
 });
 
 test("a player owner: the ask and their yes read as goods of one's own given back", async () => {

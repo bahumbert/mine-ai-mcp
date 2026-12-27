@@ -61,6 +61,12 @@ test("only a sight of the chest newer than the put lowers what is left there", (
   }
 });
 
+test("a yes to an ask back names no more of each than asked, chest by chest", () => {
+  const left = leftAtBos();
+  const at = (count: number) => left.places(PAIR, cobble(count)).map(({ x, items }) => [x, items[0]!.count]);
+  assert.deepEqual([at(2), at(3), at(4), at(5)], [[[1, 2]], [[1, 3]], [[1, 3], [2, 1]], [[1, 3], [2, 2]]]);
+});
+
 test("an ask is one back when each asked count is at most what is left in its dimension", () => {
   const board = new ChestBoard({ requestAnswerMinutes: 2 });
   board.left.put(PAIR, chest(1), cobble(3), AT);

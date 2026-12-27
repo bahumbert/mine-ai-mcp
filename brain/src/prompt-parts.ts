@@ -468,7 +468,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...roomPart(input.room),
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
-    penPart(input), chestPart(input), leftPart(input),...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
+    penPart(input), chestPart(input), leftPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),

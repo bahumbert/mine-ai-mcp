@@ -157,6 +157,14 @@ test("goods it asked back are looked for and taken though its own chest covers t
   assert.deepEqual(opened(world.runtime).filter(([operation]) => operation === "withdraw"), [["withdraw", IN_HOUSE.x, 0]]);
 });
 
+test("a player's yes to an ask back: get_items takes the goods and nothing is left recorded", async () => {
+  const { world, board } = besideOwnChest(8);
+  board.left.put({ owner: "Theo", asker: "Tester", dimension: "overworld" }, { ...IN_HOUSE, blockName: "chest" }, [{ item: "bread", count: 3 }], "2026-12-24T10:00:00.000Z");
+  board.ask("Theo", "Tester")!.back = true;
+  await get(world, board, 3);
+  assert.deepEqual(board.left.by("Tester", "overworld"), []);
+});
+
 /** Each way the claim gives nothing: what is said, and the next action from there. */
 const NOTHING: readonly { title: string; arrange: (world: ClaimWorld) => void; said: RegExp; walks: boolean }[] = [
   { title: "no claim of theirs is known", arrange: (world) => { world.claims = []; }, said: /you know no claim of "Theo" here: their chests cannot be found; do without their chests/u, walks: false },

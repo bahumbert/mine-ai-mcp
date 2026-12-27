@@ -641,6 +641,15 @@ test("a granted withdraw hands the owner what the chest held and counts what it 
   assert.deepEqual(board.takenFrom("Ayla"), [{ x: 100, y: 64, z: 0, item: "bread", count: 3, borrower: "Tester", at: "2026-12-25T10:00:00.000Z" }]);
 });
 
+test("goods asked back from a bot are taken before its own chests, and nothing is left recorded", async () => {
+  const { runtime, board, step } = borrower([[50, 64, 0, "chest", "bread", 74]]);
+  board.left.put({ owner: "Ayla", asker: "Tester", dimension: "overworld" }, { x: 100, y: 64, z: 0, blockName: "chest" }, [{ item: "bread", count: 3 }], "2026-12-24T10:00:00.000Z");
+  board.ask("Ayla", "Tester")!.back = true;
+  await step(3);
+  assert.deepEqual(calls(runtime, "use_container").filter((input) => input.operation === "withdraw").map((input) => input.x), [100]);
+  assert.deepEqual(board.left.by("Tester", "overworld"), []);
+});
+
 test("a withdraw from the bot's own chest hands no report and counts nothing on a loan", async () => {
   const { board, step, left } = borrower([[10, 64, 0, "chest", "bread", 74]]);
   const result = await step(3);

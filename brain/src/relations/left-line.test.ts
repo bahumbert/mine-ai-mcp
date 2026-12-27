@@ -8,6 +8,7 @@ import { stepSchema } from "../actions.ts";
 import { chestSightSql } from "../bot-data-sql.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { recordLoanUse } from "../gathering/lent-takes.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { runStep } from "../skills.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -62,8 +63,16 @@ test("one chest is named with its goods and place; three are all named, more are
   assert.equal(await asker([["Bo", 5, 3]]).line(), lineOf(inChest(3, "Bo", 5)));
   const three = [["Bo", 5, 3], ["Bo", 6, 2], ["Theo", 7, 1]] as const;
   assert.equal(await asker(three).line(), lineOf(`${inChest(3, "Bo", 5)}, ${inChest(2, "Bo", 6)}, ${inChest(1, "Theo", 7)}`));
+  const four = await asker([...three, ["Theo", 8, 1]]).line();
+  assert.equal(four, lineOf(`${inChest(3, "Bo", 5)}, ${inChest(2, "Bo", 6)}, ${inChest(1, "Theo", 7)} and 1 more`));
   const five = await asker([...three, ["Theo", 8, 1], ["Theo", 9, 1]]).line();
   assert.equal(five, lineOf(`${inChest(3, "Bo", 5)}, ${inChest(2, "Bo", 6)}, ${inChest(1, "Theo", 7)} and 2 more`));
+});
+
+test("an owner written in two casings has each chest named once", async () => {
+  const h = asker([["Bo", 5, 3], ["bo", 6, 2]]);
+  h.online.add("bo"); // the game's names are case-blind; the set here is not
+  assert.equal(await h.line(), lineOf(`${inChest(3, "Bo", 5)}, ${inChest(2, "Bo", 6)}`));
 });
 
 test("an owner who cannot be asked now, or a chest gone from the data, is not named", async () => {
@@ -132,6 +141,28 @@ test("chestSightSql on the real store: the chest as any bot last saw it in that 
   assert.equal(chestSightSql(chest(5), "over'world"), null);
 });
 
+test("after part was taken back the rest is named and asked as their own; with none seen there the ask is an ordinary one", async () => {
+  const half = asker([["Bo", 5, 3]]);
+  const ask = async (h: ReturnType<typeof asker>, count: number) => {
+    const step = stepSchema.parse({ skill: "ask_chest", owner: "Bo", op: "take", items: cobble(count), say: "My cobblestone?" });
+    const result = await runStep(step, contextFor(h.runtime, { self: "Ayla", chestBoard: h.board }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    return h.board.ask("Bo", "Ayla")!;
+  };
+  await ask(half, 3);
+  half.board.answer("Bo", "Ayla", { lend: "yes", places: [] }, monotonicNow());
+  const loan = half.board.loansTo("Ayla")[0]!;
+  half.board.took(loan, cobble(2), { position: chest(5), at: NEWER });
+  half.board.endLoan(loan);
+  assert.equal(await half.line(), lineOf(inChest(1, "Bo", 5)));
+  assert.equal((await ask(half, 1)).back, true);
+
+  const none = asker([["Bo", 5, 3]]);
+  none.sights.set(5, { by: "Ayla", at: NEWER, count: 0 });
+  assert.equal(await none.line(), undefined);
+  assert.equal((await ask(none, 3)).back, undefined);
+});
+
 test("a put leave's deposit and a take back are each journaled; an ordinary take is not", async () => {
   const board = new ChestBoard({ requestAnswerMinutes: 2 });
   for (const name of ["Ayla", "Bo"]) board.join(name);
@@ -147,4 +178,9 @@ test("a put leave's deposit and a take back are each journaled; an ordinary take
   await use("put", cobble(3));
   await use("take");
   assert.deepEqual(events, [{ kind: "chest_left", owner: "Bo", items: cobble(3), back: false }, { kind: "chest_left", owner: "Bo", items: cobble(2), back: true }]);
+  // A kind that did not go in is in the runtime's transfers with a count of 0: no row says it.
+  await use("put", [...cobble(3), { item: "bread", count: 0 }]);
+  assert.deepEqual(events.at(-1), { kind: "chest_left", owner: "Bo", items: cobble(3), back: false });
+  await use("put", [{ item: "bread", count: 0 }]);
+  assert.equal(events.length, 3, "nothing went in: no row");
 });

@@ -21,8 +21,12 @@ function putAskLine(name: string, { list, rooms = 0 }: NonNullable<NonNullable<C
 
 /** An ask of `name` for items out of this bot's chests, with what they hold of it; no "yes" for a speaker the roll turned down or with nothing free. */
 function takeAskLine(name: string, { list, held, kept, most, back }: NonNullable<NonNullable<ChatInput["chest"]>["asked"]>, refuses: boolean): string {
-  // Their own goods: what the chests hold and the roll say nothing about giving them back.
-  if (back === true) return `${name} asks for ${sideText(list)} from your chests, which ${name} put there on your yes. Answer "lend": "yes" to give it back, "lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+  // Their own goods: what the chests hold and the roll say nothing about giving them back. The turned-down line stands
+  // beside this one, so it is said that that line does not cover them.
+  if (back === true) {
+    const own = refuses ? ` These are ${name}'s own goods: what you were told about turning ${name} down does not cover them.` : "";
+    return `${name} asks for ${sideText(list)} from your chests, which ${name} put there on your yes. Answer "lend": "yes" to give it back, "lend": "no" to refuse; leave "lend" out to say nothing about it.${own}`;
+  }
   const yes = refuses || kept === "all" ? "" : `"lend": "yes" to lend it out of your chests, `;
   const holding = kept === "all" ? "your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it"
     : kept === "part" ? `${heldText(held)} free to lend; the rest in your chests is owed in a trade or already lent`

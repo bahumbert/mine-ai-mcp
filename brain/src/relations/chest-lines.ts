@@ -243,7 +243,7 @@ export async function chestWorkLines(deps: ChestLinesDeps, offer: ChestOffer | u
   return closed !== undefined ? { ...put, states: [closed, ...states] } : { offer: chestOfferText(offer), ...put, states };
 }
 
-/** The ops the work prompt of this input offers `ask_chest` for: those whose offer it shows, none while a situation event decides. */
+/** The ops the work prompt of this input offers `ask_chest` for: those whose offer it shows (and take, with goods of its own to ask back), none while a situation event decides. */
 export function askedOps({ chestLines, situation }: Pick<WorkInput, "chestLines" | "situation">): readonly ChestOp[] {
   if (situation !== undefined) return [];
   const takes = chestLines?.offer !== undefined || chestLines?.left !== undefined;
@@ -256,7 +256,7 @@ export function leftPart({ chestLines, situation }: Pick<WorkInput, "chestLines"
   return { key: "chest_left", render: (level) => (level === 0 && line !== undefined ? `- ${line}.` : ""), maxLevel: 1, before: "\n" };
 }
 
-/** Whether the work prompt of this input offers the `ask_chest` step: it shows an offer, and no situation event decides. */
+/** Whether the work prompt of this input offers the `ask_chest` step ({@link askedOps}). */
 export function offersAskChest(input: Pick<WorkInput, "chestLines" | "situation">): boolean {
   return askedOps(input).length > 0;
 }

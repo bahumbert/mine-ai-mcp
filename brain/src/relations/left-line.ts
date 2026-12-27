@@ -46,10 +46,12 @@ export async function leftLine(deps: ChestAsksDeps, claims: readonly OwnedBox[],
   const askable = (owner: string): boolean =>
     isOnline(owner) && claims.some((box) => !box.own && box.owner.toLowerCase() === owner.toLowerCase())
     && board.pending(owner, self, now()) === undefined && board.loan(owner, self, now(), grantMinutes * MINUTE_MS) === undefined;
-  const owners = new Set(board.left.by(self, dimension).map((cell) => cell.owner));
+  // One name an owner, as first written: each cell keeps the casing its ask was written in.
+  const owners = new Map<string, string>();
+  for (const { owner } of board.left.by(self, dimension)) if (!owners.has(owner.toLowerCase())) owners.set(owner.toLowerCase(), owner);
   const named: string[] = [];
   try {
-    for (const owner of owners) if (askable(owner)) named.push(...(await chestsOf(deps, { owner, asker: self, dimension })));
+    for (const owner of owners.values()) if (askable(owner)) named.push(...(await chestsOf(deps, { owner, asker: self, dimension })));
   } catch (error) {
     if (bodyAway(error)) throw error;
     log(`could not read the chests I put goods in, so no line names them: ${String(error)}`);
