@@ -1695,21 +1695,6 @@ test("describeConversation states who the speaker was talking to when the line n
   assert.match(chatSystemPrompt(testPersona()), /names nobody, right after its speaker\s+talked to another character, is most likely for that one: ignore it unless it is plainly for everyone/u);
 });
 
-test("an unseen speaker's told place is a fact of the message; not for a seen one, without a place, or when the trade lines say it (plan 2026-12-26-l7-talk-cost Task 4)", () => {
-  const heardPlace = { x: -1293.5, y: 60, z: -1396 };
-  const fact = /- Unseen Steve last said they were at -1294 60 -1396\./u;
-  const unseen: ChatInput = { ...chatInput("Ayla, come over"), heardPlace, snapshot: { ...new FakeRuntime().snapshot, players: [{ username: "Steve", position: null }] } };
-  assert.match(describeConversation(unseen), fact);
-  assert.match(describeConversation({ ...unseen, snapshot: { ...unseen.snapshot, players: [] } }), fact, "not listed at all");
-  assert.doesNotMatch(describeConversation({ ...unseen, snapshot: { ...unseen.snapshot, players: [{ username: "steve", position: { x: 3, y: 64, z: 0 } }] } }), /Unseen/u, "seen");
-  const { heardPlace: _none, ...unplaced } = unseen;
-  assert.doesNotMatch(describeConversation(unplaced), /Unseen/u);
-  assert.doesNotMatch(describeConversation({ ...unseen, relations: { tradeOn: true, block: "Steve is 40 blocks away (at -1294 60 -1396).", standing: "", requests: [] } }), /Unseen/u, "the trade lines say it");
-  assert.match(describeConversation({ ...unseen, relations: { tradeOn: true, block: "You and Steve: you are friends.", standing: "", requests: [] } }), fact, "a block without the place");
-  const near = { ...unseen, heardPlace: { x: 3, y: 64, z: 0 }, relations: { tradeOn: true, block: "Vex is 40 blocks away (at 13 64 0).", standing: "", requests: [] } };
-  assert.match(describeConversation(near), /- Unseen Steve last said they were at 3 64 0\./u, "another place that ends with the same digits");
-});
-
 test("only this objective's failed steps are shown; another objective's still refuse by key (A1)", async () => {
   // Live 2026-10-11: Theo's junk-drop hint of his own goal stayed in every later prompt, the order's included.
   const craft = { skill: "craft_item", item: "cooked_beef", count: 6 } as const;

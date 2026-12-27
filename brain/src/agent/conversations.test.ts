@@ -612,14 +612,12 @@ test("an unseen bot's talk that began without a trade tells its place, and a tra
   chat.reply({ ...toAyla, say: "Hi, Vex." }, ACCEPT, { ...toAyla, say: "Coming." });
   await agent.handle(say("Vex", opening));
   await clockUntil(clock, () => runtime.said.length === 1);
-  assert.match(chat.requests[0]?.[1]?.content ?? "", /- Unseen Vex last said they were at 300 64 0\./u);
   await agent.handle(say("Vex", "Ayla, bread for iron?"));
   await clockUntil(clock, () => savedRelations(runtime)[0]?.trades.length === 1);
   await agent.handle(say("Vex", "Ayla, are you ready?"));
   await clockUntil(clock, () => chat.requests.length === 3);
   const duringTrade = chat.requests[2]?.[1]?.content ?? "";
   assert.match(duringTrade, /\(at 300 64 0\)/u, "the trade lines say the place");
-  assert.doesNotMatch(duringTrade, /Unseen Vex/u, "so it is not said twice");
 }));
 
 test("the place an opening with no trade told is held while the talk lasts, then pruned (plan 2026-12-26-l7-talk-cost Task 4)", onClock(async (clock, t) => {

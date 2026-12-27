@@ -1,6 +1,5 @@
 // Who a chat line is for: the names it calls, the exchange with the speaker, the others chatting, the chat prompt's name lists (ADR-017).
 import type { ChatInput, ChatLine, StepRecord } from "./mind.ts";
-import { placeAt } from "./relations/places.ts";
 import { fetchablePlace } from "./skills/explore.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
 
@@ -188,15 +187,6 @@ export function conversationGoingOn(input: ChatInput): readonly string[] | null 
   return to;
 }
 
-/** The place a bot speaker told, as words, when she cannot see it and no trade line says it already; else null. */
-function unseenSpeakerPlace(input: ChatInput): string | null {
-  if (input.heardPlace === undefined) return null;
-  const speaker = input.message.username.toLowerCase();
-  if (input.snapshot.players.some((player) => player.username.toLowerCase() === speaker && player.position !== null)) return null;
-  const at = placeAt(input.heardPlace);
-  return input.relations?.block.includes(`(at ${at})`) === true ? null : at; // as `distanceSentence` writes it
-}
-
 /**
  * What the chat history shows about the new message, as facts for the prompt (spec 2026-10-09-chat-handling, B; ADR-017):
  * a conversation with the speaker going on, the speaker's previous line spoken to someone else, someone else having
@@ -224,8 +214,6 @@ export function describeConversation(input: ChatInput, now = Date.now()): string
   if (!message.addressed && message.channel !== "whisper" && !talkingWithHer(input, now) && input.conversation === undefined) {
     facts.push(`This message does not name you, and you are not talking with ${message.username}: it is for you only if it asks or calls everyone around (a question or request to all); a remark, or a reply in a chat among others, is not.`);
   }
-  const unseenAt = unseenSpeakerPlace(input);
-  if (unseenAt !== null) facts.push(`Unseen ${message.username} last said they were at ${unseenAt}.`);
   return facts.length === 0 ? "" : `About this message:\n${facts.map((fact) => `- ${fact}`).join("\n")}`;
 }
 
