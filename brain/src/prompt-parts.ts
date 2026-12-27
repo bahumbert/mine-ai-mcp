@@ -11,6 +11,7 @@ import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
+import { saidName } from "./said-text.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBillText } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
@@ -248,7 +249,7 @@ export function historyPart(history: readonly ChatLine[]): PromptPart {
   const render = (level: number): string => {
     if (history.length === 0) return "Recent chat: (none)";
     // Whom each line spoke to, as she read it then ("unclear" says nothing, so it is left out).
-    const to = (line: ChatLine) => line.to === undefined || line.to.length === 0 || line.to.includes("unclear") ? "" : ` to ${line.to.join(", ")}`;
+    const to = (line: ChatLine) => line.to === undefined || line.to.length === 0 || line.to.includes("unclear") ? "" : ` to ${line.to.map(saidName).join(", ")}`;
     const shown = history.slice(-shownAt(HISTORY_SHOWN, level));
     return `Recent chat (with whom each line spoke to, as you read it then):\n${shown.map((line) => `${line.speaker}${to(line)}: ${JSON.stringify(line.text)}`).join("\n")}`;
   };

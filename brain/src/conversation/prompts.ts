@@ -3,6 +3,7 @@ import type { LocalizedChat } from "../llm-mind.ts";
 import { personaPrompt } from "../llm-mind.ts";
 import type { ConversationFacts, GistInput, Nearby, OpeningInput, PastTalk } from "../mind.ts";
 import type { Persona } from "../persona.ts";
+import { saidText } from "../said-text.ts";
 import { sideText } from "../relations/items.ts";
 import { askFieldsInstructions } from "../relations/prompts.ts";
 import { PLANNED_LINES } from "./state.ts";
@@ -58,7 +59,7 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
     `You are doing: ${input.activity}.`,
     ...(input.lately.length === 0 ? [] : [`Lately:\n${input.lately.slice(-3).map((line) => `- ${line}`).join("\n")}`]),
     ...(input.relations === undefined || input.relations.length === 0 ? [] : [`What you know of them:\n${input.relations.map((line) => `- ${line}`).join("\n")}`]),
-    ...(input.lastFailed === null ? [] : [`Your last objective "${input.lastFailed.objective}" failed: ${input.lastFailed.reason}.`]),
+    ...(input.lastFailed === null ? [] : [`Your last objective ${saidText(input.lastFailed.objective, 200)} failed: ${saidText(input.lastFailed.reason, 300)}.`]),
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
     input.kind === "social" ? (unseen || input.fromHere === true ? "You chose to talk with them." : "You chose to go and talk with them.") : "You meet them while you work.",
     ...(input.intent === undefined ? [] : [intentText("them", input.intent, `ask for ${input.intent.want.join(", ")}`)]),
