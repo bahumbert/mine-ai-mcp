@@ -23,25 +23,23 @@ interface Taking {
 }
 
 /**
- * Who may have handed over `others` of what came in: the one group of players near whose gains together hold them (a
- * payment comes in one part or several); with no such group, or two, everybody who stood near at any gain.
+ * Who likely handed over `others` of what came in: each player who stood near at gains that together hold them (a
+ * payment comes in one part or several). Nobody, when no player's gains do.
  */
-function nearAt(gains: Taking["gains"], others: number): ReadonlySet<string> {
-  const groups = new Map<string, { readonly near: ReadonlySet<string>; readonly sum: number }>();
-  for (const { count, near } of gains.filter((gain) => gain.near.size > 0)) {
-    const group = [...near].sort().join("\n");
-    groups.set(group, { near, sum: (groups.get(group)?.sum ?? 0) + count });
-  }
-  const [only, second] = [...groups.values()].filter(({ sum }) => sum >= others);
-  return only !== undefined && second === undefined ? only.near : new Set(gains.flatMap(({ near }) => [...near]));
+function nearGainsHolding(gains: Taking["gains"], others: number): ReadonlySet<string> {
+  const sums = new Map<string, number>();
+  for (const { count, near } of gains) for (const player of near) sums.set(player, (sums.get(player) ?? 0) + count);
+  return new Set([...sums].filter(([, sum]) => sum >= others).map(([player]) => player));
 }
 
 /**
  * Goods that came in while an action of mine ran, and that it did not bring: somebody else's, one of those near me when they
- * did (`near`: lower case, see `nearAt`), or of those near me now when no tick has read some of them yet (`unread`).
+ * did (`near`: lower case), or of those near me now when no tick has read some of them yet (`unread`). `likely`: those of
+ * `near` to pay first (`nearGainsHolding`); an order, the others are not ruled out.
  */
 export interface NotMine extends ItemCount {
   readonly near: ReadonlySet<string>;
+  readonly likely: ReadonlySet<string>;
   readonly unread: boolean;
 }
 
@@ -70,7 +68,8 @@ export class OwnTakings {
     const awaited = this.takings.filter((t) => t !== taking && t.item === taking.item && t.ticks !== null).reduce((sum, t) => sum + t.left, 0);
     const unread = after === null ? 0 : Math.max(0, carriedOf(after, taking.item) - taking.held - awaited);
     const others = Math.max(0, taking.seen + unread - count);
-    if (others > 0) this.notMine.push({ item: taking.item, count: others, near: nearAt(taking.gains, others), unread: unread > 0 });
+    const near = new Set(taking.gains.flatMap((gain) => [...gain.near]));
+    if (others > 0) this.notMine.push({ item: taking.item, count: others, near, likely: nearGainsHolding(taking.gains, others), unread: unread > 0 });
     // What no tick has read is answered for now, so the tick that does counts none of it again.
     taking.left = Math.max(unread, count - taking.seen);
     taking.ticks = TICKS_TO_ARRIVE;
