@@ -158,7 +158,7 @@ export class Agent {
       interrupted: () => this.stack.at(-1)?.situation != null,
     });
     this.inbox = new Inbox(options.persona.settings.chatBurstMs, burstLimitsOf(options.persona.settings.chat), monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
-    const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), openOrdersOf: (name) => this.openOrdersOf(name), speak: (...line) => this.speak(...line), memorize: (memory) => this.memory.memorize(memory) };
+    const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), openOrdersOf: (name) => this.openOrdersOf(name), speak: (...line) => this.speak(...line), memorize: (memory) => this.memory.memorize(memory), ownAreas: () => this.memory.areas };
     // The village is made between the relations it reads and the conversations it speaks in.
     ({ relations: this.relations, village: this.village, talks: this.talks, tradePlaces: this.tradePlaces } = createTalkParts(setup, (relations) => createVillage(options, this.memory, relations)));
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());

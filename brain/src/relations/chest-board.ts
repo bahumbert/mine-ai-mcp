@@ -27,8 +27,10 @@ export interface LentTaking extends Position {
 export type ChestAnswer = {
   readonly lend: "yes";
   readonly places: readonly ChestPlace[];
-  /** What the yes lends where that is less than asked: the rest is owed elsewhere. Absent: all that was asked. */
+  /** What the yes lends where that is less than asked: the rest is owed elsewhere or past the asker's share. Absent: all that was asked. */
   readonly items?: readonly ItemCount[];
+  /** What the owner's chests held of each asked item, free of any deal, when it said yes. */
+  readonly held?: readonly ItemCount[];
 } | {
   readonly lend: "no";
   /** Set when the owner's yes came with nothing left to lend: what the asker is told. */

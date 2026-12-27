@@ -23,7 +23,7 @@ import type { NeedJournalEvent } from "../village/notes.ts";
 import { newWork, type Work } from "./work.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
+import { FakeRuntime, scriptedMind, testPersona, until, untrustingPersona } from "../testing.ts";
 import { runStep } from "../skills.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, heardOnce, talkOptions } from "./agent-fixtures.test.ts";
@@ -1101,11 +1101,21 @@ test("a whisper naming nobody from a bot with a pending ask is heard, and a yes 
   chat.reply(lendReply("yes"));
   runtime.inbox.push(askWhisper);
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
-  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [breadPlace(1, 10)] });
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [breadPlace(1, 10)], held: [{ item: "bread", count: 10 }] });
   assert.match(chat.requests[0]?.[1]?.content ?? "", /"Theo" asks you for 3 bread; your chests hold 10 bread\./u);
   assert.equal(agent["talks"]?.isMember("Theo"), false, "the whisper joins no conversation");
   await clockUntil(clock, () => runtime.said.length === 1);
   assert.deepEqual(spokenTo(runtime), ["Theo"]);
+}));
+
+test("a bot the village rows name is lent all it asks for; one they do not name is a stranger, lent nothing (plan 2026-12-26-collab-share-and-lend Task 5a)", onClock(async (clock, scope) => {
+  for (const { rows, state } of [{ rows: [plotRow(52, "home", { x: 42, y: 64, z: 0 }, "Theo", { village: true })], state: "lent" }, { rows: [], state: "refused" }]) {
+    const { runtime, chestBoard, chat } = chestOwner(scope, true, { settings: untrustingPersona().settings });
+    runtime.areas.push(...rows);
+    chat.reply(lendReply("yes"));
+    runtime.inbox.push(askWhisper);
+    await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === state);
+  }
 }));
 
 test("an owner in a talk with a third bot still hears the ask, and the talk stays as it was", onClock(async (clock, scope) => {
@@ -1237,7 +1247,7 @@ test("the chests counted and lent are those of the asker's dimension", onClock(a
   chat.reply(lendReply("yes"));
   runtime.inbox.push(askWhisper);
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
-  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [breadPlace(3, 4)] });
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [breadPlace(3, 4)], held: [{ item: "bread", count: 4 }] });
   assert.match(chat.requests[0]?.[1]?.content ?? "", /your chests hold 4 bread\./u);
 }));
 
@@ -1294,7 +1304,7 @@ test("a yes names the chests of the read that counted them, though the body is a
   chat.reply(lendReply("yes"));
   runtime.inbox.push(askWhisper);
   await clockUntil(clock, () => chestBoard.loansTo("Theo").length === 1);
-  assert.deepEqual(chestBoard.loansTo("Theo")[0]?.ask.answer, { lend: "yes", places: [breadPlace(1, 10)] });
+  assert.deepEqual(chestBoard.loansTo("Theo")[0]?.ask.answer, { lend: "yes", places: [breadPlace(1, 10)], held: [{ item: "bread", count: 10 }] });
   assert.ok(lines.includes("answered Theo's chest ask: yes"), "a yes that names its chests says no more");
 }));
 
@@ -1304,7 +1314,7 @@ test("a yes when no chest of mine that I know holds the items stays a yes, names
   chat.reply(lendReply("yes"));
   runtime.inbox.push(askWhisper);
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
-  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [] });
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [], held: [{ item: "bread", count: 0 }] });
   assert.ok(lines.includes("answered Theo's chest ask: yes (no chest of mine that I know holds 3 bread)"));
 }));
 

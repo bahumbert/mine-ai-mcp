@@ -5,6 +5,8 @@ import type { Inbox } from "../inbox.ts";
 import type { ChatLine } from "../mind.ts";
 import type { Memory } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { isMemberBot } from "../order-consent.ts";
+import type { ProtectedArea } from "../runtime-regions.ts";
 import { AgentRelations } from "../relations/agent-relations.ts";
 import { describeLacks, describeShort } from "../relations/chat-trade.ts";
 import type { Handoff } from "../relations/handoff.ts";
@@ -26,6 +28,8 @@ export interface TalkSetupHost {
   readonly history: ChatLine[];
   readonly stack: readonly Work[];
   readonly state: TalkState;
+  /** The bot's own protected areas, which its village members are read from. */
+  ownAreas(): readonly ProtectedArea[];
   takeHandoff(handoff: Handoff): void;
   /** The requests on the stack asked by `name` (any case). */
   openOrdersOf(name: string): number;
@@ -71,6 +75,7 @@ function createRelations(host: TalkSetupHost, places: ToldPlaces): AgentRelation
   return new AgentRelations({
     persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
     isAgent: (name) => isListedAgent(options.otherAgents, name),
+    memberOf: (name) => isMemberBot(name, { persona, otherAgents: options.otherAgents.names(), areas: host.ownAreas() }),
     localized: localizedChat !== undefined,
     told: (name) => places.of(name),
     tellPlace: (name, at) => places.told(name, at),

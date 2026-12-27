@@ -24,7 +24,7 @@ export interface HandoffRun {
 }
 
 /** What a gift's hand-off asks of the record of what was fetched for each player (`OrderStock`). */
-export type KeptStock = Pick<OrderStock, "keptFor" | "handedOver">;
+export type KeptStock = Pick<OrderStock, "keptFor" | "handedOver" | "lendLimit" | "recordLent" | "releaseLent">;
 
 export interface HandoffRunnerDeps {
   readonly trades: TradeController;

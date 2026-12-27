@@ -4,7 +4,7 @@ import type { Step } from "../actions.ts";
 import { same } from "../conversation/state.ts";
 import type { Stacks } from "../gathering/stacks.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { consentRefusal, isMemberBot, isTrusted, letGo, LetGoTally, takesFromStock, type ConsentInput, type StockStep } from "../order-consent.ts";
+import { consentRefusal, isMemberBot, isTrusted, letGo, LetGoTally, shareLeft, takesFromStock, type ConsentInput, type StockStep } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -259,6 +259,25 @@ export class OrderStock {
   /** `items` were handed to `player` outside an order's step (a gift's hand-off): what was fetched for them is used up. */
   handedOver(player: string, items: readonly { readonly item: string; readonly count: number }[]): void {
     for (const { item, count } of items) this.fetched.useUp(player, item, count);
+  }
+
+  /**
+   * How many of `item` a loan to `asker` may still give at `share`, `held` being what the chests hold of it: the same count
+   * as its orders ({@link shareLeft}). `reopened` of the tally is of a loan the new one would replace, so it does not count.
+   */
+  lendLimit(persona: Persona, asker: string, item: string, { share, held, reopened = 0 }: { readonly share: number; readonly held: number; readonly reopened?: number }): number {
+    const before = this.tally.inWindow(asker, item, this.now(), persona.settings.safety.untrustedWindowMinutes * MINUTE_MS);
+    return shareLeft(share, held, Math.max(0, before - reopened));
+  }
+
+  /** `count` of `item` lent to `asker`, counted as if its orders had taken it. */
+  recordLent(asker: string, item: string, count: number): void {
+    this.tally.record(asker, item, count, this.now());
+  }
+
+  /** `count` of `item` counted as lent to `asker` that no take gave. */
+  releaseLent(asker: string, item: string, count: number): void {
+    this.tally.release(asker, item, count);
   }
 
   /**

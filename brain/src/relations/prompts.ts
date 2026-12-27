@@ -398,11 +398,13 @@ function heldText(held: readonly ItemCount[]): string {
  */
 export function chestLines(speaker: string, chest: ChatInput["chest"], refuses = false): string {
   const kept = chest?.asked?.kept;
-  const yes = refuses || kept === "all" ? "" : `"lend": "yes" to lend it out of your chests, `;
+  const most = chest?.asked?.most;
+  const yes = refuses || kept === "all" || most?.length === 0 ? "" : `"lend": "yes" to lend it out of your chests, `;
   const holding = kept === "all" ? "your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it"
     : kept === "part" ? `${heldText(chest?.asked?.held ?? [])} free to lend; the rest in your chests is owed in a trade or already lent`
     : `your chests hold ${heldText(chest?.asked?.held ?? [])}`;
-  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; ${holding}. Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+  const limit = most === undefined ? "" : most.length === 0 ? " You may lend them none of it for now." : ` You may lend at most ${sideText(most)}.`;
+  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; ${holding}.${limit} Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
   const lent = chest?.lentOpen === undefined ? "" : `You lent ${quotedSignText(speaker)} ${sideText(chest.lentOpen.list)} from your chests, not yet taken: "lend": "stop" takes the grant back; leave "lend" out to keep it as it is.`;
   return [asked, lent].filter((line) => line !== "").join("\n");
 }

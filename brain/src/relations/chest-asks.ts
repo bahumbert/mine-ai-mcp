@@ -11,6 +11,7 @@ import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runti
 import { bodyAway } from "../runtime-errors.ts";
 import { leftToTake, refusalWhy, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport } from "./chest-board.ts";
 import { chestWorkLines, itemsText, loanRows, neverRead, type ChestWorkLines } from "./chest-lines.ts";
+import type { LendShares } from "./lend-share.ts";
 import { freeToLend, lendable, namableFor, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
 import type { OwnedBox } from "#src/world/chest-owner.js";
 
@@ -50,6 +51,8 @@ export interface ChestAsksDeps {
   readonly isOnline: (name: string) => boolean;
   /** What no deal of mine keeps of each item, with `rows` of my chests counted, for a deal with `asker`: the trades' own count. Absent: there are no deals. */
   readonly freeOf?: (asker: string, snapshot: BotSnapshot, rows: readonly HeldStock[]) => (item: string) => { readonly free: number };
+  /** How much an asker may borrow, and my loans in its orders' tally. Absent: a yes is not cut by a share. */
+  readonly shares?: LendShares;
   /** Scores one event on this bot's record of `partner`. */
   readonly score: (partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string) => Promise<void>;
   readonly log: (line: string) => void;
@@ -73,8 +76,9 @@ interface CountedAsk extends Offered {
   readonly asked: NonNullable<NonNullable<ChatInput["chest"]>["asked"]>;
 }
 
-/** What the asker is told when the owner's yes came with nothing left to lend. */
+/** What the asker is told when the owner's yes came with nothing left to lend, and when its own share allows none. */
 const NOTHING_FREE = "none of it is free any more: it is owed in a trade, lent or already taken";
+const OVER_SHARE = "you may not be lent more of it for now, offer them a trade for it";
 
 /** What of an asked item a yes counted with `lend` lends; no `lend`: all that was asked. */
 const lentOf = (lend: Lendable["lend"], { item, count }: ItemCount): number => (lend === undefined ? count : lend.find((entry) => entry.item === item)?.count ?? 0);
@@ -196,11 +200,13 @@ export class ChestAsks {
     const { board, self, now, log } = this.deps;
     if (lend === "stop") {
       if (board.stop(self, speaker)) log(`took back what I lent ${speaker} from my chests`);
+      this.deps.shares?.count();
       return;
     }
     if (shown === undefined || board.ask(self, speaker) !== shown) return log(`${speaker}'s chest ask is gone: my ${lend} is not taken`);
     const answer: ChestAnswer = lend === "yes" ? this.yesTo(shown, snapshot) : { lend };
     if (!board.answer(self, speaker, answer, now())) return log(`${speaker}'s chest ask had ended: my ${lend} is not taken`);
+    this.deps.shares?.count();
     log(`answered ${speaker}'s chest ask: ${answer.lend}${answerNote(answer, shown)}`);
   }
 
@@ -211,9 +217,9 @@ export class ChestAsks {
     const still = this.lendableNow(ask, offer.stored, snapshot);
     const items = ask.items.map((wanted) => ({ item: wanted.item, count: Math.min(lentOf(offer.lend, wanted), lentOf(still.lend, wanted)) })).filter(({ count }) => count > 0);
     // Kept "all" as when shown: no yes is left, though a kind that lies in no chest is still counted as asked.
-    if (still.kept === "all" || items.length === 0) return { lend: "no", why: NOTHING_FREE };
+    if (still.kept === "all" || items.length === 0) return { lend: "no", why: still.kept !== "all" && (this.deps.shares?.of(ask.asker) ?? 1) < 1 ? OVER_SHARE : NOTHING_FREE };
     const whole = ask.items.every((wanted) => items.some(({ item, count }) => item === wanted.item && count === wanted.count));
-    return { lend: "yes", places: still.places, ...(!whole && { items }) };
+    return { lend: "yes", places: still.places, held: still.held, ...(!whole && { items }) };
   }
 
   /** What of `ask` can be lent out of the chests `stored` now: what no deal keeps and no other's loan holds. */
@@ -222,7 +228,7 @@ export class ChestAsks {
     const free = this.deps.freeOf?.(ask.asker, snapshot, rows) ?? (() => ({ free: Infinity }));
     const loans = this.outOnLoan(rows, ask.asker);
     const namable = namableFor(ask.asker, stored, rows, this.openLoans(), this.deps.board.takenFrom(this.deps.self));
-    return lendable(ask.items, stored, (item) => freeToLend(item, ask.asker, rows, loans, free(item).free), namable);
+    return lendable(ask.items, stored, (item) => freeToLend(item, ask.asker, rows, loans, free(item).free), namable, this.deps.shares?.limit(ask.asker));
   }
 
   private openLoans(): readonly ChestLoan[] {
@@ -240,6 +246,7 @@ export class ChestAsks {
    * owner: writes the reports of its chests. One run at a time.
    */
   async settle(): Promise<void> {
+    this.deps.shares?.count();
     if (this.settling) return;
     this.settling = true;
     try {
@@ -367,7 +374,8 @@ export class ChestAsks {
       const wanted = (item: string): boolean => ask.items.some((entry) => entry.item === item);
       const stored = (await this.holding(ask, snapshot.position)).map(({ x, y, z, blockName, items = [], observedAt }) => ({ x, y, z, blockName, items: items.filter(({ item }) => wanted(item)), ...(observedAt !== undefined && { observedAt }) }));
       const counted = this.lendableNow(ask, stored, snapshot);
-      return { asked: { list: ask.items, held: counted.held, ...(counted.kept !== undefined && { kept: counted.kept }) }, stored, lend: counted.lend };
+      const most = counted.limited === true && counted.kept !== "all" ? counted.lend : undefined;
+      return { asked: { list: ask.items, held: counted.held, ...(counted.kept !== undefined && { kept: counted.kept }), ...(most !== undefined && { most }) }, stored, lend: counted.lend };
     } catch (error) {
       if (bodyAway(error)) throw error;
       this.deps.log(`could not read my chests for ${ask.asker}'s ask, so it is not shown: ${String(error)}`);

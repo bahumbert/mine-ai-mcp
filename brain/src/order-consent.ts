@@ -67,6 +67,18 @@ export class LetGoTally {
     this.entries.set(key, [...kept, { count, at: now }]);
   }
 
+  /** Takes back `count` of `item` counted for `requester` that never went (what a loan lent and no take gave), newest first. */
+  release(requester: string, item: string, count: number): void {
+    const key = tallyKey(requester, item);
+    let left = count;
+    const kept = [...this.entries.get(key) ?? []].reverse().map((entry) => {
+      const back = Math.min(left, entry.count);
+      left -= back;
+      return { ...entry, count: entry.count - back };
+    });
+    this.entries.set(key, kept.reverse().filter((entry) => entry.count > 0));
+  }
+
   /** How many of `item` went at `requester`'s word in the `windowMs` up to `now`, its first ms included. */
   inWindow(requester: string, item: string, now: number, windowMs: number): number {
     return (this.entries.get(tallyKey(requester, item)) ?? []).filter((entry) => now - entry.at <= windowMs).reduce((sum, entry) => sum + entry.count, 0);
@@ -238,9 +250,15 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
 }
 
 /**
+ * What a `share` leaves of `own` of an item when `before` of it went already, orders and loans alike:
+ * `max(0, floor(share × (own + before)) − before)`.
+ */
+export const shareLeft = (share: number, own: number, before: number): number => Math.max(0, Math.floor(share * (own + before) + FLOOR_SLACK) - before);
+
+/**
  * How many of `item` the requester's orders may still take: what the order's own work fetched (`free`), plus the share
- * (`orderShare`: the score's, or a member's) of the rest and of what went to them in the window, less what went:
- * `free + max(0, floor(share × (own + before)) − before)`.
+ * (`orderShare`: the score's, or a member's) of the rest and of what went to them in the window, less what went
+ * ({@link shareLeft}).
  */
 function allowedToLetGo(input: ConsentInput, requester: string, item: string): number {
   const { untrustedWindowMinutes } = input.persona.settings.safety;
@@ -248,7 +266,7 @@ function allowedToLetGo(input: ConsentInput, requester: string, item: string): n
   const held = carried(input.inventory, item);
   const free = Math.min(Math.max(0, input.gained(item)), held);
   const before = input.tally.inWindow(requester, item, input.now, untrustedWindowMinutes * MINUTE_MS);
-  return free + Math.max(0, Math.floor(share * (held - free + before) + FLOOR_SLACK) - before);
+  return free + shareLeft(share, held - free, before);
 }
 
 /**
