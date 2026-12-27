@@ -17,6 +17,8 @@ export interface GiftsDeps {
   readonly keepFree: (free: FreeHouses) => void;
   /** Scores `partner` a gift received, `why` in words that follow its name. */
   readonly gifted: (partner: string, why: string) => void;
+  /** Goods of these items reached this bot from `partner`: they pay its requests to them. */
+  readonly paid: (partner: string, items: readonly string[]) => void;
 }
 
 /** What one member has stored in the warehouse and this bot has not yet taken. */
@@ -61,6 +63,7 @@ export class VillageGifts {
         if (used === 0) continue;
         wanted -= used;
         left.set(item, left.get(item)! - used);
+        this.deps.paid(storer, [item]);
         this.scoreStorer(storer, item);
       }
     }
@@ -68,6 +71,7 @@ export class VillageGifts {
 
   /** A care of `carer`'s reached this bot's bag: told once for each care. */
   cared(carer: string, item: string): void {
+    this.deps.paid(carer, [item]);
     this.deps.gifted(carer, `gave you ${item}, which you lacked`);
   }
 

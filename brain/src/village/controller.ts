@@ -55,6 +55,8 @@ export interface VillageDeps {
   readonly helped?: (partner: string, why: string) => void;
   /** Scores a member's gift to this bot (S3 D9, `gifts.ts`; its own relation record). */
   readonly gifted?: (partner: string, why: string) => void;
+  /** Goods of these items reached this bot from a member: its requests to the member for them are paid. */
+  readonly paid?: (partner: string, items: readonly string[]) => void;
   readonly log: (line: string) => void;
   /** The persona's own preference lists, carried on the card (absent when it has none). */
   readonly tastes?: Preferences;
@@ -70,7 +72,7 @@ export interface VillageDeps {
 export function createVillage(
   options: Pick<AgentOptions, "villageBoard" | "persona" | "runtime" | "otherAgents" | "journal" | "log">,
   memory: VillageDeps["memory"],
-  relations: Pick<AgentRelations, "rating" | "recordOwnWhisper" | "helped" | "gifted"> | null,
+  relations: Pick<AgentRelations, "rating" | "recordOwnWhisper" | "helped" | "gifted" | "paid"> | null,
 ): VillageController | null {
   if (options.villageBoard === undefined || relations === null) return null;
   return new VillageController({
@@ -79,6 +81,7 @@ export function createVillage(
     rating: (name) => relations.rating(name), otherAgents: () => options.otherAgents.names(),
     helped: (partner, why) => void relations.helped(partner, why).catch((error: unknown) => options.log(`could not score ${partner}'s help: ${String(error)}`)),
     gifted: (partner, why) => void relations.gifted(partner, why).catch((error: unknown) => options.log(`could not score ${partner}'s gift: ${String(error)}`)),
+    paid: (partner, items) => void relations.paid(partner, items),
     journal: (event) => options.journal?.(event), log: options.log, recordOwnWhisper: relations.recordOwnWhisper,
   });
 }
@@ -139,7 +142,7 @@ export class VillageController implements VillagePeer {
       agree: (offer) => this.agree(offer), endPending: (why) => this.endPending(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
-    this.gifts = new VillageGifts({ self: deps.self, windowMs: deps.settings.offersForgetMinutes * MINUTE_MS, now: deps.now ?? monotonicNow, free: () => deps.memory.villageFree, keepFree: (free) => this.rows.keepFree(free), gifted: (partner, why) => deps.gifted?.(partner, why) });
+    this.gifts = new VillageGifts({ self: deps.self, windowMs: deps.settings.offersForgetMinutes * MINUTE_MS, now: deps.now ?? monotonicNow, free: () => deps.memory.villageFree, keepFree: (free) => this.rows.keepFree(free), gifted: (partner, why) => deps.gifted?.(partner, why), paid: (partner, items) => deps.paid?.(partner, items) });
     this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) { this.told([builder]); this.gifts.claimed(builder, door); } });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);

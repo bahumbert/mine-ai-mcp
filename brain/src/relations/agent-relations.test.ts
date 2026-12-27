@@ -1772,6 +1772,54 @@ mockedTest("a my_request refused for another open request just after scores noth
   assert.deepEqual([after.score, after.requests.map((q) => q.what), rows.map((r) => r.scoreKind)], [before.score, ["5 oak_log"], []]);
 });
 
+/** Ayla's open requests to Theo, in order, each opened `secondsAgo` before the clock's time. */
+const askTheoAt = async (h: ReturnType<typeof relationsWithClock>, ...asks: readonly (readonly [string, number])[]): Promise<void> => {
+  await h.relations.book.update("Theo", (r) => asks.reduce((kept, [what, secondsAgo]) => openRequest(kept, what, h.time.at - secondsAgo * 1_000, true), r));
+};
+const openAsks = (h: ReturnType<typeof relationsWithClock>): string[] => h.relations.book.get("Theo")!.requests.map((q) => q.what);
+
+mockedTest("a no to my chest ask is no no to a request asked before it (run 19: 'no diamonds' closed '6 cobblestone')", async (timers) => {
+  const h = askerOf(timers, {}, "no");
+  await askTheoAt(h, ["6 cobblestone", 60]);
+  await h.relations.answered(refusal(1), "Theo");
+  assert.deepEqual([openAsks(h), h.scored()], [["6 cobblestone"], []]);
+});
+
+mockedTest("a pending chest ask takes a no in words too, and a request asked after it can still be refused", async (timers) => {
+  const h = askerOf(timers);
+  h.time.at += 30_000;
+  await askTheoAt(h, ["6 cobblestone", 60]);
+  await h.relations.answered(refusal(1), "Theo");
+  assert.deepEqual(openAsks(h), ["6 cobblestone"], "asked before the chest ask");
+  await askTheoAt(h, ["help with my wall", 10]);
+  await h.relations.answered(refusal(2), "Theo");
+  assert.deepEqual(openAsks(h), ["6 cobblestone"]);
+  assert.deepEqual(h.scored(), ["request_refused Theo: refused your request for help with my wall"]);
+});
+
+mockedTest("a no reaches only my last ask of them; a done still reaches the one it names", async (timers) => {
+  const h = relationsWithClock(timers);
+  await askTheoAt(h, ["6 cobblestone", 60], ["bread", 10]);
+  await h.relations.answered(refusal(1), "Theo");
+  assert.deepEqual([openAsks(h), h.rows.map((row) => row.scoreKind)], [["6 cobblestone", "bread"], []]);
+  await h.relations.answered({ ...refusal(1), myRequest: { n: 1, answer: "done" } }, "Theo");
+  assert.deepEqual(openAsks(h), ["bread"]);
+});
+
+mockedTest("what I take out of a chest lent to me closes my request for it, once: a request asked after the take stays", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  await askTheoAt(h, ["some bread", 0], ["help with my wall", 0]);
+  const loan = h.chestBoard.loan("Theo", "Ayla", h.time.at, 60 * MIN)!;
+  h.chestBoard.took(loan, [{ item: "bread", count: 1 }]);
+  h.time.at += 3_000;
+  await h.look();
+  assert.deepEqual(openAsks(h), ["help with my wall"]);
+  await askTheoAt(h, ["more bread", 0]);
+  h.time.at += 3_000;
+  await h.look();
+  assert.deepEqual(openAsks(h), ["help with my wall", "more bread"]);
+});
+
 mockedTest("a my_request on a byCode request scores nothing", async (timers) => {
   const board = new TradeBoard();
   const { relations, rows, time } = relationsWithClock(timers, { board });

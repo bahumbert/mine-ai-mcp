@@ -86,6 +86,8 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const logs: string[] = [];
   /** The gifts it scored, each with its giver and why. */
   const gifted: [string, string][] = [];
+  /** The goods it was told reached it from a member, each with that member: they pay its requests to them. */
+  const paid: [string, readonly string[]][] = [];
   const memory = {
     areas: [...runtime.areas],
     claims: [] as Awaited<ReturnType<FakeRuntime["signClaims"]>>[number][],
@@ -103,12 +105,12 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
     journal: (event) => { if (event.event === "hauled" || event.event === "old_land_released") hauls.push(event); else if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse" || event.event === "free_built" || event.event === "claimed") built.push(event); else if ("activity" in event) needs.push(event); else if ("id" in event) votes.push(event); },
     log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
-    gifted: (partner, why) => gifted.push([partner, why]),
+    gifted: (partner, why) => gifted.push([partner, why]), paid: (partner, items) => paid.push([partner, items]),
   });
   const snapshot = (): BotSnapshot => runtime.snapshot;
   const note = () => controller.note();
   const villageRows = (): ProtectedArea[] => memory.areas.filter((area) => area.village === true);
-  return { name, controller, runtime, memory, notes, told, events, needs, built, votes, logs, gifted, snapshot, note, villageRows };
+  return { name, controller, runtime, memory, notes, told, events, needs, built, votes, logs, gifted, paid, snapshot, note, villageRows };
 }
 
 export type Villager = ReturnType<typeof villager>;

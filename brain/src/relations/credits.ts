@@ -17,6 +17,8 @@ export interface CreditHost {
   readonly collects: CollectFallback;
   readonly log: (line: string) => void;
   recordReceived(trade: Trade): Promise<void>;
+  /** Goods of these items came from the partner outside any trade: my requests for them are paid. */
+  paid(partner: string, items: readonly string[]): Promise<void>;
   giveRunning(tradeId: string): boolean;
   pausedMs(trade: Trade): number;
   collectView(): CollectView;
@@ -56,8 +58,7 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
     const recentlyNear = unread ? new Set([...then, ...near]) : then;
     await creditThese(host, [{ item, count }], { self: snapshot.position, partners: new Map(), previous: new Map(), recentlyNear }, { yields: new Set(), work: false }, at);
   }
-  const gains = collects.arrivals.withoutOwn(inventoryGains(previous.inventory, snapshot.inventory), previous.inventory, at.now, { again, near });
-  await creditThese(host, gains, { self: snapshot.position, partners: host.partners, previous: previous.partners, recentlyNear: near }, { yields: ownStepYields, work: ownWork }, at);
+  const gains = collects.arrivals.withoutOwn(inventoryGains(previous.inventory, snapshot.inventory), previous.inventory, at.now, { again, near });  await creditThese(host, gains, { self: snapshot.position, partners: host.partners, previous: previous.partners, recentlyNear: near }, { yields: ownStepYields, work: ownWork }, at);
 }
 
 /** The tick before: the bag, and where the partners stood. */
@@ -102,11 +103,11 @@ async function creditThese(host: CreditHost, gains: readonly ItemCount[], around
   }
   collects.arrivals.explain(paying.filter((g) => mined.has(g.item)));
   // The surplus of this tick is kept before any credited trade is written: a gift that ends with it counts what it kept (spec section 8).
-  const kept = earlier.keepUnpaidFor({ gains: paying, credited, mined, ...where }, at.now);
-  // A kept payment is another player's (or this partner's later trade): no arrival for any trade open now.
+  const kept = earlier.keepUnpaidFor({ gains: paying, credited, mined, ...where }, at.now);  // A kept payment is another player's (or this partner's later trade): no arrival for any trade open now.
   if (kept !== null) {
     collects.arrivals.explain(kept.items);
     host.log(`trade: ${sideText(kept.items)} picked up while a player talked to me (kept for ${kept.player}), with no trade agreed yet; kept for a trade agreed within ${EARLIER_GIVE_MS / MINUTE_MS} min`);
+    await host.paid(kept.player, kept.items.map(({ item }) => item));
   }
   for (const next of crediting) await host.recordReceived(next);
 }

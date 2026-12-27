@@ -2,6 +2,7 @@
 import type { HandoffHost } from "./handoff-lifecycle.ts";
 import { awaitsOnPaid, MAX_PAUSE_MS, owesOnPaid } from "./pay-back-pause.ts";
 import { withTrade } from "./record.ts";
+import { payRequests } from "./requests.ts";
 import { type KeptCount, scoreEndedTrade, uncountedGift } from "./trade-score.ts";
 import { giveLate, isOpen, settleTrade } from "./trade.ts";
 import type { RelationEvent, Trade, TradeState } from "./types.ts";
@@ -41,6 +42,8 @@ export async function recordTrade(host: HandoffHost, given: Trade, ...events: Tr
   } else {
     await host.deps.book.update(trade.partner, (r) => withTrade(r, trade, host.heldWindow()));
   }
+  // What their side brought pays my requests for it: a later no of theirs must find none to refuse.
+  if (events.includes("received")) await payRequests(host.deps.book, trade.partner, trade.received.map(({ item }) => item));
   // The partner's told place, while it is held (task 8b), goes on each row of the trade.
   const place = host.deps.told?.(trade.partner) ?? null;
   for (const event of events) host.deps.journal({ kind: "trade", event, partner: trade.partner, tradeId: trade.id, give: trade.give, get: trade.get, first: trade.first, note: event === "done" ? note : trade.note, ...(place !== null && { place }) });

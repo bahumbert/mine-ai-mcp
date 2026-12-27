@@ -1,5 +1,6 @@
 // The requests I make of a partner: opened when my line asks, answered by their next lines, ignored when nobody answers in time.
 import { cutChatLines } from "../body.ts";
+import type { RelationBook } from "./book.ts";
 import { withScoreEvent } from "./score.ts";
 import { MINUTE_MS, type OpenRequest, type Relation, type Scoring } from "./types.ts";
 
@@ -151,6 +152,36 @@ export interface ExpiredRequests {
   readonly ignored: readonly OpenRequest[];
   /** Not agreed but the partner spoke after the ask: dropped with no score. */
   readonly heardDropped: readonly OpenRequest[];
+}
+
+/** Whether the request's words name the item, one or many of it: as its id or in words ("oak_log", "oak logs"); an id is one word, so "stone_sword" names no stone. */
+function namesItem(what: string, item: string): boolean {
+  const words = ` ${what.toLowerCase().split(/[^a-z0-9_]+/u).join(" ")} `;
+  return [item, item.replaceAll("_", " ")].some((name) => ["", "s", "es"].some((plural) => words.includes(` ${name}${plural} `)));
+}
+
+/**
+ * Goods of these items came in from the partner: each open request that names one is paid, and goes with no score (the
+ * trade or gift that brought them scores itself). One the doer's code still has to report stays: the report scores it.
+ */
+export function closePaid(r: Relation, items: readonly string[]): Relation {
+  const kept = r.requests.filter((q) => q.byCode === true || !items.some((item) => namesItem(q.what, item)));
+  return kept.length === r.requests.length ? r : { ...r, requests: kept };
+}
+
+/** {@link closePaid} in the partner's record of the book; a partner I hold no record of is left without one. */
+export async function payRequests(book: Pick<RelationBook, "get" | "update">, partner: string, items: readonly string[]): Promise<void> {
+  if (items.length > 0 && book.get(partner) !== null) await book.update(partner, (r) => closePaid(r, items));
+}
+
+/**
+ * Whether I asked the partner for something after request `n`: in a later request (one its agreement opened is no later
+ * ask), or otherwise at `otherAskAt` (wall time).
+ */
+export function askedLater(r: Relation, n: number, otherAskAt?: number): boolean {
+  const request = r.requests[n - 1];
+  if (request === undefined) return false;
+  return (otherAskAt !== undefined && otherAskAt > request.at) || r.requests.some((q) => q.byAnswer !== true && q.at > request.at);
 }
 
 /** The requests that ran out: `ignored` are those in earshot nobody answered in time with any line; the rest are dropped without a score. */
