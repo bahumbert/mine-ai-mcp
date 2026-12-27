@@ -37,12 +37,16 @@ export interface TradeControllerDeps {
   readonly ownChest?: (from: Place) => Promise<Position | null>;
 }
 
-/** The bot's own receipts of its posted needs, as the village board keeps them (`awaitedBy`, `receive`). */
+/** The bot's own receipts from the village board: of its posted needs (`awaitedBy`, `receive`) and of the cares on their way to it (`care.receive`). */
 export interface NeedReceipts {
   watch(): AwaitedReceipts;
   receive(gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>, owed: (taker: string, item: string) => boolean): ItemCount[];
+  care(gains: readonly ItemCount[], near: ReadonlySet<string>, awaited: (carer: string, item: string) => number): ItemCount[];
 }
 
-export function needReceipts(village: Pick<VillageBoard, "awaitedBy" | "receive">, self: string): NeedReceipts {
-  return { watch: () => village.awaitedBy(self), receive: (gains, watched, near, owed) => village.receive(self, gains, watched, near, owed) };
+export function needReceipts(village: Pick<VillageBoard, "awaitedBy" | "receive" | "care">, self: string): NeedReceipts {
+  return {
+    watch: () => village.awaitedBy(self), receive: (gains, watched, near, owed) => village.receive(self, gains, watched, near, owed),
+    care: (gains, near, awaited) => village.care.receive(self, gains, near, awaited),
+  };
 }

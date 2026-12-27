@@ -8,6 +8,7 @@ import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
 import type { ItemCount, RelationEvent, Trade, TradeEvent } from "./types.ts";
+import type { VillageBoard } from "../village/board.ts";
 
 export interface Walker {
   readonly name: string;
@@ -27,7 +28,7 @@ export const BREAD = [{ item: "bread", count: 5 }];
 export const IRON = [{ item: "iron_ingot", count: 5 }];
 
 /** Ayla (bread) and Theo (iron) on one board, in view of each other within `view` blocks; `localized`: neither walks to the other. */
-export function pair(o: { readonly view?: number; readonly localized?: boolean } = {}) {
+export function pair(o: { readonly view?: number; readonly localized?: boolean; readonly village?: VillageBoard; readonly persona?: (named: { username: string }) => ReturnType<typeof testPersona> } = {}) {
   const board = new TradeBoard();
   const make = (name: string, inventory: ItemCount[], x: number, other: () => Position): Walker => {
     const runtime = new FakeRuntime();
@@ -37,9 +38,10 @@ export function pair(o: { readonly view?: number; readonly localized?: boolean }
     const journal: (TradeEvent | RelationEvent)[] = [];
     const log: string[] = [];
     const relations = new AgentRelations({
-      persona: testPersona({ username: name }), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => handoffs.push(h),
+      persona: (o.persona ?? testPersona)({ username: name }), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => handoffs.push(h),
       isAgent: () => true, lacks: () => [], shortOfObjective: () => [], journal: (e) => journal.push(e), log: (line) => log.push(line), board, hearingRange: 32,
       localized: o.localized === true, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, told: other,
+      ...(o.village !== undefined && { villageBoard: o.village }),
     });
     return { name, runtime, relations, handoffs, journal, log };
   };

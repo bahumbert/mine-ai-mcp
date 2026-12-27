@@ -514,7 +514,7 @@ export function pensLine(pens: readonly KnownPen[], position: Position, now: num
 }
 
 /** A `home_*` kind (`home_bed` among them) is no care offer: the member's house is not an item to bring. */
-const isHomeKind = (kind: CaringKind): boolean => kind.startsWith("home");
+export const isHomeKind = (kind: CaringKind): boolean => kind.startsWith("home");
 
 /**
  * The item this bot can spare for a member's lack, from its free stacks (`spareInventory`): never the best of its family

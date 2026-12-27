@@ -35,6 +35,17 @@ export function heldAwaits(trades: readonly Trade[], partner: string, item: stri
   return heldTradesWith(trades, partner, within).some((t) => giveBack(t, item, 1).used > 0 || giveLate(t, [{ item, count: 1 }], null).used.length > 0);
 }
 
+/** How many of `count` `item` given to `partner` the held trades would take (`giveToHeldTrades`); reads only. */
+export function heldWanted(trades: readonly Trade[], partner: string, item: string, count: number, within: HeldWindow): number {
+  let left = count;
+  for (const trade of heldTradesWith(trades, partner, within)) {
+    if (left <= 0) break;
+    const back = giveBack(trade, item, left).used;
+    left -= back > 0 ? back : giveLate(trade, [{ item, count: left }], null).used.reduce((sum, used) => sum + used.count, 0);
+  }
+  return count - Math.max(0, left);
+}
+
 /**
  * A `give_item` to `partner` outside any open trade, matched against the trades that still hold their payment (oldest end first):
  * their payment goes back, else an item of my own side is paid late. Returns how many of the count matched none (it goes to the earlier ledger).

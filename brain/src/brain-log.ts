@@ -193,6 +193,8 @@ export type BrainEvent =
   | { readonly kind: "village"; readonly event: "claimed"; readonly detail: string }
   /** What this bot stored in the village warehouse. */
   | { readonly kind: "village"; readonly event: "stored_warehouse"; readonly detail: string }
+  /** What this bot gave a member of its village as a care (collaboration S3 D8), and the family of the need it answered. */
+  | { readonly kind: "village"; readonly event: "cared"; readonly member: string; readonly family: string; readonly detail: string }
   /** What `move_things` carried from the old house to the home (S2b D9), and the old land given back once all of it is (D8 step 4). */
   | { readonly kind: "village"; readonly event: "hauled" | "old_land_released"; readonly detail: string }
   /** A vote on a newcomer, written by the bot that asks it (collaboration S4): opened, each answer, closed. */

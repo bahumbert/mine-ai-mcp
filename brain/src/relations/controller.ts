@@ -13,7 +13,7 @@ import { creditArrived, creditGains, type CreditHost } from "./credits.ts";
 import { writeGist } from "./gist-nudge.ts";
 import { GiveBook } from "./gives.ts";
 import { awaitKey, type HandoffEnd } from "./handoff.ts";
-import { gaveOutside, type HandoffHost, giveIfCovered, handoffEnded, type Seen, seenIn, startAgreed, startDeferred, tookInHandoff } from "./handoff-lifecycle.ts";
+import { gaveOutside, type HandoffHost, giveIfCovered, handoffEnded, type Seen, seenIn, startAgreed, startDeferred, tookInHandoff, wantedByTrades } from "./handoff-lifecycle.ts";
 import { HandoffQueue } from "./handoff-queue.ts";
 import { type OwedItem, sideText } from "./items.ts";
 import { TradeLedgers } from "./ledgers.ts";
@@ -315,6 +315,7 @@ export class TradeController implements BoardPeer {
     return this.exclusive(() => gaveOutside(this.host, partner, item, count).finally(counted));
   }
 
+  wantedByTrades(partner: string, item: string, count: number): number { return wantedByTrades(this.host, partner, item, count); }
   /** The oldest trade with `partner` whose side of mine has `item` still to give, a proposed one too unless `due` (`views.ts`). */
   outsideGiveTarget(partner: string, item: string, due: boolean): Trade | undefined { return outsideGiveTarget(this.deps.book.trades(), partner, item, due); }
 
@@ -455,7 +456,7 @@ export class TradeController implements BoardPeer {
     const watched = this.watched;
     const awaited = needs.watch();
     this.watched = awaited.ids;
-    return { items: awaited.items, receive: (gains, near) => needs.receive(gains, watched, near, (taker, item) => stillOwesMe(this.deps.book.trades(), taker, item)) };
+    return { items: awaited.items, care: needs.care, receive: (gains, near) => needs.receive(gains, watched, near, (taker, item) => stillOwesMe(this.deps.book.trades(), taker, item)) };
   }
 
   /** Whether the agent should tick: a trade is open, one broken by them may still be paid late, a hand-off is waiting, a posted need is still to come. */

@@ -24,6 +24,7 @@ import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
+import { careStep, type CareCount } from "../village/care-give.ts";
 import { errandStep, isHandOver } from "../village/errand.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { failureWindowOf, type FailedSteps } from "./failed-steps.ts";
@@ -38,6 +39,7 @@ import { penForStep } from "../skills/pen-choice.ts";
 import { helpNotice } from "../village/help-notice.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
+import type { VillageController } from "../village/controller.ts";
 import { chestContext, helpContext, moveContext, wallContext } from "./village-context.ts";
 import { OrderStock, type ConsentFacts } from "./order-stock.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -75,8 +77,8 @@ interface StepRunnerHost {
   readonly trade?: TradeWorkHost;
   /** The village it asks for help (`village/help.ts`); absent: none. */
   readonly help?: HelpHost;
-  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released, a bot a skill whispered is told this bot's card, and it sees each status a step reads (its position is told to an errand's taker). */
-  readonly village?: { tellIfPlotsChanged(): void; told(names: readonly string[]): void; saw?(snapshot: BotSnapshot): void } | null;
+  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released, a bot a skill whispered is told this bot's card, and it sees each status a step reads (its position is told to an errand's taker). Its members' needs it is offered to care for (`care-give.ts`). */
+  readonly village?: { tellIfPlotsChanged(): void; told(names: readonly string[]): void; saw?(snapshot: BotSnapshot): void; memberNeeds?: VillageController["memberNeeds"] } | null;
   /** Its village agreement, whose pending move a build and a claim read (`village/move.ts`); null or absent: none. */
   readonly villageMove?: VillageMoveState | null;
   /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
@@ -121,6 +123,8 @@ export class StepRunner {
   /** The trade hint named after a result that fell short: appended to the step's record, never to what is remembered. */
   private readonly tradeHintWords = new WeakMap<SkillResult, string>();
   private endGive: ((taken: number) => void) | undefined; // ends the running give step's mark in the trades (`stepGive`), counting what was taken
+  /** What of a give's result was a care (`care-give.ts`): no trade counts it and no score is charged for it. */
+  private readonly cares = new WeakMap<SkillResult, CareCount>();
 
   constructor(private readonly host: StepRunnerHost) {
     // A gift's hand-off reads and uses up the same record of what was fetched as the order's steps.
@@ -237,7 +241,9 @@ export class StepRunner {
     if (notice !== null) return { status: "done", detail: notice, told: true };
     // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
     const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-    return errandStep(this.host, work, step, () => this.runWithHint(work, step, context, held));
+    const { result, care } = await careStep(this.host, work, step, snapshot, () => errandStep(this.host, work, step, () => this.runWithHint(work, step, context, held)));
+    this.cares.set(result, care);
+    return result;
   }
 
   /** A step that threw failed. What it brought before that is in the bag: read now, so it is told apart from stock as after any step. */
@@ -351,7 +357,7 @@ export class StepRunner {
    */
   private noteGives(work: Work, step: Step, outcome: StepRecord["outcome"], detail: string, result: SkillResult): void {
     const { requester } = work.objective;
-    if (step.skill === "give_item") this.endGive?.(outcome === "done" && result.status === "done" && !isHandOver(work.objective, step) ? result.taken ?? step.count : 0);
+    if (step.skill === "give_item") this.endGive?.(outcome === "done" && result.status === "done" && !isHandOver(work.objective, step) ? (result.taken ?? step.count) - (this.cares.get(result)?.given ?? 0) : 0);
     const stored = step.skill === "store_items" && step.to === "warehouse";
     if (requester !== null && (stored || (step.skill === "give_item" && same(step.player, requester)))) {
       if (isStockRefusal(detail)) work.stockRefused = true;
@@ -439,7 +445,7 @@ export class StepRunner {
   async recordStep(work: Work, decision: StepDecision, run: StepRun, snapshot: BotSnapshot): Promise<StepRecord | null> {
     const { options, memory } = this.host;
     const { label, result, started, stalled } = run;
-    this.orderStock.noteStepEnd(this.host.relations, options.persona, work, decision.step, run, snapshot, this.starts.get(run)?.stockMark ?? this.orderStock.mark);
+    this.orderStock.noteStepEnd(this.host.relations, options.persona, work, decision.step, { ...run, careFree: this.cares.get(result)?.free }, snapshot, this.starts.get(run)?.stockMark ?? this.orderStock.mark);
     if (decision.step.skill === "farm") this.host.village?.tellIfPlotsChanged();
     const ended = monotonicNow();
     const endedAt = new Date().toISOString();

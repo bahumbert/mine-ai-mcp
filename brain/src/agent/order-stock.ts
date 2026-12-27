@@ -17,6 +17,8 @@ import { inventoryTotals, type StepRun, type Work } from "./work.ts";
 const MINUTE_MS = 60_000;
 
 type Bag = ReadonlyMap<string, number>;
+/** A step's run with how many of a give's items left as a care (`care-give.ts`). */
+type CaredRun = StepRun & { readonly careFree?: number };
 /** What the consent check reads beside the stock: who asks what of whom, and the rating it is judged on. */
 export type ConsentFacts = Pick<ConsentInput, "persona" | "otherAgents" | "areas" | "houseOwner" | "houseStructure" | "score" | "owed">;
 
@@ -226,9 +228,9 @@ export class OrderStock {
   /**
    * After a step: what a give or drop let go is counted, what left the bag is logged, and what another step brought or used
    * up of the order's own work is noted for its requester. `snapshot`: the bag before the step; `startMark`: the log's
-   * length when it started.
+   * length when it started. The run's `careFree`: how many of a give's items left as a care, at no cost of the receiver's score.
    */
-  noteStepEnd(relations: AgentRelations | null, persona: Persona, work: Work, step: Step, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
+  noteStepEnd(relations: AgentRelations | null, persona: Persona, work: Work, step: Step, run: CaredRun, snapshot: BotSnapshot, startMark: number): void {
     if (takesFromStock(step)) {
       // The count of what was let go reads the bag before the step, so the step's own losses are logged after it.
       this.noteLetGo(relations, persona, work, step, run, snapshot, startMark);
@@ -279,9 +281,9 @@ export class OrderStock {
    * What a give or drop step let go: its stock is charged (`chargeStock`), an untrusted requester's share of it counts in
    * the tally for the window, whatever the step's end, and what was fetched for the receiver is used up. After a death, or
    * with the inventory after unread, the bag no longer tells: only what the recipient took of a give counts. A give of its
-   * own goal takes what was fetched for the receiver as free.
+   * own goal takes what was fetched for the receiver as free, and what it gave as a care (`careFree`).
    */
-  private noteLetGo(relations: AgentRelations | null, persona: Persona, work: Work, step: StockStep, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
+  private noteLetGo(relations: AgentRelations | null, persona: Persona, work: Work, step: StockStep, run: CaredRun, snapshot: BotSnapshot, startMark: number): void {
     const { requester, handoff } = work.objective;
     if (handoff !== undefined) return;
     const receiver = requester ?? (step.skill === "give_item" ? step.player : null);
@@ -292,7 +294,8 @@ export class OrderStock {
     // is what earlier orders of theirs fetched and kept. A gift of an own goal has only the latter.
     const gained = requester !== null || isHandOver(work.objective, step) ? this.gainedIn(work, snapshot.inventory, unread ? startMark : this.log.length) : () => 0;
     const free = requester !== null ? gained : (item: string) => gained(item) + this.keptFor(persona, receiver, item, deaths);
-    if (relations !== null) chargeStock(relations, work, step, run, snapshot, free);
+    const cared = (item: string) => (step.skill === "give_item" && item === step.item ? run.careFree ?? 0 : 0);
+    if (relations !== null) chargeStock(relations, work, step, run, snapshot, (item) => free(item) + cared(item));
     const owed = (item: string) => (step.skill === "give_item" && same(step.player, receiver) ? relations?.trades.owedTo(receiver, item) ?? 0 : 0);
     const taken = step.skill === "give_item" && run.result.status === "done" ? [{ item: step.item, count: run.result.taken ?? 0 }] : [];
     const left = unread || run.after === null ? taken : letGo(step, snapshot.inventory, run.after.inventory, () => 0);

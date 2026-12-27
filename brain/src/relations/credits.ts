@@ -20,8 +20,18 @@ export interface CreditHost {
   giveRunning(tradeId: string): boolean;
   pausedMs(trade: Trade): number;
   collectView(): CollectView;
-  /** What the tick's gains pay of the needs the bot posted (spec collab-s2b-needs D5): their items, and taking them. */
-  readonly receipts?: { readonly items: ReadonlySet<string>; receive(gains: readonly ItemCount[], near: ReadonlySet<string>): readonly ItemCount[] };
+  /** What of the tick's gains is no payment: what pays the needs the bot posted (spec collab-s2b-needs D5; their items, and taking them), and what a member's care brought (collaboration S3 D8). */
+  readonly receipts?: {
+    readonly items: ReadonlySet<string>;
+    receive(gains: readonly ItemCount[], near: ReadonlySet<string>): readonly ItemCount[];
+    care(gains: readonly ItemCount[], near: ReadonlySet<string>, awaited: (carer: string, item: string) => number): readonly ItemCount[];
+  };
+}
+
+/** How much of `item` my trades with `partner` still await from them: the open ones, proposed too, and one they broke that may be paid late. */
+function awaitedFrom(trades: readonly Trade[], partner: string, item: string): number {
+  return trades.filter((t) => t.partner.toLowerCase() === partner.toLowerCase() && (isOpen(t) || (t.state === "broken" && t.brokenBy === "them")))
+    .flatMap(owedItems).reduce((sum, owed) => sum + (owed.item === item ? owed.count : 0), 0);
 }
 
 /**
@@ -74,8 +84,9 @@ async function creditThese(host: CreditHost, gains: readonly ItemCount[], around
   // What came for a posted need is no payment: it is taken off before a trade or the earlier ledger can claim it.
   const near = new Set(nearPlayers({ ...around, handoffDistance: host.settings.handoffDistance }).keys());
   const delivered = host.receipts?.receive(gains.filter((g) => !mined.has(g.item)), near) ?? [];
-  collects.arrivals.explain(delivered);
-  const paying = lessCounts(gains, delivered);
+  const cared = host.receipts?.care(lessCounts(gains, delivered).filter((g) => !mined.has(g.item)), near, (carer, item) => awaitedFrom(host.trades, carer, item)) ?? [];
+  collects.arrivals.explain([...delivered, ...cared]);
+  const paying = lessCounts(gains, [...delivered, ...cared]);
   const credited = attributePaymentsFirst({ gains: paying, trades, ownStepYields: mined, ...where });
   const crediting: Trade[] = [];
   for (const [id, items] of credited) {

@@ -99,3 +99,82 @@ test("a care given lately hides the member's family from that carer only", () =>
   assert.equal(memberNeedsFor(land, "Ayla").length, 0);
   assert.equal(memberNeedsFor(land, "Bram").length, 1);
 });
+
+test("the holder's new take renews its hold for another payBackMinutes", async () => {
+  const { care, clock } = book();
+  care.hold("Theo", "sword", "Ayla");
+  await clock.advance(PAY_BACK - 1);
+  assert.equal(care.hold("Theo", "sword", "Ayla"), true);
+  await clock.advance(PAY_BACK - 1);
+  assert.equal(care.holderOf("Theo", "sword"), "Ayla");
+  await clock.advance(1);
+  assert.equal(care.holderOf("Theo", "sword"), null);
+});
+
+test("a release frees the holder's hold only", () => {
+  const { care } = book();
+  care.hold("Theo", "sword", "Ayla");
+  care.release("Theo", "sword", "Bram");
+  assert.equal(care.holderOf("Theo", "sword"), "Ayla");
+  care.release("theo", "sword", "ayla");
+  assert.equal(care.holderOf("Theo", "sword"), null);
+});
+
+const bread = (count: number) => [{ item: "bread", count }];
+const carerNear = new Set(["ayla"]);
+const nothingAwaited = (): number => 0;
+
+test("a care on its way takes what the member gains of it, once, up to its count", () => {
+  const { care } = book();
+  care.sending("Ayla", "Theo", "bread", 3);
+  assert.deepEqual(care.receive("Theo", bread(2), carerNear, nothingAwaited), bread(2));
+  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), bread(1));
+  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), []);
+});
+
+test("a care takes no other member's gain, no other item, and nothing while its carer is away", () => {
+  const { care } = book();
+  care.sending("Ayla", "Theo", "bread", 3);
+  assert.deepEqual(care.receive("Nia", bread(3), carerNear, nothingAwaited), []);
+  assert.deepEqual(care.receive("Theo", [{ item: "beef", count: 3 }], carerNear, nothingAwaited), []);
+  assert.deepEqual(care.receive("Theo", bread(3), new Set(["bram"]), nothingAwaited), []);
+  assert.deepEqual(care.receive("Theo", bread(3), carerNear, nothingAwaited), bread(3));
+});
+
+test("a care takes only what the carer's trades with the member do not still await", () => {
+  const { care } = book();
+  care.sending("Ayla", "Theo", "bread", 5);
+  const awaited = (carer: string, item: string): number => (carer === "Ayla" && item === "bread" ? 3 : 0);
+  assert.deepEqual(care.receive("Theo", bread(2), carerNear, awaited), []);
+  assert.deepEqual(care.receive("Theo", bread(5), carerNear, awaited), bread(2));
+});
+
+test("a settled care keeps only its care part, and a care of none is dropped", () => {
+  const { care } = book();
+  care.sending("Ayla", "Theo", "bread", 5)(2);
+  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), bread(2));
+  care.sending("Ayla", "Theo", "bread", 5)(0);
+  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), []);
+});
+
+test("what the member took before the give settled counts against its care part", () => {
+  const { care } = book();
+  const settle = care.sending("Ayla", "Theo", "bread", 5);
+  assert.deepEqual(care.receive("Theo", bread(2), carerNear, nothingAwaited), bread(2));
+  settle(3);
+  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), bread(1));
+});
+
+test("a settled care is waited for one minute, a give not yet settled for payBackMinutes", async () => {
+  const { care, clock } = book();
+  care.sending("Ayla", "Theo", "bread", 3)(3);
+  await clock.advance(minute - 1);
+  assert.deepEqual(care.receive("Theo", bread(1), carerNear, nothingAwaited), bread(1));
+  await clock.advance(1);
+  assert.deepEqual(care.receive("Theo", bread(1), carerNear, nothingAwaited), []);
+  care.sending("Ayla", "Theo", "bread", 3);
+  await clock.advance(PAY_BACK - 1);
+  assert.deepEqual(care.receive("Theo", bread(1), carerNear, nothingAwaited), bread(1));
+  await clock.advance(1);
+  assert.deepEqual(care.receive("Theo", bread(1), carerNear, nothingAwaited), []);
+});
