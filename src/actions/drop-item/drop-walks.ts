@@ -191,8 +191,8 @@ interface AimedToss {
 }
 
 /**
- * Turn to the recipient for the toss. Null when the toss no longer gets to them, now or once turned (someone stepped up,
- * a door shut): the caller walks again.
+ * Turn to the recipient for the toss. Null when the toss turned to no longer gets to them, now or once turned (someone
+ * stepped up, a door shut): the caller looks again from here, and walks when no toss does.
  */
 async function faceStillRecipient(bot: Bot, name: string): Promise<AimedToss | null> {
   const target = bot.players[name]?.entity;
@@ -207,6 +207,9 @@ async function faceStillRecipient(bot: Bot, name: string): Promise<AimedToss | n
   const seen = bot.players[name]?.entity;
   if (!seen) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
   if (!canTossFrom(bot, name, bot.entity.position, seen.position)) return null;
+  // Someone who stepped up meanwhile leaves only the other of the two aims free: at the feet, or short of them.
+  const now = planToss(bot.entity.position, seen.position, otherPlayers(bot, name))!;
+  if (Math.abs(now.aimDistance - plan.aimDistance) > 2 * RECIPIENT_STILL_EPSILON) return null;
   const recipient = {
     name,
     distance: Number(bot.entity.position.distanceTo(seen.position).toFixed(2)),

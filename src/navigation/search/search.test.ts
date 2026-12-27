@@ -813,6 +813,20 @@ test("a route does not end on the sideways step into a vine: a climb step follow
   assert.equal(plan.end.x, 0);
 });
 
+for (const y of [63, 64, 65]) test(`a goal that one cell of a vine alone meets, ${y - 64} from the ledge's height, is reached`, () => {
+  const plan = expect(climbRoute(vineBesideLedge(), { x: 1, y: 64, z: 0 }, destination({ x: 0, y, z: 0 })), "complete").plan;
+  assert.deepEqual(plan.end, { x: 0, y, z: 0 });
+  assert.deepEqual(plan.steps.map((step) => step.kind), y === 64 ? ["walk"] : ["walk", "climb"]);
+});
+
+test("a goal met one cell up too, where a block stands over the vine, ends on the sideways step", () => {
+  const world = vineBesideLedge();
+  for (const y of [65, 66]) world.load({ x: 0, y, z: 0 }, { stateId: 1 });
+  const upperTwo = goalOf("upper-two", (node) => Math.abs(node.feet.x), (node) => node.feet.x === 0 && node.feet.z === 0 && node.feet.y >= 64);
+  const plan = expect(climbRoute(world, { x: 1, y: 64, z: 0 }, upperTwo), "complete").plan;
+  assert.deepEqual(plan.end, { x: 0, y: 64, z: 0 });
+});
+
 test("an exact goal in the middle of a ladder is still reached by climbing to it", () => {
   const world = vineBesideLedge();
   for (let y = 56; y <= 60; y += 1) world.load({ x: 0, y, z: 0 }, { stateId: 7, collisionShapes: [], traits: { empty: true, climbable: true } });

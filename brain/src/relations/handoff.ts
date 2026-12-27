@@ -209,7 +209,7 @@ export interface PartnerWitness {
 /** The count of an item the partner's record shows beyond my credit (0 when it holds no such trade). */
 const shownOf = (witness: PartnerWitness | undefined, item: string): number => witness?.unclaimed()?.find((r) => r.item === item)?.count ?? 0;
 
-/** The partner could not be reached at its height: a partner of this brain is told once, and walks down to me in its wait. */
+/** No toss gets to the partner where it stands (its height, a wall between): a partner of this brain is told once, and walks to me in its wait. */
 export function tellUnreachable(result: SkillResult, witness: PartnerWitness | undefined): void {
   if (result.status === "failed" && result.reason === "recipient_unreachable") witness?.cannotReach();
 }

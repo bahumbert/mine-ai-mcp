@@ -255,6 +255,21 @@ dropTest("a player who steps beside the recipient during the still wait sends th
   assert.equal(walks, 1);
 });
 
+dropTest("a player who steps up behind the recipient while the giver turns: the toss is aimed again, short of that player's reach", async ({ clock, run }) => {
+  const { bot } = dropBot({ carried, players: { ...recipientAt(1.9), Ayla: { id: AYLA, position: { x: 20, y: 64, z: 20 } } }, position: giverAt }, clock);
+  const lookAt = bot.lookAt.bind(bot);
+  let looks = 0;
+  bot.lookAt = async (point, force) => {
+    looks += 1;
+    await lookAt(point, force);
+    bot.entities[AYLA]!.position.set(2.8, 64, 0);
+  };
+  const { rest } = await run(approachPlayer(bot, "Dev", deps({ navigate: noWayUp }), {}));
+  assert.equal(looks, 2, "turned to the full toss, then to the short one");
+  // At the recipient's feet the item rests at x 1.33, 1.47 from Ayla; thrown short at x 0.8, 2.0 from her.
+  assert.ok(Math.abs(rest.x - 0.8) < 0.01, `rests at x ${rest.x}`);
+});
+
 dropTest("a spectator beside the recipient takes nothing: the giver tosses from where it stands", async ({ clock, run }) => {
   const { bot } = dropBot({ carried, players: crowded, position: giverAt }, clock);
   bot.players.Ayla!.gamemode = 3;

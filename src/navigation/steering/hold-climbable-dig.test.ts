@@ -31,7 +31,7 @@ function hanging(ticksPerSecond: number, name: "vine" | "ladder" = "vine", cells
 const hold = (bot: ReturnType<typeof hanging>["bot"], signal?: AbortSignal, set?: Parameters<typeof holdDigStance>[2]) =>
   holdDigStance(bot, signal, set, liveBlockReader(bot));
 
-const writes =(bot: ReturnType<typeof hanging>["bot"]) => {
+const writes = (bot: ReturnType<typeof hanging>["bot"]) => {
   const seen: [string, boolean][] = [];
   return { seen, set: (control: Parameters<typeof bot.setControlState>[0], state: boolean) => {
     seen.push([control, state]);

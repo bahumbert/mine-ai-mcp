@@ -168,7 +168,7 @@ for (const preparation of ["equip", "hold", "landing", "look", "centring", "corn
     if (preparation === "equip") run.port.equip = async () => { loseSupport(); };
     if (preparation === "hold") {
       const hold = run.port.holdDigStance;
-      run.port.holdDigStance =(...args) => { loseSupport(); return hold(...args); };
+      run.port.holdDigStance = (...args) => { loseSupport(); return hold(...args); };
     }
     if (preparation === "landing") run.port.landOnStanceFloor = async () => { loseSupport(); return true; };
     if (preparation === "look") run.port.lookAt = async () => { loseSupport(); };

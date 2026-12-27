@@ -1,7 +1,7 @@
 import { waterableLanding } from "../world/water-landing.js";
 import { admissible, fallDamage } from "../../world/fall-damage.js";
 import {
-  hangsOnClimbable,holdsCentredBody, isClimbable, isDry, isFalling,isHeadPassable, isLiquid, isPanelTop, isPassable, isSafeSupport,
+  hangsOnClimbable, holdsCentredBody, isClimbable, isDry, isFalling, isHeadPassable, isLiquid, isPanelTop, isPassable, isSafeSupport,
   isSolid, isStandableTop, isWater, standsFree, stopsCentredBody,
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";

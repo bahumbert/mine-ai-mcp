@@ -4,7 +4,7 @@ import { MemoryWorld } from "./memory-world.js";
 import minecraftData from "minecraft-data";
 import { blockClass, liveBlockReader, observeMineflayerBlock } from "../mineflayer/world.js";
 import { offsetBlocks } from "../../world/block-offset.js";
-import { describeBlockGeometry, hangsOnClimbable, heldByBlockAt, isSafeSupport,knockbackCorridorHazard, observationBits, standsOnDryGround, standsOnDryGroundThroughDoors } from "./block-geometry.js";
+import { describeBlockGeometry, hangsOnClimbable, heldByBlockAt, isSafeSupport, knockbackCorridorHazard, observationBits, standsOnDryGround, standsOnDryGroundThroughDoors } from "./block-geometry.js";
 import { collisionBoxesAt } from "./world.js";
 import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { loadNamedBlock } from "../../test-support/layered-world.js";
