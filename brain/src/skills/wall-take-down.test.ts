@@ -10,7 +10,7 @@ import { cellsIn, DIM, EAST_WALL, HOME, HOST, plotRow, SELF, VILLAGE, wallUp } f
 import { type Column, range } from "../village/wall-line.ts";
 import { wallSite } from "../village/wall-read.ts";
 // These hold the outcome alone: the next part each answer names is held by wall-next-step.test.ts.
-import { at, buildCalls, carry, done, next, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
+import { at, buildCalls, carry, done, next, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, walledWorld, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 
 const OLD = "old 10,-9";
 /** The columns of {@link OLD}: the old east side between the two plots, its first seven. */
@@ -18,24 +18,6 @@ const OLD_COLUMNS: readonly Column[] = range(-9, -3).map((z) => ({ x: 10, z }));
 const takeDown = (stretch = OLD) => wallStep({ stretch, take_down: true });
 /** The cells of every column of the old side, as {@link cellsIn} notes them. */
 const noteAll = (w: World, columns: readonly Column[] = EAST_WALL): void => { addBuiltCells(w.reader, cellsIn(columns)); };
-
-/**
- * The new wall built: the line walled 2 high but the columns of `open`, a gate on each side of the old wall, and the old
- * east side standing, noted as the bot's own unless `note` is false.
- */
-function walledWorld(open: readonly Column[] = [], extra: Parameters<typeof village>[0] = {}, note = true): World {
-  const w = village(extra);
-  const site = wallSite({ source: w.runtime, self: SELF, dimension: DIM, at: HOME.door, home: HOME, areas: VILLAGE, claims: [], lightBlock: "torch" })!;
-  const left = new Set(open.map((column) => `${column.x},${column.z}`));
-  wallUp(w.runtime, site.line.filter((column) => !left.has(`${column.x},${column.z}`)));
-  for (const gate of [{ x: 0, z: -10 }, { x: 11, z: -10 }]) {
-    set(w.runtime, gate, 64, "oak_fence_gate");
-    set(w.runtime, gate, 65, "air");
-  }
-  wallUp(w.runtime, EAST_WALL);
-  if (note) noteAll(w);
-  return w;
-}
 
 /** Cobblestone cells the dig calls named, as "x,y,z". */
 const dug = (w: World): string[] => buildCalls(w.runtime).flatMap((call) => call.blocks).map((block) => `${block.x},${block.y},${block.z}`).sort();

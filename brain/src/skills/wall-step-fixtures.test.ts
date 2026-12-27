@@ -8,9 +8,9 @@ import type { FakeRuntime } from "../testing.ts";
 import { VillageBoard } from "../village/board.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, type WallReader } from "../village/wall-watch.ts";
-import { DIM, HOME, SELF, VILLAGE, world } from "../village/wall-fixtures.test.ts";
+import { cellsIn, DIM, EAST_WALL, HOME, SELF, VILLAGE, wallUp, world } from "../village/wall-fixtures.test.ts";
 import type { Column } from "../village/wall-line.ts";
-import { markWallStale, newWallMemo, readWall, type WallContext, type WallFacts, type WallMemo } from "../village/wall-read.ts";
+import { markWallStale, newWallMemo, readWall, type WallContext, type WallFacts, type WallMemo, wallSite } from "../village/wall-read.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 export interface World {
@@ -86,6 +86,36 @@ export const run = (w: World, step: Step): Promise<SkillResult> => runStep(step,
 export const next = (w: World, step: Step): Promise<SkillResult> => runOutcome({ ...w, context: { ...w.context, signal: new AbortController().signal } }, step);
 
 export type BuildCall = { blocks: { x: number; y: number; z: number; block_name: string; facing?: string }[]; remove_wrong_blocks: boolean; village_wall?: boolean };
+
+/** The whole wall of {@link VILLAGE} as the step and the watch read it. */
+const siteOf = (w: World) => wallSite({ source: w.runtime, self: SELF, dimension: DIM, at: HOME.door, home: HOME, areas: VILLAGE, claims: [], lightBlock: "torch" })!;
+
+/**
+ * The new wall built: the line walled 2 high but the columns of `open`, a gate on each side of the old wall, and the old
+ * east side standing, noted as the bot's own unless `note` is false.
+ */
+export function walledWorld(open: readonly Column[] = [], extra: Parameters<typeof village>[0] = {}, note = true): World {
+  const w = village(extra);
+  const left = new Set(open.map((column) => `${column.x},${column.z}`));
+  wallUp(w.runtime, siteOf(w).line.filter((column) => !left.has(`${column.x},${column.z}`)));
+  for (const gate of [{ x: 0, z: -10 }, { x: 11, z: -10 }]) {
+    set(w.runtime, gate, 64, "oak_fence_gate");
+    set(w.runtime, gate, 65, "air");
+  }
+  wallUp(w.runtime, EAST_WALL);
+  if (note) addBuiltCells(w.reader, cellsIn(EAST_WALL));
+  return w;
+}
+
+/**
+ * The bot's own wall: the home's three sides (the line's columns x 9 and less) and the old east wall, 2 high, every cell
+ * noted as the bot's. Its cut gate is `gate north 0,-10`.
+ */
+export function ownWall(w: World): void {
+  const columns = [...siteOf(w).line.filter((column) => column.x <= 9), ...EAST_WALL];
+  wallUp(w.runtime, columns);
+  addBuiltCells(w.reader, cellsIn(columns));
+}
 
 /** The `build_structure` calls sent, each of them a wall call. */
 export function buildCalls(runtime: FakeRuntime): BuildCall[] {

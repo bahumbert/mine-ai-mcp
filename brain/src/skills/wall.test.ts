@@ -12,7 +12,7 @@ import { cellsIn, DIM, EAST_WALL, HOME, HOME_ROW, SELF, VILLAGE, wallUp } from "
 import { columnKey, type Column, stretches } from "../village/wall-line.ts";
 import { wallSite } from "../village/wall-read.ts";
 // These hold the outcome alone: the next part each answer names is held by wall-next-step.test.ts.
-import { at, buildCalls, carry, done, next, notedAt, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
+import { at, buildCalls, carry, done, next, notedAt, ownWall, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 
 /** The village of {@link VILLAGE}: the line runs x -10..31, z -10..10; on flat ground its one new gate is at 0,-10. */
 const GATE = "gate north 0,-10";
@@ -709,19 +709,6 @@ test("after the step that closed the wall, a go_to past it is sent and ends, wit
   assert.equal(w.runtime.submitted.at(-1)!.tool, "navigate");
   assert.equal(buildCalls(w.runtime).length, builds);
 });
-
-/** The home's three sides of the line: its columns x 9 and less. */
-function homeSides(w: World): Column[] {
-  const site = wallSite({ source: w.runtime, self: SELF, dimension: DIM, at: HOME.door, home: HOME, areas: VILLAGE, claims: [], lightBlock: "torch" })!;
-  return site.line.filter((column) => column.x <= 9);
-}
-
-/** The bot's own wall: the home's three sides and the old east wall, 2 high, every cell noted as the bot's. Its cut gate is {@link GATE}. */
-function ownWall(w: World): void {
-  const columns = [...homeSides(w), ...EAST_WALL];
-  wallUp(w.runtime, columns);
-  addBuiltCells(w.reader, cellsIn(columns));
-}
 
 /** A standing gate on the member's side of the line. */
 const MEMBER_GATE: Column = { x: 11, z: -10 };
