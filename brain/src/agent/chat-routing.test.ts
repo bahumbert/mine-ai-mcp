@@ -2176,6 +2176,25 @@ test("rolled no: a help yes on a line held as for someone else is applied as a n
   await handled(clock, bot, theoWhisper());
   assert.equal(bot.chat.requests.length, 1, "held as it reads, never sent back");
   assert.deepEqual([bot.stack, bot.runtime.said, declines(journal)], [[], [], ["n1"]]);
+  assert.deepEqual(refusals(bot.events), [{ kind: "ask_refused", speaker: "Theo", ask: "help", why: "rolled", by: "code" }]);
+}));
+
+test("rolled no: a help yes sent twice is journaled as a rolled no by code", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board, "Ayla", ROLLED_NO);
+  post(board, "n1", ["Ayla", "Vex"]);
+  bot.chat.reply(helpReply("yes"), helpReply("yes"));
+  await handled(clock, bot, theoWhisper());
+  assert.deepEqual(refusals(bot.events), [{ kind: "ask_refused", speaker: "Theo", ask: "help", why: "rolled", by: "code" }]);
+}));
+
+test("rolled no: a help no the roll turns Theo down for is journaled as a rolled no by the model", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board, "Ayla", ROLLED_NO);
+  post(board, "n1", ["Ayla", "Vex"]);
+  bot.chat.reply(helpReply("no"));
+  await handled(clock, bot, theoWhisper());
+  assert.deepEqual(refusals(bot.events), [{ kind: "ask_refused", speaker: "Theo", ask: "help", why: "rolled", by: "model" }]);
 }));
 
 for (const [route, extra] of [["talk", {}], ["act", { route: "act", request: "give Theo 3 bread", starts_now: true }]] as const) {
@@ -2232,6 +2251,15 @@ test("an ask barred for a stranger is journaled as a stranger no by code, and no
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
   await clock.advance(5_000);
   assert.deepEqual(refusals(events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: "stranger", by: "code" }]);
+}));
+
+test("the owner's own no to an ask is not journaled as a refused ask: it has no code cause", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, events } = chestOwner(scope);
+  chat.reply(lendReply("no"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
+  await clock.advance(5_000);
+  assert.deepEqual(refusals(events), []);
 }));
 
 test("an asker in authority is never rolled: its lend yes stands though the roll would say no", onClock(async (clock, scope) => {
