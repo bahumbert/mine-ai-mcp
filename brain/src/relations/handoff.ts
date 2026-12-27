@@ -320,18 +320,26 @@ async function walkOrChest(context: SkillContext, partner: string, witness: Part
 /** A give that did not go through: the stop that came while it finished is honoured now that the credit is written (no try counted). */
 const unlessStopped = (context: SkillContext, result: HandoffResult): HandoffResult => (context.signal.aborted ? { status: "stopped" } : result);
 
-async function giveMySide(context: SkillContext, partner: string, items: readonly ItemCount[], finishing: AbortSignal, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<HandoffResult> {
-  // From a toss to its credit (the drop under a situation's stop, the pick-back, the wait for their record) a stop waits: nothing is given twice.
-  const toss: SkillContext = { ...context, signal: finishing };
-  const dropSignal = dropCut(context.signal, finishing);
-  // First what a deposit the server never answered did: until that is known nothing is given, or it could be given twice.
+/**
+ * What is still to give before a retake fetches or tosses, or how the give ends with nothing more to do: first what a
+ * deposit the server never answered did (until that is known nothing is given, or it could be given twice), then what the
+ * partner's record shows received since the last give ended.
+ */
+async function dueNow(context: SkillContext, partner: string, items: readonly ItemCount[], witness: PartnerWitness | undefined, credit: TakenCredit | undefined): Promise<ItemCount[] | HandoffResult> {
   const earlier = witness?.chest === undefined ? [] : await countUnanswered(context, partner, witness.chest, credit);
   if (earlier === null) return stillUnanswered(partner);
   const due = less(items, ({ item }) => earlier.find((entry) => entry.item === item)?.count ?? 0);
   if (due.length === 0) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest (the server confirms it now)` };
-  // Before a retake fetches or tosses: what the partner's record shows received since the last give ended is not given twice.
   const left = claimShown(due, witness, credit);
-  if (left.length === 0) return { status: "done", detail: `gave ${sideText(items)} to ${partner} (their record shows it received)` };
+  return left.length === 0 ? { status: "done", detail: `gave ${sideText(items)} to ${partner} (their record shows it received)` } : left;
+}
+
+async function giveMySide(context: SkillContext, partner: string, items: readonly ItemCount[], finishing: AbortSignal, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<HandoffResult> {
+  // From a toss to its credit (the drop under a situation's stop, the pick-back, the wait for their record) a stop waits: nothing is given twice.
+  const toss: SkillContext = { ...context, signal: finishing };
+  const dropSignal = dropCut(context.signal, finishing);
+  const left = await dueNow(context, partner, items, witness, credit);
+  if (!Array.isArray(left)) return left;
   const short = await shortOf(context, partner, left);
   if (short.length > 0) {
     // Not before the first look: a give that is not short never fetches. Once only, and only while the trade is open.
