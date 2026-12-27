@@ -109,7 +109,7 @@ for (const rate of [20, 10]) test(`a flight the clock ended gets one second flig
   await using f = await scene(rate, { moveOnSecond: true });
   await firstFlightSpent(f);
   assert.equal(answeredEvadeKind(f.bot, f.policy, f.driver), "flight_ran_out");
-  assert.equal(answeredResponses(f.bot, f.policy, f.driver).has("evade_second"), false, "the second flight is still open at A");
+  assert.equal(answeredResponses(f.bot, f.policy, f.driver, [ZOMBIE]).has("evade_second"), false, "the second flight is still open at A");
 
   await f.until("the second flight is admitted and runs", () => f.routes.count === 2);
   assert.match(f.reasons.at(-1) ?? "", /second_flight: the first flight ran out of time; one more before contact defence/);
