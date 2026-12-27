@@ -80,7 +80,7 @@ export function conversationBlock(facts: ConversationFacts): string {
   if (facts.iAmOpener && facts.planned !== null) {
     lines.push(`- As its opener, you meant it to be ${facts.planned} (${PLANNED_LINES[facts.planned].join("-")} lines in all).`);
   }
-  lines.push(facts.bothPaid ? `- Both paid, nothing left to bring: say goodbye, set close true.` : facts.sayGoodbye
+  lines.push(facts.sayGoodbye
     ? `- It has gone on long enough: say goodbye now and set close true.`
     : `- You may end it when it has run its course: give your goodbye in say and set close true.`);
   for (const talk of facts.lastGists) lines.push(`- Last time with ${talk.with.join(", ")}: ${describeTalk(talk)}.`);

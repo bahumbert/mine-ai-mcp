@@ -9,7 +9,6 @@ import { AgentRelations } from "../relations/agent-relations.ts";
 import { describeLacks, describeShort } from "../relations/chat-trade.ts";
 import type { Handoff } from "../relations/handoff.ts";
 import { ToldPlaces, type PlaceHold } from "../relations/places.ts";
-import type { TradeEnd } from "../relations/views.ts";
 import type { Position } from "../runtime-client.ts";
 import { isListedAgent } from "../words-carry.ts";
 import type { AgentOptions } from "./agent-options.ts";
@@ -86,9 +85,9 @@ function tradeOn(host: TalkSetupHost, relations: AgentRelations, name: string): 
   return relations.tradeOpenWith(name) !== null || host.openOrdersOf(name) > 0;
 }
 
-/** How the trade with the bot `partner` is over since the wall time `sinceWallMs`, nothing left open; null else. A player is not told a goodbye for a trade. */
-function tradeOver(host: TalkSetupHost, relations: AgentRelations, partner: string, sinceWallMs: number): TradeEnd | null {
-  return relations.reachesAnyDistance(partner) && !tradeOn(host, relations, partner) ? relations.trades.endedSince(partner, sinceWallMs) : null;
+/** Whether the trade with the bot `partner` is over since the wall time `sinceWallMs`, nothing left open. A player is not told a goodbye for a trade. */
+function tradeOver(host: TalkSetupHost, relations: AgentRelations, partner: string, sinceWallMs: number): boolean {
+  return relations.reachesAnyDistance(partner) && relations.trades.endedSince(partner, sinceWallMs) && !tradeOn(host, relations, partner);
 }
 
 /** Its conversations (spec 2026-10-18-conversations-design); null when the brain runs without them. */

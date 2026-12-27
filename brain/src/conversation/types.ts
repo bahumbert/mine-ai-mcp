@@ -3,7 +3,6 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { Memory } from "../memory.ts";
 import type { ChatLine, GistPartner, Mind, OpeningInput } from "../mind.ts";
 import type { Persona } from "../persona.ts";
-import type { TradeEnd } from "../relations/views.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { ConversationBudget } from "./budget.ts";
 import type { EndReason } from "./state.ts";
@@ -63,8 +62,8 @@ export interface ControllerDeps {
   readonly waitingFrom?: (name: string) => boolean;
   /** Whether a proposal of that name to her is open and a chat call with them would show it; absent: none is. */
   readonly offerWaitsFrom?: (name: string) => boolean;
-  /** How the trade with that bot is over when it ended at or after `sinceWallMs` with nothing left to do between them; null else; absent: none is. */
-  readonly tradeOver?: (partner: string, sinceWallMs: number) => TradeEnd | null;
+  /** Whether the trade with that bot ended at or after `sinceWallMs` with nothing left to do between them; absent: none is. */
+  readonly tradeOver?: (partner: string, sinceWallMs: number) => boolean;
   /** Whether a trade, an offer or an order stands open between her and that name; absent: none does. */
   readonly tradeOn?: (name: string) => boolean;
   /** Absent: the feature is off, the gist and the opening are as before. */

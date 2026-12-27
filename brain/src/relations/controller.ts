@@ -29,7 +29,7 @@ import { heldWindow } from "./record.ts";
 import { recordTrade, savePause, settleOpenTrades, syncPauses } from "./trade-writes.ts";
 import { agreesToOffer, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameDealTerms, sameTerms, tradeOfAsk } from "./trade.ts";
 import { type Clocks, type GiveProgress, type ItemCount, MINUTE_MS, type Trade } from "./types.ts";
-import { awaitsTheirSide, collectViewOf, creditedTo, creditHostOf, endedSince, leftToGive, outsideGiveTarget, owedBy, owedTo, payBackLeftMs, type TradeEnd, type TradeEventName } from "./views.ts";
+import { awaitsTheirSide, collectViewOf, creditedTo, creditHostOf, endedSince, leftToGive, outsideGiveTarget, owedBy, owedTo, payBackLeftMs, type TradeEventName } from "./views.ts";
 
 export type { TradeControllerDeps } from "./controller-deps.ts";
 
@@ -549,8 +549,8 @@ export class TradeController implements BoardPeer {
     return tradeOfAsk(this.deps.book.trades(), (t) => same(t.partner, partner) && t.createdAt >= since);
   }
 
-  /** How an agreed trade with `partner`, the last to end, is over when it did so at or after `wallMs` with nothing left to hand over either way (`views.ts`); null else. */
-  endedSince(partner: string, wallMs: number): TradeEnd | null { return endedSince(this.host, partner, wallMs); }
+  /** Whether an agreed trade with `partner`, the last to end, did so at or after `wallMs` with nothing left to hand over either way (`views.ts`). */
+  endedSince(partner: string, wallMs: number): boolean { return endedSince(this.host, partner, wallMs); }
 
   /** My open trade with the partner that something of mine rides on, if any (a player's gift still to come is none). */
   openWith(partner: string): Trade | undefined { return this.gifts.openTradeWith(partner); }

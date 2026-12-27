@@ -17,13 +17,6 @@ test("at the cap the block says goodbye now", () => {
   assert.match(conversationBlock(facts({ sayGoodbye: true })), /say goodbye now/u);
 });
 
-test("after a trade both paid, the goodbye line says so and is no longer than the cap's", () => {
-  const goodbyeLine = (paid: boolean): string =>
-    conversationBlock(facts({ sayGoodbye: true, ...(paid && { bothPaid: true }) })).split("\n").find((line) => line.includes("say goodbye")) ?? "";
-  assert.equal(goodbyeLine(true), "- Both paid, nothing left to bring: say goodbye, set close true.");
-  assert.ok(goodbyeLine(true).length <= goodbyeLine(false).length);
-});
-
 test("someone who did not open it has no planned length", () => {
   const block = conversationBlock(facts({ iAmOpener: false, planned: null, topic: "", opener: "Theo" }));
   assert.doesNotMatch(block, /you meant/u);
