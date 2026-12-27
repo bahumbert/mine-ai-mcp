@@ -11,7 +11,7 @@ import type { BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { findPlayer, GO_TO_RANGE, navigateInput } from "../skills/positions.ts";
 import { houseClaims } from "../village/land.ts";
-import { grantKey, grantsLeft, lookAnswer, neededOf, stockOfPlaces, type HeldStock } from "./chest-stock.ts";
+import { asBack, grantKey, grantsLeft, lookAnswer, neededOf, stockOfPlaces, type HeldStock } from "./chest-stock.ts";
 import { CHEST_FETCH_RANGE } from "./limits.ts";
 
 type Claim = ChestFacts["boxes"][number];
@@ -275,14 +275,15 @@ export async function claimStock(context: SkillContext, loans: ReadonlyMap<strin
   const notes: string[] = [];
   for (const [owner, loan] of loans) {
     if (loan.ask.player !== true) continue;
-    const have = (item: string) => [...stock, ...rows].filter((row) => row.item === item && row.distance <= CHEST_FETCH_RANGE).reduce((sum, row) => sum + row.count, 0);
+    // Goods asked back are looked for whatever its own chests hold: they are what the ask was for.
+    const have = (item: string) => loan.ask.back === true ? 0 : [...stock, ...rows].filter((row) => row.item === item && row.distance <= CHEST_FETCH_RANGE).reduce((sum, row) => sum + row.count, 0);
     const lent = leftToTake(loan);
     const short = [...neededOf(items)].map(([item, count]) => ({ item, count: Math.min(count - have(item), lent.find((entry) => entry.item === item)?.count ?? 0) })).filter(({ count }) => count > 0);
     if (short.length === 0) continue;
     const seen: Seen = { places: [], doubles: [], notes, looked: 0 };
     const cut = await borrow({ context, loan, short }, seen);
     if (cut !== null) return { rows, notes, cut };
-    rows.push(...stockOfPlaces(owner, seen.places, items.map(({ item }) => item), near, (await grantsLeft(context.runtime, context.self ?? "", [owner]))));
+    rows.push(...asBack(loan, stockOfPlaces(owner, seen.places, items.map(({ item }) => item), near, (await grantsLeft(context.runtime, context.self ?? "", [owner])))));
   }
   return { rows, notes };
 }

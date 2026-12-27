@@ -133,6 +133,30 @@ test("a chest of its own that holds what is asked is enough: no walk to the play
   assert.deepEqual(opened(world.runtime), [["withdraw", 2, 0]]);
 });
 
+/** A chest of its own, farther from where the bot starts than Theo's house chest, holding `bread`; the known-stock read answers it. */
+const OWN = { x: 60, y: 64, z: 0 };
+function besideOwnChest(bread: number) {
+  const world = claimWorld([{ at: IN_HOUSE, holds: { bread: 5 } }, { at: OWN, holds: { bread } }]);
+  granted(world.runtime, { bread: 3 });
+  const read = world.runtime.queryBotData;
+  world.runtime.queryBotData = async (sql) => sql.includes("observed_container_items") ? [[OWN.x, OWN.y, OWN.z, "chest", "bread", bread]] : read(sql);
+  return { world, board: playerLeave("Tester", [{ item: "bread", count: 3 }]) };
+}
+
+test("its own chest comes before a nearer lent one: the lent one gives only the rest", async () => {
+  const { world, board } = besideOwnChest(1);
+  await get(world, board, 3);
+  assert.deepEqual(opened(world.runtime).filter(([operation]) => operation === "withdraw"), [["withdraw", OWN.x, 0], ["withdraw", IN_HOUSE.x, 0]]);
+  assert.deepEqual(withdrawn(world), [1, 2]);
+});
+
+test("goods it asked back are looked for and taken though its own chest covers the count", async () => {
+  const { world, board } = besideOwnChest(8);
+  board.ask("Theo", "Tester")!.back = true;
+  await get(world, board, 3);
+  assert.deepEqual(opened(world.runtime).filter(([operation]) => operation === "withdraw"), [["withdraw", IN_HOUSE.x, 0]]);
+});
+
 /** Each way the claim gives nothing: what is said, and the next action from there. */
 const NOTHING: readonly { title: string; arrange: (world: ClaimWorld) => void; said: RegExp; walks: boolean }[] = [
   { title: "no claim of theirs is known", arrange: (world) => { world.claims = []; }, said: /you know no claim of "Theo" here: their chests cannot be found; do without their chests/u, walks: false },

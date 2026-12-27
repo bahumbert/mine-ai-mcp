@@ -224,6 +224,14 @@ test("chestsHolding ends after one full page of usable rows: 70 of this bot's ch
   assert.equal(asked.filter((sql) => sql.includes("observed_container_items")).length, 1, "a page of 64 usable rows ends the read");
 });
 
+test("nextChestStop: goods asked back come first, then own chests, then lent ones, also when a lent one is nearer", () => {
+  const lent = { ...held(5, "bread", 3, 5), owner: "Ayla" };
+  const own = held(30, "bread", 3, 30);
+  const back = { ...held(500, "bread", 3, 500), owner: "Bo", back: true as const };
+  const first = (stock: readonly HeldStock[]) => nextChestStop([{ item: "bread", count: 3 }], stock, CHEST_FETCH_RANGE, new Map([[grantKey("Ayla", "bread"), 3], [grantKey("Bo", "bread"), 3]]))?.x;
+  assert.deepEqual([first([lent, own]), first([lent, own, back]), first([lent])], [30, 500, 5]);
+});
+
 test("chestsHolding: a failed claims read leaves today's stock rows", async () => {
   const runtime = new FakeRuntime();
   runtime.queryBotData = async (sql) => {

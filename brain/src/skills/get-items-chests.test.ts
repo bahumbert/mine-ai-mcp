@@ -620,10 +620,10 @@ test("a partial withdraw the runtime cuts short with a kept code says what it to
 // What a take leaves for the lender and the loan (plan 2026-12-23-collab-s2a-chests Task 11b). `lentBy` asks for 8 bread.
 
 /** A board lending the chest at 100 and a bot with a grant of 3 bread; `step` fetches `count` bread. */
-function borrower(rows: readonly Row[] = []) {
+function borrower(rows: readonly Row[] = [], places: readonly ChestPlace[] = [place(100, 74)]) {
   const runtime = chestRuntime(rows);
   runtime.chestGrantRows = [GRANT("bread", 3)];
-  const board = lentBy([place(100, 74)]);
+  const board = lentBy(places);
   const step = (count: number, signal?: AbortSignal) => runStep(GET_ITEM("bread", count), contextFor(runtime, { self: "Tester", chestBoard: board, ...(signal !== undefined && { signal }) }));
   const left = () => leftToTake(board.loansTo("Tester")[0]!);
   return { runtime, board, step, left };
@@ -688,19 +688,20 @@ test("an over-grant (5 bread gained on a grant of 3) charges the loan the 3 aske
 });
 
 // What the code does now, no spec decides it: in a hand-off what came out is the withdraw's own answer, else the chest as seen before and after, never the bag.
-test("in a hand-off, a withdraw the reflex cut at a lent chest it holds no contents of, 2 bread in the bag by then: no took clause for it, the loan charged nothing, no stock told, the trades told nothing came out, and the next chest asked for all 8 (the join of main's withdraw beside trades and the collaboration track's lent chest)", async () => {
-  const { runtime, board, left } = borrower([[200, 64, 0, "chest", "bread", 74]]);
+test("in a hand-off, a withdraw the reflex cut at a lent chest it holds no contents of, 2 bread in the bag by then: no took clause for it, the loan charged nothing, no stock told, the trades told nothing came out, and the next lent chest asked for all the grant allows (the join of main's withdraw beside trades and the collaboration track's lent chest)", async () => {
+  const { runtime, board, left } = borrower([], [place(100, 74), place(200, 74)]);
   // The look into the lent chest answers; the withdraw after it is the one cut.
   const cut = { error: "Cancelled: the survival reflex took the body.", status: "cancelled", effect: () => runtime.addItem("bread", 2) } as const;
   runtime.succeedNext.use_container = { result: {}, effect: () => { runtime.failNext.use_container = cut; } };
   const stock: { item: string; count: number }[] = [];
   const brought: (readonly { item: string; count: number }[])[] = [];
-  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: board, tookStock: (items) => stock.push(...items), takingOut: () => (came) => { brought.push(came); } }));
-  assert.deepEqual(calls(runtime, "use_container").filter((input) => input.operation === "withdraw").map((input) => [input.x, input.items]), [[100, [{ item_name: "bread", count: 3 }]], [200, [{ item_name: "bread", count: 8 }]]]);
-  assert.match(detailOf(result), /^took 8 bread from the chest at x=200 y=64 z=0; /u);
+  const result = await runStep(GET_ITEM("bread", 3), contextFor(runtime, { self: "Tester", chestBoard: board, tookStock: (items) => stock.push(...items), takingOut: () => (came) => { brought.push(came); } }));
+  assert.deepEqual(calls(runtime, "use_container").filter((input) => input.operation === "withdraw").map((input) => [input.x, input.items]), [[100, [{ item_name: "bread", count: 3 }]], [200, [{ item_name: "bread", count: 3 }]]]);
+  assert.match(detailOf(result), /^took 3 bread from the chest at x=200 y=64 z=0 lent by "Ayla"; /u);
   assert.doesNotMatch(detailOf(result), /x=100/u);
-  assert.deepEqual(left(), [{ item: "bread", count: 8 }]);
-  assert.deepEqual([stock, brought], [[], [[], [{ item: "bread", count: 8 }]]]);
+  // Only what the second chest gave is counted: the cut stop charged the loan nothing.
+  assert.deepEqual(left(), [{ item: "bread", count: 5 }]);
+  assert.deepEqual([stock, brought], [[{ item: "bread", count: 3 }], [[], [{ item: "bread", count: 3 }]]]);
 });
 
 test("a withdraw that gave nothing (the chest is out, or the count is unknown) hands no report and counts nothing", async () => {
@@ -714,7 +715,7 @@ test("a withdraw that gave nothing (the chest is out, or the count is unknown) h
 });
 
 test("a lent take followed by a stop that throws is still counted and reported", async () => {
-  const { runtime, board, step, left } = borrower([[200, 64, 0, "chest", "bread", 74]]);
+  const { runtime, board, step, left } = borrower([], [place(100, 2), place(200, 74)]);
   const withdraw = runtime.succeedEffects.use_container!;
   let sent = 0;
   runtime.succeedEffects.use_container = (input) => {
@@ -723,8 +724,8 @@ test("a lent take followed by a stop that throws is still counted and reported",
     withdraw(input);
   };
   await step(8).catch(() => undefined);
-  assert.equal(sent, 2, "the second stop, the bot's own chest, was tried");
-  assert.deepEqual(left(), [{ item: "bread", count: 5 }]);
+  assert.equal(sent, 2, "the second stop, the other lent chest, was tried");
+  assert.deepEqual(left(), [{ item: "bread", count: 6 }]);
   assert.deepEqual(board.takeReports("Ayla"), [reportOf(100)]);
 });
 
