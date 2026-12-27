@@ -311,6 +311,8 @@ export type SkillResult =
     readonly sendAgain?: true;
     /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
     readonly unconfirmed?: true;
+    /** A talk the partner left unanswered because a village vote holds its answer: no miss and no refusal of theirs. */
+    readonly voteWait?: true;
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
     readonly site?: string;
     readonly light?: LightOutcome;

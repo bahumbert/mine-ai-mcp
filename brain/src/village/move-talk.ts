@@ -15,7 +15,7 @@ import { villageMembers } from "./land.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
 import type { VoteAsker } from "./vote-asker.ts";
 import { acceptRefusal, defaultMover, type VillageFacts, type VillageOffer } from "./offer.ts";
-import { acceptHint, inviteRefusedText, PROPOSABLE_LINE, villageFactsText, voteClashText, votesFirstFact } from "./prompts.ts";
+import { acceptHint, invitationPutText, inviteRefusedText, noAnswerYetText, proposalPutText, PROPOSABLE_LINE, villageFactsText, voteClashText, votesFirstFact } from "./prompts.ts";
 import { needsVote } from "./vote.ts";
 
 /** What a line being sent says about the move: the words to say (none when it is not sent) and whether it goes by whisper. */
@@ -206,6 +206,18 @@ export class MoveTalk {
   /** The bot among `names` this one's village still votes on inviting: nothing of this bot's is said to it meanwhile. */
   underVote(names: readonly string[]): string | undefined {
     return names.find((name) => this.host.invites.openOn(name) !== undefined);
+  }
+
+  /**
+   * The fact to tell when `partner`'s silence is a vote's, no answer yet (collaboration S4): a vote on this bot's own
+   * proposal to it is open, or its village votes on inviting this bot, which holds its lines. Null when no vote does.
+   */
+  silentByVote(partner: string): string | null {
+    const { board, self } = this.host.deps;
+    if (this.host.invites.openOn(partner) !== undefined) return invitationPutText(partner);
+    if (this.host.joins.openOn(self, partner) !== undefined) return proposalPutText(partner);
+    const theirs = board.votes.openVoteOf(partner);
+    return theirs?.kind === "invite" && sameOwner(theirs.candidate, self) ? noAnswerYetText(partner) : null;
   }
 
   /** A propose or a cancel, applied when the line is sent: an empty line was told to nobody, so neither applies. */

@@ -71,7 +71,7 @@ export interface ControllerDeps {
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;
   /** Absent: no village move is proposed in an opening (move-in plan Task 5f). */
-  readonly village?: Pick<MoveTalk, "chatInput" | "speaking" | "underVote">;
+  readonly village?: Pick<MoveTalk, "chatInput" | "speaking" | "underVote" | "silentByVote">;
 }
 
 export interface OpenFacts {

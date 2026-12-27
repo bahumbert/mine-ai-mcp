@@ -3,6 +3,7 @@ import { namesWord } from "../llm-mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
+import { invitationPutText } from "../village/prompts.ts";
 import { sleepMs } from "../wall-timers.ts";
 import type { ConversationController, OpenFacts } from "./controller.ts";
 import { manhattan } from "./state.ts";
@@ -85,17 +86,29 @@ function beyondTalk(snapshot: BotSnapshot, at: Position | null, talkRange: numbe
 }
 
 /**
+ * Says the fact of a village vote that holds `partner`'s answer, kept once seen: it is read before the talk, as it opens
+ * and at its end, since a short vote closes before the talk does.
+ */
+function voteWatch(talks: ConversationController, partner: string): () => string | null {
+  let seen: string | null = null;
+  return () => (seen = talks.silentByVote(partner) ?? seen);
+}
+
+/**
  * What to report when words carry to `partner` and they said no line since `since`, neither in the talk still on with
  * them nor in one that ended; null otherwise. A talk an order took over before they answered stops the routine: run
  * again, it opens anew. `did_not_come` is trading's miss: no answer counts as one, and as a refusal only the second time.
+ * A silence a village vote explains (`vote`) is no miss: the step is done with that fact (collaboration S4).
  */
-function unanswered(talks: ConversationController, partner: string, since: number): SkillResult | null {
+function unanswered(talks: ConversationController, partner: string, since: number, vote: () => string | null): SkillResult | null {
   if (!talks.wordsCarryTo(partner) || talks.hasSpoken(partner)) return null;
   const end = talks.lastEnd(partner);
   const over = end !== null && end.endedAt >= since ? end : null;
   const stillOn = talks.isMember(partner);
   if (over?.answered === true || (!stillOn && over === null)) return null;
-  return !stillOn && over?.reason === "taken_over" ? { status: "stopped" } : { status: "failed", detail: `${partner} did not answer`, reason: "did_not_come" };
+  if (!stillOn && over?.reason === "taken_over") return { status: "stopped" };
+  const held = vote();
+  return held !== null ? { status: "done", detail: held, voteWait: true } : { status: "failed", detail: `${partner} did not answer`, reason: "did_not_come" };
 }
 
 /** Resolves once no conversation is on, the signal aborts or the monotonic `deadline` passes. */
@@ -138,10 +151,12 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const { runtime, signal, partner, talks, context, openFacts, limits, since } = deps;
   const clock = deps.clock ?? monotonicClock;
   const stopped: SkillResult = { status: "stopped" };
+  const vote = voteWatch(talks, partner);
+  vote();
   // Set aside while it talked and back with the conversation over: it talked, it opens nothing new.
   if (talks.current === null && deps.newTalk !== true) {
-    const silent = unanswered(talks, partner, since);
-    if (silent?.status === "failed") return silent;
+    const silent = unanswered(talks, partner, since, vote);
+    if (silent !== null && silent.status !== "stopped") return silent;
     // A talk an order cut before they answered (`silent` "stopped") was not the one it came for.
     const earlier = silent === null ? talks.lastTalk(partner) : null;
     if (earlier !== null && earlier.endedAt >= since) return talked(earlier, partner);
@@ -151,7 +166,11 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const facts = { ...openFacts, ...(deps.newTalk === true && { takesOver: true as const }) };
   // Their line may open the talk while the model thinks, and the bot's own is then not said: that is the talk it came for
   // (one with them, `holds`: a bot only named in another's talk has been told nothing). A trade errand (`newTalk`) needs its own line said.
-  const opened = async (): Promise<boolean> => (await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs)) || (deps.newTalk !== true && talks.holds(partner));
+  const opened = async (): Promise<boolean> => {
+    const open = (await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs)) || (deps.newTalk !== true && talks.holds(partner));
+    vote(); // the line just said may have opened one
+    return open;
+  };
   const log = deps.log ?? (() => undefined);
   const fromHere = talks.heldFromHere(snapshot, partner, openFacts.intent !== undefined);
   // Out of earshot a call goes out, unless a move can be proposed to them: then they are walked to, so the proposal is
@@ -211,12 +230,13 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     await deps.opened?.(snapshot);
   }
   if (signal.aborted) return stopped;
-  return stayWith(deps, clock, fromHere);
+  return stayWith(deps, clock, fromHere, vote);
 }
 
 /** Stays until the conversation ends, at most its minutes cap: beside the partner, or where it stands (`fromHere`). */
-async function stayWith(deps: SocialiseDeps, clock: Clock, fromHere: boolean): Promise<SkillResult> {
+async function stayWith(deps: SocialiseDeps, clock: Clock, fromHere: boolean, vote: () => string | null): Promise<SkillResult> {
   const { signal, partner, talks, limits, since } = deps;
+  vote(); // an own turn beside them may have opened one
   const minutes = Math.max(1, Math.ceil(limits.maxMinutes));
   const deadline = clock.now() + minutes * 60_000;
   if (!fromHere) {
@@ -226,7 +246,7 @@ async function stayWith(deps: SocialiseDeps, clock: Clock, fromHere: boolean): P
   }
   await untilTalkOver(talks, clock, signal, deadline);
   if (signal.aborted) return { status: "stopped" };
-  const silent = unanswered(talks, partner, since);
+  const silent = unanswered(talks, partner, since, vote);
   if (silent !== null) return silent;
   return reportedTalk(talks, partner, clock, signal);
 }
@@ -283,7 +303,7 @@ function talked(talk: { readonly topic: string; readonly gist: string } | null, 
  */
 function noOpening(talks: ConversationController, partner: string): SkillResult {
   // An invitation put to the village's vote is done, though no talk opened (collaboration S4).
-  if (talks.openPutToVote) return { status: "done", detail: `put inviting ${partner} to a vote of your village` };
+  if (talks.openPutToVote) return { status: "done", detail: invitationPutText(partner) };
   const why = talks.openRefusal;
   return { status: "failed", detail: why === null ? `had nothing to say to ${partner}` : `could not open a talk with ${partner} (${why})`, reason: "no_talk" };
 }
