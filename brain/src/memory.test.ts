@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apartNotesQuery, recallShelter, recallWallBuilt, shelterNotesQuery, staleShelterNotes, staleWallBuiltNotes, wallBuiltNotesQuery } from "./apart-notes.ts";
+import { recallShelter, recallWallBuilt, shelterNotesQuery, staleShelterNotes, staleWallBuiltNotes, wallBuiltNotesQuery, wallCellsQuery } from "./apart-notes.ts";
 import { activityNotesQuery, memoryNote, recall, recallQuery, sameHerdSpot, staleActivityNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
 import { QUERY_BOT_DATA_MAX_RESULT_BYTES } from "../../src/bot-data/query-result.ts";
 import { WALL_BUILT_MAX_CELLS } from "./village/notes.ts";
@@ -103,6 +103,25 @@ test("the help and haul notes come back after a restart as data, the newest of e
   assert.deepEqual(recalled.help, { kind: "help", covered: { woodcutting: "Dirk" } });
   assert.deepEqual(recalled.haul, haul);
   assert.deepEqual([recall([], LIMITS).help, recall([], LIMITS).haul], [null, null]);
+});
+
+// The store cuts a long answer from its end: every house of its own is read, so these notes are ordered before them.
+test("the pending move, its haul, a claim and the village's places are read before any house of its own, more houses than the answer holds included", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const pending = { partner: "Theo", role: "mover" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
+  const single = [
+    memoryNote({ kind: "village", pending, refusedBy: null }),
+    memoryNote({ kind: "haul", oldDoor: { x: 1, y: 64, z: 2 }, carried: [], released: { doors: [], centres: [] } }),
+    memoryNote({ kind: "claim", claim: null }),
+    memoryNote({ kind: "village_places", warehouse: null }),
+  ].map((made) => made.context);
+  const houses = Array.from({ length: 120 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "built", own: true, house: { size: "small", style: "medieval", door: { x: index * 30, y: 64, z: 0 }, facing: "south", materials: {}, dimension: "overworld" } } }).context);
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-23T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of [...single, ...houses]) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all()).map((row) => String(Object.values(row)[1]));
+  assert.deepEqual(rows.slice(0, single.length).sort(), [...single].sort());
 });
 
 const WAREHOUSE = { builder: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 15, y: 63, z: -6 }, max: { x: 27, y: 70, z: 6 }, facing: "south" as const, ready: true, template: "store", stock: [{ item: "oak_planks", count: 3 }], source: "told" as const };
@@ -513,10 +532,11 @@ test("the most wall cells one note holds are read back beside the shelter from t
     const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-25T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
     for (const context of [older.context, memoryNote({ kind: "shelter", hole }).context, newest.context]) insert.run(context);
   });
-  const rows = data.transaction((database) => database.prepare(apartNotesQuery("Ayla")).all()).map((row) => Object.values(row) as (string | number)[]);
-  assert.equal(rows.length, 2, "the newest shelter note and the newest wall note");
-  assert.ok(Buffer.byteLength(JSON.stringify({ columns: ["note_id", "context"], rows, returnedRows: 2, truncated: false }), "utf8") <= QUERY_BOT_DATA_MAX_RESULT_BYTES);
-  assert.deepEqual(recallShelter(rows), hole);
+  const read = (sql: string) => data.transaction((database) => database.prepare(sql).all()).map((row) => Object.values(row) as (string | number)[]);
+  const rows = read(wallCellsQuery("Ayla"));
+  assert.equal(rows.length, 1, "the newest wall note alone");
+  assert.ok(Buffer.byteLength(JSON.stringify({ columns: ["note_id", "context"], rows, returnedRows: 1, truncated: false }), "utf8") <= QUERY_BOT_DATA_MAX_RESULT_BYTES);
+  assert.deepEqual(recallShelter(read(shelterNotesQuery("Ayla"))), hole);
   const byCell = (a: { x: number }, b: { x: number }) => a.x - b.x;
   assert.deepEqual([...recallWallBuilt(rows)].sort(byCell), cells);
   assert.deepEqual(recallWallBuilt([]), []);

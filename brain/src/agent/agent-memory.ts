@@ -486,7 +486,7 @@ export class AgentMemory {
     return withPeerAreas(this.areas, this.options.runtime, snapshot.position);
   }
   /** The areas protected in this world's bot data, so the models know them from the first prompt. */
-  async recallAreas(reads: StartReader = readOnce): Promise<void> {
+  async recallAreas(reads: StartReader): Promise<void> {
     await recallProtectedAreas(reads, this.options.runtime, this.areas, this.options.log);
   }
 

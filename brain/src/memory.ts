@@ -173,7 +173,7 @@ export type Memory =
   | HaulNote
   /** The village wall as the bot last read it; written only when the runs change. Not in KINDS: the monitor reads it (see notes.ts). */
   | WallNote
-  /** The wall cells the bot placed; read back on its own ({@link apartNotesQuery}), not in KINDS (see notes.ts). */
+  /** The wall cells the bot placed; read back on its own ({@link wallCellsQuery}), not in KINDS (see notes.ts). */
   | WallBuiltNote
   /** Monitor only: the unlit ground of a member's village area, written when a list changes (see notes.ts). */
   | UnlitNote
@@ -440,15 +440,18 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
 
 /**
  * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind (`newestFirst` puts
- * them in order). Its home and each house of its own are read past newer places, and are the last a cut answer leaves out.
+ * them in order). Its home, the notes of its move, claim and village, and each house of its own are read past newer
+ * places, and are the last a cut answer leaves out.
  * `username` is a validated Minecraft username (letters, digits, underscore), so it is safe inside the literal.
  */
 export function recallQuery(username: string, limits: RecallLimits): string {
   const { starts, latest, ownHouses } = noteSelects<(typeof KINDS)[number]>(username, PREFIX);
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
   const kinds = [latest("place", limits.places), ownHouses, latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("claim", 1), latest("help", 1), latest("haul", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])];
-  // The order is what a cut answer keeps (rows and bytes): the home, its own houses, then the newest (`newestFirst`).
-  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY ${starts("home")} DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
+  // The order is what a cut answer keeps (rows and bytes): the single notes a move, a claim and a village hang on, with the
+  // home; then its own houses, then the newest (`newestFirst`).
+  const singles = (["home", "village", "haul", "claim", "village_places"] as const).map(starts).join(" OR ");
+  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY (${singles}) DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
 }
 
 /**

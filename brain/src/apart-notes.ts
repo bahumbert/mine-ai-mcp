@@ -28,11 +28,6 @@ export function wallCellsQuery(username: string): string {
   return `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT 1`;
 }
 
-/** The newest shelter note, then the newest wall-cells note, which is long and would cut the recall query's answer short. */
-export function apartNotesQuery(username: string): string {
-  return `SELECT * FROM (${shelterNotesQuery(username)} LIMIT 1) UNION ALL SELECT * FROM (${wallCellsQuery(username)})`;
-}
-
 /** The wall cells of the newest `village_built` note among rows of `note_id` and `context`; none without a readable one. */
 export function recallWallBuilt(rows: readonly (readonly unknown[])[]): readonly BuiltCell[] {
   const context = rows.map((row) => String(row[1] ?? "")).find((text) => text.startsWith(`${PREFIX}: village_built `));
@@ -65,16 +60,6 @@ export function staleWallBuiltNotes(rows: readonly (readonly unknown[])[]): numb
     if (String(context ?? "").startsWith(`${PREFIX}: village_built `) && typeof id === "number") ids.push(id);
   }
   return ids.slice(1);
-}
-
-/**
- * Reads the notes kept apart: the wall cells into `reader` (see {@link restoreBuiltCells}), and returns the shelter hole.
- * Throws when the store cannot be read, leaving `reader` as it was.
- */
-export async function recallApartNotes(saver: NoteSaver, reader: WallReader): Promise<ShelterHole | null> {
-  const rows = await saver.runtime.queryBotData(apartNotesQuery(saver.username));
-  restoreBuiltCells(reader, recallWallBuilt(rows));
-  return recallShelter(rows);
 }
 
 /**
@@ -138,7 +123,7 @@ async function forgetOlderShelters(saver: NoteSaver): Promise<void> {
 export async function saveWallBuiltNote(saver: NoteSaver, reader: WallReader): Promise<void> {
   if (!reader.builtRead) {
     try {
-      await recallApartNotes(saver, reader);
+      restoreBuiltCells(reader, recallWallBuilt(await saver.runtime.queryBotData(wallCellsQuery(saver.username))));
     } catch (error) {
       saver.log(`could not read the note of your wall cells, so they are kept and not saved yet: ${String(error)}`);
       return;
