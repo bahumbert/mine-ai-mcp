@@ -215,7 +215,7 @@ test("each whisper to a voter enters the newcomer's history as its own line, as 
   const wired = createVillage(
     { villageBoard: world.board, persona: testPersona({ username: "Ayla" }), runtime: ayla.runtime, otherAgents: { names: () => ["Hana", "Finn", "Mo"] }, log: () => {} },
     ayla.memory,
-    { rating: (name) => name === "Hana" ? 70 : 0, recordOwnWhisper: (text, to) => recorded.push({ text, to }), helped: async () => {} },
+    { rating: (name) => name === "Hana" ? 70 : 0, recordOwnWhisper: (text, to) => recorded.push({ text, to }), helped: async () => {}, gifted: async () => {} },
   )!;
   wired.saw(ayla.snapshot());
   await wired.talk.speaking(talk({ action: "propose" }), "Hana", undefined, ayla.snapshot()).asking;
