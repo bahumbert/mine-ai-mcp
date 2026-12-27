@@ -52,7 +52,7 @@ function lendingTheo(score: number, held: number, { member = false, free, friend
 const OUTSIDER_LINE = `"Ayla" asks for 3 bread from your chests. They are no member of your village and not your friend: you do not lend to them. You may offer them a trade.`;
 const BARRED_LINES: Record<LendNo, string> = {
   stranger: OUTSIDER_LINE,
-  limit: `"Ayla" asks for 3 bread from your chests. You may not lend them more of it for now.`,
+  limit: `"Ayla" asks for 3 bread from your chests. You may lend them none of it for now.`,
   "none-known": `"Ayla" asks for 3 bread from your chests. You know of none of it in your chests, so you have none to lend them.`,
   "none-free": `"Ayla" asks for 3 bread from your chests. Your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it.`,
 };
@@ -123,7 +123,7 @@ test("an ask no longer barred when it is shown again, or replaced since, gets no
 test("the asker scores a barred ask refused once, and its ledger says why", async () => {
   const rows: readonly (readonly [LendNo, string])[] = [
     ["stranger", "they lend only to their village and friends"],
-    ["limit", "they may not lend more of it for now"],
+    ["limit", "they may lend you none of it for now"],
     ["none-known", "they know of none in their chests"],
     ["none-free", "none of it is free any more: it is owed in a trade, lent or already taken"],
   ];

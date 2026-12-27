@@ -228,8 +228,7 @@ export class ChestAsks {
       return;
     }
     if (shown === undefined || board.ask(self, speaker) !== shown) return log(`${speaker}'s chest ask is gone: my ${lend} is not taken`);
-    const barred = this.offers.get(shown)?.facts.barred?.why;
-    this.give(speaker, shown, barred !== undefined ? { lend: "no", why: barred } : lend === "yes" ? this.yesTo(shown, snapshot) : { lend });
+    this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot) : { lend });
   }
 
   /**

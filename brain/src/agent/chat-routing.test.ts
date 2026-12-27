@@ -2223,11 +2223,12 @@ function aylaRating(scope: Parameters<typeof agentFor>[0], score: number) {
 
 const STRANGER_LINE = /"Theo" asks for 3 bread from your chests\. They are no member of your village and not your friend: you do not lend to them\. You may offer them a trade\./u;
 
-for (const score of [0, 59]) {
-  test(`an outsider rated ${score}: the chat call is offered no lend, the no is recorded by code, its order is dropped and its trade kept, and the asker reads why and ends its get_items`, onClock(async (clock, scope) => {
+const SWAP = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
+// Without a trade only the bar keeps the order from being taken: a line that made a trade takes none anyway.
+for (const { score, trade, trades } of [{ score: 0, trade: undefined, trades: 0 }, { score: 59, trade: SWAP, trades: 1 }]) {
+  test(`an outsider rated ${score}, a reply with an order${trade === undefined ? "" : " and a trade"}: the chat call is offered no lend, the no is recorded by code, no order is taken, and the asker reads why and ends its get_items`, onClock(async (clock, scope) => {
     const { runtime, chestBoard, chat, action, events, agent } = aylaRating(scope, score);
-    const trade = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
-    chat.reply({ spoken_to: ["Ayla"], say: "I only lend to friends. Trade?", route: "act", request: "give Theo 3 bread", trade });
+    chat.reply({ spoken_to: ["Ayla"], say: "I only lend to friends.", route: "act", request: "give Theo 3 bread", ...(trade !== undefined && { trade }) });
     runtime.inbox.push(askWhisper);
     await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
     await clock.advance(5_000);
@@ -2236,7 +2237,7 @@ for (const score of [0, 59]) {
     assert.match(user?.content ?? "", STRANGER_LINE);
     assert.doesNotMatch(`${system?.content}\n${user?.content}`, /"lend"/u);
     assert.deepEqual([takenOrders(events), action.requests.length, chestBoard.loansTo("Theo")], [[], 0, []]);
-    assert.equal(agent["relations"]?.book.get("Theo")?.trades.length, 1, "the trade of the same line is kept");
+    assert.equal(agent["relations"]?.book.get("Theo")?.trades.length ?? 0, trades, "the trade of the same line is kept");
     const scores: string[] = [];
     const theo = new ChestAsks({ self: "Theo", board: chestBoard, runtime: new FakeRuntime(), grantMinutes: 10, strangerMinutes: 30, now: () => monotonicNow(), isOnline: () => true, score: async (partner, kind) => { scores.push(`${kind} ${partner}`); }, log: () => undefined });
     await theo.settle();

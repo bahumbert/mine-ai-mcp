@@ -238,7 +238,7 @@ test("a share that gives nothing of what the chests hold lends nothing, and the 
   const ask = await h.asks(bread(3));
 
   const line = chestLines("Theo", ask.facts);
-  assert.match(line, /You may not lend them more of it for now\./u);
+  assert.match(line, /You may lend them none of it for now\./u);
   assert.doesNotMatch(line, /"lend": "yes"/u);
   ask.yes();
 

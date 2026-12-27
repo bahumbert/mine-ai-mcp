@@ -33,6 +33,10 @@ interface LendNoWords {
   readonly because: string;
   /** The asker's line where "refused to lend you" would not say it. */
   readonly line?: (owner: string, what: string) => string;
+  /** The asker's chest offer of that owner, where it says this and offers no ask. */
+  readonly offer?: (owner: string) => string;
+  /** How that offer notes the ask ended, where "they refused" would be untrue. */
+  readonly ended?: string;
 }
 
 /** The one place of what each side reads of a no the code gave ({@link LendNo}). */
@@ -41,16 +45,19 @@ const LEND_NO: Readonly<Record<LendNo, LendNoWords>> = {
     owner: "They are no member of your village and not your friend: you do not lend to them. You may offer them a trade.",
     because: "they lend only to their village and friends",
     line: (owner, what) => `${owner} lends from their chests only to their village and friends: you can trade with them for ${what}`,
+    offer: (owner) => `${owner} lends only to their village and friends: you can trade with them`,
   },
+  // Nothing may have been lent before (a share of a few items is none), so it says no "more".
   limit: {
-    owner: "You may not lend them more of it for now.",
-    because: "they may not lend more of it for now",
-    line: (owner, what) => `${owner} may not lend more of ${what} for now`,
+    owner: "You may lend them none of it for now.",
+    because: "they may lend you none of it for now",
+    line: (owner, what) => `${owner} may lend you none of ${what} for now: you can trade with them for it`,
   },
   "none-known": {
     owner: "You know of none of it in your chests, so you have none to lend them.",
     because: "they know of none in their chests",
     line: (owner, what) => `you asked ${owner} for ${what}: they know of none in their chests`,
+    ended: "they knew of none",
   },
   "none-free": {
     owner: "Your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it.",
@@ -102,21 +109,21 @@ const ENDED_WORDS = { refused: "they refused", "no answer": "no answer", unread:
 /** Whether an ask that ran out was never read by its owner: that is not their silence. A late answer shows they read it. */
 export const neverRead = ({ heard, late }: ChestAsk): boolean => heard !== true && late === undefined;
 
-/** Whether the offer's owner lends me nothing as a stranger: its words are then a fact, and no ask goes with them. */
-const lendsMeNothing = (offer: ChestOffer): boolean => offer.ended?.why === "stranger";
+/** What the offer says in place of an ask, for an owner that lends me nothing: a fact, so no ask goes with it. */
+const closedOffer = ({ owner, ended }: ChestOffer): string | undefined => (ended?.why === undefined ? undefined : LEND_NO[ended.why].offer?.(quotedName(owner)));
 
 /**
  * The chest offer (spec D6), as the goal hint and the work line say it alike: the items lacked (three named, the rest
  * counted), whose house is near, how the ask works ({@link ASK_FACTS}) and how my last ask of that owner ended. It says
- * whose house, never what the chest holds. For an owner that lends me nothing as a stranger it says that instead.
+ * whose house, never what the chest holds. For an owner that lends me nothing it says that instead ({@link closedOffer}).
  */
 export function chestOfferText(offer: ChestOffer): string {
+  const closed = closedOffer(offer);
+  if (closed !== undefined) return closed;
   const { owner, lacked, ended } = offer;
-  if (lendsMeNothing(offer)) return `${quotedName(owner)} lends only to their village and friends: you can trade with them`;
   const named = lacked.slice(0, 3).join(", ");
   const more = lacked.length > 3 ? ` and ${lacked.length - 3} more` : "";
-  const how = ended?.why === "none-known" ? "they knew of none" : ended && ENDED_WORDS[ended.state];
-  const note = ended === undefined ? "" : ` (you asked ${ended.minutesAgo} min ago: ${how})`;
+  const note = ended === undefined ? "" : ` (you asked ${ended.minutesAgo} min ago: ${(ended.why && LEND_NO[ended.why].ended) ?? ENDED_WORDS[ended.state]})`;
   return `you lack ${named}${more}: ${quotedName(owner)} has a house near: you can ask them for items from their chest ${ASK_FACTS}${note}`;
 }
 
@@ -185,7 +192,8 @@ export async function chestWorkLines(deps: ChestLinesDeps, offer: ChestOffer | u
   const states = [...lent, ...asked];
   if (offer === undefined) return { states };
   // `ChestWorkLines.offer` is what brings the `ask_chest` usage line, so an owner that lends me nothing is said as a state.
-  return lendsMeNothing(offer) ? { states: [chestOfferText(offer), ...states] } : { offer: chestOfferText(offer), states };
+  const closed = closedOffer(offer);
+  return closed !== undefined ? { states: [closed, ...states] } : { offer: chestOfferText(offer), states };
 }
 
 /** Whether the work prompt of this input offers the `ask_chest` step: it shows the offer, and no situation event decides. */

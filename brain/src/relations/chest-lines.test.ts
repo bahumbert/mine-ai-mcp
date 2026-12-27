@@ -51,7 +51,7 @@ test("each state of an ask says its own line: waiting, refused, no answer, its l
     ["refused", (h) => void h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at), [`"Ayla" refused to lend you 3 bread`]],
     ["nothing free", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "none-free" }, h.time.at), [`"Ayla" refused to lend you 3 bread: none of it is free any more: it is owed in a trade, lent or already taken`]],
     ["a stranger", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "stranger" }, h.time.at), [`"Ayla" lends from their chests only to their village and friends: you can trade with them for 3 bread`]],
-    ["past the share", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "limit" }, h.time.at), [`"Ayla" may not lend more of 3 bread for now`]],
+    ["past the share", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "limit" }, h.time.at), [`"Ayla" may lend you none of 3 bread for now: you can trade with them for it`]],
     ["none known", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "none-known" }, h.time.at), [`you asked "Ayla" for 3 bread: they know of none in their chests`]],
     ["no answer", (h) => void (h.time.at += 2 * MINUTE_MS), [`"Ayla" did not answer your ask for 3 bread`]],
     ["a yes too late", (h) => {

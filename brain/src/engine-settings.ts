@@ -75,7 +75,7 @@ export const engineSettingsSchema = z.strictObject({
     /** The most requests (orders on its stack, later ones included) it holds for one player at a time. */
     openOrdersPerRequester: z.number().int().min(1).max(20).default(3),
   }).prefault({}),
-  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`orderShare`). */
+  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`orderShare`). It is also for how long a bot that was refused a loan as a stranger is offered no ask of that owner (`chest-asks.ts`). */
   safety: z.strictObject({
     untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
   }).prefault({}),
