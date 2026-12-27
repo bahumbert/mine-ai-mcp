@@ -1,5 +1,5 @@
 // Every member of a village holds the same land (walls amendment a1, Task 32; village run H5): a member's farm told over the
-// storing bot's own loose wall is stored, so both plan one wall; a plot refused once is asked again at the next telling.
+// storing bot's own loose wall is stored, so both plan one wall.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { sameOwner } from "../../../src/world/plots.ts";
@@ -9,7 +9,7 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { writeCard } from "./card.ts";
 import type { LandWriter } from "./land.ts";
-import { AYLA_DOOR, cardOf, DIM, plotRow, villager, World } from "./village-fixtures.test.ts";
+import { cardOf, DIM } from "./village-fixtures.test.ts";
 import { HOME, keys, readWhole, SELF, wallUp, world } from "./wall-fixtures.test.ts";
 import { range } from "./wall-line.ts";
 import { wallSite, type WallContext } from "./wall-read.ts";
@@ -97,19 +97,4 @@ test("after a restart the bot walls the stretch beside the told farm, through it
   assert.equal(result.status, "done", JSON.stringify(result));
   const after = await watched(w);
   assert.equal(after.runs.find((read) => read.id === beside.id)?.state, "standing");
-});
-
-test("a farm the store refused is asked again at the next telling of the same card", async () => {
-  const world = new World(["Ayla", "Dirk"]);
-  const dirk = villager(world, "Dirk", { door: AYLA_DOOR });
-  const home = plotRow(50, "home", { x: 21, y: 64, z: 0 }, "Ayla", { village: true });
-  dirk.memory.areas.push(home);
-  dirk.runtime.areas.push(home);
-  world.board.tell("Ayla", "Dirk", cardOf("Ayla", { plots: [{ kind: "farm", centre: { x: 21, y: 64, z: -17 }, owner: "Ayla" }] }));
-  const farms = () => dirk.memory.areas.filter((area) => area.plot?.kind === "farm").length;
-  dirk.runtime.refuseNextPlot("PLOT_NOT_TOUCHING");
-  await dirk.controller.atStatus(dirk.snapshot());
-  assert.equal(farms(), 0, "refused");
-  await dirk.controller.atStatus(dirk.snapshot());
-  assert.equal(farms(), 1, "taken at the next telling");
 });

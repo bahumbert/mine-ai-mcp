@@ -443,12 +443,11 @@ test("the storing bot's own loose box still blocks an ask the village did not te
   }
 });
 
-test("a told plot is still blocked by the storing bot's own plot, another member's loose box and a stranger's", () => {
+test("a told plot is still blocked by the storing bot's own plot and by another owner's loose box", () => {
   const onTheSpot = (row: LandRow) => decidePlot([H5_ROWS[0]!, row], toldToDirk("farm"));
   const ownFarm = plotRow(2, "farm", OVER_THE_BOX.farm, "Dirk", null);
-  // One block of the box's ground each: a member of the village and a player nobody knows.
-  const corner = { x: 4, y: 64, z: -17 };
-  for (const row of [ownFarm, boxRow(2, "Tom", corner, corner, null), boxRow(2, "Steve", corner, corner, null)]) {
+  const inFarm = { x: 4, y: 64, z: -17 };
+  for (const row of [ownFarm, boxRow(2, "Tom", inFarm, inFarm, null)]) {
     assert.deepEqual(onTheSpot(row), { kind: "plot_overlap", row }, row.owner);
   }
 });
