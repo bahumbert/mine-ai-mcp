@@ -5,7 +5,7 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { isSecondWarehouse, writeCard, type CardHouse, type LandCard } from "./card.ts";
+import { isSecondWarehouse, shrinkHomes, writeCard, type CardHouse, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { handOverClaimed, renameClaimedPlaces, type DoorClaim } from "./handover.ts";
 import { isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
@@ -93,6 +93,8 @@ export class VillageRows {
     const { board, memory, self } = this.deps;
     const card = board.cardOf(self, owner);
     if (card === null) return;
+    // Before the gate below: a home read from its sign after the card was taken is still shrunk.
+    await shrinkHomes(this.writer(dimension), card);
     // Only the mover takes homes from a card (they are not yet on the land to see); everyone else learns a home from its sign.
     const taken = mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] };
     const current = withoutEndedPlaces(withoutRelayedEnds(taken, owner, memory.villageFree.houses, memory.villagePlaces), owner, memory.villageWarehouseEnded, memory.villageFree.ended);

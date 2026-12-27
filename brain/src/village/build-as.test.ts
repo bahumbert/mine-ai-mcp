@@ -748,6 +748,17 @@ test("a stop while the finished warehouse's sign is written, then the resume, jo
 const AS_FREE = stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "free" });
 const freeAt = (door: Position) => stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "free", ...door });
 
+test("a free house is beside the village land where only a small member home's 21 x 21 reaches its plot", async () => {
+  const { ayla } = pair();
+  for (const rows of [ayla.memory.areas, ayla.runtime.areas]) {
+    const at = rows.findIndex((row) => row.owner === "Theo" && row.plot?.kind === "home");
+    rows[at] = { ...rows[at]!, ...plotBox("home", THEO_DOOR, true) };
+  }
+  // Its plot (x 13..33, z 7..27) stops two blocks short of Theo's 9 x 9 (z -4..4) and touches no side of Ayla's plot.
+  const result = await runStep(freeAt({ x: 23, y: 64, z: 17 }), freeBuilder(ayla).context);
+  assert.equal(result.status, "done", detail(result));
+});
+
 // A free house is a new start's: no start check reads a move agreed after it was begun.
 test("a free house begun before a move was agreed and finished beside the partner is not the house of the move", async () => {
   const { ayla } = pair();

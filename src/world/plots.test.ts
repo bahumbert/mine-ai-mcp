@@ -4,6 +4,7 @@ import {
   blocksPlot,
   decidePlot,
   landCount,
+  liesBeside,
   MAX_LANDS,
   PLOT_SIDE,
   plotBox,
@@ -265,6 +266,15 @@ test("an unflagged plot of a third party is never touched, a village plot of one
   assert.deepEqual(decidePlot([aylaHome], { dimension: DIMENSION, owner: "Dirk", self: "Ayla", kind: "farm", centre: farm }), {
     kind: "not_touching",
   }, "a plain ask for another owner does not touch the storing bot's plots");
+});
+
+test("beside a small village home: in contact with its 21 x 21 and off the columns of its 9 x 9", () => {
+  const door = { x: 0, y: 64, z: 0 };
+  const row = { ...plotBox("home", door, true), plot: { kind: "home" as const, centre: door } };
+  const farm = (x: number) => plotBox("farm", { x, y: 64, z: 0 });
+  assert.equal(liesBeside(row, farm(13)), true, "2 blocks off the 9 x 9, inside the 21 x 21");
+  assert.equal(liesBeside(row, farm(10)), false, "over the 9 x 9's east column");
+  assert.equal(liesBeside(row, farm(18)), false, "one block past the 21 x 21");
 });
 
 test("a village plot joins a small home's land by the full 21 x 21 round its door, and overlaps it by its 9 x 9 only", () => {

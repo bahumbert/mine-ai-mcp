@@ -3,7 +3,7 @@
 import type { BlockRole, Facing, Variants } from "../building/blueprint.ts";
 import type { Materials } from "../building/plan.ts";
 import type { ClassicSize } from "../building/templates.ts";
-import { liesBeside, plotBox, sameOwner } from "../../../src/world/plots.ts";
+import { liesBeside, plotBox, plotHalf, plotHalfOf, sameOwner } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -117,6 +117,22 @@ export async function writeCard(writer: LandWriter, card: LandCard): Promise<"ke
   if (told !== null && told !== "refused") pending.push(told);
   const left = await writePlots(writer, pending);
   return housed && told !== "refused" && left.length === 0 ? "written" : "refused";
+}
+
+/**
+ * A village home row held full, of a home its card calls small, is released and written small, whoever reads the card: a
+ * home first read from its sign is written full (a sign does not say its size), a plot never changes its size, and a full
+ * row refuses the farm or pen that stands against the small home. No row is made for a home not held. A refusal is logged,
+ * and the next status tries again while the full row stands.
+ */
+export async function shrinkHomes(writer: LandWriter, card: LandCard): Promise<void> {
+  if (!sameDimensionName(card.dimension, writer.dimension)) return;
+  const own = card.door !== null && card.small === true ? [{ owner: card.owner, door: card.door }] : [];
+  for (const { owner, door } of [...own, ...card.houses.filter((house) => house.small === true)]) {
+    if (sameOwner(owner, writer.self)) continue;
+    const full = writer.areas.filter((area) => isVillageRowOf(writer, area, owner) && area.plot?.kind === "home" && sameCentre(area.plot.centre, door) && plotHalfOf(area) >= plotHalf("home"));
+    if (full.length > 0 && await releaseAll(writer, full)) await writeHome(writer, { owner, door, small: true });
+  }
 }
 
 /** Whether a row is a village row of `owner` in the bot's dimension, one the bot's store holds. */

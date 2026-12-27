@@ -9,6 +9,7 @@ import type { SignClaimFact } from "../runtime-signs.ts";
 import { landBoxes, onVillageLand, villageMembers, writeMemberHouses } from "./land.ts";
 import { VillageRows } from "./rows.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, type Villager, type World } from "./village-fixtures.test.ts";
+import { wallSite } from "./wall-read.ts";
 
 /** Where the mover builds: south of the host's home, its normal home's plot touching the host's normal one. */
 const BESIDE: Position = { x: 0, y: 64, z: 21 };
@@ -76,14 +77,43 @@ for (const hostSmall of [false, true]) {
 
 test("a farm the host puts against its small home is written on the mover's side, against the home the card told as small", async () => {
   const { ayla, dirk } = await movedBeside(true, false);
-  // East of the 9 x 9 plot, sharing its whole side: inside the 21 x 21 box round the door.
-  const centre = { x: 11, y: 64, z: 0 };
-  const farm = await protectPlot({ runtime: ayla.runtime, areas: ayla.memory.areas }, "farm", centre, "farm", "Keep my farm.", "Ayla");
+  // East of the 9 x 9 plot, two blocks off it: beside only by the 21 x 21 box round the door.
+  const centre = { x: 13, y: 64, z: 0 };
+  const farm = await protectPlot({ runtime: ayla.runtime, areas: ayla.memory.areas }, "farm", centre, "farm", "Keep my farm.", "Ayla", { village: true });
   assert.ok(!("refused" in farm), "the host's store takes its farm");
   ayla.controller.told(["Dirk"]);
   await dirk.controller.atStatus(dirk.snapshot());
   assert.deepEqual(rowsOf(dirk, "Ayla", "farm").map((row) => row.plot?.centre), [centre]);
   assert.deepEqual(dirk.logs.filter((line) => line.includes("refused")), []);
+});
+
+test("a farm the mover puts against its small home is written on the host's side, which had read that home from its sign as 21 x 21", async () => {
+  const { ayla, dirk } = await movedBeside(false, true);
+  const centre = { x: 11, y: 64, z: 21 };
+  const farm = await protectPlot({ runtime: dirk.runtime, areas: dirk.memory.areas }, "farm", centre, "farm", "Keep my farm.", "Dirk");
+  assert.ok(!("refused" in farm), "the mover's store takes its farm");
+  dirk.controller.told(["Ayla"]);
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.deepEqual(rowsOf(ayla, "Dirk", "home").map(plotHalfOf), [4]);
+  assert.deepEqual(rowsOf(ayla, "Dirk", "farm").map((row) => row.plot?.centre), [centre]);
+});
+
+test("a third member's home a card calls small is held small once its sign is read, also when the card came first", async () => {
+  const { ayla, dirk } = await movedBeside(false, false);
+  const tom = { x: -21, y: 64, z: 0 };
+  dirk.memory.areas.push({ regionId: 900, label: "home", owner: "Tom", ...plotBox("home", tom, true), plot: { kind: "home", centre: tom }, landId: 1, dimension: "overworld", village: true });
+  dirk.controller.told(["Ayla"]);
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.deepEqual(rowsOf(ayla, "Tom", "home"), [], "a card makes no row for a bot that does not move");
+  await writeMemberHouses(writer(ayla), [claimAt("Tom", tom)], ayla.memory.home, []);
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.deepEqual(rowsOf(ayla, "Tom", "home").map(plotHalfOf), [4]);
+});
+
+test("a member's small home is the wall's own land, its claim no stranger's", async () => {
+  const { dirk } = await movedBeside(true, false);
+  const site = wallSite({ source: dirk.runtime, self: "Dirk", dimension: DIM, at: BESIDE, home: dirk.memory.home!, areas: dirk.memory.areas, claims: dirk.memory.claims, lightBlock: "torch" });
+  assert.deepEqual(site?.foreign, []);
 });
 
 test("a third member known only by its sign, held as 21 x 21, is a member of a small home's land", async () => {

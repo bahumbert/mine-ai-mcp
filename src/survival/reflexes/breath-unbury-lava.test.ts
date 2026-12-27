@@ -173,6 +173,15 @@ for (const [where, chest] of [["feet", "1,64,0"], ["head", "1,65,0"]] as const) 
   });
 }
 
+test("a side way out is taken on the other side when the quicker one holds another owner's chest", async (t) => {
+  // East is one dig (the chest), west two logs: east would be the quicker side.
+  using body = lavaBody(t, { ...sidesOf("bedrock", SIDE_COLUMNS.slice(2)), "1,64,0": "chest", "-1,64,0": "oak_log", "-1,65,0": "oak_log", "0,66,0": "lava" });
+  await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo");
+  await reflexRun(body, 20_000);
+  assert.equal(body.outcomes[0]?.kind, "freed");
+  assert.deepEqual([body.dug, column(body)], [["-1,65,0", "-1,64,0"], "-1,0"]);
+});
+
 test("a covering block another owner guards is not dug: the reflex stands down and says whose it is", async (t) => {
   using body = buriedBody(t, "gravel");
   // A claimed door above the head: the block under a door is its owner's, whatever it is.
