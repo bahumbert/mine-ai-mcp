@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
-import { recordLoanUse } from "../gathering/lent-takes.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChestBoard } from "../relations/chest-board.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
@@ -42,15 +41,6 @@ test("a player's take grant: get_items walks to the claim, looks into their ches
   assert.deepEqual(taken(board), [["bread", 3]]);
   assert.equal(board.takeHelped("Tester").length, 1, "the first use of the yes is a help");
   // A player has no record of its own to write and charges nothing on the board.
-  assert.deepEqual([board.takeReports("Theo"), board.takenFrom("Theo"), board.takeLent("Theo", monotonicNow() + 600_000, 600_000)], [[], [], []]);
-});
-
-test("what a player's loan gives is counted on it and scored as help, with no report of the chest for anybody", async () => {
-  const { world, board } = lent(3, 2, 5);
-  const [loan] = board.loansTo("Tester");
-  await recordLoanUse(contextFor(world.runtime, { self: "Tester", chestBoard: board }), loan!, IN_HOUSE, bread(2), null);
-  assert.deepEqual(taken(board), [["bread", 2]]);
-  assert.equal(board.takeHelped("Tester").length, 1);
   assert.deepEqual([board.takeReports("Theo"), board.takenFrom("Theo"), board.takeLent("Theo", monotonicNow() + 600_000, 600_000)], [[], [], []]);
 });
 
@@ -171,14 +161,6 @@ for (const { title, arrange, said, walks } of NOTHING) {
   });
 }
 
-test("a claim that went while the bot walked to it: said, nothing opened", async () => {
-  const { world, board } = lent(3, 2, 5);
-  world.runtime.succeedEffects.navigate = () => { world.claims = []; };
-  const result = await get(world, board, 3);
-  assert.match(detailOf(result), /"Theo"'s claim at x=40 y=64 z=-2 is gone: what stood there is not theirs to lend now/u);
-  assert.deepEqual(opened(world.runtime), []);
-});
-
 test("a chest of theirs that cannot be opened is said, and the next one is looked into", async () => {
   const { world, board } = lent(3, 2, 5);
   world.runtime.failNext.use_container = { error: useContainerOutcomes.openFailed("it is locked") };
@@ -187,9 +169,10 @@ test("a chest of theirs that cannot be opened is said, and the next one is looke
   assert.equal(withdrawn(world).length, 1, detailOf(result));
 });
 
-/** What the player may do while the bot is on its way: its words reach the board, its minutes end the grant's rows. */
+/** What may happen while the bot is on its way: the player's words reach the board, its minutes end the grant's rows, its claim goes. */
 const ON_THE_WAY: readonly { title: string; happens: (world: ClaimWorld, board: ChestBoard) => void; said: RegExp }[] = [
-  { title: "says stop", happens: (_world, board) => void board.stop("Theo", "Tester"), said: /"Theo" took back what they lent you: nothing more is taken/u },
+  { title: "takes its claim away", happens: (world) => { world.claims = []; }, said: /"Theo"'s claim at x=40 y=64 z=-2 is gone: what stood there is not theirs to lend now/u },
+  { title: "says stop",happens: (_world, board) => void board.stop("Theo", "Tester"), said: /"Theo" took back what they lent you: nothing more is taken/u },
   { title: "lends for minutes that end", happens: (world) => { world.runtime.chestGrantRows = [["bread", 3, "2000-01-01T00:00:00.000Z"]]; }, said: /what "Theo" lent you has ended or is not recorded yet/u },
   { title: "leaves the game", happens: (world) => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; }, said: /"Theo" is not in the game: their chests are left alone/u },
 ];

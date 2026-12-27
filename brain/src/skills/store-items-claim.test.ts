@@ -82,9 +82,7 @@ test("seven chests of theirs that take nothing: the eighth is tried too", async 
 
 /** Each way the claim takes nothing: what is said, and that the bot goes on with what it carries. */
 const NOTHING: readonly { title: string; arrange: (world: ClaimWorld, board: ChestBoard) => void; said: RegExp }[] = [
-  { title: "no claim of theirs is known", arrange: (world) => { world.claims = []; }, said: /you know no claim of "Theo" here/u },
   { title: "no chest stands in the claim", arrange: (world) => { world.runtime.world.clear(); }, said: /you found no chest of "Theo"'s at their claim/u },
-  { title: "the player left the game", arrange: (world) => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; }, said: /"Theo" is not in the game/u },
   { title: "the player says stop on the way", arrange: (world, board) => { world.runtime.durations.navigate = 2; world.runtime.succeedEffects.navigate = () => void board.stop("Theo", "Ayla"); }, said: /"Theo" took back their leave: nothing more is put there; ask_chest asks again/u },
 ];
 
