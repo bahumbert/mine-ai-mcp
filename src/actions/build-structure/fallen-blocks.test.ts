@@ -59,16 +59,6 @@ function swapScene(options: StructureWorldOptions = {}, afterDig: () => void | P
   return { ...world, physics, at, build };
 }
 
-test("on a server at 10 ticks a second the door that came down is hung again", async () => {
-  const scene = swapScene({ server: { ticksPerSecond: 10 } });
-  hangDoor(scene);
-  const added = listenersAddedSince(scene.bot);
-  const result = await scene.build();
-  assert.equal(result.status, "succeeded");
-  assert.equal(scene.at(UNDER.offset(0, 1, 0)).name, "oak_door");
-  assert.deepEqual([added("blockUpdate"), added("diggingCompleted")], [0, 0]);
-});
-
 test("the wait for what a last dig took down ends within its bound when the server stops", async () => {
   const scene = swapScene();
   using _timers = scene.harness.clock.install();
@@ -202,15 +192,17 @@ function hangDoor(scene: ReturnType<typeof swapScene>): void {
 
 const DOOR_HALF = (half: "lower" | "upper") => ({ name: "oak_door", facing: "west", half, hinge: "left" });
 
-test("a door resting on a cell the build swaps is put back before the call answers: both halves, its facing and hinge", async () => {
-  const scene = swapScene();
+for (const ticksPerSecond of [20, 10]) test(`a door resting on a cell the build swaps is put back before the call answers, at ${ticksPerSecond} ticks a second: both halves, its facing and hinge, no listener left`, async () => {
+  const scene = swapScene({ server: { ticksPerSecond } });
   hangDoor(scene);
+  const added = listenersAddedSince(scene.bot);
   const result = await scene.build();
   assert.equal(result.status, "succeeded");
   assert.equal(scene.at(UNDER).name, "cobblestone");
   assert.deepEqual([scene.at(UNDER.offset(0, 1, 0)), scene.at(UNDER.offset(0, 2, 0))], [DOOR_HALF("lower"), DOOR_HALF("upper")]);
   assert.deepEqual(result.structure?.fallen, { restored: 1, left: [], leftCount: 0 });
   assert.match(formatBuildStructureResult(result), /Put back 1 block that came down when its support was dug/u);
+  assert.deepEqual([added("blockUpdate"), added("diggingCompleted")], [0, 0]);
 });
 
 test("a wall torch hung on a swapped cell is put back as a wall torch on the same face, from a carried torch", async () => {
