@@ -38,7 +38,7 @@ export interface SmallHomePlan extends DoorChoice {
   /** The status the first plan was made from. */
   readonly snapshot: BotSnapshot;
   /** The refusal of the blocks chosen now ({@link smallHomeShort}); null when they cover the home. */
-  readonly shortNow: () => SkillResult | null;
+  readonly shortNow: (again: FirstStepChoices) => SkillResult | null;
   /** The blocks still to place, as chosen now (the plan in force). */
   readonly billNow: () => readonly MaterialCount[];
 }
@@ -66,18 +66,18 @@ interface SmallHomeFill {
  * is never taken for empty (no shortage told of it, no standing wall dug). A result ends the step.
  */
 export async function smallHomePlanAt(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, again: FirstStepChoices, claimed = false): Promise<SmallHomePlan | SkillResult> {
-  const home = await smallHomePlan(context, template, site, snapshot, standing, claimed, again);
+  const home = await smallHomePlan(context, template, site, snapshot, standing, claimed);
   if (!home.unread || context.signal.aborted) return home;
-  const where = siteWhere(template, site);
+  const where = siteWhere(template, site, again);
   const walked = await walkToSite(context, template, site, home, again);
   if (walked !== null) return walked;
-  const near = await smallHomePlan(context, template, site, await context.runtime.status(), standing, claimed, again);
+  const near = await smallHomePlan(context, template, site, await context.runtime.status(), standing, claimed);
   return near.unread ? { status: "failed", detail: `the blocks of ${where} could not all be read: ${buildAgain(near.plan, again)} tries again` } : near;
 }
 
-/** The site named in a result: a small home's kind and its door. */
-function siteWhere(template: Template, site: Site): string {
-  return `the site of a ${template.kind} at ${placeText(site.door)}`;
+/** The site named in a result: a small home's kind, and its door unless its coordinates are not to be named. */
+function siteWhere(template: Template, site: Site, { unnamed }: FirstStepChoices): string {
+  return `the site of a ${template.kind}${unnamed === true ? "" : ` at ${placeText(site.door)}`}`;
 }
 
 /**
@@ -85,7 +85,7 @@ function siteWhere(template: Template, site: Site): string {
  * result when the walk fails (the step to repeat named), stopped when cancelled.
  */
 async function walkToSite(context: SkillContext, template: Template, site: Site, home: Pick<SmallHomePlan, "bill" | "plan">, again: FirstStepChoices): Promise<SkillResult | null> {
-  const where = siteWhere(template, site);
+  const where = siteWhere(template, site, again);
   context.progress?.(`walking to ${where}`);
   const there = await walkKeeping(context, builderStand(site), `Walk to ${where}.`, { items: home.bill.map((entry) => entry.item), reserve: [], scaffold: [] }, home.bill);
   if (context.signal.aborted) return { status: "stopped" };
@@ -126,7 +126,7 @@ async function fillSmallHome(context: SkillContext, template: Template, site: Si
  * plans it again from the bag then (`redoorFor`, the blocks only: a plan with a cell unread is not taken). Its shortage and
  * blocks are those of the plan in force.
  */
-async function smallHomePlan(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, claimed: boolean, again: FirstStepChoices): Promise<SmallHomePlan> {
+async function smallHomePlan(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, claimed: boolean): Promise<SmallHomePlan> {
   const first = await fillSmallHome(context, template, site, snapshot, standing, claimed);
   let latest = first;
   return {
@@ -137,7 +137,7 @@ async function smallHomePlan(context: SkillContext, template: Template, site: Si
     get bill() { return latest.bill; },
     get unread() { return latest.unread; },
     snapshot,
-    shortNow: () => smallHomeShort(latest, again, placeText(site.door)),
+    shortNow: (again) => smallHomeShort(latest, again, placeText(site.door)),
     billNow: () => latest.bill,
     redoorFor: async () => {
       if (context.signal.aborted) return false;
