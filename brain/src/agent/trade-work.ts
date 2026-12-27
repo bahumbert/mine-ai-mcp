@@ -395,7 +395,7 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   const wanted = [...new Set([...short.map((want) => want.item), ...unmet])];
   // What an asked item's need is full at: fewer of its own is not yet what was asked for.
   const full = new Map(short.map(({ item, count }) => [item, carriedOf(own, item) + count]));
-  const plan = houseTradePlan(work.objective.text, open, others, host.asks, snapshot, monotonicNow(), { inReach, heard, stock, bill: offerBill(host), owed: owedNow(host), wanted, isBot: isBot(host) });
+  const plan = houseTradePlan(work.objective.text, open, others, host.asks, snapshot, monotonicNow(), { inReach, heard, stock, bill: offerBill(host), owed: owedNow(host), wanted, isBot: isBot(host), turnedDown: [...work.turnedDownBy] });
   const forAnyone = anyoneAsk(host, work.objective.text, { ...snapshot, inventory: own }, plan, wanted);
   if (forAnyone !== null) {
     wantAsked(work, forAnyone, full);
@@ -475,7 +475,7 @@ export interface SecondAsk {
 /** A trading objective's second ask: the picked bot's deal meets it, and what runs is shown as asking anyone. */
 function secondAskOf(work: Work): SecondAsk {
   return {
-    picked: (partner) => { work.askedPartner = partner; },
+    picked: (partner) => { work.askedPartner = partner; }, turnedDown: () => { if (work.askedPartner !== null) work.turnedDownBy.add(work.askedPartner); },
     began: () => { if (work.step !== null) work.running = { step: WAITING_FOR_ANYONE, controller: work.step, words: ASKING_ANYONE }; },
   };
 }
