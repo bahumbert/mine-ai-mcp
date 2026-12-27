@@ -4,6 +4,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.ts";
 import { describeStep, stepSchema, type Step } from "../actions.ts";
+import { TradeBoard } from "../relations/board.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import type { AgentOptions } from "../agent.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
@@ -30,6 +31,7 @@ import type { HelpHost } from "../village/help.ts";
 import { neededWork, pushSituation } from "./stack.ts";
 import { AgentRelations } from "../relations/agent-relations.ts";
 import { BodyDown } from "../body-down.ts";
+import { BodyStopped } from "../runtime-stopped.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
@@ -168,7 +170,7 @@ test("a skill's context carries claims", async () => {
   const { runner, memory } = stepRunnerFor(runtime);
   const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
   // No skill reads claims yet (T6a will): the context is read where the runner builds it.
-  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null } }, () => undefined);
+  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null }, step: LOOK }, () => undefined);
   assert.deepEqual(context.claims, []);
   // A claim read while the step runs (a chat line's decision) reaches the running skill: the context holds the agent's live list.
   const { x, y, z } = runtime.snapshot.position;
@@ -185,7 +187,7 @@ test("a skill's context gives the wall step the board and the watch's own memo; 
     const body = new Body(runtime, () => {}, INSTANT_TYPING);
     const memory = new AgentMemory(options, body);
     const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
-    return { memory, context: runner["stepContext"](newWork({ text: "build a wall", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null } }, () => undefined) };
+    return { memory, context: runner["stepContext"](newWork({ text: "build a wall", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null }, step: LOOK }, () => undefined) };
   };
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
   const { memory, context } = contextOf(board);
@@ -1280,7 +1282,7 @@ const MIN = 60_000;
 const LOG = "spruce_log";
 
 /** Theo's errand for Ayla's need of `count` spruce_log, taken, on a real board on a manual clock; Theo carries `carried` of them. */
-function errandOf(count: number, carried: number) {
+function errandOf(count: number, carried: number, trades?: TradeBoard) {
   const clock = createFakeClock({ mode: "manual", startMs: 1_000_000 });
   const runtime = new FakeRuntime();
   runtime.walkOnNavigate = true;
@@ -1299,19 +1301,24 @@ function errandOf(count: number, carried: number) {
   };
   const relations = new AgentRelations({
     persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
-    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false,
+    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, ...(trades !== undefined && { board: trades }),
   });
   const tradeGives: [string, string, number][] = [];
-  relations.gaveOutside = (player, item, given) => { tradeGives.push([player, item, given]); };
+  // Without a trade board the gives are only heard; with one they count in the book, as in the game.
+  const counted = relations.gaveOutside.bind(relations);
+  relations.gaveOutside = (...give) => { if (give[2] > 0) tradeGives.push([give[0], give[1], give[2]]); if (trades !== undefined) counted(...give); };
   const stop = new AbortController();
   const { runner } = stepRunnerFor(runtime, testPersona({ username: "Theo" }), undefined, undefined, { help, relations, runSignal: () => stop.signal });
-  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Ayla", items } });
-  const send = async (step: Step) => {
+  // With a trade board the step is one of its own goal, not of the errand.
+  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", ...(trades === undefined && { needErrand: { needId: "n1", poster: "Ayla", items } }) });
+  const send = async (step: Step, of: Work = work) => {
     const snapshot = await runtime.status();
-    const run = await runner.runChosenStep(work, decision(step), snapshot);
-    await runner.recordStep(work, decision(step), run, snapshot);
+    const run = await runner.runChosenStep(of, decision(step), snapshot);
+    await runner.recordStep(of, decision(step), run, snapshot);
     return run.result;
   };
+  /** An errand's work for Ayla's need, beside `work` where that one is of its own goal. */
+  const errand = () => newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Ayla", items } });
   /** The next drop_item tosses `dropped` of the carried logs, of which the recipient picks up `took`. */
   const toss = (dropped: number, took: number) => {
     runtime.dropOutcomes.push({
@@ -1325,7 +1332,7 @@ function errandOf(count: number, carried: number) {
     runtime.submit = async (tool, input) => { if (tool === "drop_item") await before(); return submit(tool, input); };
   };
   const need = () => board.needOf("n1");
-  return { clock, runtime, board, ayla, work, send, toss, onGive, need, stop, tradeGives, runner };
+  return { clock, runtime, board, ayla, work, send, errand, toss, onGive, need, stop, tradeGives, runner, relations };
 }
 
 const give = (count: number, player = "Ayla", item = LOG): Step => ({ skill: "give_item", player, item, count });
@@ -1339,6 +1346,102 @@ test("an errand's give counts what the poster took, not what was tossed, pays no
   assert.deepEqual(e.tradeGives, []);
   assert.match(result.status === "done" ? result.detail : "", /you still owe "Ayla" 34 spruce_log: give_item them too\.$/u);
 });
+
+test("an errand's hand-over of the very item an agreed trade has me give its poster runs: the need takes it, the trade is owed still", async () => {
+  const e = errandOf(4, 6);
+  await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
+    id: "Theo-Ayla-1", partner: "Ayla", give: [{ item: LOG, count: 2 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
+    createdAt: 1, agreedAt: 1, receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
+  }] }));
+  e.toss(4, 4);
+  const result = await e.send(give(4));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(e.need(), null, "delivered");
+  assert.deepEqual([e.relations.book.trades()[0]?.state, e.relations.book.trades()[0]?.gaveSome], ["agreed", []]);
+  assert.deepEqual(e.tradeGives, []);
+});
+
+test("a yes to her need and to a trade for the same item: the errand's give ends the need, the trade's own give its side, and both deals end", async () => {
+  const trades = new TradeBoard();
+  const e = errandOf(4, 6, trades);
+  await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
+    id: "Theo-Ayla-1", partner: "Ayla", give: [{ item: LOG, count: 2 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
+    createdAt: new Date().getTime(), agreedAt: new Date().getTime(), receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
+  }] }));
+  trades.isLocal = () => true;
+  trades.receivedBy = () => [];
+  const tick = () => e.relations.trades.tick(e.runtime.snapshot, new Set(), new AbortController().signal);
+  await tick();
+
+  e.toss(4, 4);
+  await e.send(give(4), e.errand());
+  assert.equal(e.need(), null, "the need is delivered");
+  await e.relations.trades.settled();
+  assert.deepEqual([e.relations.book.trades()[0]?.state, e.relations.book.trades()[0]?.gaveSome], ["agreed", []], "the trade's side is owed still");
+
+  e.toss(2, 2);
+  await e.send(give(2));
+  e.runtime.snapshot = { ...e.runtime.snapshot, inventory: [{ name: "iron_ingot", count: 1 }] };
+  await tick();
+  await e.relations.trades.settled();
+
+  assert.equal(e.relations.book.trades()[0]?.state, "done", e.relations.book.trades()[0]?.note);
+});
+
+/** A bot whose agreed trade owes Ayla 27 logs, on a board where `show` sets what her record says she received. */
+async function owingAyla() {
+  const trades = new TradeBoard();
+  const e = errandOf(4, 30, trades);
+  await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
+    id: "Theo-Ayla-1", partner: "Ayla", give: [{ item: LOG, count: 27 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
+    createdAt: new Date().getTime(), agreedAt: new Date().getTime(), receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
+  }] }));
+  trades.isLocal = () => true;
+  let shown: readonly { item: string; count: number }[] = [];
+  trades.receivedBy = () => shown;
+  const stillOwed = () => e.relations.trades.owed().find((owed) => owed.item === LOG)?.count;
+  const show = (count: number) => { shown = [{ item: LOG, count }]; };
+  const tick = () => e.relations.trades.tick(e.runtime.snapshot, new Set(), new AbortController().signal);
+  return { e, show, tick, stillOwed };
+}
+
+test("a give of its own to the partner counts once: the partner's record, seen while the give runs, is not counted beside it", async () => {
+  const { e, show, tick, stillOwed } = await owingAyla();
+  e.toss(12, 12);
+  e.onGive(async () => {
+    // Ayla has the logs, and her record says so, before the give answers.
+    show(12);
+    await tick();
+  });
+
+  await e.send(give(12));
+  await e.relations.trades.settled();
+
+  const [trade] = e.relations.book.trades();
+  assert.deepEqual([trade?.state, stillOwed()], ["agreed", 15], trade?.note);
+});
+
+for (const cut of ["a body that is down", "an owner's stop", "a body the host stopped"] as const) {
+  test(`a give cut by ${cut} leaves the partner's record to be counted`, async () => {
+    const { e, show, tick, stillOwed } = await owingAyla();
+    // The toss is still running when the owner stops the step.
+    if (cut === "an owner's stop") e.runtime.durations.drop_item = 5;
+    e.onGive(() => {
+      show(12);
+      if (cut === "a body that is down") throw new BodyDown(null, new Error("down"));
+      if (cut === "an owner's stop") e.work.running!.controller.abort();
+      else e.runtime.bodyStopped = () => new BodyStopped("stopped");
+    });
+
+    const sent = e.send(give(12));
+    if (cut === "an owner's stop") assert.equal((await sent).status, "stopped");
+    else await assert.rejects(sent);
+    await tick();
+    await e.relations.trades.settled();
+
+    assert.equal(stillOwed(), 15);
+  });
+}
 
 test("a second give adds to the first, and the one that completes the need ends it delivered", async () => {
   const e = errandOf(4, 4);

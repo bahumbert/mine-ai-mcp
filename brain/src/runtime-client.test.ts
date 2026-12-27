@@ -8,6 +8,8 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 import { CHEST_GRANTS_CAPABILITY, parseChestAccessRequest } from "#src/actions/chest-access/contract.ts";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
 import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
+import { privateContainers } from "./chest-facts.ts";
+import { readOwnStock } from "./relations/own-chests.ts";
 import { conditionLine } from "./condition.ts";
 import { everyArea } from "./protected-areas.ts";
 import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type Position, type ToolClient } from "./runtime-client.js";
@@ -286,6 +288,8 @@ test("chestAccess sends a grant or a revoke in the tool's own shape and reads it
   const answers: unknown[] = [
     { result: { status: "succeeded" } },
     { result: { status: "failed", error: "[ACTION_FAILED] nothing to revoke" } },
+    { result: { status: "succeeded" } },
+    { result: { status: "succeeded" } },
   ];
   const sent: { name: string; arguments?: Record<string, unknown> }[] = [];
   const client: ToolClient = {
@@ -296,14 +300,17 @@ test("chestAccess sends a grant or a revoke in the tool's own shape and reads it
   };
   const runtime = runtimeOver(client);
   assert.deepEqual(await runtime.chestAccess({ operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 }), { status: "succeeded", error: null });
-  assert.deepEqual(await runtime.chestAccess({ operation: "revoke", owner: "Theo" }), { status: "failed", error: "[ACTION_FAILED] nothing to revoke" });
-  const [grant, revoke] = sent.map(({ name, arguments: args }) => {
+  assert.deepEqual(await runtime.chestAccess({ operation: "revoke", kind: "take", owner: "Theo" }), { status: "failed", error: "[ACTION_FAILED] nothing to revoke" });
+  await runtime.chestAccess({ operation: "grant", kind: "put", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 });
+  await runtime.chestAccess({ operation: "revoke", kind: "put", owner: "Theo" });
+  const [grant, revoke, put, putEnd] = sent.map(({ name, arguments: args }) => {
     const { rationale: _rationale, response_format: _format, ...input } = args!;
     return { name, input };
   });
   assert.deepEqual(grant, { name: "chest_access", input: { operation: "grant", owner: "Theo", kind: "take", items: [{ item_name: "bread", count: 3 }], minutes: 10 } });
-  assert.deepEqual(revoke, { name: "chest_access", input: { operation: "revoke", owner: "Theo" } });
-  for (const { input } of [grant!, revoke!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
+  assert.deepEqual(revoke, { name: "chest_access", input: { operation: "revoke", kind: "take", owner: "Theo" } });
+  assert.deepEqual([put!.input.kind, putEnd!.input.kind], ["put", "put"], "a put is never sent as a take");
+  for (const { input } of [grant!, revoke!, put!, putEnd!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
 });
 
 test("chestAccess sends the owner's report of a chest in the tool's own shape, which the tool's parser accepts", async () => {
@@ -1400,6 +1407,20 @@ test("protectedRegions: a client connected as Ayla reads only the boxes she crea
   database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Tom patch', 'test', 'Tom', 'now')").run();
   const areas = await runtime.protectedRegions();
   assert.deepEqual(areas.map(({ regionId, label }) => ({ regionId, label })), [{ regionId: 1, label: "Ayla patch" }]);
+});
+
+test("one read of my chest stock, and one of my private containers, read my protected areas once for both filters", async () => {
+  const { database, runtime } = botDataClient("Ayla");
+  database.prepare("INSERT INTO placed_containers VALUES ('overworld|3|64|0', 'overworld', 3, 64, 0, 'chest', 'Ayla', 'now')").run();
+  const read = runtime.readProtectedRegions.bind(runtime);
+  let reads = 0;
+  // This store's answer is no validated page, so it reads as cut: the filters need a whole one.
+  runtime.readProtectedRegions = async () => { reads += 1; return { ...await read(), complete: true }; };
+  const at = { x: 0, y: 64, z: 0 };
+  await readOwnStock(runtime, "Ayla", { ...new FakeRuntime().snapshot, position: at, dimension: "overworld" });
+  assert.equal(reads, 1, "the stock");
+  assert.equal((await privateContainers(runtime, "Ayla", at, 64, "overworld")).length, 1);
+  assert.equal(reads, 2, "the private containers");
 });
 
 test("a build, level or farm step's area read uses the bot's name: everyArea keeps Ayla's rows only", async () => {

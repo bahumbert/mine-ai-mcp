@@ -1,14 +1,14 @@
 // What a step's skill needs of the bots of its brain and of its village: the chest board, the move, the help and the wall.
+import type { Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { SkillContext } from "../skills.ts";
-import { isOwnGoal } from "../village/help-notice.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
 import { markWallStale } from "../village/wall-read.ts";
 import { wallMemoFor } from "../village/wall-watch.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import type { Work } from "./work.ts";
+import { isOwnGoal, type Work } from "./work.ts";
 
 /** What these parts read from the agent the step runner belongs to (`StepRunnerHost`). */
 interface VillageContextHost {
@@ -27,10 +27,14 @@ export function chestContext(host: VillageContextHost): Pick<SkillContext, "ches
   return { chestBoard, ...(recordOwnWhisper !== undefined && { recordOwnWhisper }) };
 }
 
-/** What the bot's move of house and its claim of a free one need: the pending move (with a village only) and the memory. */
-export function moveContext(host: VillageContextHost): Pick<SkillContext, "villageMove" | "houseClaim"> {
-  const { memory, options, villageMove } = host;
-  return { houseClaim: { memory, log: options.log }, ...(villageMove != null && { villageMove }) };
+/**
+ * What the bot's move of house and its claim of a free one need: the pending move (with a village only) and the memory.
+ * A `move_things` step also tells the trades what it takes out of the old chests: the bot's own, no partner's payment.
+ */
+export function moveContext(host: VillageContextHost, step: Step): Pick<SkillContext, "villageMove" | "houseClaim" | "takingOut"> {
+  const { memory, options, villageMove, relations } = host;
+  const hauls = step.skill === "move_things" && relations !== null;
+  return { houseClaim: { memory, log: options.log }, ...(villageMove != null && { villageMove }), ...(hauls && { takingOut: (asked, before) => relations.trades.takingOut(asked, before) }) };
 }
 
 /** What `ask_help` needs: the village to ask, and whether the goal is the bot's own. Left out with no village. */

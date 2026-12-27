@@ -363,8 +363,9 @@ export class VillageBoard {
    * What of `gains`, new in the poster's bag, belongs to its needs, reported to each and returned (spec D5: no trade pays
    * with it). Only the needs of `watched` count, those awaited at the poster's previous look (what came before is no
    * delivery), and only those whose taker is in `near` (lower case): with the taker away, the poster got it some other way.
+   * While a trade has the taker owe the item too (`owed`), a need takes only what its errand hands over right then or reported.
    */
-  receive(poster: string, gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>): ItemCount[] {
+  receive(poster: string, gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>, owed?: (taker: string, item: string) => boolean): ItemCount[] {
     this.lapse();
     const left = new Map<string, number>();
     for (const { item, count } of gains) left.set(item, (left.get(item) ?? 0) + count);
@@ -382,7 +383,8 @@ export class VillageBoard {
         const need = this.needs.get(id);
         if (need === undefined) break;
         const had = countOf(need.received, item);
-        const got = take(item, count - had);
+        const most = need.handing !== item && owed?.(need.taker!, item) === true ? countOf(need.taken, item) : count;
+        const got = take(item, most - had);
         if (got > 0) this.givenNeed(id, "poster", item, had + got);
       }
     }
@@ -465,13 +467,13 @@ export class VillageBoard {
     else this.needs.set(id, { ...need, to });
   }
 
-  /** The taker's step: `carried` is how many of the needed items it carries or has given, `holding` whether it holds them now. */
-  progressNeed(id: string, carried: number, holding: boolean): void {
+  /** The taker's step: `carried` is how many of the needed items it carries or has given, `holding` whether it holds them now, `handing` the item it hands over now. */
+  progressNeed(id: string, carried: number, holding: boolean, handing?: string): void {
     const now = this.now();
     this.lapse(now);
     const need = this.needs.get(id);
     if (need === undefined || need.taker === null) return;
-    this.needs.set(id, reachStep(need, carried, holding, now));
+    this.needs.set(id, { ...reachStep(need, carried, holding, now), handing });
   }
 
   /**

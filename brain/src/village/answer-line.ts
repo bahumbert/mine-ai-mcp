@@ -1,6 +1,7 @@
 // The line that answers an offer to live together (collaboration S1, spec D4): it is an answer, not an order, and it is
 // never a yes the code refused. The chat call is given the reason, and the model writes the line again (plan Task 5d).
 import { sameOwner } from "../../../src/world/plots.ts";
+import { withoutOrder } from "../answer-reply.ts";
 import { answerFields, carriesTrade, type ChatReply } from "../chat-reply.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { VillageBoard } from "./board.ts";
@@ -14,11 +15,11 @@ import { acceptRefusal, type VillageFacts } from "./offer.ts";
 export function answerOnly(decision: ChatDecision, village: ChatInput["village"], log: (line: string) => void): ChatDecision {
   const action = decision.village?.action;
   if (village?.offered !== true || village.seenOfferId === undefined || (action !== "accept" && action !== "refuse")) return decision;
+  const answer = withoutOrder(decision);
+  if (answer === null) return decision;
   const order = decision.route === "act" || decision.route === "later";
-  if (!order && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined && decision.request === "") return decision;
   log(`the line answers the village offer (${action}): its ${order ? "request" : "trade"} is not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, errand: _errand, asksOf: _asksOf, asksWhat: _asksWhat, ...rest } = decision;
-  return { ...rest, route: order ? "talk" : decision.route, request: "" };
+  return answer;
 }
 
 /** What the check of an accept reads of the bot's village part. */

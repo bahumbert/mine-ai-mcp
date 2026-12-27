@@ -1,6 +1,6 @@
 // What the bot's own chests hold, as its trades count it (private ticket #27): near ones can be promised, farther ones only spoken of.
 import type { KnownContainer } from "../bot-data-sql.ts";
-import { withoutWarehouseChests } from "../chest-facts.ts";
+import { areasOnce, withoutWarehouseChests } from "../chest-facts.ts";
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import { CHEST_FETCH_RANGE } from "../gathering/limits.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
@@ -23,14 +23,16 @@ export const NO_STOCK: OwnStock = { near: [], far: [] };
 /**
  * The stock of the bot's own chests: the ones it placed, and the ones it opened inside a protected region it owns
  * (`knownContainers`), never another's nor the village warehouse's ({@link withoutWarehouseChests}, as `privateContainers`
- * leaves them out). Null when the read of the chests failed: that says nothing of the chests. With the protected areas not
- * read whole no chest is sure to be no warehouse's: no chest is counted.
+ * leaves them out). Null when the read of the chests failed, or the protected areas were not read whole: that says nothing
+ * of the chests.
  */
 export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions">, self: string, snapshot: BotSnapshot): Promise<OwnStock | null> {
   const { position, dimension } = snapshot;
-  const read: readonly KnownContainer[] | null = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => null);
+  const areas = areasOnce(runtime);
+  const read: readonly KnownContainer[] | null = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension, areas.readProtectedRegions).catch(() => null);
   if (read === null) return null;
-  const known = await withoutWarehouseChests(runtime, read, dimension).catch((): readonly KnownContainer[] => []);
+  const known = await withoutWarehouseChests(areas, read, dimension).catch(() => null);
+  if (known === null) return null;
   const rows = known.flatMap(({ x, y, z, blockName, items = [] }) => {
     const distance = Math.hypot(x - position.x, z - position.z);
     return items.filter(({ count }) => count > 0).map(({ item, count }): HeldStock => ({ x, y, z, blockName, item, count, distance }));

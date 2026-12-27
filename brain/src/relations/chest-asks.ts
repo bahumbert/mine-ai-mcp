@@ -1,13 +1,16 @@
 // The chest board's asks as one bot handles them (spec 2026-12-23-collab-s2a-chests D3-D5, D7, D8): as owner, what its chat
 // call is told, the answer its reply gives and the reports of its chests it writes; as asker, the grant, the revoke and
 // the scores an answer and a take bring.
-import { withoutWarehouseChests } from "../chest-facts.ts";
+import { withoutOrder } from "../answer-reply.ts";
+import { areasOnce, withoutWarehouseChests } from "../chest-facts.ts";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
-import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport } from "./chest-board.ts";
+import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan, type ChestReport } from "./chest-board.ts";
 import { chestWorkLines, itemsText, loanRows, neverRead, type ChestWorkLines } from "./chest-lines.ts";
+import { freeToLend, lendable, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
 import type { OwnedBox } from "#src/world/chest-owner.js";
 
 const MINUTE_MS = 60_000;
@@ -44,6 +47,8 @@ export interface ChestAsksDeps {
   /** The wall clock a grant's end is written on; `Date.now` when absent. */
   readonly wallNow?: () => number;
   readonly isOnline: (name: string) => boolean;
+  /** What no deal of mine keeps of each item, with `rows` of my chests counted, for a deal with `asker`: the trades' own count. Absent: there are no deals. */
+  readonly freeOf?: (asker: string, snapshot: BotSnapshot, rows: readonly HeldStock[]) => (item: string) => { readonly free: number };
   /** Scores one event on this bot's record of `partner`. */
   readonly score: (partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string) => Promise<void>;
   readonly log: (line: string) => void;
@@ -57,10 +62,12 @@ export interface ShownChest {
   readonly ask?: ChestAsk;
 }
 
-/** An ask with the counts the chat call is shown, and the chests those counts come from. */
-interface CountedAsk {
+/** What a yes to an ask lends and the chests it names ({@link lendable}). */
+type Offered = Pick<Lendable, "places" | "lend">;
+
+/** An ask with the counts the chat call is shown, and what a yes would lend. */
+interface CountedAsk extends Offered {
   readonly asked: NonNullable<NonNullable<ChatInput["chest"]>["asked"]>;
-  readonly places: readonly ChestPlace[];
 }
 
 /** What a loan writes: its grant or its revoke. */
@@ -80,12 +87,10 @@ const reportKey = ({ dimension, position }: ChestReport): string => `${dimension
  * and what it asks of others (`asksOf`) are dropped (logged), so the asker is not served twice. Its words are sent as any line's.
  */
 export function lendOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
-  if (decision.lend === undefined) return decision;
-  const order = decision.route === "act" || decision.route === "later";
-  if (!order && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined && decision.request === "") return decision;
+  const answer = decision.lend === undefined ? null : withoutOrder(decision);
+  if (answer === null) return decision;
   log(`the line answers ${speaker}'s chest ask (lend ${decision.lend}): its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, errand: _errand, asksOf: _asksOf, asksWhat: _asksWhat, ...rest } = decision;
-  return { ...rest, route: order ? "talk" : decision.route, request: "" };
+  return answer;
 }
 
 /** One bot's side of the chest board, as owner and as asker. */
@@ -95,7 +100,7 @@ export class ChestAsks {
   private readonly ended = new WeakSet<ChestAsk>();
   private readonly lateLogged = new WeakSet<ChestAsk>();
   /** As owner: the chests behind the counts the chat call was last shown for an ask. */
-  private readonly shownPlaces = new WeakMap<ChestAsk, readonly ChestPlace[]>();
+  private readonly offers = new WeakMap<ChestAsk, Offered>();
   private readonly written = new WeakSet<ChestLoan>();
   private readonly retryAt = new WeakMap<ChestLoan, number>();
   /** As owner: the reports of my chests the runtime has neither taken nor refused, by chest. */
@@ -125,8 +130,8 @@ export class ChestAsks {
     const { board, self, now, grantMinutes } = this.deps;
     const ask = board.pending(self, speaker, now());
     const loan = board.loan(self, speaker, now(), grantMinutes * 60_000);
-    const read = ask === undefined ? undefined : await this.asked(ask, snapshot.position);
-    if (ask !== undefined && read !== undefined) this.shownPlaces.set(ask, read.places);
+    const read = ask === undefined ? undefined : await this.asked(ask, snapshot);
+    if (ask !== undefined && read !== undefined) this.offers.set(ask, read);
     const lent = loan === undefined ? [] : leftToTake(loan);
     if (read === undefined && lent.length === 0) return {};
     return {
@@ -179,10 +184,18 @@ export class ChestAsks {
       return;
     }
     if (shown === undefined || board.ask(self, speaker) !== shown) return log(`${speaker}'s chest ask is gone: my ${lend} is not taken`);
-    const places = this.shownPlaces.get(shown) ?? [];
-    if (!board.answer(self, speaker, lend === "yes" ? { lend, places } : { lend }, now())) return log(`${speaker}'s chest ask had ended: my ${lend} is not taken`);
-    const none = lend === "yes" && places.length === 0 ? ` (no chest of mine that I know holds ${itemsText(shown.items)})` : "";
+    const offer = this.offers.get(shown);
+    const places = offer?.places ?? [];
+    if (!board.answer(self, speaker, lend === "yes" ? { lend, places, ...(offer?.lend !== undefined && { items: offer.lend }) } : { lend }, now())) return log(`${speaker}'s chest ask had ended: my ${lend} is not taken`);
+    const owed = offer?.lend?.length === 0;
+    const none = lend !== "yes" ? "" : owed ? ` (what my chests hold of ${itemsText(shown.items)} is owed: nothing is lent)` : places.length === 0 ? ` (no chest of mine that I know holds ${itemsText(shown.items)})` : "";
     log(`answered ${speaker}'s chest ask: ${lend}${none}`);
+  }
+
+  /** What my open loans still let their borrowers take out of `rows`: no deal counts it, nor another loan. */
+  outOnLoan(rows: readonly HeldStock[]): readonly LentItem[] {
+    const { board, self, now, grantMinutes } = this.deps;
+    return outOnLoan(board.loansBy(self, now(), grantMinutes * MINUTE_MS), rows);
   }
 
   /**
@@ -260,9 +273,9 @@ export class ChestAsks {
     if (left <= 0 || (!loan.stopped && leftToTake(loan).length === 0)) return board.endLoan(loan);
     if (!loan.stopped && this.written.has(loan)) return;
     if (at < (this.retryAt.get(loan) ?? 0)) return;
-    const { owner, items } = loan.ask;
+    const { items, ask: { owner } } = loan;
     // The grant ends with the loan, so one written late gets only what is left of it (whole minutes, as the tool takes).
-    const access: LoanAccess = loan.stopped ? { operation: "revoke", owner } : { operation: "grant", owner, items, minutes: Math.ceil(left / 60_000) };
+    const access: LoanAccess = loan.stopped ? { operation: "revoke", kind: "take", owner } : { operation: "grant", owner, items, minutes: Math.ceil(left / 60_000) };
     if (!(await this.send(access, loan, at))) return;
     if (access.operation === "revoke") return board.endLoan(loan);
     this.written.add(loan);
@@ -296,14 +309,15 @@ export class ChestAsks {
    */
   private async alreadyWritten(loan: ChestLoan): Promise<boolean> {
     const rows = await loanRows(this.deps, loan);
-    const { items } = loan.ask;
+    const { items } = loan;
     return rows.length === items.length && items.every(({ item, count }) => rows.some((row) => row?.item === item && row.ofLoan && row.remaining <= count));
   }
 
   /** My chests of the asker's dimension that hold any item of the ask: never a warehouse's, which is not mine to lend. */
   private async holding(ask: ChestAsk, near: Position): Promise<readonly KnownContainer[]> {
-    const known = await this.deps.runtime.knownContainers(this.deps.self, near, EVERY_CHEST, ask.dimension);
-    const chests = await withoutWarehouseChests(this.deps.runtime, known, ask.dimension);
+    const areas = areasOnce(this.deps.runtime);
+    const known = await this.deps.runtime.knownContainers(this.deps.self, near, EVERY_CHEST, ask.dimension, areas.readProtectedRegions);
+    const chests = await withoutWarehouseChests(areas, known, ask.dimension);
     return chests.filter((chest) => chest.items?.some(({ item }) => ask.items.some((wanted) => wanted.item === item)) === true);
   }
 
@@ -311,13 +325,15 @@ export class ChestAsks {
    * The ask as the chat call shows it, with what my chests hold of each item, and the chests those counts come from (a yes
    * names them); undefined when they cannot be read. A body that is away is thrown, so the line waits for it.
    */
-  private async asked(ask: ChestAsk, near: Position): Promise<CountedAsk | undefined> {
+  private async asked(ask: ChestAsk, snapshot: BotSnapshot): Promise<CountedAsk | undefined> {
     try {
       const wanted = (item: string): boolean => ask.items.some((entry) => entry.item === item);
-      const places = (await this.holding(ask, near)).map(({ x, y, z, blockName, items = [] }) => ({ x, y, z, blockName, items: items.filter(({ item }) => wanted(item)) }));
-      const stacks = places.flatMap((place) => place.items);
-      const held = ask.items.map(({ item }) => ({ item, count: stacks.filter((stack) => stack.item === item).reduce((sum, stack) => sum + stack.count, 0) }));
-      return { asked: { list: ask.items, held }, places };
+      const places = (await this.holding(ask, snapshot.position)).map(({ x, y, z, blockName, items = [] }) => ({ x, y, z, blockName, items: items.filter(({ item }) => wanted(item)) }));
+      const rows = rowsOf(places, snapshot.position);
+      const free = this.deps.freeOf?.(ask.asker, snapshot, rows) ?? (() => ({ free: Infinity }));
+      const loans = this.outOnLoan(rows);
+      const counted = lendable(ask.items, places, (item) => freeToLend(item, ask.asker, rows, loans, free(item).free));
+      return { asked: { list: ask.items, held: counted.held, ...(counted.kept !== undefined && { kept: counted.kept }) }, places: counted.places, lend: counted.lend };
     } catch (error) {
       if (bodyAway(error)) throw error;
       this.deps.log(`could not read my chests for ${ask.asker}'s ask, so it is not shown: ${String(error)}`);

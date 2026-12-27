@@ -1181,7 +1181,7 @@ mockedTest("an owner's stop after the grant revokes it once and the ask is over"
   h.chestBoard.stop("Theo", "Ayla");
   await h.look();
   await h.look();
-  assert.deepEqual(h.runtime.chestAccesses, [GRANT, { operation: "revoke", owner: "Theo" }]);
+  assert.deepEqual(h.runtime.chestAccesses, [GRANT, { operation: "revoke", kind: "take", owner: "Theo" }]);
   assert.deepEqual(h.chestBoard.loansTo("Ayla"), []);
 });
 
@@ -1190,7 +1190,7 @@ mockedTest("a stop before the grant is written writes none and still revokes, fo
   h.chestBoard.stop("Theo", "Ayla");
   await h.look();
   await h.look();
-  assert.deepEqual(h.runtime.chestAccesses, [{ operation: "revoke", owner: "Theo" }]);
+  assert.deepEqual(h.runtime.chestAccesses, [{ operation: "revoke", kind: "take", owner: "Theo" }]);
 });
 
 for (const operation of ["grant", "revoke"] as const) {

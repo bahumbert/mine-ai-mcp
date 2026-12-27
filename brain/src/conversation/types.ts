@@ -71,7 +71,7 @@ export interface ControllerDeps {
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;
   /** Absent: no village move is proposed in an opening (move-in plan Task 5f). */
-  readonly village?: Pick<MoveTalk, "chatInput" | "speaking" | "underVote">;
+  readonly village?: Pick<MoveTalk, "chatInput" | "speaking" | "underVote" | "silentByVote">;
 }
 
 export interface OpenFacts {
@@ -99,6 +99,8 @@ export interface TalkEnd {
   readonly answered: boolean;
   /** Wall time, as {@link Talk.endedAt}. */
   readonly endedAt: number;
+  /** It was whispered: the lines reached the partner at any distance, with Localized Chat too. */
+  readonly whisper: boolean;
 }
 
 export interface CarriedIntent {

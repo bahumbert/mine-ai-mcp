@@ -91,6 +91,7 @@ test("a side due to a partner out of sight goes into the partner's own chest: bo
   await ayla.tick();
   const [fetch] = fetchOf(ayla.handoffs);
   assert.ok(fetch !== undefined, "she goes to her chest");
+  assert.equal(ayla.runtime.chestAccesses.length, 0, "her own chest needs no grant");
   const fetched = await ayla.relations.runHandoff(fetch, ayla.context());
   assert.equal(fetched.outcome, "done", fetched.detail);
   assert.deepEqual(ayla.calls("use_container"), [{ operation: "inspect", x: 60, y: 64, z: 0 }, { operation: "withdraw", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
@@ -98,6 +99,37 @@ test("a side due to a partner out of sight goes into the partner's own chest: bo
   await ayla.tick();
   assert.equal(fetchOf(ayla.handoffs).length, 1, "fetched once");
   assert.deepEqual(ayla.trade().received, bread, "what she fetched is not counted a second time");
+});
+
+test("the partner naming its chest is its yes: the giver holds a grant to put exactly its side there while it leaves it, and none after", async () => {
+  const granted = { operation: "grant", kind: "put", owner: "Ayla", items: bread, minutes: 10 };
+  const ended = { operation: "revoke", kind: "put", owner: "Ayla" };
+  for (const refused of [false, true]) {
+    const { finn, run } = await walkedOff([chestAt(60)]);
+    const during: unknown[] = [];
+    const move = finn.runtime.succeedEffects.use_container!;
+    finn.runtime.succeedEffects.use_container = (input) => { during.push(...finn.runtime.chestAccesses); move(input); };
+    if (refused) finn.runtime.failures.use_container = "[ACTION_FAILED] the chest has no more room";
+    await run();
+    if (!refused) assert.deepEqual(during, [granted]);
+    assert.deepEqual(finn.runtime.chestAccesses, [granted, ended], `refused: ${refused}`);
+  }
+});
+
+test("a put grant that cannot be written or taken back never stops the deposit, and a deposit that throws still ends its grant", async () => {
+  for (const fault of ["grant", "deposit", "revoke"] as const) {
+    const { finn, run } = await walkedOff([chestAt(60)]);
+    const move = finn.runtime.succeedEffects.use_container!;
+    finn.runtime.succeedEffects.use_container = (input) => {
+      if (fault === "deposit") throw new Error("the connection was lost");
+      move(input);
+      if (fault === "revoke") finn.runtime.chestAccessFails.push("the bot database is locked");
+    };
+    if (fault === "grant") finn.runtime.chestAccessFails.push("the bot database is locked");
+    const end = await run().then((done) => done.outcome, () => "threw");
+    assert.deepEqual(finn.runtime.chestAccesses.map((access) => access.operation), ["grant", "revoke"], fault);
+    if (fault !== "deposit") assert.equal(end, "done", fault);
+  }
 });
 
 test("a fetch waits while I wait for a partner: a giver walks to the spot I told", async () => {

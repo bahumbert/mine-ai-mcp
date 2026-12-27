@@ -12,6 +12,7 @@ import { withoutPlaceSaid } from "../relations/places.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import { FakeRuntime } from "../testing.ts";
+import { VillageBoard } from "../village/board.ts";
 import { agentFor, clockUntil, noChanceTalkSettings, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
 import { ACCEPT, acquaintanceNotes, failedIronObjective, MIN, savedRelations, tradedFor, tradeFinished, tradingRuntime } from "./trade-fixtures.test.ts";
 
@@ -66,6 +67,18 @@ test("a goal reply \"for\": \"trading iron_ingot\" runs the trade routine, not a
   chat.reply({ open: true, to: ["Theo"], topic: "iron", length: "short", say: "Theo, I need iron: what do you want for it?" });
   await clockUntil(clock, () => agent.conversation?.kind === "social");
   assert.equal(action.requests.length, 2, "the objective asked the work tier nothing");
+}));
+
+test("a trading objective asks nobody for what an open need of its own asks its village for", onClock(async (clock, t) => {
+  const village = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
+  const { agent, chat, planner } = await failedIronObjective(t, { villageBoard: village });
+  village.postNeed({ id: "n1", poster: "Ayla", items: [{ item: "iron_ingot", count: 3 }], activity: "mining", to: ["Theo"], bounds: { answerMs: 30 * MIN, startMs: 30 * MIN, quietMs: 30 * MIN } });
+  planner.reply({ objective: "ask Theo for iron", for: "trading" }, { objective: "gather wood" });
+  chat.reply({ open: true, to: ["Theo"], topic: "trade", length: "short", say: "Theo, shall we trade?" });
+
+  await clockUntil(clock, () => agent.conversation?.kind === "social" || planner.requests.length >= 3);
+
+  assert.doesNotMatch(JSON.stringify(chat.requests), /iron_ingot/u);
 }));
 
 test("a trading objective that ends refused is not asked again: the next goal call is not a trade ask to that partner", onClock(async (clock, t) => {

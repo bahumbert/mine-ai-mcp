@@ -229,6 +229,11 @@ export class ConversationController {
     return this.openings.openPutToVote;
   }
 
+  /** The fact to tell when `partner`'s silence is a village vote's (`MoveTalk.silentByVote`); null when no vote holds its answer. */
+  silentByVote(partner: string): string | null {
+    return this.deps.village?.silentByVote(partner) ?? null;
+  }
+
   /** A deliberate opening, which waits up to `waitMs` of real time for what blocks it ({@link Openings.openSocial}). */
   openSocial(partner: string, partnerPosition: Position | null, o: OpenFacts, signal: AbortSignal, waitMs = 0): Promise<boolean> {
     return this.openings.openSocial(partner, partnerPosition, o, signal, waitMs);
@@ -363,7 +368,7 @@ export class ConversationController {
       this.openings.rest(key, now);
       const answered = this.spoke.has(key);
       // A bot only named in a talk was asked nothing: it has left nothing unanswered.
-      if (answered || this.openedTo.has(key)) this.ends.set(key, { reason, answered, endedAt: endedWall });
+      if (answered || this.openedTo.has(key)) this.ends.set(key, { reason, answered, endedAt: endedWall, whisper: c.whisper === true });
     }
     // Her lines alone, to bots that never said one: there is nothing to sum up, so no gist call.
     const unanswered = this.iSpoke && everyone.every((name) => same(name, self) || (!this.spoke.has(name.toLowerCase()) && this.wordsCarryTo(name)));

@@ -9,6 +9,7 @@ import type { Preferences } from "../persona.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { wild } from "../test-support/drop-fixtures.ts";
+import { VillageBoard } from "../village/board.ts";
 import { agentFor, noChanceTalkSettings, onClock, others, talkOptions, type Scope } from "./agent-fixtures.test.ts";
 import { acquaintanceNotes, ARMED, goalCall as goalInput, HOME_DOOR, smallHomeNote, tradingRuntime } from "./trade-fixtures.test.ts";
 
@@ -79,6 +80,17 @@ test("with no home standing, unfinished or not, no house material is traded for"
     const built = homeBot(t, { home: unfinished ? memoryNote({ kind: "unfinished_house", house: { kind: "small medieval house", site, part: 1 } }) : null });
     assert.doesNotMatch(await goalInput(clock, built.planner), /trade for/u, `unfinished ${unfinished}`);
   }
+}));
+
+test("what an open need of its own asks its village for is not put up to trade too: one lack is asked once", onClock(async (clock, t) => {
+  const village = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
+  const alone = homeBot(t, { home: null });
+  failedToGet(alone.asks, "oak_log");
+  assert.match(await goalInput(clock, alone.planner), /trade for [^"\\]*oak_log/u, "no need open");
+  const asking = homeBot(t, { home: null, extra: { villageBoard: village } });
+  failedToGet(asking.asks, "oak_log");
+  village.postNeed({ id: "n1", poster: "Ayla", items: [{ item: "oak_log", count: 4 }], activity: "woodcutting", to: ["Theo"], bounds: { answerMs: 120_000, startMs: 600_000, quietMs: 900_000 } });
+  assert.doesNotMatch(await goalInput(clock, asking.planner), /(?:trade for|could not get) [^"\\]*oak_log/u);
 }));
 
 /** The runtime's combat settings as it starts, which the persona's stance then sets. */

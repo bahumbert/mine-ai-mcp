@@ -117,6 +117,7 @@ async function cancelledUnpayable(host: HandoffHost, trade: Trade, carried: BotS
 
 /** A `give_item` the partner took, outside the trade's hand-off, counts toward my side of the oldest open trade with them whose side has the item (a proposed one too; capped at what is lacking); the side covered and agreed, the trade is given. */
 export async function gaveOutside(host: HandoffHost, partner: string, item: string, count: number): Promise<void> {
+  if (count <= 0) return;
   const trade = host.outsideGiveTarget(partner, item, false);
   if (trade === undefined) {
     const left = await giveToHeldTrades(host.deps.book, partner, item, count, host.heldWindow(), host.deps.log);

@@ -543,9 +543,12 @@ async function askPartner(deps: TradeRoutineDeps): Promise<Asked> {
   try {
     // Why the latest talk that failed did: what an ask never said reports.
     let failure = "";
+    // The latest talk left unanswered because a village vote holds the partner's answer.
+    let held: SkillResult | null = null;
     const talk = async (from: number): Promise<SkillResult> => {
       const result = await socialise({ ...deps, since: from, openWaitMs: deps.openWaitMs ?? OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
       if (result.status === "failed") failure = result.detail;
+      held = result.status === "done" && result.voteWait === true ? result : null;
       return result;
     };
     // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come or answer is a miss like one who never let the bot ask; a model with nothing to say is neither.
@@ -576,7 +579,10 @@ async function askPartner(deps: TradeRoutineDeps): Promise<Asked> {
     if (trade !== null && AGREED_STATES.has(trade.state)) {
       return ended({ status: "done", detail: agreedDetail(partner, trade) });
     }
-    if (talks.askedSince(partner, sinceMonotonic) || (trade !== null && DECLINED.has(trade.state))) {
+    const declined = trade !== null && DECLINED.has(trade.state);
+    // No answer yet is no no: nothing is noted against them (collaboration S4).
+    if (held !== null && !declined) return ended(held);
+    if (talks.askedSince(partner, sinceMonotonic) || declined) {
       asks.refused.add(partner, want, now());
       return turnedDown({ status: "failed", detail: `${partner} did not trade ${want.join(", ")}` });
     }

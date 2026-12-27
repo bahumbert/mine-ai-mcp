@@ -1,4 +1,6 @@
 // What a trade controller is given: who it is, its book and settings, its two clocks, and where it sends hand-offs, journal rows and log lines.
+import type { HeldStock } from "../gathering/chest-stock.ts";
+import type { LentItem } from "./lent-stock.ts";
 import type { Persona } from "../persona.ts";
 import type { Position } from "../runtime-client.ts";
 import type { AwaitedReceipts, VillageBoard } from "../village/board.ts";
@@ -25,6 +27,8 @@ export interface TradeControllerDeps {
   readonly board?: TradeBoard;
   /** What reaches the bag for the needs the bot posted on the village board (spec collab-s2b-needs D5): no trade pays with it. Absent: no village. */
   readonly needs?: NeedReceipts;
+  /** What my open chest loans still let their borrowers take out of `rows` of my chests: no deal counts it. Absent: no chest loans. */
+  readonly lentOut?: (rows: readonly HeldStock[]) => readonly LentItem[];
   /** Whether a speaker is a bot of this brain that is reached at any distance (task 3b of plan 2026-12-24-wild-trade): the other-agents list, unless the chat is localized. */
   readonly anyDistance?: (name: string) => boolean;
   /** The place a partner told in its lines and that is still held, if any (task 8b): an agent unseen with one is in reach, and its agreed trade's block says how far. */
@@ -36,9 +40,9 @@ export interface TradeControllerDeps {
 /** The bot's own receipts of its posted needs, as the village board keeps them (`awaitedBy`, `receive`). */
 export interface NeedReceipts {
   watch(): AwaitedReceipts;
-  receive(gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>): ItemCount[];
+  receive(gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>, owed: (taker: string, item: string) => boolean): ItemCount[];
 }
 
 export function needReceipts(village: Pick<VillageBoard, "awaitedBy" | "receive">, self: string): NeedReceipts {
-  return { watch: () => village.awaitedBy(self), receive: (gains, watched, near) => village.receive(self, gains, watched, near) };
+  return { watch: () => village.awaitedBy(self), receive: (gains, watched, near, owed) => village.receive(self, gains, watched, near, owed) };
 }

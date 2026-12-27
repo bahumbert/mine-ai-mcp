@@ -1,6 +1,6 @@
 // Who owns the container a use_container request names (spec D2): a deposit or organize is refused, a withdraw needs a take grant.
 import type { Bot } from "mineflayer";
-import { containerKey, type SqlBotData } from "../../bot-data/index.js";
+import { containerKey, openGrants, type SqlBotData } from "../../bot-data/index.js";
 import { placedContainerByOp } from "../../bot-data/operations/places.js";
 import { asVec3 } from "../../utils/index.js";
 import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
@@ -44,9 +44,17 @@ async function otherOwnerOf(bot: Bot, data: SqlBotData, block: ContainerBlockAt)
   return judgeContainerOwner(claims, cells, above, await readPlacedHere(bot, data, bot.game.dimension, [...cells, ...above]), plotBoxesAt(bot));
 }
 
+/** Whether `owner`'s open put grant allows this bot to leave every one of `items`. */
+async function putGranted(bot: Bot, data: SqlBotData, items: readonly { readonly itemName: string; readonly count: number }[], owner: string, now: number): Promise<boolean> {
+  const granted = (await openGrants(data, bot.username, now)).filter((grant) => grant.operation === "put" && grant.owner === owner.toLowerCase());
+  return items.every(({ itemName, count }) => granted.some((grant) => grant.itemName === itemName && grant.remaining >= count));
+}
+
 /**
- * The owner gate (spec D2): a deposit or an organize into another owner's chest is refused; a withdraw from it is paid
- * from that owner's take grant, and the first attempt is judged whole before the window opens (`firstAttempt`).
+ * The owner gate (spec D2): an organize of another owner's chest is refused, and a deposit too unless that owner's put
+ * grant allows all of it (a trade side left there; the grant is judged per call and ends with its revoke, not counted
+ * down); a withdraw from it is paid from that owner's take grant, and the first attempt is judged whole before the
+ * window opens (`firstAttempt`).
  */
 export async function ownerGate(
   bot: Bot,
@@ -59,8 +67,9 @@ export async function ownerGate(
   const owner = await otherOwnerOf(bot, data, block);
   if (owner === null) return { take: null };
   const position = asVec3(request);
+  if (request.operation === "deposit" && await putGranted(bot, data, request.items, owner, now)) return { take: null };
   if (request.operation !== "withdraw") {
-    return { refusal: useContainerOutcomes.notYours(block.name, position, owner) };
+    return { refusal: useContainerOutcomes.notYoursToPut(block.name, position, owner) };
   }
   const short = firstAttempt ? await takeShortfall(bot, data, request.items, block.name, position, owner, now) : null;
   if (short !== null) return { refusal: short };

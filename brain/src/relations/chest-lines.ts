@@ -82,7 +82,7 @@ export async function loanRows({ self, runtime, now, grantMinutes, wallNow = Dat
  * be read give the items without counts (logged once a loan, in `unread`); a body that is away is thrown.
  */
 async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<ChestLoan>): Promise<string | undefined> {
-  const { owner, items, answer } = loan.ask;
+  const { items, ask: { owner, answer } } = loan;
   const name = quotedName(owner);
   try {
     const rows = (await loanRows(deps, loan)).flatMap((row) => (row?.ofLoan === true ? [row] : []));

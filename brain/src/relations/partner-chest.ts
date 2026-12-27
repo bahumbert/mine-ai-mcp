@@ -44,6 +44,24 @@ export interface ChestOfPartner {
   readonly left: (at: Position, items: readonly ItemCount[]) => void;
 }
 
+/** How long the put grant of a left side lasts when its end is lost with the runtime: it is ended as the deposit ends. */
+const PUT_GRANT_MINUTES = 10;
+
+/**
+ * Runs `deposit` under the put grant of `partner`: naming the chest was its yes to exactly these items in it, which the
+ * runtime's owner gate asks for in a claimed house. The grant ends with the deposit, however that ended.
+ */
+async function underPutGrant<T>(runtime: Pick<BotRuntime, "chestAccess">, partner: string, items: readonly ItemCount[], deposit: () => Promise<T>): Promise<T> {
+  // A grant not written stops nothing: a chest that needs none takes the deposit, a claimed one refuses it.
+  await runtime.chestAccess({ operation: "grant", kind: "put", owner: partner, items, minutes: PUT_GRANT_MINUTES }).catch(() => undefined);
+  try {
+    return await deposit();
+  } finally {
+    // Never in the way of what went in being counted: an end that is lost runs out by itself.
+    await runtime.chestAccess({ operation: "revoke", kind: "put", owner: partner }).catch(() => undefined);
+  }
+}
+
 /** How a deposit ended; `tookNothing`: it failed with all of my side still in the bag, so what was true before it still is. */
 export type ChestResult = SkillResult | { readonly status: "failed"; readonly detail: string; readonly tookNothing: true };
 
@@ -72,7 +90,7 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   if (over()) return { status: "failed", detail: "the trade is over: nothing given" };
   if (at === null) return null;
   const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
-  const outcome = await context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) });
+  const outcome = await underPutGrant(context.runtime, partner, items, () => context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) }));
   const { inventory } = await context.runtime.status();
   const left = items.map(({ item, count }) => ({ item, count: Math.min(count, carriedOf(before.inventory, item) - carriedOf(inventory, item)) })).filter(({ count }) => count > 0);
   // Counted even when the step was stopped after the deposit: the items are in their chest.

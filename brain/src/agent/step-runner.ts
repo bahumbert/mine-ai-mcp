@@ -154,6 +154,7 @@ export class StepRunner {
   private readonly tradeHints = new TradeStepHints();
   /** The trade hint named after a result that fell short: appended to the step's record, never to what is remembered. */
   private readonly tradeHintWords = new WeakMap<SkillResult, string>();
+  private endGive: ((taken: number) => void) | undefined; // ends the running give step's mark in the trades (`stepGive`), counting what was taken
 
   constructor(private readonly host: StepRunnerHost) {
     // A gift's hand-off reads and uses up the same record of what was fetched as the order's steps.
@@ -216,7 +217,7 @@ export class StepRunner {
     let result: SkillResult;
     let after: BotSnapshot | null = null;
     let left: string | null = null;
-    const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick }, (receipt) => { if (!sealed) evidence.record(receipt); });
+    const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick, step: decision.step }, (receipt) => { if (!sealed) evidence.record(receipt); });
     Object.assign(context, shelter);
     try {
       const canStart = work.situation?.canStart;
@@ -237,7 +238,7 @@ export class StepRunner {
       }
     } catch (error) {
       // A body the supervisor keeps down is no failed step: nothing is recorded or remembered; the work loop waits.
-      if (error instanceof BodyDown) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw error; }
+      if (error instanceof BodyDown) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); this.endGive?.(0); throw error; }
       ({ result, after } = await this.thrown(error, after));
     } finally {
       delete running.requestShelterExit;
@@ -252,7 +253,7 @@ export class StepRunner {
     sealed = true;
     // The body was stopped during the step: it is no failed step and nothing is recorded; the work loop waits for the host.
     const stopped = options.runtime.bodyStopped();
-    if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw stopped; }
+    if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); this.endGive?.(0); throw stopped; }
     // The end of a pile trip is kept now, where the death is joined: no wait for the step's record (`FailedSteps.endPileTrip`).
     if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();
@@ -264,6 +265,7 @@ export class StepRunner {
 
   /** Runs the step (with its trade hint, `runWithHint`), unless the help offer answers it instead (`village/help-notice.ts`): then nothing runs. */
   private async answerOrRun(work: Work, step: Step, context: SkillContext, snapshot: BotSnapshot): Promise<SkillResult> {
+    this.endGive = step.skill === "give_item" && work.objective.handoff === undefined ? this.host.relations?.stepGive(step.player, step.item) : undefined;
     // Asked here, with the step on the body, so that a stop or an order during its reads ends the step.
     const notice = await helpNotice(this.host, work, step, snapshot, context);
     if (notice !== null) return { status: "done", detail: notice, told: true };
@@ -383,14 +385,12 @@ export class StepRunner {
    */
   private noteGives(work: Work, step: Step, outcome: StepRecord["outcome"], detail: string, result: SkillResult): void {
     const { requester } = work.objective;
+    if (step.skill === "give_item") this.endGive?.(outcome === "done" && result.status === "done" && !isHandOver(work.objective, step) ? result.taken ?? step.count : 0);
     const stored = step.skill === "store_items" && step.to === "warehouse";
     if (requester !== null && (stored || (step.skill === "give_item" && same(step.player, requester)))) {
       if (isStockRefusal(detail)) work.stockRefused = true;
       if (result.status === "done" && (stored || (result.taken ?? 0) > 0)) work.handed = true;
     }
-    if (step.skill !== "give_item" || outcome !== "done" || work.objective.handoff !== undefined || isHandOver(work.objective, step)) return;
-    const taken = result.status === "done" ? result.taken ?? step.count : 0;
-    if (taken > 0) this.host.relations?.gaveOutside(step.player, step.item, taken);
   }
 
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
@@ -404,7 +404,7 @@ export class StepRunner {
   }
 
   /** What a skill gets to run `work`'s step: the runtime, the body, what the agent knows and keeps, and the signals it reports back through. */
-  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], chosen: { caves: "avoid" | "accept" | undefined; pick: PenPick }, onCollectEvidence: (result: unknown) => void): SkillContext {
+  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], chosen: { caves: "avoid" | "accept" | undefined; pick: PenPick; step: Step }, onCollectEvidence: (result: unknown) => void): SkillContext {
     const { caves, pick } = chosen;
     const { options, body, memory } = this.host;
     const { persona, runtime } = options;
@@ -421,7 +421,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...moveContext(this.host),
+      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...moveContext(this.host, chosen.step),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       ...memoryContext(memory),

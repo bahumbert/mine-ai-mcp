@@ -6,7 +6,7 @@ import { describeMaterials } from "../building/blueprint.ts";
 import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { ChestBoard, ChestLoan, ChestPlace } from "../relations/chest-board.ts";
-import type { BotRuntime, ItemCount, Position } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { bodyTaken } from "../skills/step-outcome.ts";
 import { CHEST_STOCK_ROWS, MAX_CHEST_STOPS } from "./limits.ts";
@@ -302,32 +302,46 @@ async function movedFrom(context: SkillContext, stop: ChestStop, before: Stacks)
 
 /**
  * A withdrawal while a trade may be paid with the same items. It goes to the chest first, by a look into it: what a partner
- * hands over on the way is an ordinary gain. Only at the chest are the trades told what comes out (`takingOut`), and then what
- * did: by the withdrawal's own answer, else by what the chest was seen to hold before and after (a cut one, or one that
- * throws, answers nothing), never by the bag. Where neither is known, nothing is said to have come out.
+ * hands over on the way is an ordinary gain. Only at the chest are the trades told what comes out ({@link tellingTrades}).
  */
 async function withdrawBesideTrades(context: SkillContext, stop: ChestStop, takingOut: NonNullable<SkillContext["takingOut"]>, tookStock: TookStock): Promise<Withdrawal> {
   const reached = await useChest(context, stop, "inspect");
   if (reached.status !== "succeeded") return { gave: [], moved: { counts: [], read: true }, outcome: reached };
-  const { inventory, dimension } = await context.runtime.status();
-  const held = await contentsOf(context, stop, dimension);
-  const answered = takingOut(stop.takes, inventory);
+  const { gave, outcome } = await tellingTrades(context, stop, { takingOut, at: await context.runtime.status(), heard: tookStock }, () => useChest(context, stop, "withdraw"));
+  return { gave, moved: { counts: gave, read: true }, outcome };
+}
+
+/** How the trades are told of a withdrawal: the bag and dimension `at` the chest before it, and who else hears what came out. */
+interface TellingTrades {
+  readonly takingOut: NonNullable<SkillContext["takingOut"]>;
+  readonly at: Pick<BotSnapshot, "inventory" | "dimension">;
+  readonly heard?: TookStock;
+}
+
+/**
+ * Runs `withdraw` at the chest of `stop` with the trades told what comes out (`takingOut`), and then what did: by the
+ * withdrawal's own answer, else by what the chest was seen to hold before and after (a cut one, or one that throws, answers
+ * nothing), never by the bag. Where neither is known, nothing is said to have come out.
+ */
+export async function tellingTrades(context: SkillContext, stop: ChestStop, { takingOut, at, heard }: TellingTrades, withdraw: () => Promise<ActOutcome>): Promise<{ readonly gave: readonly ItemCount[]; readonly outcome: ActOutcome }> {
+  const held = await contentsOf(context, stop, at.dimension);
+  const answered = takingOut(stop.takes, at.inventory);
   const seenGone = async (): Promise<readonly ItemCount[]> => {
-    const left = await contentsOf(context, stop, dimension);
+    const left = await contentsOf(context, stop, at.dimension);
     return held === null || left === null ? [] : given(stop, (item) => countOf(held, item) - countOf(left, item));
   };
   let gave: readonly ItemCount[] = [];
   try {
-    const outcome = await useChest(context, stop, "withdraw");
+    const outcome = await withdraw();
     const moved = transfersOf(outcome);
     gave = moved === null ? await seenGone() : given(stop, (item) => countOf(moved, item));
-    return { gave, moved: { counts: gave, read: true }, outcome };
+    return { gave, outcome };
   } catch (error) {
     gave = await seenGone();
     throw error;
   } finally {
     answered(gave, await readBag(context.runtime));
-    tookStock(gave);
+    heard?.(gave);
   }
 }
 

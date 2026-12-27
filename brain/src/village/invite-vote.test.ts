@@ -202,6 +202,16 @@ test("while its village votes, the inviter's line to the friend is not sent: its
   assert.equal(hana.controller.talk.underVote(["Tom"]), undefined);
 });
 
+test("while its village votes on an invitation, each side knows why the other is silent: the inviter that it was put to a vote, the friend only that it has had no answer; nobody else", async () => {
+  const { world, hana, tom } = village();
+  const silences = () => [hana.controller.talk.silentByVote("Tom"), tom.controller.talk.silentByVote("Hana"), hana.controller.talk.silentByVote("Finn"), tom.controller.talk.silentByVote("Finn")];
+  assert.deepEqual(silences(), [null, null, null, null]);
+  await invite(hana);
+  assert.deepEqual(silences(), ["put inviting Tom to a vote of your village", "Hana has not answered yet", null, null]);
+  answers(world, openVoteOf(world, "Hana").id, { Finn: false, Mo: false });
+  assert.deepEqual(silences(), [null, null, null, null], "the vote over, a silence is a silence");
+});
+
 test("the inviter's cancel ends the vote: nothing is said to the friend and it may invite it again", async () => {
   const { world, hana } = village();
   await invite(hana);

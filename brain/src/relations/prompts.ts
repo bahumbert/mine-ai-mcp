@@ -397,8 +397,12 @@ function heldText(held: readonly ItemCount[]): string {
  * without chest facts is unchanged. `refuses`: the roll turned the speaker down, so only "no" is offered.
  */
 export function chestLines(speaker: string, chest: ChatInput["chest"], refuses = false): string {
-  const yes = refuses ? "" : `"lend": "yes" to lend it out of your chests, `;
-  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; your chests hold ${heldText(chest.asked.held)}. Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+  const kept = chest?.asked?.kept;
+  const yes = refuses || kept === "all" ? "" : `"lend": "yes" to lend it out of your chests, `;
+  const holding = kept === "all" ? "your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it"
+    : kept === "part" ? `${heldText(chest?.asked?.held ?? [])} free to lend; the rest in your chests is owed in a trade or already lent`
+    : `your chests hold ${heldText(chest?.asked?.held ?? [])}`;
+  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; ${holding}. Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
   const lent = chest?.lentOpen === undefined ? "" : `You lent ${quotedSignText(speaker)} ${sideText(chest.lentOpen.list)} from your chests, not yet taken: "lend": "stop" takes the grant back; leave "lend" out to keep it as it is.`;
   return [asked, lent].filter((line) => line !== "").join("\n");
 }
@@ -406,7 +410,7 @@ export function chestLines(speaker: string, chest: ChatInput["chest"], refuses =
 /** Reads the reply's `lend`: "yes" or "no" only when an ask is shown, "stop" only when a grant is open; anything else is dropped. */
 export function chestReplyFields(input: Pick<ChatInput, "chest">, reply: { readonly lend?: unknown }): Pick<ChatDecision, "lend"> {
   const lend = LEND_ANSWERS.find((answer) => answer === reply.lend);
-  if (lend === undefined) return {};
+  if (lend === undefined || (lend === "yes" && input.chest?.asked?.kept === "all")) return {};
   const shown = lend === "stop" ? input.chest?.lentOpen !== undefined : input.chest?.asked !== undefined;
   return shown ? { lend } : {};
 }

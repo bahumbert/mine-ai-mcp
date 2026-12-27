@@ -176,6 +176,16 @@ test("a refusal is said as one, and the walk after it runs", onClock(async (cloc
   await clockUntil(clock, () => walks(bot) > 0, 400_000);
 }));
 
+test("an ask left unanswered while a vote holds its partner's lines says that fact in the step", onClock(async (clock, t) => {
+  const bot = await hinted(clock, t, TAKE, LATER);
+  bot.talks.silentByVote = () => "Theo has not answered yet";
+  bot.next();
+  await bot.talking();
+  bot.talks.end("out_of_range");
+  const next = await bot.call(3);
+  assert.match(next, /trade with Theo -> failed: [^"\\]*Theo has not answered yet; get it yourself, or another way/u);
+}));
+
 /** A board with Theo and Bruno on it, who only hear what they are told. */
 function boardOfTwo(): TradeBoard {
   const board = new TradeBoard();

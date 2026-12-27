@@ -197,6 +197,17 @@ export function votesFirstFact(candidate: string): string {
   return `Your village votes first: your words go to the members, not to ${quotedSignText(candidate)}.`;
 }
 
+// How a talk ends when a vote holds the partner's answer: the step is done with one of these facts.
+
+/** The inviter's: its line went to its members. */
+export const invitationPutText = (candidate: string): string => `put inviting ${candidate} to a vote of your village`;
+
+/** The proposer's: the host answers with its vote, which is not said. */
+export const proposalPutText = (host: string): string => `put your proposal to ${host} to a vote of its village`;
+
+/** The invited friend's, which is told nothing of the vote (spec S4 D4). */
+export const noAnswerYetText = (partner: string): string => `${partner} has not answered yet`;
+
 // What an inviter is told of the vote on the friend it asked for (spec S4 D4, D5): the friend is told nothing before a
 // pass, and nobody who voted how.
 

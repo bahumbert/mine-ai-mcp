@@ -143,6 +143,15 @@ export function getsAnimalUses(work: Pick<Work, "objective" | "situation">): boo
   return work.objective.requester === null && (work.situation === null || isHungrySituation(work));
 }
 
+/**
+ * Whether the work is the bot's own goal: no order, situation, trade hand-off or village errand (its need is the poster's).
+ * Only then is a step's fetch hinted, a village notice given and `ask_help` run.
+ */
+export function isOwnGoal(work: Pick<Work, "objective" | "situation">): boolean {
+  const { requester, handoff, needErrand } = work.objective;
+  return requester === null && handoff === undefined && needErrand === undefined && work.situation === null;
+}
+
 /** The work of a hungry question's chosen step: its food need is open by definition. */
 export function isHungrySituation(work: Pick<Work, "situation">): boolean {
   return work.situation?.info.kind === "hungry";

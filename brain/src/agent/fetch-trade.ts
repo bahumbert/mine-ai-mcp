@@ -110,7 +110,7 @@ export async function fetchTradeStep(host: TradeWorkHost, work: Work, choice: { 
     usedUp = gone || said;
     // A partner who left is not walked to; an ask never said (a model busy, an error) claims none.
     const before = gone ? "" : said ? lead : walkAgain(`did not walk to ${partner}`);
-    return { outcome: "failed", detail: `${before}${answer.status === "failed" ? answer.detail : ""}; ${ANOTHER_WAY}` };
+    return { outcome: "failed", detail: `${before}${answer.detail}; ${ANOTHER_WAY}` };
   };
   const end = await runRoutine(host, work, routine, routineOf(host, partner, hint.item, snapshot, second), worded);
   const record: StepRecord = { step: label, skill: "trade", ...end };

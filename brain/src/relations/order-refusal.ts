@@ -2,6 +2,7 @@
 import type { Activity } from "../activities.ts";
 import type { Step } from "../actions.ts";
 import type { ChatDecision, Objective } from "../mind.ts";
+import { isHandOver } from "../village/errand.ts";
 import type { AgentRelations } from "./agent-relations.ts";
 
 /** The code a `give_item` step's failure starts with when a give to the requester is outside any trade that counts it (spec 2026-11-08-trading-p2-fixes D2). */
@@ -15,7 +16,7 @@ export const GIVE_OUTSIDE_TRADE = "[GIVE_OUTSIDE_TRADE]";
  */
 export function stepGiveRefusal(relations: AgentRelations | null, objective: Objective, step: Step): string | null {
   const { requester } = objective;
-  if (relations === null || step.skill !== "give_item" || objective.handoff !== undefined) return null;
+  if (relations === null || step.skill !== "give_item" || objective.handoff !== undefined || isHandOver(objective, step)) return null;
   if (requester === null) return relations.myOpenSideHas(step.player, step.item) ? relations.giveOutsideTrade(step.player, step.item, step.count, false) : null;
   if (requester.toLowerCase() !== step.player.toLowerCase()) return null;
   return relations.giveOutsideTrade(requester, step.item, step.count, objective.tradeCameToNothing === true);

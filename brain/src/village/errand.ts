@@ -136,26 +136,26 @@ export async function errandStep(host: ErrandHost, work: Work, step: Step, run: 
   const need = errand === undefined ? null : help?.board.needOf(errand.needId) ?? null;
   if (help === undefined || need === null || need.taker === null) return run();
   const hand = step.skill === "give_item" && isHandOver(work.objective, step) ? step : null;
-  await report(host, help, need.id, hand !== null);
+  await report(host, help, need.id, hand?.item);
   let result: SkillResult;
   let after: BotSnapshot | null = null;
   try {
     result = await run();
     if (hand !== null) countHandOver(host, help, need, hand, result);
   } finally {
-    after = await report(host, help, need.id, false);
+    after = await report(host, help, need.id);
   }
   return hand === null ? result : told(help, need, result, after);
 }
 
-/** Tells the board the taker's step: what of the need is carried or given, and whether it is held. An unreadable bag is not held. */
-async function report(host: ErrandHost, help: HelpHost, id: string, giving: boolean): Promise<BotSnapshot | null> {
+/** Tells the board the taker's step: what of the need is carried or given, whether it is held, and the item a give hands over. An unreadable bag is not held. */
+async function report(host: ErrandHost, help: HelpHost, id: string, handing?: string): Promise<BotSnapshot | null> {
   const snapshot = await host.options.runtime.status().catch(() => null);
   const need = help.board.needOf(id);
   if (need === null) return snapshot;
   const count = snapshot === null ? 0 : reached(need, snapshot.inventory);
-  const held = giving || (snapshot !== null && need.items.every(({ item, count: wanted }) => givenOf(need, item) + carriedOf(snapshot.inventory, item) >= wanted));
-  help.board.progressNeed(id, count, held);
+  const held = handing !== undefined || (snapshot !== null && need.items.every(({ item, count: wanted }) => givenOf(need, item) + carriedOf(snapshot.inventory, item) >= wanted));
+  help.board.progressNeed(id, count, held, handing);
   return snapshot;
 }
 

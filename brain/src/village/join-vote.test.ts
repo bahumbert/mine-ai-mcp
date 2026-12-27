@@ -83,6 +83,16 @@ test("a voter is told the asker's card with the vote question; one whose whisper
   assert.equal(world.board.cardOf("Mo", "Ayla"), null);
 });
 
+test("while the village votes on a proposal its asker knows why the host is silent; the host and the members know of no such silence", async () => {
+  const { world, hana, ayla, bots } = land();
+  await propose(ayla);
+  const finn = bots.get("Finn")!;
+  const silences = () => [ayla.controller.talk.silentByVote("Hana"), ayla.controller.talk.silentByVote("Finn"), hana.controller.talk.silentByVote("Ayla"), finn.controller.talk.silentByVote("Ayla")];
+  assert.deepEqual(silences(), ["put your proposal to Hana to a vote of its village", null, null, null]);
+  answers(world, voteOf(world, "Ayla").id, { Hana: false, Finn: false });
+  assert.deepEqual(silences(), [null, null, null, null], "the vote over, a silence is a silence");
+});
+
 test("a host's yes is its vote: no refusal is read into it while the vote is open", async () => {
   const { hana, ayla } = land();
   await propose(ayla);

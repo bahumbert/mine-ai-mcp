@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Body } from "../body.ts";
+import { privateContainers } from "../chest-facts.ts";
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
 import type { SkillContext } from "../skills.ts";
@@ -53,10 +54,11 @@ test("a chest it placed in the village warehouse is no private stock: it can be 
   assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
 });
 
-test("with the protected areas unread whole, no chest is sure to be none of a warehouse's: no stock", async () => {
+test("with the protected areas unread whole, no chest is sure to be none of a warehouse's: the read says nothing of the stock, and no chest is private", async () => {
   const runtime = atHome([chest(3, [{ item: "oak_log", count: 5 }])]);
   runtime.readProtectedRegions = async () => ({ values: [], complete: false });
-  assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
+  assert.equal(await readOwnStock(runtime, "Ayla", runtime.snapshot), null);
+  assert.deepEqual(await privateContainers(runtime, "Ayla", runtime.snapshot.position, 64, "overworld"), []);
 });
 
 test("the lines say near chests count as carried and far ones cannot be promised", () => {
@@ -210,6 +212,13 @@ test("my standing offer stays payable once I walked beyond the near reach of its
 test("a chest read that fails leaves my stock as I last read it: my standing offer is accepted", onMockedClock(async (clock) => {
   const t = await offeredFromChest(clock);
   t.ayla.runtime.knownContainers = async () => { throw new Error("database is locked"); };
+  assert.deepEqual((await t.ayla.relations.ownStock(t.ayla.runtime.snapshot)).near.map((stored) => stored.item), ["bread", "torch"]);
+  assert.deepEqual(await t.theoAccepts(), ["agreed", "agreed"]);
+}));
+
+test("a read of the protected areas that fails leaves my stock as I last read it: my standing offer is accepted", onMockedClock(async (clock) => {
+  const t = await offeredFromChest(clock);
+  t.ayla.runtime.readProtectedRegions = async () => { throw new Error("database is locked"); };
   assert.deepEqual((await t.ayla.relations.ownStock(t.ayla.runtime.snapshot)).near.map((stored) => stored.item), ["bread", "torch"]);
   assert.deepEqual(await t.theoAccepts(), ["agreed", "agreed"]);
 }));

@@ -21,6 +21,9 @@ export function unclaimedOf(trade: Trade, credited: ReadonlyMap<string, number>,
   });
 }
 
+/** The key a running `give_item` step to `partner` is kept under, beside the running hand-offs' trade IDs (which hold no colon). */
+export const stepGiveKey = (partner: string): string => `to:${partner.toLowerCase()}`;
+
 /** What the controller lends the partner-record reads. */
 export interface PartnerRecordHost {
   readonly book: RelationBook;
