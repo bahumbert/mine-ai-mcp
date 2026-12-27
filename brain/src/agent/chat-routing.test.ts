@@ -1203,6 +1203,20 @@ test("what left the bag while the yes was being made is counted: bread I promise
   assert.equal(chestBoard.ask("Ayla", "Theo")?.answer?.lend, "no");
 }));
 
+test("a yes with no look around to count it on is not taken: the ask stays open and the log says why", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  chat.reply(lendReply("yes"));
+  const release = chat.hold();
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chat.requests.length === 1);
+  const status = runtime.status.bind(runtime);
+  runtime.status = async () => { throw new Error("[BODY_RESTARTED] gone"); };
+  release();
+  await clockUntil(clock, () => lines.some((line) => line.startsWith("could not look around before lending, so my yes to Theo's chest ask is not taken")));
+  runtime.status = status;
+  assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "waiting");
+}));
+
 test("an ask replaced while the reply is being made is not answered by it", onClock(async (clock, scope) => {
   const { runtime, chestBoard, chat, lines } = chestOwner(scope);
   chat.reply(lendReply("yes"));
