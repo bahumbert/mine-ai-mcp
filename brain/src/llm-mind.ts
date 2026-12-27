@@ -24,7 +24,7 @@ import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { refuseAsks } from "./relations/order-refusal.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { checkReplyAgainstFacts, checkTakenOn, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
-import { addressees, answerFields, answersShownQuestion, answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
+import { addressees, answerFields, answersNoOrder, answersShownQuestion,answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, mayBeHers, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
@@ -179,9 +179,8 @@ export class LlmMind implements Mind {
       if (refusedYes !== null) throw new SendBack(refusedYes, "accept-refused");
       // The roll also decides a "lend" and a "help" yes; a reply still saying one after its send-back is read as "no".
       const askRefused = requestHold.checkAsk(answerFields(input, reply));
-      // A "help", "vote" or "lent" answer is no order (specs 2026-12-23-collab-s2b-needs D5, -s4-votes D3, -s2a-chests D10): no order check sends it back or drops it; the agent drops what else it says to do.
-      const { help, vote, lent } = answerFields(input, reply);
-      if (help !== undefined || vote !== undefined || lent !== undefined) {
+      // A "help", "vote" or "lent" answer is no order: the agent drops what else it says to do.
+      if (answersNoOrder(input, reply)) {
         const answered = chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
         return askRefused ? refuseAsks(answered) : answered;
       }

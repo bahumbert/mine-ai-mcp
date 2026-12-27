@@ -83,6 +83,15 @@ export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecis
   return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
 }
 
+/**
+ * Whether the reply carries a "help", "vote" or "lent" answer: such a line is no order (specs 2026-12-23-collab-s2b-needs
+ * D5, -s4-votes D3, -s2a-chests D10), so no order check sends it back or drops it.
+ */
+export function answersNoOrder(input: ChatInput, reply: ChatReply): boolean {
+  const { help, vote, lent } = answerFields(input, reply);
+  return help !== undefined || vote !== undefined || lent !== undefined;
+}
+
 /** A reply field that answers a question shown in the message. */
 export type AnswerField = "help" | "vote" | "lend" | "lent";
 
