@@ -129,6 +129,7 @@ const OWN_TEST = new Set([
   "chest-through-door.ts", // re-exports nav-scene-run.ts like house-chest-day.ts: navSceneParams frames every coordinate, the after-call cells included; nav-scene.test.ts checks the scene's params in a lane.
   "door-over-pit.ts", // re-exports nav-scene-run.ts like chest-through-door.ts; nav-scene.test.ts checks the scene's params in a lane.
   "walk-up-from-cave-shallow.ts", "walk-up-from-cave-deep.ts", // nav-scene-run.ts reads every cell through the arena frame; nav-scene.test.ts checks each scene's params in a lane (the stand-in has no stone to assert on).
+  "pond-over-cave.ts", // re-exports nav-scene-run.ts like walk-up-from-cave-deep.ts: its water and cave cells are arena params; nav-scene.test.ts checks the scene's params in a lane (the stand-in has no water to assert on, so its run records no moved input).
   "bamboo-offset-stance.ts", // its cell follows the lane's absolute coordinates, so no zero run shifts into it; bamboo-offset-stance.test.ts runs it in a lane.
   "footing-cooldown-fight.ts", // takes no coordinate: the pedestal, the landing and the zombie are `~`-relative to the actor (@s) and its params hold none; the stand-in actor holds no starting weapon, which the driver asserts before its first chat.
   "evade-measure.ts", // evade-measure.test.ts runs it in a lane: framed order target and summons, with the resistance effect the stand-in cannot give.

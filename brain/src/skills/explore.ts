@@ -387,7 +387,9 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     // Caves under the ground and trees over it make the column ambiguous (live 2026-10-04: "observed standable feet
     // heights: 70, -19, -47"; live 2026-10-07: the highest was a canopy): the walk is to the open floor of the column,
     // also from underground (owner 2026-12-12: exploring is on the overworld; `near_y` only picks among open floors).
-    const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, range: 4 }, why, houseKeep, opened, toolsLost);
+    // `any_height` (plan 2026-12-26-l7-find-words-a2 Task 11): the walk is to the column, at whatever height it is reached,
+    // so an explore leg ends on x and z and a sea column never means a cave.
+    const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, any_height: true, range: 4 }, why, houseKeep, opened, toolsLost);
     if (context.signal.aborted) return { status: "stopped" };
     // The last leg's own words replace the earlier ones: a doorway an earlier leg left open is not said after a later leg.
     leftOpen = leftOpenWords(outcome);

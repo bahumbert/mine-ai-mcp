@@ -29,7 +29,13 @@ export const navigateInputSchema = z
       .boolean()
       .default(false)
       .describe(
-        "With y omitted and near_y given, in the overworld: a floor inside a cave is set aside, so the walk ends on the open ground of the column (outside, or in a house) and never on a cave floor under it; near_y then chooses only among the open floors. A column whose floors are all caves keeps the one nearest near_y. A column under the sea walks to the nearest land that has an open floor. Arrival also needs a cell that is not inside a cave, the destination itself excepted. Inside a protected region, a walk with range 1 to a column whose cell at near_y is a filled block under a room (a chest, a bed) ends beside that block on its floor, never in a doorway.",
+        "With y omitted and near_y given, in the overworld: a floor inside a cave is set aside, so the walk ends on the open ground of the column (outside, or in a house) and never on a cave floor under it; near_y then chooses only among the open floors. A column whose floors are all caves keeps the one nearest near_y, unless water covers it. A column under the sea walks to the nearest land that has an open floor, and is refused as water when there is none near. Arrival also needs a cell that is not inside a cave, the destination itself excepted. Inside a protected region, a walk with range 1 to a column whose cell at near_y is a filled block under a room (a chest, a bed) ends beside that block on its floor, never in a doorway.",
+      ),
+    any_height: z
+      .boolean()
+      .default(false)
+      .describe(
+        "With y omitted: arrived on x and z, at any height; for a walk in a direction, not to a place. A bot that starts in a cave walks to the column's floor as without it.",
       ),
     range: z
       .number()
@@ -79,6 +85,8 @@ export interface NavigateRequest {
   readonly nearY?: number | null;
   /** With `y` null and `nearY`: a cave floor of an ambiguous column is set aside (overworld only), see {@link navigateInputSchema}. */
   readonly openFloor: boolean;
+  /** With `y` null: arrival is on x and z at any height (a walk in a direction), see {@link navigateInputSchema}. */
+  readonly anyHeight?: true;
   readonly range: number;
   readonly scaffold: boolean;
   readonly dig: boolean;
@@ -100,6 +108,7 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     z: value.z,
     nearY: value.near_y ?? null,
     openFloor: value.open_floor,
+    ...(value.any_height && { anyHeight: true }),
     range: value.range,
     scaffold: value.scaffold,
     dig: value.dig,

@@ -4,7 +4,6 @@ import { navigateCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import {
-  canOccupyWater,
   dryLandGoal,
   createMovements,
   type Goal,
@@ -28,6 +27,8 @@ import { describeBoatLeft } from "./boat-take-back.js";
 import { describeRefusedDrop } from "./describe-escape.js";
 import { describeRouteEvidence, noteRouteEvidence } from "./route-evidence.js";
 import { destinationGoal } from "./destination-goal.js";
+import { observeNavigateProgress } from "./navigate-progress.js";
+import { walksAnyHeight } from "./open-floor.js";
 import { protectedTargetRefusal, stoppedWords } from "./target-words.js";
 import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
 import { logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
@@ -169,6 +170,8 @@ export interface NavigateLeg extends NoPathLeg {
   swimFree: boolean;
   /** The destination was moved from a column's top to the floor beside a filled cell of a house (`besideFilledCell`): a doorway is no arrival. */
   besideFilled?: boolean;
+  /** A walk with `any_height` (see {@link walksAnyHeight}): arrival on x and z at any height, no destination frozen. */
+  anyHeight?: true;
 }
 
 function beginNavigate(
@@ -216,49 +219,10 @@ function startLeg(
     destination: request.y === null ? null : { x: request.x, y: request.y, z: request.z },
     swimFree: options.unbudgeted ?? false,
     regionExitTried: false,
+    ...(walksAnyHeight(bot, request) && { anyHeight: true as const }),
   };
   takeWalkBaseline(leg);
   return leg;
-}
-
-/** The progress a resumable navigate reports: its baseline, its current destination and whether it is there. */
-function observeNavigateProgress(leg: NavigateLeg, observe: ObserveRequest): void {
-  const { bot, request, start, startDimension } = leg;
-  observe(() => {
-    const remainingDistance = leg.destination && bot.game.dimension === startDimension
-      ? bot.entity.position.distanceTo(asVec3(leg.destination)) : null;
-    const arrived = arrivedAt(leg);
-    return {
-      baseline: { dimension: startDimension, position: { ...start } },
-      objective: remainingDistance === null ? null : { remaining: remainingDistance, tolerance: Math.max(1, request.range) },
-      goalMet: arrived,
-      checkpoint: {
-        destination: leg.destination,
-        remainingDistance,
-        dimension: bot.game.dimension,
-        positionedDimension: startDimension,
-        died: false,
-        portal: null,
-      },
-      completion: {
-        kind: "current",
-        observed: arrived,
-        owes: "Current destination distance and supported footing or admitted water.",
-      },
-    };
-  });
-}
-
-/** Whether the leg's body stands at its destination now: the feet cell within range, in the start dimension, on footing or admitted water. */
-function arrivedAt(leg: NavigateLeg): boolean {
-  const { bot, request, startDimension } = leg;
-  const feet = navigationFeet(bot.entity.position, bot.entity.onGround);
-  return (
-    leg.destination !== null &&
-    bot.game.dimension === startDimension &&
-    asVec3(feet).distanceTo(asVec3(leg.destination)) <= request.range &&
-    (bot.entity.onGround || canOccupyWater(bot, feet))
-  );
 }
 
 /** The evidence of the leg as it stands, measured against its resolved destination once there is one. */
@@ -461,7 +425,7 @@ async function judgeRoute(
     if (route.routeRefused) return stopped;
     return (await climbOutFirst(leg, stopped, context)) ?? crossDeepWater(leg, stopped, route, context);
   }
-  if (leg.destination === null) {
+  if (leg.destination === null && !leg.anyHeight) {
     return crossDeepWater(leg, {
       status: "failed",
       error: "[NAVIGATION_SURFACE_UNOBSERVED] The destination surface was not observed; horizontal proximity is not arrival.",
@@ -486,7 +450,7 @@ async function judgeRoute(
 async function climbOutFirst(leg: NavigateLeg, stopped: NavigateResult, context: ActionContext): Promise<NavigateResult | null> {
   const { bot, request } = leg;
   context.signal?.throwIfAborted();
-  if (leg.climbed || !request.dig) return null;
+  if (leg.climbed || !request.dig || leg.anyHeight) return null;
   const feet = bot.entity.position;
   const above = highestFloor(bot, Math.floor(feet.x), Math.floor(feet.z));
   const goal = leg.destination?.y ?? request.y;

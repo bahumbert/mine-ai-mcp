@@ -8,6 +8,7 @@ import test from "node:test";
 import type { Bot } from "mineflayer";
 import type { Goal } from "../../navigation/index.js";
 import { MemoryWorld } from "../../navigation/world/memory-world.js";
+import { cellsIn } from "../../test-support/cell-box.js";
 import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { BOTTOM_SLAB, houseDoorColumn, houseRegionAround, houseRoomColumn, oakDoor } from "../../test-support/house-column.js";
@@ -23,12 +24,6 @@ const world = new MemoryWorld();
 const fakeNavigation = { cancel: () => undefined, onEvent: () => () => {} } as unknown as NavigationRuntime;
 
 type Cells = Record<string, FakeCell>;
-
-function cellsIn(from: readonly [number, number, number], to: readonly [number, number, number], block: FakeCell): Cells {
-  const cells: Cells = {};
-  for (let x = from[0]; x <= to[0]; x++) for (let y = from[1]; y <= to[1]; y++) for (let z = from[2]; z <= to[2]; z++) cells[`${x},${y},${z}`] = block;
-  return cells;
-}
 
 /** Two dry air cells at (x, y) and (x, y + 1): a pocket in the solid ground, whose floor is the stone at y - 1. */
 function pocket(x: number, y: number, z = 0): Cells {
@@ -158,10 +153,11 @@ test("sea over two cave floors with land 6 blocks away: the walk goes to the lan
   assert.deepEqual(targetXz, [9, 0], "the nearest land: 6 blocks east, not the land 21 blocks west");
 });
 
-test("sea over two cave floors and no land within the shore search: today's floor is kept", async () => {
-  const { targetY, targetXz } = await walk(sea(30, 30), { near_y: 70, open_floor: true });
-  assert.equal(targetY, 66);
-  assert.deepEqual(targetXz, [3, 0]);
+test("sea over two cave floors and no land within the shore search: NAVIGATION_TARGET_WATER, no cave floor walked to", async () => {
+  // Task 11.5: the old floor (66, a cave) is no longer the destination of a column under the sea.
+  const { targetY, error } = await walk(sea(30, 30), { near_y: 70, open_floor: true });
+  assert.equal(targetY, null, "no destination was chosen");
+  assert.match(error, /^\[NAVIGATION_TARGET_WATER\] The ground at 3, 0 is water/);
 });
 
 test("the shore search reads each land column on its own budget: a starved column is not taken as open", () => {

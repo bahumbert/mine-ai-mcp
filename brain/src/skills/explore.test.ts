@@ -367,7 +367,7 @@ test("with a boat, explore sets off over the water: one leg to the whole distanc
   runtime.water = { "0,-1": 0.9, "0,-2": 0.95, "0,-3": 0.95, "0,-4": 0.9 };
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "north" }), contextFor(runtime));
   assert.equal(result.status, "done");
-  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input), [{ x: 8, z: -56, near_y: 64, open_floor: true, range: 4 }]);
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input), [{ x: 8, z: -56, near_y: 64, open_floor: true, any_height: true, range: 4 }]);
 });
 
 test("the boat is a carried item of the boat family (B6: a bamboo_raft is one), and a name ending in _boat with no family is none", async () => {
