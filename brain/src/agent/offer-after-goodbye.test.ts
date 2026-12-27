@@ -22,7 +22,10 @@ function pair(t: Parameters<typeof agentFor>[0]) {
 test("Vex's goodbye closed its talk: Ayla's trade offer in her next line is still read by Vex", async (t) => {
   const { board, ayla, vex } = pair(t);
   ayla.chat.reply({ open: true, to: ["Vex"], topic: "iron", length: "short", say: "Vex, have you got iron?" });
-  const facts = { snapshot: ayla.runtime.snapshot, activity: "idle", lately: [], lastFailed: null };
+  // The opening asks for iron: its trade intent is carried with Vex, as a live trade opening carries it (it holds Ayla in the talk).
+  const intent = { kind: "trade" as const, want: ["iron_ingot"], offer: [{ item: "bread", count: 10 }] };
+  ayla.talks.carryIntent("Vex", intent);
+  const facts = { snapshot: ayla.runtime.snapshot, activity: "idle", lately: [], lastFailed: null, intent };
   assert.equal(await ayla.talks.openSocial("Vex", { x: 5, y: 64, z: 0 }, facts, new AbortController().signal), true);
   vex.chat.reply({ spoken_to: ["Vex"], route: "talk", say: "Ayla, I carry 5. See you!", close: true }, { gist: "Ayla wants iron." });
   await vex.agent.handle(say("Ayla", "Vex, have you got iron?"));

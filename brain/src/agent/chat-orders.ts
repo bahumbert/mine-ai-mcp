@@ -4,6 +4,7 @@ import { shownOrder } from "../chat-place.ts";
 import { repeatsOrder, tradeDecides } from "../chat-reply-checks.ts";
 import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
+import { noteLineSaid } from "./goodbye.ts";
 import { holdsForPartner } from "../relations/handoff.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
@@ -101,6 +102,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // The silence is all a bot asker gets, so it is told "refused" here, whatever then refuses the order (review 2026-12-24).
   if (unspoken && isOtherAgent(host, message.username)) host.relations?.askAnswered(message.username, lineKept(host, message), "refused");
   const said = sayReply(host, spoken, message.username, { since: heard?.readAt ?? heardAt, whisperTo, at: (checked ?? snapshot).position }); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
+  noteLineSaid(host, spoken, message.username, talkId);
   openRequestsOnceSaid(host, said, spoken, message.username, whisperTo, snapshot);
   // A stop with a request stops the work before `decided`: the give the line's own trade pushes is no work to stop (spec 2026-11-07-gift-asked-for D4).
   if (carriesRequest && host.stack.length > 0) host.stopAndRest(message.username);
