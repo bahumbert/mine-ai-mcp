@@ -242,7 +242,7 @@ const gearCraftable: CaringFinder = (facts) => {
 };
 
 /** The build step of a small home: its template, at the site's door when one is known (`at`), else where the bot stands. */
-function starterStep(template: string, at: Position | null): string {
+export function starterStep(template: string, at: Position | null): string {
   return JSON.stringify({ skill: "build", template, own: true, ...(at === null ? {} : { x: at.x, y: at.y, z: at.z }) });
 }
 
