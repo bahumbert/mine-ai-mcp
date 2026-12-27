@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import type { Activity } from "./activities.ts";
 import type { ActivityChance, FeelingMultipliers } from "./activity-draw.ts";
 import type { ChatTurn } from "./chat-model.ts";
+import type { LendNo } from "./relations/chest-board.ts";
 import type { ConversationKind, EndReason, PlannedLength } from "./conversation/state.ts";
 import type { FinishedMade, MessageType, ObjectiveEnd, Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
@@ -165,6 +166,12 @@ export type BrainEvent =
   | { readonly kind: "stop"; readonly speaker: string; readonly text: string; readonly channel: "chat" | "whisper" }
   /** A request not taken because its speaker already holds the most open requests (spec 2026-11-18-chat-flood-bounds D4). */
   | { readonly kind: "order_refused"; readonly speaker: string; readonly text: string; readonly reason: "open_orders"; readonly open: number; readonly max: number }
+  /**
+   * An ask of a speaker that ends no: a feature asking to take from a chest (`lend`) or to fetch an item (`help`). `why`: the
+   * roll turned the speaker down, or the code's no (`LendNo`). `by`: `model` when the model said the no, `code` when the code
+   * said it (the model said yes, or was not asked).
+   */
+  | { readonly kind: "ask_refused"; readonly speaker: string; readonly ask: "lend" | "help"; readonly why: "rolled" | LendNo; readonly by: "model" | "code" }
   /** A conversation (spec 2026-10-18-conversations-design): opened, a member joined or left, ended. */
   | {
     readonly kind: "conversation";

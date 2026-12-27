@@ -44,7 +44,8 @@ export function turnedDown(relations: AgentRelations | null, speaker: string): b
 /** The decision of a turned-down speaker's line: a "yes" to lend or help is a "no", and its words, which promised it, are not said. Unchanged with no such yes. */
 export function refuseAsks(decision: ChatDecision): ChatDecision {
   if (decision.lend !== "yes" && decision.help !== "yes") return decision;
-  return { ...decision, say: "", ...(decision.lend === "yes" && { lend: "no" as const }), ...(decision.help === "yes" && { help: "no" as const }) };
+  const refusedByCode = { ...decision.refusedByCode, ...(decision.lend === "yes" && { lend: true as const }), ...(decision.help === "yes" && { help: true as const }) };
+  return { ...decision, say: "", ...(decision.lend === "yes" && { lend: "no" as const }), ...(decision.help === "yes" && { help: "no" as const }), refusedByCode };
 }
 
 /** An order is refused with the log line saying why, or taken, with a log line and the marks the agent keeps when the trade made it special. */

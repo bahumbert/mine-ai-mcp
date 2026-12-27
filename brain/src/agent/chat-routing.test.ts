@@ -2204,6 +2204,36 @@ test("rolled no: a lend yes on a line held as for someone else is applied as a n
   assert.ok(lines.includes("answered Theo's chest ask: no"), lines.join("\n"));
 }));
 
+// The journal's row of each ask that ends no for a reason of code, or of the model's no under the roll (plan 2026-12-26-collab-share-and-lend Task 7).
+const refusals = (events: readonly BrainEvent[]) => events.filter((event) => event.kind === "ask_refused");
+
+test("a lend yes the roll turns down is journaled as a rolled no by code", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, events } = chestOwner(scope, true, {}, ROLLED_NO);
+  chat.reply(lendReply("yes"), lendReply("yes"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
+  await clock.advance(5_000);
+  assert.deepEqual(refusals(events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: "rolled", by: "code" }]);
+}));
+
+test("a lend no the roll turns Theo down for is journaled as a rolled no by the model", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, events } = chestOwner(scope, true, {}, ROLLED_NO);
+  chat.reply(lendReply("no"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
+  await clock.advance(5_000);
+  assert.deepEqual(refusals(events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: "rolled", by: "model" }]);
+}));
+
+test("an ask barred for a stranger is journaled as a stranger no by code, and nothing else", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, events } = aylaRating(scope, 0);
+  chat.reply(noAnswer, noAnswer);
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
+  await clock.advance(5_000);
+  assert.deepEqual(refusals(events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: "stranger", by: "code" }]);
+}));
+
 test("an asker in authority is never rolled: its lend yes stands though the roll would say no", onClock(async (clock, scope) => {
   const { runtime, chestBoard, chat } = chestOwner(scope, true, { authority: ["Theo"] }, ROLLED_NO);
   chat.reply(lendReply("yes"));
