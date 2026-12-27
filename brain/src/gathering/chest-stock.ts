@@ -162,16 +162,17 @@ async function movedFrom(context: SkillContext, stop: ChestStop, before: Stacks)
 
 /**
  * A withdrawal while a trade may be paid with the same items. It goes to the chest first, by a look into it: what a partner
- * hands over on the way is an ordinary gain. Only at the chest are the trades told what comes out (`takingOut`), and then what
- * did: by the withdrawal's own answer, else by what the chest was seen to hold before and after (a cut one, or one that
- * throws, answers nothing), never by the bag. Where neither is known, nothing is said to have come out.
+ * hands over on the way is an ordinary gain. Only at the chest are the trades told which items come out (`takingOut`, with
+ * no upper count, as for a craft: a payment made meanwhile must not fill up a count the chest's goods then overflow), and
+ * then what did: by the withdrawal's own answer, else by what the chest was seen to hold before and after (a cut one, or one
+ * that throws, answers nothing), never by the bag. Where neither is known, nothing is said to have come out.
  */
 async function withdrawBesideTrades(context: SkillContext, stop: ChestStop, takingOut: NonNullable<SkillContext["takingOut"]>, tookStock: TookStock): Promise<Withdrawal> {
   const reached = await useChest(context, stop, "inspect");
   if (reached.status !== "succeeded") return { gave: [], outcome: reached };
   const { inventory, dimension } = await context.runtime.status();
   const held = await contentsOf(context, stop, dimension);
-  const answered = takingOut(stop.takes, inventory);
+  const answered = takingOut(stop.takes.map(({ item }) => ({ item, count: Infinity })), inventory);
   const seenGone = async (): Promise<readonly ItemCount[]> => {
     const left = await contentsOf(context, stop, dimension);
     return held === null || left === null ? [] : atMost(stop.takes, (item) => countOf(held, item) - countOf(left, item));

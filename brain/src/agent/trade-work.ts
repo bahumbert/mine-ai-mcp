@@ -30,7 +30,7 @@ import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts"
 import type { AgentMemory } from "./agent-memory.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { TradePlaces } from "./talk-setup.ts";
-import type { SituationKind } from "./situations.ts";
+import { shelterNightOf, type SituationKind } from "./situations.ts";
 import { underSituation } from "./stack.ts";
 import { errandStep } from "./trade-errand.ts";
 import { keepOwedFood } from "./owed-food-keeper.ts";
@@ -222,20 +222,30 @@ function withAskAnyone(host: TradeWorkHost, hint: TradeHint): TradeHint & { read
 /** What a situation that is no night has the bot busy with, as a trade partner is told it. */
 const BUSY_WITH: Record<Exclude<SituationKind, "night" | "bedtime">, string> = { hit: "was hit and is dealing with it", low_health: "is badly hurt and looking after that", hungry: "is getting food", respawn: "died and is getting back on its feet" };
 
+/** What a partner is told of each way of being shut in; when several hold, the first listed: the last claims no shelter. */
+const SHUT_IN = { untilDay: "is sheltering until day", forMinutes: "is hiding for a few minutes", goingHome: "is going home to sleep" } as const;
+
+/** What a shelter or sleep `step` of `work` has a trade partner told; null for any other step, and while a hide's day or night is unread: a pause keeps the words it began with. */
+function shutInWords(work: Work, step: Step | undefined): string | null {
+  if (step?.skill === "sleep") return step.home === true ? SHUT_IN.goingHome : SHUT_IN.untilDay;
+  if (step?.skill !== "dig_shelter") return null;
+  if (step.minutes === undefined) return SHUT_IN.untilDay;
+  // By day as the running step itself read it; one not begun yet, as it will read the status its work was last given.
+  const byDay = work.running?.shelterBegunByDay ?? (work.lastSnapshot === null ? null : !shelterNightOf(work.lastSnapshot));
+  return byDay === null ? null : byDay ? SHUT_IN.forMinutes : SHUT_IN.untilDay;
+}
+
 /**
  * What a trade partner is told while the bot is shut in and can take no goods (a shelter or a sleep, running or planned, a
  * situation's or a plain step), null while it can. A running one counts under a choice pushed over it; a planned one on top
- * only. A `sleep` at home starts with the walk there, by day too: its words claim no shelter. Low health alone says nothing
- * of reach (vg4: the toss was taken at 2.8).
+ * only. A `sleep` at home starts with the walk there, by day too: its words claim no shelter. Low health alone says nothing of reach (vg4: the toss was taken at 2.8).
  */
 export function cannotTakeWords(stack: readonly Work[]): string | null {
   const top = stack.at(-1);
-  const shutIn = [...stack.map((work) => work.running?.step), top?.running?.step ?? top?.planned?.step].filter(shelters);
-  if (shutIn.length === 0) return null;
-  return shutIn.every((step) => step?.skill === "sleep" && step.home === true) ? "is going home to sleep" : "is sheltering until day";
+  const said = stack.map((work) => shutInWords(work, work.running?.step));
+  if (top !== undefined) said.push(shutInWords(top, top.running?.step ?? top.planned?.step));
+  return Object.values(SHUT_IN).find((words) => said.includes(words)) ?? null;
 }
-
-const shelters = (step: Step | undefined): boolean => step?.skill === "dig_shelter" || step?.skill === "sleep";
 
 /** Whether the work on top is a player's order (no situation, no hand-off, asked by no character of this brain): the bot may be away a long while. */
 export function isAwayOnPlayerOrder(work: Work | undefined, board: TradeBoard | undefined): boolean {

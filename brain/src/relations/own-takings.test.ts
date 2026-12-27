@@ -21,6 +21,8 @@ const notMine = (takings: OwnTakings): [number, string[]][] => takings.takeBack(
 test("goods that were not mine go to the one group near at a gain large enough to hold them, else to all who were near", () => {
   for (const [name, gains, brought, expected] of [
     ["a partner who came late", [[8, ["a"]], [1, ["b"]], [1, ["b"]]], 2, [8, ["a"]]],
+    ["a payment in two parts is its payer's too: 3 and 2 hold 5", [[8, ["a"]], [3, ["b"]], [2, ["b"]]], 8, [5, ["a", "b"]]],
+    ["3 and 2 do not hold 6", [[8, ["a"]], [3, ["b"]], [2, ["b"]]], 7, [6, ["a"]]],
     ["two groups large enough", [[3, ["a"]], [8, ["b"]]], 8, [3, ["a", "b"]]],
     ["a gain of 4 holds 4", [[4, ["a"]], [1, ["b"]]], 1, [4, ["a"]]],
     ["no gain holds 4, one being 3", [[3, ["a"]], [1, ["b"]]], 0, [4, ["a", "b"]]],

@@ -4,9 +4,13 @@ import test, { type TestContext } from "node:test";
 import { recordContainerObservation } from "../../../src/bot-data/container-observations.js";
 import type { SqlBotData } from "../../../src/bot-data/sql-bot-data.js";
 import { temporaryBotData } from "../../../src/test-support/bot-data.js";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { Body } from "../body.ts";
 import { chestStockSql } from "../bot-data-sql.ts";
-import { FakeRuntime } from "../testing.ts";
-import { chestsHolding, planChestStops, type HeldStock } from "./chest-stock.ts";
+import { AgentRelations } from "../relations/agent-relations.ts";
+import { type BoardPeer, TradeBoard } from "../relations/board.ts";
+import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { chestsHolding, planChestStops, takeFromChests, type HeldStock } from "./chest-stock.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "./limits.ts";
 
 const NEAR = { x: 0, y: 64, z: 0 };
@@ -127,4 +131,72 @@ test("chestsHolding: a failed query or an unsafe name gives no stock, without as
   const quiet = new FakeRuntime();
   assert.deepEqual(await chestsHolding(quiet, ["cobble'stone"], NEAR, "overworld"), []);
   assert.deepEqual(quiet.queries, []);
+});
+
+const LISTENING: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {}, ownChest: async () => null, leftInChest: async () => {}, askAnswered: async () => {} };
+
+/**
+ * Ayla owes Theo 8 bread for his 4 iron and is owed 5 bread by Bruno for 2 apples. She takes the 8 out of her chest, the
+ * withdrawal ending as `cut` says. While it runs Bruno hands her his 5 and leaves; `lands`: the chest's 8 then reach her
+ * bag beside Theo, before the withdrawal answers.
+ */
+async function withdrawsWhilePaid({ cut, lands }: { readonly cut: boolean; readonly lands: boolean }) {
+  const runtime = new FakeRuntime();
+  const clock = createFakeClock({ mode: "manual" });
+  const beside = (name: string | null): void => { runtime.snapshot = { ...runtime.snapshot, players: ["Theo", "Bruno"].map((username) => ({ username, position: username === name ? { x: 2, y: 64, z: 0 } : null })) }; };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: [{ name: "apple", count: 2 }] };
+  beside(null);
+  const board = new TradeBoard();
+  for (const name of ["Theo", "Bruno"]) board.join(name, LISTENING);
+  const body = new Body(runtime, () => undefined);
+  const relations = new AgentRelations({
+    persona: { ...testPersona(), username: "Ayla" }, mind: scriptedMind().mind, runtime, body, takeHandoff: () => undefined, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
+    journal: () => undefined, log: () => undefined, board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, monotonic: clock.now,
+  });
+  /** `partner`'s offer of `theirs` for `mine`, agreed. */
+  const agree = async (partner: string, mine: { item: string; count: number }, theirs: { item: string; count: number }, first: "me" | "them"): Promise<void> => {
+    board.post({ id: `${partner}-Ayla-1`, proposer: partner, partner: "Ayla", give: [theirs], get: [mine], first: first === "me" ? "them" : "me", postedAt: Date.now() });
+    await relations.trades.onDecision({ action: "accept", give: [mine], get: [theirs], first }, partner, runtime.snapshot, { heardAt: Date.now(), seenOfferId: `${partner}-Ayla-1` });
+  };
+  await agree("Theo", { item: "bread", count: 8 }, { item: "iron_ingot", count: 4 }, "me");
+  await agree("Bruno", { item: "apple", count: 2 }, { item: "bread", count: 5 }, "them");
+  const tick = () => relations.trades.tick(runtime.snapshot, new Set(), new AbortController().signal);
+  const received = () => ["Theo", "Bruno"].map((partner) => relations.book.trades().find((trade) => trade.partner === partner)!.received);
+  let beforeAnswer: ReturnType<typeof received> = [];
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input) => {
+    if (input.operation !== "withdraw") return submit(tool, input);
+    beside("Bruno");
+    runtime.addItem("bread", 5);
+    await tick();
+    beside(null);
+    await tick();
+    await clock.advance(31_000); // Bruno is no longer lately near
+    beside(lands ? "Theo" : null);
+    if (lands) runtime.addItem("bread", 8);
+    await tick();
+    beforeAnswer = received();
+    if (cut) runtime.failNext.use_container = { error: "preempted by the combat reflex", status: "cancelled" };
+    return submit(tool, input);
+  };
+  await tick();
+  const taking = await takeFromChests(
+    { runtime, body, signal: new AbortController().signal, takingOut: (asked, carried) => relations.trades.takingOut(asked, carried) },
+    [{ x: 10, y: 64, z: 0, blockName: "chest", takes: [{ item: "bread", count: 8 }] }],
+  );
+  await tick();
+  await relations.trades.settled();
+  return { taking, beforeAnswer, received: received() };
+}
+
+test("a payment picked up during my withdrawal is credited to its payer at the answer: its goods landing beside another, or cut with nothing known", async () => {
+  for (const [name, how, clauses] of [
+    ["cut with nothing known of the chest", { cut: true, lands: false }, []],
+    ["the chest's 8 land beside Theo before the answer", { cut: false, lands: true }, ["took 8 bread from the chest at x=10 y=64 z=0"]],
+  ] as const) {
+    const { taking, beforeAnswer, received } = await withdrawsWhilePaid(how);
+    assert.deepEqual(taking.clauses, clauses, name);
+    assert.deepEqual(beforeAnswer, [[], []], `${name}: nothing is credited while the withdrawal runs`);
+    assert.deepEqual(received, [[], [{ item: "bread", count: 5 }]], `${name}: Theo, Bruno`);
+  }
 });

@@ -23,13 +23,17 @@ interface Taking {
 }
 
 /**
- * Who may have handed over `others` of what came in: the one group of players near at a gain large enough to hold them;
- * with no such gain, or two groups, everybody who stood near at any gain.
+ * Who may have handed over `others` of what came in: the one group of players near whose gains together hold them (a
+ * payment comes in one part or several); with no such group, or two, everybody who stood near at any gain.
  */
 function nearAt(gains: Taking["gains"], others: number): ReadonlySet<string> {
-  const groups = new Map(gains.filter(({ count, near }) => count >= others && near.size > 0).map(({ near }) => [[...near].sort().join("\n"), near]));
-  const [only] = groups.values();
-  return groups.size === 1 ? only! : new Set(gains.flatMap(({ near }) => [...near]));
+  const groups = new Map<string, { readonly near: ReadonlySet<string>; readonly sum: number }>();
+  for (const { count, near } of gains.filter((gain) => gain.near.size > 0)) {
+    const group = [...near].sort().join("\n");
+    groups.set(group, { near, sum: (groups.get(group)?.sum ?? 0) + count });
+  }
+  const [only, second] = [...groups.values()].filter(({ sum }) => sum >= others);
+  return only !== undefined && second === undefined ? only.near : new Set(gains.flatMap(({ near }) => [...near]));
 }
 
 /**

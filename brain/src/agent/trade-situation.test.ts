@@ -253,6 +253,60 @@ test("a shelter or a sleep, running or planned, as a plain step too, takes no go
   }
 });
 
+const DAY = { phase: "day" as const, minutesUntilChange: 9, timeOfDay: 1_000 };
+const SHORT = "is hiding for a few minutes";
+const UNTIL_DAY = "is sheltering until day";
+
+/** Work at a shelter step: `begunByDay` given, it runs and told so; else it is planned, on the status `clock` shows (none: not read yet). */
+function atShelter(step: Step, o: { readonly begunByDay?: boolean; readonly clock?: typeof DAY | typeof NIGHT } = {}): Work {
+  const work = newWork({ text: "shelter", requester: null, purpose: null });
+  if (o.clock !== undefined) work.lastSnapshot = { ...tradingRuntime().snapshot, clock: o.clock };
+  if (o.begunByDay === undefined) work.planned = { kind: "step", thought: "", step };
+  else work.running = { step, controller: new AbortController(), shelterBegunByDay: o.begunByDay };
+  return work;
+}
+
+test("a hide for its minutes is said as a short one by day, as until day by night or without minutes, and not at all before its day or night is read", () => {
+  const hide = { skill: "dig_shelter", minutes: 5 } as const;
+  for (const step of [hide, { ...hide, home: true } as const]) {
+    const at = "home" in step ? "at home" : "dug in";
+    assert.equal(cannotTakeWords([atShelter(step, { begunByDay: true })]), SHORT, `${at}, begun by day`);
+    assert.equal(cannotTakeWords([atShelter(step, { begunByDay: true, clock: NIGHT })]), SHORT, `${at}, begun by day, night fallen since`);
+    assert.equal(cannotTakeWords([atShelter(step, { begunByDay: false, clock: DAY })]), UNTIL_DAY, `${at}, begun by night, day broken since`);
+    assert.equal(cannotTakeWords([atShelter(step, { clock: DAY })]), SHORT, `${at}, planned by day`);
+    assert.equal(cannotTakeWords([atShelter(step, { clock: NIGHT })]), UNTIL_DAY, `${at}, planned by night`);
+    assert.equal(cannotTakeWords([atShelter(step, { clock: { ...DAY, timeOfDay: 12_500 } })]), UNTIL_DAY, `${at}, planned in the evening, which the step takes for night`);
+    assert.equal(cannotTakeWords([atShelter(step)]), null, `${at}, planned before any status`);
+  }
+  for (const step of [{ skill: "dig_shelter" }, { skill: "dig_shelter", home: true }] as const) {
+    assert.equal(cannotTakeWords([atShelter(step, { clock: DAY })]), UNTIL_DAY, "no minutes");
+  }
+  const short = atShelter(hide, { begunByDay: true });
+  assert.equal(cannotTakeWords([atShelter({ skill: "dig_shelter" }, { begunByDay: false }), short]), UNTIL_DAY, "a night shelter below lasts longer");
+  assert.equal(cannotTakeWords([atShelter({ skill: "sleep", home: true }, { begunByDay: false }), short]), SHORT, "a walk home below a short hide");
+});
+
+test("a hide by day for its minutes: a partner that still owes its side is told it is a short one, from the first it hears", onClock(async (clock, t) => {
+  const told: (string | null)[] = [];
+  const bot = trader(t);
+  bot.board.join("Theo", { ...LISTENING, payBackPaused: async (_id: string, _by: string, why: string | null) => { told.push(why); } });
+  bot.runtime.snapshot = { ...bot.runtime.snapshot, clock: DAY };
+  await clock.advance(1_000);
+  await bot.deal("them");
+  await clockUntil(clock, bot.handoffRuns, 20_000);
+  bot.action.reply({ step: { skill: "dig_shelter", minutes: 5 } });
+  // Swimming: the running step is stopped only on land, so the hide stays planned over some ticks.
+  bot.runtime.snapshot = { ...bot.runtime.snapshot, footing: { onGround: false, inWater: true, inLava: false } };
+  bot.inner.situations.raise(ROWS[1]!.info, bot.runtime.snapshot);
+  await clock.advance(3_000);
+  assert.ok(bot.situationWork()?.planned != null, "the hide is still planned");
+  assert.equal(bot.board.cannotTake("Ayla"), SHORT, "no toss reaches a bot about to hide");
+  bot.runtime.snapshot = { ...bot.runtime.snapshot, footing: { onGround: true, inWater: false, inLava: false } };
+  await clockUntil(clock, () => told.length > 0, 90_000);
+  assert.deepEqual(told, [SHORT]);
+  assert.equal(bot.board.cannotTake("Ayla"), SHORT, "a partner asks the board before its toss");
+}));
+
 test("away on an order: a player's one only, with no situation and no hand-off over it", () => {
   const board = new TradeBoard();
   board.join("Theo", LISTENING);
