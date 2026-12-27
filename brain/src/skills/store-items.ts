@@ -9,7 +9,7 @@ import { carriedRows, INVENTORY_SLOTS, kindOf, STORAGE_FAMILY } from "../invento
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotSnapshot, CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
-import { bedFitsRoom, bedInRoom, homeLayout } from "../shelter/home-shelter.ts";
+import { bedFitsRoom, bedInRoom, layoutOfHouse } from "../shelter/home-shelter.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { placeText } from "#src/world/place-text.js";
@@ -71,8 +71,7 @@ async function leaveBedNote(context: SkillContext, home: HomeRecord, items: read
   const beds = inventory.filter((stack) => kindOf(stack) === "bed");
   const asked = items.flatMap(({ item, count }) => (beds.some((stack) => stack.name === item) ? [{ item, ...(count !== undefined && { count }) }] : []));
   if (keepLastOfKind(asked, inventory).kept.length === 0) return [];
-  const template = home.house.starter === true ? templateOfHouse(home.house, context.templates) : undefined;
-  const layout = template === undefined ? null : homeLayout({ template, house: home.house });
+  const layout = layoutOfHouse(home.house, context.templates);
   if (layout !== null && (await bedInRoom(context.runtime, layout).catch(() => false) || await bedFitsRoom(context.runtime, layout, true).catch(() => null) === false)) return [];
   return ['{"skill":"sleep","home":true} leaves your bed in your home'];
 }

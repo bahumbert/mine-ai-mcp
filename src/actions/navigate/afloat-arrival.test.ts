@@ -132,10 +132,11 @@ for (const [shore, cells] of Object.entries(SHORES)) {
   });
 }
 
-// The reach is the range, at least 1 block and at most 4.
-for (const [x, range, arrived] of [[-3.5, 12, true], [-4.5, 12, false], [-1.5, 1, false], [0.5, 1, true], [0.5, 0, true]] as const) {
-  test(`a swimmer at x ${x} from the column, range ${range}: arrived ${arrived}`, async () => {
-    const harness = seaOverHollows({ feet: [x, 62, 0] });
+// The reach is the range, at least 1 block and at most 4, measured on the feet cell (as the route does): a float feet
+// at 4.5 is the cell 4, in reach; at 5.5 the cell 5, out.
+for (const [x, z, range, arrived] of [[-3.5, 0, 12, true], [-4.5, 0, 12, false], [-1.5, 0, 1, false], [0.5, 0, 1, true], [0.5, 0, 0, true], [4.5, 0, 12, true], [0.5, 4.5, 12, true], [3.5, 2.5, 12, true], [0.5, 5.5, 12, false]] as const) {
+  test(`a swimmer at x ${x} z ${z} from the column, range ${range}: arrived ${arrived}`, async () => {
+    const harness = seaOverHollows({ feet: [x, 62, z] });
     using _installed = harness.clock.install();
     const { routes, afloat } = await walk(harness, { ...TO_COLUMN, range });
     assert.equal(afloat, arrived);
@@ -182,6 +183,32 @@ test("a route that carries the bot to the target over the water ends succeeded a
   assert.ok(routes >= 1);
   assert.equal(result.status, "succeeded");
   assert.equal(afloat, true);
+});
+
+// An any_height walk's route can complete on the water itself (the sea is an arrival at any height): the mark is still due.
+for (const ticksPerSecond of [20, 10]) {
+  test(`a route of an any_height walk that completes swimming at its column has arrived afloat (${ticksPerSecond} tps)`, async () => {
+    const harness = seaOverHollows({ ticksPerSecond, feet: [-10.5, 62, 0.5] });
+    using _installed = harness.clock.install();
+    const { result, routes, afloat } = await walk(harness, { ...TO_COLUMN, any_height: true }, async () => {
+      harness.bot.entity.position.set(0.5, 62, 0.5);
+      return { status: "completed", elapsedMs: 5 };
+    });
+    assert.ok(routes >= 1);
+    assert.equal(result.status, "succeeded");
+    assert.equal(afloat, true);
+  });
+}
+
+test("a route of an any_height walk that completes on dry ground at its column is no afloat arrival", async () => {
+  const harness = seaOverHollows({ cells: cellsIn([-12, 51, -12], [12, 62, 12], "air"), feet: [0.5, 51, 0.5], dry: true });
+  using _installed = harness.clock.install();
+  const { result, afloat } = await walk(harness, { ...TO_COLUMN, any_height: true }, async () => {
+    harness.bot.entity.position.set(0.5, 51, 0.5);
+    return { status: "completed", elapsedMs: 5 };
+  });
+  assert.equal(result.status, "succeeded");
+  assert.equal(afloat, false);
 });
 
 test("a route that stops 10 blocks short of a column on open water fails, not afloat", async () => {

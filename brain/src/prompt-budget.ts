@@ -90,7 +90,7 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // of 1, 2026-12-26); raise 10523 -> 10538, the smallest budget that keeps it whole.
   // The join of the two (2026-12-26): the death-trip facts line is red at every budget from 10000 to 10703 and green from 10704 (estimate 10704) to 12500
   // (a scan in steps of 1), the two tracks' edges added up (10420 + 167 + 118) less one; raise 10573 and 10538 -> 10704, the smallest budget that keeps it whole (owner 2026-12-26).
-  // No change for the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3): the facts line's edge is now 10660, under the budget.
+  // No change for the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3): the facts line's edge is the test's constant `DEATH_TRIP_FACTS_EDGE` (`llm-mind-budget.test.ts`), under the budget.
   work: 10704,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).

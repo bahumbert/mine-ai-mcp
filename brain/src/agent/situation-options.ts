@@ -3,8 +3,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { decimal, homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
-import { templateOfHouse } from "../building/templates.ts";
-import { homeLayout, type HomeLayout } from "../shelter/home-shelter.ts";
+import { layoutOfHouse, type HomeLayout } from "../shelter/home-shelter.ts";
 import { homeOccupant } from "../shelter/home-shut.ts";
 import { goHomeCell, homeShelterOption, shutsNightOut } from "./shut-in-menu.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
@@ -222,8 +221,7 @@ const homeIsClose = (distance: number, boldness: BoldnessValue, snapshot: BotSna
 export function openHomeLayout(house: NonNullable<KnownPlace["house"]>, dimension: string): HomeLayout | null {
   if (house.starter !== true || house.hung === true) return null;
   if (house.dimension !== undefined && !sameDimension(house.dimension, dimension)) return null;
-  const template = templateOfHouse(house);
-  return template === undefined ? null : homeLayout({ template, house });
+  return layoutOfHouse(house);
 }
 
 /**

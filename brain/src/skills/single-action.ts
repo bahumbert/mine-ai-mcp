@@ -21,8 +21,7 @@ import { failedStartNote, houseReserve, leftOpenWords, openedClauses } from "../
 import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 import { holeWalkField } from "../shelter/resume.ts";
-import { homeLayout } from "../shelter/home-shelter.ts";
-import { templateOfHouse } from "../building/templates.ts";
+import { layoutOfHouse } from "../shelter/home-shelter.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { placeText } from "#src/world/place-text.js";
 import { answered, bodyTaken, partDoneDetail, stepOf } from "./step-outcome.ts";
@@ -256,8 +255,7 @@ function ownSmallHomes(context: SkillContext, start: BotSnapshot | null): OwnHom
   const homes: OwnHome[] = [];
   for (const house of houses) {
     if (house.starter !== true || (house.dimension !== undefined && !sameDimension(house.dimension, start.dimension))) continue;
-    const template = templateOfHouse(house, context.templates);
-    const inner = template === undefined ? undefined : homeLayout({ template, house })?.inner;
+    const inner = layoutOfHouse(house, context.templates)?.inner;
     if (inner !== undefined) homes.push({ inner, door: house.door, hung: house.hung === true });
   }
   return homes;

@@ -36,7 +36,8 @@ export interface AfloatArrival {
 export function afloatAtTarget(bot: Bot, request: NavigateRequest): AfloatArrival | null {
   if (request.y !== null) return null;
   const feet = bot.entity.position;
-  const remaining = Math.hypot(request.x - feet.x, request.z - feet.z);
+  // The feet cell, as the route judges its arrival (a float feet at 4.5 is the cell 4: the reach is measured on it).
+  const remaining = Math.hypot(request.x - Math.floor(feet.x), request.z - Math.floor(feet.z));
   if (remaining > Math.min(Math.max(request.range, 1), MAX_AFLOAT_REACH)) return null;
   const seated = isBoatEntity(currentVehicle(bot));
   const read = liveBlockReader(bot);
@@ -75,10 +76,12 @@ export function afloatArrivalAt(bot: Bot, request: NavigateRequest, navigation: 
 
 /**
  * A route that failed or stopped short of the target may still have floated the bot there: then that is the arrival.
- * Not after a change of dimension: the target's x and z name another place there.
+ * A route of an `any_height` walk that completed may end on the water too (the sea is an arrival at any height), so it
+ * takes the mark the same way. Not after a change of dimension: the target's x and z name another place there.
  */
 export function afloatAfterRoute(bot: Bot, request: NavigateRequest, routed: NavigateResult): NavigateResult {
-  if (routed.status !== "failed" && routed.status !== "partial") return routed;
+  const mayFloat = routed.status === "failed" || routed.status === "partial" || (routed.status === "succeeded" && request.anyHeight === true);
+  if (!mayFloat) return routed;
   if (routed.navigation.endDimension !== routed.navigation.startDimension) return routed;
   return afloatArrivalAt(bot, request, () => routed.navigation) ?? routed;
 }

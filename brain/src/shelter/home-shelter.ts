@@ -4,7 +4,7 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import { DIG_ROLE, freeBedPairs, type Blueprint, type Facing } from "../building/blueprint.ts";
 import { planTemplate, siteAt } from "../building/plan.ts";
-import type { Template } from "../building/templates.ts";
+import { templateOfHouse, type Template } from "../building/templates.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
@@ -78,6 +78,13 @@ export function homeLayout(home: HomeShelter): HomeLayout | null {
   const outer = { x: 2 * site.door.x - inner.x, y: site.door.y, z: 2 * site.door.z - inner.z };
   const walls = plan.cells.filter((cell) => cell.role !== DIG_ROLE).map(placeOf);
   return { doorway: [doorway[0]!, doorway[1]!], room, inner, outer, walls, template: home.template.id, blueprint: home.template.blueprint, door: site.door, facing: site.facing };
+}
+
+/** A house's layout from its record: a starter house whose template is known (`templates`, else the built-in ones); else null. */
+export function layoutOfHouse(house: HomeShelter["house"], templates?: ReadonlyMap<string, Template>): HomeLayout | null {
+  if (house.starter !== true) return null;
+  const template = templateOfHouse(house, templates);
+  return template === undefined ? null : homeLayout({ template, house });
 }
 
 export interface HomeStayOptions {

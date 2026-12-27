@@ -93,8 +93,8 @@ export type Purpose = (missing: readonly ItemCount[]) => string;
  * makes (glass from sand: input, fuel and the furnace itself are gathered or crafted first), then craft the rest
  * (the table and furnace are set down and picked up again). The runtime's crafting planner and its furnace recipes
  * (game data) pick the recipes; each round starts again from the real inventory, so a recipe that used another wood
- * than planned only costs another round. Crafting and smelting happen back at `home` (the build site: open ground),
- * except a lost tool, remade from carried stock at the work before collecting again.
+ * than planned only costs another round. Crafting and smelting happen back at `home` (the build site, at any height of its
+ * column, or where the bot stands when no walk gets back), except a lost tool, remade from carried stock at the work before collecting again.
  *
  * `keep`: what the character carried before and still wants afterwards. A craft that uses some of it up (the fences
  * asked for eat the planks it carried for the walls) adds it back to what is gathered, so fetching a few items never
