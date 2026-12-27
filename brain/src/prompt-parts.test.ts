@@ -126,7 +126,7 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["chest_left", "room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"]);
   assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "claims", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));

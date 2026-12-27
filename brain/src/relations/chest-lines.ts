@@ -112,6 +112,8 @@ export interface ChestWorkLines {
   /** The offer of room in a house near, after a store that found none. */
   readonly putOffer?: string;
   readonly states: readonly string[];
+  /** What this bot put in others' chests and can ask back (with it, the `ask_chest` usage line): its own part ({@link leftPart}). */
+  readonly left?: string;
 }
 
 /** What the lines read: the chest board, this bot's grant rows and the clocks. */
@@ -244,7 +246,14 @@ export async function chestWorkLines(deps: ChestLinesDeps, offer: ChestOffer | u
 /** The ops the work prompt of this input offers `ask_chest` for: those whose offer it shows, none while a situation event decides. */
 export function askedOps({ chestLines, situation }: Pick<WorkInput, "chestLines" | "situation">): readonly ChestOp[] {
   if (situation !== undefined) return [];
-  return [...(chestLines?.offer === undefined ? [] : ["take" as const]), ...(chestLines?.putOffer === undefined ? [] : ["put" as const])];
+  const takes = chestLines?.offer !== undefined || chestLines?.left !== undefined;
+  return [...(takes ? ["take" as const] : []), ...(chestLines?.putOffer === undefined ? [] : ["put" as const])];
+}
+
+/** The line of what this bot can ask back as its own part of the work message, shed whole and before any other; none while a situation event decides. */
+export function leftPart({ chestLines, situation }: Pick<WorkInput, "chestLines" | "situation">): PromptPart {
+  const line = situation === undefined ? chestLines?.left : undefined;
+  return { key: "chest_left", render: (level) => (level === 0 && line !== undefined ? `- ${line}.` : ""), maxLevel: 1, before: "\n" };
 }
 
 /** Whether the work prompt of this input offers the `ask_chest` step: it shows an offer, and no situation event decides. */

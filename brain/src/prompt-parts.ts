@@ -8,7 +8,7 @@ import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
 import { INVENTORY_SLOTS } from "./inventory-room.ts";
 import { stayPart } from "./stay-part.ts";
-import { askedOps, chestPart, offersAskChest } from "./relations/chest-lines.ts";
+import { askedOps, chestPart, leftPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -54,7 +54,7 @@ const ANIMALS_SHOWN = [Infinity, Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"],
+  work: ["chest_left", "room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"],
   goal: ["lately", "players", "areas", "claims", "hints", "stay"],
   chat: ["players", "areas", "claims", "history"],
   narrate: ["history"],
@@ -468,7 +468,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...roomPart(input.room),
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
-    penPart(input), chestPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
+    penPart(input), chestPart(input), leftPart(input),...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),

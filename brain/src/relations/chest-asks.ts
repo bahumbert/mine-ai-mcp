@@ -13,6 +13,7 @@ import { AskEnds } from "./ask-ends.ts";
 import { isPlayerOwner, leftToTake, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
 import { chestWorkLines, itemsText, neverRead, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
 import { ChestReports } from "./chest-reports.ts";
+import { leftLine } from "./left-line.ts";
 import { LoanGrants } from "./loan-grants.ts";
 import type { LendShares } from "./lend-share.ts";
 import { freeToLend, lendable, namableFor, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
@@ -163,6 +164,16 @@ export class ChestAsks {
   /** As asker: the work prompt's chest lines, what this board's `offer` found among them (of goods, and of room). */
   lines(offer: ChestOffer | undefined, putOffer?: ChestOffer): Promise<ChestWorkLines> {
     return chestWorkLines(this.deps, offer, this.unread, putOffer);
+  }
+
+  /** As asker: whether I have goods left in anyone's chest of `dimension`, so the line of them is worth a read. */
+  leftAny(dimension: string): boolean {
+    return this.deps.board.left.by(this.deps.self, dimension).length > 0;
+  }
+
+  /** As asker: the work prompt's line of what I can ask back ({@link leftLine}). */
+  leftLine(claims: readonly OwnedBox[], dimension: string): Promise<string | undefined> {
+    return leftLine(this.deps, claims, dimension);
   }
 
   /** Whether `speaker` has an ask this bot can still answer. */

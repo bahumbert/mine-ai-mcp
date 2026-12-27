@@ -144,8 +144,10 @@ const depositEndsAs = (world: ClaimWorld, failure: NonNullable<ClaimWorld["runti
 
 test("what a put leave put in is kept as left by the runtime's count, never by what left the bag", async () => {
   const counted = letIn(3);
-  await store(counted.world, counted.board);
+  const journal: unknown[] = [];
+  await store(counted.world, counted.board, { journal: (event) => journal.push(event) });
   assert.deepEqual(leftAtTheos(counted.board), [["Theo", "cobblestone", 3]]);
+  assert.deepEqual(journal, [{ kind: "chest_left", owner: "Theo", items: [{ item: "cobblestone", count: 3 }], back: false }]);
   const ends = [
     { name: "a death during the deposit", error: "[ACTION_CANCELLED] you died", status: "cancelled" as const },
     { name: "a count the server never confirmed", error: useContainerOutcomes.unansweredClick, status: "partial" as const, result: transfersOf([{ item: "cobblestone", requested: 3, transferred: 3 }]) },

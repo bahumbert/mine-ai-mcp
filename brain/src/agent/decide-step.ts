@@ -18,7 +18,7 @@ import { storeInput } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
-import { canUseChestOffer, canUsePutOffer, chestOfferFor } from "./goal-input.ts";
+import { canUseChestOffer, canUsePutOffer, chestLeftFor, chestOfferFor } from "./goal-input.ts";
 import { oldHouseToEmpty } from "./house-opportunities.ts";
 import { madeSoFar } from "./made-so-far.ts";
 import { askOrderCheck, orderCheckDue, partLeft } from "./order-end.ts";
@@ -107,7 +107,7 @@ function offerLacks(work: Work, running: readonly string[], inventory: BotSnapsh
   return withoutMinedHad(new Set([...running, ...kept]), work.mined, inventory);
 }
 
-/** The work input's chest lines: the offer for what the work lacks, that of room after a store that found none, what is lent and how the asks stand. */
+/** The work input's chest lines: the offer for what the work lacks, that of room after a store that found none, what is lent, how the asks stand and what can be asked back. */
 async function chestInput(host: DecideStepHost, work: Work, snapshot: BotSnapshot): Promise<Pick<WorkInput, "chestLines">> {
   const { chests } = host;
   if (!chests) return {};
@@ -116,7 +116,8 @@ async function chestInput(host: DecideStepHost, work: Work, snapshot: BotSnapsho
   const lacked = canUseChestOffer(persona) ? offerLacks(work, chests.lacked(snapshot.inventory), snapshot.inventory) : [];
   const offer = await chestOfferFor(source, snapshot, lacked);
   const putOffer = work.noRoom === true && canUsePutOffer(persona) ? await chestOfferFor(source, snapshot, [], "put") : undefined;
-  return { chestLines: await chests.lines(offer, putOffer) };
+  const left = canUseChestOffer(persona) ? await chestLeftFor(source, snapshot) : undefined;
+  return { chestLines: { ...(await chests.lines(offer, putOffer)), ...(left !== undefined && { left }) } };
 }
 
 /**

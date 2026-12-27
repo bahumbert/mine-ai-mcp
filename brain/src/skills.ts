@@ -10,6 +10,7 @@ import { abandonHouse } from "./building/abandon-house.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
+import type { BrainEvent } from "./brain-log.ts";
 import type { ChestBoard } from "./relations/chest-board.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import { askChest } from "./skills/ask-chest.ts";
@@ -132,6 +133,8 @@ export interface SkillContext {
   readonly self?: string;
   /** The asks of the bots of this brain for items out of another's chests (spec 2026-12-23-collab-s2a-chests D4, D10); absent: nobody is asked. */
   readonly chestBoard?: ChestBoard;
+  /** Where a step writes its journal entry (`chest_left`); absent with no journal. */
+  readonly journal?: (event: BrainEvent) => void;
   /** Whether the name is a bot the brain lists: with a chest board, any other name is a player, whom `ask_chest` may ask too (D10); absent: none is. */
   readonly isAgent?: (name: string) => boolean;
   /** A line a skill whispered itself (`ask_chest`, `ask_help`, not through the agent's speech): it enters the chat history as its own, said to `to`. */

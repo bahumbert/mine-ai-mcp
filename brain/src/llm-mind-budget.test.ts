@@ -527,6 +527,8 @@ test("the worst ordinary work call with the free house's lines, the move_things 
     { name: "known", input: known, usage: 'Add "to":"warehouse"', told: fact },
     { name: "offered, both chest offers", input: { ...offered, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
     { name: "known, both chest offers", input: { ...known, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
+    // Task 33c: the longest line of goods to ask back, its own part, is shed before anything else makes room.
+    { name: "offered, both chest offers and goods left", input: { ...offered, chestLines: { ...chestLines, putOffer, left: LEFT_WORST } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
   ];
   for (const { name, input, usage, told } of sides) {
     // Through the mind, so the lines are the ones it picks from the input, not a list this test hands the prompt.
@@ -1255,6 +1257,9 @@ test("the longest chest lines of 4 other bots keep the work prompt within its ro
 });
 
 /** The longest chest lines that carry an offer: it is made with no ask waiting and no loan open (spec D6), so beside it stand only asks that ended, one of each of 4 bots. */
+/** The longest line of goods to ask back: three chests named, each with two long kinds, and more counted. */
+const LEFT_WORST = `you put ${Array.from({ length: 3 }, () => `2304 ${"a".repeat(21)} and 2304 ${"b".repeat(21)} in "${"W".repeat(16)}"'s chest at -29999999 319 -29999999`).join(", ")} and 99 more on their yes: ask_chest asks for them back`;
+
 async function workChestOfferWorst(): Promise<ChestWorkLines> {
   const owners = ["A", "B", "C", "D"].map((letter) => letter.repeat(16));
   const board = new ChestBoard({ requestAnswerMinutes: 2 });

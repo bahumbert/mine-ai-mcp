@@ -89,6 +89,17 @@ export function seenChestSql(botId: string, at: Position, dimension: string): st
     `WHERE ${here} AND block_x = ${Math.floor(at.x)} AND block_y = ${Math.floor(at.y)} AND block_z = ${Math.floor(at.z)} AND observed_by_bot_id = '${botId}'`;
 }
 
+/**
+ * The statement reading the chest at `at` of `dimension` as any bot last saw it: one row in `containerRow`'s columns, then
+ * `observed_by_bot_id`; none for a chest the data does not hold. Null for a dimension that could break the SQL literals.
+ */
+export function chestSightSql(at: Position, dimension: string): string | null {
+  const here = sameDimensionSql("dimension", dimension);
+  if (here === null) return null;
+  return "SELECT block_x, block_y, block_z, block_name, slot_count, json_array_length(contents_json), contents_json, observed_at, observed_by_bot_id FROM observed_containers " +
+    `WHERE ${here} AND block_x = ${Math.floor(at.x)} AND block_y = ${Math.floor(at.y)} AND block_z = ${Math.floor(at.z)}`;
+}
+
 /** One row of `seenChestSql`: the chest as it was seen; null for a row that is none. */
 export function seenChest(row: readonly (string | number | null)[]): { readonly dimension: string; readonly blockName: string; readonly slotCount: number; readonly contents: readonly ContainerContent[]; readonly observedAt: string } | null {
   const [dimension, blockName, slotCount, contents, observedAt] = row;

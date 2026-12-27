@@ -403,3 +403,20 @@ test("the next decision's input holds her own areas and another bot's near her; 
   assert.match(prompt, /#4 the patch/u, "her own area keeps its id");
   assert.deepEqual(memory.areas, [own], "the skills' list stays her own");
 });
+
+test("goods left in a house near get their own line and the ask_chest line with nothing lacked; a persona that cannot take from a chest gets neither", async () => {
+  const personas = [testPersona(), testPersona({ skills: personaSkills(testPersona()).filter((skill) => skill !== "get_items") })];
+  const [asker, cannot] = personas.map((persona) => {
+    const h = chestHost({ persona });
+    h.board.left.put({ owner: "Bo", asker: persona.username, dimension: "overworld" }, { x: 1, y: 64, z: 0, blockName: "chest" }, [{ item: "cobblestone", count: 3 }], "2026-12-23T11:00:00.000Z");
+    const query = h.runtime.queryBotData.bind(h.runtime);
+    h.runtime.queryBotData = async (sql) => (sql.includes("observed_by_bot_id FROM observed_containers") ? [[1, 64, 0, "chest", 27, 0, "[]", "2026-12-23T11:00:00.000Z", "Bo"]] : query(sql));
+    h.reply();
+    return h;
+  });
+  await asker!.decide();
+  await cannot!.decide();
+  assert.match(asker!.sent(0), /\n- you put 3 cobblestone in "Bo"'s chest at 1 64 0 on their yes: ask_chest asks for them back\./u);
+  assert.ok(asker!.sent(0).includes(USAGE), asker!.sent(0));
+  assert.doesNotMatch(cannot!.sent(0), /you put 3 cobblestone|ask_chest/u);
+});

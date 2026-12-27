@@ -32,6 +32,10 @@ export async function recordLoanUse(context: SkillContext, loan: ChestLoan, ches
   const [seen] = sql === null || guessed ? [] : await runtime.queryBotData(sql).then((rows) => rows.map((row) => seenChest(row)), () => []);
   const at = seen?.observedAt ?? new Date().toISOString();
   board.took(loan, moved, { position, at });
-  if (opOf(loan.ask) === "put" && counted !== null && !guessed) board.left.put(loan.ask, chest, counted, at);
+  const journal = (items: readonly ItemCount[], back: boolean) => context.journal?.({ kind: "chest_left", owner: loan.ask.owner, items, back });
+  if (opOf(loan.ask) === "put" && counted !== null && !guessed) {
+    board.left.put(loan.ask, chest, counted, at);
+    journal(counted, false);
+  } else if (loan.ask.back === true) journal(moved, true);
   if (seen !== undefined && seen !== null) board.report(loan.ask.owner, { by: self, position, ...seen });
 }
