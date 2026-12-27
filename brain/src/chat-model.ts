@@ -28,8 +28,13 @@ export interface ChatReply {
  */
 export type ModelLane = "chat" | "shared";
 
-/** What a caller says about one call. Models ignore it; the brain's model queue reads it. */
+/** What a caller says about one call. The brain's model queue reads most of it; a model reads only `schema`. */
 export interface CompleteOptions {
+  /**
+   * The JSON schema the answer must follow, where the server holds one (see `ChatModel.holdsSchema`). Sent only with
+   * `jsonMode`; a server that refuses it gets the same request as a plain JSON object. Present only when set.
+   */
+  readonly schema?: Readonly<Record<string, unknown>>;
   /** Which held call goes out first when a slot frees: lower first (chat 0), equal ones by arrival. */
   readonly priority?: number;
   /** The lane the call runs in; absent is `shared`. */
@@ -74,6 +79,16 @@ export interface ChatModel {
    * first and stops on the second, and counts neither as a bad reply.
    */
   complete(turns: readonly ChatTurn[], signal: AbortSignal, options?: CompleteOptions): Promise<ChatReply>;
+  /** True when a call with `CompleteOptions.schema` is sent with the schema; absent for a model that never holds one. */
+  readonly holdsSchema?: boolean;
+}
+
+/** Statuses a server answers for a `response_format` it does not take (the schema is then sent as a plain JSON object). **(unverified)**: plan 2026-12-27-fix-bot-replies line 109. */
+const SCHEMA_REFUSED_STATUSES: readonly number[] = [400, 422];
+
+/** The `response_format` of a request: the schema when one is given, else any JSON object. */
+function responseFormat(schema: Readonly<Record<string, unknown>> | undefined): Record<string, unknown> {
+  return schema === undefined ? { type: "json_object" } : { type: "json_schema", json_schema: { name: "reply", schema } };
 }
 
 export interface OpenAiCompatibleConfig {
@@ -113,6 +128,8 @@ export class OpenAiCompatibleModel implements ChatModel {
   readonly name: string;
   private contextTokens: number | null;
   private contextAsked = false;
+  /** Set once the server refused the schema: every later call is a plain JSON object, and `holdsSchema` is false. */
+  private schemaRefused = false;
 
   constructor(private readonly config: OpenAiCompatibleConfig) {
     this.name = config.model;
@@ -123,9 +140,13 @@ export class OpenAiCompatibleModel implements ChatModel {
     return this.config.baseUrl.replace(/\/+$/u, "");
   }
 
-  async complete(turns: readonly ChatTurn[], signal: AbortSignal): Promise<ChatReply> {
+  get holdsSchema(): boolean {
+    return this.config.jsonMode && !this.schemaRefused;
+  }
+
+  async complete(turns: readonly ChatTurn[], signal: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
     try {
-      return await this.request(turns, signal);
+      return await this.request(turns, signal, this.holdsSchema ? options?.schema : undefined);
     } catch (error) {
       // The caller's own abort passes as it is: it is a stop, not a server that went away.
       if (signal.aborted || error instanceof ModelUnavailable) throw error;
@@ -133,21 +154,16 @@ export class OpenAiCompatibleModel implements ChatModel {
     }
   }
 
-  private async request(turns: readonly ChatTurn[], signal: AbortSignal): Promise<ChatReply> {
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (this.config.apiKey !== null) headers.authorization = `Bearer ${this.config.apiKey}`;
-    const response = await fetch(`${this.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: this.config.model,
-        messages: turns,
-        temperature: this.config.temperature,
-        ...(this.config.jsonMode ? { response_format: { type: "json_object" } } : {}),
-        ...(this.config.reasoningEffort ? { reasoning_effort: this.config.reasoningEffort } : {}),
-      }),
-      signal: AbortSignal.any([signal, timeoutSignal(this.config.timeoutMs)]),
-    });
+  private async request(turns: readonly ChatTurn[], signal: AbortSignal, schema: Readonly<Record<string, unknown>> | undefined): Promise<ChatReply> {
+    let response = await this.post(turns, signal, schema);
+    if (schema !== undefined && !response.ok && SCHEMA_REFUSED_STATUSES.includes(response.status)) {
+      await response.text();
+      response = await this.post(turns, signal, undefined);
+      if (response.ok && !this.schemaRefused) {
+        this.schemaRefused = true;
+        console.warn(`[LLM] ${this.config.model} refused the JSON schema: its answers are checked as plain JSON objects from now on`);
+      }
+    }
     if (!response.ok) {
       throw new ModelUnavailable(`[LLM_HTTP_${response.status}] ${this.config.model}: ${(await response.text()).slice(0, 300)}`);
     }
@@ -162,6 +178,24 @@ export class OpenAiCompatibleModel implements ChatModel {
       ...(completion.usage?.completion_tokens === undefined ? {} : { replyTokens: completion.usage.completion_tokens }),
       contextTokens: this.contextTokens,
     };
+  }
+
+  /** One POST of a completion; `schema` goes in `response_format` only with `jsonMode`, else a plain JSON object. */
+  private async post(turns: readonly ChatTurn[], signal: AbortSignal, schema: Readonly<Record<string, unknown>> | undefined): Promise<Response> {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (this.config.apiKey !== null) headers.authorization = `Bearer ${this.config.apiKey}`;
+    return fetch(`${this.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: this.config.model,
+        messages: turns,
+        temperature: this.config.temperature,
+        ...(this.config.jsonMode ? { response_format: responseFormat(schema) } : {}),
+        ...(this.config.reasoningEffort ? { reasoning_effort: this.config.reasoningEffort } : {}),
+      }),
+      signal: AbortSignal.any([signal, timeoutSignal(this.config.timeoutMs)]),
+    });
   }
 
   /** The window Ollama loaded this model with (asked once, after a first answer so the model is loaded); null elsewhere. */

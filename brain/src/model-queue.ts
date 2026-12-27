@@ -124,7 +124,11 @@ export class ModelQueue {
 
   /** The same model, every call counted for the agent while it runs. */
   track(model: ChatModel, agentId: string): ChatModel {
-    return { name: model.name, complete: (turns, signal, options) => this.complete(model, agentId, turns, signal, options) };
+    return {
+      name: model.name,
+      get holdsSchema() { return model.holdsSchema; },
+      complete: (turns, signal, options) => this.complete(model, agentId, turns, signal, options),
+    };
   }
 
   /**
