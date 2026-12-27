@@ -39,19 +39,13 @@ const lastPlacesNote = (bot: Villager): Extract<Memory, { kind: "village_places"
   return note;
 };
 
-test("a claimed free house is a gift of its builder, scored once; a player's house, of no builder, is none", () => {
+test("a claimed free house is a gift of its builder, scored once, also after a restart; a player's house, of no builder, is none", () => {
   const { ayla } = village();
   ayla.memory.villageFree = { houses: [FREE], ended: [] };
   ayla.controller.freeHouses.claimed(DOOR, "Theo");
   ayla.controller.freeHouses.claimed(DOOR, "Theo");
   ayla.controller.freeHouses.claimed({ x: 80, y: 64, z: 0 }, undefined);
   assert.deepEqual(ayla.gifted, [["Theo", "built the free house you claimed"]]);
-  assert.equal(lastPlacesNote(ayla).scored?.length, 1);
-});
-
-test("a restart does not rescore a claim: the note that keeps it is recalled, and later saves keep it", () => {
-  const { ayla } = village();
-  ayla.controller.freeHouses.claimed(DOOR, "Theo");
   // A later free house writes the note again: the claim stays scored in it.
   ayla.controller.freeHouses.built({ builder: "Ayla", door: { x: 0, y: 64, z: 40 }, facing: "south", min: { x: -2, y: 64, z: 39 }, max: { x: 2, y: 67, z: 43 }, materials: {} }, DIM);
   const recalled = recall([memoryNote(lastPlacesNote(ayla)).context], { places: 8, lately: 5, farms: 4, times: 3 });
@@ -63,11 +57,8 @@ test("a restart does not rescore a claim: the note that keeps it is recalled, an
   assert.equal(freeHousesOf(lastPlacesNote(again)).scored?.length, 2);
 });
 
-test("a take of what a member stored scores it once each window; two stores before a read are both counted", () => {
+test("a take of what a member stored scores it once each window", () => {
   const { world, ayla, members: [theo] } = village("Theo");
-  theo!.controller.tellMembers(bread(1));
-  // A later card, of the same member, says nothing of the store: it replaces the card, not the tally.
-  theo!.controller.tellMembers();
   theo!.controller.tellMembers(bread(1));
   ayla.controller.gifts.took(bread(1));
   assert.deepEqual(ayla.gifted, [["Theo", "stored the bread you took from the warehouse"]]);
@@ -83,13 +74,17 @@ test("a take of what a member stored scores it once each window; two stores befo
   assert.deepEqual(scorers(ayla), ["Theo", "Theo"]);
 });
 
-test("a tally holds no more than was stored: once it is taken, a later take of the item scores nothing", () => {
+test("two stores before a read are both counted, a later card takes none away, and the tally holds no more than was stored", () => {
   const { world, ayla, members: [theo] } = village("Theo");
-  theo!.controller.tellMembers(bread(2));
-  ayla.controller.gifts.took(bread(5));
-  world.time += 60 * MINUTE;
-  ayla.controller.gifts.took(bread(1));
-  assert.deepEqual(scorers(ayla), ["Theo"]);
+  theo!.controller.tellMembers(bread(1));
+  theo!.controller.tellMembers(bread(1));
+  // A card that says nothing of a store replaces the card, not the tally.
+  theo!.controller.tellMembers();
+  for (let take = 0; take < 3; take += 1) {
+    ayla.controller.gifts.took(bread(1));
+    world.time += 60 * MINUTE;
+  }
+  assert.deepEqual(scorers(ayla), ["Theo", "Theo"]);
 });
 
 test("a take spread over two storers scores each; an item nobody stored, and the bot's own stores, score nothing", () => {
