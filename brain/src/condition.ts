@@ -157,8 +157,8 @@ function rawFoodSegment(foods: BotSnapshot["foods"]): string | null {
   return `raw: ${list}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
-/** The facts of the bot's body, equipment and surroundings as one prompt line. */
-export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[], combatStance?: CombatStanceView): string {
+/** The facts of the bot's body, equipment and surroundings as one prompt line. `home` replaces "no home" with its words (the work question's house step). */
+export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[], combatStance?: CombatStanceView, home?: string): string {
   const food = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   const saturation = snapshot.saturation === undefined ? "" : ` (saturation ${decimal(snapshot.saturation)})`;
   const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} hunger` : "no food carried"}`];
@@ -169,7 +169,8 @@ export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace
   if (snapshot.combat !== undefined) segments.push(combatSegment(snapshot.combat, snapshot.gearBetter, combatStance?.configured ?? null));
   if (combatStance !== undefined) segments.push(stanceSegment(combatStance));
   if (snapshot.clock?.phase != null && snapshot.clock.minutesUntilChange !== null) segments.push(`it is ${snapshot.clock.phase} now, ${snapshot.clock.phase === "day" ? "night" : "day"} comes in ${snapshot.clock.minutesUntilChange.toFixed(1)} min`);
-  segments.push(...lightSegments(snapshot), homeOf(places, snapshot));
+  const homeText = homeOf(places, snapshot);
+  segments.push(...lightSegments(snapshot), homeText === "no home" && home !== undefined ? `no home: ${home}` : homeText);
   if (snapshot.respawn != null) {
     const kind = snapshot.respawn.kind === "bed" ? "bed" : snapshot.respawn.kind === "last_wake" ? "where you last respawned" : "world spawn";
     segments.push(`respawn: ${kind} ${snapshot.respawn.distance === null ? "in another dimension" : `${Math.round(snapshot.respawn.distance)} blocks away`}`);

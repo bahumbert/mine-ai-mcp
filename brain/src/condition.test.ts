@@ -5,7 +5,10 @@ import { conditionLine, homeOf, promptFact } from "./condition.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { KnownPlace } from "./mind.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
-import { snapshotWith } from "./prompt-fixtures.ts";
+import { snapshotWith, workP50, workWorst } from "./prompt-fixtures.ts";
+import { hasAnimalUses, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
+import { fitPrompt, PROMPT_BUDGET } from "./prompt-budget.ts";
+import { workSystemPrompt } from "./llm-mind.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({ ...snapshotWith([]), ...facts });
 const house = (x: number): KnownPlace => ({ name: "home", detail: "door", own: true, house: { size: "small", style: "medieval", door: { x, y: 64, z: 0 }, facing: "north", materials: {} } });
@@ -297,4 +300,28 @@ test("the 240 cut takes the second place's depth before the first place's", () =
   assert.equal(segment.split("27 blocks below the surface").length - 1, 1);
   assert.equal(segment.length, 240);
   assert.ok(segment.endsWith("…"));
+});
+
+const HOUSE_WORDS = "build a house: no site known; 2304 usable blocks; dig 999 blocks first; liquid there is filled first";
+
+test("the house words replace 'no home' only when the bot has no own place; an own place keeps its distance", () => {
+  assert.ok(conditionLine(snapshot(), [], undefined, HOUSE_WORDS).includes(`no home: ${HOUSE_WORDS}`));
+  const withHome = conditionLine(snapshot(), [house(10)], undefined, HOUSE_WORDS);
+  assert.ok(withHome.includes("home 10 blocks away") && !withHome.includes(HOUSE_WORDS), withHome);
+});
+
+test("the work question shows the house words in its condition line; a situation event does not", () => {
+  const text = (parts: ReturnType<typeof workParts>) => parts.map((part) => part.render(0)).join("");
+  assert.ok(text(workParts({ ...workP50(), places: [], houseStep: HOUSE_WORDS })).includes(`no home: ${HOUSE_WORDS}`));
+  assert.ok(!text(workParts({ ...workP50(), places: [], houseStep: HOUSE_WORDS, situation: workWorst().situation })).includes(HOUSE_WORDS));
+});
+
+const LONGEST_HOUSE_WORDS = 'you carry the 999 full blocks a small home takes (2304 usable, any kind): {"skill":"build","template":"small-medieval-house","own":true} builds it where you stand, 999 blocks to dig first and liquid there to fill';
+
+test("the worst work question with the longest house words, no situation, still fits the work budget", () => {
+  const input = { ...workWorst(), situation: undefined, places: [], houseStep: LONGEST_HOUSE_WORDS };
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+  const fitted = fitPrompt(system, workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
+  assert.ok(fitted.text.includes(`no home: ${LONGEST_HOUSE_WORDS}`), "the whole words are sent");
+  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${PROMPT_BUDGET.work}`);
 });

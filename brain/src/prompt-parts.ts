@@ -227,11 +227,11 @@ export interface KnownGround {
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players, areas and claims are,
  * and the players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView, home?: string): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
-    fixedPart("condition", conditionLine(snapshot, places, combatStance)),
+    fixedPart("condition", conditionLine(snapshot, places, combatStance, home)),
     fixedPart("inventory", `- Inventory: ${describeInventory(snapshot)}.`),
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
@@ -488,7 +488,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] };
-  const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance);
+  const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance, input.situation === undefined ? input.houseStep : undefined);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [
     ...situation.slice(0, afterPlaces),

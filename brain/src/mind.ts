@@ -317,6 +317,8 @@ export interface WorkInput {
   /** What a use gave this bot before, by animal (`shears gave white_wool`, `learnedClauses`): shown in the animals line only beside the `use_on` line (`offersUseOn`); empty or absent: none. */
   readonly animalLearned?: Readonly<Record<string, string>>;
   readonly combatStance?: CombatStanceView;
+  /** The words a homeless bot's house step says in the condition line (`no home: <words>`); absent: "no home" as today. */
+  readonly houseStep?: string;
   readonly persona: Persona;
   readonly objective: Objective;
   readonly snapshot: BotSnapshot;
