@@ -13,6 +13,7 @@ import type { BotSnapshot as Snapshot, CarriedStack, ForegroundState, Foreground
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { houseBox } from "../building/house-site.ts";
+import { granted } from "./claim-chest-fixtures.test.ts";
 import { contextFor, owing } from "./skill-fixtures.test.ts";
 import { warehouseMember } from "../village/village-fixtures.test.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
@@ -487,11 +488,6 @@ function letIn(items: readonly { item: string; count: number }[], places: readon
   board.post({ owner: "Theo", asker: "Ayla", op: "put", items, say: "Room?", postedAt: at, dimension: "overworld" });
   board.answer("Theo", "Ayla", { lend: "yes", places }, at);
   return board;
-}
-
-/** The runtime's grant rows: `left` of each item still allowed. */
-function granted(runtime: FakeRuntime, left: Readonly<Record<string, number>>): void {
-  runtime.chestGrantRows = Object.entries(left).map(([item, count]) => [item, count, "2999-01-01T00:00:00.000Z"] as const);
 }
 
 /** A store_items with a board on which Theo let Ayla put items in; `room`: each answer `foundRoom` was given. */
