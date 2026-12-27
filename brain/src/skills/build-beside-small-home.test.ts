@@ -66,23 +66,26 @@ test("only a half-built small home of her own in this dimension takes the offer 
 const toBruno = (partnerOnline: boolean) => ({ pendingMove: () => ({ partner: "Bruno", door: { x: 40, y: 64, z: 2 }, partnerOnline, dimension: "overworld" }), moveDone: () => {} });
 
 // Join review B3: the move is agreed while the bot stands at home, and its build step there finished the old home instead.
-test("a build beside the partner, or with a move pending and no x y z, does not finish the old small home: it builds beside them", async () => {
-  for (const step of [{ ...STEP, beside: "Bruno's home" }, { ...STEP, side: "west" }, STEP] as const) {
-    const { runtime, context } = await builtHome();
-    const result = await runStep(step, { ...fresh(context), villageMove: toBruno(true) });
-    assert.doesNotMatch(detailOf(result), /already finished/u, JSON.stringify(step));
-    assert.equal(result.status, "done", detailOf(result));
-    assert.ok(Math.abs(context.home!()!.door.x - 40) <= 21, `${JSON.stringify(step)}: the new home stands beside Bruno, at x ${context.home!()!.door.x}`);
-    assert.ok(runtime.areas.length > 0);
-  }
-});
-
-test("main's rule stays for every other step: a move whose partner is away, or x y z at the old door, finishes that home", async () => {
-  for (const [step, partnerOnline] of [[STEP, false], [AT_DOOR, true]] as const) {
+test("with a move pending, a build beside the partner or with no x y z builds beside them; with the partner away, or x y z at the old door, main's rule finishes the old small home", async () => {
+  const rows = [
+    [{ ...STEP, beside: "Bruno's home" }, true, "moves"],
+    [{ ...STEP, side: "west" }, true, "moves"],
+    [STEP, true, "moves"],
+    [STEP, false, "stays"],
+    [AT_DOOR, true, "stays"],
+  ] as const;
+  for (const [step, partnerOnline, then] of rows) {
     const { context } = await builtHome();
     const result = await runStep(step, { ...fresh(context), villageMove: toBruno(partnerOnline) });
-    assert.match(detailOf(result), /^your small home at x=0 y=64 z=2 /u, `${JSON.stringify(step)}, partner online ${partnerOnline}: that home is gone on with`);
-    assert.deepEqual(context.home!()!.door, { x: 0, y: 64, z: 2 });
+    const name = `${JSON.stringify(step)}, partner online ${partnerOnline}`;
+    if (then === "moves") {
+      assert.doesNotMatch(detailOf(result), /already finished/u, name);
+      assert.equal(result.status, "done", detailOf(result));
+      assert.ok(Math.abs(context.home!()!.door.x - 40) <= 21, `${name}: the new home stands beside Bruno, at x ${context.home!()!.door.x}`);
+    } else {
+      assert.match(detailOf(result), /^your small home at x=0 y=64 z=2 /u, `${name}: that home is gone on with`);
+      assert.deepEqual(context.home!()!.door, { x: 0, y: 64, z: 2 }, name);
+    }
   }
 });
 

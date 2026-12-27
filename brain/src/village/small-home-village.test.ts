@@ -128,24 +128,17 @@ test("a third member known only by its sign, held as 21 x 21, is a member of a s
 
 test("the card says which of the homes it tells are small: its own from the house record, a member's from the row held of it", async () => {
   const { world, ayla } = await movedBeside(true, true);
+  const tom = { x: 15, y: 64, z: 0 };
+  ayla.memory.areas.push({ regionId: 900, label: "home", owner: "Tom", ...plotBox("home", tom, true), plot: { kind: "home", centre: tom }, landId: 1, dimension: "overworld", village: true });
   ayla.controller.told(["Dirk"]);
   const card = world.board.cardOf("Dirk", "Ayla");
   assert.equal(card?.small, true, "its own home");
-  assert.deepEqual(card?.houses, [{ owner: "Dirk", door: BESIDE }], "the member's home, written from its sign, is told as a normal one");
+  assert.deepEqual(card?.houses, [{ owner: "Dirk", door: BESIDE }, { owner: "Tom", door: tom, small: true }], "a home written from its sign is told as a normal one, a home held small as small");
   const { world: other, ayla: host, dirk } = await movedBeside(false, true);
   dirk.controller.told(["Ayla"]);
   assert.equal(other.board.cardOf("Ayla", "Dirk")?.small, true);
   host.controller.told(["Dirk"]);
   assert.equal(other.board.cardOf("Dirk", "Ayla")?.small, undefined);
-});
-
-test("a member's home held as small is told on to the next bot as small", () => {
-  const { world, ayla } = friends();
-  const tom = { x: 15, y: 64, z: 0 };
-  const row: ProtectedArea = { regionId: 900, label: "home", owner: "Tom", ...plotBox("home", tom, true), plot: { kind: "home", centre: tom }, landId: 1, dimension: "overworld", village: true };
-  ayla.memory.areas.push(row);
-  ayla.controller.told(["Dirk"]);
-  assert.deepEqual(world.board.cardOf("Dirk", "Ayla")?.houses, [{ owner: "Tom", door: tom, small: true }]);
 });
 
 test("a home that grows from small to normal in the village, on a plot beside its small one, keeps both bots members of one land", async () => {
