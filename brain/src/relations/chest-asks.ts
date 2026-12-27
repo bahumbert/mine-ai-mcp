@@ -174,6 +174,11 @@ export class ChestAsks {
     return this.deps.board.pending(this.deps.self, speaker, this.deps.now()) !== undefined;
   }
 
+  /** As asker: whether my ask to the player `speaker` still waits, so their line is read whoever else talks (spec D10). */
+  awaitsPlayer(speaker: string): boolean {
+    return this.deps.board.pending(speaker, this.deps.self, this.deps.now())?.player === true;
+  }
+
   /** As owner: the pending ask of `speaker` with what my chests hold of it (or their room), and what is left of the grants of mine open for them. */
   async shown(speaker: string, snapshot: BotSnapshot): Promise<ShownChest> {
     const { board, self, now, grantMinutes } = this.deps;

@@ -24,7 +24,7 @@ import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { refuseAsks } from "./relations/order-refusal.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { checkReplyAgainstFacts, checkTakenOn, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
-import { addressees, answerFields, answersNoOrder, answersShownQuestion,answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
+import { addressees, answerFields, answersNoOrder, answersShownQuestion, answersAsked,carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, mayBeHers, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";

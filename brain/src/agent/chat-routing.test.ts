@@ -1306,6 +1306,31 @@ test("a player's yes to an ask to put writes a put grant of the asked counts", o
   assert.deepEqual(runtime.chestAccesses, [{ ...breadGrant, kind: "put" }]);
 }));
 
+test("an ask step whispers a player who claims a house, and their yes in chat writes the grant", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, action } = askingPlayer(scope, { ask: false });
+  runtime.claims = [{ owner: "Theo", kind: "area", pending: false, dimension: "overworld", min: { x: 0, y: 60, z: 0 }, max: { x: 10, y: 70, z: 10 }, sign: { x: 0, y: 64, z: 0 }, lines: ["Theo's shop"] }];
+  chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "ask Theo for 3 bread", type: "request" }, { spoken_to: ["Ayla"], say: "Waiting on Theo.", route: "talk", request: "" }, playerReply("yes"));
+  action.reply({ step: { skill: "ask_chest", owner: "Theo", op: "take", items: [{ item: "bread", count: 3 }], say: "Could I have 3 bread, Theo?" } }, { done: "asked Theo" });
+  runtime.inbox.push(playerWhispers("ask Theo for 3 bread", "Steve"));
+  await clockUntil(clock, () => chestBoard.ask("Theo", "Ayla")?.player === true, 60_000);
+  runtime.inbox.push(playerWhispers("yes, take it"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1, 60_000);
+  assert.deepEqual(runtime.chestAccesses, [breadGrant]);
+}));
+
+test("in a group, the yes of the player I asked is read though another member spoke meanwhile", onClock(async (clock, scope) => {
+  const { runtime, chat, agent } = askingPlayer(scope);
+  chat.reply(playerReply(undefined, { say: "Hi Vex." }), playerReply(undefined, { say: "Hi Theo." }), playerReply("yes"), playerReply("yes"));
+  for (const username of ["Vex", "Theo"]) await clock.settle(agent.handle({ ...playerSays("Ayla, hello", username), addressed: true }), 60_000);
+  assert.deepEqual(agent.conversation?.members, ["Ayla", "Vex", "Theo"]);
+  // Vex spoke after the message Ayla is about to read.
+  agent["inbox"].push(playerSays("anyone hungry?", "Vex"));
+  const answer = playerSays("sure, go ahead");
+  await clock.settle(agent.handle(answer, heardOnce(answer)), 60_000);
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+  assert.deepEqual(runtime.chestAccesses, [breadGrant]);
+}));
+
 test("a player's yes is no order: with the roll against them it lends all the same, is said, and takes on no order", onClock(async (clock, scope) => {
   const { runtime, chat, action, events, lines } = askingPlayer(scope, {}, ROLLED_NO);
   // An "act" of a remark is sent back, and a turned-down order's line is not said: neither touches an answer to my ask.

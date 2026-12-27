@@ -78,6 +78,14 @@ test("a player in the game who claims a house is offered as an owner to ask; a b
   assert.equal(offered(() => false, false), undefined, "a player who is not in the game");
 });
 
+test("as asker, a bot of the board I asked is shown no \"lent\": it answers on the board", async () => {
+  const h = setup();
+  h.board.post({ owner: "Bo", asker: "Theo", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+  assert.deepEqual(await h.chests.shown("Bo", h.snapshot), {}, "my ask waits");
+  h.board.answer("Bo", "Theo", { lend: "yes", places: [] }, h.time.at);
+  assert.deepEqual(await h.chests.shown("Bo", h.snapshot), {}, "their loan is open");
+});
+
 test("one offer names the owner of the nearest house that is not the bot's own, with what is lacked", () => {
   const h = setup();
   // Bo's house is neither the first nor the last askable claim: a choice of the first or of the last askable one fails here.

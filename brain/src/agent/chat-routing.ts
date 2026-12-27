@@ -335,6 +335,7 @@ async function conversationGate(host: ChatRoutingHost, message: PlayerMessage, h
     log(`  group: ${message.username} named ${named.join(", ")}, not me: recorded, no answer`);
     return false;
   }
+  if (host.relations?.chests?.awaitsPlayer(message.username) === true) return true;
   const [from, to] = persona.settings.conversation.groupReplyJitterMs;
   await sleepMs(from + (host.options.random ?? Math.random)() * (to - from), host.runSignal()).catch(() => undefined);
   const others = (host.talks?.current?.members ?? []).filter((name) => name.toLowerCase() !== self);

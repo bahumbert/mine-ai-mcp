@@ -1164,6 +1164,15 @@ function askerOf(timers: FakeClock, over: Partial<AgentRelationsDeps> = {}, answ
   return { ...made, runtime, chestBoard, logs, scored };
 }
 
+mockedTest("the chest offer names a player's house: the brain's list of bots reaches the offer (spec D10)", (timers) => {
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  const runtime = new FakeRuntime();
+  const { relations } = relationsWithClock(timers, { runtime, chestBoard });
+  const house = { owner: "Theo", kind: "structure" as const, own: false, claimedAt: "2026-12-23T10:00:00.000Z", min: { x: 4, y: 63, z: -1 }, max: { x: 6, y: 66, z: 1 }, door: { x: 5, y: 64, z: 0 } };
+  assert.deepEqual(relations.chests?.offer([house], runtime.snapshot, ["bread"]), { owner: "Theo", lacked: ["bread"] });
+});
+
 mockedTest("a yes writes one grant of the asked counts for the grant's minutes, however many looks follow", async (timers) => {
   const h = askerOf(timers, {}, "yes");
   await h.look();
