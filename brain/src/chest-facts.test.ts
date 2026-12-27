@@ -102,7 +102,7 @@ test("knownContainers with a failed read of the protected areas still answers, a
   placeChest(data, 0, 1);
   placeChest(data, 8, 8);
   const runtime = runtimeOver(data);
-  runtime.protectedRegions = () => Promise.reject(new Error("the bot database is locked"));
+  runtime.readProtectedRegions = () => Promise.reject(new Error("the bot database is locked"));
   assert.deepEqual((await runtime.knownContainers("Tester", { x: 0, y: 64, z: 0 }, 32, "overworld")).map(({ x, z }) => [x, z]), [[8, 8]]);
 });
 

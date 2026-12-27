@@ -1358,7 +1358,8 @@ test("an errand's hand-over of the very item an agreed trade has me give its pos
   assert.deepEqual(e.tradeGives, []);
 });
 
-test("a give of its own to the partner counts once: the partner's record, seen while the give runs, is not counted beside it", async () => {
+/** A bot whose agreed trade owes Ayla 27 logs, on a board where `show` sets what her record says she received. */
+async function owingAyla() {
   const trades = new TradeBoard();
   const e = errandOf(4, 30, trades);
   await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
@@ -1369,11 +1370,18 @@ test("a give of its own to the partner counts once: the partner's record, seen w
   let shown: readonly { item: string; count: number }[] = [];
   trades.receivedBy = () => shown;
   const stillOwed = () => e.relations.trades.owed().find((owed) => owed.item === LOG)?.count;
+  const show = (count: number) => { shown = [{ item: LOG, count }]; };
+  const tick = () => e.relations.trades.tick(e.runtime.snapshot, new Set(), new AbortController().signal);
+  return { e, show, tick, stillOwed };
+}
+
+test("a give of its own to the partner counts once: the partner's record, seen while the give runs, is not counted beside it", async () => {
+  const { e, show, tick, stillOwed } = await owingAyla();
   e.toss(12, 12);
   e.onGive(async () => {
     // Ayla has the logs, and her record says so, before the give answers.
-    shown = [{ item: LOG, count: 12 }];
-    await e.relations.trades.tick(e.runtime.snapshot, new Set(), new AbortController().signal);
+    show(12);
+    await tick();
   });
 
   await e.send(give(12));
@@ -1381,6 +1389,20 @@ test("a give of its own to the partner counts once: the partner's record, seen w
 
   const [trade] = e.relations.book.trades();
   assert.deepEqual([trade?.state, stillOwed()], ["agreed", 15], trade?.note);
+});
+
+test("a give cut by a body that is down leaves the partner's record to be counted", async () => {
+  const { e, show, tick, stillOwed } = await owingAyla();
+  e.onGive(() => {
+    show(12);
+    throw new BodyDown(null, new Error("down"));
+  });
+
+  await e.send(give(12)).catch((error: unknown) => assert.ok(error instanceof BodyDown, String(error)));
+  await tick();
+  await e.relations.trades.settled();
+
+  assert.equal(stillOwed(), 15);
 });
 
 test("a second give adds to the first, and the one that completes the need ends it delivered", async () => {

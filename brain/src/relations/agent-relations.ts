@@ -11,7 +11,7 @@ import { lineFactsOf } from "../model-lanes.ts";
 import { alwaysObeys } from "../order-consent.ts";
 import type { BotSnapshot, HurtBy, Position } from "../runtime-client.ts";
 import type { CombatEvent } from "../runtime-events.ts";
-import type { SkillContext, SkillResult } from "../skills.ts";
+import type { SkillContext } from "../skills.ts";
 import { stepGiveKey } from "./partner-record.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { answerAsk } from "./ask-all.ts";
@@ -71,8 +71,7 @@ export class AgentRelations {
   private lastRequestCheckAt = -Infinity;
   private readonly moods: ObeyMoods;
   /** The asks to anyone read already: each is answered once. */
-  private readonly asksRead = new WeakSet<BoardAsk>();
-  private readonly fights: Fights;
+  private readonly asksRead = new WeakSet<BoardAsk>();  private readonly fights: Fights;
   private readonly handoffs: HandoffRunner;
   /** The gift trades whose stock was charged already (asking-cost.ts `stockGiven`): one charge per trade. */
   private readonly chargedTrades = new Set<string>();
@@ -445,21 +444,14 @@ export class AgentRelations {
   }
 
   /**
-   * Runs a `give_item` step outside a hand-off. What the player took counts toward my side of the open trade with them
-   * (`counts` false: an errand's hand-over, which pays its need instead). Until it is counted, their record is not
-   * counted beside it, as while a hand-off's give runs.
+   * Marks a `give_item` step to `player` outside a hand-off as running. The returned call ends it: what they took (0:
+   * nothing to count) counts toward my side of the open trade with them. Until then their record is not counted beside
+   * it, as while a hand-off's give runs.
    */
-  async stepGive(player: string, item: string, count: number, counts: boolean, run: () => Promise<SkillResult>): Promise<SkillResult> {
+  stepGive(player: string, item: string): (taken: number) => void {
     const key = stepGiveKey(player);
     this.trades.giveRunning(key, true);
-    let taken = 0;
-    try {
-      const result = await run();
-      if (counts && result.status === "done") taken = result.taken ?? count;
-      return result;
-    } finally {
-      this.gaveOutside(player, item, taken, () => this.trades.giveRunning(key, false));
-    }
+    return (taken) => this.gaveOutside(player, item, taken, () => this.trades.giveRunning(key, false));
   }
 
   /** What a player took of a give outside a hand-off counts toward my side of the open trade with them; `counted` then runs. */

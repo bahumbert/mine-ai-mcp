@@ -47,8 +47,8 @@ export interface ChestAsksDeps {
   /** The wall clock a grant's end is written on; `Date.now` when absent. */
   readonly wallNow?: () => number;
   readonly isOnline: (name: string) => boolean;
-  /** What no deal of mine keeps of each item, with `rows` of my chests counted, for a deal with `asker`: the trades' own count. */
-  readonly freeOf: (asker: string, snapshot: BotSnapshot, rows: readonly HeldStock[]) => (item: string) => { readonly free: number };
+  /** What no deal of mine keeps of each item, with `rows` of my chests counted, for a deal with `asker`: the trades' own count. Absent: there are no deals. */
+  readonly freeOf?:(asker: string, snapshot: BotSnapshot, rows: readonly HeldStock[]) => (item: string) => { readonly free: number };
   /** Scores one event on this bot's record of `partner`. */
   readonly score: (partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string) => Promise<void>;
   readonly log: (line: string) => void;
@@ -330,7 +330,7 @@ export class ChestAsks {
       const wanted = (item: string): boolean => ask.items.some((entry) => entry.item === item);
       const places = (await this.holding(ask, snapshot.position)).map(({ x, y, z, blockName, items = [] }) => ({ x, y, z, blockName, items: items.filter(({ item }) => wanted(item)) }));
       const rows = rowsOf(places, snapshot.position);
-      const free = this.deps.freeOf(ask.asker, snapshot, rows);
+      const free = this.deps.freeOf?.(ask.asker, snapshot, rows) ?? (() => ({ free: Infinity }));
       // A loan to the asker that is open is replaced by a yes to this ask, so it keeps nothing from it.
       const replaced = this.outOnLoan(rows).filter((entry) => entry.partner === ask.asker);
       const counted = lendable(ask.items, places, (item) => free(item).free + replaced.filter((entry) => entry.item === item).reduce((sum, entry) => sum + entry.count, 0));

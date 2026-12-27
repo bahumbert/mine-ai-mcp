@@ -154,6 +154,7 @@ export class StepRunner {
   private readonly tradeHints = new TradeStepHints();
   /** The trade hint named after a result that fell short: appended to the step's record, never to what is remembered. */
   private readonly tradeHintWords = new WeakMap<SkillResult, string>();
+  private endGive: ((taken: number) => void) | undefined; // ends the running give step's mark in the trades (`stepGive`), counting what was taken
 
   constructor(private readonly host: StepRunnerHost) {
     // A gift's hand-off reads and uses up the same record of what was fetched as the order's steps.
@@ -237,7 +238,7 @@ export class StepRunner {
       }
     } catch (error) {
       // A body the supervisor keeps down is no failed step: nothing is recorded or remembered; the work loop waits.
-      if (error instanceof BodyDown) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw error; }
+      if (error instanceof BodyDown) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); this.endGive?.(0); throw error; }
       ({ result, after } = await this.thrown(error, after));
     } finally {
       delete running.requestShelterExit;
@@ -252,7 +253,7 @@ export class StepRunner {
     sealed = true;
     // The body was stopped during the step: it is no failed step and nothing is recorded; the work loop waits for the host.
     const stopped = options.runtime.bodyStopped();
-    if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw stopped; }
+    if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); this.endGive?.(0); throw stopped; }
     // The end of a pile trip is kept now, where the death is joined: no wait for the step's record (`FailedSteps.endPileTrip`).
     if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();
@@ -264,15 +265,13 @@ export class StepRunner {
 
   /** Runs the step (with its trade hint, `runWithHint`), unless the help offer answers it instead (`village/help-notice.ts`): then nothing runs. */
   private async answerOrRun(work: Work, step: Step, context: SkillContext, snapshot: BotSnapshot): Promise<SkillResult> {
+    this.endGive = step.skill === "give_item" && work.objective.handoff === undefined ? this.host.relations?.stepGive(step.player, step.item) : undefined;
     // Asked here, with the step on the body, so that a stop or an order during its reads ends the step.
     const notice = await helpNotice(this.host, work, step, snapshot, context);
     if (notice !== null) return { status: "done", detail: notice, told: true };
     // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
     const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-    const run = () => errandStep(this.host, work, step, () => this.runWithHint(work, step, context, held));
-    const { relations } = this.host;
-    if (step.skill !== "give_item" || relations === null || work.objective.handoff !== undefined) return run();
-    return relations.stepGive(step.player, step.item, step.count, !isHandOver(work.objective, step), run);
+    return errandStep(this.host, work, step, () => this.runWithHint(work, step, context, held));
   }
 
   /** A step that threw failed. What it brought before that is in the bag: read now, so it is told apart from stock as after any step. */
@@ -379,12 +378,14 @@ export class StepRunner {
   }
 
   /**
-   * A step's give, as the order's answer sees it: a give to the requester, or a store into the warehouse on their order,
-   * that the consent check refused (`stockRefused`) or that went through (`handed`). What it pays of a trade is counted as
-   * the give runs (`answerOrRun`): only what the partner took; a toss left at their feet is not a give (s1d, F6).
+   * A step's give, as the order's answer and the trade see it: a give to the requester, or a store into the warehouse on
+   * their order, that the consent check refused (`stockRefused`) or that went through (`handed`), and a give of an
+   * objective but the trade's own hand-off and an errand's hand-over (`errand.ts`) counts for the trade with that player
+   * (B1). Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
    */
-  private noteGives(work: Work, step: Step, detail: string, result: SkillResult): void {
+  private noteGives(work: Work, step: Step, outcome: StepRecord["outcome"], detail: string, result: SkillResult): void {
     const { requester } = work.objective;
+    if (step.skill === "give_item") this.endGive?.(outcome === "done" && result.status === "done" && !isHandOver(work.objective, step) ? result.taken ?? step.count : 0);
     const stored = step.skill === "store_items" && step.to === "warehouse";
     if (requester !== null && (stored || (step.skill === "give_item" && same(step.player, requester)))) {
       if (isStockRefusal(detail)) work.stockRefused = true;
@@ -540,7 +541,7 @@ export class StepRunner {
     if (record.outcome === "done" && !told && record.partly !== true) this.host.failedSteps.succeeded(stepKey(decision.step));
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.hint !== undefined && { hint: record.hint }), ...(record.partly === true && { partly: true }), ...(record.goesOn !== undefined && { goesOn: record.goesOn }), ms, activity, times, purpose, ...(record.told === true && { told: true as const }), ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
-    this.noteGives(work, decision.step, record.detail, result);
+    this.noteGives(work, decision.step, record.outcome, record.detail, result);
     trimSteps(work);
     options.log(`  -> ${record.outcome}: ${stepDetailWithHint(record)}`);
     memory.unfinishedSaver.request();
