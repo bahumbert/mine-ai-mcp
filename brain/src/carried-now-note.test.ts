@@ -41,6 +41,13 @@ test("the carried-now note stops only after a done at the refusal's own site, an
   }
 });
 
+// A quoted step with no coordinates builds at whatever door its moment takes, so a done at any site has answered it.
+test("after a refusal whose step names no coordinates, a done at another door ends the note", () => {
+  const unnamed: StepRecord = { ...REFUSAL, detail: `${REFUSAL.detail.replace(/then build again$/u, "")}then {"skill":"build","template":"rustic-small","own":true} (add no coordinates) again` };
+  assert.match(nowCarried(workWith([unnamed, done(undefined)])), /is carried now: \{"skill":"build","template":"rustic-small","own":true\}$/u);
+  assert.equal(nowCarried(workWith([unnamed, done("9,64,9")])), "");
+});
+
 // T19: a refusal whose new-site note names a wall is the same as a house's: its first step is the old wall's, so no nudge.
 test("a refusal that offered a new wall site gets no carried-now note, as a house's does", () => {
   const wallNote = `; this would be a new wall here: your unfinished stone wall is 2 blocks east (start 1 64 2), and {"skill":"build","structure":"wall","template":"stone-wall","x":1,"y":64,"z":2,"facing":"east"} goes on with it; a new wall here leaves it untracked`;

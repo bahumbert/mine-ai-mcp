@@ -5,7 +5,7 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { buildStepIn } from "../carried-now-note.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { runStep, type SkillContext } from "../skills.ts";
+import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
@@ -165,7 +165,26 @@ test("a build refused for blocks near another's land names no coordinates, and t
   }
 });
 
-test("inside a village, beside a housemate, and with coordinates of the model's own, the step is repeated with them", async () => {
+test("a preparation that fails and puts an older note back quotes no coordinates code chose", async () => {
+  const runtime = atDusk(besideAyla([...SMALL_MEDIEVAL_HOUSE, { name: "wooden_shovel", count: 1 }]));
+  runtime.world.set("1,64,2", "grass_block");
+  runtime.failNext.build_structure = { error: "[BUILD_STOPPED] A fight interrupted the build." };
+  const old: UnfinishedHouse = { kind: "small europe home", template: "small-home-europe", family: "europe", site: { door: { x: 500, y: 64, z: 500 }, facing: "north" }, part: 1, prepared: true, materials: {}, owner: "Tom", dimension: "overworld" };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: old };
+  const detail = await detailOf(HOUSE, tom(runtime, { building }));
+  assert.ok(detail.startsWith("could not prepare the site of a small medieval house: "), detail);
+  assert.equal(building.unfinished, old);
+  assert.ok(detail.endsWith("} (add no coordinates) tries again"), detail);
+});
+
+test("an own house whose planned door is under water names no coordinates", async () => {
+  const runtime = botAtOrigin();
+  runtime.waterCells.add("0,64,2");
+  const short = await detailOf(HOUSE, tom(runtime));
+  assert.ok(short.includes("} (add no coordinates) again"), short);
+});
+
+test("inside a village, beside a member, and with coordinates of the model's own, the step is repeated with them", async () => {
   const village = atDusk(besideAyla());
   village.areas.push(box("Ayla", { x: 41, y: 60, z: -10 }, { x: 61, y: 70, z: 10 }, { regionId: 50, village: true }));
   for (const [step, runtime] of [[HOUSE, village], [STARTER, village], [ASKED, atDusk(besideAyla())]] as const) {
