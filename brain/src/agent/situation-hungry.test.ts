@@ -213,6 +213,151 @@ for (const [name, step, running, change, waits] of RUNNING_WHEN_HUNGRY) test(`${
   } finally { h.agent["situations"].stopFor(null); await h.stop(); }
 });
 
+/** A low-health situation on a work: its decision is made, and its step `planned` or `running` as the test sets them. */
+function lowHealthWork(work: Work, running: boolean, planned: boolean): void {
+  work.situation = { info: { kind: "low_health", cause: "health is low", raisedAt: 0, health: 6 }, order: null, told: true };
+  const WALK = { skill: "go_to" as const, x: 100, y: 64, z: 0 };
+  work.planned = planned ? { kind: "step", thought: "", step: WALK } : null;
+  work.running = running ? { step: WALK, controller: new AbortController() } : null;
+}
+
+test("a low-health question queued or being asked holds the hungry question back", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, decisions, see, raised } = hungryHost(clock);
+  ordinary(h);
+  decisions.underCover = async () => false;
+  h.hold();
+  try {
+    await see({ food: 20 });
+    await see({ health: 6 });
+    await flush();
+    assert.ok(h.situations().some((event) => event.situation === "low_health" && event.event === "requested"), "the low-health question is being asked");
+    await see({ food: 4 });
+    await flush();
+    assert.equal(raised().length, 0, "the hungry question waits for the low-health answer");
+  } finally { decisions.stopFor(null); await h.stop(); }
+});
+
+test("an answered low-health question whose step is running does not hold the hungry question back", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, see, raised, finished } = hungryHost(clock);
+  const work = ordinary(h);
+  lowHealthWork(work, true, false);
+  try {
+    await see({ food: 20, health: 6 });
+    await see({ food: 6, health: 6 });
+    await finished();
+    assert.equal(work.situation?.info.kind, "low_health", "the answered low-health work is still open");
+    assert.equal(raised().length, 1,"the hungry question is raised while the answered step runs");
+  } finally { h.agent["situations"].stopFor(null); await h.stop(); }
+});
+
+test("an answered low-health question whose decided step has not started holds the hungry question back", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, see, raised, finished } = hungryHost(clock);
+  const work = ordinary(h);
+  lowHealthWork(work, false, true);
+  try {
+    // The health is low from the first sample: a health at 20 would end the seeded low-health work and prove nothing.
+    await see({ food: 6, health: 6 });
+    await finished();
+    assert.equal(work.situation?.info.kind, "low_health", "the answered low-health work is still open");
+    assert.ok(work.planned !== null && work.running === null, "its decided step has not started");
+    assert.equal(raised().length, 0, "the hungry question waits while the decided step has not started");
+  } finally { h.agent["situations"].stopFor(null); await h.stop(); }
+});
+
+const RUNNING_UNDER_LOW_HEALTH:[string, NonNullable<Work["running"]>["step"]][] = [
+  ["get_items food", { skill: "get_items", items: [{ item: "oak_log", count: 2 }, { item: "food", count: 3 }] }],
+  ["a dug shelter", { skill: "dig_shelter" }],
+];
+for (const [name, step] of RUNNING_UNDER_LOW_HEALTH) test(`${name} running under an answered low-health work: the hungry question is not raised`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, see, raised } = hungryHost(clock);
+  const work = ordinary(h);
+  lowHealthWork(work, true, false);
+  work.running = { step, controller: new AbortController() };
+  try {
+    await see({ food: 20, health: 6 });
+    await see({ food: 4, health: 6 });
+    assert.equal(work.situation?.info.kind, "low_health", "the answered low-health work is still open");
+    assert.equal(raised().length, 0, "the step's own food or shelter waits, not the low-health work");
+  } finally { h.agent["situations"].stopFor(null); await h.stop(); }
+});
+
+const LOW_WALK = { step: { skill: "go_to" as const, x: 100, y: 64, z: 0 } };
+
+test("a hungry answer over a running low-health step stops that step; when health is back the low-health work ends and the next action runs", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, raised } = hungryHost(clock);
+  const work = ordinary(h);
+  h.action.reply(FETCH, LOW_WALK, GETS_BREAD);
+  try {
+    await h.start();
+    await reaches(clock, () => work.running !== null);
+    await h.sample({ health: 6 });
+    await reaches(clock, () => h.stack.at(-1)?.situation?.info.kind === "low_health" && h.stack.at(-1)?.running != null);
+    const low = h.stack.at(-1)!;
+    const lowController = low.running!.controller;
+    await h.sample({ food: 4 });
+    await reaches(clock, () => h.stack.at(-1)?.situation?.info.kind === "hungry");
+    assert.equal(raised().length, 1, "the hungry question is raised over the running low-health step");
+    await reaches(clock, () => lowController.signal.aborted);
+    assert.ok(h.stack.includes(low), "the set-aside low-health work stays under the hungry one");
+    await h.sample({ health: 20 });
+    await reaches(clock, () => !h.stack.includes(low));
+    assert.ok(h.situations().some((event) => event.event === "ended" && event.situation === "low_health" && event.detail === "health back to 20"));
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "use_container"));
+  } finally { await h.stop(); }
+});
+
+test("a hungry question raised between two steps of a low-health work: the late answer of its next call starts no step, and both works end", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, decisions, raised } = hungryHost(clock);
+  const work = ordinary(h);
+  const LATE = { step: { skill: "go_to" as const, x: 200, y: 64, z: 0 } };
+  // Calls 1 and 2 (the work's first call, the low-health question) pass at once; call 3, the low-health work's next call after its walk, waits.
+  h.hold()();
+  h.hold()();
+  const late = h.hold();
+  h.action.reply(FETCH, LOW_WALK, GETS_BREAD, LATE, CARRY);
+  try {
+    await h.start();
+    await reaches(clock, () => work.running !== null);
+    h.runtime.durations.navigate = 1;
+    await h.sample({ health: 6 });
+    await reaches(clock, () => h.action.requests.length === 3);
+    const low = h.stack.at(-1)!;
+    assert.equal(low.situation?.info.kind, "low_health");
+    assert.equal(low.running, null, "the low-health walk has ended");
+    assert.equal(low.planned, null, "and its next call is in flight");
+    const steps = low.steps.length;
+    // The fixture stalls collect_block for 100 000 reads; the hungry step's own collect_block must end, so it is set before that step starts.
+    h.runtime.durations.collect_block = 1;
+    await h.sample({ food: 4 });
+    assert.equal(raised().length, 1, "the hungry question is raised between the two steps");
+    await reaches(clock, () => h.action.requests.length === 4 && h.stack.at(-1)?.situation?.info.kind === "hungry");
+    const hungry = h.stack.at(-1)!;
+    late();
+    await clock.settle(decisions.settled(), 20_000);
+    await flush();
+    assert.equal(low.steps.length, steps, "the late answer starts no step");
+    assert.equal(low.running, null);
+    assert.equal(low.planned, null, "and plans none: the set-aside work keeps no step from the late answer");
+    assert.equal(h.stack.at(-1), hungry, "the hungry work is still on top");
+    await h.sample({ health: 20, food: 20 });
+    await reaches(clock, () => !h.stack.some((work) => work.situation !== null));
+    assert.ok(h.situations().some((event) => event.event === "ended" && event.situation === "low_health"));
+    assert.ok(h.situations().some((event) => event.event === "ended" && event.situation === "hungry"));
+  } finally { await h.stop(); }
+});
+
 test("low health and hunger in one snapshot: low health is asked first, the hungry question after it was answered", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

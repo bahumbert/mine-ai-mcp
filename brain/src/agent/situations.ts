@@ -76,6 +76,8 @@ export interface SituationHost {
   sleepRunning?(): boolean;
   /** Whether the step running now already gets food (the hungry question waits for it); absent when the host runs no steps. */
   gettingFood?(): boolean;
+  /** Whether a low-health question is queued or being asked, or a low-health work has a decided step not yet started: the hungry question waits for it. */
+  lowHealthOpen(): boolean;
   /** The kinds whose question is queued or being asked, and the kind of the choice that waits to start; absent when the host queues nothing. */
   deciding?(): readonly SituationKind[];
   raise(info: SituationInfo, snapshot: BotSnapshot): void;
@@ -433,7 +435,7 @@ export class SituationWatch {
 
   /**
    * The hungry question: raised for a bot at or under its bar with no food, once per fall (`HungerWatch`). It waits, due as long as the
-   * snapshots say so, while another situation is open, the night is answered or due and unasked, the bot sleeps or a step gets food.
+   * snapshots say so, while another situation is open (a low-health one only until its decided step starts), the night is answered or due and unasked, the bot sleeps or a step gets food.
    * An open question ends, the step it chose left running, when food is carried again or the hunger is over.
    */
   private observeHunger(snapshot: BotSnapshot): void {
@@ -451,7 +453,7 @@ export class SituationWatch {
   }
 
   private hungerWaits(snapshot: BotSnapshot): boolean {
-    return this.host.busy().length > 0 || this.host.answeringNight() !== null || this.host.sleepRunning?.() === true || snapshot.clock?.sleeping === true ||
+    return this.host.busy().some((kind) => kind !== "low_health") || this.host.lowHealthOpen() || this.host.answeringNight() !== null || this.host.sleepRunning?.() === true || snapshot.clock?.sleeping === true ||
       (this.nightActive() && !this.#handled) || this.host.gettingFood?.() === true;
   }
 

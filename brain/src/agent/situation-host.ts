@@ -136,9 +136,20 @@ export class SituationDecisions implements SituationHost {
   /** The step running now fetches food (the word `food` or a food of the game), eats or farms: the hungry question waits for it. */
   gettingFood(): boolean { return this.foods.getting(this.host.stack.at(-1)?.running?.step); }
 
+  /** A low-health question is queued or being asked, or a low-health work has a decided step that has not started (the hungry question waits for it, not for a step already running). */
+  lowHealthOpen(): boolean {
+    if (this.asked.some(({ info }) => info.kind === "low_health")) return true;
+    return this.host.stack.some((work) => work.situation?.info.kind === "low_health" && work.planned !== null && work.running === null);
+  }
+
   /** A night or bedtime question is queued or being asked: no work call starts meanwhile (spec 2026-12-13-l6fix-nightfall D2). */
   questionOpen(): boolean {
-    return [...this.queue, ...(this.active === null ? [] : [this.active])].some(({ info }) => info.kind === "night" || info.kind === "bedtime");
+    return this.asked.some(({ info }) => info.kind === "night" || info.kind === "bedtime");
+  }
+
+  /** The decisions queued or being asked now: the active one, then the queue. */
+  private get asked(): readonly PendingDecision[] {
+    return [...this.queue, ...(this.active === null ? [] : [this.active])];
   }
 
   /** The kinds whose question is queued or being asked, and the kind of the choice that waits to start (spec 2026-12-13-l6fix-nightfall D1). */
@@ -177,7 +188,7 @@ export class SituationDecisions implements SituationHost {
 
   /** Busy for `hit` is keyed by attacker and reads the queue and the deciding request only, never the work stack (spec D7). */
   private hitsToRaise(hurts: readonly HurtBy[]): HurtBy[] {
-    return hitsToRaise(hurts, this.host.stack, [...this.queue, ...(this.active === null ? [] : [this.active])].map(({ info }) => info));
+    return hitsToRaise(hurts, this.host.stack, this.asked.map(({ info }) => info));
   }
 
   /** Queues one decision for a raised situation: its view and input, and the work it sets aside. */
