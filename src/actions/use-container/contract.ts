@@ -219,6 +219,8 @@ export const useContainerResultSchema = z.discriminatedUnion("status", [
     error: z.string(),
     target: containerTargetSchema,
     container: containerUseEvidenceSchema.optional(),
+    /** On the refusal of a deposit a reflex cut and resumed: what the earlier attempts put in, empty for nothing. */
+    alreadyPut: z.array(z.strictObject({ item: z.string(), transferred: z.number().int().positive() })).optional(),
   }),
 ]);
 
@@ -307,10 +309,11 @@ export const useContainerOutcomes = {
   alreadyMoved: (operation: "deposit" | "withdraw", moved: string) =>
     operation === "deposit" ? `Before this stop the deposit had already put in ${moved}.` : `Before this stop the withdraw had already got you ${moved}.`,
   /**
-   * A resumed deposit the put grant refuses because the attempt a reflex cut keeps its reserve spent. The brain reads the
-   * code as the body being taken (`brain/src/skills/step-outcome.ts`).
+   * The refusal of a deposit a reflex cut and the runtime resumed; `leaveUsed`: the cut attempt's reserve from a put grant
+   * stays spent. The brain reads the code as the body being taken (`brain/src/skills/step-outcome.ts`).
    */
-  putCut: (refusal: string) => `[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: ${refusal}`,
+  putCut: (refusal: string, leaveUsed: boolean) =>
+    `[CONTAINER_PUT_CUT] a reflex cut in on this deposit${leaveUsed ? ", and the leave it had set aside stays used" : ""}: ${refusal}`,
   /** Each item's count; an item that did not move everything carries its own error in brackets. */
   batchIncomplete: (items: readonly ContainerTransferResult[]) =>
     `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(batchItemText).join(", ")}.`,

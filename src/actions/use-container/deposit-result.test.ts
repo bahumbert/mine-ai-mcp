@@ -196,6 +196,98 @@ atEachRate("a put of 3 whose destination is emptied under the click: the whole 6
   assert.deepEqual(await remaining(), []);
 });
 
+/** What another player left in the chest's one stack of 61 as the bot's click to add 3 was on its way. */
+const FILLED = [
+  { to: 64, took: 0, chest: 64, bag: 10, status: "failed", left: [3] },
+  // The server takes 1 of the 3 there; the other 2 go onto the next slot with the next stack.
+  { to: 63, took: 1, chest: 66, bag: 7, status: "succeeded", left: [] },
+] as const;
+/** How the bot hears of it: the slot told before the click lands (the whole window comes back), or not yet (only the hand). */
+const HEARD = [
+  { how: "told before the click lands", fill: ({ atClick, container }: Awaited<ReturnType<typeof arranged>>, to: number) => atClick(2, () => (container.contents = [cobble(to)])) },
+  // The chest holds the filled stack from the start and the bot's copy of its window still says 61.
+  { how: "not told yet", fill: ({ bot }: Awaited<ReturnType<typeof arranged>>) => bot.once("windowOpen", (window) => void (window.slots[0]!.count = 61)) },
+] as const;
+
+for (const { name, grant } of CHESTS) {
+  for (const { how, fill } of HEARD) {
+    for (const { to, took, chest, bag, status, left } of FILLED) {
+      atEachRate(`a deposit of 3 ${name}, its stack of 61 filled to ${to} by another player, ${how}: only what left the bag is said put in (${took} there)`, async (t, ticksPerSecond) => {
+        const built = await arranged(t, ticksPerSecond, { contents: [cobble(how === "not told yet" ? to : 61)], grant });
+        const { use, carried, inChest, remaining } = built;
+        fill(built, to);
+
+        const result = await use(DEPOSIT(3));
+
+        assert.equal(inChest(), chest);
+        assert.equal(carried("cobblestone"), bag);
+        assert.equal(result.status, status, errorOf(result) ?? "");
+        assert.deepEqual(transfersOf(result), [["cobblestone", 3, 10 - bag]]);
+        assert.deepEqual(await remaining(), grant === null ? [] : [...left]);
+      });
+    }
+  }
+
+  atEachRate(`a deposit of 3 ${name}, the server closing the window before any click lands: nothing is said put in`, async (t, ticksPerSecond) => {
+    const { harness, use, carried, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { grant });
+    atClick(2, () => harness.windows.closeOpenWindow());
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(inChest(), 0);
+    assert.equal(carried("cobblestone"), 10);
+    assert.equal(result.status, "failed", errorOf(result) ?? "");
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 0]]);
+    // The clicks were never answered for: the reserve stays spent.
+    assert.deepEqual(await remaining(), []);
+  });
+}
+
+atEachRate("a plain deposit of 100 from two stacks: each stack counts its own items, 100 in all", async (t, ticksPerSecond) => {
+  const { use, carried, inChest } = await arranged(t, ticksPerSecond, { carried: 100 });
+
+  const result = await use(DEPOSIT(100));
+
+  assert.equal(inChest(), 100);
+  assert.equal(carried("cobblestone"), 0);
+  assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+  assert.deepEqual(transfersOf(result), [["cobblestone", 100, 100]]);
+});
+
+atEachRate("a plain deposit of two kinds, another player adding cobblestone meanwhile: each kind counts its own", async (t, ticksPerSecond) => {
+  const { harness, bot, use, carried, atClick, container } = await arranged(t, ticksPerSecond, { contents: [cobble(5)] });
+  harness.windows.setPlayerSlot(20, itemOf(bot.registry, "dirt", 8));
+  atClick(1, () => (container.contents = [cobble(10)]));
+
+  const result = await use({ operation: "deposit", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 3 }, { itemName: "dirt", count: 2 }] });
+
+  assert.equal(carried("cobblestone"), 7);
+  assert.equal(carried("dirt"), 6);
+  assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+  assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3], ["dirt", 2, 2]]);
+});
+
+// An off-hand stack takes a pick-up first (`Inventory.add`), and the chest window does not show that slot: nothing tells
+// the bot its off hand grew, so the count must not take those for items that stayed in the bag it counts.
+atEachRate("a put of 3 while the bot picks 6 up, 4 of them into its off-hand stack: 3 are said put in, not 7", async (t, ticksPerSecond) => {
+  const built = await arranged(t, ticksPerSecond, { contents: [cobble(5)], grant: 3 });
+  const { harness, bot, use, carried, atClick, container, remaining } = built;
+  harness.windows.setPlayerSlot(45, itemOf(bot.registry, "cobblestone", 60));
+  atClick(1, () => {
+    container.contents = [cobble(3)];
+    const item = harness.entities.spawn({ name: "item", position: new Vec3(20, 64, 0), item: { name: "cobblestone", count: 6 }, pickupDelayTicks: 1_000_000 });
+    harness.entities.takenBy(harness.bot.entity, item, 6);
+    harness.windows.setPlayerSlot(30, itemOf(bot.registry, "cobblestone", 2));
+  });
+
+  const result = await use(DEPOSIT(3));
+
+  assert.equal(carried("cobblestone"), 9);
+  assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+  assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+  assert.deepEqual(await remaining(), []);
+});
+
 /** A deposit of 3 a reflex cuts as the bot's second click (the first item) is written; `resume` runs the next attempt. */
 async function cutAtFirstItem(t: TestContext, ticksPerSecond: number, grant: number | null) {
   const built = await arranged(t, ticksPerSecond, { grant });
@@ -254,15 +346,36 @@ atEachRate("a put a reflex cuts before its first click: the resumed attempt says
 
   assert.equal(resumed.status, "failed");
   assert.equal(errorOf(resumed), `${CUT}${NOT_PUT}`);
+  assert.deepEqual(alreadyPutOf(resumed), [], "a caller reads that nothing went in, whatever the bag has lost since");
   assert.equal(carried("cobblestone"), 10);
 });
 
-atEachRate("a put a reflex cut, its chest gone when it resumes: the refusal says what had already gone in", async (t, ticksPerSecond) => {
-  const { harness, resume } = await cutAtFirstItem(t, ticksPerSecond, 3);
+/** What a refused deposit says its earlier attempts put in. */
+const alreadyPutOf = (result: UseContainerResult) => (result.status === "failed" ? result.alreadyPut : assert.fail(`not a refusal: ${result.status}`));
+
+// The refusal of a resumed deposit, whatever refuses it, says a reflex cut it (a caller counts no try against it) and
+// carries what went in (a caller counts goods by it, not by a bag the reflex may have eaten from).
+for (const [whose, grant, cut] of [["under a put grant", 3, CUT], ["into nobody's chest", null, "[CONTAINER_PUT_CUT] a reflex cut in on this deposit: "]] as const) {
+  atEachRate(`a deposit ${whose} a reflex cut, its chest gone when it resumes: the refusal says it was cut and what had already gone in`, async (t, ticksPerSecond) => {
+    const { harness, resume, addCarried } = await cutAtFirstItem(t, ticksPerSecond, grant);
+    addCarried("cobblestone", -2);
+    harness.world.setCell(new Vec3(1, 64, 1), "stone");
+
+    const result = await resume();
+
+    assert.equal(result.status, "failed");
+    assert.ok(errorOf(result)!.startsWith(`${cut}[CONTAINER_NOT_PRESENT]`), errorOf(result)!);
+    assert.match(errorOf(result)!, /\. Before this stop the deposit had already put in 1 cobblestone\.$/);
+    assert.deepEqual(alreadyPutOf(result), [{ item: "cobblestone", transferred: 1 }]);
+  });
+}
+
+atEachRate("a deposit refused at its first attempt says no cut and carries no count", async (t, ticksPerSecond) => {
+  const { harness, use } = await arranged(t, ticksPerSecond);
   harness.world.setCell(new Vec3(1, 64, 1), "stone");
 
-  const result = await resume();
+  const result = await use(DEPOSIT(3));
 
-  assert.equal(result.status, "failed");
-  assert.match(errorOf(result)!, /CONTAINER_NOT_PRESENT.*\. Before this stop the deposit had already put in 1 cobblestone\.$/);
+  assert.ok(errorOf(result)!.startsWith("[CONTAINER_NOT_PRESENT]"), errorOf(result)!);
+  assert.equal(alreadyPutOf(result), undefined);
 });

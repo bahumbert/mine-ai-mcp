@@ -81,6 +81,11 @@ export interface ClickAnswerWatch {
   settle(slot: number, signal?: AbortSignal): Promise<void>;
   /** Stop listening (a settled watch has already). */
   stop(): void;
+  /**
+   * Whether the server sent the hand (`set_cursor_item`: not what the click claimed) or the whole window (a click it
+   * found stale) since the watch began: then a click may not have moved what the client predicted.
+   */
+  corrected(): boolean;
 }
 
 /**
@@ -91,13 +96,21 @@ export interface ClickAnswerWatch {
  */
 export function watchClickAnswer(bot: Bot, window: ContainerWindow, timing?: ClickWaitTiming): ClickAnswerWatch {
   const sentAtAge = bot.time?.age;
+  let corrected = false;
   const onCursor = (packet: { contents: unknown }) => {
+    corrected = true;
     window.selectedItem = loadItem(bot.registry).fromNotch(packet.contents);
   };
+  const onWindow = (packet: { windowId: number }) => void (corrected ||= packet.windowId === window.id);
   bot._client.on("set_cursor_item", onCursor);
-  const stop = () => void bot._client.off("set_cursor_item", onCursor);
+  bot._client.on("window_items", onWindow);
+  const stop = () => {
+    bot._client.off("set_cursor_item", onCursor);
+    bot._client.off("window_items", onWindow);
+  };
   return {
     stop,
+    corrected: () => corrected,
     async settle(slot, signal) {
       try {
         const waited = await waitForServerAnswer(bot, sentAtAge, { wallMs: CLICK_WALL_MS, stallMs: CLICK_STALL_MS, ...(signal && { signal }), ...(timing && { now: timing.now, sleep: (ms: number) => timing.sleep(ms, signal) }) });

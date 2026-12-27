@@ -4,20 +4,16 @@ import type { ContainerContent } from "../../bot-data/index.js";
 import { itemVariantKey, sameItemVariant } from "../../world/item-variant.js";
 import { openWindow } from "../open-window.js";
 import { useContainerOutcomes } from "./contract.js";
-import { transferByVariant } from "./variant-transfer.js";
+import { transferByVariant, type VariantTransferOptions } from "./variant-transfer.js";
 import { ClickAnswerTimeout, type ClickWaitTiming, resyncInventory, watchClickAnswer } from "./window-answer.js";
 
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
 export type ContainerBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 type ContainerStack = ReturnType<ContainerWindow["containerItems"]>[number];
-/**
- * `clicked`: whether any click of the attempt was sent before it failed (a refusal before the first click moved nothing).
- * `seenInChest`, a deposit's: how many of the items it placed the chest was seen to hold (`VariantTransferOptions.onSeenInChest`).
- */
-export type ContainerOperationAttempt = { readonly seenInChest?: number } & (
+/** `clicked`: whether any click of the attempt was sent before it failed (a refusal before the first click moved nothing). */
+export type ContainerOperationAttempt =
   | { readonly kind: "completed" }
-  | { readonly kind: "failed"; readonly cause: unknown; readonly clicked: boolean }
-);
+  | { readonly kind: "failed"; readonly cause: unknown; readonly clicked: boolean };
 
 export type ContainerLayoutAttempt =
   | { readonly kind: "completed"; readonly movedStacks: number }
@@ -166,35 +162,32 @@ export class OpenedContainer implements Disposable {
   /**
    * Move up to `count` of an item between the inventory and the container by clicks that tell variants apart (`transferByVariant`; Mineflayer's
    * `deposit` and `withdraw` match by `nbt`, null on 1.21.4). An abort rejects the attempt with the signal's reason after the stack in hand went back.
-   * `confirmPickUp` for a take that must not pass `count` (`VariantTransferOptions.confirmPickUp`).
+   * `confirmPickUp` for a take that must not pass `count` (`VariantTransferOptions.confirmPickUp`); a deposit tells `onPut`
+   * what each source stack put in.
    */
   async transfer(
     operation: "deposit" | "withdraw",
     itemType: number,
     count: number,
     signal?: AbortSignal,
-    confirmPickUp = false,
+    { confirmPickUp = false, onPut }: Pick<VariantTransferOptions, "confirmPickUp" | "onPut"> = {},
   ): Promise<ContainerOperationAttempt> {
     let clicked = false;
     const onClick = (): void => {
       clicked = true;
     };
-    let seenInChest = 0;
-    const onSeenInChest = (seen: number): void => {
-      seenInChest += seen;
-    };
     try {
       await transferByVariant(this.bot, this.window, operation, itemType, count, {
         ...(signal && { signal }),
         ...(this.timing && { timing: this.timing }),
+        ...(onPut && { onPut }),
         onClick,
-        onSeenInChest,
         confirmPickUp,
       });
-      return { kind: "completed", ...(operation === "deposit" && { seenInChest }) };
+      return { kind: "completed" };
     } catch (cause) {
       this.noteUnanswered(cause);
-      return { kind: "failed", cause, clicked, ...(operation === "deposit" && { seenInChest }) };
+      return { kind: "failed", cause, clicked };
     }
   }
 

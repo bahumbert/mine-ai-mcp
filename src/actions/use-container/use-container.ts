@@ -19,7 +19,7 @@ import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-
 import { OpenedContainer, UseContainerActionError, type ContainerBlock } from "./opened-container.js";
 import { ownerGate, type OwnerGate } from "./container-owner.js";
 import { itemCount, reserveFromGrant, carriedOf, type AttemptGrant, type GrantReservation } from "./grant-use.js";
-import { tallyPuts } from "./put-tally.js";
+import type { PutCount } from "./put-tally.js";
 import type { ClickWaitTiming } from "./window-answer.js";
 import {
   carriedCounts,
@@ -127,8 +127,26 @@ interface ContainerProgress {
   contentsAtFirstOpening: readonly ContainerContent[] | null;
   /** What the ended attempts moved, and how they ended. */
   readonly counts: AttemptCounts;
-  /** Whether an attempt reserved from a put grant: a later refusal of that grant means a reflex cut the deposit. */
+  /** Whether an attempt reserved from a put grant: a later refusal then says that leave stays used. */
   putReserved: boolean;
+  /** Attempts started: a second one means a reflex cut the first. */
+  attempts: number;
+}
+
+/** Whether this is a deposit's attempt after a reflex cut: its refusal says so, for a caller that counts tries. */
+function isResumedDeposit(request: UseContainerRequest, progress: ContainerProgress): boolean {
+  return request.operation === "deposit" && progress.attempts > 1 && progress.counts.unknown === null;
+}
+
+/**
+ * The result of an attempt that is refused, with what the attempts before it moved. A resumed deposit's also says a reflex
+ * cut it and carries what went in: a caller counts no try against it, and counts goods by that rather than by its bag.
+ */
+function refusedAttempt(request: UseContainerRequest, progress: ContainerProgress, target: ContainerTarget, refusal: string): UseContainerResult {
+  const error = withEarlierMoves(progress.counts, refusal);
+  if (!isResumedDeposit(request, progress)) return { status: "failed", error, target };
+  const alreadyPut = [...progress.counts.moved].filter(([, count]) => count > 0).map(([item, transferred]) => ({ item, transferred }));
+  return { status: "failed", error: useContainerOutcomes.putCut(error, progress.putReserved), target, alreadyPut };
 }
 
 async function executeTransferBatch(
@@ -136,6 +154,7 @@ async function executeTransferBatch(
   { operation, items }: TransferRequest,
   { container, itemTypes, before, grant }: TransferAttempt,
   alreadyMoved: readonly number[],
+  onPut: (put: PutCount) => void,
   signal?: AbortSignal,
 ): Promise<TransferBatchExecution> {
   const executions: TransferExecution[] = [];
@@ -145,7 +164,7 @@ async function executeTransferBatch(
     const available = operation === "deposit" ? bot.inventory.count(itemType, null) : itemCount(before.contents, item.itemName);
     const attempted = Math.min(available, item.count - alreadyMoved[index]!);
     const attempt =
-      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, grant?.kind === "take");
+      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, { confirmPickUp: grant?.kind === "take", onPut });
     executions.push({ ...item, available, attempt });
   }
   // A granted take leaves the owner's chest as it lies: a compaction cut short gives the bot the stack in hand, not granted.
@@ -214,10 +233,7 @@ interface TransferAttempt {
   readonly forgetIfGone: () => void;
 }
 
-/**
- * Reserve from the grant for this attempt, or its refusal. A resumed deposit refused because the cut attempt's reserve
- * stays used says it was cut, so a caller reads the body being taken, not a refused put.
- */
+/** Reserve from the grant for this attempt, or its refusal, noting that a put reserve was made. */
 async function reserveForAttempt(
   bot: Bot,
   progress: ContainerProgress,
@@ -227,8 +243,7 @@ async function reserveForAttempt(
   blockName: string,
 ): ReturnType<typeof reserveFromGrant> {
   const reserved = await reserveFromGrant(bot, grant, request.items, alreadyMoved, blockName, asVec3(request));
-  if ("refusal" in reserved) return progress.putReserved ? { refusal: useContainerOutcomes.putCut(reserved.refusal) } : reserved;
-  progress.putReserved ||= grant.kind === "put" && reserved.reservation !== null;
+  if (!("refusal" in reserved)) progress.putReserved ||= grant.kind === "put" && reserved.reservation !== null;
   return reserved;
 }
 
@@ -244,10 +259,7 @@ async function transferResult(
   const { counts } = progress;
   const transferTarget = target(bot, request);
   const carriedAtStart = carriedCounts(bot);
-  using putTally =
-    request.operation === "deposit"
-      ? tallyPuts(bot, request.items.map(({ itemName }) => itemName), (item) => item.name, (name) => carriedOf(bot, name))
-      : null;
+  const puts: PutCount[] = [];
   progress.contentsAtFirstOpening ??= before.contents;
   const alreadyMoved = movedByEarlierAttempts(bot, progress, request.items, before.contents);
 
@@ -255,8 +267,9 @@ async function transferResult(
   if (grant !== null) {
     const reserved = await reserveForAttempt(bot, progress, grant, request, alreadyMoved, before.blockName);
     if ("refusal" in reserved) {
-      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, transferTarget, request, counts, before, reserved.refusal);
-      return { status: "failed", error: withEarlierMoves(counts, reserved.refusal), target: transferTarget };
+      if (!alreadyMoved.some((moved) => moved > 0)) return refusedAttempt(request, progress, transferTarget, reserved.refusal);
+      const refusal = isResumedDeposit(request, progress) ? useContainerOutcomes.putCut(reserved.refusal, progress.putReserved) : reserved.refusal;
+      return refusedRemainder(bot, transferTarget, request, counts, before, refusal);
     }
     reservation = reserved.reservation;
   }
@@ -264,7 +277,7 @@ async function transferResult(
   let execution: TransferBatchExecution | undefined;
   let after: ContainerObservation | undefined;
   try {
-    execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, context.signal);
+    execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, (put) => void puts.push(put), context.signal);
     // A withdraw whose window the server closed is not read again: the window's slots are the client's prediction.
     after = request.operation === "withdraw" && !container.isCurrent() ? before : observeAgain();
     context.signal?.throwIfAborted();
@@ -277,7 +290,7 @@ async function transferResult(
       container,
       items: request.items,
       carriedAtStart,
-      putTally,
+      puts: request.operation === "deposit" ? puts : null,
       grant,
       reservation,
       before: before.contents,
@@ -383,11 +396,12 @@ async function attemptContainerUse(
   dependencies: UseContainerDependencies,
 ): Promise<UseContainerResult> {
   context.signal?.throwIfAborted();
+  progress.attempts += 1;
   const targetValue = target(bot, request);
   // Once a count is unknown, a later attempt takes nothing: it says so at once, without opening.
   if (progress.counts.unknown !== null) return { status: "failed", error: progress.counts.unknown, target: targetValue };
-  /** A refusal before the window opens, with what earlier attempts of this request got. */
-  const refused = (error: string): UseContainerResult => ({ status: "failed", error: withEarlierMoves(progress.counts, error), target: targetValue });
+  /** A refusal before the window opens. */
+  const refused = (error: string): UseContainerResult => refusedAttempt(request, progress, targetValue, error);
   try {
     const itemTypes = resolveItemTypes(bot, request);
     const position = asVec3(request);
@@ -464,6 +478,7 @@ export function beginUseContainer(
     contentsAtFirstOpening: null,
     counts: newAttemptCounts(request.operation === "deposit" ? "deposit" : "withdraw"),
     putReserved: false,
+    attempts: 0,
   };
   const inventoryBefore = observe ? inventoryCounts(bot) : null;
   observe?.(() => ({ baseline: { inventory: inventoryBefore },

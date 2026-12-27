@@ -4,7 +4,7 @@ import type { ContainerContent } from "../../bot-data/index.js";
 import { useContainerOutcomes, type ContainerTransferResult, type RequestedContainerItem } from "./contract.js";
 import type { ContainerOperationAttempt, OpenedContainer, WindowClose } from "./opened-container.js";
 import { carriedOf, itemCount, settleGrant, type AttemptGrant, type GrantReservation, type OverGrant } from "./grant-use.js";
-import type { PutTally } from "./put-tally.js";
+import type { PutCount } from "./put-tally.js";
 
 /** One item of a batch as an attempt ran it. */
 export interface TransferExecution extends RequestedContainerItem {
@@ -17,8 +17,8 @@ export interface AttemptCounts {
   /** Which way the request moves items: the sentences say "got" or "put in". */
   readonly operation: "deposit" | "withdraw";
   /**
-   * By item, each attempt counted from its own start to its own end: what a withdraw got (inventory gain), what a deposit
-   * took out of the bag (`put-tally.ts`).
+   * By item, each attempt's own: what a withdraw got (inventory gain from its start to its end), what a deposit put in
+   * (the sum of its source stacks' counts, `VariantTransfer.putFromSource`).
    */
   readonly moved: Map<string, number>;
   /** One sentence per item an attempt moved beyond its grant. */
@@ -46,8 +46,8 @@ export interface AttemptEnd {
   readonly container: OpenedContainer;
   readonly items: readonly RequestedContainerItem[];
   readonly carriedAtStart: ReadonlyMap<string, number>;
-  /** A deposit's count from the attempt's start; null for a withdraw, which counts its gain since `carriedAtStart`. */
-  readonly putTally: PutTally | null;
+  /** A deposit's counts, one per source stack it clicked; null for a withdraw, which counts its gain since `carriedAtStart`. */
+  readonly puts: readonly PutCount[] | null;
   readonly grant: AttemptGrant | null;
   readonly reservation: GrantReservation | null;
   readonly before: readonly ContainerContent[];
@@ -63,16 +63,11 @@ function gainsSince(bot: Bot, carriedAtStart: ReadonlyMap<string, number>, items
   return new Map([...names].map((name) => [name, Math.max(0, carriedOf(bot, name) - (carriedAtStart.get(name) ?? 0))]));
 }
 
-/**
- * A deposit's count by item: the bag's (`put-tally.ts`), or what its stacks saw reach the chest where that is more (a
- * partial pick-up hides part of the bag's drop). A window the server closed shows only predictions: the bag's alone then.
- */
-function putMoved(tally: PutTally, execution: AttemptEnd["execution"], closedByServer: boolean): ReadonlyMap<string, number> {
-  const seen = new Map<string, number>();
-  for (const { itemName, attempt } of closedByServer ? [] : (execution?.items ?? [])) {
-    if (attempt.kind !== "not_attempted") seen.set(itemName, (seen.get(itemName) ?? 0) + (attempt.seenInChest ?? 0));
-  }
-  return new Map([...tally.moved()].map(([name, count]) => [name, Math.max(count, seen.get(name) ?? 0)]));
+/** A deposit's count by item: its source stacks' counts, each read now that the window is done with. */
+function putMoved(puts: readonly PutCount[]): ReadonlyMap<string, number> {
+  const moved = new Map<string, number>();
+  for (const put of puts) moved.set(put.itemName, (moved.get(put.itemName) ?? 0) + put.count());
+  return moved;
 }
 
 /** Why the bot holds more than its take grant, by how its window ended. */
@@ -102,8 +97,8 @@ export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: 
   const unknown = !closing.synced && !open;
   const moved = unknown
     ? new Map<string, number>()
-    : end.putTally
-      ? putMoved(end.putTally, end.execution, closing.closedByServer)
+    : end.puts
+      ? putMoved(end.puts)
       : gainsSince(bot, end.carriedAtStart, end.items, open ? null : closing.heldAtClose);
   const over =
     end.grant !== null && end.reservation !== null
