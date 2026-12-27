@@ -1,0 +1,45 @@
+template: ../../templates/flat-single-action.yaml
+
+name: foundation-swap-keeps-door
+tags: [regression]
+description: >-
+  A block that rests on a dug block comes down with it. A small house front stands on a row of dirt: two planks each
+  side of an oak door, a torch on the dirt before it. build_structure swaps that dirt for cobblestone, the bot carrying
+  no door and no torch. The door and the torch must stand at the end, picked up and placed again by the same call.
+
+geometry:
+  - fill: { block: stone, from: [-12, -60, -12], to: [16, -60, 12] }
+
+setup:
+  - "fill -1 -60 4 1 -60 4 dirt"
+  - "setblock 1 -60 3 dirt"
+  - "fill -2 -59 4 2 -58 4 oak_planks"
+  - "setblock 0 -59 4 oak_door[facing=south,half=lower]"
+  - "setblock 0 -58 4 oak_door[facing=south,half=upper]"
+  - "setblock 1 -59 3 torch"
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: cobblestone, count: 8 }
+
+params:
+  action: build_structure
+  expect: { status: succeeded }
+  input:
+    remove_wrong_blocks: true
+    blocks:
+      - { x: -1, y: -60, z: 4, block_name: cobblestone }
+      - { x: 0, y: -60, z: 4, block_name: cobblestone }
+      - { x: 1, y: -60, z: 4, block_name: cobblestone }
+      - { x: 1, y: -60, z: 3, block_name: cobblestone }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blocksAt, block: cobblestone, positions: [[-1, -60, 4], [0, -60, 4], [1, -60, 4], [1, -60, 3]] }
+    - { kind: blocksAt, block: oak_door, positions: [[0, -59, 4], [0, -58, 4]] }
+    - { kind: blocksAt, block: torch, positions: [[1, -59, 3]] }

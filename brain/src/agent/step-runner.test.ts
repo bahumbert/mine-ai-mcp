@@ -78,6 +78,20 @@ test("a stalled step's record is the stall's, so it is remembered whatever reaso
   assert.deepEqual(failedSteps.earlier(snapshot).map(({ detail }) => detail), ["nothing gained"]);
 });
 
+test("a step's record names what its build says came down and is not back", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 41 }] };
+  runtime.blockTags = { air: ["air"], ...runtime.blockTags };
+  runtime.succeedNext.build_structure = { result: { structure: { fallen: { restored: 0, left: [{ x: 2, y: 64, z: 0, block: "torch", reason: "block_not_carried" }], leftCount: 1 } } } };
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "build a wall", requester: null, purpose: "building" });
+  const run = await clock.settle(runner.runChosenStep(work, WALL, await runtime.status()), 1_000);
+  assert.ok(run.result.status !== "stopped");
+  assert.match(run.result.detail, /came down when the block holding it was dug, and is not back: torch at 2 64 0 \(block_not_carried\)/u);
+});
+
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();

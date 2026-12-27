@@ -12,6 +12,7 @@ import { watchDeath } from "../death-watch.ts";
 import type { TillFacts } from "../farming/site.ts";
 import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain, type GainWatch } from "../gain-watch.ts";
 import { wireBody, wireShelter } from "./step-wiring.ts";
+import { sayingWhatFell } from "./fallen-said.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, storeHintFor } from "../inventory-room.ts";
@@ -279,7 +280,7 @@ export class StepRunner {
    */
   private async runWithHint(work: Work, step: Step, context: SkillContext, held: readonly string[]): Promise<SkillResult> {
     const { trade, facts, options } = this.host;
-    const result = await withMaterialsKept(options.runtime, held, () => this.runClaimingStrike(step, context));
+    const result = await sayingWhatFell(context.body, options.runtime, step.skill === "improve_house", () => withMaterialsKept(options.runtime, held, () => this.runClaimingStrike(step, context)));
     if (trade === undefined || result.status === "stopped" || (result.status === "done" && result.told === true) || context.signal.aborted) return result;
     if (fellShort(step, result)) {
       const now = await options.runtime.status().then((current) => current, () => null);

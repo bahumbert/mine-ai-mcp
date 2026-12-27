@@ -41,6 +41,8 @@ import { observeToolTierLoss } from "../../world/tool-loss.js";
 import { describeProtectedRegion, protectedRegionAt, readProtectedRegions, readWallCell, type ProtectedRegion } from "../../world/protected-regions.js";
 import { scanSigns } from "../../world/claim-provider.js";
 import { ownKeepRegion, regionKeep } from "./keep-region.js";
+import { leftReason } from "./left-reason.js";
+import { describeFallen, putBackFallen, recordFallenBlocks, withRoutesOf, type FallenRecord } from "./put-back-fallen.js";
 import {
   buildStructureAnnotations,
   buildStructureOutcomes,
@@ -169,32 +171,6 @@ function standsAsAsked(bot: Bot, cell: StructureCell): boolean {
 }
 
 // ── Result settlement ─────────────────────────────────────────────────────────────────────
-
-function leftReason(state: BuildCellState): LeftReason | null {
-  switch (state.kind) {
-    case "correct":
-      return null;
-    case "blocked":
-    case "diggable":
-      return "holds_another_block";
-    case "unsupported":
-      return "nothing_to_place_against";
-    case "not_carried":
-      return "block_not_carried";
-    case "would_enclose":
-      return "would_seal_bot_in";
-    case "occupied":
-      return "bot_stands_in_it";
-    case "unloaded":
-      return "not_loaded";
-    case "refused":
-      return "refused";
-    case "placeable":
-    case "usable":
-      // Still workable when the run ended, which the stop reason explains.
-      return "not_reached";
-  }
-}
 
 /**
  * How many of its block a wrong cell still takes (spec D3): one into the single slab of a double; none when its block
@@ -339,6 +315,8 @@ interface BuildRun {
   /** Every cell the request asks for: the box keeps none of them. */
   readonly requestKeys: ReadonlySet<number>;
   readonly toolLoss: ReturnType<typeof observeToolTierLoss> | null;
+  /** What the digs take down, to be put back before the call answers. */
+  readonly fallen: FallenRecord;
 }
 
 /**
@@ -418,7 +396,7 @@ function requestRefusal(run: BuildRun): BuildStructureResult | null {
 async function buildAttempt(run: BuildRun, context: ActionContext): Promise<BuildStructureResult> {
   const { bot, request, physics, progress, toolLoss } = run;
   const refill = physics.refillMovements;
-  const result = await build(bot, {
+  const work: BuildRequest = {
     ...physics,
     // Its own correct cells, and what earlier calls of the same structure built (`keep`, `keep_region`): a route to the
     // roof must not dig through the walls (live 2026-10-01: 11 cells of a finished house dug out).
@@ -432,8 +410,10 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
     removeWrongBlocks: request.removeWrongBlocks,
     signal: context.signal,
     ...(toolLoss && request.onToolLoss !== "continue" && { stopSignal: toolLoss.signal }),
-  }, false, progress);
-  const structure = audit(bot, result, request.refillRouteDigs === true);
+  };
+  const result = await build(bot, work, false, progress);
+  const down = await putBackFallen(bot, work, run.requestKeys, run.fallen);
+  const structure = { ...audit(bot, withRoutesOf(result, down?.built ?? null), request.refillRouteDigs === true), ...(down && { fallen: down.audit }) };
   const lost = toolLoss?.loss();
   // The goal is read before the interruption: a complete structure answers succeeded, the tool loss after it is `afterGoal`.
   if (structure.complete) return { status: "succeeded", structure, ...(lost && request.onToolLoss !== "continue" && { afterGoal: lost.reason }) };
@@ -450,9 +430,9 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
 }
 
 /**
- * Take the request: the baselines, the progress and the tool-loss watch are made once here, and the executor it returns
- * runs one attempt each time the runner calls it (again after a reflex), doing only what the world still needs. The
- * watch closes when `lifetime` ends.
+ * Take the request: the baselines, the progress and the watches (tool loss, fallen blocks) are made once here, and the
+ * executor it returns runs one attempt each time the runner calls it (again after a reflex), doing only what the world
+ * still needs. The watches close when `lifetime` ends.
  */
 export function beginBuildStructure(
   bot: Bot,
@@ -465,9 +445,13 @@ export function beginBuildStructure(
   const correct = () => request.cells.filter((cell) => bot.game.dimension === dimension && standsAsAsked(bot, cell)).length;
   const initial = correct();
   const toolLoss = request.removeWrongBlocks ? observeToolTierLoss(bot) : null;
-  lifetime?.addEventListener("abort", () => toolLoss?.close(), { once: true });
+  const fallen = recordFallenBlocks(bot);
+  lifetime?.addEventListener("abort", () => {
+    toolLoss?.close();
+    fallen.watch.close();
+  }, { once: true });
   const run: BuildRun = {
-    bot, request, physics, dimension, toolLoss,
+    bot, request, physics, dimension, toolLoss, fallen,
     progress: new BuildProgress(),
     kept: new Set((request.keep ?? []).map((cell) => packKey(cell.x, cell.y, cell.z))),
     // Read once: a region released mid-request changes nothing until the next call.
@@ -508,6 +492,7 @@ export function formatBuildStructureResult(result: BuildStructureResult): string
       : `The structure is not complete: ${structure.wrong} of ${structure.cells} cells still wrong.`,
     `- Placed ${structure.placed}, dug ${structure.dug}, correct now ${structure.correct}, in \`${structure.dimension}\``,
     ...structure.left.map((group) => `- Left wrong: ${describeLeft(group)}`),
+    ...(structure.fallen === undefined ? [] : describeFallen(structure.fallen)),
     `- Missing: ${structure.missing.map((entry) => `${entry.count} ${entry.block}`).join(", ") || "nothing"}`,
     `- Passes: ${structure.passes}`,
   ];

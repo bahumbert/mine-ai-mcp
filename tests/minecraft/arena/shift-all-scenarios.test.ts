@@ -75,6 +75,8 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   // Measures the server's ticks from a use to its window at tick rate 10: the rate is the server's own, set by its `tick rate` line.
   ["contract/scenarios/window-open-ticks-10.yaml", /exclusive/u],
   ["contract/scenarios/bed-wake-position-pocket.yaml", /exclusive/u],
+  // What a dug support takes down, at tick rate 10: the rate is the server's own, set by its `tick rate` line.
+  ["contract/scenarios/support-lost-10.yaml", /exclusive/u],
   // A night the server does not skip (playersSleepingPercentage 101, the daylight cycle on, a time set): all three are the whole server's.
   ["scenarios/sleep/night-not-skipped.yaml", /exclusive/u],
   // The take-back scenes set the time, the daylight cycle and the sleeping share (two sleep through a night the server does not skip, one sleeps by day): the whole server's.

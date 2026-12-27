@@ -1,6 +1,8 @@
 // Progress lines of an improvement say "my" (the bot's own house); the answers keep "your" (plan 2026-12-22-level6-leftovers-brain, task 12).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { improvement } from "../building/materials.ts";
+import { templateOfHouse } from "../building/templates.ts";
 import type { KnownPlace } from "../mind.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -20,6 +22,20 @@ test("an improvement reports my house from the walk to the final check, never yo
   assert.ok(facts.includes("building my small medieval house, part 1/10"), facts.join(" | "));
   assert.ok(facts.some((fact) => fact.startsWith("checking every block of my small medieval house is right")), facts.join(" | "));
   assert.deepEqual(facts.filter((fact) => fact.includes("your")), []);
+});
+
+// A swap cut off after the dig under the door (cancel, death, danger) leaves the door down and the record still temporary:
+// with every block already the target, the next improve still sees the missing door and sends it.
+test("an improvement after a cut swap sends the door that came down, its support already swapped", async () => {
+  const house: KnownPlace = { ...HOUSE, house: { ...HOUSE.house!, materials: { wall: "oak_planks", foundation: "dirt" } } };
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...CARRIED, { name: "oak_door", count: 1 }] };
+  for (const cell of improvement(templateOfHouse(house.house!)!, house.house!, ["foundation"]).changed) {
+    if (cell.role !== "door") runtime.world.set(`${cell.x},${cell.y},${cell.z}`, cell.block);
+  }
+  await runStep({ skill: "improve_house", roles: ["foundation"] }, { ...contextFor(runtime), ownHouse: () => house });
+  const sent = runtime.submitted.filter((call) => call.tool === "build_structure").flatMap((call) => call.input.blocks as { x: number; y: number; z: number; block_name: string }[]);
+  assert.ok(sent.some((block) => block.x === 0 && block.y === 64 && block.z === 2 && block.block_name.endsWith("_door")), JSON.stringify(sent.filter((block) => block.x === 0 && block.z === 2)));
 });
 
 test("an improvement's failed walk answers with your house, and its progress names my house", async () => {
