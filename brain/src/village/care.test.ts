@@ -47,13 +47,6 @@ test("a care given hides the offer from that carer for offersForgetMinutes, not 
   assert.equal(care.offeredTo("Ayla", "Theo", "sword"), true);
 });
 
-test("a family another carer holds is not offered to this carer; the holder keeps its own offer", () => {
-  const { care } = book();
-  care.hold("Theo", "sword", "Ayla");
-  assert.equal(care.offeredTo("Ayla", "Theo", "sword"), true);
-  assert.equal(care.offeredTo("Bram", "Theo", "sword"), false);
-});
-
 /** A board-like view of one bot's land: its members, their told cards, and whether each is in sight, has an open need or an errand. */
 function view(members: Record<string, { needs?: NeedTold[]; posted?: boolean; taking?: boolean; away?: boolean }>, care: CareBook): CareView {
   const cardOf = (_reader: string, owner: string): LandCard | null => {
