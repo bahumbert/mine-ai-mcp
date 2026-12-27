@@ -141,7 +141,7 @@ function followingBeside(follows: Follows, self: string, player: string, t: Test
   return { runtime, result, end: async () => { controller.abort(); return await result; } };
 }
 
-const refused = (player: string): SkillResult => ({ status: "failed", detail: `${player} is following you already, so following ${player} would leave you both standing still: do something else, ${player} comes with you` });
+const refused = (player: string): SkillResult => ({ status: "failed", detail: `${player} is already following you (itself or through another), so following ${player} would leave you both standing still: do something else, ${player} comes with you` });
 
 test("a follow of a bot that follows me is refused, straight or through another, until that follow ends (run 19: two bots stood still)", async (t) => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -170,8 +170,7 @@ test("a follow that fails frees the register, and a follow of one outside it is 
   const follows = new Follows();
   const dirk = followingBeside(follows, "Dirk", "Ayla", t);
   dirk.runtime.snapshot = { ...dirk.runtime.snapshot, players: [] };
-  for (let i = 0; i < 9; i++) await clock.advance(750);
-  assert.equal((await dirk.result).status, "failed", "Ayla is lost from sight");
+  assert.equal((await clock.settle(dirk.result, 10_000)).status, "failed", "Ayla is lost from sight");
   const ayla = followingBeside(follows, "Ayla", "Dirk", t);
   const tom = followingBeside(follows, "Dirk", "Tom", t);
   await flush();

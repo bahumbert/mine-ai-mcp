@@ -1096,6 +1096,17 @@ test("a trade's payment, part of it, closes my request for those goods and no ot
   assert.deepEqual(h.book.get("Theo")!.ledger.filter((entry) => entry.kind.startsWith("request")), []);
 });
 
+test("a later part of a trade pays what it brought, not again what an earlier part did", async () => {
+  const h = harness();
+  await h.c.onDecision(decision({ first: "them", get: [...cobble(2), { item: "apple", count: 1 }] }), "Theo", snapshot({ inventory: cobbleBag(0) }));
+  await h.c.tick(snapshot({ inventory: cobbleBag(0) }), new Set(), signal);
+  await h.c.tick(snapshot({ inventory: cobbleBag(2) }), new Set(), signal);
+  await askTheo(h, "more cobblestone");
+  await h.c.tick(snapshot({ inventory: [...cobbleBag(2), { name: "apple", count: 1 }] }), new Set(), signal);
+  assert.equal(theirTrade(h).received.length, 2, h.logs.join("\n"));
+  assert.deepEqual(askedOfTheo(h), ["more cobblestone"]);
+});
+
 test("goods picked up while a partner talked to me, with no trade, close my request for them", async () => {
   const h = harness();
   // Their line first: with nobody talking and nothing open, a tick keeps no bag to compare with.

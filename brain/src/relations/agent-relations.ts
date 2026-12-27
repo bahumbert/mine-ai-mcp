@@ -107,7 +107,8 @@ export class AgentRelations {
 
   /** Goods of these items reached me from the partner: my open requests for them are paid (`closePaid`). */
   paid(partner: string, items: readonly string[]): Promise<void> {
-    return payRequests(this.book, partner, items).catch((error: unknown) => this.deps.log(`could not close my paid requests to ${partner}: ${String(error)}`));
+    return payRequests(this.book, partner, items, () => this.trades.codeClosed(partner, this.now()))
+      .catch((error: unknown) => this.deps.log(`could not close my paid requests to ${partner}: ${String(error)}`));
   }
 
   /** A member fetched items for a need of mine (spec collab-s2b-needs D7): it scores as a request helped. */

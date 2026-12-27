@@ -1,5 +1,6 @@
 // The requests I make of a partner: opened when my line asks, answered by their next lines, ignored when nobody answers in time.
 import { cutChatLines } from "../body.ts";
+import { isItemId } from "../newest-registry.ts";
 import type { RelationBook } from "./book.ts";
 import { withScoreEvent } from "./score.ts";
 import { MINUTE_MS, type OpenRequest, type Relation, type Scoring } from "./types.ts";
@@ -154,10 +155,25 @@ export interface ExpiredRequests {
   readonly heardDropped: readonly OpenRequest[];
 }
 
-/** Whether the request's words name the item, one or many of it: as its id or in words ("oak_log", "oak logs"); an id is one word, so "stone_sword" names no stone. */
+/** The item ids the words could spell, the last one possibly a plural ("oak", "logs" spells "oak_log"). */
+function idsSpelt(words: readonly string[]): string[] {
+  const last = words.at(-1)!;
+  return [last, last.replace(/s$/u, ""), last.replace(/es$/u, "")].map((end) => [...words.slice(0, -1), end].join("_"));
+}
+
+/** Whether words `start` to `end` are part of a longer run that spells an item's id: "wheat" in "wheat seeds". */
+function partOfLonger(words: readonly string[], start: number, end: number): boolean {
+  return words.slice(0, start + 1).some((_, from) => words.some((_word, last) => last + 1 >= end && last + 1 - from > end - start && idsSpelt(words.slice(from, last + 1)).some(isItemId)));
+}
+
+/**
+ * Whether the request's words name the item, one or many of it, as its id or in words ("oak_log", "oak logs"). Words
+ * that are part of another item's name ("wheat seeds", "a stone_sword") name that one, by the game's own item ids.
+ */
 function namesItem(what: string, item: string): boolean {
-  const words = ` ${what.toLowerCase().split(/[^a-z0-9_]+/u).join(" ")} `;
-  return [item, item.replaceAll("_", " ")].some((name) => ["", "s", "es"].some((plural) => words.includes(` ${name}${plural} `)));
+  const words = what.toLowerCase().split(/[^a-z0-9]+/u).filter((word) => word !== "");
+  const size = item.split("_").length;
+  return words.some((_, at) => idsSpelt(words.slice(at, at + size)).includes(item) && !partOfLonger(words, at, at + size));
 }
 
 /**
@@ -169,9 +185,15 @@ export function closePaid(r: Relation, items: readonly string[]): Relation {
   return kept.length === r.requests.length ? r : { ...r, requests: kept };
 }
 
-/** {@link closePaid} in the partner's record of the book; a partner I hold no record of is left without one. */
-export async function payRequests(book: Pick<RelationBook, "get" | "update">, partner: string, items: readonly string[]): Promise<void> {
-  if (items.length > 0 && book.get(partner) !== null) await book.update(partner, (r) => closePaid(r, items));
+/**
+ * {@link closePaid} in the partner's record of the book; a partner I hold no record of is left without one. `closed` is
+ * told when a request went: the numbers moved under a model that is answering one.
+ */
+export async function payRequests(book: Pick<RelationBook, "get" | "update">, partner: string, items: readonly string[], closed: () => void): Promise<void> {
+  const record = items.length > 0 ? book.get(partner) : null;
+  if (record === null || closePaid(record, items) === record) return;
+  closed();
+  await book.update(partner, (r) => closePaid(r, items));
 }
 
 /**

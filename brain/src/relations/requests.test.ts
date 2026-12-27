@@ -393,6 +393,10 @@ test("what came in closes each open request that names it, one or many, with no 
   assert.equal(closePaid(r, ["stone"]), r, "stone is no part of cobblestone, nor of stone_sword alone");
   assert.equal(closePaid(r, []), r);
   assert.deepEqual(closePaid(r, ["cobblestone"]).ledger, []);
+  for (const [what, item] of [["5 wheat seeds", "wheat"], ["a stone sword", "stone"], ["cobblestone stairs", "cobblestone"], ["a glass pane", "glass"], ["a stripped oak log", "oak_log"]] as const) {
+    const other = asked(fresh(), what);
+    assert.equal(closePaid(other, [item]), other, `"${what}" asks for another item than ${item}`);
+  }
 });
 
 test("a request the doer's code still has to report stays when its goods come in: the report scores it", () => {

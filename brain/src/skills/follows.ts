@@ -1,5 +1,6 @@
 // Who follows whom among the bots of one brain: two who follow each other both stand still (live run 19).
 
+/** The register of the follow steps running now, one for all the bots of a brain. */
 export class Follows {
   /** By follower (lower case): the one it follows now. */
   private readonly targets = new Map<string, { readonly target: string }>();

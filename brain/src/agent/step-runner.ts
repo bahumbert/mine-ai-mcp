@@ -426,7 +426,8 @@ export class StepRunner {
         phases.push({ activity, at: monotonicNow() });
       },
       heading: gain.heading,
-      alive: gain.alive, follows: this.host.options.follows,
+      alive: gain.alive,
+      follows: this.host.options.follows,
       // Kept on the objective: its next work call may offer to ask another to keep items (spec 2026-12-23-collab-s2a-chests D11).
       foundRoom: (found) => { work.noRoom = !found; },
       ...(requester !== null && { heardFrom: () => this.host.lastHeard.get(requester.toLowerCase()) ?? started }),

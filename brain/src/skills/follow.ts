@@ -48,7 +48,7 @@ export function planFollowStep(snapshot: BotSnapshot, player: string, distance: 
 export async function follow(context: SkillContext, player: string, distance: number, minutes?: number): Promise<SkillResult> {
   const { follows, self } = context;
   const release = follows === undefined || self === undefined ? () => {} : follows.start(self, player);
-  if (release === null) return { status: "failed", detail: `${player} is following you already, so following ${player} would leave you both standing still: do something else, ${player} comes with you` };
+  if (release === null) return { status: "failed", detail: `${player} is already following you (itself or through another), so following ${player} would leave you both standing still: do something else, ${player} comes with you` };
   try {
     return await followUntilDone(context, player, distance, minutes);
   } finally {
@@ -56,6 +56,7 @@ export async function follow(context: SkillContext, player: string, distance: nu
   }
 }
 
+/** The follow itself: its minutes, or the quiet time of the player who ordered it, losing sight, failed walks or a stop end it. */
 async function followUntilDone(context: SkillContext, player: string, distance: number, minutes: number | undefined): Promise<SkillResult> {
   const { runtime, body, signal, heardFrom, alive } = context;
   const started = monotonicNow();

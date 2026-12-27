@@ -72,7 +72,7 @@ test("what the taker of my need delivered, all or part, pays my request to it", 
   }
 });
 
-test("a take of what a member stored scores it once each window", () => {
+test("a take of what a member stored scores it once each window, and each take pays my request", () => {
   const { world, ayla, members: [theo] } = village("Theo");
   theo!.controller.tellMembers(bread(1));
   ayla.controller.gifts.took(bread(1));
@@ -118,7 +118,7 @@ test("a take spread over two storers scores each; an item nobody stored, and the
 const NEAR_THEO = new Set(["theo"]);
 const nothingAwaited = () => 0;
 
-test("a care is a gift of its carer once, also when its items reach the bag in two pick-ups", () => {
+test("a care is a gift of its carer once, also when its items reach the bag in two pick-ups, and pays my request", () => {
   const { world, ayla } = village("Theo");
   const care = world.board.care;
   care.sending("Theo", "Ayla", "bread", 2)(2);

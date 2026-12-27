@@ -218,7 +218,7 @@ test("the roster's bots share who follows whom: the one followed does not follow
   order("Vex", "Ayla");
   await clockUntil(clock, () => h.tiers.get("Vex")!.action.requests.length === 1, ORDER_WAIT_MS);
   order("Ayla", "Vex");
-  await clockUntil(clock, () => h.lines.some((line) => line.includes("Vex is following you already")), ORDER_WAIT_MS).catch((e) => { console.log("DEBUG", h.lines.join("\n"), JSON.stringify(h.runtimes.get(urlOf("Ayla"))!.said), h.tiers.get("Ayla")!.action.requests.length, h.tiers.get("Ayla")!.chat.requests.length, h.tiers.get("Vex")!.action.requests.length); throw e; });
+  await clockUntil(clock, () => h.lines.some((line) => line.includes("Vex is already following you")), ORDER_WAIT_MS);
 }));
 
 test("five bots added and one removed: the removed one is on no list and its runtime is closed; the other four still answer a line", onClock(async (clock, scope) => {
