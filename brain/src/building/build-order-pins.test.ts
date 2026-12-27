@@ -118,20 +118,20 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "log-palisade": "82f8049c99db9832f8274aad0d337618d6498fdf848aed86df537448b7c37ebe",
 };
 
-/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-24 with the small-home sentence after the walls clause and the list form out (plan 2026-12-24-small-homes Task 5; before it the walls clause and the send-first order, plan a3 T16). */
+/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-27 with "near you" for "where you stand" (plan 2026-12-27-collab-live-finds Task 5; before it the small-home sentence after the walls clause, plan 2026-12-24-small-homes Task 5). */
 const PINNED_USAGE: Readonly<Record<string, string>> = {
-  "africa": "331a20651117c0b891f1d1f521c826772ad00e6366644f5652312161f907cbe6",
-  "east-asia": "b60349a3897f24687407329703fc0e451f97dc550e1d476ec91e0929dd4ae94f",
-  "europe": "6fd1403b8377b6b3a1d1cbdb59909c55202596adb6cef906942923066fa27e28",
-  "north-america": "68f49decf0b38a6a9b95f6063580fba67f9b058d97c1ee320301235a12e6c7d9",
+  "africa": "980f2c299d97cb76952992b7ec32dd7f2a4b3dbc3aada6b2701bf25a18c51b8c",
+  "east-asia": "452ea2900520533ee76c11bb17e20ce7e93f78f9ef514366f589f3acfd4e91dd",
+  "europe": "21bb35044c63347c0078a4a45f6a3496ffa8c3c93f0a2d80536b8ed7a839da70",
+  "north-america": "c90eb6a8763ffcdf2a5c597416cf6bd3e49a40d231f9d6587209e74b9aadac58",
 };
 
-/** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, re-taken 2026-12-24 with the list form out (plan 2026-12-24-small-homes Task 5; before it, at 608ad01f: the house text the walls clause leaves as it was). */
+/** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, re-taken 2026-12-27 with "near you" (plan 2026-12-27-collab-live-finds Task 5; before it with the list form out, plan 2026-12-24-small-homes Task 5). */
 const PINNED_HOUSE_USAGE: Readonly<Record<string, string>> = {
-  "africa": "647c71af4ac48220796a9e02a01cd82bb9eaf1fea514e3066c0071fe86326901",
-  "east-asia": "08912462c800aeee42f1c3020c10c93cae6511cc99f6b44fac4d7fbff3e554fd",
-  "europe": "d5085150b1b8617c6040ad9e3cbe3022224dcbce2fc547d2e63464b6ae2aa7b9",
-  "north-america": "c19def7454fab9103dbdef4b6a8fbf3908d5fcb067cf4e632dfb0439941d9f02",
+  "africa": "3182116baa5248837aefe031affa425af8f35b4800c93a9846c361fa86167c95",
+  "east-asia": "882e2392b811bd41761c33666873dddcd9db3ac4392b780f812036412657f48a",
+  "europe": "c2a52cfd5d6e5e972f0ab879740783f9da2280a6a9f7335a859e8bfc5d40eca2",
+  "north-america": "db88095f37a0524e577c5c0a9663a667fb62282c5a45f3f3f94b63d018a84000",
 };
 
 /** `PINNED_CATALOGUE`: the catalogue line of each shipped house, at 608ad01f (walls have no catalogue line in the house lists). */
