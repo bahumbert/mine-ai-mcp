@@ -118,6 +118,47 @@ function overlapLength(aMin: number, aMax: number, bMin: number, bMax: number): 
   return Math.min(aMax, bMax) - Math.max(aMin, bMin) + 1;
 }
 
+/**
+ * A plot or a box as village contact reads it: a stored row (`plot`), a plot read from one (`kind`, `centre`), or a plain
+ * box (neither). `village`: a village row, or a village ask.
+ */
+export interface ContactSide extends PlotBox {
+  readonly kind?: PlotKind | undefined;
+  readonly centre?: PlotCentre | undefined;
+  readonly plot?: { readonly kind: PlotKind; readonly centre: PlotCentre } | undefined;
+  readonly village?: boolean | undefined;
+}
+
+/**
+ * The box contact is judged on between the plots of a village: a home's full 21 x 21 round its door, whatever size is
+ * stored (a small home's row is 9 x 9, and a bot that knows only its sign holds 21 x 21, so both answer alike); any
+ * other plot or box as it is. Overlap (`plotGap`, `decidePlot`) stays on the stored box.
+ */
+export function contactBox({ kind, centre, plot, min, max }: ContactSide): PlotBox {
+  const door = (plot?.kind ?? kind) === "home" ? (plot?.centre ?? centre) : undefined;
+  return door === undefined ? { min, max } : plotBox("home", door);
+}
+
+/** Whether two plots of a village are in contact: their contact boxes overlap or share PLOT_CONTACT blocks of a side. */
+export function meetsPlot(left: ContactSide, right: ContactSide): boolean {
+  const a = contactBox(left);
+  const b = contactBox(right);
+  return plotGap(a, b) === -1 || sharedSide(a, b) >= PLOT_CONTACT;
+}
+
+/** Whether a new village plot on `box` would be beside `row`: in contact (`meetsPlot`), no column of the stored boxes shared. */
+export function liesBeside(row: ContactSide, box: ContactSide): boolean {
+  return plotGap(row, box) !== -1 && meetsPlot(row, box);
+}
+
+/**
+ * Whether two plots are joined by their sides: as `meetsPlot` once either is a village one, else PLOT_CONTACT blocks of
+ * side of the stored boxes (a bot with no village reads its own land as before).
+ */
+export function plotsTouch(left: ContactSide, right: ContactSide): boolean {
+  return left.village === true || right.village === true ? meetsPlot(left, right) : sharedSide(left, right) >= PLOT_CONTACT;
+}
+
 /** Minecraft usernames are case-insensitive, and players type them however they like: the one owner compare of every reader. */
 export function sameOwner(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
@@ -176,8 +217,9 @@ export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision
     (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner) && plotGap(row, askBox) === -1,
   );
   if (blocking !== undefined) return { kind: "plot_overlap", row: blocking };
+  const asked: ContactSide = { ...askBox, kind: ask.kind, centre: ask.centre, village: ask.village };
   const touching = rows
-    .filter((row) => isTouchablePlot(row, ask) && sharedSide(row, askBox) >= PLOT_CONTACT)
+    .filter((row) => isTouchablePlot(row, ask) && plotsTouch(row, asked))
     .sort((left, right) => left.regionId - right.regionId);
   // A seen ask needs no contact: the zone pass linked it, maybe to another signer's home (collaboration S1c, spec D4).
   if (touching.length === 0 && ask.kind !== "home" && ask.seen !== true) return { kind: "not_touching" };

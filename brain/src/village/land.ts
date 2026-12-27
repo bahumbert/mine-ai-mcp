@@ -2,7 +2,7 @@
 // that keep a member's house. A house is its owner's home plot flagged `village` (the store's "another member's, on the
 // shared land"); when the rule refuses that plot because another row is in its way, the claim's box is kept instead.
 // Nothing here releases a row of a house that still stands: only the row of the same door, when its claim changes.
-import { insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide, type PlotBox } from "../../../src/world/plots.ts";
+import { contactBox, insideColumns, meetsPlot, plotBox, plotGap, plotsTouch, sameOwner, type PlotBox } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { byRegionId, homeLand, ownPlots, plotOf, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
@@ -41,9 +41,9 @@ export interface HouseOutcome {
 }
 
 /**
- * The houses among `claims` in the bot's dimension: a claim with a door whose home plot touches a plot of `land` by
- * PLOT_CONTACT blocks of side or overlaps one. The bot's own name is never a member's house, in any case. A door inside one
- * of the `warehouses` boxes is no house (a warehouse is a plot of its own, S3 D2).
+ * The houses among `claims` in the bot's dimension: a claim with a door whose home plot meets a plot of `land`
+ * (`meetsPlot`). The bot's own name is never a member's house, in any case. A door inside one of the `warehouses` boxes
+ * is no house (a warehouse is a plot of its own, S3 D2).
  */
 export function memberHouses(options: { readonly land: readonly Plot[]; readonly claims: readonly SignClaimFact[]; readonly self: string; readonly dimension: string; readonly warehouses: readonly PlotBox[] }): HouseSeen[] {
   const houses: HouseSeen[] = [];
@@ -94,7 +94,7 @@ export async function writeMemberHouses(writer: LandWriter, claims: readonly Sig
 
 /**
  * The plots of the land around `door`: the home plot holding it, then every own or village plot that shares a land id
- * with one joined, or is joined to one by PLOT_CONTACT blocks of side. Empty while no home plot holds the door.
+ * with one joined, or touches one (`plotsTouch`). Empty while no home plot holds the door.
  */
 export function villageLand(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): Plot[] {
   const plots = landRows(areas, self, dimension);
@@ -102,13 +102,13 @@ export function villageLand(areas: readonly ProtectedArea[], self: string, dimen
   return home === undefined ? [] : joinedPlots(plots, home);
 }
 
-/** The plots of `plots` joined to `start`, in their order: by a shared land id, or by PLOT_CONTACT blocks of side. */
+/** The plots of `plots` joined to `start`, in their order: by a shared land id, or by their sides (`plotsTouch`). */
 export function joinedPlots<Joined extends Plot>(plots: readonly Joined[], start: Plot): Joined[] {
   const joined = new Set<number>([start.regionId]);
   const queue: Plot[] = [start];
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     for (const plot of plots) {
-      if (joined.has(plot.regionId) || !(plot.landId === next.landId || sharedSide(next, plot) >= PLOT_CONTACT)) continue;
+      if (joined.has(plot.regionId) || !(plot.landId === next.landId || plotsTouch(next, plot))) continue;
       joined.add(plot.regionId);
       queue.push(plot);
     }
@@ -128,12 +128,13 @@ export function workedPlots(areas: readonly ProtectedArea[], self: string, dimen
 export type LandBox = PlotBox & { readonly house: boolean };
 
 /**
- * The boxes of the village land around `door`: the plots of `villageLand`, then each plain village row (a house as its
- * claim's box, no plot) that touches one of them by PLOT_CONTACT blocks of side or overlaps it. A box listed twice is kept once.
+ * The boxes of the village land around `door`: the contact box of each plot of `villageLand` (a home's full one, so every
+ * member draws one line whatever size it holds of a home), then each plain village row (a house as its claim's box, no
+ * plot) that meets one of them. A box listed twice is kept once.
  */
 export function landBoxes(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): LandBox[] {
   const land = villageLand(areas, self, dimension, door);
-  const boxes: LandBox[] = land.map((plot) => ({ min: plot.min, max: plot.max, house: false }));
+  const boxes: LandBox[] = land.map((plot) => ({ ...contactBox(plot), house: false }));
   for (const area of areas) {
     if (area.village !== true || area.plot !== undefined || !sameDimension(area, dimension)) continue;
     if (boxes.some((box) => sameCentre(box.min, area.min) && sameCentre(box.max, area.max))) continue;
@@ -197,11 +198,6 @@ export function landRows(areas: readonly ProtectedArea[], self: string, dimensio
     if (plot !== undefined && sameDimension(area, dimension) && (sameOwner(area.owner, self) || area.village === true)) plots.push(plot);
   }
   return plots.sort(byRegionId);
-}
-
-/** Whether a home box touches (PLOT_CONTACT blocks of shared side) or overlaps a plot. */
-export function meetsPlot(box: PlotBox, plot: PlotBox): boolean {
-  return plotGap(box, plot) === -1 || sharedSide(box, plot) >= PLOT_CONTACT;
 }
 
 async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWritten> {

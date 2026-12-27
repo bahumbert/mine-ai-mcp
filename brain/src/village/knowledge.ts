@@ -1,6 +1,6 @@
 // What one bot knows for a village move (collaboration S1, spec D3-D4): its own land and facts, the others' land as told or
 // seen, and whom it may ask. It reads only; the controller (controller.ts) decides and writes.
-import { plotBox, sameOwner } from "../../../src/world/plots.ts";
+import { meetsPlot, plotBox, plotHalf, plotHalfOf, sameOwner } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { isTemporaryHouse } from "../building/house-facts.ts";
 import { bareDimension, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
@@ -12,7 +12,7 @@ import type { LandCard } from "./card.ts";
 import type { VillageClaimVotes } from "./claim-vote.ts";
 import type { VillageDeps } from "./controller.ts";
 import type { DoorClaim } from "./handover.ts";
-import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, meetsPlot, onVillageLand, villageMembers, warehousePlots, workedPlots } from "./land.ts";
+import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, onVillageLand, villageMembers, warehousePlots, workedPlots } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
 import type { NeedTold } from "./needs-told.ts";
 import { freeTold, warehouseTold } from "./places-note.ts";
@@ -205,7 +205,7 @@ export class VillageKnowledge {
     const freeEnded = memory.villageFree.ended;
     const members = villageMembers(memory.areas, self).flatMap((owner) => {
       const door = this.houseDoorOf(owner);
-      return door === null ? [] : [{ owner, door }];
+      return door === null ? [] : [{ owner, door, ...(this.isSmallHeld(owner, door) && { small: true as const }) }];
     });
     const houses = [...members, ...free.map((house) => ({ owner: house.builder, door: house.door }))];
     const tastes = this.deps.tastes;
@@ -215,6 +215,7 @@ export class VillageKnowledge {
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
+      ...(home?.house.starter === true && { small: true as const }),
       ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
       ...(this.claimed !== undefined && { claimed: this.claimed }), ...(needs.length > 0 && { needs }),
     };
@@ -244,6 +245,11 @@ export class VillageKnowledge {
     const row = this.deps.memory.areas.find((area) => area.village === true && sameOwner(area.owner, name) && area.plot?.kind === "home" && sameCentre(area.plot.centre, door));
     const stored = claim?.dimension ?? row?.dimension; // a claim and a row may name it without "minecraft:"
     return stored === undefined ? undefined : `minecraft:${bareDimension(stored)}`;
+  }
+
+  /** Whether the home plot held of `name` on `door` is a small one: a card or its own build told it, never a sign. */
+  private isSmallHeld(name: string, door: Position): boolean {
+    return this.deps.memory.areas.some((area) => area.plot?.kind === "home" && sameOwner(area.owner, name) && sameCentre(area.plot.centre, door) && plotHalfOf(area) < plotHalf("home"));
   }
 
   private houseDoorOf(name: string): Position | null {

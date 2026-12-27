@@ -2,7 +2,7 @@
 // mover's house goes beside it, whether a house is the one of the move, and the places the work prompt names. The
 // agreement itself (the note, its end) is the village state's: `VillageMoveState`.
 import { MAX_CELLS } from "../../../src/actions/view-blocks/contract.ts";
-import { PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide, type PlotBox } from "../../../src/world/plots.ts";
+import { meetsPlot, plotBox, plotGap, sameOwner, type PlotBox } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { groundedDoor, siteBox } from "../building/house-site.ts";
@@ -331,7 +331,7 @@ export async function moveSite(context: SkillContext, wish: MoveWish, plan: Hous
 /** Whether a home plot on `door` touches the partner's land, or lies over it. */
 function besideLand(move: PendingVillageMove, known: MoveFacts, door: Position): boolean {
   const box = plotBox("home", door);
-  return partnerLand(move, known)?.plots.some((plot) => sharedSide(box, plot) >= PLOT_CONTACT || plotGap(box, plot) === -1) === true;
+  return partnerLand(move, known)?.plots.some((plot) => meetsPlot(box, plot)) === true;
 }
 
 /**

@@ -1,14 +1,14 @@
 // What a claim of a free house is offered on, gathered from what a bot keeps and the signs it has read (collaboration S3
 // D6): the free houses it was told of or a sign offers, the claim it began, the signs that name it and its own houses on
 // the village land.
-import { plotBox } from "../../../src/world/plots.ts";
+import { meetsPlot, plotBox } from "../../../src/world/plots.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { namingDoorsQuery } from "../runtime-signs.ts";
 import { readFreeSigns } from "./free-signs.ts";
 import { memoryClaimFacts } from "./knowledge.ts";
-import { isVillagePlot, isWarehouseDoor, landRows, meetsPlot, warehousePlots } from "./land.ts";
+import { isVillagePlot, isWarehouseDoor, landRows, warehousePlots } from "./land.ts";
 import type { ClaimFacts, ClaimVotes } from "./offer.ts";
 
 export interface ClaimSources {

@@ -267,6 +267,22 @@ test("an unflagged plot of a third party is never touched, a village plot of one
   }, "a plain ask for another owner does not touch the storing bot's plots");
 });
 
+test("a village plot joins a small home's land by the full 21 x 21 round its door, and overlaps it by its 9 x 9 only", () => {
+  const door = { x: 0, y: 64, z: 0 };
+  const small: LandRow = { regionId: 1, dimension: DIMENSION, owner: "Ayla", ...plotBox("home", door, true), plot: { kind: "home", centre: door }, landId: null };
+  const beside = { x: 21, y: 64, z: 0 };
+  const ask = { dimension: DIMENSION, owner: "Dirk", self: "Dirk", kind: "home" as const, centre: beside };
+  const landOf = (row: LandRow, village?: true) => {
+    const decision = decidePlot([row], { ...ask, ...(village && { village }) });
+    return decision.kind === "create" ? decision.landId : decision.kind;
+  };
+  assert.equal(landOf({ ...small, village: true }), 1, "a small village row");
+  assert.equal(landOf({ ...small, owner: "Dirk" }, true), 1, "a village ask beside a small plot of its owner");
+  assert.equal(landOf({ ...small, owner: "Dirk" }), null, "no village: the stored boxes, 6 blocks apart");
+  // 8 blocks from the door: inside the 21 x 21, clear of the 9 x 9, so it is taken and joins.
+  assert.equal(decidePlot([{ ...small, village: true }], { ...ask, centre: { x: 15, y: 64, z: 0 } }).kind, "create");
+});
+
 /** Sixty-four lands, each one home, far apart; `seen` marks them as the zone pass's rows (not counted for the limit). */
 function sixtyFourHomes(owner: string, seen: boolean): LandRow[] {
   return Array.from({ length: MAX_LANDS }, (_, index) => ({

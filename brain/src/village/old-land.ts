@@ -1,7 +1,7 @@
 // The old land of a bot that moved (collaboration S2b, spec D8): the own plots joined to the replaced home's door, outside
 // the land it works now, and the boxes it built on them. `move_things` carries what their chests hold to the new home.
 import { holds } from "../../../src/world/chest-owner.ts";
-import { insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
+import { insideColumns, plotBox, plotGap, plotsTouch, sameOwner, type PlotKind } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { type Plot, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
@@ -79,7 +79,7 @@ function walkOrder(plots: readonly Plot[], start: Plot): Plot[] {
   for (let at = 0; at < order.length; at++) {
     const from = order[at]!;
     for (const plot of plots) {
-      if (reached.has(plot.regionId) || !(plot.landId === from.landId || sharedSide(from, plot) >= PLOT_CONTACT)) continue;
+      if (reached.has(plot.regionId) || !(plot.landId === from.landId || plotsTouch(from, plot))) continue;
       reached.add(plot.regionId);
       order.push(plot);
     }

@@ -1,11 +1,11 @@
 // Who lives on a land a stranger sees (collaboration S4 D7). Two sign claims with a door are one land when their homes
 // (`plotBox("home", door)`) meet as S1's land does, or lie no farther apart than two community plots while one of the
 // two signs names the other's owner. Joining is followed from house to house; a claim shows the other owners of its land.
-import { PLOT_SIDE, plotBox, plotGap, sameOwner, type PlotBox } from "../../../src/world/plots.ts";
+import { meetsPlot, PLOT_SIDE, plotBox, plotGap, sameOwner, type PlotBox } from "../../../src/world/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { namesWord } from "../chat-addressing.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
-import { isWarehouseDoor, meetsPlot, warehousePlots } from "./land.ts";
+import { isWarehouseDoor, warehousePlots } from "./land.ts";
 
 /** A claim that has a door, with the home plot its door stands for. */
 interface Home {

@@ -8,7 +8,7 @@ import { type Plot, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { BlockArea, Position, ProtectedArea } from "../runtime-types.ts";
-import { type PlotBox, sameOwner } from "../../../src/world/plots.ts";
+import { contactBox, type PlotBox, sameOwner } from "../../../src/world/plots.ts";
 import { landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
 import { WALL_NOTE_MAX_RUNS } from "./notes.ts";
 import { keepNotedCells, lineBuildable, newOldKept, type OldKept, type OldStretch, oldStretches } from "./wall-old.ts";
@@ -164,8 +164,9 @@ export function wallSite(context: WallContext): WallSite | undefined {
   if (!onVillageLand(areas, self, dimension, home.door)) return undefined;
   const land = landBoxes(areas, self, dimension, home.door);
   const plots = villageLand(areas, self, dimension, home.door);
-  const ownsLand = (owner: string) => areas.some((area) => land.some((box) => sameBox(box, area)) && sameOwner(area.owner, owner));
-  const isLand = (area: { readonly min: Position; readonly max: Position }) => land.some((box) => sameBox(box, area));
+  // A plot row is read by its contact box, as `landBoxes` draws it.
+  const isLand = (area: ProtectedArea) => land.some((box) => sameBox(box, contactBox(area)));
+  const ownsLand = (owner: string) => areas.some((area) => isLand(area) && sameOwner(area.owner, owner));
   const isHouseLand = (area: { readonly min: Position; readonly max: Position }) => land.some((box) => box.house && sameBox(box, area));
   const memberClaims = claims.filter((claim) => ownsLand(claim.owner));
   const foreignAreas = areas.filter((area) => sameDimension(area, dimension) && !sameOwner(area.owner, self) && !isLand(area));

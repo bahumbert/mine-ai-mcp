@@ -3,7 +3,7 @@
 import type { BlockRole, Facing, Variants } from "../building/blueprint.ts";
 import type { Materials } from "../building/plan.ts";
 import type { ClassicSize } from "../building/templates.ts";
-import { PLOT_CONTACT, plotBox, sameOwner, sharedSide } from "../../../src/world/plots.ts";
+import { liesBeside, plotBox, sameOwner } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -18,6 +18,8 @@ import type { EndedPlace, EndedWarehouse } from "./places-note.ts";
 export interface CardHouse {
   readonly owner: string;
   readonly door: Position;
+  /** A small home (main's starter house): its own plot is 9 x 9. */
+  readonly small?: true;
 }
 
 /** A farm or a pen on the card owner's land, by its centre, with the bot it belongs to. */
@@ -70,6 +72,8 @@ export interface LandCard {
   readonly dimension: string;
   readonly door: Position | null;
   readonly temporary: boolean;
+  /** Its home is a small one (`CardHouse.small`). */
+  readonly small?: true;
   readonly houses: readonly CardHouse[];
   readonly plots: readonly CardPlot[];
   readonly warehouse?: WarehouseTold | EndedWarehouse;
@@ -103,7 +107,7 @@ interface Pending {
 export async function writeCard(writer: LandWriter, card: LandCard): Promise<"kept" | "written" | "refused"> {
   if (!sameDimensionName(card.dimension, writer.dimension)) return "kept";
   const own = sameOwner(card.owner, writer.self);
-  const home = own || card.door === null || card.temporary ? [] : [{ owner: card.owner, door: card.door }];
+  const home = own || card.door === null || card.temporary ? [] : [{ owner: card.owner, door: card.door, small: card.small }];
   // Free houses before the listed houses, which hold their doors too: the row is named a free house, never a home.
   const free = (card.free ?? []).map((house) => ({ owner: house.builder, door: house.door, label: FREE_PLOT_LABEL }));
   let housed = await releaseEndedFree(writer, card.freeEnded ?? []);
@@ -136,7 +140,7 @@ function mayBeTaken(writer: LandWriter, plot: Pending): boolean {
   const box = plotBox(plot.kind, plot.centre);
   return writer.areas.some((area) => area.plot !== undefined && sameDimension(area, writer.dimension)
     && ((sameOwner(area.owner, plot.owner) && area.seen !== true) || area.village === true || sameOwner(area.owner, writer.self))
-    && (sharedSide(area, box) >= PLOT_CONTACT || (sameOwner(area.owner, plot.owner) && area.seen !== true && area.plot.kind === plot.kind && sameCentre(area.plot.centre, plot.centre))));
+    && (liesBeside(area, box) || (sameOwner(area.owner, plot.owner) && area.seen !== true && area.plot.kind === plot.kind && sameCentre(area.plot.centre, plot.centre))));
 }
 
 /**
@@ -197,9 +201,9 @@ async function releaseAll(writer: LandWriter, rows: readonly ProtectedArea[]): P
 }
 
 /** A member's home plot at its door, flagged village, unless the row is held; false when it is refused (logged). */
-async function writeHome(writer: LandWriter, { owner, door, label }: { readonly owner: string; readonly door: Position; readonly label?: string }): Promise<boolean> {
+async function writeHome(writer: LandWriter, { owner, door, label, small }: Omit<CardHouse, "small"> & { readonly small?: true | undefined; readonly label?: string }): Promise<boolean> {
   if (writer.areas.some((area) => isVillageRowOf(writer, area, owner) && isDoorRow(area, door))) return true;
-  const write = await protectPlot(writer, "home", door, label ?? `${owner}'s home`, "a house on the village land", owner, { village: true });
+  const write = await protectPlot(writer, "home", door, label ?? `${owner}'s home`, "a house on the village land", owner, { village: true, small });
   if (!("refused" in write)) return true;
   writer.log(`${owner}'s house at ${placeText(door)} is refused: ${write.refused}`);
   return false;

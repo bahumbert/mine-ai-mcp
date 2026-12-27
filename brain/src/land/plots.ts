@@ -25,6 +25,8 @@ export interface Plot {
   readonly max: Position;
   /** A home plot reserved for a free house ({@link FREE_PLOT_LABEL}): it is named so, never a home. */
   readonly free?: true;
+  /** Its row is a village row: its contact is judged as a village's (`plotsTouch`). */
+  readonly village?: true;
 }
 
 /** The label the store keeps for a free house's plot, the builder's own row and a member's alike (S3 D4). */
@@ -82,7 +84,7 @@ export function ruleRow(area: ProtectedArea, dimension: string): LandRow {
 /** The plot a stored row is, or undefined for a row that is no plot. */
 export function plotOf(area: ProtectedArea): Plot | undefined {
   if (area.plot === undefined) return undefined;
-  return { regionId: area.regionId, kind: area.plot.kind, centre: area.plot.centre, landId: area.landId ?? area.regionId, min: area.min, max: area.max, ...(area.label === FREE_PLOT_LABEL && { free: true as const }) };
+  return { regionId: area.regionId, kind: area.plot.kind, centre: area.plot.centre, landId: area.landId ?? area.regionId, min: area.min, max: area.max, ...(area.label === FREE_PLOT_LABEL && { free: true as const }), ...(area.village === true && { village: true as const }) };
 }
 
 /** The bot's own plots in `dimension`, by region id; `landId` is the row's, else its own id. */

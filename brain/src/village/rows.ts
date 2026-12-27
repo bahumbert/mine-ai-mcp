@@ -1,6 +1,6 @@
 // The land rows a village move writes and releases (collaboration S1, spec D3-D4): the cards told by the members and the
 // pending partner, and the mover's rows of a dropped move. Writes run one after the other; a failure is logged.
-import { PLOT_CONTACT, plotGap, sameOwner, sharedSide } from "../../../src/world/plots.ts";
+import { meetsPlot, sameOwner } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -54,7 +54,7 @@ export class VillageRows {
     const rows = areas.filter((area) => area.village === true);
     return areas.some((area) => area.plot?.kind === "home" && sameOwner(area.owner, self)
       && (from === null || !sameCentre(area.plot.centre, from))
-      && rows.some((row) => sameDimension(area, row.dimension ?? dimension) && (plotGap(area, row) === -1 || sharedSide(area, row) >= PLOT_CONTACT)));
+      && rows.some((row) => sameDimension(area, row.dimension ?? dimension) && meetsPlot(area, row)));
   }
 
   /**

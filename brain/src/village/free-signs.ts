@@ -2,7 +2,7 @@
 // has read stand by a door whose home plot meets its village land, and the work line with their words. The words are a
 // player's: the model judges whether they offer the house; code only checks that the sign names no one.
 import { placeText } from "../../../src/world/place-text.ts";
-import { plotBox } from "../../../src/world/plots.ts";
+import { meetsPlot, plotBox } from "../../../src/world/plots.ts";
 import { quotedSignText } from "../../../src/world/protected-regions.ts";
 import { signOwner, signStandsBeside } from "../../../src/world/sign-claim.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
@@ -10,7 +10,7 @@ import { sameCentre } from "../land/plots.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { freeSignsQuery } from "../runtime-signs.ts";
 import { DOORS_TAG } from "../skills/house-parts.ts";
-import { isHeldByAnother, isVillagePlot, isWarehouseDoor, landRows, meetsPlot, warehousePlots } from "./land.ts";
+import { isHeldByAnother, isVillagePlot, isWarehouseDoor, landRows, warehousePlots } from "./land.ts";
 
 /** The signs shown and offered at once: each is one more line of the work prompt. */
 const SIGNS_SHOWN = 2;

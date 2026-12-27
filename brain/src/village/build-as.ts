@@ -2,7 +2,7 @@
 // Tasks 5 and 10): the warehouse or a free house for a newcomer. Who may start one, its site beside the village land, its
 // plot, what the village is told while it stands or goes; for the warehouse its one job a village on the board and what
 // the prompts offer. The model chooses to build; code says why it cannot.
-import { insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide } from "../../../src/world/plots.ts";
+import { insideColumns, liesBeside, plotBox, plotGap, sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { Step } from "../actions.ts";
 import { ACTIVITIES } from "../activities.ts";
@@ -474,7 +474,7 @@ async function namedSiteRefusal(context: SkillContext, at: Position): Promise<st
   if (own !== undefined) return `a free house at ${placeText(at)} overlaps your own ${own.label === FREE_PLOT_LABEL ? FREE_PLOT_LABEL : "home"} plot #${own.regionId}: a free house takes its own ground beside your village land; leave out x y z, or give "beside" or "side"`;
   const home = context.home?.() ?? null;
   const land = farmLand(areas, self, dimension, home !== null && sameDimensionName(home.dimension, dimension) ? home : null, at);
-  if (isVillageLand(context, land) && land.some((plot) => sharedSide(box, plot) >= PLOT_CONTACT)) return null;
+  if (isVillageLand(context, land) && land.some((plot) => liesBeside(plot, box))) return null;
   return `a free house at ${placeText(at)} is not beside your village land: give "beside" or "side", or leave out x y z`;
 }
 
