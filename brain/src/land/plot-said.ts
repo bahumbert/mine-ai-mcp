@@ -1,5 +1,5 @@
-// A pen's `beside` that names its plot by the bot's own area: "#<n>", "#<n> <label>", "#<n> <label> (<box>)", a label,
-// a box ("x y z to x y z") or a point ("x y z", or "x z"). Which plot the text means is decided here; where a pen may go is `places.ts`.
+// A pen's or farm's `beside` that names its plot by the bot's own area: "#<n>", "#<n> <label>", "#<n> <label> (<box>)", a label,
+// a box ("x y z to x y z") or a point ("x y z", or "x z": a pen's only). Which plot the text means is decided here; where a plot may go is `places.ts`.
 import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { sameCentre, type Plot } from "./plots.ts";
@@ -8,8 +8,15 @@ type Box = { readonly min: Position; readonly max: Position };
 
 const RECTANGLE = /^(-?\d+)[ ,]+(-?\d+)[ ,]+(-?\d+)\s+to\s+(-?\d+)[ ,]+(-?\d+)[ ,]+(-?\d+)$/;
 const POINT = /^(-?\d+)[ ,]+(-?\d+)(?:[ ,]+(-?\d+))?$/;
+/** A position as a farm step's `beside` gives it: "x z" or "x y z" (the y is read from the bot's own position). */
+export const POSITION = /^(-?\d+)[ ,]+(?:-?\d+[ ,]+)?(-?\d+)$/u;
 const NUMBERED_BOXED = /^#(\d+)\s+(.+?)\s*\(([^()]*)\)$/;
 const NUMBERED = /^#(\d+)(?:\s+(.+))?$/;
+
+/** Whether a `beside` is a position ("x z" or "x y z"), not a plot's name, number or label. */
+export function isPosition(beside: string): boolean {
+  return POSITION.test(beside);
+}
 
 /** The one own area whose number is `id`, or none. */
 function ownById(own: readonly ProtectedArea[], id: number): readonly ProtectedArea[] {

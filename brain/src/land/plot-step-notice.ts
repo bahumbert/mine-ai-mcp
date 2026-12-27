@@ -10,8 +10,8 @@ import type { KnownFarm } from "../memory.ts";
 import type { WorkInput } from "../mind.ts";
 import { SendBack } from "../model-ask.ts";
 import { cellText } from "../skills/pen-note.ts";
-import { namesPlot, plotName, readWish } from "./places.ts";
-import { horizontal, landNear, landOutOfReach, ownPlots, sameCentre, type Plot } from "./plots.ts";
+import { besideSaid, namesPlot, plotName, readWish } from "./places.ts";
+import { horizontal, landNear, landOutOfReach, ownPlots, sameCentre, sameDimension, type Plot } from "./plots.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
 
 type FarmStep = Extract<Step, { skill: "farm" }>;
@@ -76,6 +76,10 @@ function besideUnknown(step: FarmStep, land: Land): SendBack | null {
   const { beside } = step;
   // A side or a place in the room line's words is read as that side or place, never an unknown name.
   if (beside === undefined || readWish(land.plots, step) !== step || land.plots.some((plot) => namesPlot(plot, land.plots, beside))) return null;
+  // A "#<n>", label or box of the bot's own pen or home names that plot, as the farm step reads it (`besideSaid`): never unknown.
+  const { input } = land;
+  const here = input.areas.filter((area) => sameDimension(area, input.snapshot.dimension));
+  if (besideSaid("farm", step, land.plots, here, input.persona.username).beside !== beside) return null;
   if (isPosition(beside) && farmAt(beside, land) !== null) return null;
   // The farm step refuses this itself, with its own words.
   if (landOutOfReach(land.plots, land.input.snapshot, FARM_WORKS) !== null) return null;

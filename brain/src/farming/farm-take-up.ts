@@ -7,6 +7,7 @@ import { KNOWN_FARMS } from "../agent/agent-memory.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { tookGround } from "../chat-place.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
+import { isPosition, POSITION } from "../land/plot-said.ts";
 import { namesPlot, plotName } from "../land/places.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
@@ -29,9 +30,6 @@ export const WALK_RANGE = 8;
 export const FARM_WORKS = "a farm is made close to your home, never elsewhere";
 /** The same clause when the far text is about the land: a farm goes beside the land, which a home-only bot has as its home plot. */
 export const FARM_LAND_WORKS = "a farm is made beside your land, never elsewhere";
-/** A `beside` that is a position: "x z" or "x y z"; the last number read is z. */
-const POSITION = /^(-?\d+)[ ,]+(?:-?\d+[ ,]+)?(-?\d+)$/u;
-
 /** What a step that would make a farm, or take a plot up, is answered with no crop. */
 export const NEEDS_CROP = "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)";
 
@@ -72,10 +70,8 @@ export function tendHow(water: Position): string {
   return `farm with "beside":"${water.x} ${water.y} ${water.z}" and no "side"`;
 }
 
-/** Whether a `beside` is a position ("x z" or "x y z", as a farm's detail gives it) rather than a plot's name. */
-export function isPosition(beside: string): boolean {
-  return POSITION.test(beside);
-}
+// A position `beside` (`isPosition`, `POSITION`) is read in `land/plot-said.ts` with the pen's; farm-take-up re-exports it.
+export { isPosition };
 
 /** The farms as the texts list them: `<crop> farm around x y z`, joined by commas. */
 function farmList(farms: readonly KnownFarm[]): string {

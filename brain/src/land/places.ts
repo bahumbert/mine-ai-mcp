@@ -6,7 +6,7 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { areaNamed } from "../skills/protected-areas.ts";
 import type { SkillContext } from "../skills.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
-import { plotSaid } from "./plot-said.ts";
+import { isPosition, plotSaid } from "./plot-said.ts";
 import { homeWayOut } from "./way-out.ts";
 import { protectPlot } from "./reserve.ts";
 import {
@@ -69,14 +69,18 @@ export function readWish(land: readonly Plot[], wish: PlotWish): PlotWish {
 }
 
 /**
- * A pen's `beside` that names its plot by the bot's own area (a number, a label, a box or a point, `plotSaid`) is that plot's
- * name, so the wish reads as the plot's name. A `beside` naming a plot of the land, or no plot the bot's areas say, is the same wish back.
+ * A `beside` that names a plot of the bot's own area (a number, a label, a box or a point, `plotSaid`) is that plot's name, so
+ * the wish reads as the plot's name: any plot for a pen; for a farm a pen's or the home's plot, never a farm's (that stays
+ * refused as today) nor a position (a farm's position is its own farm, `namedFarm`). A `beside` naming a plot of the land, or no plot
+ * the bot's areas say, is the same wish back.
  */
-function besideSaid(kind: Exclude<PlotKind, "home">, wish: PlotWish, land: readonly Plot[], here: readonly ProtectedArea[], self: string): PlotWish {
+export function besideSaid(kind: Exclude<PlotKind, "home">, wish: PlotWish, land: readonly Plot[], here: readonly ProtectedArea[], self: string): PlotWish {
   const beside = wish.beside;
-  if (kind !== "pen" || beside === undefined || land.some((plot) => namesPlot(plot, land, beside))) return wish;
+  if (beside === undefined || land.some((plot) => namesPlot(plot, land, beside))) return wish;
+  if (kind === "farm" && isPosition(beside)) return wish;
   const plot = plotSaid(land, here, self, beside);
-  return plot === undefined ? wish : { ...wish, beside: plotName(plot, land) };
+  if (plot === undefined || (kind === "farm" && plot.kind === "farm")) return wish;
+  return { ...wish, beside: plotName(plot, land) };
 }
 
 function isPlotSide(text: string): text is PlotSide {
