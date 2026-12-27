@@ -18,7 +18,7 @@ import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-ke
 import { afloatWords, houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
 import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, readWhereabouts, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
 import { animalStop, offerSeenAnimals, toldPlaceAnswer } from "./explore-known.ts";
-import { EXPLORE_REACH, OPEN_SEA_NEAR, SHORE_LEG, type BiomePlace, type FreeBlocks, inReach, landAhead, nearestBiomeAt, nearestFree, onWater, openSeaWays, overWater, unseenWayList, unseenWays } from "./explore-ways.ts";
+import { EXPLORE_REACH, OPEN_SEA_NEAR, SHORE_LEG, type BiomePlace, boatNote, boatNoteTo, type FreeBlocks, inReach, landAhead, nearestBiomeAt, nearestFree, onWater, openSeaWays, overWater, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 export { biomePlaceText, fetchablePlace } from "./explore-report.ts";
 
@@ -94,12 +94,12 @@ async function exploreFrom(context: SkillContext, step: ExploreStep, why: string
   }
   // The creatures' whereabouts are read once: a kept sighting not told yet is answered without a walk (spec D5), else the read leads a refusal.
   const whereabouts = creatures.size === 0 ? {} : await readWhereabouts(context, creatures);
-  const told = toldPlaceAnswer(whereabouts, context.toldPlaces);
+  const told = await toldPlaceAnswer(context.runtime, start, whereabouts, context.toldPlaces);
   if (told !== null) return told;
   // A biome within reach needs no walk; a farther one is named in a refusal made before any leg (spec D6).
   const biomeAhead = biome === undefined ? null : await nearestBiomeAt(context, biome, start);
   if (biome !== undefined && biomeAhead !== null && inReach(biomeAhead)) return { status: "done", detail: biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, true), explored: reachedOutcome(step, biome) };
-  const biomeNote = biome === undefined || biomeAhead === null ? "" : `; ${biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, false)}`;
+  const biomeNote = biome === undefined || biomeAhead === null ? "" : `; ${biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, false, await boatNoteTo(context.runtime, start, biomeAhead))}`;
   // A creature's whereabouts lead a refusal made before any leg, and a miss's report (spec D7, D10).
   const creatureNote = whereaboutsNote(whereabouts);
   // A block she already knows of is named in the result, with get_items to fetch it (live 2026-10-07: Ayla explored
@@ -352,7 +352,7 @@ async function waterLeg(context: SkillContext, step: ExploreStep, walk: ExploreW
     return { kind: "walk", leg: land.distance, target: { x: land.x, y: here.y, z: land.z } };
   }
   const ahead = land !== null
-    ? `${step.toward} is water ahead (${percent}); land seen about ${land.distance} blocks ${step.toward}, around ${land.x} ${land.z}: go_to ${land.x} ${land.z}`
+    ? `${step.toward} is water ahead (${percent}); land seen about ${land.distance} blocks ${step.toward}, around ${land.x} ${land.z}: go_to ${land.x} ${land.z}${await boatNote(context.runtime)}`
     : `${step.toward} is water as far as you have seen (${percent})`;
   if (walked > 0) return { kind: "stop", text: ahead };
   if (land !== null) return { kind: "result", result: { status: "failed", detail: `${ahead}${walk.knownNote}` } };

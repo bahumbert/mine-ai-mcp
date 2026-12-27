@@ -665,8 +665,11 @@ test("a creature the registries know is walked for, with no entity-type guess of
 
 const PLAINS = facts("plains", { biome: true, biomeDimension: "overworld", biomeCategory: "plains" });
 
-test("biomePlaceText floors the place and names the same x z twice", () => {
-  assert.equal(biomePlaceText("plains", "5 blocks north", { x: -3.5, z: 7.9 }, false), "you have seen plains 5 blocks north, around -4 7: go_to -4 7");
+test("biomePlaceText floors the place and names the same x z twice; a note is appended after the go_to when not within reach, and ignored within reach", () => {
+  const at = { x: -3.5, z: 7.9 };
+  assert.equal(biomePlaceText("plains", "5 blocks north", at, false), "you have seen plains 5 blocks north, around -4 7: go_to -4 7");
+  assert.equal(biomePlaceText("plains", "5 blocks north", at, false, " (n)"), "you have seen plains 5 blocks north, around -4 7: go_to -4 7 (n)");
+  assert.equal(biomePlaceText("plains", "5 blocks north", at, true, " (n)"), biomePlaceText("plains", "5 blocks north", at, true));
 });
 
 test("a biome within reach needs no walk: 30 blocks off and 64 (exactly, from 0.5 0.5) are in reach, 65 is walked for", async () => {
@@ -734,7 +737,7 @@ test("a refusal made before any leg names a far biome also out on the water and 
   water.biomes = { plains: [{ x: 8, z: -292 }] };
   assert.deepEqual(await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "plains" }), contextFor(water)), {
     status: "failed",
-    detail: "you are out on the water, and east is water as far as you have seen (100% of the next 2 chunks); the nearest land you have seen is 48 blocks west, around -40 8: go_to -40 8 first; you have seen plains 300 blocks north, around 8 -292: go_to 8 -292",
+    detail: "you are out on the water, and east is water as far as you have seen (100% of the next 2 chunks); the nearest land you have seen is 48 blocks west, around -40 8: go_to -40 8 first; you have seen plains 300 blocks north, around 8 -292: go_to 8 -292 (deep water on the way needs a boat: get_items oak_boat)",
   });
   // Sailed open sea to the north (as in the sailed-way test above), with the same plains.
   const sea = new FakeRuntime();
@@ -747,6 +750,49 @@ test("a refusal made before any leg names a far biome also out on the water and 
   sea.biomes = { plains: [{ x: 8, z: -292 }] };
   const again = await runStep(stepSchema.parse({ skill: "explore", toward: "north", for: "plains" }), contextFor(sea));
   assert.match(detailOf(again), /^north from here is open sea: you sailed it and found no land within 200 blocks: explore another way \(.*\); you have seen plains 300 blocks north, around 8 -292: go_to 8 -292$/u);
+});
+
+/** Land at 8,64,8 with plains 300 blocks north and water on the whole way there (chunks x 0, z 0 to -19 at this share); every way seen, so the refusal is the all-seen one. */
+function farBiomeAcrossWater(share: number, extra: Partial<FakeRuntime> = {}): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8, y: 64, z: 8 } };
+  runtime.water = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`0,${-i}`, share]));
+  runtime.unseenAlong = async () => null;
+  runtime.names = { plains: PLAINS };
+  runtime.biomes = { plains: [{ x: 8, z: -292 }] };
+  return Object.assign(runtime, extra);
+}
+
+test("a far biome across deep water says a boat is needed; none when a boat is carried or ridden, the share is exactly 0.5, or no water is read", async () => {
+  const north = stepSchema.parse({ skill: "explore", toward: "north", for: "plains" });
+  const sayingBoat = /; you have seen plains 300 blocks north, around 8 -292: go_to 8 -292 \(deep water on the way needs a boat: get_items oak_boat\)$/u;
+  const bare = /; you have seen plains 300 blocks north, around 8 -292: go_to 8 -292$/u;
+  const cases = [
+    { name: "no boat, the way mostly water: the words", runtime: farBiomeAcrossWater(0.9), detail: sayingBoat },
+    { name: "a boat carried: bare", runtime: farBiomeAcrossWater(0.9, { snapshot: { ...new FakeRuntime().snapshot, position: { x: 8, y: 64, z: 8 }, inventory: [{ name: "oak_boat", count: 1 }] } }), detail: bare },
+    { name: "a boat ridden: bare", runtime: farBiomeAcrossWater(0.9, { snapshot: { ...new FakeRuntime().snapshot, position: { x: 8, y: 64, z: 8 }, vehicle: { name: "oak_boat" } } }), detail: bare },
+    { name: "a share of exactly 0.5 is not mostly water: bare", runtime: farBiomeAcrossWater(0.5), detail: bare },
+    { name: "the water read fails: bare", runtime: farBiomeAcrossWater(0.9, { waterAlong: async () => { throw new Error("no water read"); } }), detail: bare },
+  ];
+  for (const { name, runtime, detail } of cases) {
+    const result = await runStep(north, contextFor(runtime));
+    assert.equal(result.status, "failed", `${name}: ${JSON.stringify(result)}`);
+    assert.match(detailOf(result), detail, name);
+  }
+});
+
+test("a walk whose report names a far biome across water says the boat too", async () => {
+  // Water from chunk 6: the walk is shortened and stops at 64; the biome 100 blocks on from there, over water.
+  const runtime = knowing([PLAINS]);
+  runtime.unseenAlong = async () => 0;
+  runtime.water = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`${i + 6},0`, 0.9]));
+  let reads = 0;
+  runtime.onBiomeRead = (from) => {
+    reads += 1;
+    if (reads === 3) runtime.biomes = { plains: [{ x: Math.round(from.x) + 100, z: 0 }] };
+  };
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "plains" }), contextFor(runtime));
+  assert.match(detailOf(result), /; no plains within reach; you have seen plains 100 blocks east, around \d+ 0: go_to \d+ 0 \(deep water on the way needs a boat: get_items oak_boat\)/u);
 });
 
 test("the end re-read names a biome scanned late: within reach, farther, or never", async () => {

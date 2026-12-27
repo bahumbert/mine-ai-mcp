@@ -1,8 +1,11 @@
 // What explore knows about the ways around her: unseen land each way, seas already sailed, whether she is on water, and the nearest place of a block or a biome.
 import { COMPASS_HEADINGS } from "../actions.ts";
+import { isBoatName } from "../boats.ts";
 import { isAir, isLiquid } from "../../../src/world/block-classification.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
+import { boatToMake } from "../gathering/boat-wood.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
+import { carriesFamily } from "../inventory-room.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import { areaKey, type BotRuntime, type FoundBlock, type Position, type ProtectedArea, type SeenBlock } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -165,4 +168,29 @@ export async function nearestFree(context: SkillContext, name: string, from: Pos
   const areas = await withPeerAreas(own, context.runtime, from, radius);
   const found = left.filter((block) => !inside(areas, block));
   return { nearest: found[0], open: found.find((block) => block.situation === undefined) };
+}
+
+/**
+ * The words a `go_to` across deep water needs, appended to the `go_to` they belong to: the boat to get, by the name
+ * `boatToMake` gives. "" when she carries a boat or rides one (live 2026-12-27, vg5 Anselm and Brea: the go_to was
+ * named with no word of the boat its crossing needed, and refused). "" too when a read of her status or of the boat's
+ * ingredients fails: the words are an extra, and the explore's own answer or report must not be lost with them.
+ */
+export async function boatNote(runtime: BotRuntime): Promise<string> {
+  try {
+    const { inventory, vehicle } = await runtime.status();
+    if (carriesFamily(inventory, "boat") || (vehicle != null && isBoatName(vehicle.name))) return "";
+    return ` (deep water on the way needs a boat: get_items ${await boatToMake(runtime)})`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * {@link boatNote} for the way from `from` to `place`, when that way straight across is mostly water (`waterAlong`); "" when
+ * the read fails or the way is not mostly water.
+ */
+export async function boatNoteTo(runtime: BotRuntime, from: Position, place: { readonly x: number; readonly z: number }): Promise<string> {
+  const water = await runtime.waterAlong(from, { x: place.x, y: from.y, z: place.z }).catch(() => null);
+  return water === null || water.share <= MOSTLY_WATER ? "" : await boatNote(runtime);
 }

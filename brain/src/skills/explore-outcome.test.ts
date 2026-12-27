@@ -223,6 +223,28 @@ test("an explore for a creature with a kept sighting names the place and does no
   assert.equal(exploredOf(second)?.target, "sheep");
 });
 
+test("a kept place across deep water is told with the boat it needs when none is carried", async () => {
+  // The chunks the line to the place crosses after the start's are mostly water (waterShareAlong averages the known ones).
+  const runtime = sheepKept([place(1158, -2335, 128)]);
+  runtime.water = { "0,-1": 0.9, "0,-2": 0.9 };
+  const first = await exploreTold(runtime, new Set<string>(), "sheep");
+  assert.equal(textOf(first), "not walked: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you: go_to 1158 -2335 (deep water on the way needs a boat: get_items oak_boat) first; this explore sent again walks its own way");
+  assert.equal(toldOf(first), true);
+});
+
+test("a boat read that fails leaves the kept place told, not an error that loses it", async () => {
+  const runtime = sheepKept([place(1158, -2335, 128)]);
+  runtime.water = { "0,-1": 0.9, "0,-2": 0.9 };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 3 }] };
+  const read = runtime.blockKinds.bind(runtime);
+  runtime.blockKinds = async (names) => { if (names.includes("oak_log")) throw new Error("no block kinds"); return read(names); };
+  const told = new Set<string>();
+  const first = await exploreTold(runtime, told, "sheep");
+  assert.equal(first.status, "done");
+  assert.match(textOf(first), /^not walked: a sheep .*: go_to 1158 -2335 first; this explore sent again walks its own way$/u);
+  assert.deepEqual([...told], ["sheep:1158:-2335"]);
+});
+
 test("a second, other kept place is told once more, nearest first; then the explore walks", async () => {
   const runtime = sheepKept([place(400, 40, 300, 9), place(1158, -2335, 128)]);
   const told = new Set<string>();

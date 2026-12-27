@@ -49,7 +49,7 @@ test("water beyond the first leg is not walked: land 208 ahead is named with go_
     {
       name: "land 208 blocks ahead beyond the first leg: the refusal names the land and go_to",
       water: { ...EAST_WATER(13), "13,0": 0 },
-      detail: /^east is water ahead \(90% of the next 2 chunks\); land seen about 208 blocks east, around 208 0: go_to 208 0/u,
+      detail: /^east is water ahead \(90% of the next 2 chunks\); land seen about 208 blocks east, around 208 0: go_to 208 0 \(deep water on the way needs a boat: get_items oak_boat\)/u,
     },
     {
       name: "water to 512 blocks with no land seen beyond it: today's refusal",
@@ -80,7 +80,7 @@ test("land beyond the leg's reach after a dry leg is named as the stop, not walk
   assert.equal(result.status, "failed", JSON.stringify(result));
   assert.match(detailOf(result), /^exploring east stopped \(east is water ahead/u);
   assert.equal(runtime.snapshot.position.x, 96);
-  assert.match(detailOf(result), /land seen about 112 blocks east, around 208 0: go_to 208 0/u);
+  assert.match(detailOf(result), /land seen about 112 blocks east, around 208 0: go_to 208 0 \(deep water on the way needs a boat: get_items oak_boat\)/u);
   assert.equal(navigateInputs(runtime).length, 1, "one dry leg of 96, none over the water");
 });
 
@@ -104,7 +104,7 @@ test("land within one leg but past what is left of the 384-block walk is named, 
   runtime.water = { ...EAST_WATER(3), "3,0": 0, "22,0": 0.9, "23,0": 0.9, "24,0": 0.9, "25,0": 0 };
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8 }), contextFor(runtime));
   assert.deepEqual(navigateInputs(runtime).map((input) => input.x), [48, 144, 240, 336]);
-  assert.match(detailOf(result), /land seen about 64 blocks east, around 400 0: go_to 400 0/u);
+  assert.match(detailOf(result), /land seen about 64 blocks east, around 400 0: go_to 400 0 \(deep water on the way needs a boat: get_items oak_boat\)/u);
 });
 
 test("water ahead to the north-east: a sampled point in water is no target though the way clips a land chunk; the next land point is", async () => {
