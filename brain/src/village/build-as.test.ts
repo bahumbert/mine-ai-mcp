@@ -12,7 +12,7 @@ import { PLOT_SIDES, type Plot } from "../land/plots.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { planTemplate, type Site } from "../building/plan.ts";
-import { templateFor, TEMPLATES } from "../building/templates.ts";
+import { housesOf, templateFor, TEMPLATES } from "../building/templates.ts";
 import { memoryNote, recall, type Memory, type RecallLimits } from "../memory.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
@@ -174,17 +174,21 @@ const BUILT_AS = [
   { as: "free", door: "x=0 y=64 z=21", z: 21, plot: { kind: "home", small: true }, noun: "free house", event: "free_built" },
 ] as const;
 
-// What the code does now, no spec decides it: no start check of a build "as" reads the starter mark, so a small home is built "as" like any house that fits.
+// A small home is a night shelter of one's own, on a plot no claim or card treats as a shared house's (join review).
 for (const row of BUILT_AS) {
-  test(`a small home template built as "${row.as}" is accepted: built of the carried dirt with no door and told to fetch one, on a ${row.plot.kind} plot${row.as === "free" ? " asked small" : ""}, kept with the starter mark as the ${row.as} house, never a home (the join of main's small home and the collaboration track's build "as")`, async () => {
+  test(`a small home template built as "${row.as}" is refused before anything is reserved or dug, naming the templates that fit`, async () => {
     const { ayla } = pair();
-    const { context, places, homes } = builder(ayla);
+    const { context, places } = builder(ayla);
     ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
+    const rows = ayla.runtime.areas.length;
     const result = await runStep(stepSchema.parse({ skill: "build", template: "small-home-europe", as: row.as }), context);
-    assert.equal(detail(result), `built a small europe home, door at ${row.door} facing north; it has no door yet: fetch a door, then build again at ${row.door}`);
-    assert.deepEqual(ayla.runtime.plotRequests.map(({ kind, small }) => ({ kind, ...(small !== undefined && { small }) })), [row.plot]);
-    assert.deepEqual(places.map((place) => [place.house?.starter, place.house?.as]), [[true, row.as]]);
-    assert.deepEqual([homes.length, ayla.built.map((event) => event.event)], [0, [row.event]]);
+    assert.equal(result.status, "failed");
+    const [, said = "", named = ""] = /^(.*): build the (?:warehouse|free house) with "template": (.*)$/u.exec(detail(result)) ?? [];
+    assert.equal(said, `a small home is your own shelter, no ${row.noun}`, detail(result));
+    const houses = housesOf(TEMPLATES).map((house) => house.id).sort();
+    assert.deepEqual(named.split(", "), row.as === "free" ? houses : ["hanok", "japanese-medium", "japanese-small", "log-cabin", "medieval-medium", "medieval-small", "minka", "rustic-medium", "rustic-small", "sahel-mud-house"]);
+    assert.deepEqual([ayla.runtime.areas.length, ayla.runtime.plotRequests.length, places.length], [rows, 0, 0]);
+    assert.equal(ayla.runtime.submitted.filter((call) => call.tool !== "note_save").length, 0, "nothing sent");
   });
 }
 

@@ -348,8 +348,12 @@ function freeRefusal(context: SkillContext, template: Template, unfinished: Unfi
   const stranger = memberRefusal(context, { moving: "a free house is for your village's newcomer", none: "a free house is built for a village's newcomer" });
   if (stranger !== null) return stranger;
   if (unfinished?.as === "free") return unfinishedRefusal("free house", unfinished, dimension);
-  return template.structure === "house" ? null : `a ${template.kind} is no house: build a free house from a house template`;
+  if (template.structure !== "house") return `a ${template.kind} is no house: build a free house from a house template`;
+  return template.starter === true ? `a small home is your own shelter, no free house: build the free house with "template": ${houseIds(context, () => true)}` : null;
 }
+
+/** The ids of the houses a refusal names: those of `context`'s templates that `fits` (a small home is none of them). */
+const houseIds = (context: SkillContext, fits: (template: Template) => boolean): string => housesOf(context.templates ?? TEMPLATES).filter(fits).map((house) => house.id).sort().join(", ");
 
 /** The reason of {@link startWarehouse}'s refusal that no job decides, in the order a bot can act on; null when there is none. */
 function startRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined, dimension: string): string | null {
@@ -362,9 +366,9 @@ function startRefusal(context: SkillContext, template: Template, unfinished: Unf
   if (own !== undefined) return `you hold a warehouse plot #${own.regionId} already: release_area #${own.regionId} if no warehouse stands there`;
   const known = warehouse.known();
   if (known !== null) return `you know ${ownerWords(known.builder)} village warehouse at ${placeText(known.door)}: one is enough; choose other work`;
-  if (fitsWarehouse(template)) return null;
-  const fitting = housesOf(context.templates ?? TEMPLATES).filter(fitsWarehouse).map((house) => house.id).sort();
-  return `the ${template.kind} does not fit the warehouse plot: build the warehouse with "template": ${fitting.join(", ")}`;
+  if (template.starter !== true && fitsWarehouse(template)) return null;
+  const why = template.starter === true ? "a small home is your own shelter, no village warehouse" : `the ${template.kind} does not fit the warehouse plot`;
+  return `${why}: build the warehouse with "template": ${houseIds(context, fitsWarehouse)}`;
 }
 
 /** The village land a house for the village goes beside, and what may stand in the way of a site there. */
