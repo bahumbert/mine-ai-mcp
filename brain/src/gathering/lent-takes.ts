@@ -1,7 +1,7 @@
 // What a take from a lent chest leaves for its lender (spec 2026-12-23-collab-s2a-chests D7, D8): the count on the loan and
 // the report of the chest, both on the chest board.
 import { seenChest, seenChestSql } from "../bot-data-sql.ts";
-import type { ChestLoan } from "../relations/chest-board.ts";
+import { opOf, type ChestLoan } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -13,21 +13,29 @@ const UNSEEN_CODES = /\[CONTAINER_WINDOW_CLOSED\]|\[CONTAINER_COUNT_UNCONFIRMED\
 /** Counts on the loan what a stop at its lender's chest gave (`loans` as they were when the stock was read): see {@link recordLoanUse}. */
 export async function recordLentTake(context: SkillContext, loans: ReadonlyMap<string, ChestLoan>, { stop, gave, error }: StopTaking): Promise<void> {
   const loan = stop.owner === undefined ? undefined : loans.get(stop.owner);
-  if (loan !== undefined) await recordLoanUse(context, loan, { x: stop.x, y: stop.y, z: stop.z }, gave, error);
+  if (loan !== undefined) await recordLoanUse(context, loan, stop, gave, error);
 }
 
 /**
- * Counts on the loan what a withdraw from its lender's chest at `position` gave, or what a deposit under its put leave put
- * in, and hands the lender what the chest held, from this bot's own row of it. No report after an unconfirmed count or a
- * closed window, nor for a row that cannot be read, nor to a player, who has no record to write (D10). A taking is dated
- * with that row, so the report counts it; with none, now.
+ * Counts on the loan what a withdraw from its lender's chest gave, or what a deposit under its put leave put in, and hands
+ * the lender what the chest held, from this bot's own row of it. No report after an unconfirmed count or a closed window,
+ * nor for a row that cannot be read, nor to a player, who has no record to write (D10). A taking is dated with that row,
+ * so the report counts it; with none, now. `counted`: the runtime's own count of a put leave's deposit, kept as left in
+ * the chest; none for a count it never confirmed, whatever left the bag.
  */
-export async function recordLoanUse(context: SkillContext, loan: ChestLoan, position: Position, moved: readonly ItemCount[], error: string | null): Promise<void> {
+export async function recordLoanUse(context: SkillContext, loan: ChestLoan, chest: Position & { readonly blockName: string }, moved: readonly ItemCount[], error: string | null, counted: readonly ItemCount[] | null = null): Promise<void> {
   const { chestBoard: board, self, runtime } = context;
   if (board === undefined || self === undefined || moved.length === 0) return;
+  const position = { x: chest.x, y: chest.y, z: chest.z };
+  const guessed = error !== null && UNSEEN_CODES.test(error);
   const sql = loan.ask.player === true ? null : seenChestSql(self, position, loan.ask.dimension);
-  const unseen = sql === null || (error !== null && UNSEEN_CODES.test(error));
-  const [seen] = unseen ? [] : await runtime.queryBotData(sql).then((rows) => rows.map((row) => seenChest(row)), () => []);
-  board.took(loan, moved, { position, at: seen?.observedAt ?? new Date().toISOString() });
+  const [seen] = sql === null || guessed ? [] : await runtime.queryBotData(sql).then((rows) => rows.map((row) => seenChest(row)), () => []);
+  const at = seen?.observedAt ?? new Date().toISOString();
+  board.took(loan, moved, { position, at });
+  // A kind that did not move is in the runtime's transfers with a count of 0: it is nothing left or taken.
+  const put = opOf(loan.ask) === "put";
+  const kept = put ? (guessed ? [] : (counted ?? []).filter(({ count }) => count > 0)) : loan.ask.back === true ? moved : [];
+  if (put) board.left.put(loan.ask, chest, kept, at);
+  if (kept.length > 0) context.journal?.({ kind: "chest_left", owner: loan.ask.owner, items: kept, back: !put });
   if (seen !== undefined && seen !== null) board.report(loan.ask.owner, { by: self, position, ...seen });
 }

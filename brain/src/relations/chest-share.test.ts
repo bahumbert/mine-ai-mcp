@@ -9,7 +9,7 @@ import { FakeRuntime, scriptedMind, untrustingPersona } from "../testing.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import { ChestAsks } from "./chest-asks.ts";
 import { ChestBoard } from "./chest-board.ts";
-import { chestLines } from "./prompts.ts";
+import { chestLines } from "./chest-chat-lines.ts";
 import type { ItemCount } from "./types.ts";
 
 const MINUTE_MS = 60_000;

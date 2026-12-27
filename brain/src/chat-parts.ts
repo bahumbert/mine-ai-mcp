@@ -7,7 +7,8 @@ import type { ChatInput } from "./mind.ts";
 import { feelings } from "./persona-feelings.ts";
 import type { PromptPart } from "./prompt-budget.ts";
 import { historyPart, situationParts } from "./prompt-parts.ts";
-import { chestLines, requestsBlock } from "./relations/prompts.ts";
+import { chestLines } from "./relations/chest-chat-lines.ts";
+import { requestsBlock } from "./relations/prompts.ts";
 import { needLine, villageFactsLine, villageOfferBlock, voteBlock } from "./village/prompts.ts";
 
 /**

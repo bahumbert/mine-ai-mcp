@@ -3,7 +3,8 @@ import { z } from "zod";
 import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type MessageType, type Place } from "./mind.ts";
 import { othersNamed } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
-import { chestReplyFields, relationReplyFields } from "./relations/prompts.ts";
+import { chestReplyFields } from "./relations/chest-chat-lines.ts";
+import { relationReplyFields } from "./relations/prompts.ts";
 import { placeAt } from "./relations/places.ts";
 import { answerInstructions, helpReplyFields, villageInstructions, villageReplyFields, voteReplyFields } from "./village/prompts.ts";
 

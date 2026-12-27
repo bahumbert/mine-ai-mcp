@@ -6,10 +6,12 @@ import { stepSchema } from "../actions.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChestBoard } from "../relations/chest-board.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
+import { transfersOf } from "../testing-containers.ts";
 import { carriedOf, claimWorld, granted, IN_HOUSE, MALLORYS, ON_PLOT, onContainer, opened, playerLeave, SIX_MORE, type ClaimWorld } from "./claim-chest-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const COBBLE = (count: number) => ({ name: "cobblestone", count });
+const leftAtTheos = (board: ChestBoard) => board.left.by("Ayla", "overworld").map(({ owner, item, count }) => [owner, item, count]);
 
 async function store(world: ClaimWorld, board: ChestBoard, extra: Partial<SkillContext> = {}): Promise<SkillResult> {
   const step = stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }] });
@@ -133,4 +135,27 @@ test("a stop on the way to their claim ends the store with nothing put", async (
   world.runtime.succeedEffects.navigate = () => stop.abort();
   assert.deepEqual(await store(world, board, { signal: stop.signal }), { status: "stopped" });
   assert.deepEqual(deposits(world), []);
+});
+
+/** A deposit that empties the bag of the cobblestone and ends as `failure` says. */
+const depositEndsAs = (world: ClaimWorld, failure: NonNullable<ClaimWorld["runtime"]["failNext"]["use_container"]>) => () => {
+  world.runtime.failNext.use_container = { ...failure, effect: () => world.runtime.addItem("cobblestone", -8) };
+};
+
+test("what a put leave put in is kept as left by the runtime's count, never by what left the bag", async () => {
+  const counted = letIn(3);
+  const journal: unknown[] = [];
+  await store(counted.world, counted.board, { journal: (event) => journal.push(event) });
+  assert.deepEqual(leftAtTheos(counted.board), [["Theo", "cobblestone", 3]]);
+  assert.deepEqual(journal, [{ kind: "chest_left", owner: "Theo", items: [{ item: "cobblestone", count: 3 }], back: false }]);
+  const ends = [
+    { name: "a death during the deposit", error: "[ACTION_CANCELLED] you died", status: "cancelled" as const },
+    { name: "a count the server never confirmed", error: useContainerOutcomes.unansweredClick, status: "partial" as const, result: transfersOf([{ item: "cobblestone", requested: 3, transferred: 3 }]) },
+  ];
+  for (const { name, ...failure } of ends) {
+    const { world, board } = letIn(3);
+    onContainer(world.runtime, "deposit", 1, depositEndsAs(world, failure));
+    await store(world, board);
+    assert.deepEqual(leftAtTheos(board), [], name);
+  }
 });

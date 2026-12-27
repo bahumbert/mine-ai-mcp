@@ -4,7 +4,7 @@ import { insideHome } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
-import { grantKey, grantsLeft, loansIn } from "../gathering/chest-stock.ts";
+import { grantKey, grantsLeft, loansIn, transfersOf } from "../gathering/chest-stock.ts";
 import { claimChests, closedLoan } from "../gathering/claim-chests.ts";
 import { recordLoanUse } from "../gathering/lent-takes.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
@@ -416,7 +416,7 @@ async function putInClaim(context: SkillContext, lent: LentPuts, leave: Leave, w
  * has {@link MAX_CHEST_STOPS} a step at most; the chests of a player's claim stand together, and each is tried, the leave
  * read again before each ("closed" when it holds no more).
  */
-async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows, wanted, from }: Leave, places: readonly Position[], why: string): Promise<"stopped" | "went on" | "closed"> {
+async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows, wanted, from }: Leave, places: readonly (Position & { readonly blockName: string })[], why: string): Promise<"stopped" | "went on" | "closed"> {
   const { ledger, into, refused } = lent;
   const player = loan.ask.player === true;
   for (const place of places.toSorted((a, b) => distanceBetween(a, from) - distanceBetween(b, from))) {
@@ -435,7 +435,7 @@ async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows
     if (!player) lent.stops += 1;
     const { outcome, gone } = await reachAndPut(context, ledger, place, wanted, why);
     for (const { item, count } of gone) allows.set(item, (allows.get(item) ?? 0) - count);
-    await recordLoanUse(context, loan, { x: place.x, y: place.y, z: place.z }, gone, outcome.error);
+    await recordLoanUse(context, loan, place, gone, outcome.error, transfersOf(outcome));
     if (gone.length > 0) into.push(`put ${listItems(new Map(gone.map(({ item, count }) => [item, count])))} in ${chest}`);
     if (context.signal.aborted) return "stopped";
     if (outcome.status === "succeeded") continue;

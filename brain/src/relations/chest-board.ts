@@ -3,6 +3,7 @@
 // empties it.
 // An ask is its own record, not a trade: it is kept apart from the trade board.
 import type { ContainerContent } from "#src/bot-data/container-observations.js";
+import { LeftGoods } from "./left-goods.ts";
 import type { ItemCount } from "./types.ts";
 import type { Position } from "../runtime-client.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -80,6 +81,8 @@ export interface ChestAsk {
   ownerLeft?: true;
   /** The owner's chat call was shown the ask: only then does its silence count against it. */
   heard?: true;
+  /** Every count asked is one the asker itself left in the owner's chests ({@link LeftGoods.covers}): it is asked back, not borrowed. */
+  back?: boolean;
   /** What the owner answered after the deadline: nothing is lent by it. */
   late?: "yes" | "no";
   /** The code's no for want of goods is this ask's answer, landed too late or still to land: the owner's silence is not scored. */
@@ -98,6 +101,8 @@ export interface ChestLoan {
   readonly items: readonly ItemCount[];
   /** What the asker's takes gave of it (to a put: what its deposits put in), per item. */
   readonly taken: Map<string, number>;
+  /** How many times a trade of the asker's has ended with its own put grant of this owner over ({@link ChestBoard.holdPut}): the asker writes a put leave again when it moves. */
+  putEnds: number;
 }
 
 /** What `loan` has not given yet: the lent counts less what its takes gave; an item all taken is left out. */
@@ -148,6 +153,10 @@ export class ChestBoard {
   private readonly takings = new Map<string, LentTaking[]>();
   /** Per owner: the loans whose takes gave something, handed to the owner once they are over ({@link takeLent}). */
   private readonly lentTakes = new Map<string, ChestLoan[]>();
+  /** Per pair: the asker's trade deposits that hold the owner's put grant now. */
+  private readonly putHolds = new Map<string, number>();
+  /** What askers put in others' chests and have not taken back. Kept when a bot leaves: the goods stay there. */
+  readonly left = new LeftGoods();
   private nextLoanId = 1;
 
   constructor(private readonly settings: { readonly requestAnswerMinutes: number }) {}
@@ -184,10 +193,11 @@ export class ChestBoard {
    * Opens an ask of `asker` to `owner`: it waits for the owner's answer until its deadline. The returned function takes
    * back a post whose whisper did not go out: the pair's earlier ask returns, unless this one was answered meanwhile.
    */
-  post(ask: Omit<ChestAsk, "answer" | "ownerLeft" | "heard" | "late" | "noneToLend">): () => void {
+  post(ask: Omit<ChestAsk, "answer" | "ownerLeft" | "heard" | "late" | "noneToLend" | "back">): () => void {
     const at = key(ask.owner, ask.asker);
     const earlier = this.asks.get(at);
-    const posted: ChestAsk = { ...ask, answer: null };
+    const back = opOf(ask) === "take" && this.left.covers(ask, ask.items);
+    const posted: ChestAsk = { ...ask, ...(back && { back }), answer: null };
     this.asks.set(at, posted);
     return () => {
       if (this.asks.get(at) !== posted || posted.answer !== null) return;
@@ -225,8 +235,29 @@ export class ChestBoard {
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(loanKeyOf(ask), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
+    if (answer.lend === "yes") this.loans.set(loanKeyOf(ask), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map(), putEnds: 0 });
     return true;
+  }
+
+  /**
+   * A trade of `asker`'s takes the put grant of `owner` for its own deposit: the runtime keeps one row for the pair, so
+   * the leave of an ask is neither written nor revoked until the returned release, after the trade's revoke.
+   */
+  holdPut(owner: string, asker: string): () => void {
+    const at = key(owner, asker);
+    this.putHolds.set(at, (this.putHolds.get(at) ?? 0) + 1);
+    return () => {
+      const rest = (this.putHolds.get(at) ?? 1) - 1;
+      if (rest === 0) this.putHolds.delete(at);
+      else this.putHolds.set(at, rest);
+      const leave = this.loans.get(loanKey(owner, asker, "put"));
+      if (leave !== undefined) leave.putEnds += 1;
+    };
+  }
+
+  /** Whether a trade's deposit holds the put grant of `owner` to `asker` now. */
+  putHeld(owner: string, asker: string): boolean {
+    return this.putHolds.has(key(owner, asker));
   }
 
   /** What the asker reads of its ask at `now`; null when no ask of it is open. */
@@ -286,9 +317,11 @@ export class ChestBoard {
   took(loan: ChestLoan, gave: readonly ItemCount[], from?: { readonly position: Position; readonly at: string }): void {
     const first = loan.taken.size === 0;
     for (const { item, count } of gave) if (count > 0) loan.taken.set(item, (loan.taken.get(item) ?? 0) + count);
+    if (from !== undefined && opOf(loan.ask) === "take") this.left.took(loan.ask, from.position, gave);
     const booked = opOf(loan.ask) === "take" && loan.ask.player !== true;
     if (from !== undefined && booked) this.noteTaking(loan.ask, gave, from);
-    if (!first || loan.taken.size === 0) return;
+    // Their own goods back are no help to them and nothing lent.
+    if (loan.ask.back === true || !first || loan.taken.size === 0) return;
     const asker = loan.ask.asker.toLowerCase();
     this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
     if (!booked) return;

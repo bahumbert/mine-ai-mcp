@@ -157,12 +157,12 @@ export class RequestHold {
   /**
    * True when the reply still says "yes" to lend or to help after being told the roll turned the speaker down: the
    * caller reads each yes as a no and says nothing. Throws {@link SendBack} the first time, once for both fields.
-   * "stop" is always open.
+   * "stop" is always open, and so is a "lend" that gives the speaker their own goods back.
    */
   checkAsk(answers: Pick<ChatDecision, "lend" | "help">): boolean {
-    const { relations, message } = this.input;
+    const { relations, message, chest } = this.input;
     if (relations?.refuses !== true) return false;
-    const yes = (["lend", "help"] as const).filter((field) => answers[field] === "yes");
+    const yes = (["lend", "help"] as const).filter((field) => answers[field] === "yes" && !(field === "lend" && chest?.asked?.back === true));
     if (yes.length === 0) return false;
     if (this.sent.has("ask turned down")) return true;
     this.sent.add("ask turned down");

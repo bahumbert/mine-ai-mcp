@@ -23,6 +23,8 @@ export interface HeldStock {
   readonly count: number;
   readonly distance: number;
   readonly owner?: string;
+  /** Set on a lender's row of goods the bot put there itself and asked back. */
+  readonly back?: true;
   /** When the chest was last seen (ISO wall time), on rows of the bot's own chests. */
   readonly observedAt?: string;
 }
@@ -90,8 +92,11 @@ export const lentChestKeys = (loans: ReadonlyMap<string, ChestLoan>): ReadonlySe
  * capped at what the grant still allows (`grants`, read by {@link grantsLeft}); an item with no grant left is no row.
  */
 export function lentStock(loans: ReadonlyMap<string, ChestLoan>, items: readonly string[], near: Position, grants: ReadonlyMap<string, number>): HeldStock[] {
-  return [...loans].flatMap(([owner, loan]) => stockOfPlaces(owner, placesOf(loan), items, near, grants));
+  return [...loans].flatMap(([owner, loan]) => asBack(loan, stockOfPlaces(owner, placesOf(loan), items, near, grants)));
 }
+
+/** The rows of `loan`, marked when they are the asker's own goods asked back ({@link ChestAsk.back}). */
+export const asBack = (loan: ChestLoan, rows: readonly HeldStock[]): readonly HeldStock[] => loan.ask.back === true ? rows.map((row) => ({ ...row, back: true })) : rows;
 
 /** {@link lentStock} of one lender's chests `places`: those a yes named, or those found in a player's claim. */
 export function stockOfPlaces(owner: string, places: readonly Omit<ChestPlace, "observedAt">[], items: readonly string[], near: Position, grants: ReadonlyMap<string, number>): HeldStock[] {
@@ -145,15 +150,18 @@ export function neededOf(needs: readonly Need[]): Map<string, number> {
 /** What a row may still give: the grant left for its lender's item when the chest is lent, any count for the bot's own chest. */
 const capOf = (row: HeldStock, grants: ReadonlyMap<string, number>): number => row.owner === undefined ? Infinity : (grants.get(grantKey(row.owner, row.item)) ?? 0);
 
+/** Which chests are stopped at first: goods asked back, then the bot's own, then lent ones. */
+const stockRank = ({ back, owner }: HeldStock): number => (back === true ? 0 : owner === undefined ? 1 : 2);
+
 /**
- * The chest to walk to next for `needs`: the nearest within `range` (horizontally) with something to give, taking `min(still
- * needed, held)` of every item it holds that is still needed. A lent chest's row is taken only up to its grant
+ * The chest to walk to next for `needs`: within `range` (horizontally) with something to give, first by {@link stockRank},
+ * then the nearest, taking `min(still needed, held)` of every item it holds that is still needed. A lent chest's row is taken only up to its grant
  * (`grantsLeft`, the grants as they are now); a row with no grant is no stop.
  */
 export function nextChestStop(needs: readonly Need[], stock: readonly HeldStock[], range: number, grants: ReadonlyMap<string, number> = new Map()): ChestStop | undefined {
   const left = neededOf(needs);
   const chests = new Map<string, HeldStock[]>();
-  for (const row of [...stock].sort((a, b) => a.distance - b.distance).filter((entry) => entry.distance <= range)) {
+  for (const row of [...stock].sort((a, b) => stockRank(a) - stockRank(b) || a.distance - b.distance).filter((entry) => entry.distance <= range)) {
     const key = chestKey(row);
     chests.set(key, [...(chests.get(key) ?? []), row]);
   }

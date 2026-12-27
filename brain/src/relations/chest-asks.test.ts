@@ -9,7 +9,7 @@ import { ChestAsks, type ChestAsksDeps } from "./chest-asks.ts";
 import { ChestBoard, type ChestReport, type LendNo } from "./chest-board.ts";
 import type { ItemCount } from "./types.ts";
 import { LendShares, type LendSharesDeps } from "./lend-share.ts";
-import { chestLines } from "./prompts.ts";
+import { chestLines } from "./chest-chat-lines.ts";
 
 const THREE_BREAD = [{ item: "bread", count: 3 }];
 

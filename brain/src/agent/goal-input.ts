@@ -51,6 +51,16 @@ export async function chestOfferFor(source: Pick<OpportunitySource, "chests" | "
 }
 
 /**
+ * The work line of what this bot can ask back of the owners of the claims it knows, read as {@link chestOfferFor} reads
+ * them; nothing is read where it left nothing.
+ */
+export async function chestLeftFor(source: Pick<OpportunitySource, "chests" | "runtime" | "self"> & { readonly memory: Pick<AgentMemory, "areas"> }, snapshot: BotSnapshot): Promise<string | undefined> {
+  if (!source.chests?.leftAny(snapshot.dimension)) return undefined;
+  const facts = await readChestFacts((sql) => source.runtime.queryBotData(sql), source.self, snapshot.dimension);
+  return facts === null ? undefined : source.chests.leftLine(houseClaims(facts.boxes, source.memory.areas, snapshot.dimension), snapshot.dimension);
+}
+
+/**
  * The item names the goal call lacks: the trade needs list's and what its standing house lacks (`houseMaterials`: the
  * door or sign of its small home, else what its temporary house's swap takes; with no home standing: none), each once.
  */

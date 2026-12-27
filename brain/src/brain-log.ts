@@ -7,7 +7,7 @@ import type { LendNo } from "./relations/chest-board.ts";
 import type { ConversationKind, EndReason, PlannedLength } from "./conversation/state.ts";
 import type { FinishedMade, MessageType, ObjectiveEnd, Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
-import type { RelationEvent, TradeEvent } from "./relations/types.ts";
+import type { ItemCount, RelationEvent, TradeEvent } from "./relations/types.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { SituationKind } from "./agent/situations.ts";
 import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
@@ -172,6 +172,8 @@ export type BrainEvent =
    * said it (the model said yes, or was not asked).
    */
   | { readonly kind: "ask_refused"; readonly speaker: string; readonly ask: "lend" | "help"; readonly why: "rolled" | LendNo; readonly by: "model" | "code" }
+  /** Goods this bot put in another's chest on its yes (`back` false), or took back out of it (plan 2026-12-23-collab-s2a-chests-a2 Task 33c). */
+  | { readonly kind: "chest_left"; readonly owner: string; readonly items: readonly ItemCount[]; readonly back: boolean }
   /** A conversation (spec 2026-10-18-conversations-design): opened, a member joined or left, ended. */
   | {
     readonly kind: "conversation";

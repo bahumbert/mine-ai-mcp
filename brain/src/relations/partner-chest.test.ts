@@ -1,74 +1,18 @@
 // A side of a trade left in the partner's own chest when the partner walked off (private ticket #27): Finn owes Ayla 8 bread and cannot see her.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
-import type { Position } from "../runtime-client.ts";
-import type { SkillContext } from "../skills.ts";
-import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { testPersona } from "../testing.ts";
 import { transfersOf } from "../testing-containers.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
-import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
+import { bread, character, chestAt, logs, walkedOff } from "./partner-chest-fixtures.test.ts";
 import { agreed, BREAD, look, spotAt, tradeOf } from "./trade-pair-fixtures.test.ts";
 import type { ItemCount } from "./types.ts";
 
-type Chest = FakeRuntime["containers"][number];
-type Moved = { item_name: string; count: number }[];
-
-const bread: ItemCount[] = [{ item: "bread", count: 8 }];
-const logs: ItemCount[] = [{ item: "oak_log", count: 4 }];
-const chestAt = (x: number, more: Partial<Chest> = {}): Chest => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [], ...more });
-
-/** A character whose `use_container` moves items between its bag and nothing. */
-function character(name: string, partner: string, board: TradeBoard, bag: ItemCount[]) {
-  const runtime = new FakeRuntime();
-  runtime.simulateInventory = true;
-  const clock = { now: 1_000_000 };
-  const setPartner = (position: Position | null): void => { runtime.snapshot = { ...runtime.snapshot, players: [{ username: partner, position }] }; };
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: bag.map(({ item, count }) => ({ name: item, count })) };
-  setPartner({ x: 2, y: 64, z: 0 });
-  runtime.succeedEffects.use_container = (input) => {
-    for (const { item_name: item, count } of input.items as Moved) runtime.addItem(item, input.operation === "deposit" ? -count : count);
-  };
-  const handoffs: Handoff[] = [];
-  const lines: string[] = [];
-  const relations = new AgentRelations({
-    persona: { ...testPersona(), username: name }, mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => void handoffs.push(h), isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
-    journal: () => undefined, log: (line) => lines.push(line), board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, monotonic: () => clock.now,
-  });
-  const context = (signal = new AbortController().signal): SkillContext => ({ runtime, body: new Body(runtime, () => undefined), signal, self: name });
-  const calls = (tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
-  const trade = () => relations.book.trades().at(-1)!;
-  const tick = () => relations.trades.tick(runtime.snapshot, new Set(), new AbortController().signal);
-  return { relations, runtime, handoffs, lines, context, calls, trade, tick, setPartner, clock };
-}
-
-/** Finn agreed to give 8 bread first for Ayla's 4 logs, then she walked `aylaAt` away, out of sight; `chests` are hers. */
-async function walkedOff(chests: Chest[], o: { readonly aylaAt?: Position; readonly give?: ItemCount[] } = {}) {
-  const board = new TradeBoard();
-  const finn = character("Finn", "Ayla", board, bread);
-  const ayla = character("Ayla", "Finn", board, logs);
-  const side = o.give ?? bread;
-  await finn.relations.trades.onDecision({ action: "propose", give: side, get: logs, first: "me" }, "Ayla", finn.runtime.snapshot);
-  await ayla.relations.trades.onDecision({ action: "accept", give: logs, get: side, first: "them" }, "Finn", ayla.runtime.snapshot);
-  await finn.relations.trades.settled();
-  finn.setPartner(null);
-  ayla.setPartner(null);
-  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, position: o.aylaAt ?? { x: 90, y: 64, z: 0 } };
-  ayla.runtime.containers = chests;
-  const give = finn.handoffs.find((h) => h.kind === "give")!;
-  const run = async (signal?: AbortSignal) => {
-    const end = await finn.relations.runHandoff(give, finn.context(signal));
-    await ayla.relations.trades.settled();
-    return end;
-  };
-  return { finn, ayla, run };
-}
-
 /** Ayla meets Finn again and hands her logs over. */
-async function handsOver(ayla: ReturnType<typeof character>) {
+async function handsOver(ayla: Awaited<ReturnType<typeof walkedOff>>["ayla"]) {
   ayla.setPartner({ x: 88, y: 64, z: 0 });
   ayla.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "oak_log", dropped: 4 }], recipient: { collected: true, collectedCount: 4 } });
   const end = await ayla.relations.runHandoff(ayla.handoffs.find((h) => h.kind === "give")!, ayla.context());

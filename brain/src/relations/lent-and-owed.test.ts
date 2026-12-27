@@ -7,7 +7,7 @@ import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import { ChestBoard, leftToTake } from "./chest-board.ts";
 import { outOnLoan, rowsOf } from "./lent-stock.ts";
-import { chestLines, chestReplyFields } from "./prompts.ts";
+import { chestLines, chestReplyFields } from "./chest-chat-lines.ts";
 import type { ItemCount } from "./types.ts";
 
 const iron = (count: number): ItemCount => ({ item: "iron_ingot", count });

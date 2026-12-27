@@ -182,7 +182,7 @@ export class LlmMind implements Mind {
       // A "help", "vote" or "lent" answer is no order: the agent drops what else it says to do.
       if (answersNoOrder(input, reply)) {
         const answered = chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
-        return askRefused ? refuseAsks(answered) : answered;
+        return askRefused ? refuseAsks(answered, input.chest?.asked?.back) : answered;
       }
       reply = remarkSaidAsTalk(input, reply, typeHold.type); // before every check below: each reads it as talk
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
@@ -193,7 +193,7 @@ export class LlmMind implements Mind {
       }
       const decision = withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
       // Returned at once, its line unsaid: nothing after this call reads a promise the agent does not keep.
-      if (askRefused) return refuseAsks(decision);
+      if (askRefused) return refuseAsks(decision, input.chest?.asked?.back);
       if (requestHold.check(reply, decision)) return { ...decision, say: "" };
       checkTakenOn(reply, canWait);
       return decision;
