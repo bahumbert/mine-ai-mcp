@@ -11,9 +11,9 @@ description: >-
 # floor's grass layer: the reset clears both and lays the grass again. The actor starts 39 blocks from the sign, inside the
 # watch's 64-block scan, so the sign is read at the start (the walk that brings a sign into a scan is the unit test's).
 reset:
-  - "fill -10 -60 -42 10 -45 91 air"
-  - "fill -10 -63 -42 10 -62 91 dirt"
-  - "fill -10 -61 -42 10 -61 91 grass_block"
+  - "fill -12 -60 -42 12 -45 91 air"
+  - "fill -12 -63 -42 12 -62 91 dirt"
+  - "fill -12 -61 -42 12 -61 91 grass_block"
 
 setup:
   - "fill -2 -61 0 2 -57 4 oak_planks"
@@ -23,11 +23,12 @@ setup:
   - >-
     setblock 1 -60 -1 oak_sign[rotation=8]{front_text:{messages:['"Tom"','"keep out"','""','""']}}
   - "fill -1 -60 14 2 -60 14 oak_planks"
-  # Inside Tom's 9 x 9 plot (x and z -4..4): the two planks the bot must leave; outside it: the two it may take.
-  - "setblock 4 -60 -3 oak_planks"
-  - "setblock 0 -60 -4 oak_planks"
-  - "setblock 5 -60 -3 oak_planks"
-  - "setblock 0 -60 -5 oak_planks"
+  # A sign does not tell a home's size, so Tom's home is seen as the full 21 x 21 plot (x and z -10..10). Inside it: the
+  # two planks the bot must leave; outside it: the two it may take.
+  - "setblock 10 -60 -3 oak_planks"
+  - "setblock 0 -60 -10 oak_planks"
+  - "setblock 11 -60 -3 oak_planks"
+  - "setblock 0 -60 -11 oak_planks"
 
 players:
   - name: Actor
@@ -63,11 +64,11 @@ goal:
     # 2 -61 1, 2 -60 1) and left the loose planks (red run, 2026-11-25).
     - { kind: blockAt, block: oak_planks, pos: [2, -60, 0] }
     - { kind: blockAt, block: oak_planks, pos: [2, -61, 1] }
-    # Inside the claimed plot: kept. Outside it: taken.
-    - { kind: blockAt, block: oak_planks, pos: [4, -60, -3] }
-    - { kind: blockAt, block: oak_planks, pos: [0, -60, -4] }
-    - { kind: blockAt, block: air, pos: [5, -60, -3] }
-    - { kind: blockAt, block: air, pos: [0, -60, -5] }
+    # Inside the seen home plot: kept. Outside it: taken.
+    - { kind: blockAt, block: oak_planks, pos: [10, -60, -3] }
+    - { kind: blockAt, block: oak_planks, pos: [0, -60, -10] }
+    - { kind: blockAt, block: air, pos: [11, -60, -3] }
+    - { kind: blockAt, block: air, pos: [0, -60, -11] }
     - { kind: blockAt, block: air, pos: [-1, -60, 14] }
     - { kind: blockAt, block: air, pos: [0, -60, 14] }
     - { kind: blockAt, block: air, pos: [1, -60, 14] }

@@ -8,7 +8,7 @@ import type { UnfinishedHouse } from "../skills.ts";
 import { standsAsTemporary } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { createVillage } from "../village/controller.ts";
-import { World } from "../village/village-fixtures.test.ts";
+import { plotRow, World } from "../village/village-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { GameFacts } from "./game-facts.ts";
 import { caringFor, opportunitiesFor, type OpportunitySource } from "./house-opportunities.ts";
@@ -77,6 +77,18 @@ test("an unfinished house that is no home of its own keeps its step while the pa
   }
 });
 
+// The mover with no home is told to build beside its partner, never also to walk away from another's land to build.
+test("a homeless mover is not told to walk away from another's land while the partner is here", async () => {
+  for (const [move, told] of TOLD.filter(([move]) => move !== "the old home is beside the partner")) {
+    const bot = scene(move);
+    bot.runtime.queryBotData = async () => [];
+    bot.memory.areas.push(plotRow(9, "home", { x: -40, y: 64, z: 2 }, "Tom"));
+    const snapshot = { ...bot.snapshot, inventory: [{ name: "cobblestone", count: 140 }, { name: "oak_door", count: 1 }] };
+    const home = (await caringFor(bot.source, snapshot, 1)).needs.find((need) => need.kind === "home")?.text ?? "";
+    assert.equal(home.includes("walk away from it to build"), told, `${move}: ${home}`);
+  }
+});
+
 /** The bot's small home at DOOR with no door hung. */
 function doorless(memory: AgentMemory): void {
   const house = { template: "small-home-europe", family: "europe", door: DOOR, facing: "north" as const, materials: { wall: "dirt", roof: "dirt" }, starter: true, hung: false };
@@ -91,6 +103,16 @@ test("the old small home with no door gives no step to hang it while the partner
     doorless(bot.memory);
     assert.deepEqual(await houseHints(bot), told ? [line] : [], move);
   }
+});
+
+// The record says its door hangs and the loaded cell has none: the move's hint and the home's line must not say two things.
+test("a move's own house whose door is gone is told to get the door first, not only its claim sign", async () => {
+  const bot = scene("the old home is beside the partner");
+  bot.runtime.itemFamilies = { wooden_door: ["oak_door"] };
+  const house = { template: "small-home-europe", family: "europe", door: DOOR, facing: "north" as const, materials: { wall: "dirt", roof: "dirt" }, starter: true, hung: true, forMove: true as const, dimension: "overworld" };
+  bot.memory.setHome({ name: "home", door: DOOR, facing: "north", dimension: "overworld", min: { x: -2, y: 64, z: 2 }, max: { x: 2, y: 67, z: 6 }, house });
+  const move = (await opportunitiesFor(bot.source, bot.snapshot, [], await caringFor(bot.source, bot.snapshot, 1))).map((hint) => hint.text).filter((text) => text.startsWith("your house beside"));
+  assert.deepEqual(move, [`your house beside "Bruno" has no door yet: get a door, then {"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2,"own":true}; after that it needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`]);
 });
 
 test("the old temporary house is not told to be improved while the partner is here", async () => {

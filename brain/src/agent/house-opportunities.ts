@@ -26,10 +26,11 @@ import type { BlockCell, BotRuntime, BotSnapshot, Position } from "../runtime-cl
 import type { ChestAsks, ChestOffer } from "../relations/chest-asks.ts";
 import { hiddenByMove, unfinishedHiddenByMove, type MoveFacts, type PendingVillageMove } from "../village/move.ts";
 import type { HaulNote } from "../village/notes.ts";
-import { oldLand, readOldChests } from "../village/old-land.ts";
+import { housesLeftBehind, oldLand, readOldChests } from "../village/old-land.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { refreshPen } from "./pen-census.ts";
+import { writeHomeHung } from "./reserved-kinds.ts";
 import { heldCount, moveInOf, normalHouseOffer, oldBedOf, type NormalHouseRead } from "./normal-house-offer.ts";
 import type { LandSurvey } from "../land/survey.ts";
 import { supplyOf, supplyReadsOf } from "../building/supply.ts";
@@ -126,7 +127,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   let homeRead: HomeSurveyRead = { sites: [], here: null };
   // The houses count only what no trade is owed, as their steps do.
   const free = { ...snapshot, inventory: freeBag(source, snapshot.inventory) };
-  const oldDoor = source.village?.haulNote?.()?.oldDoor;
+  const leftBehind = housesLeftBehind(memory.areas, source.self, memory.home, source.village?.haulNote?.() ?? null);
   try {
     // Read only while the no-house hint offers a new home: a house of her own (a small home or not) has none, a half-built
     // small home is finished instead, an unfinished normal house does.
@@ -136,12 +137,12 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
     }
     smallHome = await smallHomeFacts(source, free, untold);
     temporaryHouse = await temporaryHouseFacts(source, untold);
-    if (!moving) normalHouse = await normalHouseFacts(source, free, smallHome, oldDoor);
+    if (!moving) normalHouse = await normalHouseFacts(source, free, smallHome, leftBehind);
   } catch (error) {
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
   // A finished house is the move's own only with its mark: the build beside the partner wrote it.
-  const moveIn = moveInOf(memory, memory.home, oldDoor, ({ house }) => !untold(house?.forMove === true ? house : null));
+  const moveIn = moveInOf(memory, memory.home, leftBehind, ({ house }) => !untold(house?.forMove === true ? house : null));
   const oldBed = oldBedOf(memory, memory.home, free);
   const houseFacts: HouseFacts = { smallHome, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);
@@ -318,6 +319,8 @@ async function smallHomeFacts(source: OpportunitySource, snapshot: BotSnapshot, 
   const claim = house.claim?.position;
   const [doorCell, claimCell] = await runtime.cellsAt(claim === undefined ? [house.door] : [house.door, claim]);
   const hung = await cellHolds(runtime, doorCell, [DOORS_TAG], house.hung === true);
+  // The move's hint reads the record of the house built for it (`moveDoorStep`): it follows this read, so both say one thing.
+  if (house.forMove === true && hung !== (house.hung === true)) writeHomeHung(source.memory, house.door, snapshot.dimension, hung);
   const door = hung ? null : ((await houseDoor(runtime, house.materials.door ?? template.palette.door, snapshot)) ?? null);
   // The sign is asked for only once the door hangs: the sign hint does not show before it (spec D2). With nothing carried,
   // craftable or near, the line still names the family's first sign (spec D2: a line always names one).
@@ -351,12 +354,12 @@ async function tonight(source: OpportunitySource, snapshot: BotSnapshot): Promis
 }
 
 /** The normal house offer, read only for a small home with its door and sign hung (spec D4; the reads are kept per bot). */
-async function normalHouseFacts(source: OpportunitySource, snapshot: BotSnapshot, smallHome: SmallHomeFacts | null, oldDoor: Position | null | undefined): Promise<NormalHouseRead | null> {
+async function normalHouseFacts(source: OpportunitySource, snapshot: BotSnapshot, smallHome: SmallHomeFacts | null, leftBehind: (door: Position) => boolean): Promise<NormalHouseRead | null> {
   const home = source.memory.home;
   if (home === null) return null;
   const signed = smallHome !== null && smallHome.door === null && smallHome.sign === null;
   const { runtime, memory, self, landSurvey, signal } = source;
-  return normalHouseOffer({ runtime, memory, self, family: styleOrDefault(source.style).family, data: source.facts.data, landSurvey, signal, owed: source.owed?.(), oldDoor }, snapshot, home, signed);
+  return normalHouseOffer({ runtime, memory, self, family: styleOrDefault(source.style).family, data: source.facts.data, landSurvey, signal, owed: source.owed?.(), leftBehind }, snapshot, home, signed);
 }
 
 /** The house `improve_house` works on (`houseToImprove`), which roles are temporary, and what improving them needs beyond what it carries. */

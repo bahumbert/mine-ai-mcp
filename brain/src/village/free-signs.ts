@@ -45,7 +45,8 @@ export async function readFreeSigns(sources: FreeSignSources): Promise<FreeSign[
   const nearLand = (door: Position, slack = 0) => {
     const { min, max } = plotBox("home", door);
     const box = { min: { ...min, x: min.x - slack, z: min.z - slack }, max: { ...max, x: max.x + slack, z: max.z + slack } };
-    return land.some((plot) => meetsPlot(box, plot));
+    // A blank sign names no one: no home of the bot's yet, so it is judged on the stored boxes (`claimMeetsLand`).
+    return land.some((plot) => meetsPlot(box, { min: plot.min, max: plot.max }));
   };
   if (land.length === 0) return [];
   try {

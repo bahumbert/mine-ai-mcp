@@ -11,7 +11,7 @@ import { carried as carriedCount } from "../gathering/stacks.ts";
 import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-plan.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
-import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
+import { isHomePlace, litPlots, onVillageLand, writeMemberHouses, type KinHomes } from "../village/land.ts";
 import { type PendingVillageMove, unfinishedHiddenByMove } from "../village/move.ts";
 import { type EndedWarehouse, type FreeHouseNote, type FreeHouses, NO_FREE_HOUSES, type WarehouseNote } from "../village/places-note.ts";
 import type { BuiltCell } from "../village/notes.ts";
@@ -77,6 +77,8 @@ export class AgentMemory {
   readonly wall = newWallReader();
   /** The mover's pending move, given by the village (none without one): {@link knownPlaces} tells no step that builds an old home while it is pending. */
   pendingMove: () => PendingVillageMove | null = () => null;
+  /** The homes that belong with its own already, given by the village (none without one): read at each house write. */
+  kinHomes: () => KinHomes | undefined = () => undefined;
   /** A `store_items` found no free cell at this home for the carried chest (see {@link keepNoFreeCell}); never persisted: a restart forgets it. */
   private noFreeCell: { readonly home: string; readonly chests: string; readonly at: number } | null = null;
   /** The light each block name gives, asked of the runtime once (game data). */
@@ -509,7 +511,7 @@ export class AgentMemory {
       if (!this.claimsReadFailing) this.options.log(`could not read others' sign claims: ${String(error)}; keeps the ${this.claims.length} it knew`);
       this.claimsReadFailing = true;
     }
-    await writeMemberHouses({ runtime: this.options.runtime, areas: this.areas, self: this.options.persona.username, dimension: snapshot.dimension, log: this.options.log }, this.claims, this.home, this.places);
+    await writeMemberHouses({ runtime: this.options.runtime, areas: this.areas, self: this.options.persona.username, dimension: snapshot.dimension, log: this.options.log, kin: this.kinHomes() }, this.claims, this.home, this.places);
     return [...this.claims];
   }
 

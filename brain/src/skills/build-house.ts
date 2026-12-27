@@ -205,16 +205,18 @@ function resumable(unfinished: UnfinishedHouse | null | undefined, { template, a
 }
 
 /**
- * Whether a step leaves the bot's own half-built small home it stands near and starts another: the finished home's rule
- * (`mayFinishStandingHome`), except for the pending move's own house. Its note stays for a later step.
+ * Whether a step leaves the bot's own half-built home it stands near and starts another: the finished home's rule
+ * (`mayFinishStandingHome`) for a small home, and for any house while a move is pending with its partner online, except the
+ * move's own house and a step "as", which goes on with its own. Its note stays for a later step.
  */
 async function passesOverHalfBuilt(context: SkillContext, step: Extract<Step, { skill: "build" }>, template: Template, { owner, site, dimension }: UnfinishedHouse): Promise<boolean> {
-  if (smallOf(template) === undefined || mayFinishStandingHome(context, step)) return false;
+  const held = smallOf(template) !== undefined || (template.structure === "house" && context.villageMove?.pendingMove()?.partnerOnline === true);
+  if (!held || step.as !== undefined || mayFinishStandingHome(context, step)) return false;
   if (owner !== undefined && (context.self === undefined || !sameOwner(owner, context.self))) return false;
   return (await moveOfHouse(context, { owner, door: site.door, dimension })) === null;
 }
 
-/** Why `build` has no template to build:the id the step gave is unknown, or no classic file of her style and size exists. */
+/** Why `build` has no template to build: the id the step gave is unknown, or no classic file of her style and size exists. */
 function noTemplate(id: string | undefined, templates: ReadonlyMap<string, Template>): string {
   const known = housesOf(templates).map((template) => template.id).sort().join(", ");
   return id === undefined

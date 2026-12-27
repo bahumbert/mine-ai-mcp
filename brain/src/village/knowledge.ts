@@ -8,11 +8,11 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { band } from "../relations/score.ts";
 import type { Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
-import type { LandCard } from "./card.ts";
+import { homesOfCard, type LandCard } from "./card.ts";
 import type { VillageClaimVotes } from "./claim-vote.ts";
 import type { VillageDeps } from "./controller.ts";
 import type { DoorClaim } from "./handover.ts";
-import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, onVillageLand, villageMembers, warehousePlots, workedPlots } from "./land.ts";
+import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, onVillageLand, villageMembers, warehousePlots, workedPlots, type KinHomes } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
 import type { NeedTold } from "./needs-told.ts";
 import { freeTold, warehouseTold } from "./places-note.ts";
@@ -87,6 +87,15 @@ export class VillageKnowledge {
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
     const partner = this.view().note.pending?.partner;
     return partner === undefined || members.some((member) => sameOwner(member, partner)) ? members : [...members, partner];
+  }
+
+  /** The homes that belong with this bot's besides its village rows: a pending move's partner's, and those the cards of its members and partner list. */
+  kinHomes(): KinHomes {
+    const listed = this.friendsOfTheLand().flatMap((owner) => {
+      const card = this.deps.board.cardOf(this.deps.self, owner);
+      return card === null ? [] : homesOfCard(card);
+    });
+    return { partner: this.view().note.pending?.partner ?? null, listed };
   }
 
   bandOf(name: string) {

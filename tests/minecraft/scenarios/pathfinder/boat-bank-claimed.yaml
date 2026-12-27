@@ -34,7 +34,7 @@ client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
 params:
   steps:
     - { check: signLines, at: { x: 41, y: -58, z: 0 }, front: [Theo, "", "", ""] }
-    - { check: claim, sign: { x: 41, y: -58, z: 0 }, owner: Theo, kind: area, min: { x: 37, y: -62, z: -4 }, max: { x: 45, y: -54, z: 4 } }
+    - { check: claim, sign: { x: 41, y: -58, z: 0 }, owner: Theo, kind: area, min: { x: 32, y: -67, z: -9 }, max: { x: 50, y: -49, z: 9 } }
     - call: navigate
       input: { x: 55, y: -58, z: 0, range: 2 }
       expect:

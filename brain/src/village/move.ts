@@ -357,10 +357,26 @@ export function unfinishedHiddenByMove(move: PendingVillageMove | null | undefin
 
 /** {@link unfinishedHiddenByMove} for a skill's result, the land read only while a move is pending, in `dimension`. */
 export async function unfinishedHiddenFromSkill(context: SkillContext, unfinished: UnfinishedHouse | null | undefined, dimension: string): Promise<boolean> {
+  const pending = await pendingFromSkill(context, dimension);
+  return pending !== null && unfinishedHiddenByMove(pending.move, pending.known, unfinished);
+}
+
+/**
+ * The pending move that keeps `house` untold in a skill's result (`hiddenByMove`), else null: its partner, and the
+ * dimension of the partner's land when the bot stands in another, else null.
+ */
+export async function moveHidingHouse(context: SkillContext, house: { readonly door: Position; readonly dimension?: string | undefined }, dimension: string): Promise<{ readonly partner: string; readonly landIn: string | null } | null> {
+  const pending = await pendingFromSkill(context, dimension);
+  if (pending === null || !hiddenByMove(pending.move, pending.known, house)) return null;
+  const there = landDimension(pending.move, pending.known);
+  return { partner: pending.move.partner, landIn: there !== undefined && !sameDimensionName(there, dimension) ? there : null };
+}
+
+/** The pending move and what its houses are read against for a skill, in `dimension`; null with none, and nothing is read. */
+async function pendingFromSkill(context: SkillContext, dimension: string): Promise<{ readonly move: PendingVillageMove; readonly known: MoveFacts } | null> {
   const move = context.villageMove?.pendingMove() ?? null;
-  if (move === null || context.self === undefined) return false;
-  const known = { areas: await context.runtime.protectedRegions(), claims: context.claims ?? [], self: context.self, dimension };
-  return unfinishedHiddenByMove(move, known, unfinished);
+  if (move === null || context.self === undefined) return null;
+  return { move, known: { areas: await context.runtime.protectedRegions(), claims: context.claims ?? [], self: context.self, dimension } };
 }
 
 /**
