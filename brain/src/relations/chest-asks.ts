@@ -59,6 +59,8 @@ export interface ChestAsksDeps {
   readonly strangerMinutes?: number;
   /** Scores one event on this bot's record of `partner`. */
   readonly score: (partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string) => Promise<void>;
+  /** As owner: charges what my loan's takes lent to its asker, as stock given (asking-cost.ts): share, the trade id, the ledger's words. */
+  readonly stockGiven?: (partner: string, share: number, what: string, tradeId: string, ledger: string) => void;
   readonly log: (line: string) => void;
   /** The item names the running work lacks, which the work prompt's offer is made of; none when absent. */
   readonly lacks?: (inventory: BotSnapshot["inventory"]) => readonly string[];
@@ -301,6 +303,7 @@ export class ChestAsks {
       for (const ask of this.deps.board.takeHelped(this.deps.self)) await this.deps.score(ask.owner, "request_helped", `lent you from their chest when you asked for ${itemsText(ask.items)}`);
       for (const ask of this.deps.board.asksBy(this.deps.self)) await this.settleAsk(ask);
       for (const loan of this.deps.board.loansTo(this.deps.self)) await this.settleLoan(loan);
+      for (const loan of this.deps.board.takeLent(this.deps.self, this.deps.now(), this.deps.grantMinutes * MINUTE_MS)) this.chargeLent(loan);
       await this.sendReports();
     } finally {
       this.settling = false;
@@ -350,10 +353,32 @@ export class ChestAsks {
     if (this.ended.has(ask) || state === null || state === "waiting" || state === "lent") return;
     this.ended.add(ask);
     if (state === "left") return log(`${ask.owner} left the game: my ask for ${what} is over`);
-    if (state === "refused") return this.deps.score(ask.owner, "request_refused", `refused to lend you ${what}${refusalBecause(ask)}`);
+    if (state === "refused") {
+      // A no that says none is known or free: the owner has none of it to lend, which is no offence of the asker's to score.
+      const why = whyRefused(ask);
+      if (why === "none-known" || why === "none-free") return log(`${ask.owner} had none of ${what} to lend me: not held against them`);
+      return this.deps.score(ask.owner, "request_refused", `refused to lend you ${what}${refusalBecause(ask)}`);
+    }
     if (!this.deps.isOnline(ask.owner)) return log(`no answer to my ask for ${what}: ${ask.owner} is not in the game, so it is not held against them`);
     if (ask.heard !== true) return log(`${ask.owner} had not read my ask for ${what} in time: no answer is not held against them`);
     return this.deps.score(ask.owner, "request_ignored", `did not answer when you asked for ${what} from their chest`);
+  }
+
+  /**
+   * As owner: a loan that is over charges its asker as stock given, by the largest share of the held stock its takes gave
+   * (a kind with none held counts as all of it). Nothing taken, nothing charged.
+   */
+  private chargeLent(loan: ChestLoan): void {
+    const taken = [...loan.taken].filter(([, count]) => count > 0).map(([item, count]) => ({ item, count }));
+    if (taken.length === 0) return;
+    const { answer } = loan.ask;
+    const held = answer?.lend === "yes" ? answer.held ?? [] : [];
+    const share = Math.max(...taken.map(({ item, count }) => {
+      const of = held.find((stock) => stock.item === item)?.count ?? 0;
+      return of > 0 ? Math.min(1, count / of) : 1;
+    }));
+    const what = itemsText(taken);
+    this.deps.stockGiven?.(loan.ask.asker, share, what, `chest-loan:${loan.id}`, `you lent ${what}`);
   }
 
   /** Writes the grant of an owner's yes, or revokes it after the owner's stop; a grant ended or all taken leaves the board. */

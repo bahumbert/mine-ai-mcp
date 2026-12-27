@@ -96,6 +96,7 @@ export class AgentRelations {
       self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes, strangerMinutes: persona.settings.safety.untrustedWindowMinutes,
       now: () => this.monotonicNow(), isOnline: deps.isOnline, log, lacks: deps.lacks,
       score: (partner, kind, why) => this.noteEvent(partner, kind, why),
+      stockGiven: (partner, share, what, tradeId, ledger) => void this.stockGiven(partner, share, what, tradeId, ledger),
       freeOf: (asker, snapshot, rows) => this.trades.freeOf(asker, snapshot, rows),
       shares: new LendShares({ persona, board: deps.chestBoard, now: () => this.monotonicNow(), rating: (name) => this.rating(name), memberOf: (name) => deps.memberOf?.(name) === true, tally: () => this.stockKept }),
     });
@@ -213,8 +214,8 @@ export class AgentRelations {
   }
 
   /** The character gave stock to `partner`: its cost by `share` of the stock, journaled (asking-cost.ts); the number is the change. */
-  stockGiven(partner: string, share: number, what: string, tradeId?: string): number {
-    return stockGiven(this.askingDeps(), partner, share, what, tradeId);
+  stockGiven(partner: string, share: number, what: string, tradeId?: string, ledger?: string): number {
+    return stockGiven(this.askingDeps(), partner, share, what, tradeId, ledger);
   }
 
   private askingDeps() {

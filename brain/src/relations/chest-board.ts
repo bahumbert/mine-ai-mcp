@@ -63,6 +63,8 @@ export interface ChestAsk {
 
 /** What a yes lent: open from `lentAt` for the grant's minutes, unless the owner takes it back. */
 export interface ChestLoan {
+  /** The board's own number for the loan: its trade id in the owner's ledger, so a loan is charged once. */
+  readonly id: number;
   readonly ask: ChestAsk;
   readonly lentAt: number;
   /** The owner said stop: the asker revokes its grant, then ends the loan. */
@@ -114,6 +116,9 @@ export class ChestBoard {
   private readonly helped = new Map<string, ChestAsk[]>();
   /** Per owner: what borrowers took out of its chests. Kept when a bot leaves: what is gone stays gone. */
   private readonly takings = new Map<string, LentTaking[]>();
+  /** Per owner: the loans whose takes gave something, handed to the owner once they are over ({@link takeLent}). */
+  private readonly lentTakes = new Map<string, ChestLoan[]>();
+  private nextLoanId = 1;
 
   constructor(private readonly settings: { readonly requestAnswerMinutes: number }) {}
 
@@ -136,6 +141,7 @@ export class ChestBoard {
     this.names.delete(name.toLowerCase());
     this.reports.delete(name.toLowerCase());
     this.helped.delete(name.toLowerCase());
+    this.lentTakes.delete(name.toLowerCase());
     for (const [at, ask] of this.asks) {
       if (same(ask.asker, name)) this.asks.delete(at);
       else if (same(ask.owner, name) && ask.answer === null && !this.expired(ask, now)) ask.ownerLeft = true;
@@ -187,7 +193,7 @@ export class ChestBoard {
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(key(owner, asker), { ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
+    if (answer.lend === "yes") this.loans.set(key(owner, asker), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
     return true;
   }
 
@@ -248,6 +254,23 @@ export class ChestBoard {
     if (!first || loan.taken.size === 0) return;
     const asker = loan.ask.asker.toLowerCase();
     this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
+    const owner = loan.ask.owner.toLowerCase();
+    this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
+  }
+
+  /**
+   * The loans of `owner` whose takes gave something and that are over at `now` (stopped, past their grant's `grantMs`, all
+   * taken, ended or replaced), each handed once; the others stay queued until they are over.
+   */
+  takeLent(owner: string, now: number, grantMs: number): readonly ChestLoan[] {
+    const at = owner.toLowerCase();
+    const queued = this.lentTakes.get(at) ?? [];
+    const over = queued.filter((loan) => this.lentOver(loan, now, grantMs));
+    if (over.length === 0) return over;
+    const kept = queued.filter((loan) => !over.includes(loan));
+    if (kept.length === 0) this.lentTakes.delete(at);
+    else this.lentTakes.set(at, kept);
+    return over;
   }
 
   /** The asks of `asker` whose loan first gave something since the last call; each is handed once. */
@@ -279,6 +302,11 @@ export class ChestBoard {
     if (ask.answer?.lend !== "yes") return false;
     const loan = this.loans.get(key(ask.owner, ask.asker));
     return loan?.ask !== ask || loan.stopped;
+  }
+
+  /** Whether a loan is over at `now`: stopped, past its grant, all taken, or no longer the pair's loan (ended or replaced). */
+  private lentOver(loan: ChestLoan, now: number, grantMs: number): boolean {
+    return loan.stopped || now >= loan.lentAt + grantMs || leftToTake(loan).length === 0 || this.loans.get(key(loan.ask.owner, loan.ask.asker)) !== loan;
   }
 
   private expired(ask: ChestAsk, now: number): boolean {

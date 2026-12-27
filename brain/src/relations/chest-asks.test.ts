@@ -7,6 +7,7 @@ import { FakeRuntime, untrustingPersona } from "../testing.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
 import { ChestAsks, type ChestAsksDeps } from "./chest-asks.ts";
 import { ChestBoard, type ChestReport, type LendNo } from "./chest-board.ts";
+import type { ItemCount } from "./types.ts";
 import { LendShares, type LendSharesDeps } from "./lend-share.ts";
 import { chestLines } from "./prompts.ts";
 
@@ -120,21 +121,52 @@ test("an ask no longer barred when it is shown again, or replaced since, gets no
   assert.equal(replaced.answer(), null);
 });
 
-test("the asker scores a barred ask refused once, and its ledger says why", async () => {
-  const rows: readonly (readonly [LendNo, string])[] = [
-    ["stranger", "they lend only to their village and friends"],
-    ["limit", "they may lend you none of it for now"],
-    ["none-known", "they know of none in their chests"],
-    ["none-free", "none of it is free any more: it is owed in a trade, lent or already taken"],
+test("the asker scores a refused ask once, its ledger says why; a no that says none is known or free costs it nothing", async () => {
+  // Each row: the code's why of the no (absent: the owner's own), and the ledger lines the asker writes for it.
+  const rows: readonly (readonly [LendNo | undefined, readonly string[]])[] = [
+    ["stranger", ["request_refused Theo: refused to lend you 3 bread: they lend only to their village and friends"]],
+    ["limit", ["request_refused Theo: refused to lend you 3 bread: they may lend you none of it for now"]],
+    ["none-known", []],
+    ["none-free", []],
+    [undefined, ["request_refused Theo: refused to lend you 3 bread"]],
   ];
-  for (const [why, because] of rows) {
+  for (const [why, lines] of rows) {
     const scores: string[] = [];
     const h = ownerOf(() => ({ self: "Ayla", score: async (partner, kind, text) => { scores.push(`${kind} ${partner}: ${text}`); } }));
     h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
-    h.chestBoard.answer("Theo", "Ayla", { lend: "no", why }, h.time.at);
+    h.chestBoard.answer("Theo", "Ayla", why === undefined ? { lend: "no" } : { lend: "no", why }, h.time.at);
     await h.chests.settle();
     await h.chests.settle();
-    assert.deepEqual(scores, [`request_refused Theo: refused to lend you 3 bread: ${because}`], why);
+    assert.deepEqual(scores, lines, String(why));
+  }
+});
+
+test("the owner scores its asker's takes out of a loan once it is over: the share of the held stock taken, and the ledger says what was lent", async () => {
+  // Each row: the asked items, what the owner held of them (absent: none counted), what was taken, and the one charge it makes (none: no charge).
+  const rows: readonly { readonly items: readonly ItemCount[]; readonly held?: readonly ItemCount[]; readonly took: readonly ItemCount[]; readonly charge?: readonly [number, string] }[] = [
+    { items: THREE_BREAD, held: [{ item: "bread", count: 10 }], took: [{ item: "bread", count: 1 }], charge: [0.1, "you lent 1 bread"] },
+    { items: THREE_BREAD, held: [{ item: "bread", count: 3 }], took: [{ item: "bread", count: 3 }], charge: [1, "you lent 3 bread"] },
+    { items: THREE_BREAD, took: [{ item: "bread", count: 2 }], charge: [1, "you lent 2 bread"] },
+    // The share is the largest of the kinds: fish all taken.
+    { items: [...THREE_BREAD, { item: "fish", count: 2 }], held: [{ item: "bread", count: 10 }, { item: "fish", count: 2 }], took: [{ item: "bread", count: 1 }, { item: "fish", count: 2 }], charge: [1, "you lent 1 bread and 2 fish"] },
+    { items: THREE_BREAD, held: [{ item: "bread", count: 10 }], took: [] },
+  ];
+  for (const { items, held, took, charge } of rows) {
+    const calls: (readonly unknown[])[] = [];
+    const h = ownerOf(() => ({ stockGiven: (partner, share, what, tradeId, ledger) => { calls.push([partner, share, what, tradeId, ledger]); } }));
+    h.chestBoard.post({ owner: "Theo", asker: "Ayla", items, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+    h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [], ...(held !== undefined && { held }) }, h.time.at);
+    const loan = h.chestBoard.loansTo("Ayla")[0]!;
+    h.chestBoard.took(loan, took);
+    // A loan all taken is over at once; one with some left is charged by nothing while its grant runs.
+    const allTaken = items.every(({ item, count }) => (took.find((taking) => taking.item === item)?.count ?? 0) >= count);
+    await h.chests.settle();
+    if (!allTaken) assert.deepEqual(calls, [], "a loan still open is charged by nothing");
+    h.time.at += 10 * 60_000;
+    await h.chests.settle();
+    await h.chests.settle();
+    const expected = charge === undefined ? [] : [["Ayla", charge[0], charge[1].replace("you lent ", ""), `chest-loan:${loan.id}`, charge[1]]];
+    assert.deepEqual(calls, expected, JSON.stringify(took));
   }
 });
 
