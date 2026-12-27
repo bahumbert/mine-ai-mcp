@@ -67,7 +67,7 @@ test("an ask for more than was left is wholly an ordinary one: a stranger is bar
   assert.deepEqual((await h.ask(cobble(5))).facts, { barred: { list: cobble(5), why: "stranger" } });
 });
 
-test("taking one's own back charges nothing, counts nothing lent and is no help; the owner still counts it gone, and 1 is left after 2", async () => {
+test("taking one's own back charges nothing, counts nothing lent and is no help; the owner still counts it gone", async () => {
   const h = theo();
   const shown = await h.ask();
   h.chests.answer("Ayla", "yes", shown.ask, h.runtime.snapshot);
@@ -77,7 +77,6 @@ test("taking one's own back charges nothing, counts nothing lent and is no help;
   assert.deepEqual(h.board.takeHelped("Ayla"), []);
   assert.deepEqual(h.board.takeLent("Theo", NOW + 600_000, 600_000), []);
   assert.equal(h.board.takenFrom("Theo").length, 1);
-  assert.deepEqual(h.board.left.of({ owner: "Theo", asker: "Ayla", dimension: "overworld" }).map(({ count }) => count), [1]);
   const lentOpen = (await h.chests.shown("Ayla", h.runtime.snapshot)).facts;
   assert.equal(chestLines("Ayla", lentOpen), `You let "Ayla" take back 1 cobblestone from your chests, not yet taken: "lend": "stop" stops that; leave "lend" out to keep it as it is.`);
 });

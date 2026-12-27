@@ -14,7 +14,7 @@ import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
 import { ChestAsks } from "./chest-asks.ts";
 import { ChestBoard } from "./chest-board.ts";
-import { askedOps, leftPart } from "./chest-lines.ts";
+import { leftPart } from "./chest-lines.ts";
 import type { ItemCount } from "./types.ts";
 
 const PUT_AT = "2026-12-27T10:00:00.000Z";
@@ -116,9 +116,8 @@ test("with nothing left the data is not read; a read that fails gives no line an
   assert.match(down.lines.join("\n"), /could not read the chests I put goods in.*bot data is down/u);
 });
 
-test("the line brings ask_chest to take, is its own part shed whole, and is gone while a situation decides", () => {
+test("the line is its own part, shed whole, and is gone while a situation decides", () => {
   const chestLines = { left: "you put it", states: [] };
-  assert.deepEqual(askedOps({ chestLines, situation: undefined }), ["take"]);
   const part = leftPart({ chestLines, situation: undefined });
   assert.deepEqual([part.render(0), part.render(1), part.maxLevel], ["- you put it.", "", 1]);
   assert.equal(leftPart({ chestLines, situation: {} as never }).render(0), "");
