@@ -1,7 +1,6 @@
 // The agent's stack of objectives (Work): where later work waits, and the two ways a stop ends work on it: everything, or one player's share.
 import { SITUATION_STOP } from "../actions.ts";
-import { isOwnGoal } from "../village/help-notice.ts";
-import { newWork, type SituationState, type StepDecision, type Work } from "./work.ts";
+import { isOwnGoal, newWork, type SituationState, type StepDecision, type Work } from "./work.ts";
 
 /** The top ordinary objective, ignoring situation events. */
 export function topWork(stack: readonly Work[]): Work | undefined {

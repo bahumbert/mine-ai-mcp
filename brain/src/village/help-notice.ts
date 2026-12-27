@@ -5,7 +5,7 @@ import { ACTIVITIES, type Activity } from "../activities.ts";
 import { feelingOf } from "../activity-draw.ts";
 import { describeItemList, type Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
-import type { Work } from "../agent/work.ts";
+import { isOwnGoal, type Work } from "../agent/work.ts";
 import { takeableStock, chestKey, grantKey, grantsLeft, loansIn, nextChestStop, type HeldStock } from "../gathering/chest-stock.ts";
 import { FOOD } from "../gathering/food-source.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
@@ -43,12 +43,6 @@ export interface Offer {
 const ASKED_COUNT = 64;
 const ASKED_ITEMS = 2;
 const MINUTE_MS = 60_000;
-
-/** Whether the work is the bot's own goal: no order, errand, hand-off or situation (`ask_help` and its offer run only then). */
-export function isOwnGoal(work: Work): boolean {
-  const { requester, handoff, needErrand } = work.objective;
-  return requester === null && handoff === undefined && needErrand === undefined && work.situation === null;
-}
 
 /**
  * The answer that replaces the step (a `told` result: nothing runs), or null to run it. The offer is made once per work and

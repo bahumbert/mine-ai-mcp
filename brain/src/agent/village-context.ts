@@ -3,13 +3,12 @@ import type { Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { SkillContext } from "../skills.ts";
-import { isOwnGoal } from "../village/help-notice.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
 import { markWallStale } from "../village/wall-read.ts";
 import { wallMemoFor } from "../village/wall-watch.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import type { Work } from "./work.ts";
+import { isOwnGoal, type Work } from "./work.ts";
 
 /** What these parts read from the agent the step runner belongs to (`StepRunnerHost`). */
 interface VillageContextHost {

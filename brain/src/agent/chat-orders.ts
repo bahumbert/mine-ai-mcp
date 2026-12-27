@@ -15,12 +15,11 @@ import type { TradeAsks } from "../relations/trading.ts";
 import type { BotSnapshot, PlayerMessage, Position } from "../runtime-client.ts";
 import type { Heard } from "../inbox.ts";
 import { answerNeed } from "../village/help.ts";
-import { isOwnGoal } from "../village/help-notice.ts";
 import { castShownVote } from "../village/voter.ts";
 import { decideHeard, isOtherAgent, lineKept, namedIn, orderTextsOf, readAgain, replyFate, wordsCarryToBot, type ChatRoutingHost, type HeardDecision } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
 import type { TradePlaces } from "./talk-setup.ts";
-import type { Work } from "./work.ts";
+import { isOwnGoal, type Work } from "./work.ts";
 
 /** What handling one line asks of the agent it belongs to. */
 export interface HandleHost extends ChatRoutingHost {

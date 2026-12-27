@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { ACTIVITIES, describeActivity, type Activity } from "../activities.ts";
 import { feelingOf } from "../activity-draw.ts";
+import { withoutOrder } from "../answer-reply.ts";
 import { describeItemList, type Step } from "../actions.ts";
 import type { GameFacts } from "../agent/game-facts.ts";
 import type { ChatDecision, ChatInput, Objective } from "../mind.ts";
@@ -203,12 +204,11 @@ export function errandText(poster: string, items: readonly ItemCount[], home: Po
  * others (`asksOf`) are dropped (logged), and a yes drops a stop too, which would end the errand it just took.
  */
 export function helpOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
-  if (decision.help === undefined) return decision;
   const order = decision.route === "act" || decision.route === "later" || (decision.route === "stop" && decision.help === "yes");
-  if (!order && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined && decision.request === "") return decision;
+  const answer = decision.help === undefined ? null : withoutOrder(decision, order);
+  if (answer === null) return decision;
   log(`the line answers ${speaker}'s need (help ${decision.help}): its request and trade are not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
-  const { trade: _trade, errand: _errand, asksOf: _asksOf, asksWhat: _asksWhat, ...rest } = decision;
-  return { ...rest, route: order ? "talk" : decision.route, request: "" };
+  return answer;
 }
 
 /** What the bot asks its village for now: its own open needs. */
