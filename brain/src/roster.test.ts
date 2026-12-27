@@ -204,6 +204,23 @@ test("a removed bot leaves the chest board: no bot can ask it, and an ask made t
   await clockUntil(clock, () => h.lines.some((line) => line.includes("Ayla left the game: my ask")));
 }));
 
+test("the roster's bots share who follows whom: the one followed does not follow back (run 19)", onClock(async (clock, scope) => {
+  const h = harness(clock, scope);
+  await add(h, "Ayla");
+  await add(h, "Vex");
+  const order = (id: string, other: string) => {
+    const runtime = h.runtimes.get(urlOf(id))!;
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: other, position: { x: 2, y: 64, z: 0 } }] };
+    h.tiers.get(id)!.chat.reply({ spoken_to: [id], say: "On it.", route: "act", request: `follow ${other}` });
+    h.tiers.get(id)!.action.reply({ step: { skill: "follow_player", player: other, distance: 3 } });
+    runtime.inbox.push(chatTo(id, `follow ${other}`));
+  };
+  order("Vex", "Ayla");
+  await clockUntil(clock, () => h.tiers.get("Vex")!.action.requests.length === 1, ORDER_WAIT_MS);
+  order("Ayla", "Vex");
+  await clockUntil(clock, () => h.lines.some((line) => line.includes("Vex is already following you")), ORDER_WAIT_MS);
+}));
+
 test("five bots added and one removed: the removed one is on no list and its runtime is closed; the other four still answer a line", onClock(async (clock, scope) => {
   const h = harness(clock, scope);
   const ids = ["Ayla", "Vex", "Brea", "Finn", "Mira"];

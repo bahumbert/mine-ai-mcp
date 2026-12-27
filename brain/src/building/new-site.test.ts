@@ -319,7 +319,8 @@ test("a claim or a stored area of the nether at the same columns blocks no house
   const overworldArea = botAtOrigin();
   overworldArea.areas.push({ regionId: 9, owner: "Tom", label: "tom's nether house", ...box });
   const areaOverworld = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(overworldArea, { style: "medieval", self: "Ayla" })));
-  assert.match(areaOverworld, /^the site of a small medieval house .* overlaps protected area #9 'tom's nether house' \(owned by Tom\)/u);
+  // Tom's box is in the home plot's way: the site rule refuses the standing spot, so the refusal does not name it.
+  assert.match(areaOverworld, /^the site of a small medieval house overlaps protected area #9 'tom's nether house' \(owned by Tom\)/u);
 });
 
 test("a failed peer read leaves the site check as before", async () => {

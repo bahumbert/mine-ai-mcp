@@ -18,6 +18,7 @@ import { newRelation, parseRelationNote, relationNote, withTrade } from "./recor
 import { agreeTrade, cancelTrade, newestTrade, proposeTrade, sameDealTerms, stillOwesMe } from "./trade.ts";
 import type { Body } from "../body.ts";
 import { AgentRelations } from "./agent-relations.ts";
+import { openRequest } from "./requests.ts";
 import type { ItemCount, RelationEvent, Trade, TradeEvent, TradeSettings } from "./types.ts";
 
 const MIN = 60_000;
@@ -1078,6 +1079,44 @@ async function owedCobble(h: Harness, carried = 0): Promise<void> {
   await h.c.onDecision(decision({ first: "them", get: cobble(5) }), "Theo", snapshot({ inventory: cobbleBag(carried) }));
   await h.c.tick(snapshot({ inventory: cobbleBag(carried) }), new Set(), signal);
 }
+
+/** Ayla's open requests to Theo, in order. */
+const askedOfTheo = (h: Harness): string[] => h.book.get("Theo")?.requests.map((q) => q.what) ?? [];
+const askTheo = async (h: Harness, ...whats: string[]): Promise<void> => {
+  await h.book.update("Theo", (r) => whats.reduce((kept, what) => openRequest(kept, what, t0, true), r));
+};
+
+test("a trade's payment, part of it, closes my request for those goods and no other (run 19: a later no cost the partner for goods handed over)", async () => {
+  const h = harness();
+  await owedCobble(h);
+  await askTheo(h, "6 cobblestone", "help with my wall");
+  await h.c.tick(snapshot({ inventory: cobbleBag(2) }), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, cobble(2));
+  assert.deepEqual(askedOfTheo(h), ["help with my wall"]);
+  assert.deepEqual(h.book.get("Theo")!.ledger.filter((entry) => entry.kind.startsWith("request")), []);
+});
+
+test("a later part of a trade pays what it brought, not again what an earlier part did", async () => {
+  const h = harness();
+  await h.c.onDecision(decision({ first: "them", get: [...cobble(2), { item: "apple", count: 1 }] }), "Theo", snapshot({ inventory: cobbleBag(0) }));
+  await h.c.tick(snapshot({ inventory: cobbleBag(0) }), new Set(), signal);
+  await h.c.tick(snapshot({ inventory: cobbleBag(2) }), new Set(), signal);
+  await askTheo(h, "more cobblestone");
+  await h.c.tick(snapshot({ inventory: [...cobbleBag(2), { name: "apple", count: 1 }] }), new Set(), signal);
+  assert.equal(theirTrade(h).received.length, 2, h.logs.join("\n"));
+  assert.deepEqual(askedOfTheo(h), ["more cobblestone"]);
+});
+
+test("goods picked up while a partner talked to me, with no trade, close my request for them", async () => {
+  const h = harness();
+  // Their line first: with nobody talking and nothing open, a tick keeps no bag to compare with.
+  h.c.heardLine("Theo", h.state.now, 2);
+  await h.c.tick(onlyTheo(), new Set(), signal);
+  await askTheo(h, "some cobblestone");
+  await h.c.tick(onlyTheo([...snapshot().inventory, { name: "cobblestone", count: 2 }]), new Set(), signal);
+  assert.ok(h.logs.some((line) => line.includes("kept for")), h.logs.join("\n"));
+  assert.deepEqual(askedOfTheo(h), []);
+});
 
 test("my own doorway blocks dug and picked up are no payment; the partner's after them is", async () => {
   const h = harness();

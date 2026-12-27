@@ -244,6 +244,7 @@ export function resumeStep(house: { readonly kind: string; readonly template?: s
   const { x, y, z } = house.site.door;
   if (template === undefined) return '{"skill":"abandon_house"}';
   const id = template.id;
+  const site = again.unnamed === true ? "" : `,"x":${x},"y":${y},"z":${z}`;
   // A wall's repeat says so: with no `structure` the step parses as a house and the template is refused (a record names no more than its template).
   const structure = template.structure === "house" ? "" : `,"structure":"${template.structure}"`;
   // One owner part: the schema refuses "own":true with "for", and both with "as" (its builder is the owner).
@@ -254,7 +255,7 @@ export function resumeStep(house: { readonly kind: string; readonly template?: s
   const side = again.facing ?? (template.structure === "house" ? undefined : house.site.facing);
   const facing = side === undefined ? "" : `,"facing":"${side}"`;
   const claims = again.ignoreClaims === true ? ',"ignore_claims":true' : "";
-  return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${facing}${owner}${materials}${claims}}`;
+  return `{"skill":"build"${structure},"template":"${id}"${site}${facing}${owner}${materials}${claims}}${again.unnamed === true ? " (add no coordinates)" : ""}`;
 }
 
 /** What a house is built for when it is neither a home nor the asker's: the village warehouse, or a free house for a newcomer. */
@@ -276,6 +277,8 @@ export interface FirstStepChoices {
   readonly materials?: Materials;
   /** The step set others' claims aside: a repeat without it would be refused for them. */
   readonly ignoreClaims?: boolean;
+  /** Code chose the door of a house not yet begun and the site rule does not accept it: no result names its coordinates (`choicesToTell`). */
+  readonly unnamed?: true;
 }
 
 /** The templates that are no starter, in map order: what the catalogue, the family list and the walks of the house files read. */

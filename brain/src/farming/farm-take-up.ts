@@ -171,7 +171,7 @@ async function tendTakenUp(context: SkillContext, held: LandPlot, farm: FarmPlot
   const plant = carried(await context.runtime.status(), crop) > 0 ? crop : null;
   if (context.signal.aborted) return { status: "stopped" };
   context.progress?.(`tending ${mine ? "my" : "a member's"} ${crop} farm: harvesting what is ripe and replanting`);
-  const made = { madeAt: new Date().toISOString(), standing: true };
+  const made = { madeAt: new Date().toISOString(), standing: true, member: held.member };
   const place = `${water.x} ${water.y} ${water.z}`;
   const told = mine ? `found your ${crop} farm again around ${place}` : `tended ${crop} farm around ${place}, another member's: its farm is not yours to make`;
   return tookGround((await tendPlot(context, farm, crop, plant, made, told)).result);

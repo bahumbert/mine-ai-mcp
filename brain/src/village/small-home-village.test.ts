@@ -218,7 +218,7 @@ test("the agent's read of the signs writes the pending mover's home 21 blocks of
   const village = createVillage(
     { villageBoard: new World([persona.username, "Dirk"]).board, persona, runtime, otherAgents: { names: () => ["Dirk"] }, log: () => {} },
     memory,
-    { rating: () => 70, recordOwnWhisper: () => {}, helped: async () => {}, gifted: async () => {} },
+    { rating: () => 70, recordOwnWhisper: () => {}, helped: async () => {}, gifted: async () => {}, paid: async () => {} },
   )!;
   runtime.seedLand({ home: AYLA_DOOR, owner: persona.username });
   runtime.areas[0] = { ...runtime.areas[0]!, ...plotBox("home", AYLA_DOOR, true) };

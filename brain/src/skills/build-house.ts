@@ -23,7 +23,7 @@ import { claimAsBuilt } from "./claim-sign.ts";
 import { houseDoorChoice, newHouseMaterials, repeatedMaterials, type DoorChoice, withDoorWords } from "./house-materials.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
 import { billFinalCheck, stageRefusal } from "./house-shortfall.ts";
-import { checkNewHouseSite } from "./house-site-checks.ts";
+import { checkNewHouseSite, choicesToTell, ownDoorAway } from "./house-site-checks.ts";
 import { distanceBetween, findPlayer } from "./positions.ts";
 import { houseInPlot, releaseArea } from "./protect-area.ts";
 import type { Cell } from "./structure-audit.ts";
@@ -39,7 +39,7 @@ export const RESUME_RANGE = 6;
 export const BUILD_COMPLETE = "; the build is complete: nothing of it is left to build";
 
 /**
- * Builds a house from a template where the bot stands, facing the requester, with carried blocks only (the
+ * Builds a house from a template near the bot (`siteOf`), facing the requester, with carried blocks only (the
  * model fetches them first with `get_items`); one `build_structure` call per batch. A house left unfinished (a cell
  * refused, the step set aside) is finished at the same site by the next build of the same kind.
  */
@@ -80,51 +80,71 @@ async function buildFromStep(context: SkillContext, step: Extract<Step, { skill:
   // `as` is carried by a resumed house's steps too: without it they would not resume it.
   const again: FirstStepChoices = { ...(resumed === null && { own, materials: repeatedMaterials(step.materials, materials), ...(!own && asker !== undefined && { for: asker }), ...(step.facing !== undefined && { facing: step.facing }), ...(step.ignore_claims === true && { ignoreClaims: true }) }), ...(step.as !== undefined && { as: step.as }) };
   const planAt = (spot: Site) => planTemplate(template, spot, chosen.materials, chosen.shapes, chosen.plainRoles);
-  const sited = await siteOf(context, step, { planAt, own, at: started.at, toward, resumed: resumed?.site, from: snapshot.position });
+  const sited = await siteOf(context, step, { planAt, own, at: started.at, toward, resumed: resumed?.site, snapshot });
   if ("status" in sited) return sited;
-  const { at, placement } = sited;
+  const { at, placement, why } = sited;
+  // Every result of a house that moved off the bot's spot says so: a step repeated from it names the new door.
+  const moved = (result: SkillResult): SkillResult => why === undefined || result.status === "stopped" || result.detail === undefined ? result : noted(result, why);
+  // What the results of a house not yet begun may name (`choicesToTell`); a build begun keeps its place and names it.
+  const told = resumed === null ? await choicesToTell(context, step, { template, door: placement.door, dimension: snapshot.dimension, homed: homed(own, template, step.as) }, again) : again;
   // A site still to level has nothing of the home standing: what stands there now is dug out, never counted as its walls.
-  const home = small === undefined ? null : await smallHomePlanAt(context, template, placement, snapshot, resumed !== null && resumed.prepared !== false, again);
-  if (home !== null && "status" in home) return home;
+  const home = small === undefined ? null : await smallHomePlanAt(context, template, placement, snapshot, resumed !== null && resumed.prepared !== false, told);
+  if (home !== null && "status" in home) return moved(home);
   if (context.signal.aborted) return { status: "stopped" };
   const house = home ?? await houseDoorChoice(context, { step, own, resumed, note: noteUnfinished }, planAt(placement));
   if (context.signal.aborted) return { status: "stopped" }; // a cancel during the door's question wins over any refusal below
   const { plan } = house;
   const site = `${plan.site.door.x},${plan.site.door.y},${plan.site.door.z}`;
   // A resumed house's result says what it resumed (spec D5), its door as it stands now; a stopped result has no detail and stays as it is.
-  const said = (result: SkillResult): SkillResult => resumed === null || result.status === "stopped" || result.detail === undefined ? result : noted(result, resumedClause({ ...resumed, materials: house.plan.materials }, template, step));
+  const said = (result: SkillResult): SkillResult => resumed === null || result.status === "stopped" || result.detail === undefined ? moved(result) : noted(result, resumedClause({ ...resumed, materials: house.plan.materials }, template, step));
   let replaced = "";
   let replacedWhenBuilt = "";
   if (resumed === null) {
     // The status after the walk, when the site of a small home had to be reached first: a way told is from where the bot stands.
-    const fresh = await checkNewHouseSite({ context, step, plan, namedDoor: house.namedDoor, what, site, snapshot: home?.snapshot ?? snapshot, own, homed: homed(own, template, step.as), again, unfinished, toward, ownShortage: home !== null });
-    if ("status" in fresh) return fresh;
+    const fresh = await checkNewHouseSite({ context, step, plan, namedDoor: house.namedDoor, what, site, snapshot: home?.snapshot ?? snapshot, own, homed: homed(own, template, step.as), again: told, unfinished, toward, ownShortage: home !== null });
+    if ("status" in fresh) return moved(fresh);
     ({ replaced, replacedWhenBuilt } = fresh);
   }
   // A small home short of blocks, a new one or a resumed one, says how many, before anything is protected or noted.
-  const short = home === null ? null : smallHomeShort(home, again, site);
-  if (short !== null) return short;
+  const short = home === null ? null : smallHomeShort(home, told, site);
+  if (short !== null) return moved(short);
   // The bill is not scaffolding while the house is built: the walks of the site's leveling used the very blocks it needs
   // (live 2026-10-04: 16 of 36 cobblestone); nor is the scaffold its cells out of reach need, on the walk to the site (live 2026-11-11).
   // The walk keeps the whole bill: where a resumed house goes on is read at the site.
   const whole = home?.bill ?? billFrom(plan, 0);
   if (at !== null) {
-    const failed = await walkToSite(context, { plan, what, at, whole, resumed: resumed !== null, again });
+    const failed = await walkToSite(context, { plan, what, at, whole, resumed: resumed !== null, again: told });
     if (failed !== null) return said(failed);
   }
+  const result = await buildCleared(context, step, { own, asker, resumed, house, home, dimension: snapshot.dimension, replaced, replacedWhenBuilt, again, told, unfinished }).then(said);
+  return result.status === "stopped" ? result : { ...result, site };
+}
+
+/** A house {@link buildFromStep} has cleared to build: its site is good and, when the step named one, reached. */
+interface Cleared extends Pick<SitePlan, "own" | "resumed" | "house" | "replaced" | "replacedWhenBuilt" | "again" | "told"> {
+  /** The player an ordered house is for. */
+  readonly asker: string | undefined;
+  /** A small home's plan: its bill is its own. */
+  readonly home: { readonly bill: readonly MaterialCount[] } | null;
+  readonly dimension: string;
+  readonly unfinished: UnfinishedHouse | null | undefined;
+}
+
+/** A cleared house on its site: the stage it goes on at, what that and the later ones take and whose it is, then {@link buildOnSite}. */
+async function buildCleared(context: SkillContext, step: Extract<Step, { skill: "build" }>, { own, asker, resumed, house, home, dimension, replaced, replacedWhenBuilt, again, told, unfinished }: Cleared): Promise<SkillResult> {
+  const { plan } = house;
   // One read (spec D2): what the house still takes and the stage it goes on at come from this one answer.
   const start = resumed === null ? 0 : await resumeStage(plan, resumed.part, context.runtime);
   if (context.signal.aborted) return { status: "stopped" };
   const remaining = home?.bill ?? billFrom(plan, plan.stages[start]!.first);
   const identity = resumed === null
-    ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: asker }), dimension: snapshot.dimension }
+    ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: asker }), dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
   // The note this house keeps of the one it replaces (one level).
   const previous = resumed === null ? previousOfReplaced(context, plan, identity.dimension, unfinished) : resumed.previous ?? null;
   // Whether this is the house of the pending move: it is then marked, and its claim ends the move.
-  const moving = step.as === undefined && homed(own, template, step.as) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
-  const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, house, start, remaining, replaced, replacedWhenBuilt, identity, again, previous, release }), home === null ? undefined : () => home.bill.map((entry) => entry.item)).then(said);
-  return result.status === "stopped" ? result : { ...result, site };
+  const moving = step.as === undefined && homed(own, plan.template, step.as) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
+  return await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, house, start, remaining, replaced, replacedWhenBuilt, identity, again, told, previous, release }), home === null ? undefined : () => home.bill.map((entry) => entry.item));
 }
 
 /**
@@ -147,27 +167,32 @@ async function resumedOrNew(context: SkillContext, step: Extract<Step, { skill: 
 
 /**
  * Where the house is placed and the door it is walked to: a resumed house's own site; else the step's door or where the
- * bot stands (`from`), unless the village gives the new house its site, judged on the template's own shape (a small
- * home's blocks are chosen at the site). A site the village refuses ends the step.
+ * bot stands, unless the village gives the new house its site, judged on the template's own shape (a small home's blocks
+ * are chosen at the site). A site the village refuses ends the step. An own house that nothing gives a site moves off a
+ * spot too near another's land (`ownDoorAway`): `why` says so.
  */
-async function siteOf(context: SkillContext, step: Extract<Step, { skill: "build" }>, house: { readonly planAt: (site: Site) => HousePlan; readonly own: boolean; readonly at: Position | null; readonly toward: Position | null; readonly resumed: Site | undefined; readonly from: Position }): Promise<{ readonly at: Position | null; readonly placement: Site } | SkillResult> {
-  const { planAt, own, at, toward } = house;
+async function siteOf(context: SkillContext, step: Extract<Step, { skill: "build" }>, house: { readonly planAt: (site: Site) => HousePlan; readonly own: boolean; readonly at: Position | null; readonly toward: Position | null; readonly resumed: Site | undefined; readonly snapshot: BotSnapshot }): Promise<{ readonly at: Position | null; readonly placement: Site; readonly why?: string } | SkillResult> {
+  const { planAt, own, at, toward, snapshot } = house;
   if (house.resumed !== undefined) return { at, placement: house.resumed };
-  const placement = at === null ? chooseSite(house.from, toward, step.facing) : siteAt(at, toward, step.facing);
-  const beside = await villageSite(context, step, { planAt, plan: planAt(placement), own, at });
-  if (beside === null) return { at, placement };
-  return "status" in beside ? beside : { at: beside.door, placement: siteAt(beside.door, toward, step.facing) };
+  const placement = at === null ? chooseSite(snapshot.position, toward, step.facing) : siteAt(at, toward, step.facing);
+  const plan = planAt(placement);
+  const beside = await villageSite(context, step, { planAt, plan, own, at });
+  if (beside !== null) return "status" in beside ? beside : { at: beside.door, placement: siteAt(beside.door, toward, step.facing) };
+  const away = at === null && homed(own, plan.template, step.as) ? await ownDoorAway(context, step, { plan, toward, snapshot }) : null;
+  if (away === null) return { at, placement };
+  return "status" in away ? away : { at: away.door, placement: siteAt(away.door, toward, step.facing), why: away.why };
 }
 
 /** Walks to the site of a house whose door is given, keeping its whole bill (where a resumed house goes on is read at the site); null once there, else how the step ends. */
 async function walkToSite(context: SkillContext, site: { plan: HousePlan; what: string; at: Position; whole: readonly MaterialCount[]; resumed: boolean; again: FirstStepChoices }): Promise<SkillResult | null> {
   const { plan, what, at, whole, resumed, again } = site;
-  context.progress?.(`walking to the site of ${what} at ${placeText(at)}`);
+  const where = again.unnamed === true ? "" : ` at ${placeText(at)}`;
+  context.progress?.(`walking to the site of ${what}${where}`);
   const bill = whole.map((entry) => entry.item);
   const scaffold = await scaffoldReserveBetween(context, plan, { first: 0, last: plan.stages.at(-1)!.last }, bill, resumed);
   const there = await walkKeeping(context, builderStand(plan.site), `Walk to the site of ${what}.`, { items: bill, reserve: [], scaffold }, whole);
   if (context.signal.aborted) return { status: "stopped" };
-  return there.status === "succeeded" ? null : { status: "failed", detail: `could not reach the site of ${what} at ${placeText(at)}: ${there.error ?? there.status}; ${buildAgain(plan, again)} tries again` };
+  return there.status === "succeeded" ? null : { status: "failed", detail: `could not reach the site of ${what}${where}: ${there.error ?? there.status}; ${buildAgain(plan, again)} tries again` };
 }
 
 /**
@@ -247,6 +272,8 @@ interface SitePlan {
   readonly identity: Pick<UnfinishedHouse, "owner" | "dimension">;
   /** A new house's own and materials, carried by every step a refusal of this step tells the model to repeat; a resumed house's carry only its `as`. */
   readonly again: FirstStepChoices;
+  /** `again` as a result carries it when the record no longer keeps this house (`choicesToTell`). */
+  readonly told: FirstStepChoices;
   /** The note this house keeps of the one it replaced (`previousOfReplaced`), or of the resumed note's `previous`. */
   readonly previous: PreviousNote | null;
   /** Gives the bill's blocks back to the scaffold list once no part still places them (`withMaterialsKept`). */
@@ -407,7 +434,8 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   // no part meets terrain, water or loose stone (live 2026-10-01/02).
   if (resumed === null || resumed.prepared === false) {
     // The site's own home plot is the house's land, not a neighbour: levelling inside it is the build's own work.
-    const unprepared = await prepareSite(context, { plan, what, remaining, regionId: protection.area.regionId, plotId: held.plot?.plot.regionId, again }, { giveBack: () => giveBack(context, held), giveUp: () => giveUp(context, held), leaveUnfinished });
+    // With an older note to put back, a failure here leaves no record of this house: its step is told as of one not begun.
+    const unprepared = await prepareSite(context, { plan, what, remaining, regionId: protection.area.regionId, plotId: held.plot?.plot.regionId, again: held.before === null ? again : sitePlan.told },{ giveBack: () => giveBack(context, held), giveUp: () => giveUp(context, held), leaveUnfinished });
     if (unprepared !== null) {
       // The note that stood before is back in the slot when nothing of this house is kept: nothing left the record then.
       const restored = held.standing === 0 && held.before !== null;
@@ -497,7 +525,7 @@ async function buildStages(context: SkillContext, run: StagesRun): Promise<Skill
     if (index > start) run.leave(house.plan.stages[index]!.first);
     if (!(await house.redoorFor(house.plan.stages[index]!))) return { status: "stopped" }; // the door's stage takes the door the bot can have by now (D5)
     // A small home short of blocks now (a spend since the plan) says how many, before the stage reads anything (spec T8).
-    const short = house.shortNow?.() ?? null;
+    const short = house.shortNow?.(again) ?? null;
     if (short !== null) return short;
     const { plan } = house, stage = plan.stages[index]!, bill = billNow();
     // The cells still to place are read once: the bill and the blocks to stand on both come from them, on a fresh status (the routes may have spent scaffold since the last stage).

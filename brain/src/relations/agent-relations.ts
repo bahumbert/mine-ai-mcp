@@ -30,7 +30,8 @@ import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { NO_STOCK, ownChestsLines, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { ownChestFor } from "./partner-chest.ts";
 import { badErrandNote, notObeyingLine, offerGiver, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
-import { expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
+import { askedLater, expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, payRequests, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
+import { LoanPayments } from "./loan-payments.ts";
 import { wordsCarryAnyDistance } from "../words-carry.ts";
 import { type DecisionSeen, reachedBy } from "./checks.ts";
 import { orderTaken, stockGiven } from "./asking-cost.ts";
@@ -78,6 +79,7 @@ export class AgentRelations {
   private readonly handoffs: HandoffRunner;
   /** The gift trades whose stock was charged already (asking-cost.ts `stockGiven`): one charge per trade. */
   private readonly chargedTrades = new Set<string>();
+  private readonly loanPayments: LoanPayments | null;
 
   constructor(private readonly deps: AgentRelationsDeps) {
     const { persona, log } = deps;
@@ -100,6 +102,13 @@ export class AgentRelations {
       freeOf: (asker, snapshot, rows) => this.trades.freeOf(asker, snapshot, rows),
       shares: new LendShares({ persona, board: deps.chestBoard, now: () => this.monotonicNow(), rating: (name) => this.rating(name), memberOf: (name) => deps.memberOf?.(name) === true, tally: () => this.stockKept }),
     });
+    this.loanPayments = deps.chestBoard === undefined ? null : new LoanPayments(persona.username, deps.chestBoard, (owner, items) => void this.paid(owner, items));
+  }
+
+  /** Goods of these items reached me from the partner: my open requests for them are paid (`closePaid`). */
+  paid(partner: string, items: readonly string[]): Promise<void> {
+    return payRequests(this.book, partner, items, () => this.trades.codeClosed(partner, this.now()))
+      .catch((error: unknown) => this.deps.log(`could not close my paid requests to ${partner}: ${String(error)}`));
   }
 
   /** A member fetched items for a need of mine (spec collab-s2b-needs D7): it scores as a request helped. */
@@ -376,6 +385,11 @@ export class AgentRelations {
     if (before === null || !modelAnswerCounts(before, mine.n, mine.answer, this.trades.codeClosedSince(speaker, this.now() - codeWindow))) {
       return void this.deps.log(`my_request ${mine.n} (${mine.answer}) from ${speaker} names no open request, or code answered it or closed another of my requests to them just before: ignored`);
     }
+    // A no answers my last ask of them, one out of their chest too: the board's times are monotonic, so its age is used.
+    const chest = this.deps.chestBoard?.ask(speaker, this.deps.persona.username);
+    if (mine.answer === "refused" && askedLater(before, mine.n, chest && this.now() - (this.monotonicNow() - chest.postedAt))) {
+      return void this.deps.log(`my_request ${mine.n} (refused) from ${speaker}: I asked them for something else since, so their no is not taken for it`);
+    }
     await scoredUpdate(this.book, speaker, (r) => answerRequest(r, mine.n, mine.answer, this.now(), this.book.scoring), this.deps.journal)
       .catch((error: unknown) => this.deps.log(`could not note ${speaker}'s answer to my request: ${String(error)}`));
   }
@@ -499,6 +513,8 @@ export class AgentRelations {
     const now = this.monotonicNow();
     if (!signal.aborted) {
       this.expireOpenRequests();
+      // Before the settle: it ends a loan that is over.
+      this.loanPayments?.look();
       this.chests?.settle().catch((error: unknown) => this.deps.log(`could not act on my chest asks: ${String(error)}`));
     }
     if (signal.aborted || !this.trades.busy()) {

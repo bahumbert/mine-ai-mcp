@@ -9,6 +9,7 @@ import type { LocalizedChat } from "../llm-mind.ts";
 import type { Mind } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { ChestBoard } from "../relations/chest-board.ts";
+import type { Follows } from "../skills/follows.ts";
 import type { TradeBoard } from "../relations/board.ts";
 import type { BotRuntime } from "../runtime-client.ts";
 import type { SpeakerBudget } from "../speaker-budget.ts";
@@ -42,6 +43,8 @@ export interface AgentOptions {
   readonly chestBoard?: ChestBoard;
   /** The village board of this process: offers to live together and the land cards between its bots. Absent: no move is offered or answered. */
   readonly villageBoard?: VillageBoard;
+  /** Who follows whom among the bots of this process, so none follows back its follower. Absent: not checked. */
+  readonly follows?: Follows;
   /** The server's Localized Chat, when the brain is told it runs: talk carries its range, and a call may be shouted. */
   readonly localizedChat?: LocalizedChat;
   readonly log: (line: string) => void;

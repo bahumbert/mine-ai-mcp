@@ -9,6 +9,7 @@ import { heldOwed } from "./held.ts";
 import type { OwedItem } from "./items.ts";
 import type { TradeLedgers } from "./ledgers.ts";
 import type { PayBackPauses } from "./pay-back-pause.ts";
+import { payRequests } from "./requests.ts";
 import { type HeldWindow, heldPayment, isOpen, owedItems } from "./trade.ts";
 import { type ItemCount, MINUTE_MS, type Trade, type TradeEvent, type TradeState } from "./types.ts";
 
@@ -27,6 +28,13 @@ export interface ViewHost {
   find(tradeId: string): Trade | undefined;
   heldWindow(): HeldWindow;
   recordStep(trade: Trade, event: TradeEventName, note?: string): Promise<void>;
+  codeClosed(partner: string, now: number): void;
+}
+
+/** Goods of these items came in from `partner`: my requests they pay are closed, by code. A failed save is logged. */
+export function paidFor(host: ViewHost, partner: string, items: readonly string[]): Promise<void> {
+  return payRequests(host.deps.book, partner, items, () => host.codeClosed(partner, host.deps.wallNow()))
+    .catch((error: unknown) => host.deps.log(`could not close my paid requests to ${partner}: ${String(error)}`));
 }
 
 export function collectViewOf(host: ViewHost): CollectView {
@@ -36,7 +44,8 @@ export function collectViewOf(host: ViewHost): CollectView {
 /** What crediting reads: the book as it stands now and the controller's ledgers. */
 export function creditHostOf(host: ViewHost): CreditHost {
   return { trades: host.deps.book.trades(), settings: host.deps.settings, pending: host.queue.pending, partners: host.partners(), near: host.ledgers.near, earlier: host.ledgers.earlier, collects: host.ledgers.collects, log: host.deps.log,
-    recordReceived: (trade) => host.recordStep(trade, "received"), giveRunning: (id) => giveRunning(host, id), pausedMs: (trade) => host.pauses.pausedMs(trade), collectView: () => collectViewOf(host) };
+    recordReceived: (trade) => host.recordStep(trade, "received"), paid: (partner, items) => paidFor(host, partner, items),
+    giveRunning: (id) => giveRunning(host, id), pausedMs: (trade) => host.pauses.pausedMs(trade), collectView: () => collectViewOf(host) };
 }
 
 /** What of my side the partner already took, per item: the credit of `open`, my trade with them, and the earlier gives still inside the window. */

@@ -1109,7 +1109,9 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // Both sides joined (2026-12-26, plan 2026-12-25-collab-after-trust Task 1): the edge is 10860 (a scan in steps of 1 from 9000 to 12000).
 // The move's build usage clause is 6 characters shorter ("Your own house beside <partner>", 98 -> 92 characters, plan 2026-12-23-collab-s1-move-in-ref 9o, 2026-12-26): the edge moves down 1 token, to 10859 (a scan in steps of 1 from 9000 to 10860, 2026-12-26).
 // The second join of origin/main into the collaboration track (2026-12-26): main's 166 tokens (10538 -> 10704 above) on the track's 10859: the edge is 11025 (a scan in steps of 1 from 9000 to 13000: red up to 11024, green from 11025).
-const DEATH_TRIP_FACTS_EDGE = 11025;
+// The farm line's words on a member's harvest (plan 2026-12-27-collab-live-finds Task 3, 57 characters): the edge is 11042.
+// The build line's "near you" (its Task 5, 7 characters shorter): the edge is 11040; the budget stays.
+const DEATH_TRIP_FACTS_EDGE = 11040;
 
 /** The village parts of the longest work call: an agreed move's room line with every place, and the longest wall list. */
 function moveAndWallWorst() {
@@ -1121,7 +1123,7 @@ function moveAndWallWorst() {
 }
 
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 11025);
+  assert.equal(PROMPT_BUDGET.work, 11042);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst(), ...moveAndWallWorst() };

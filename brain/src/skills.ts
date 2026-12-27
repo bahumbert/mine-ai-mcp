@@ -11,6 +11,7 @@ import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ChestBoard } from "./relations/chest-board.ts";
+import type { Follows } from "./skills/follows.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import { askChest } from "./skills/ask-chest.ts";
 import { askHelp, type HelpHost } from "./village/help.ts";
@@ -158,6 +159,8 @@ export interface SkillContext {
   readonly phase?: (activity: Activity) => void;
   /** When the player who asked for this step last said anything (a `monotonicNow()` reading); unset for her own goals. */
   readonly heardFrom?: () => number;
+  /** Who follows whom among the bots of this brain, one register for all of them; absent: any follow starts. */
+  readonly follows?: Follows | undefined;
   /** The farms it made, as at their last tend; farming near one tends it. */
   readonly farms?: readonly KnownFarm[];
   /** Sampled minutes near a farm since its last tend; absent or null after a restart. */

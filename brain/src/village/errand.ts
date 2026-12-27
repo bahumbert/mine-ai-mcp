@@ -25,7 +25,7 @@ import type { VillageController } from "./controller.ts";
 import { coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
-import { givenOf, helpedText, partGiven, stillOwed, type Need, type NeedEnd } from "./need.ts";
+import { cameSoFar, givenOf, helpedText, partGiven, stillOwed, type Need, type NeedEnd } from "./need.ts";
 
 const MINUTE_MS = 60_000;
 
@@ -60,6 +60,8 @@ export interface NeedPartDeps {
   readonly memory: Pick<AgentMemory, "areas" | "memorize">;
   /** Scores a member that fetched items of a need of this bot (its own relation record). */
   readonly helped?: (partner: string, why: string) => void;
+  /** What a member fetched for a need of this bot pays its requests to that member. */
+  readonly paid?: (partner: string, items: readonly string[]) => void;
 }
 
 /** One bot's side of the needs it posted or took, as the board tells its peer (`controller.ts` passes the calls on). */
@@ -89,6 +91,7 @@ export class NeedPart {
     this.notes.noteCovered(need, why);
     if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
     this.deps.helped?.(need.taker, helpedText(need));
+    this.deps.paid?.(need.taker, cameSoFar(need).map(({ item }) => item));
   }
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */

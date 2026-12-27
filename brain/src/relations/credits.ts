@@ -17,6 +17,8 @@ export interface CreditHost {
   readonly collects: CollectFallback;
   readonly log: (line: string) => void;
   recordReceived(trade: Trade): Promise<void>;
+  /** Goods of these items came from the partner outside any trade: my requests for them are paid. */
+  paid(partner: string, items: readonly string[]): Promise<void>;
   giveRunning(tradeId: string): boolean;
   pausedMs(trade: Trade): number;
   collectView(): CollectView;
@@ -107,6 +109,7 @@ async function creditThese(host: CreditHost, gains: readonly ItemCount[], around
   if (kept !== null) {
     collects.arrivals.explain(kept.items);
     host.log(`trade: ${sideText(kept.items)} picked up while a player talked to me (kept for ${kept.player}), with no trade agreed yet; kept for a trade agreed within ${EARLIER_GIVE_MS / MINUTE_MS} min`);
+    await host.paid(kept.player, kept.items.map(({ item }) => item));
   }
   for (const next of crediting) await host.recordReceived(next);
 }

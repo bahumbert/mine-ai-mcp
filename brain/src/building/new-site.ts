@@ -6,6 +6,7 @@ import { plotBox, plotGap, sameOwner, SMALL_HOME_PLOT_SIDE } from "../../../src/
 import { quotedSignText } from "../../../src/world/protected-regions.ts";
 import { askerWay } from "../asker-words.ts";
 import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
+import { LAVA } from "../farming/site.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { FREE_PLOT_LABEL, homeClearance, homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
 import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlockers, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
@@ -32,7 +33,12 @@ export interface NewSite {
   readonly rule: OwnSiteRule | null;
   /** What the house is built as; a refusal naming a site to build at says it. */
   readonly as?: BuildAs | undefined;
+  /** The planned door's coordinates are not to be named (`FirstStepChoices.unnamed`). */
+  readonly unnamed?: true | undefined;
 }
+
+/** ` (door at x y z)` of the planned house a refusal is about, nothing when its coordinates are not to be named. */
+export const plannedDoorWords = (entry: string, door: Position, unnamed: true | undefined): string => unnamed === true ? "" : ` (${entry} at ${placeText(door)})`;
 
 /** What a new house of the bot's own asks of the door of a site searched for it (spec 2026-12-23-collab-s1c-zone-known D8). */
 export interface OwnSiteRule {
@@ -84,6 +90,55 @@ function noOwnSite(rule: OwnSiteRule, asked: Position, orAsk: string): string {
     : `${head}: ${land.owner}'s lies ${describeWay(asked, land.middle)}; ${orAsk}walk away from it and build there`;
 }
 
+/** Why a home plot here is too near `land`, the way told from `from`; `spot` names `from` where the words are read elsewhere. */
+function tooNearWords(land: NonNullable<ReturnType<typeof landByDoor>>, from: Position, spot = ""): string {
+  return land.on
+    ? `its home plot would overlap ${land.owner}'s land`
+    : `${land.owner}'s land lies ${describeWay(from, land.middle)}${spot}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
+}
+
+/** Whether a liquid fills the cell a door would stand in: water (a water plant or a waterlogged block too) or lava. */
+async function underLiquid(context: SkillContext, door: Position): Promise<boolean> {
+  const [cell] = await context.runtime.cellsAt([door]);
+  return cell!.holdsWater || cell!.name === LAVA;
+}
+
+/**
+ * Whether the results of a new house may name a door code chose: the model copies coordinates it reads into its next
+ * build, and a site it names is refused for no distance (run Z3), so only one the site rule accepts, clear of a liquid.
+ */
+export async function doorMayBeNamed(context: SkillContext, door: Position, rule: OwnSiteRule): Promise<boolean> {
+  return rule.fits(door) && !(await underLiquid(context, door));
+}
+
+/** The door of a new house taken instead of the one it was planned on, and what its results say of it. */
+export interface MovedDoor {
+  readonly door: Position;
+  readonly why: string;
+}
+
+/**
+ * A new house whose site nothing named stands on the planned door (where the bot stands) only when that door keeps the
+ * rule's distance to every known base: a code-chosen door repeated in a refusal reaches the model as coordinates, which
+ * the rule never tests (run Z3). Else the nearest door the rule accepts; the search's refusal when there is none, and
+ * the walk there when its ground is not read, and no coordinates for a door on a sea or lava bed (the search is geometry
+ * only, and the ground read passes through a liquid). Null: the planned door stands.
+ */
+export async function doorAwayFromBases(context: SkillContext, site: NewSite & { readonly rule: OwnSiteRule }): Promise<MovedDoor | SkillResult | null> {
+  const { plan, what, rule } = site;
+  const planned = plan.site.door;
+  const land = landByDoor(nearOthersZone(rule.bases, plotBox("home", planned)), planned);
+  if (land === null) return null;
+  // The planned door is where the bot stands, and the rule has just refused it: it is never named.
+  const refused = (where: string): SkillResult => ({ status: "failed", detail: `the site of ${what} (where you stand) is too close to another's land; ${where}` });
+  const found = clearDoor(site);
+  if (found === null) return refused(noOwnSite(rule, planned, context.requester ? `${askerWay(context.requester)}, or ` : ""));
+  const door = await standingDoor(context.runtime, found);
+  if (door === null) return refused(await namedSite(context, found, site, { entry: "door", from: planned, of: "" }));
+  if (await underLiquid(context, door)) return refused(`the nearest site clear of them and ${ZONE_KEEP_DISTANCE} free blocks from another's land, ${describeWay(planned, door)}, is under a liquid: walk away from ${land.owner}'s land and build there`);
+  return { door, why: `; not built where you stood: ${tooNearWords(land, planned, " of that spot")}` };
+}
+
 /**
  * Why the home hint offers no ready `build` step where the bot stands: the home plot that step would reserve is on
  * another's land or too close to it; empty when it is neither.
@@ -93,10 +148,7 @@ export function noHouseHereWords(areas: readonly ProtectedArea[], self: string, 
   const bases = knownBases(areas.filter((area) => sameDimension(area, dimension)), self);
   const land = landByDoor(nearOthersZone(bases, plotBox("home", door)), door);
   if (land === null) return "";
-  const why = land.on
-    ? `its home plot would overlap ${land.owner}'s land`
-    : `${land.owner}'s land lies ${describeWay(position, land.middle)}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
-  return `; no small home from what you carry where you stand: ${why}; walk away from it to build`;
+  return `; no small home from what you carry where you stand: ${tooNearWords(land, position)}; walk away from it to build`;
 }
 
 /** The nearest door clear of the protected areas and the claims that the site's rule accepts, within its reach. */
@@ -113,6 +165,7 @@ async function namedSite(context: SkillContext, found: Position, { rule, as }: P
   const kept = keepsFromBases(rule);
   const door = kept ? await standingDoor(context.runtime, found) : await groundedDoor(context.runtime, found);
   const far = kept ? ` and ${ZONE_KEEP_DISTANCE} free blocks from another's land` : "";
+  if (door !== null && await underLiquid(context, door)) return `the nearest site clear of them${far}, ${describeWay(way.from, found)}${way.of}, is under a liquid: walk on to dry ground and send build with no coordinates${asClause(as)}`;
   const lead = `the nearest site clear of them${far} has its ${way.entry} ${describeWay(way.from, found)}${way.of}, at `;
   const there = door === null
     ? `x=${found.x} z=${found.z} (height not read): walk there with go_to ${found.x} ${found.z}, then send build without coordinates`
@@ -146,7 +199,7 @@ export async function siteRefusal(context: SkillContext, site: NewSite & { reado
   const houses = { self: context.self, unfinished, untold, places: context.places?.() ?? [], templates: context.templates };
   const blockers = [...describeSiteBlockers(houses, blocked), ...claimed.map(describeClaimBlocker)].join("; ");
   const override = blocked.length === 0 ? ignoreClaimsClause("build here") : "";
-  return { status: "failed", detail: `the site of ${what} (${entry} at ${placeText(plan.site.door)}) overlaps ${blockers}${ownArea ? "" : untracked}; ${where}${override}` };
+  return { status: "failed", detail: `the site of ${what}${plannedDoorWords(entry, plan.site.door, site.unnamed)} overlaps ${blockers}${ownArea ? "" : untracked}; ${where}${override}` };
 }
 
 /**
@@ -173,7 +226,7 @@ export async function homePlotRefusal(context: SkillContext, site: NewSite & { r
     : clashing.label === FREE_PLOT_LABEL
       ? `your free house #${clashing.regionId}: build at least ${homeClearance(clashing, small)} blocks from its door`
       : `your home #${clashing.regionId}: build at least ${homeClearance(clashing, small)} blocks from that door${improve}`;
-  return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}): its home plot would overlap ${overlapping}; ${where}` };
+  return { status: "failed", detail: `the site of ${what}${plannedDoorWords("door", plan.site.door, site.unnamed)}: its home plot would overlap ${overlapping}; ${where}` };
 }
 
 /** A new house replaces the record of an unfinished one: the result says so, and where the old house's area stays protected. */

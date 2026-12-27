@@ -1605,7 +1605,8 @@ test("the answer on her own house is today's text for every other overlap", asyn
   assert.ok(today(await askOverArea([area], [nether]), "yours: leveling would dig it up"));
   // Another player's home plot over the same door: the site named also keeps its distance from that land (collab-s1c D8).
   const toms = await askOverArea([{ ...area, owner: "Tom" }], [place]);
-  assert.equal(toms, `${siteOf(place.house!.door)} (owned by Tom); the nearest site clear of them and 60 free blocks from another's land has its door 81 blocks west of this one's door, at x=-81 y=64 z=2: build there with those coordinates`);
+  // The site rule refuses the standing spot for Tom's land, so the refusal does not name it.
+  assert.equal(toms, `${siteOf(place.house!.door).replace(/ \(door at [^)]*\)/u, "")} (owned by Tom); the nearest site clear of them and 60 free blocks from another's land has its door 81 blocks west of this one's door, at x=-81 y=64 z=2: build there with those coordinates`);
   // Her house's area and another one over the same site.
   const both = await askOverArea([area, { ...area, regionId: 13, label: "Tom's garden", owner: "Tom" }], [place]);
   assert.ok(both.includes("#12 'small medieval house' (yours: leveling would dig it up); protected area #13 'Tom's garden' (owned by Tom)") && both.includes("; the nearest site clear of them"), both);

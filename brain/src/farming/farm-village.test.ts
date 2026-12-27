@@ -98,6 +98,23 @@ test("a planted farm of another member is tended, noted or not, its land joined 
   }
 });
 
+test("what is reaped on another member's farm is said to be that member's, noted or not; a tend that reaped nothing says none of it (runs 13, 14, 17)", async () => {
+  for (const farms of [[], [note(FARM)]]) {
+    for (const [harvest, told] of [
+      [{ harvested: 24, gained: { wheat: 24 } }, /: harvested 24 ripe crops from "Theo"'s farm \(got 24 wheat\): that harvest is "Theo"'s; now /u],
+      [{ harvested: 0 }, /: nothing was ripe; now /u],
+    ] as const) {
+      const runtime = runtimeAt({ x: 9.5, y: 64, z: 0.5 });
+      runtime.areas.push(theoFarm(runtime, FARM));
+      field(runtime, FARM);
+      runtime.tendHarvest = harvest;
+      const result = await farmStep(runtime, [...farms]);
+      assert.match(detail(result), told);
+      assert.equal(detail(result).includes("that harvest is"), harvest.harvested > 0, detail(result));
+    }
+  }
+});
+
 test("a bare farm plot of another member is not offered: the bot's own farm is made, and the other plot is left as it is (Task 7 item 3)", async () => {
   const runtime = runtimeAt({ x: 0.5, y: 64, z: 0.5 });
   const theo = theoFarm(runtime, FARM);

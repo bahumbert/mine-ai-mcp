@@ -29,7 +29,7 @@ function scene(move: Move) {
   const village = createVillage(
     { villageBoard: new World([persona.username, "Bruno"]).board, persona, runtime, otherAgents: { names: () => ["Bruno"] }, log: () => {} },
     memory,
-    { rating: () => 70, recordOwnWhisper: () => {}, helped: async () => {}, gifted: async () => {} },
+    { rating: () => 70, recordOwnWhisper: () => {}, helped: async () => {}, gifted: async () => {}, paid: async () => {} },
   )!;
   const door = { x: move === "the old home is beside the partner" ? 21 : 200, y: 64, z: 2 };
   if (move !== "no move") village.load({ pending: { partner: "Bruno", role: "mover", door, at: new Date().toISOString() }, refusedBy: null });

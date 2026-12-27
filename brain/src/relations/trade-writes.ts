@@ -5,7 +5,7 @@ import { withTrade } from "./record.ts";
 import { type KeptCount, scoreEndedTrade, uncountedGift } from "./trade-score.ts";
 import { giveLate, isOpen, settleTrade } from "./trade.ts";
 import type { RelationEvent, Trade, TradeState } from "./types.ts";
-import { giveRunning, type TradeEventName } from "./views.ts";
+import { giveRunning, paidFor, type TradeEventName } from "./views.ts";
 
 const EVENT_OF_STATE: Record<TradeState, TradeEventName> = { proposed: "proposed", agreed: "agreed", i_gave: "gave", they_gave: "received", done: "done", broken: "broken", cancelled: "cancelled" };
 
@@ -31,6 +31,9 @@ export async function recordTrade(host: HandoffHost, given: Trade, ...events: Tr
   // What of my side was handed over when the trade ended (the credit of gives outside the hand-off and of tosses taken) goes on the ended trade: the line of a held payment says it.
   const credited = ended && given.gaveAt === null ? [...(host.gives.givenOf(given.id) ?? [])].map(([item, count]) => ({ item, count })) : [];
   const trade = credited.length === 0 ? given : giveLate(given, credited, null).trade;
+  // Read before the write: only what this one adds to their side is paid now, not what an earlier one paid.
+  const had = host.find(trade.id)?.received ?? [];
+  const added = trade.received.filter(({ item, count }) => count > (had.find((kept) => kept.item === item)?.count ?? 0)).map(({ item }) => item);
   if (trade.state !== "proposed") host.deps.board?.withdraw(trade.id);
   // An end and its score are one write: a replayed end cannot be scored twice, a crash cannot store the end without its score.
   let note = trade.note;
@@ -41,6 +44,8 @@ export async function recordTrade(host: HandoffHost, given: Trade, ...events: Tr
   } else {
     await host.deps.book.update(trade.partner, (r) => withTrade(r, trade, host.heldWindow()));
   }
+  // What their side brought pays my requests for it: a later no of theirs must find none to refuse.
+  if (events.includes("received")) await paidFor(host, trade.partner, added);
   // The partner's told place, while it is held (task 8b), goes on each row of the trade.
   const place = host.deps.told?.(trade.partner) ?? null;
   for (const event of events) host.deps.journal({ kind: "trade", event, partner: trade.partner, tradeId: trade.id, give: trade.give, get: trade.get, first: trade.first, note: event === "done" ? note : trade.note, ...(place !== null && { place }) });

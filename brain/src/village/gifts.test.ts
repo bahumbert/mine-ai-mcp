@@ -57,13 +57,29 @@ test("a claimed free house is a gift of its builder, scored once, also after a r
   assert.equal(freeHousesOf(lastPlacesNote(again)).scored?.length, 2);
 });
 
-test("a take of what a member stored scores it once each window", () => {
+test("what the taker of my need delivered, all or part, pays my request to it", async () => {
+  for (const given of [4, 2]) {
+    const { world, ayla } = village("Theo");
+    ayla.memory.areas.push(plotRow(61, "home", { x: 21, y: 64, z: 0 }, "Theo", { village: true }));
+    world.board.postNeed({ id: "n1", poster: "Ayla", items: [{ item: "spruce_log", count: 4 }], activity: "woodcutting", to: ["Theo"], bounds: { answerMs: MINUTE, startMs: MINUTE, quietMs: MINUTE } });
+    world.board.whispered("n1", ["Theo"]);
+    world.board.takeNeed("n1", "Theo");
+    world.board.givenNeed("n1", "taker", "spruce_log", 0);
+    world.board.givenNeed("n1", "taker", "spruce_log", given);
+    if (given < 4) world.board.endNeed("n1", "failed");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(ayla.paid, [["Theo", ["spruce_log"]]], `${given} of 4 given`);
+  }
+});
+
+test("a take of what a member stored scores it once each window, and each take pays my request", () => {
   const { world, ayla, members: [theo] } = village("Theo");
   theo!.controller.tellMembers(bread(1));
   ayla.controller.gifts.took(bread(1));
   assert.deepEqual(ayla.gifted, [["Theo", "stored the bread you took from the warehouse"]]);
   ayla.controller.gifts.took(bread(1));
   assert.deepEqual(scorers(ayla), ["Theo"], "twice in the window scores once");
+  assert.deepEqual(ayla.paid, [["Theo", ["bread"]]], "what a member stored and I took pays my request to them");
   theo!.controller.tellMembers(bread(1));
   world.time += 60 * MINUTE - 1;
   ayla.controller.gifts.took(bread(1));
@@ -102,13 +118,14 @@ test("a take spread over two storers scores each; an item nobody stored, and the
 const NEAR_THEO = new Set(["theo"]);
 const nothingAwaited = () => 0;
 
-test("a care is a gift of its carer once, also when its items reach the bag in two pick-ups", () => {
+test("a care is a gift of its carer once, also when its items reach the bag in two pick-ups, and pays my request", () => {
   const { world, ayla } = village("Theo");
   const care = world.board.care;
   care.sending("Theo", "Ayla", "bread", 2)(2);
   assert.deepEqual(care.receive("Ayla", bread(1), NEAR_THEO, nothingAwaited), bread(1));
   assert.deepEqual(care.receive("Ayla", bread(1), NEAR_THEO, nothingAwaited), bread(1));
   assert.deepEqual(ayla.gifted, [["Theo", "gave you bread, which you lacked"]]);
+  assert.deepEqual(ayla.paid, [["Theo", ["bread"]]]);
   care.sending("Theo", "Ayla", "bread", 1)(1);
   care.receive("Ayla", bread(1), NEAR_THEO, nothingAwaited);
   assert.deepEqual(scorers(ayla), ["Theo", "Theo"], "a second care is another gift");
