@@ -9,9 +9,11 @@ import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { ItemCount } from "./types.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
-import { isPlayerOwner, leftToTake, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type ChestReport, type LendNo } from "./chest-board.ts";
-import { askedFor, chestWorkLines, itemsText, neverRead, refusalBecause, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
-import { LoanGrants, RETRY_MS } from "./loan-grants.ts";
+import { AskEnds } from "./ask-ends.ts";
+import { isPlayerOwner, leftToTake, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
+import { chestWorkLines, itemsText, neverRead, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
+import { ChestReports } from "./chest-reports.ts";
+import { LoanGrants } from "./loan-grants.ts";
 import type { LendShares } from "./lend-share.ts";
 import { freeToLend, lendable, namableFor, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
 import type { OwnedBox } from "#src/world/chest-owner.js";
@@ -102,12 +104,6 @@ function answerNote(answer: ChestAnswer, ask: ChestAsk): string {
   return answer.places.length === 0 ? ` (no chest of mine that I know ${opOf(ask) === "put" ? "has room" : `holds ${itemsText(ask.items)}`})` : "";
 }
 
-/** A report not yet taken by the runtime, and when to try it again (0: not tried). */
-interface UnsentReport {
-  readonly report: ChestReport;
-  readonly retryAt: number;
-}
-
 /**
  * A reply of a call that was told it may not lend for the speaker's chest ask (`barred`) takes on no order: an "act" or
  * "later", its request and its errand are dropped (logged). Its words and its trade stand.
@@ -119,9 +115,6 @@ export function barredOnly(decision: ChatDecision, barred: boolean, speaker: str
   const { errand: _errand, ...rest } = decision;
   return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
-
-/** One chest's key: a report of it seen later replaces an unsent one. */
-const reportKey = ({ dimension, position }: ChestReport): string => `${dimension} ${position.x} ${position.y} ${position.z}`;
 
 /**
  * A reply with `lend` (my answer about my chests, spec D4) or `lent` (a player's words on my ask, D10) is an answer about
@@ -139,20 +132,21 @@ export function lendOnly(decision: ChatDecision, speaker: string, log: (line: st
 /** One bot's side of the chest board, as owner and as asker. */
 export class ChestAsks {
   private settling = false;
-  /** The asks whose end (refused, no answer, owner left) this bot has acted on. */
-  private readonly ended = new WeakSet<ChestAsk>();
-  private readonly lateLogged = new WeakSet<ChestAsk>();
   /** As owner: the chests behind the counts the chat call was last shown for an ask. */
   private readonly offers = new WeakMap<ChestAsk, Offered>();
   /** As asker: the grants and revokes of the loans made to me. */
   private readonly grants: LoanGrants;
-  /** As owner: the reports of my chests the runtime has neither taken nor refused, by chest. */
-  private readonly unsent = new Map<string, UnsentReport>();
+  /** As asker: how my asks end. */
+  private readonly ends: AskEnds;
+  /** As owner: the reports of my chests. */
+  private readonly reports: ChestReports;
   /** As asker: the loans whose grant rows could not be read for their line, logged already. */
   private readonly unread = new WeakSet<ChestLoan>();
 
   constructor(private readonly deps: ChestAsksDeps) {
     this.grants = new LoanGrants(deps);
+    this.ends = new AskEnds(deps);
+    this.reports = new ChestReports(deps);
   }
 
   /** As asker: what the running work lacks, by item name. */
@@ -370,71 +364,13 @@ export class ChestAsks {
         const why = opOf(ask) === "put" ? `let you put ${itemsText(ask.items)} in their chest when you asked` : `lent you from their chest when you asked for ${itemsText(ask.items)}`;
         await this.deps.score(ask.owner, "request_helped", why);
       }
-      for (const ask of this.deps.board.asksBy(this.deps.self)) await this.settleAsk(ask);
+      for (const ask of this.deps.board.asksBy(this.deps.self)) await this.ends.settle(ask);
       for (const loan of this.deps.board.loansTo(this.deps.self)) await this.grants.settle(loan);
       for (const loan of this.deps.board.takeLent(this.deps.self, this.deps.now(), this.deps.grantMinutes * MINUTE_MS)) this.chargeLent(loan);
-      await this.sendReports();
+      await this.reports.send();
     } finally {
       this.settling = false;
     }
-  }
-
-  /** As owner: the reports of my chests, each kept until the runtime has taken it or refused it (logged once, then dropped). */
-  private async sendReports(): Promise<void> {
-    const { board, self, now, runtime, log } = this.deps;
-    for (const report of board.takeReports(self)) this.keep(report);
-    for (const [chest, { report, retryAt }] of this.unsent) {
-      const at = now();
-      if (at < retryAt) continue;
-      const what = `${report.by}'s report of my chest at ${chest}`;
-      try {
-        const { status, error } = await runtime.chestAccess({ operation: "report", ...report });
-        if (status !== "succeeded") log(`${what} ${status}: ${error ?? "no reason given"}`);
-        this.unsent.delete(chest);
-      } catch (error) {
-        if (retryAt === 0) log(`could not note ${what}, will try again: ${String(error)}`);
-        this.unsent.set(chest, { report, retryAt: at + RETRY_MS });
-      }
-    }
-  }
-
-  /** Holds `report` until it is sent, unless one of its chest seen later is held: askers hand theirs over after their walk. */
-  private keep(report: ChestReport): void {
-    const chest = reportKey(report);
-    const held = this.unsent.get(chest);
-    if (held !== undefined && held.report.observedAt > report.observedAt) return;
-    this.unsent.set(chest, { report, retryAt: held?.retryAt ?? 0 });
-  }
-
-  /**
-   * The asker's side of one ask: a late answer is logged; a refusal, no answer in time or an owner that left is acted on
-   * once, and only an owner that had read the ask is scored for its silence. The ask stays for a newer one to replace.
-   */
-  private async settleAsk(ask: ChestAsk): Promise<void> {
-    const { board, self, now, log } = this.deps;
-    const what = itemsText(ask.items);
-    const asked = askedFor(ask);
-    const put = opOf(ask) === "put";
-    // Before the return on an ended ask: the look at the deadline runs before a late reply lands.
-    if (ask.late !== undefined && !this.lateLogged.has(ask)) {
-      this.lateLogged.add(ask);
-      log(`${ask.owner} answered ${ask.late} too late: nothing is lent`);
-    }
-    const state = board.state(ask.owner, self, now());
-    if (this.ended.has(ask) || state === null || state === "waiting" || state === "lent") return;
-    this.ended.add(ask);
-    if (state === "left") return log(`${ask.owner} left the game: my ask ${asked} is over`);
-    // A no for want of goods is no offence of the owner's to score, nor is the silence that no lands too late to end.
-    const hadNone = `${ask.owner} had none of ${what} to lend me: not held against them`;
-    if (state === "refused") {
-      if (saysNone(whyRefused(ask))) return log(hadNone);
-      return this.deps.score(ask.owner, "request_refused", put ? `refused to keep ${what} in their chest for you` : `refused to lend you ${what}${refusalBecause(ask)}`);
-    }
-    if (!this.deps.isOnline(ask.owner)) return log(`no answer to my ask ${asked}: ${ask.owner} is not in the game, so it is not held against them`);
-    if (ask.player === true) return log(`no answer to my ask ${asked}: ${ask.owner} is a player, whose silence is not held against them`);
-    if (ask.heard !== true) return log(`${ask.owner} had not read my ask ${asked} in time: no answer is not held against them`);
-    if (ask.noneToLend === true) return log(hadNone);
-    return this.deps.score(ask.owner, "request_ignored", put ? `did not answer when you asked to keep ${what} in their chest` : `did not answer when you asked for ${what} from their chest`);
   }
 
   /**
