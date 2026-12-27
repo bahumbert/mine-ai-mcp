@@ -1,0 +1,76 @@
+template: ../../templates/flat-single-action.yaml
+
+name: hunt-stall-flights
+tags: [regression]
+description: >-
+  A hurt bot with no food and no weapon stands in a bedrock corridor, 3 wide, 3 high, at night. A zombie that cannot move
+  (movement_speed 0, so it cannot follow a flight away) stands between it and a NoAI chicken. collect_mob_drop for one
+  chicken walks toward the chicken, the reflex flees the zombie, the order walks back, and again (run vg6c: 74 flights in
+  one order). The order is returned as [HOSTILE_STALLED] within 10 flights with the bot alive; the zombie is then removed
+  and a navigate of 5 blocks succeeds. On the code before the flight count of hunts (plan 2026-12-27-fix-hurt-no-food
+  Task 3) the order never ends.
+
+world:
+  type: flat
+  time: midnight
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    naturalRegeneration: false
+    keepInventory: true
+    randomTickSpeed: 0
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "kill @e[type=!minecraft:player]"
+  - "fill -45 -60 -2 17 -56 2 air"
+  - "fill -45 -61 -2 17 -61 2 grass_block"
+
+setup:
+  - difficulty normal
+  # Bedrock all round: the bot can neither dig past the zombie nor climb out, and it carries no block to build with.
+  - "fill -45 -61 -2 17 -61 2 bedrock"
+  - "fill -45 -60 -2 17 -58 -2 bedrock"
+  - "fill -45 -60 2 17 -58 2 bedrock"
+  - "fill -45 -60 -1 -45 -58 1 bedrock"
+  - "fill 17 -60 -1 17 -58 1 bedrock"
+
+entities:
+  - { type: zombie, pos: [0.5, -60, 0.5], nbt: '{PersistenceRequired:1b,IsBaby:0b,CanPickUpLoot:0b,attributes:[{id:"minecraft:movement_speed",base:0.0d}]}' }
+  - { type: chicken, pos: [12.5, -60, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b}' }
+
+players:
+  - name: Actor
+    op: true
+    # 12 blocks from the zombie, outside the 8 of contact; behind it the corridor runs 32 blocks, room for a flight to end 16 from the zombie.
+    pos: [-11.5, -60, 0.5]
+    health: 10
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/stall-flights.ts]
+
+params:
+  action: collect_mob_drop
+  input:
+    mob_name: chicken
+    drop_name: chicken
+    count: 1
+  # Drained by the driver (a harness `food:` can overshoot): under 18 with no food, the hurt bot has no recovery source, as
+  # in run vg6c; at 18 or more it could answer the zombie with a healing hide instead of a flight.
+  drain_food: 17
+  # The owner's limit of flights without progress (STALL_EVADES).
+  max_flights: 10
+  # Server ticks for the whole order; an order that has neither ended nor passed the flight limit by then was not exercised.
+  # A stalled order measured 580 to 680 ticks (15 runs at 20 tps, 15 at 10, 2026-12-27): about 6 times the worst.
+  order_ticks: 4000
+  # The successor request after the zombie is gone: a navigate this many blocks toward where it stood.
+  successor_blocks: 5
+
+# 300 game seconds are 6000 ticks: above the drain (under 150), order_ticks and the driver's two settle bounds of 400. No
+# stillTicks: the longest still span measured 45 ticks (the same 30 runs), under the default 520.
+goal:
+  kind: completion
+  who: Actor
+  timeout: 300
