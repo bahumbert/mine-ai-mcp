@@ -26,7 +26,7 @@ import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { NO_STOCK, ownChestsLines, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { ownChestFor } from "./partner-chest.ts";
-import { badErrandNote, nothingOpenLine, notObeyingLine, offerGiver, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
+import { badErrandNote, notObeyingLine, offerGiver, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
 import { wordsCarryAnyDistance } from "../words-carry.ts";
 import { type DecisionSeen, reachedBy } from "./checks.ts";
@@ -36,7 +36,6 @@ import { newRelation, scoredUpdate } from "./record.ts";
 import { drifted, scoringOf } from "./score.ts";
 import { isOpen } from "./trade.ts";
 import { MINUTE_MS, type RelationEvent, type TradeEvent } from "./types.ts";
-import { stillOwedByThem } from "./views.ts";
 
 /** With only a player's window open (no trade), the tick runs this often at most: it only watches for a payment tossed before the deal. */
 const WATCH_LOOK_MS = 2_000;
@@ -178,9 +177,8 @@ export class AgentRelations {
     const shownOffer = offer === undefined ? "" : offerLine(speaker, offer, this.trades.freeOf(speaker, snapshot, stock?.near), awayLine);
     if (shownOffer !== "") this.deps.log(`trade: offer of ${speaker} shown`);
     const chests = ownChestsLines(stock ?? NO_STOCK);
-    const nothing = this.nothingOpenWith(speaker) ? nothingOpenLine(speaker) : "";
     return {
-      block: [this.trades.block(partners, lacks, snapshot), chests, shownOffer, tooFar, refusing, nothing].filter((part) => part !== "").join("\n"),
+      block: [this.trades.block(partners, lacks, snapshot), chests, shownOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
       standing: [this.trades.block([speaker], []), chests].filter((part) => part !== "").join("\n"),
       tradeOn: true, ...(this.swapOpenWith(speaker) && { swapOpen: true as const }), ...(refused !== null && { refuses: true as const, ...(this.tradeOpenWith(speaker) !== null && { tradeOpen: true as const }) }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(offer !== undefined && { seenOfferId: offer.id }),
     };
@@ -254,14 +252,6 @@ export class AgentRelations {
   tradeOpenWith(speaker: string): string | null {
     const { board, persona } = this.deps;
     return this.trades.openWith(speaker)?.id ?? board?.offerFrom(speaker, persona.username)?.id ?? board?.offerFrom(persona.username, speaker)?.id ?? null;
-  }
-
-  /** Whether the speaker is a character of this brain with nothing offered or open between us, no trade it broke and still owes me, and no payment of its I hold: its words alone move no items. */
-  private nothingOpenWith(speaker: string): boolean {
-    if (this.deps.board?.isLocal(speaker) !== true || this.tradeOpenWith(speaker) !== null) return false;
-    const owesMe = this.book.trades().some((t) => same(t.partner, speaker) && stillOwedByThem(t));
-    const holdsMine = this.trades.owed().some((o) => o.held === true && same(o.partner, speaker));
-    return !owesMe && !holdsMine;
   }
 
   /** The open trade with the speaker as it stands now; null with none. */

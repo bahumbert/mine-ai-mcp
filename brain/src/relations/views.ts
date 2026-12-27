@@ -97,7 +97,7 @@ function lastEnded(trades: readonly Trade[], partner: string): Trade | undefined
 }
 
 /** One they broke and have not made good: it is not over between us. */
-export function stillOwedByThem(t: Trade): boolean {
+function stillOwedByThem(t: Trade): boolean {
   return t.state === "broken" && t.brokenBy === "them" && owedItems(t).length > 0;
 }
 

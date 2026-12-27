@@ -17,8 +17,7 @@ import { obeyChance } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
 import { openRequest } from "./requests.ts";
-import { agreeTrade } from "./trade.ts";
-import type { RelationEvent, Trade } from "./types.ts";
+import type { RelationEvent } from "./types.ts";
 
 const OBEY_CURVE = { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100 };
 
@@ -720,37 +719,6 @@ mockedTest("after I decline an offer I cannot pay, the offer is gone and the nex
   await h.relations.trades.onDecision({ action: "decline", give: [], get: [], first: "me" }, "Bruno", broke);
   assert.doesNotMatch(h.relations.chatBlock("Bruno", [], broke).block, /has offered you a trade/u);
   assert.equal(h.relations.chatBlock("Bruno", [], broke).seenOfferId, undefined);
-});
-
-// T3 (plan 2026-12-26-l7-trade-talk): a character of this brain with nothing offered, open or owed is told that words move no items.
-const NOTHING_LINE = /Nothing is offered or open with Bruno: words alone move no items\./u;
-
-mockedTest("the no-items line is said to a character of this brain with nothing between us, never to a player or while a trade, a held payment or a debt stands", async (timers) => {
-  const onBoard = () => {
-    const board = new TradeBoard();
-    const h = relationsRating(timers, 0, [], { board });
-    board.join("Bruno", h.relations.trades);
-    return { board, h, read: (name = "Bruno") => h.relations.chatBlock(name, [], around({ [name]: 2 })).block };
-  };
-  assert.doesNotMatch(onBoard().read("Theo"), /words alone move no items/u, "a player is not on the board");
-  const offered = onBoard();
-  offered.board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "bread", count: 1 }], get: [], first: "me", postedAt: 1 });
-  assert.doesNotMatch(offered.read(), NOTHING_LINE, "Bruno's offer is on the board");
-  const cases: [Partial<Trade> | null, boolean, string][] = [
-    [null, true, "no trade at all"],
-    [{ state: "agreed", endedAt: null }, false, "an agreed trade is open"],
-    [{ state: "broken", brokenBy: "me", received: [{ item: "iron_ingot", count: 5 }] }, false, "I hold their payment"],
-    [{ state: "broken", brokenBy: "them" }, false, "they still owe me 5 iron"],
-    [{ state: "broken", brokenBy: "me" }, true, "nothing came and nothing is owed to me"],
-  ];
-  for (const [over, shown, why] of cases) {
-    const { h, read } = onBoard();
-    if (over !== null) {
-      const trade: Trade = { ...agreeTrade(null, { self: "Ayla", partner: "Bruno", give: IRON_TRADE.give, get: IRON_TRADE.get, first: "them", now: h.time.at }), endedAt: h.time.at, ...over };
-      await h.relations.book.update("Bruno", (r) => withTrade(r, trade));
-    }
-    assert.equal(NOTHING_LINE.test(read()), shown, why);
-  }
 });
 
 mockedTest("the offer line counts what another agreed trade holds back of my cobblestone", async (timers) => {
