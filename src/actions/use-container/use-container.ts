@@ -24,23 +24,23 @@ import {
   type ContainerLayoutAttempt,
 } from "./opened-container.js";
 import { ownerGate, type OwnerGate } from "./container-owner.js";
-import { carriedOf, itemCount, reserveTake, type TakeGrant, type TakeReservation } from "./take-grant.js";
+import { carriedOf, itemCount, reserveFromGrant, type AttemptGrant, type GrantReservation } from "./grant-use.js";
 import type { ClickWaitTiming } from "./window-answer.js";
 import {
+  attemptSentences,
   carriedCounts,
+  countsByTransfer,
   depositedCounts,
-  gotSomething,
   movedByEarlierAttempts,
-  newWithdrawGot,
-  recordWithdrawAttempt,
+  movedSomething,
+  newAttemptCounts,
+  recordAttemptCounts,
   refusalThen,
   settleTransfers,
   type TransferExecution,
-  withdrawnCounts,
-  withdrawSentences,
-  withEarlierGains,
-  type WithdrawGot,
-} from "./withdraw-gain.js";
+  withEarlierMoves,
+  type AttemptCounts,
+} from "./attempt-counts.js";
 import {
   parseUseContainerRequest,
   USE_CONTAINER,
@@ -136,8 +136,8 @@ interface ContainerProgress {
   readonly carriedBefore: ReadonlyMap<string, number>;
   /** What the container held when the request first opened it (null until then): the chest's own share of the change. */
   contentsAtFirstOpening: readonly ContainerContent[] | null;
-  /** Withdraw only: what the ended attempts got, and how they ended. */
-  readonly got: WithdrawGot;
+  /** What the ended attempts moved, and how they ended. */
+  readonly counts: AttemptCounts;
 }
 
 type ContainerObservation = Pick<ContainerUseEvidence, "blockName" | "slotCount" | "contents" | "observedAt">;
@@ -145,7 +145,7 @@ type ContainerObservation = Pick<ContainerUseEvidence, "blockName" | "slotCount"
 async function executeTransferBatch(
   bot: Bot,
   { operation, items }: TransferRequest,
-  { container, itemTypes, before, take }: TransferAttempt,
+  { container, itemTypes, before, grant }: TransferAttempt,
   alreadyMoved: readonly number[],
   signal?: AbortSignal,
 ): Promise<TransferBatchExecution> {
@@ -156,12 +156,12 @@ async function executeTransferBatch(
     const available = operation === "deposit" ? bot.inventory.count(itemType, null) : itemCount(before.contents, item.itemName);
     const attempted = Math.min(available, item.count - alreadyMoved[index]!);
     const attempt =
-      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, take?.kind === "take");
+      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, grant?.kind === "take");
     executions.push({ ...item, available, attempt });
   }
   // A granted take leaves the owner's chest as it lies: a compaction cut short gives the bot the stack in hand, not granted.
   const compaction: TransferBatchExecution["compaction"] =
-    operation === "withdraw" && take === null && container.isCurrent() ? await container.compact(signal) : { kind: "not_attempted" };
+    operation === "withdraw" && grant === null && container.isCurrent() ? await container.compact(signal) : { kind: "not_attempted" };
   // A window the server closed has no compaction result to report.
   return { items: executions, compaction: container.isCurrent() ? compaction : { kind: "not_attempted" } };
 }
@@ -220,7 +220,7 @@ interface TransferAttempt {
   readonly itemTypes: ReadonlyMap<string, number>;
   readonly before: ContainerObservation;
   readonly observeAgain: () => ContainerObservation;
-  readonly take: TakeGrant | null;
+  readonly grant: AttemptGrant | null;
   /** Forget the stored contents when the loaded cell no longer holds a container. */
   readonly forgetIfGone: () => void;
 }
@@ -229,7 +229,7 @@ interface TransferAttempt {
 function refusedRemainder(
   bot: Bot,
   request: TransferRequest,
-  got: WithdrawGot,
+  counts: AttemptCounts,
   before: ContainerObservation,
   refusal: string,
   alreadyMoved: readonly number[],
@@ -239,9 +239,9 @@ function refusedRemainder(
     available: request.operation === "deposit" ? carriedOf(bot, item.itemName) : itemCount(before.contents, item.itemName),
     attempt: { kind: "not_attempted" as const },
   }));
-  const moved = request.operation === "withdraw" ? withdrawnCounts(notAttempted, got.gained) : alreadyMoved;
+  const moved = request.operation === "withdraw" ? countsByTransfer(notAttempted, counts.moved) : alreadyMoved;
   const transfers = settleTransfers(request.operation, notAttempted, moved, (item) => wornSlot(bot, item));
-  const error = refusalThen(refusal, withdrawSentences(got, true));
+  const error = refusalThen(refusal, attemptSentences(counts, true));
   return { status: "partial", error, container: { ...target(bot, request), ...before, transfers } };
 }
 
@@ -251,7 +251,7 @@ function transferOutcome(
   containerEvidence: ContainerUseEvidence,
   transfers: readonly ContainerTransferResult[],
   compaction: TransferBatchExecution["compaction"],
-  got: WithdrawGot,
+  counts: AttemptCounts,
   listsOpening: boolean,
 ): UseContainerResult {
   const batchError =
@@ -260,10 +260,10 @@ function transferOutcome(
       : transfers.every(({ status }) => status === "succeeded")
         ? null
         : useContainerOutcomes.batchIncomplete(transfers);
-  const errors = [...(batchError === null ? [] : [batchError]), ...withdrawSentences(got, listsOpening)];
+  const errors = [...(batchError === null ? [] : [batchError]), ...attemptSentences(counts, listsOpening)];
   if (errors.length === 0) return { status: "succeeded", container: containerEvidence };
   const error = errors.join(" ");
-  return transfers.some(({ transferred }) => transferred > 0) || gotSomething(got)
+  return transfers.some(({ transferred }) => transferred > 0) || movedSomething(counts)
     ? { status: "partial", error, container: containerEvidence }
     : { status: "failed", error, target: transferTarget, container: containerEvidence };
 }
@@ -276,26 +276,26 @@ async function transferResult(
   attempt: TransferAttempt,
   context: ActionContext,
 ): Promise<UseContainerResult> {
-  const { container, before, observeAgain, take } = attempt;
-  const { got } = progress;
+  const { container, before, observeAgain, grant } = attempt;
+  const { counts } = progress;
   const transferTarget = target(bot, request);
   const carriedAtStart = carriedCounts(bot);
   progress.contentsAtFirstOpening ??= before.contents;
   const alreadyMoved = movedByEarlierAttempts(bot, progress, request.operation, request.items, before.contents);
 
-  let reservation: TakeReservation | null = null;
-  if (take !== null) {
-    const reserved = await reserveTake(bot, take, request.items, alreadyMoved, before.blockName, asVec3(request));
+  let reservation: GrantReservation | null = null;
+  if (grant !== null) {
+    const reserved = await reserveFromGrant(bot, grant, request.items, alreadyMoved, before.blockName, asVec3(request));
     if ("refusal" in reserved) {
-      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, request, got, before, reserved.refusal, alreadyMoved);
-      return { status: "failed", error: withEarlierGains(got, reserved.refusal), target: transferTarget };
+      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, request, counts, before, reserved.refusal, alreadyMoved);
+      return { status: "failed", error: withEarlierMoves(counts, reserved.refusal), target: transferTarget };
     }
     reservation = reserved.reservation;
   }
 
   let execution: TransferBatchExecution | undefined;
   let after: ContainerObservation | undefined;
-  let attemptGains: ReadonlyMap<string, number> = new Map();
+  let attemptMoved: ReadonlyMap<string, number> = new Map();
   try {
     execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, context.signal);
     // A withdraw whose window the server closed is not read again: the window's slots are the client's prediction.
@@ -306,12 +306,12 @@ async function transferResult(
     // (a window the server closed is not read, as above).
     if (execution === undefined && container.isCurrent()) observeAgain();
     // A granted attempt (a withdraw's take, a deposit's put) settles its grant; a withdraw also counts what it got.
-    if (request.operation === "withdraw" || take !== null) {
-      attemptGains = await recordWithdrawAttempt(bot, got, {
+    if (request.operation === "withdraw" || grant !== null) {
+      attemptMoved = await recordAttemptCounts(bot, counts, {
         container,
         items: request.items,
         carriedAtStart,
-        take,
+        grant,
         reservation,
         before: before.contents,
         after: after?.contents,
@@ -321,18 +321,18 @@ async function transferResult(
     }
   }
   if (request.operation === "withdraw" && !container.isCurrent()) attempt.forgetIfGone();
-  if (got.unknown !== null) return { status: "failed", error: got.unknown, target: transferTarget };
+  if (counts.unknown !== null) return { status: "failed", error: counts.unknown, target: transferTarget };
 
   // A granted put counts what left the bag, as its grant does: the chest's gain would count another player's add too.
   const moved =
     request.operation === "withdraw"
-      ? withdrawnCounts(execution.items, got.gained)
-      : take?.kind === "put"
-        ? withdrawnCounts(execution.items, attemptGains).map((share, index) => alreadyMoved[index]! + share)
+      ? countsByTransfer(execution.items, counts.moved)
+      : grant?.kind === "put"
+        ? countsByTransfer(execution.items, attemptMoved).map((share, index) => alreadyMoved[index]! + share)
         : depositedCounts(execution.items, before.contents, after.contents, alreadyMoved);
   const transfers = settleTransfers(request.operation, execution.items, moved, (item) => wornSlot(bot, item));
   // `after` is the opening's read when the server closed this attempt's window.
-  return transferOutcome(transferTarget, { ...transferTarget, ...after, transfers }, transfers, execution.compaction, got, after === before);
+  return transferOutcome(transferTarget, { ...transferTarget, ...after, transfers }, transfers, execution.compaction, counts, after === before);
 }
 
 /** Lay the container out in the requested order; the plan is made again from what the container holds now. */
@@ -398,11 +398,11 @@ async function useOpenContainer(
   data: SqlBotData,
   request: UseContainerRequest,
   progress: ContainerProgress,
-  opened: { readonly container: OpenedContainer; readonly block: ContainerBlock; readonly itemTypes: ReadonlyMap<string, number>; readonly take: TakeGrant | null },
+  opened: { readonly container: OpenedContainer; readonly block: ContainerBlock; readonly itemTypes: ReadonlyMap<string, number>; readonly grant: AttemptGrant | null },
   context: ActionContext,
   dependencies: UseContainerDependencies,
 ): Promise<UseContainerResult> {
-  const { container, block, itemTypes, take } = opened;
+  const { container, block, itemTypes, grant } = opened;
   const observeAgain = () => observeContainer(bot, data, container, block, dependencies);
   const before = observeAgain();
   context.signal?.throwIfAborted();
@@ -413,7 +413,7 @@ async function useOpenContainer(
     const now = bot.blockAt(block.position);
     if (now && !isLocationOwnedContainer(familyIndexOf(bot), now.name)) forgetContainerObservation(data, target(bot, request));
   };
-  return await transferResult(bot, request, progress, { container, itemTypes, before, observeAgain, take, forgetIfGone }, context);
+  return await transferResult(bot, request, progress, { container, itemTypes, before, observeAgain, grant, forgetIfGone }, context);
 }
 
 /** One attempt: reach and open the exact container, then do the operation's share of the request still owed. */
@@ -428,9 +428,9 @@ async function attemptContainerUse(
   context.signal?.throwIfAborted();
   const targetValue = target(bot, request);
   // Once a count is unknown, a later attempt takes nothing: it says so at once, without opening.
-  if (progress.got.unknown !== null) return { status: "failed", error: progress.got.unknown, target: targetValue };
+  if (progress.counts.unknown !== null) return { status: "failed", error: progress.counts.unknown, target: targetValue };
   /** A refusal before the window opens, with what earlier attempts of this request got. */
-  const refused = (error: string): UseContainerResult => ({ status: "failed", error: withEarlierGains(progress.got, error), target: targetValue });
+  const refused = (error: string): UseContainerResult => ({ status: "failed", error: withEarlierMoves(progress.counts, error), target: targetValue });
   try {
     const itemTypes = resolveItemTypes(bot, request);
     const position = asVec3(request);
@@ -455,7 +455,7 @@ async function attemptContainerUse(
       return refused(useContainerOutcomes.unsupportedBlock(block.name));
     }
 
-    let take: TakeGrant | null = null;
+    let grant: AttemptGrant | null = null;
     if (request.operation !== "inspect") {
       const gate: OwnerGate = await ownerGate(
         bot,
@@ -466,14 +466,14 @@ async function attemptContainerUse(
         dependencies.now().getTime(),
       );
       if ("refusal" in gate) return refused(gate.refusal);
-      take = gate.take;
+      grant = gate.grant;
     }
 
     const obstruction = chestOpeningObstruction(bot, block.name, position);
     if (obstruction) return refused(obstruction);
     using container = await OpenedContainer.open(bot, block, dependencies.waitTiming, context.signal);
     try {
-      return await useOpenContainer(bot, data, request, progress, { container, block, itemTypes, take }, context, dependencies);
+      return await useOpenContainer(bot, data, request, progress, { container, block, itemTypes, grant }, context, dependencies);
     } finally {
       // Every way out: a window the server closed, or a stack left in hand, has the inventory resent before the next read.
       await container.syncAfterClose();
@@ -505,7 +505,7 @@ export function beginUseContainer(
   const progress: ContainerProgress = {
     carriedBefore: new Map(requestedItemNames(request).map((itemName) => [itemName, carriedOf(bot, itemName)])),
     contentsAtFirstOpening: null,
-    got: newWithdrawGot(),
+    counts: newAttemptCounts(),
   };
   const inventoryBefore = observe ? inventoryCounts(bot) : null;
   observe?.(() => ({ baseline: { inventory: inventoryBefore },

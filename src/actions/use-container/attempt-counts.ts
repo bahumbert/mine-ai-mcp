@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import type { ContainerContent } from "../../bot-data/index.js";
 import { useContainerOutcomes, type ContainerTransferResult, type RequestedContainerItem } from "./contract.js";
 import type { ContainerOperationAttempt, OpenedContainer, WindowClose } from "./opened-container.js";
-import { carriedOf, itemCount, settleTake, type SettledBatch, type TakeGrant, type TakeReservation } from "./take-grant.js";
+import { carriedOf, itemCount, settleGrant, type AttemptGrant, type GrantReservation, type SettledBatch } from "./grant-use.js";
 
 /** One item of a batch as an attempt ran it. */
 export interface TransferExecution extends RequestedContainerItem {
@@ -11,10 +11,10 @@ export interface TransferExecution extends RequestedContainerItem {
   readonly attempt: ContainerOperationAttempt | { readonly kind: "not_attempted" };
 }
 
-/** What a withdraw's ended attempts got; a later attempt's result carries it. */
-export interface WithdrawGot {
-  /** Inventory gain by item, each attempt counted from its own start to its own end. */
-  readonly gained: Map<string, number>;
+/** What a request's ended attempts moved; a later attempt's result carries it. */
+export interface AttemptCounts {
+  /** What a withdraw got by item (inventory gain), each attempt counted from its own start to its own end. */
+  readonly moved: Map<string, number>;
   /** One sentence per item an attempt got beyond its grant. */
   readonly overGrant: string[];
   closedByServer: boolean;
@@ -23,8 +23,8 @@ export interface WithdrawGot {
   unknown: string | null;
 }
 
-export function newWithdrawGot(): WithdrawGot {
-  return { gained: new Map(), overGrant: [], closedByServer: false, unanswered: false, unknown: null };
+export function newAttemptCounts(): AttemptCounts {
+  return { moved: new Map(), overGrant: [], closedByServer: false, unanswered: false, unknown: null };
 }
 
 /** How many of each item the bot carries now, read from the open window's player slots when one is open. */
@@ -35,13 +35,13 @@ export function carriedCounts(bot: Bot): Map<string, number> {
   return new Map([...names].map((name) => [name, carriedOf(bot, name)]));
 }
 
-/** One withdraw attempt as it ends, however it ends. */
-export interface WithdrawAttemptEnd {
+/** One attempt as it ends, however it ends. */
+export interface AttemptEnd {
   readonly container: OpenedContainer;
   readonly items: readonly RequestedContainerItem[];
   readonly carriedAtStart: ReadonlyMap<string, number>;
-  readonly take: TakeGrant | null;
-  readonly reservation: TakeReservation | null;
+  readonly grant: AttemptGrant | null;
+  readonly reservation: GrantReservation | null;
   readonly before: readonly ContainerContent[];
   readonly after: readonly ContainerContent[] | undefined;
   readonly execution: SettledBatch | undefined;
@@ -69,55 +69,55 @@ function overGrantReason({ closedByServer, heldAtClose }: WindowClose): string {
 
 /**
  * Close and resync the window when it needs it, count what the attempt moved from or into the inventory, settle its
- * grant on that count and keep both in `got`. A put's grant is settled on the inventory loss, and that loss is returned:
- * a put adds nothing to `got` (its result is read from the window, `depositedCounts`), but an unknown count or an
- * unanswered click still reaches `got`, as a failed result or the unconfirmed sentence. Returns each item's gain (a put's loss).
+ * grant on that count and keep both in `counts`. A put's grant is settled on the inventory loss, and that loss is returned:
+ * a put adds nothing to `counts` (its result is read from the window, `depositedCounts`), but an unknown count or an
+ * unanswered click still reaches `counts`, as a failed result or the unconfirmed sentence. Returns each item's gain (a put's loss).
  */
-export async function recordWithdrawAttempt(bot: Bot, got: WithdrawGot, end: WithdrawAttemptEnd): Promise<ReadonlyMap<string, number>> {
+export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: AttemptEnd): Promise<ReadonlyMap<string, number>> {
   const closing = await end.container.syncAfterClose();
   const open = end.container.isCurrent();
   // A window still open holds the client's own count; a closed one not resent holds none.
   const unknown = !closing.synced && !open;
-  const put = end.take?.kind === "put";
-  const gains = unknown
+  const put = end.grant?.kind === "put";
+  const moved = unknown
     ? new Map<string, number>()
     : put
       ? lossesSince(bot, end.carriedAtStart, end.items)
       : gainsSince(bot, end.carriedAtStart, end.items, open ? null : closing.heldAtClose);
   const over =
-    end.take !== null && end.reservation !== null
-      ? await settleTake(bot, end.take, end.reservation, {
+    end.grant !== null && end.reservation !== null
+      ? await settleGrant(bot, end.grant, end.reservation, {
           ...end,
-          gains,
+          moved,
           afterClose: !open,
           unconfirmed: !closing.synced,
           unanswered: end.container.clickUnanswered,
         })
       : [];
   if (unknown) {
-    got.unknown = useContainerOutcomes.countUnknown(closing.closedByServer);
-    return gains;
+    counts.unknown = useContainerOutcomes.countUnknown(closing.closedByServer);
+    return moved;
   }
   if (put) {
-    got.unanswered ||= !closing.synced || end.container.clickUnanswered;
-    return gains;
+    counts.unanswered ||= !closing.synced || end.container.clickUnanswered;
+    return moved;
   }
-  for (const [name, gain] of gains) got.gained.set(name, (got.gained.get(name) ?? 0) + gain);
-  got.closedByServer ||= closing.closedByServer;
-  got.unanswered ||= !closing.synced;
+  for (const [name, gain] of moved) counts.moved.set(name, (counts.moved.get(name) ?? 0) + gain);
+  counts.closedByServer ||= closing.closedByServer;
+  counts.unanswered ||= !closing.synced;
   const why = overGrantReason(closing);
-  got.overGrant.push(...over.map(({ itemName, taken, allowed }) => useContainerOutcomes.overGrant(taken, itemName, allowed, end.take!.owner, why)));
-  return gains;
+  counts.overGrant.push(...over.map(({ itemName, taken, allowed }) => useContainerOutcomes.overGrant(taken, itemName, allowed, end.grant!.owner, why)));
+  return moved;
 }
 
-/** Whether the attempts got anything at all. */
-export function gotSomething(got: WithdrawGot): boolean {
-  return [...got.gained.values()].some((count) => count > 0);
+/** Whether the attempts moved anything at all. */
+export function movedSomething(counts: AttemptCounts): boolean {
+  return [...counts.moved.values()].some((count) => count > 0);
 }
 
 /** "64 bread, 3 torch", or "nothing". */
-function gotList(got: WithdrawGot): string {
-  const items = [...got.gained].filter(([, count]) => count > 0).map(([name, count]) => `${count} ${name}`);
+function movedList(counts: AttemptCounts): string {
+  const items = [...counts.moved].filter(([, count]) => count > 0).map(([name, count]) => `${count} ${name}`);
   return items.length > 0 ? items.join(", ") : "nothing";
 }
 
@@ -125,11 +125,11 @@ function gotList(got: WithdrawGot): string {
  * What the result says about how the attempts ended; empty for a withdraw that ended as asked. `listsOpening`: the
  * result's contents are the ones read before the window closed.
  */
-export function withdrawSentences(got: WithdrawGot, listsOpening: boolean): string[] {
+export function attemptSentences(counts: AttemptCounts, listsOpening: boolean): string[] {
   return [
-    ...(got.closedByServer ? [useContainerOutcomes.windowClosed(gotList(got), listsOpening)] : []),
-    ...got.overGrant,
-    ...(got.unanswered ? [useContainerOutcomes.unansweredClick] : []),
+    ...(counts.closedByServer ? [useContainerOutcomes.windowClosed(movedList(counts), listsOpening)] : []),
+    ...counts.overGrant,
+    ...(counts.unanswered ? [useContainerOutcomes.unansweredClick] : []),
   ];
 }
 
@@ -140,9 +140,9 @@ export function refusalThen(refusal: string, sentences: readonly string[]): stri
 }
 
 /** A later attempt's refusal, with what the attempts before it got. */
-export function withEarlierGains(got: WithdrawGot, refusal: string): string {
-  const already = gotSomething(got) ? [useContainerOutcomes.alreadyGot(gotList(got))] : [];
-  return refusalThen(refusal, [...already, ...withdrawSentences(got, false)]);
+export function withEarlierMoves(counts: AttemptCounts, refusal: string): string {
+  const already = movedSomething(counts) ? [useContainerOutcomes.alreadyGot(movedList(counts))] : [];
+  return refusalThen(refusal, [...already, ...attemptSentences(counts, false)]);
 }
 
 /**
@@ -181,9 +181,9 @@ export function depositedCounts(
   return executions.map(({ itemName }, index) => alreadyMoved[index]! + Math.max(0, itemCount(after, itemName) - itemCount(before, itemName)));
 }
 
-/** What each withdraw got in all: the gain by item, shared in order between entries naming one item, the last taking the rest. */
-export function withdrawnCounts(executions: readonly TransferExecution[], gained: ReadonlyMap<string, number>): number[] {
-  const left = new Map(gained);
+/** What each transfer moved in all: the count by item, shared in order between entries naming one item, the last taking the rest. */
+export function countsByTransfer(executions: readonly TransferExecution[], moved: ReadonlyMap<string, number>): number[] {
+  const left = new Map(moved);
   return executions.map(({ itemName, count }, index) => {
     const rest = left.get(itemName) ?? 0;
     const namedAgain = executions.slice(index + 1).some((later) => later.itemName === itemName);

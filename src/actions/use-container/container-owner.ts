@@ -7,13 +7,13 @@ import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
 import { type PlacedHere, type Position3 as CellPosition, containerCells, containersAbove, judgeContainerOwner } from "../../world/chest-owner.js";
 import { plotBoxesAt } from "../../world/protected-regions.js";
 import { useContainerOutcomes, type UseContainerRequest } from "./contract.js";
-import { grantShortfall, type TakeGrant } from "./take-grant.js";
+import { grantShortfall, type AttemptGrant } from "./grant-use.js";
 
 type ContainerBlockAt = NonNullable<ReturnType<Bot["blockAt"]>>;
 type OwnedRequest = Exclude<UseContainerRequest, { readonly operation: "inspect" }>;
 
-/** The gate of one attempt (spec D2): a refusal, or the take grant a withdraw is paid from (null: no other owner). */
-export type OwnerGate = { readonly refusal: string } | { readonly take: TakeGrant | null };
+/** The gate of one attempt (spec D2): a refusal, or the grant a withdraw or a deposit draws on (null: no other owner). */
+export type OwnerGate = { readonly refusal: string } | { readonly grant: AttemptGrant | null };
 
 /**
  * Which of `cells` in `dimension` this bot placed, read from the store once: the judge's answer for them (a set of the
@@ -47,7 +47,7 @@ async function otherOwnerOf(bot: Bot, data: SqlBotData, block: ContainerBlockAt)
 /**
  * The owner gate (spec D2, D11): an organize of another owner's chest is refused. A withdraw from it is paid from that
  * owner's take grant, a deposit into it from that owner's put grant; each grant is reserved and settled per attempt
- * (`take-grant.ts`), and the first attempt is judged whole before the window opens (`firstAttempt`).
+ * (`grant-use.ts`), and the first attempt is judged whole before the window opens (`firstAttempt`).
  */
 export async function ownerGate(
   bot: Bot,
@@ -58,12 +58,12 @@ export async function ownerGate(
   now: number,
 ): Promise<OwnerGate> {
   const owner = await otherOwnerOf(bot, data, block);
-  if (owner === null) return { take: null };
+  if (owner === null) return { grant: null };
   if (request.operation !== "withdraw" && request.operation !== "deposit") {
     return { refusal: useContainerOutcomes.notYoursToPut(block.name, asVec3(request), owner) };
   }
-  const take: TakeGrant = { kind: request.operation === "withdraw" ? "take" : "put", data, owner, now };
-  const short = firstAttempt ? await grantShortfall(bot, take, request.items, { blockName: block.name, position: asVec3(request) }) : null;
+  const grant: AttemptGrant = { kind: request.operation === "withdraw" ? "take" : "put", data, owner, now };
+  const short = firstAttempt ? await grantShortfall(bot, grant, request.items, { blockName: block.name, position: asVec3(request) }) : null;
   if (short !== null) return { refusal: short };
-  return { take };
+  return { grant };
 }
