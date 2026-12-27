@@ -26,6 +26,17 @@ export interface StallFacts {
   readonly limit: "evades" | "ticks" | "wall" | null;
   /** The objective counts work done (kills, blocks, pickups): only the evade count bounds it. */
   readonly evadesOnly?: boolean;
+  /**
+   * Where the separated flights since the last progress ended: the nearest and farthest end of the fled mobs, and who
+   * they were. Null when one evade did not separate or no end distance is known.
+   */
+  readonly ends?: { readonly min: number; readonly max: number; readonly who: readonly { readonly id: number; readonly name: string }[] } | null;
+}
+
+/** One evade's flight as the stall count reads it: whether it separated, and each fled mob's end distance (null: unknown). */
+export interface EvadeFlight {
+  readonly separated: boolean;
+  readonly ends: readonly { readonly id: number; readonly name: string; readonly distance: number | null }[];
 }
 
 interface Tracker {
@@ -39,6 +50,10 @@ interface Tracker {
   progressMs: number;
   evadesOnly: boolean;
   readonly threats: Map<number, string>;
+  /** The end distances of the separated flights since the last progress; null until one is counted. */
+  flights: { min: number; max: number; readonly who: Map<number, string> } | null;
+  /** One evade since the last progress did not separate, or had no distance to count: the ends are not stated. */
+  endsMixed: boolean;
 }
 
 /**
@@ -62,11 +77,15 @@ export class RequestStalls {
     threats: readonly { id: number; name: string }[],
     age: number | null,
     nowMs: number,
+    flight?: EvadeFlight,
   ): StallFacts | null {
     const tracker = this.#read(request, generation, age, nowMs);
     if (!tracker) return null;
     tracker.responses++;
-    if (response === "evade") tracker.evades++;
+    if (response === "evade") {
+      tracker.evades++;
+      recordFlight(tracker, flight);
+    }
     for (const threat of threats) tracker.threats.set(threat.id, threat.name);
     return factsOf(tracker, age, nowMs);
   }
@@ -118,7 +137,8 @@ export class RequestStalls {
     const tracker = sameRequest
       ? known
       : (this.#tracker = { requestId: request.id, action: request.action, best: null, current: null,
-        responses: 0, evades: 0, progressAge: age, progressMs: nowMs, evadesOnly: false, threats: new Map() });
+        responses: 0, evades: 0, progressAge: age, progressMs: nowMs, evadesOnly: false, threats: new Map(),
+        flights: null, endsMixed: false });
     tracker.progressAge ??= age;
     const { objective } = request.evidence;
     if (objective) tracker.evadesOnly = objective.evadesOnly === true;
@@ -131,6 +151,8 @@ export class RequestStalls {
     if (objective) tracker.best = objective.remaining;
     tracker.responses = 0;
     tracker.evades = 0;
+    tracker.flights = null;
+    tracker.endsMixed = false;
     tracker.progressAge = age;
     tracker.progressMs = nowMs;
     return tracker;
@@ -144,6 +166,30 @@ function progressed(tracker: Tracker, evidence: RequestEvidence): boolean {
     || (objective !== undefined && objective !== null && tracker.best !== null && objective.remaining <= tracker.best - objective.tolerance);
 }
 
+/** Count one evade's flight: a separated flight's fled mobs widen the range, any other flight (or an unknown distance) makes it mixed. */
+function recordFlight(tracker: Tracker, flight: EvadeFlight | undefined): void {
+  const ends = flight?.separated ? flight.ends : [];
+  const known = ends.filter((end): end is { id: number; name: string; distance: number } => end.distance !== null);
+  if (known.length === 0 || known.length < ends.length) {
+    tracker.endsMixed = true;
+    return;
+  }
+  const range = tracker.flights ?? { min: Infinity, max: -Infinity, who: new Map<number, string>() };
+  for (const end of known) {
+    range.min = Math.min(range.min, end.distance);
+    range.max = Math.max(range.max, end.distance);
+    range.who.set(end.id, end.name);
+  }
+  tracker.flights = range;
+}
+
+/** The fled mobs' end range since the last progress, or null when one evade did not separate or none was counted. */
+function endsOf(tracker: Tracker): StallFacts["ends"] {
+  if (tracker.endsMixed || tracker.flights === null) return null;
+  const { min, max, who } = tracker.flights;
+  return { min, max, who: [...who].map(([id, name]) => ({ id, name })) };
+}
+
 function factsOf(tracker: Tracker, age: number | null, nowMs: number): StallFacts {
   const ticks = age !== null && tracker.progressAge !== null ? age - tracker.progressAge : null;
   const chained = tracker.responses >= 2;
@@ -155,11 +201,24 @@ function factsOf(tracker: Tracker, age: number | null, nowMs: number): StallFact
   return {
     requestId: tracker.requestId, action: tracker.action, responses: tracker.responses, evades: tracker.evades, ticks,
     threats: [...tracker.threats].map(([id, name]) => ({ id, name })),
-    best: tracker.best, current: tracker.current, limit, evadesOnly: tracker.evadesOnly,
+    best: tracker.best, current: tracker.current, limit, evadesOnly: tracker.evadesOnly, ends: endsOf(tracker),
   };
 }
 
 const blocks = (distance: number | null): string => (distance === null ? "unknown" : distance.toFixed(1));
+
+/** Where the flights ended, when the evade limit returned the request and every flight since progress separated. */
+function flightsSentence(stall: StallFacts): string {
+  const { ends } = stall;
+  if (!ends || ends.who.length === 0 || stall.limit !== "evades") return "";
+  const many = ends.who.length > 1;
+  const nearest = Math.round(ends.min);
+  const farthest = Math.round(ends.max);
+  const range = nearest === farthest ? `${nearest}` : `${nearest} to ${farthest}`;
+  const pronoun = many ? "them" : "it";
+  const names = ends.who.map((mob) => `${mob.name}#${mob.id}`).join(", ");
+  return `${stall.evades} flights from ${names} ended ${range} blocks from ${pronoun}, and the order walked back to ${pronoun} each time; `;
+}
 
 /** What the model reads when the request is returned instead of resumed (explicit MCP wording, spec D5). */
 export function stallReason(stall: StallFacts): string {
@@ -168,5 +227,5 @@ export function stallReason(stall: StallFacts): string {
   // Work done is a count, not a distance: its best and now values say nothing the model can act on.
   const distance = stall.evadesOnly ? "" : ` (best remaining ${blocks(stall.best)}, now ${blocks(stall.current)})`;
   return `${STALLED_CODE} ${stall.responses} hostile responses (${stall.evades} evades) from ${who} over ${over} server ticks without progress on ${stall.action}`
-    + `${distance}; the reflex still protects the body; choose the next action.`;
+    + `${distance}; ${flightsSentence(stall)}the reflex still protects the body; choose the next action.`;
 }

@@ -17,6 +17,7 @@ import { respondToHostileFromBoat } from "./hostile-boat-response.js";
 import { monotonicNow } from "../../utils/index.js";
 import type { RequestSnapshot } from "../../session/request.js";
 import { recordCoverObligations, type CoverCapture } from "./hostile-cover.js";
+import type { EvadeFlight } from "../state/request-stall.js";
 
 interface ResponseStart extends CoverCapture {
   readonly request: RequestSnapshot | null;
@@ -223,6 +224,22 @@ function withSelection(physical: HostileResponseResult, { candidate, settled }: 
   return { ...physical, result: { ...physical.result, selection: { candidate, settled: settled ?? candidate } } };
 }
 
+/** An evade's flight for the stall count: separated, and each fled live mob's end distance from the final reads by id.
+ *  A hide's follow-up evade is the flight; a mob killed during the flight has no end to measure, so it is left out. */
+function evadeFlight(settlement: HostileSettlement): EvadeFlight | undefined {
+  const { physical, evidence } = settlement;
+  const flown = physical?.response === "hide" ? physical.followUp : physical;
+  if (flown?.response !== "evade") return undefined;
+  return {
+    separated: flown.result.kind === "separated",
+    ends: flown.ends.filter((end) => end.basis !== "dead").map((end) => ({
+      id: end.id,
+      name: end.name,
+      distance: evidence.finalDistances.find((read) => read.id === end.id)?.distance ?? null,
+    })),
+  };
+}
+
 /** Record each response once, refusing late work from a life or dimension that has ended. */
 function finalizeHostileResponse(scene: HostileScene, start: ResponseStart, settlement: HostileSettlement): HostileSettlement {
   const { generation, startedAtMs, firstDistances } = start;
@@ -234,7 +251,8 @@ function finalizeHostileResponse(scene: HostileScene, start: ResponseStart, sett
   const continued = continuedRequest(scene, start);
   if (continued) scene.stalls.observe(continued, generation, age, endedAtMs);
   const stall = continued && settlement.kind === "completed" && (settlement.response === "fight" || settlement.response === "evade")
-    ? scene.stalls.recordResponse(continued, generation, settlement.response, settlement.evidence.threats, age, endedAtMs) : null;
+    ? scene.stalls.recordResponse(continued, generation, settlement.response, settlement.evidence.threats, age, endedAtMs,
+      settlement.response === "evade" ? evadeFlight(settlement) : undefined) : null;
   recordCoverObligations(scene, start, settlement);
   return { ...settlement, evidence: { ...settlement.evidence, policyRevision: start.policyRevision }, stall,
     chain: scene.chains.record({ generation, startedAtMs, endedAtMs, settlement,

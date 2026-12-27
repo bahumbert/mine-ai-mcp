@@ -19,7 +19,7 @@ import {
 } from "../../test-support/hostile-fixtures.js";
 
 /** A stationary objective whose physical attempts yield to the real hostile reflex. */
-function stalledJourney(ticksPerSecond: number, exhausted = false, exhaustedAt = STALL_EVADES) {
+function stalledJourney(ticksPerSecond: number, exhausted = false, exhaustedAt = STALL_EVADES, zombie = false) {
   let finishRoute: (() => void) | null = null;
   let attempts = 0;
   let routes = 0;
@@ -32,7 +32,7 @@ function stalledJourney(ticksPerSecond: number, exhausted = false, exhaustedAt =
       ? { status: "stopped", reason: "no path", elapsedMs: 0 }
       : { status: "completed", elapsedMs: 0 };
   }, { clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond, startAge: 1_000 },
-    entities: { 7: hostile("skeleton", 100) }, health: 11 });
+    entities: zombie ? { 7: hostile("skeleton", 100), 9: hostile("zombie", 8) } : { 7: hostile("skeleton", 100) }, health: 11 });
   const input = z.strictObject({});
   const action = defineAction({ name: "navigate", description: "A journey without objective progress",
     inputSchema: input, resultSchema: actionResultSchema({}), parse: (value) => input.parse(value),
@@ -86,6 +86,8 @@ for (const ticksPerSecond of [20, 10]) for (const exhausted of [false, true]) {
     const error = output.result.status === "cancelled" ? output.result.error : "";
     assert.match(error, /\[HOSTILE_STALLED\].*skeleton#7/);
     assert.match(error, new RegExp(`\\(${STALL_EVADES} evades\\)`), "the evade limit, not the tick rule, returned it");
+    if (exhausted) assert.doesNotMatch(error, /flights from/, "an exhausted evade's flight is not a separated one");
+    else assert.match(error, /10 flights from skeleton#7 ended \d+ blocks from it/, "the flights' ends reach the reason");
     assert.ok(output.interruptions?.some((reason) => reason.includes("[HOSTILE_STALLED]") && reason.includes("skeleton#7")));
     assert.equal(output.request?.state.kind, "returned");
     assert.ok(fixture.bot.time.age >= 1_000 && fixture.bot.time.age < 2_680);
@@ -97,6 +99,26 @@ for (const ticksPerSecond of [20, 10]) for (const exhausted of [false, true]) {
     await assertClean();
   });
 }
+
+// A fled mob killed during the flight has no end to state: the flights' range is the live mob's alone, not unknown.
+for (const ticksPerSecond of [20, 10]) test(`a fled mob killed during its flight is left out of the flights' ends (${ticksPerSecond} tps)`, async () => {
+  await using fixture = stalledJourney(ticksPerSecond, false, STALL_EVADES, true);
+  using _clock = fixture.clock.install();
+  const pending = fixture.runner.run(fixture.action, {});
+  await flush();
+  for (let evade = 1; evade <= STALL_EVADES; evade++) {
+    fixture.bot.entities[7]!.position.x = 5;
+    await fixture.clock.advance(50);
+    if (evade === 1) fixture.combat.kill(9);
+    fixture.finishRoute();
+    assert.ok(await until(() => fixture.recorded().length === evade));
+    await flush();
+  }
+  const output = await pending;
+  const error = output.result.status === "cancelled" ? output.result.error : "";
+  assert.match(error, /10 flights from skeleton#7 ended \d+ blocks from it/, "the live mob's flights still state their ends");
+  assert.doesNotMatch(error, /zombie#9 ended/, "a mob dead at the flight's end has no end distance to state");
+});
 
 for (const during of [false, true]) test(during ? "a late finalize after death is ignored"
   : "death clears the stall count", async () => {
@@ -533,6 +555,22 @@ test(`occupied shelter follow-up ${ending} settles once and releases the next na
   assert.equal((await fixture.clock.settle(fixture.runner.run(walkRequest(fixture.navigation, { count: 0 }, "navigate"), {}), 1_000)).result.status, "succeeded");
   assert.ok(fixture.bot.time.age >= 1_000, "construction and follow-up use the server's world age");
   for (const event of ["physicsTick", "time", "entityGone", "death"]) assert.equal(added(event), 0, event);
+});
+
+// The follow-up evade of a refused hide is the flight the stall counts: its ends reach the receipt, not only the hide's.
+test("a hide's follow-up evade that got away states its end in the stall receipt (20 tps)", async () => {
+  await using fixture = occupiedHideJourney(20, "evade");
+  using _clock = fixture.clock.install();
+  const journey = fixture.action;
+  const action = { ...journey, begin: ((request, lifetime, observe) => {
+    observe(() => ({ baseline: null, checkpoint: null, objective: { remaining: 60, tolerance: 1 },
+      completion: { kind: "current", observed: false, owes: "reach the shelter" } }));
+    return journey.begin(request, lifetime, observe);
+  }) as typeof journey.begin };
+  await fixture.clock.settle(fixture.runner.run(action, {}), 15_000);
+  const receipt = encounterReceipts(fixture.data)[0]!;
+  assert.equal(receipt.followUp?.response, "evade", "the hide was refused and its follow-up evaded");
+  assert.notEqual(receipt.stall?.ends ?? null, null, JSON.stringify(receipt.stall));
 });
 
 for (const ticksPerSecond of [20, 10]) for (const exit of ["cancel", "preempt", "late", "stopped"] as const)
