@@ -178,6 +178,8 @@ export interface ChatDecision {
   readonly lend?: "yes" | "no" | "stop";
   /** The answer to the speaker's need; only read when `ChatInput.need` shows it. */
   readonly help?: "yes" | "no";
+  /** Set where the roll turned the speaker's "yes" to a lend or a help into the code's "no" (`refuseAsks`): that no is the code's, not the model's. */
+  readonly refusedByCode?: { readonly lend?: true; readonly help?: true };
   /** The answer to the speaker's village vote; only read when `ChatInput.vote` shows it. */
   readonly vote?: "yes" | "no";
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */

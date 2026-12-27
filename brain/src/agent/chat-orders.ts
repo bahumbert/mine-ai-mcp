@@ -6,7 +6,7 @@ import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import { isGiveTo } from "../relations/handoff.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
-import type { ChestAsk } from "../relations/chest-board.ts";
+import type { ChestAnswer, ChestAsk, LendNo } from "../relations/chest-board.ts";
 import { withoutTrade } from "../relations/chat-trade.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
 import { orderVerdict, refuseAsks, turnedDown } from "../relations/order-refusal.ts";
@@ -137,33 +137,58 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   const { log } = host.options;
   await host.relations?.answered(read, speaker);
   // The chat call was told the roll turned the speaker down, but a reply read some other way (held, left alone) was never sent back for its yes.
-  const open = turnedDown(host.relations, speaker) ? refuseAsks(read) : read;
+  const rolled = turnedDown(host.relations, speaker);
+  const open = rolled ? refuseAsks(read) : read;
+  if (rolled) journalRolledHelp(host, speaker, read);
   const answered = await host.village?.talk.answer(open, speaker, villageSeenOfferId, snapshot) ?? open;
   const errand = answerNeed(host.help, answered.help, need, log);
   if (errand !== null) takeErrand(host, errand);
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
   if (castShownVote(host.help, answered.vote, seenVoteId, speaker, log)) await host.village?.atStatus(snapshot);
-  if (answered.lend !== undefined) await answerChestAsk(host, speaker, answered.lend, chestAsk, snapshot);
+  if (answered.lend !== undefined) {
+    const taken = await answerChestAsk(host, speaker, answered.lend, chestAsk, snapshot);
+    // A row only where the answer is taken: a roll's no has its "rolled" why whatever the board says; `by: model` is a no the model said and the roll did not turn.
+    if (taken?.lend === "no") {
+      const why = rolled ? "rolled" : taken.why;
+      if (why !== undefined) journalNoAsk(host, speaker, "lend", why, read.lend === "no" && read.refusedByCode?.lend !== true ? "model" : "code");
+    }
+  }
   // An ask the call was told it may not lend for has no "lend" field: its no is the code's.
-  host.relations?.chests?.answerBarred(speaker, chestAsk);
+  const barred = host.relations?.chests?.answerBarred(speaker, chestAsk);
+  if (barred?.lend === "no" && barred.why !== undefined) journalNoAsk(host, speaker, "lend", barred.why, "code");
   return answered;
+}
+
+/**
+ * The journal row of a need the roll turned down (spec 2026-12-26-collab-share-and-lend Task 7): a yes the code refused
+ * (`refusedByCode`, set where the yes was turned to a no) is `by: code`; a no the model said is its own (`by: model`).
+ * The chest ask's row is written where its answer is taken (`countAnswers`).
+ */
+function journalRolledHelp(host: HandleHost, speaker: string, read: ChatDecision): void {
+  if (read.help === "yes" || read.help === "no") journalNoAsk(host, speaker, "help", "rolled", read.help === "no" && read.refusedByCode?.help !== true ? "model" : "code");
+}
+
+/** One journal row of an ask that ends no: `why` the roll's, or the code's `LendNo`; `by` the model when it said the no. */
+function journalNoAsk(host: HandleHost, speaker: string, ask: "lend" | "help", why: "rolled" | LendNo, by: "model" | "code"): void {
+  host.options.journal?.({ kind: "ask_refused", speaker, ask, why, by });
 }
 
 /**
  * My answer to a chest ask. A yes is counted again on the world as it is now: what was promised or left the bag during
  * the model call is not lent. With no look around, the yes is not taken. `heard`: the world the chat call saw.
  */
-async function answerChestAsk(host: HandleHost, speaker: string, lend: NonNullable<ChatDecision["lend"]>, ask: ChestAsk | undefined, heard: BotSnapshot): Promise<void> {
+async function answerChestAsk(host: HandleHost, speaker: string, lend: NonNullable<ChatDecision["lend"]>, ask: ChestAsk | undefined, heard: BotSnapshot): Promise<ChestAnswer | undefined> {
   const { runtime, log } = host.options;
   let now = heard;
   if (lend === "yes") {
     try {
       now = await runtime.status();
     } catch (error) {
-      return log(`could not look around before lending, so my yes to ${speaker}'s chest ask is not taken: ${String(error)}`);
+      log(`could not look around before lending, so my yes to ${speaker}'s chest ask is not taken: ${String(error)}`);
+      return undefined;
     }
   }
-  host.relations?.chests?.answer(speaker, lend, ask, now);
+  return host.relations?.chests?.answer(speaker, lend, ask, now);
 }
 
 /**

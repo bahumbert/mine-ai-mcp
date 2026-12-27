@@ -227,37 +227,47 @@ export class ChestAsks {
   }
 
   /** As owner: the reply's `lend`. A yes or a no answers the ask that was shown; a stop takes back the open grant. */
-  answer(speaker: string, lend: NonNullable<ChatDecision["lend"]>, shown: ChestAsk | undefined, snapshot: BotSnapshot): void {
+  answer(speaker: string, lend: NonNullable<ChatDecision["lend"]>, shown: ChestAsk | undefined, snapshot: BotSnapshot): ChestAnswer | undefined {
     const { board, self, log } = this.deps;
     if (lend === "stop") {
       if (board.stop(self, speaker)) log(`took back what I lent ${speaker} from my chests`);
       this.deps.shares?.syncTally();
-      return;
+      return undefined;
     }
-    if (shown === undefined || board.ask(self, speaker) !== shown) return log(`${speaker}'s chest ask is gone: my ${lend} is not taken`);
+    if (shown === undefined || board.ask(self, speaker) !== shown) {
+      log(`${speaker}'s chest ask is gone: my ${lend} is not taken`);
+      return undefined;
+    }
     // With all of it owed or lent the call was offered no yes: its no is for want of goods, not the owner's choice.
     const noneFree = this.offers.get(shown)?.facts.asked?.kept === "all";
-    this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot) : { lend, ...(noneFree && { why: "none-free" as const }) });
+    return this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot) : { lend, ...(noneFree && { why: "none-free" as const }) });
   }
 
   /**
    * As owner: the code's no to an ask the chat call was told it may not lend for, whose reply has no "lend" field. Only once
    * that call was made; nothing for any other ask.
    */
-  answerBarred(speaker: string, shown: ChestAsk | undefined): void {
-    if (shown?.heard !== true) return;
+  answerBarred(speaker: string, shown: ChestAsk | undefined): ChestAnswer | undefined {
+    if (shown?.heard !== true) return undefined;
     const why = this.offers.get(shown)?.facts.barred?.why;
-    if (why === undefined) return;
-    if (this.deps.board.ask(this.deps.self, speaker) !== shown) return this.deps.log(`${speaker}'s chest ask is gone: my no is not taken`);
-    this.give(speaker, shown, { lend: "no", why });
+    if (why === undefined) return undefined;
+    if (this.deps.board.ask(this.deps.self, speaker) !== shown) {
+      this.deps.log(`${speaker}'s chest ask is gone: my no is not taken`);
+      return undefined;
+    }
+    return this.give(speaker, shown, { lend: "no", why });
   }
 
-  /** Puts `answer` on the board and in the tally, unless the ask's time is up. */
-  private give(speaker: string, ask: ChestAsk, answer: ChestAnswer): void {
+  /** Puts `answer` on the board and in the tally, unless the ask's time is up. Returns the answer taken, else undefined. */
+  private give(speaker: string, ask: ChestAsk, answer: ChestAnswer): ChestAnswer | undefined {
     const { board, self, now, log } = this.deps;
-    if (!board.answer(self, speaker, answer, now())) return log(`${speaker}'s chest ask had ended: my ${answer.lend} is not taken`);
+    if (!board.answer(self, speaker, answer, now())) {
+      log(`${speaker}'s chest ask had ended: my ${answer.lend} is not taken`);
+      return undefined;
+    }
     this.deps.shares?.syncTally();
     log(`answered ${speaker}'s chest ask: ${answer.lend}${answerNote(answer, ask)}`);
+    return answer;
   }
 
   /** The yes as things stand now: counted again, never more than the owner was shown. With nothing left, a no that says why. */
