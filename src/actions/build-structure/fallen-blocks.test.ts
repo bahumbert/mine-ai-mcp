@@ -62,9 +62,11 @@ function swapScene(options: StructureWorldOptions = {}, afterDig: () => void | P
 test("on a server at 10 ticks a second the door that came down is hung again", async () => {
   const scene = swapScene({ server: { ticksPerSecond: 10 } });
   hangDoor(scene);
+  const added = listenersAddedSince(scene.bot);
   const result = await scene.build();
   assert.equal(result.status, "succeeded");
   assert.equal(scene.at(UNDER.offset(0, 1, 0)).name, "oak_door");
+  assert.deepEqual([added("blockUpdate"), added("diggingCompleted")], [0, 0]);
 });
 
 test("the wait for what a last dig took down ends within its bound when the server stops", async () => {
@@ -265,11 +267,17 @@ test("a block removed away from the build's own digs is not put back", async () 
 
 test("a call cut by a reflex after the dig puts the door back when the request resumes", async () => {
   const cut = new AbortController();
+  const door = UNDER.offset(0, 1, 0);
+  // Set once the server's answer has taken the door down: the attempt is cut from there.
+  let doorDown: Promise<void>;
   const scene = swapScene({}, async () => {
-    await scene.bot.waitForTicks(4); // the server's answer: the door is gone before the attempt is cut
+    await doorDown;
     if (!cut.signal.aborted) cut.abort(new Error("reflex"));
   });
   hangDoor(scene);
+  doorDown = new Promise((resolve) => scene.bot.on("blockUpdate", (_before, after) => {
+    if (after !== null && after.name === "air" && after.position.equals(door)) resolve();
+  }));
   using _timers = scene.harness.clock.install();
   const attempt = beginBuildStructure(scene.bot, SWAP, scene.physics);
   const context = (signal: AbortSignal) => ({ signal, observeProgress: () => {} });
