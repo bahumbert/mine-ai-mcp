@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bodyDownState, bodyDownWait } from "./body-down.ts";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { BodyDown, bodyDownIfSupervisor, bodyDownState, bodyDownWait } from "./body-down.ts";
 
 const NOW = Date.parse("2026-11-08T10:00:00.000Z");
 const at = (msAhead: number, attempt = 2) => ({ at: new Date(NOW + msAhead).toISOString(), attempt, of: 6 });
+
+test("a lost connection's restart has no `of`: the supervisor's failure keeps its restart, and the body says it waits for the server", () => {
+  const restart = { at: new Date(NOW + 30_000).toISOString(), attempt: 4 };
+  const failure = new McpError(ErrorCode.InternalError, "[RUNTIME_DISCONNECTED] The Minecraft connection was lost.", { code: "RUNTIME_DISCONNECTED", restart });
+  const down = bodyDownIfSupervisor(failure);
+  assert.ok(down instanceof BodyDown);
+  assert.deepEqual(down.restart, restart);
+  assert.equal(bodyDownState(down.restart, NOW), "I lost the server; I join again at 10:00Z (try 4)");
+});
 
 test("a body down with a restart time says when it starts again and which try that is", () => {
   assert.equal(bodyDownState(at(30_000), NOW), "my body is down; it starts again at 10:00Z (try 2 of 6)");
@@ -11,11 +21,13 @@ test("a body down with a restart time says when it starts again and which try th
 
 test("a body whose restart time has passed is starting again; one that gave up is down until the host restarts", () => {
   assert.equal(bodyDownState(at(-1_000), NOW), "my body is starting again");
+  assert.equal(bodyDownState({ at: new Date(NOW - 1_000).toISOString(), attempt: 4 }, NOW), "my body is starting again", "a lost connection past its time");
   assert.equal(bodyDownState(null, NOW), "my body is down until the host restarts");
 });
 
 test("a restart time that is not a date still says the body is down", () => {
   assert.equal(bodyDownState({ at: "soon", attempt: 1, of: 6 }, NOW), "my body is down");
+  assert.equal(bodyDownState({ at: "soon", attempt: 4 }, NOW), "my body is down", "a lost connection with a bad time");
   assert.equal(bodyDownWait(8_000, { at: "soon", attempt: 1, of: 6 }, 100, NOW), 8_000);
 });
 

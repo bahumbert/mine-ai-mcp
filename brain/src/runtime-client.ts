@@ -11,7 +11,7 @@ import { FightHistory, type FightRecord } from "./fight-record.ts";
 import { untilHostStarts, type FirstContact } from "./first-contact.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
-import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
+import { isLostSession, isStartingRefusal, LOST_RUNTIME_CODE, restartedError } from "./runtime-errors.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { foregroundState } from "./runtime-foreground.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
@@ -576,7 +576,7 @@ export class McpBotRuntime implements BotRuntime {
     const text = Array.isArray(reply.content) ? reply.content.map((part) => ("text" in part ? String(part.text) : "")).join(" ") : "";
     if (text.includes(STOPPED_MARK)) throw new BodyStopped(text);
     const failure = new Error(`[MCP_CALL_FAILED] ${name}: ${text || "no structured response"}`);
-    if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]/u.test(text)) throw new LostSession(failure);
+    if (LOST_RUNTIME_CODE.test(text)) throw new LostSession(failure);
     throw failure;
   }
 }
