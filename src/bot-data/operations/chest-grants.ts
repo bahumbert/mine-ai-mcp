@@ -63,11 +63,11 @@ const setGrantOp = defineBotDataOperation<SetGrantArgs, number[]>("chest-grant-s
   ));
 });
 
-/** End every grant of one owner for this bot, whatever the operation. */
-const revokeGrantsOp = defineBotDataOperation<{ readonly botId: string; readonly owner: string }, void>(
+/** End every grant of one owner for this bot: of `operation` only, or both when null. */
+const revokeGrantsOp = defineBotDataOperation<{ readonly botId: string; readonly owner: string; readonly operation: ChestGrantOperation | null }, void>(
   "chest-grant-revoke",
   (database, args) => {
-    database.prepare("DELETE FROM chest_grants WHERE bot_id = ? AND owner = ?").run(args.botId, args.owner);
+    database.prepare("DELETE FROM chest_grants WHERE bot_id = ? AND owner = ? AND operation = COALESCE(?, operation)").run(args.botId, args.owner, args.operation);
   },
 );
 
@@ -160,9 +160,9 @@ export async function setGrant(
   return data.run(setGrantOp, { botId, owner: normalizeOwner(owner), operation, items, expiresAt: isoTime(expiresAt) });
 }
 
-/** End every grant this bot holds from `owner`. */
-export async function revokeGrants(data: SqlBotData, botId: string, owner: string): Promise<void> {
-  return data.run(revokeGrantsOp, { botId, owner: normalizeOwner(owner) });
+/** End the grants this bot holds from `owner`: those of `operation` only, or every one without it. */
+export async function revokeGrants(data: SqlBotData, botId: string, owner: string, operation?: ChestGrantOperation): Promise<void> {
+  return data.run(revokeGrantsOp, { botId, owner: normalizeOwner(owner), operation: operation ?? null });
 }
 
 /** Take `items` from the open grant of `owner` for `operation`, all or nothing; `now` is epoch ms. */

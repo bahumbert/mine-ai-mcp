@@ -5,6 +5,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { BoardOffer } from "./board.ts";
 import { DEFAULT_STACK, stackSizeOf } from "./item-ids.ts";
 import { carriedOf, type OwedItem } from "./items.ts";
+import type { LentItem } from "./lent-stock.ts";
 import { storedOf } from "./own-chests.ts";
 import { isOpen } from "./trade.ts";
 import { reachOf } from "./trading.ts";
@@ -43,6 +44,8 @@ export interface CheckInput {
   readonly offered?: readonly OwedItem[];
   /** What my own near chests hold (`readOwnStock`): it can be promised, I fetch it before I hand over. */
   readonly stored?: readonly HeldStock[];
+  /** What my open loans still let their borrowers take from those chests, per borrower: no deal counts it. */
+  readonly lent?: readonly LentItem[];
 }
 
 /** What other trades I already promised and have not handed over, per item. */
@@ -52,13 +55,13 @@ function promisedOf(trades: readonly Trade[], item: string, except: string | und
 }
 
 /** Of the entries of an item, those of every partner but the speaker: a count and whose they are. */
-function othersOf(entries: readonly OwedItem[], item: string, speaker: string): { readonly count: number; readonly partners: string } {
+function othersOf(entries: readonly LentItem[], item: string, speaker: string): { readonly count: number; readonly partners: string } {
   const kept = entries.filter((h) => h.item === item && h.partner.toLowerCase() !== speaker.toLowerCase());
   return { count: kept.reduce((sum, h) => sum + h.count, 0), partners: [...new Set(kept.map((h) => h.partner))].join(", ") };
 }
 
 /** The inputs that say what I hold of an item for a deal with the speaker: the check's own, and the offer line's. */
-export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered" | "stored"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
+export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered" | "stored" | "lent"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
 
 /** My open trade with the speaker when it is a proposal I made that they have not answered: an accept or a propose replaces it. */
 export function answeredWith(trades: readonly Trade[], speaker: string): Trade | undefined {
@@ -68,24 +71,26 @@ export function answeredWith(trades: readonly Trade[], speaker: string): Trade |
 
 /**
  * What I hold of one item for a deal with the speaker. `free` is what I may hand over now: carried, plus what the partner
- * took outside a hand-off and what my own near chests hold (`stored`), less what other trades promised, held payments and
- * what I offered a player; the one count of the decision check and of the offer line (`offerLine`), so the two never
- * disagree. `carried` includes `given`: what the partner took outside a hand-off.
+ * took outside a hand-off and what my own near chests hold (`stored`), less what other trades promised, held payments,
+ * what I offered a player and what I lent out of those chests; the one count of the decision check, of the offer line
+ * (`offerLine`) and of what a chest ask may be lent, so they never disagree. `carried` includes `given`: what the partner
+ * took outside a hand-off.
  */
-export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly stored: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly offered: { readonly count: number; readonly partners: string }; readonly free: number } {
+export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly stored: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly offered: { readonly count: number; readonly partners: string }; readonly lent: { readonly count: number; readonly partners: string }; readonly free: number } {
   const given = i.givenOutside?.get(item) ?? 0;
   const carried = carriedOf(i.snapshot.inventory, item) + given;
   const stored = storedOf(i.stored ?? [], item);
   const promised = promisedOf(i.trades, item, answered?.id);
   const held = othersOf(i.held ?? [], item, i.speaker);
   const offered = othersOf(i.offered ?? [], item, i.speaker);
-  return { carried, given, stored, promised, held, offered, free: carried + stored - promised - held.count - offered.count };
+  const lent = othersOf(i.lent ?? [], item, "");
+  return { carried, given, stored, promised, held, offered, lent, free: carried + stored - promised - held.count - offered.count - lent.count };
 }
 
 /** Why `give` is more than what is free for the speaker, in the words the model reads; null when every item of it is free. */
 export function sideShortfall(i: HoldsInput, give: readonly ItemCount[], answered: Trade | undefined, accepting: boolean): string | null {
   for (const { item, count } of give) {
-    const { carried, stored, promised, held, offered, free } = holdsOf(i, item, answered);
+    const { carried, stored, promised, held, offered, lent, free } = holdsOf(i, item, answered);
     if (free < count) {
       // An accept cannot change the offer's terms, so the model is told what it may propose instead (a counter-offer).
       const hint = accepting && free > 0 ? `: you may propose ${free} instead` : "";
@@ -93,7 +98,8 @@ export function sideShortfall(i: HoldsInput, give: readonly ItemCount[], answere
       const heldPart = held.count > 0 ? `, ${held.count} of them ${held.partners} handed over for a trade that ended, not given back` : "";
       const storedPart = stored > 0 ? ` and have ${stored} in your own chests near` : "";
       const offeredPart = offered.count > 0 ? `, ${offered.count} of them offered to ${offered.partners} and not answered yet` : "";
-      return `you carry ${carried} ${item}${storedPart}${promisedPart}${heldPart}${offeredPart}, not ${count}${hint}`;
+      const lentPart = lent.count > 0 ? `, ${lent.count} of them lent from your chest to ${lent.partners}` : "";
+      return `you carry ${carried} ${item}${storedPart}${promisedPart}${heldPart}${offeredPart}${lentPart}, not ${count}${hint}`;
     }
   }
   return null;

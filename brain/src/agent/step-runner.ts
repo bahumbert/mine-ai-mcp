@@ -269,7 +269,10 @@ export class StepRunner {
     if (notice !== null) return { status: "done", detail: notice, told: true };
     // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
     const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-    return errandStep(this.host, work, step, () => this.runWithHint(work, step, context, held));
+    const run = () => errandStep(this.host, work, step, () => this.runWithHint(work, step, context, held));
+    const { relations } = this.host;
+    if (step.skill !== "give_item" || relations === null || work.objective.handoff !== undefined) return run();
+    return relations.stepGive(step.player, step.item, step.count, !isHandOver(work.objective, step), run);
   }
 
   /** A step that threw failed. What it brought before that is in the bag: read now, so it is told apart from stock as after any step. */
@@ -376,21 +379,17 @@ export class StepRunner {
   }
 
   /**
-   * A step's give, as the order's answer and the trade see it: a give to the requester, or a store into the warehouse on
-   * their order, that the consent check refused (`stockRefused`) or that went through (`handed`), and a give of an
-   * objective but the trade's own hand-off and an errand's hand-over (`errand.ts`) counts for the trade with that player
-   * (B1). Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
+   * A step's give, as the order's answer sees it: a give to the requester, or a store into the warehouse on their order,
+   * that the consent check refused (`stockRefused`) or that went through (`handed`). What it pays of a trade is counted as
+   * the give runs (`answerOrRun`): only what the partner took; a toss left at their feet is not a give (s1d, F6).
    */
-  private noteGives(work: Work, step: Step, outcome: StepRecord["outcome"], detail: string, result: SkillResult): void {
+  private noteGives(work: Work, step: Step, detail: string, result: SkillResult): void {
     const { requester } = work.objective;
     const stored = step.skill === "store_items" && step.to === "warehouse";
     if (requester !== null && (stored || (step.skill === "give_item" && same(step.player, requester)))) {
       if (isStockRefusal(detail)) work.stockRefused = true;
       if (result.status === "done" && (stored || (result.taken ?? 0) > 0)) work.handed = true;
     }
-    if (step.skill !== "give_item" || outcome !== "done" || work.objective.handoff !== undefined || isHandOver(work.objective, step)) return;
-    const taken = result.status === "done" ? result.taken ?? step.count : 0;
-    if (taken > 0) this.host.relations?.gaveOutside(step.player, step.item, taken);
   }
 
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
@@ -541,7 +540,7 @@ export class StepRunner {
     if (record.outcome === "done" && !told && record.partly !== true) this.host.failedSteps.succeeded(stepKey(decision.step));
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.hint !== undefined && { hint: record.hint }), ...(record.partly === true && { partly: true }), ...(record.goesOn !== undefined && { goesOn: record.goesOn }), ms, activity, times, purpose, ...(record.told === true && { told: true as const }), ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
-    this.noteGives(work, decision.step, record.outcome, record.detail, result);
+    this.noteGives(work, decision.step, record.detail, result);
     trimSteps(work);
     options.log(`  -> ${record.outcome}: ${stepDetailWithHint(record)}`);
     memory.unfinishedSaver.request();

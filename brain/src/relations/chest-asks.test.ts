@@ -17,7 +17,7 @@ function ownerOf() {
   const runtime = new FakeRuntime();
   const logs: string[] = [];
   const time = { at: 1_000_000 };
-  const chests = new ChestAsks({ self: "Theo", board: chestBoard, runtime, grantMinutes: 10, now: () => time.at, isOnline: () => true, score: async () => {}, log: (line) => logs.push(line) });
+  const chests = new ChestAsks({ self: "Theo", board: chestBoard, runtime, grantMinutes: 10, now: () => time.at, isOnline: () => true, score: async () => {}, log: (line) => logs.push(line), freeOf: () => () => ({ free: Infinity }) });
   const lentOpen = async () => (await chests.shown("Ayla", runtime.snapshot)).facts?.lentOpen?.list;
   return { chestBoard, runtime, logs, time, chests, lentOpen };
 }

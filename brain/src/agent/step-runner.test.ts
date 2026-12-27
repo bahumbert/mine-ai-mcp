@@ -4,6 +4,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.ts";
 import { describeStep, stepSchema, type Step } from "../actions.ts";
+import { TradeBoard } from "../relations/board.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import type { AgentOptions } from "../agent.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
@@ -1280,7 +1281,7 @@ const MIN = 60_000;
 const LOG = "spruce_log";
 
 /** Theo's errand for Ayla's need of `count` spruce_log, taken, on a real board on a manual clock; Theo carries `carried` of them. */
-function errandOf(count: number, carried: number) {
+function errandOf(count: number, carried: number, trades?: TradeBoard) {
   const clock = createFakeClock({ mode: "manual", startMs: 1_000_000 });
   const runtime = new FakeRuntime();
   runtime.walkOnNavigate = true;
@@ -1299,13 +1300,16 @@ function errandOf(count: number, carried: number) {
   };
   const relations = new AgentRelations({
     persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
-    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false,
+    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, ...(trades !== undefined && { board: trades }),
   });
   const tradeGives: [string, string, number][] = [];
-  relations.gaveOutside = (player, item, given) => { tradeGives.push([player, item, given]); };
+  // Without a trade board the gives are only heard; with one they count in the book, as in the game.
+  const counted = relations.gaveOutside.bind(relations);
+  relations.gaveOutside = (...give) => { if (give[2] > 0) tradeGives.push([give[0], give[1], give[2]]); if (trades !== undefined) counted(...give); };
   const stop = new AbortController();
   const { runner } = stepRunnerFor(runtime, testPersona({ username: "Theo" }), undefined, undefined, { help, relations, runSignal: () => stop.signal });
-  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Ayla", items } });
+  // With a trade board the step is one of its own goal, not of the errand.
+  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", ...(trades === undefined && { needErrand: { needId: "n1", poster: "Ayla", items } }) });
   const send = async (step: Step) => {
     const snapshot = await runtime.status();
     const run = await runner.runChosenStep(work, decision(step), snapshot);
@@ -1352,6 +1356,31 @@ test("an errand's hand-over of the very item an agreed trade has me give its pos
   assert.equal(e.need(), null, "delivered");
   assert.deepEqual([e.relations.book.trades()[0]?.state, e.relations.book.trades()[0]?.gaveSome], ["agreed", []]);
   assert.deepEqual(e.tradeGives, []);
+});
+
+test("a give of its own to the partner counts once: the partner's record, seen while the give runs, is not counted beside it", async () => {
+  const trades = new TradeBoard();
+  const e = errandOf(4, 30, trades);
+  await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
+    id: "Theo-Ayla-1", partner: "Ayla", give: [{ item: LOG, count: 27 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
+    createdAt: new Date().getTime(), agreedAt: new Date().getTime(), receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
+  }] }));
+  trades.isLocal = () => true;
+  let shown: readonly { item: string; count: number }[] = [];
+  trades.receivedBy = () => shown;
+  const stillOwed = () => e.relations.trades.owed().find((owed) => owed.item === LOG)?.count;
+  e.toss(12, 12);
+  e.onGive(async () => {
+    // Ayla has the logs, and her record says so, before the give answers.
+    shown = [{ item: LOG, count: 12 }];
+    await e.relations.trades.tick(e.runtime.snapshot, new Set(), new AbortController().signal);
+  });
+
+  await e.send(give(12));
+  await e.relations.trades.settled();
+
+  const [trade] = e.relations.book.trades();
+  assert.deepEqual([trade?.state, stillOwed()], ["agreed", 15], trade?.note);
 });
 
 test("a second give adds to the first, and the one that completes the need ends it delivered", async () => {

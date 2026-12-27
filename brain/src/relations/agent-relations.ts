@@ -11,7 +11,8 @@ import { lineFactsOf } from "../model-lanes.ts";
 import { alwaysObeys } from "../order-consent.ts";
 import type { BotSnapshot, HurtBy, Position } from "../runtime-client.ts";
 import type { CombatEvent } from "../runtime-events.ts";
-import type { SkillContext } from "../skills.ts";
+import type { SkillContext, SkillResult } from "../skills.ts";
+import { stepGiveKey } from "./partner-record.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { answerAsk } from "./ask-all.ts";
 import type { BoardAsk, BoardOffer } from "./board.ts";
@@ -85,7 +86,7 @@ export class AgentRelations {
       self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => this.now(),
       takeHandoff: deps.takeHandoff, journal: deps.journal, log, anyDistance: (name) => this.reachesAnyDistance(name), told: (name) => this.toldPlaceOf(name), ...(deps.board !== undefined && { board: deps.board }),
       ...(deps.villageBoard !== undefined && { needs: needReceipts(deps.villageBoard, persona.username) }),
-      ownChest: (from) => ownChestFor(deps.runtime, persona.username, from),
+      ownChest: (from) => ownChestFor(deps.runtime, persona.username, from), lentOut: (rows) => this.chests?.outOnLoan(rows) ?? [],
     });
     this.handoffs = new HandoffRunner({ trades: this.trades, persona, log, stockGiven: (...of) => void this.stockGiven(...of), ...(deps.board !== undefined && { board: deps.board }), ...(deps.clock !== undefined && { clock: deps.clock }) });
     this.recordOwnWhisper = deps.recordOwnWhisper;
@@ -93,6 +94,7 @@ export class AgentRelations {
       self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes,
       now: () => this.monotonicNow(), isOnline: deps.isOnline, log, lacks: deps.lacks,
       score: (partner, kind, why) => this.noteEvent(partner, kind, why),
+      freeOf: (asker, snapshot, rows) => this.trades.freeOf(asker, snapshot, rows),
     });
   }
 
@@ -442,9 +444,27 @@ export class AgentRelations {
     }
   }
 
-  /** A `give_item` step ended done outside a hand-off: it counts toward my side of the open trade with that player. */
-  gaveOutside(player: string, item: string, count: number): void {
-    void this.trades.gaveOutside(player, item, count).catch((error: unknown) => this.deps.log(`could not count a give to ${player} in the trade: ${String(error)}`));
+  /**
+   * Runs a `give_item` step outside a hand-off. What the player took counts toward my side of the open trade with them
+   * (`counts` false: an errand's hand-over, which pays its need instead). Until it is counted, their record is not
+   * counted beside it, as while a hand-off's give runs.
+   */
+  async stepGive(player: string, item: string, count: number, counts: boolean, run: () => Promise<SkillResult>): Promise<SkillResult> {
+    const key = stepGiveKey(player);
+    this.trades.giveRunning(key, true);
+    let taken = 0;
+    try {
+      const result = await run();
+      if (counts && result.status === "done") taken = result.taken ?? count;
+      return result;
+    } finally {
+      this.gaveOutside(player, item, taken, () => this.trades.giveRunning(key, false));
+    }
+  }
+
+  /** What a player took of a give outside a hand-off counts toward my side of the open trade with them; `counted` then runs. */
+  gaveOutside(player: string, item: string, count: number, counted?: () => void): void {
+    void this.trades.gaveOutside(player, item, count, counted).catch((error: unknown) => this.deps.log(`could not count a give to ${player} in the trade: ${String(error)}`));
   }
 
   /** What the conversation controller asks of the records. */

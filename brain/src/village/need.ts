@@ -46,6 +46,8 @@ export interface Need extends NeedDraft {
   readonly received: readonly ItemCount[];
   readonly holding: boolean;
   readonly heldSince: number | null;
+  /** The item a hand-over of the taker's errand is giving right now (`errand.ts`); absent between gives. */
+  readonly handing?: string;
 }
 
 /** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no

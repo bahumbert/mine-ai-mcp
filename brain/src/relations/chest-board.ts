@@ -13,7 +13,12 @@ export interface ChestPlace extends Position {
 }
 
 /** The owner's answer: yes lends the chest at the places it names, no refuses. */
-export type ChestAnswer = { readonly lend: "yes"; readonly places: readonly ChestPlace[] } | { readonly lend: "no" };
+export type ChestAnswer = {
+  readonly lend: "yes";
+  readonly places: readonly ChestPlace[];
+  /** What the yes lends where that is less than asked: the rest is owed elsewhere. Absent: all that was asked. */
+  readonly items?: readonly ItemCount[];
+} | { readonly lend: "no" };
 
 /** An ask of `asker` to `owner` for items out of the owner's chest, with what the asker said to the owner. */
 export interface ChestAsk {
@@ -39,13 +44,15 @@ export interface ChestLoan {
   readonly lentAt: number;
   /** The owner said stop: the asker revokes its grant, then ends the loan. */
   stopped: boolean;
+  /** What is lent, per item: what was asked, or less ({@link ChestAnswer}). */
+  readonly items: readonly ItemCount[];
   /** What the asker's takes gave of it, per item. */
   readonly taken: Map<string, number>;
 }
 
-/** What `loan` has not given yet: the asked counts less what its takes gave; an item all taken is left out. */
-export function leftToTake({ ask, taken }: ChestLoan): readonly ItemCount[] {
-  return ask.items.map(({ item, count }) => ({ item, count: count - (taken.get(item) ?? 0) })).filter(({ count }) => count > 0);
+/** What `loan` has not given yet: the lent counts less what its takes gave; an item all taken is left out. */
+export function leftToTake({ items, taken }: ChestLoan): readonly ItemCount[] {
+  return items.map(({ item, count }) => ({ item, count: count - (taken.get(item) ?? 0) })).filter(({ count }) => count > 0);
 }
 
 /** What the asker reads of its ask: still waiting, lent, refused, no answer in time, or its owner left before answering. */
@@ -155,7 +162,7 @@ export class ChestBoard {
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(key(owner, asker), { ask, lentAt: now, stopped: false, taken: new Map() });
+    if (answer.lend === "yes") this.loans.set(key(owner, asker), { ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
     return true;
   }
 
@@ -172,6 +179,11 @@ export class ChestBoard {
   loan(owner: string, asker: string, now: number, grantMs: number): ChestLoan | undefined {
     const loan = this.loans.get(key(owner, asker));
     return loan === undefined || loan.stopped || now >= loan.lentAt + grantMs ? undefined : loan;
+  }
+
+  /** The loans `owner` made that are open at `now`, their grants lasting `grantMs`. */
+  loansBy(owner: string, now: number, grantMs: number): readonly ChestLoan[] {
+    return [...this.loans.values()].filter((loan) => same(loan.ask.owner, owner) && !loan.stopped && now < loan.lentAt + grantMs);
   }
 
   /** The loans made to `asker`, the stopped ones included: what it has to write, revoke or drop. */

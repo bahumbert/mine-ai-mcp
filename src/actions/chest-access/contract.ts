@@ -11,36 +11,42 @@ export const CHEST_ACCESS = "chest_access" as const;
 /** The MCP client capability a brain declares: only a client that declares it may call this tool (spec D3). */
 export const CHEST_GRANTS_CAPABILITY = "mine-ai/chest-grants" as const;
 export const CHEST_ACCESS_DESCRIPTION =
-  "Chest access between this bot and another owner. operation grant: record that owner lets this bot take the named " +
-  "items from the owner's chests for minutes (1-60; 1-2 items, 1-64 each). operation revoke: end every grant this bot " +
-  "holds from owner. operation report: store what a chest of this bot holds, as another bot (by) saw it; refused on " +
-  "another owner's chest, and unless this bot's claim holds the chest or this bot placed it. Runs beside the foreground action.";
+  "Chest access between this bot and another owner. operation grant: record that owner lets this bot, for minutes (1-60), " +
+  "take the named items from the owner's chests (kind take: 1-2 items) or leave them there (kind put: 1-4 items), 1-64 each. " +
+  "operation revoke: end the grants this bot holds from owner, of kind only when given. operation report: store what a chest " +
+  "of this bot holds, as another bot (by) saw it; refused on another owner's chest, and unless this bot's claim holds the " +
+  "chest or this bot placed it. Runs beside the foreground action.";
 
 const OPERATIONS = ["grant", "revoke", "report"] as const;
 type Operation = (typeof OPERATIONS)[number];
+const KINDS = ["take", "put"] as const;
 
-/** Fields each operation reads: any other field present is refused, so a grant cannot carry a report's fields. */
+/** How many items a grant names at most: a loan is 1-2, a put is one side of a trade (4 entries). */
+const MAX_ITEMS: Readonly<Record<(typeof KINDS)[number], number>> = { take: 2, put: 4 };
+
+/** Fields each operation needs: any field it neither needs nor allows is refused, so a grant cannot carry a report's fields. */
 const FIELDS: Readonly<Record<Operation, readonly string[]>> = {
   grant: ["owner", "kind", "items", "minutes"],
   revoke: ["owner"],
   report: ["dimension", "x", "y", "z", "block_name", "slot_count", "contents", "by", "observed_at"],
 };
+const OPTIONAL_FIELDS: Readonly<Record<Operation, readonly string[]>> = { grant: [], revoke: ["kind"], report: [] };
 const ALL_FIELDS = [...new Set(Object.values(FIELDS).flat())];
 
 export const chestAccessInputSchema = z
   .strictObject({
     operation: z.enum(OPERATIONS).describe("grant, revoke or report."),
     owner: z.string().trim().min(1).max(64).optional().describe("grant and revoke: the other owner's name."),
-    kind: z.literal("take").optional().describe("grant: the only kind now, take (this bot takes items from the owner's chests)."),
+    kind: z.enum(KINDS).optional().describe("grant: take (this bot takes items from the owner's chests) or put (it leaves items there). revoke: the only kind ended; none ends both."),
     items: z
       .array(z.strictObject({
         item_name: registryNameSchema.describe("A registry item name, e.g. cobblestone."),
         count: z.number().int().min(1).max(64).describe("Whole items, 1 to 64."),
       }))
       .min(1)
-      .max(2)
+      .max(MAX_ITEMS.put)
       .optional()
-      .describe("grant: the items this bot may take, one row each, 1 or 2 items, each named once."),
+      .describe("grant: the items this bot may take or leave, one row each, each named once: 1-2 for take, 1-4 for put."),
     minutes: z.number().int().min(1).max(60).optional().describe("grant: how long the grant stays open, 1 to 60 minutes."),
     dimension: z.string().min(1).optional().describe("report: the chest's dimension, e.g. overworld."),
     x: z.number().int().optional().describe("Absolute world x of the reported chest's block."),
@@ -60,7 +66,7 @@ export const chestAccessInputSchema = z
       }
     }
     for (const field of ALL_FIELDS) {
-      if (FIELDS[input.operation].includes(field)) continue;
+      if (FIELDS[input.operation].includes(field) || OPTIONAL_FIELDS[input.operation].includes(field)) continue;
       if (input[field as keyof typeof input] !== undefined) {
         context.addIssue({ code: "custom", path: [field], message: `${field} is not a ${input.operation} field` });
       }
@@ -69,14 +75,16 @@ export const chestAccessInputSchema = z
     if (input.operation === "grant" && input.items !== undefined) {
       const names = input.items.map((item) => item.item_name);
       if (new Set(names).size !== names.length) context.addIssue({ code: "custom", path: ["items"], message: "items: each item is named once" });
+      const max = MAX_ITEMS[input.kind ?? "take"];
+      if (names.length > max) context.addIssue({ code: "custom", path: ["items"], message: `items: at most ${max} for ${input.kind}` });
     }
   });
 
 export type ChestAccessInput = z.input<typeof chestAccessInputSchema>;
 
 export type ChestAccessRequest =
-  | { readonly operation: "grant"; readonly owner: string; readonly kind: "take"; readonly items: readonly { readonly itemName: string; readonly count: number }[]; readonly minutes: number }
-  | { readonly operation: "revoke"; readonly owner: string }
+  | { readonly operation: "grant"; readonly owner: string; readonly kind: "take" | "put"; readonly items: readonly { readonly itemName: string; readonly count: number }[]; readonly minutes: number }
+  | { readonly operation: "revoke"; readonly owner: string; readonly kind?: "take" | "put" }
   | {
     readonly operation: "report";
     readonly dimension: string;
@@ -97,12 +105,12 @@ export function parseChestAccessRequest(input: unknown): ChestAccessRequest {
     return {
       operation: "grant",
       owner: parsed.owner!,
-      kind: "take",
+      kind: parsed.kind!,
       items: parsed.items!.map((item) => ({ itemName: item.item_name, count: item.count })),
       minutes: parsed.minutes!,
     };
   }
-  if (parsed.operation === "revoke") return { operation: "revoke", owner: parsed.owner! };
+  if (parsed.operation === "revoke") return { operation: "revoke", owner: parsed.owner!, ...(parsed.kind !== undefined && { kind: parsed.kind }) };
   return {
     operation: "report",
     dimension: parsed.dimension!,

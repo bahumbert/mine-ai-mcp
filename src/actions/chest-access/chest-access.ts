@@ -113,7 +113,7 @@ export function createChestAccessAction(bot: Bot, data: SqlBotData, options: Che
       if (result.status !== "succeeded") return result.error;
       // A grant and a revoke always name their owner; the schema allows null only for a report.
       const owner = quotedName(result.owner ?? "");
-      if (result.operation === "grant") return `Recorded ${owner}'s grant: this bot may take ${result.items.map((item) => `${item.count} ${item.itemName}`).join(", ")} until ${result.expiresAt}.`;
+      if (result.operation === "grant") return `Recorded ${owner}'s grant of ${result.items.map((item) => `${item.count} ${item.itemName}`).join(", ")} until ${result.expiresAt}.`;
       if (result.operation === "revoke") return `Ended the grants from ${owner}.`;
       return `Reported ${result.stored.length} ${result.stored.length === 1 ? "cell" : "cells"}${result.keptNewer.length === 0 ? "" : `; kept ${result.keptNewer.length} newer`}.`;
     },
@@ -133,7 +133,7 @@ export function createChestAccessAction(bot: Bot, data: SqlBotData, options: Che
         };
       }
       if (request.operation === "revoke") {
-        await revokeGrants(data, bot.username, request.owner);
+        await revokeGrants(data, bot.username, request.owner, request.kind);
         return { status: "succeeded", operation: "revoke", ...noEvidence(), owner: request.owner };
       }
       const cells = cellsOf(bot, request);

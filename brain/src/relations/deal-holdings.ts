@@ -11,7 +11,7 @@ import type { HeldWindow } from "./trade.ts";
 
 /** What the count reads of the trade controller. */
 export interface HoldingsHost {
-  readonly deps: Pick<TradeControllerDeps, "book" | "board">;
+  readonly deps: Pick<TradeControllerDeps, "book" | "board" | "lentOut">;
   /** What of my side the partner already took outside a hand-off, per item. */
   creditedTo(partner: string): ReadonlyMap<string, number>;
   /** How long a payment held for an ended trade counts, as of now. */
@@ -31,21 +31,24 @@ export class DealHoldings {
 
   /**
    * The inputs `checks.ts` judges a speaker's side by: my trades, what the partner took outside a hand-off, the payments still
-   * held, (for a bot) what I offered players, and my own chests: the near ones, or all of them for a `standing` offer of
-   * mine, made when they were near (the give fetches it).
+   * held, (for a bot) what I offered players, and my own chests (the near ones, or all of them for a `standing` offer of
+   * mine, made when they were near: the give fetches it) less what I lent out of them.
    */
   input(speaker: string, inventory: BotSnapshot["inventory"], standing = false): HoldsInput {
-    const { board } = this.host.deps;
+    return this.inputWith(speaker, inventory, standing ? [...this.stock.near, ...this.stock.far] : this.stock.near);
+  }
+
+  private inputWith(speaker: string, inventory: BotSnapshot["inventory"], stored: readonly HeldStock[]): HoldsInput {
+    const { board, lentOut } = this.host.deps;
     const trades = this.host.deps.book.trades();
-    const stored = standing ? [...this.stock.near, ...this.stock.far] : this.stock.near;
     // Players' gifts still to come count in no one's open trades (`AwaitedGifts.cap` bounds them).
     const counted = trades.filter((t) => !isAwaitedGift(t, (name) => board?.isLocal(name) === true));
-    return { speaker, snapshot: { inventory }, trades: counted, givenOutside: this.host.creditedTo(speaker), held: heldOwed(trades, this.host.heldWindow()), offered: offeredToPlayers(board, trades, speaker), stored };
+    return { speaker, snapshot: { inventory }, trades: counted, givenOutside: this.host.creditedTo(speaker), held: heldOwed(trades, this.host.heldWindow()), offered: offeredToPlayers(board, trades, speaker), stored, lent: lentOut?.(stored) ?? [] };
   }
 
   /** What the decision check counts as mine, per item, for an offer of the speaker: the offer line shows it (`offerLine`), so both read one count. */
   freeOf(speaker: string, snapshot: BotSnapshot, stored: readonly HeldStock[] = this.stock.near): (item: string) => OfferHold {
-    const input = { ...this.input(speaker, snapshot.inventory), stored };
+    const input = this.inputWith(speaker, snapshot.inventory, stored);
     const answered = answeredWith(input.trades, speaker);
     return (item) => {
       const h = holdsOf(input, item, answered);

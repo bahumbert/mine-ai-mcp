@@ -153,6 +153,10 @@ export function owedItems(t: Trade): ItemCount[] {
   return out;
 }
 
+/** Whether an open, agreed trade with `partner` still has them owe me `item`. */
+export const stillOwesMe = (trades: readonly Trade[], partner: string, item: string): boolean =>
+  trades.some((t) => t.partner.toLowerCase() === partner.toLowerCase() && t.state !== "proposed" && isOpen(t) && owedItems(t).some((owed) => owed.item === item));
+
 /** `items` less `taken`, item by item; what is left above zero. */
 export function lessCounts(items: readonly ItemCount[], taken: readonly ItemCount[]): ItemCount[] {
   return items

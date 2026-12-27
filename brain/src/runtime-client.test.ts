@@ -298,13 +298,13 @@ test("chestAccess sends a grant or a revoke in the tool's own shape and reads it
   };
   const runtime = runtimeOver(client);
   assert.deepEqual(await runtime.chestAccess({ operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 }), { status: "succeeded", error: null });
-  assert.deepEqual(await runtime.chestAccess({ operation: "revoke", owner: "Theo" }), { status: "failed", error: "[ACTION_FAILED] nothing to revoke" });
+  assert.deepEqual(await runtime.chestAccess({ operation: "revoke", kind: "take", owner: "Theo" }), { status: "failed", error: "[ACTION_FAILED] nothing to revoke" });
   const [grant, revoke] = sent.map(({ name, arguments: args }) => {
     const { rationale: _rationale, response_format: _format, ...input } = args!;
     return { name, input };
   });
   assert.deepEqual(grant, { name: "chest_access", input: { operation: "grant", owner: "Theo", kind: "take", items: [{ item_name: "bread", count: 3 }], minutes: 10 } });
-  assert.deepEqual(revoke, { name: "chest_access", input: { operation: "revoke", owner: "Theo" } });
+  assert.deepEqual(revoke, { name: "chest_access", input: { operation: "revoke", kind: "take", owner: "Theo" } });
   for (const { input } of [grant!, revoke!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
 });
 

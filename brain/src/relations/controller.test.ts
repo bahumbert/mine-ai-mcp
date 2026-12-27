@@ -2632,6 +2632,8 @@ test("a taken need keeps the poster's look busy, and what reaches its bag for it
   assert.equal(h.c.onlyWatching(), false, "it is not the slow watch of a talk");
   await h.c.onDecision(decision({ first: "them" }), "Theo", snapshot({ inventory: bagWith(0) }));
   await ticked(h, 0);
+  // Theo owes iron for the trade too, so the need takes what comes only while its errand hands it over.
+  village.progressNeed("n1", 3, true, "iron_ingot");
   await ticked(h, 5);
   assert.equal(village.needOf("n1"), null, "3 of 3 came: delivered");
   assert.equal(receivedIron(h, "Theo"), 2, "the 2 above the need are the trade's payment");
@@ -2679,6 +2681,34 @@ test("iron that came while an own taking ran is no delivery while it runs; once 
   answered([], bagWith(3));
   await ticked(h, 3, new Set(), true);
   assert.deepEqual(village.needOf("n1")?.received, ingots(3));
+});
+
+/** Ayla needs 2 iron of Theo, and Theo agreed to pay her 21 iron first for 5 bread. */
+async function neededAndTraded() {
+  const village = neededIron(2);
+  const h = harness({ village });
+  await h.c.onDecision(decision({ first: "them", give: bread(5), get: ingots(21) }), "Theo", snapshot({ inventory: bagWith(0) }));
+  await ticked(h, 0);
+  return { village, h };
+}
+
+test("while a trade with the taker still owes the poster the item, what comes pays the trade, not the need", async () => {
+  const { village, h } = await neededAndTraded();
+
+  await ticked(h, 21);
+
+  assert.deepEqual(theirTrade(h).received, ingots(21));
+  assert.deepEqual(village.needOf("n1")?.received, []);
+});
+
+test("what the taker's errand hands over while that trade is open is the need's, and pays nothing of the trade", async () => {
+  const { village, h } = await neededAndTraded();
+  village.progressNeed("n1", 2, true, "iron_ingot");
+
+  await ticked(h, 2);
+
+  assert.equal(village.needOf("n1"), null, "both ingots counted: the need is done");
+  assert.deepEqual(theirTrade(h).received, []);
 });
 
 test("the poster's count starts at the yes: 20 gained before it and 1 after is 1", async () => {

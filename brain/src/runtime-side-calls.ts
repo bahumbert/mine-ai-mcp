@@ -11,8 +11,10 @@ import type { ActionStatus, ItemCount } from "./runtime-types.ts";
  * another bot saw in a chest of this bot's, to be kept in its data.
  */
 export type ChestAccess =
-  | { readonly operation: "grant"; readonly owner: string; readonly items: readonly ItemCount[]; readonly minutes: number }
-  | { readonly operation: "revoke"; readonly owner: string }
+  /** `kind` absent: a take, a loan from the owner's chests; `put`: this bot's side of a trade left in one. */
+  | { readonly operation: "grant"; readonly kind?: "put"; readonly owner: string; readonly items: readonly ItemCount[]; readonly minutes: number }
+  /** Ends the owner's grants of `kind`, so a loan's end and a left side's end never take each other's. */
+  | { readonly operation: "revoke"; readonly kind: "take" | "put"; readonly owner: string }
   | ({ readonly operation: "report" } & ChestReport);
 
 /** The runtime's side calls, as a brain sees them. */
@@ -28,15 +30,15 @@ export interface SideCallsRuntime {
 
 type ToolCall = (name: string, args: Readonly<Record<string, unknown>>, rationale: string) => Promise<unknown>;
 
-/** The tool's flat input for `access`: a grant is always a `take`, its items in the tool's own field names. */
+/** The tool's flat input for `access`, its items in the tool's own field names. */
 function chestAccessInput(access: ChestAccess): ChestAccessInput {
-  if (access.operation === "revoke") return { operation: "revoke", owner: access.owner };
+  if (access.operation === "revoke") return { operation: "revoke", kind: access.kind, owner: access.owner };
   if (access.operation === "report") {
     const { dimension, position, blockName, slotCount, contents, by, observedAt } = access;
     return { operation: "report", dimension, x: position.x, y: position.y, z: position.z, block_name: blockName, slot_count: slotCount, contents: [...contents], by, observed_at: observedAt };
   }
   const items = access.items.map(({ item, count }) => ({ item_name: item, count }));
-  return { operation: "grant", owner: access.owner, kind: "take", items, minutes: access.minutes };
+  return { operation: "grant", owner: access.owner, kind: access.kind ?? "take", items, minutes: access.minutes };
 }
 
 export async function callOffFight(call: ToolCall, player: string): ReturnType<SideCallsRuntime["callOffFight"]> {
