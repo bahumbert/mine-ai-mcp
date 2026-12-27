@@ -126,8 +126,8 @@ async function namedSite(context: SkillContext, found: Position, { rule, as }: P
  * and a default, never a protection: when claims alone are in the way, the refusal names `ignore_claims` (spec
  * 2026-11-25-sign-claims D6).
  */
-export async function siteRefusal(context: SkillContext, site: NewSite & { readonly unfinished: UnfinishedHouse | null | undefined; readonly untracked: string }): Promise<SkillResult | null> {
-  const { plan, what, areas, claims, unfinished, untracked } = site;
+export async function siteRefusal(context: SkillContext, site: NewSite & { readonly unfinished: UnfinishedHouse | null | undefined; readonly untracked: string; readonly untold: boolean }): Promise<SkillResult | null> {
+  const { plan, what, areas, claims, unfinished, untracked, untold } = site;
   const box = siteBox(plan);
   const { entry } = STRUCTURE_WORDS[plan.template.structure];
   const blocked = overlapsOf(areas, box);
@@ -143,7 +143,7 @@ export async function siteRefusal(context: SkillContext, site: NewSite & { reado
     : keepsFromBases(rule)
       ? noOwnSite(rule, plan.site.door, orAsk)
       : `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ${orAsk}build somewhere else`;
-  const houses = { self: context.self, unfinished, places: context.places?.() ?? [], templates: context.templates };
+  const houses = { self: context.self, unfinished, untold, places: context.places?.() ?? [], templates: context.templates };
   const blockers = [...describeSiteBlockers(houses, blocked), ...claimed.map(describeClaimBlocker)].join("; ");
   const override = blocked.length === 0 ? ignoreClaimsClause("build here") : "";
   return { status: "failed", detail: `the site of ${what} (${entry} at ${placeText(plan.site.door)}) overlaps ${blockers}${ownArea ? "" : untracked}; ${where}${override}` };

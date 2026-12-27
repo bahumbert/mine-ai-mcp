@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
-import { runStep, type UnfinishedHouse } from "../skills.ts";
+import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
 import { farAway } from "./skill-fixtures.test.ts";
 import { agent, AT_DOOR, builtHome, failed, NORMAL, OFFER, partlyBuilt, site, STEP } from "./small-home-fixtures.test.ts";
@@ -106,6 +106,32 @@ test("with a small home half built, a build beside the partner or with no x y z 
     runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "dirt", count: 40 }] };
     const later = await runStep(STEP, fresh(context));
     assert.match(detailOf(later), RESUMED, `${name}: a later plain build`);
+  }
+});
+
+const OLD_STEP = `\\{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2[^}]*\\}`;
+
+// A refusal or a release during the move names the old home, but no step that builds there.
+test("with a move pending and the partner here, no refusal or release names the step that finishes the half-built home", async () => {
+  for (const partnerOnline of [true, false]) {
+    const { runtime, context } = await partlyBuilt();
+    const moving: SkillContext = { ...fresh(context), villageMove: toBruno(partnerOnline) };
+    const told = !partnerOnline;
+    const name = `partner online ${partnerOnline}`;
+    // A new house named far off, with nothing to build it from.
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+    const short = failed(await runStep({ ...NORMAL, x: 200, y: 64, z: 2 }, moving));
+    assert.match(short, /; this would be a new house here: your unfinished small europe home is [^(]+\(door 0 64 2\)/u, name);
+    assert.match(short, told ? new RegExp(`\\), and ${OLD_STEP} goes on with it; a new house here leaves it untracked`, "u") : /\(door 0 64 2\); a new house here leaves it untracked/u, `${name}: ${short}`);
+    // A house named over the old home's own area.
+    const over = failed(await runStep({ ...NORMAL, x: 6, y: 64, z: 2 }, moving));
+    assert.match(over, told ? new RegExp(`an area of yours, that is your unfinished small europe home \\([^)]*\\): ${OLD_STEP} goes on with it, or \\{"skill":"abandon_house"\\} to give it up`, "u") : /an area of yours, that is your unfinished small europe home \([^)]*\): \{"skill":"abandon_house"\} gives it up/u, `${name}: ${over}`);
+    assert.equal(new RegExp(OLD_STEP, "u").test(over), told, `${name}: ${over}`);
+    const plot = runtime.areas.find((area) => area.plot?.kind === "home")!;
+    const kept = failed(await runStep({ skill: "release_area", area: plot.regionId }, moving));
+    assert.equal(kept, told
+      ? `area #${plot.regionId} holds your unfinished small europe home (door at x=0 y=64 z=2): build it there with those coordinates to finish it`
+      : `area #${plot.regionId} holds your unfinished small europe home (door at x=0 y=64 z=2): its home plot stays with it; {"skill":"abandon_house"} gives the house up`, name);
   }
 });
 

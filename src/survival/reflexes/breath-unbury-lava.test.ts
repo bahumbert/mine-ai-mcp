@@ -258,7 +258,7 @@ for (const ticksPerSecond of [20, 10]) {
     await headUnderTheosDoor(t, body);
     body.harness.inventory.updateSlot(38, itemOf(body.bot.registry, "cobblestone", 4));
     await using navigation = createNavigationRuntime(body.bot);
-    const control = attachBreathReflex(body.bot, body.reflex);
+    await using _control = attachBreathReflex(body.bot, body.reflex);
     await body.clock.advance(body.ticksMs(200));
     assert.deepEqual([body.claims, body.decisions.length, body.reflex.runner.status().owner], [[], 1, "idle"]);
     const place = createPlaceBlockAction(body.bot, navigation, temporaryBotData({ closeAfter: t }));
@@ -269,7 +269,6 @@ for (const ticksPerSecond of [20, 10]) {
     assert.equal(walked.result.status, "failed", JSON.stringify(walked.result));
     assert.deepEqual([body.claims, body.decisions.length, body.bot.blockAt(HEAD)?.name], [[], 1, "gravel"]);
     assert.equal(body.reflex.runner.status().owner, "idle");
-    await control[Symbol.asyncDispose]();
   });
 }
 

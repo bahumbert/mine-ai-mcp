@@ -4,16 +4,15 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
 import { READING_GAP_MS, type Near } from "../farming/growth.ts";
-import { unfinishedName } from "../building/house-facts.ts";
+import { unfinishedPlace } from "../building/house-facts.ts";
 import { placeToImprove, swappableRoles } from "../building/house-swap.ts";
-import { STRUCTURE_WORDS } from "../building/structures.ts";
-import { resumeStep } from "../building/templates.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
 import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-plan.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
+import { type PendingVillageMove, unfinishedHiddenByMove } from "../village/move.ts";
 import { type EndedWarehouse, type FreeHouseNote, type FreeHouses, NO_FREE_HOUSES, type WarehouseNote } from "../village/places-note.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { forgetReleasedAt } from "../village/old-land.ts";
@@ -76,6 +75,8 @@ export class AgentMemory {
   /** The home's bed and chests as the last goal call saw them (see {@link refreshHome}). */
   private homeRead: HomeRead | null = null;
   readonly wall = newWallReader();
+  /** The mover's pending move, given by the village (none without one): {@link knownPlaces} tells no step that builds an old home while it is pending. */
+  pendingMove: () => PendingVillageMove | null = () => null;
   /** A `store_items` found no free cell at this home for the carried chest (see {@link keepNoFreeCell}); never persisted: a restart forgets it. */
   private noFreeCell: { readonly home: string; readonly chests: string; readonly at: number } | null = null;
   /** The light each block name gives, asked of the runtime once (game data). */
@@ -139,8 +140,9 @@ export class AgentMemory {
     const known = [...places, ...(home === null ? [] : [home]), ...farms];
     const house = this.building.unfinished;
     if (house === null) return known;
-    const { x, y, z } = house.site.door;
-    return [...known, { name: unfinishedName(house, this.username), detail: `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}; ${resumeStep(house)} walks there and goes on with it` }];
+    const move = this.pendingMove();
+    const untold = unfinishedHiddenByMove(move, { areas: this.areas, claims: this.claims, self: this.username, dimension: move?.dimension ?? "" }, house);
+    return [...known, unfinishedPlace(house, this.username, untold)];
   }
 
   /** The home record as a place the models read (its name, door and facing), or null when none is known. */

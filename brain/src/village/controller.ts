@@ -42,7 +42,7 @@ export interface VillageDeps {
   readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
-  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome">;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome" | "pendingMove">;
   /** How this bot rates another now (its own relation record, drifted). */
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];
@@ -109,6 +109,7 @@ export class VillageController implements VillagePeer {
   readonly freeHouses: VillageFreeHouses;
 
   constructor(private readonly deps: VillageDeps) {
+    deps.memory.pendingMove = () => this.pendingMove();
     this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state, needs: this.toldCaring, claimVotes: this.claimVotes }));
     this.rows = new VillageRows(deps, () => this.tellMembers());
     this.asker = new VoteAsker({ deps, online: () => this.online, told: (names) => this.told(names) });

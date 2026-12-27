@@ -8,7 +8,8 @@ import { houseBox } from "./house-site.ts";
 import { defaultSwapRoles, offeredSwapRoles } from "./house-swap.ts";
 import { temporaryRoles } from "./materials.ts";
 import { planTemplate, type HousePlan, type Materials, type Site } from "./plan.ts";
-import { templateOfHouse, TEMPLATES, type Template } from "./templates.ts";
+import { STRUCTURE_WORDS } from "./structures.ts";
+import { resumeStep, templateOfHouse, TEMPLATES, type Template } from "./templates.ts";
 
 type Inventory = readonly { readonly name: string; readonly count: number }[];
 
@@ -33,6 +34,16 @@ export interface UnfinishedHouseRecord {
 export function unfinishedName(house: Pick<UnfinishedHouse, "kind" | "owner">, self: string | undefined): string {
   const forOther = house.owner !== undefined && house.owner.toLowerCase() !== self?.toLowerCase();
   return `your unfinished ${house.kind}${forOther ? ` for ${house.owner}` : ""}`;
+}
+
+/**
+ * The unfinished build among the places the models read: where it stands and, unless `untold` (a pending move hides an
+ * old home), the step that goes on with it.
+ */
+export function unfinishedPlace(house: UnfinishedHouse, self: string, untold: boolean): KnownPlace {
+  const { x, y, z } = house.site.door;
+  const at = `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}`;
+  return { name: unfinishedName(house, self), detail: untold ? at : `${at}; ${resumeStep(house)} walks there and goes on with it` };
 }
 
 /**

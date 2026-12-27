@@ -149,6 +149,8 @@ interface SiteHouses extends Owner {
   readonly places: readonly KnownPlace[];
   /** The houses she may build (default: the shipped registry): a finished house's kind is read from its template. */
   readonly templates?: ReadonlyMap<string, Template> | undefined;
+  /** A pending move hides the unfinished house: it is named with no step that builds there. */
+  readonly untold?: boolean;
 }
 
 /**
@@ -163,13 +165,14 @@ export const newStructureNote = (noun: string) => `this would be a new ${noun} h
  * `way` is where the unfinished house lies from the new door ("380 blocks north-west"). `structure` is the new site's
  * (its noun is the new one's: a house over an unfinished wall says "house"). Starting the new house stays the
  * model's choice: this only informs. Starts with "; " (it follows a sentence of the result). `self` names whose house it is
- * (an unfinished house of another player is named with him).
+ * (an unfinished house of another player is named with him). `untold` (a pending move hides it) gives no step for it.
  */
-export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, structure: StructureId, templates?: ReadonlyMap<string, Template>): string {
+export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, structure: StructureId, templates?: ReadonlyMap<string, Template>, untold = false): string {
   const { door } = unfinished.site;
   const goesOn = templateOfHouse(unfinished, templates) === undefined ? "gives it up" : "goes on with it";
+  const step = untold ? "" : `, and ${resumeStep(unfinished, templates)} ${goesOn}`;
   const noun = STRUCTURE_WORDS[structure].noun;
-  return `; ${newStructureNote(noun)}: ${unfinishedName(unfinished, self)} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)}), and ${resumeStep(unfinished, templates)} ${goesOn}; a new ${noun} here leaves it untracked`;
+  return `; ${newStructureNote(noun)}: ${unfinishedName(unfinished, self)} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)})${step}; a new ${noun} here leaves it untracked`;
 }
 
 /**
@@ -202,6 +205,7 @@ function siteBlocker(houses: SiteHouses, area: ProtectedArea): (numbers: string)
     const heading = (numbers: string) => `an area of yours, that is ${unfinishedName(unfinished, houses.self)} (${numbers}, ${entry} at ${coords(unfinished.site.door)})`;
     // A structure whose template is gone has no step that goes on with it: only giving it up is left.
     if (templateOfHouse(unfinished, houses.templates) === undefined) return (numbers) => `${heading(numbers)}: its template is no longer a ${noun} you know how to build: {"skill":"abandon_house"} gives it up`;
+    if (houses.untold === true) return (numbers) => `${heading(numbers)}: {"skill":"abandon_house"} gives it up`;
     return (numbers) => `${heading(numbers)}: ${resumeStep(unfinished, houses.templates)} goes on with it, or {"skill":"abandon_house"} to give it up`;
   }
   for (const { house } of houses.places) {

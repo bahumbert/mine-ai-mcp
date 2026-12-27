@@ -336,6 +336,34 @@ export function besideLand(move: PendingVillageMove, known: MoveFacts, door: Pos
 }
 
 /**
+ * Whether a pending move keeps an old house untold, so that no text gives a step that builds there: the partner is here,
+ * and the house is not the move's own. `house` null: no house of the move at all (a surveyed site, a bigger home of the
+ * old land). Its own dimension is judged; a house with none, the bot's (`known`).
+ */
+export function hiddenByMove(move: PendingVillageMove | null | undefined, known: MoveFacts, house: { readonly door: Position; readonly dimension?: string | undefined } | null): boolean {
+  if (move?.partnerOnline !== true) return false;
+  return house === null || !besideLand(move, { ...known, dimension: house.dimension ?? known.dimension }, house.door);
+}
+
+/**
+ * {@link hiddenByMove} for the unfinished note. Only an unfinished home of the bot's own is an old home: a wall, a
+ * warehouse, a free house and a house for another player are work still to do, and stay told.
+ */
+export function unfinishedHiddenByMove(move: PendingVillageMove | null | undefined, known: MoveFacts, house: UnfinishedHouse | null | undefined): boolean {
+  if (house === null || house === undefined || house.as !== undefined || (house.structure ?? "house") !== "house") return false;
+  if (house.owner !== undefined && !sameOwner(house.owner, known.self)) return false;
+  return hiddenByMove(move, known, { door: house.site.door, dimension: house.dimension });
+}
+
+/** {@link unfinishedHiddenByMove} for a skill's result, the land read only while a move is pending, in `dimension`. */
+export async function unfinishedHiddenFromSkill(context: SkillContext, unfinished: UnfinishedHouse | null | undefined, dimension: string): Promise<boolean> {
+  const move = context.villageMove?.pendingMove() ?? null;
+  if (move === null || context.self === undefined) return false;
+  const known = { areas: await context.runtime.protectedRegions(), claims: context.claims ?? [], self: context.self, dimension };
+  return unfinishedHiddenByMove(move, known, unfinished);
+}
+
+/**
  * The house built for the move that already stands, whatever became the home since: the first of `houses` with its mark
  * whose home plot is beside the partner's land, judged in its own dimension (a bot away from it hears the same); else null.
  */

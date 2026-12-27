@@ -14,6 +14,7 @@ import { homePlotClash, sameDimension as areaIn, smallOf } from "../land/plots.t
 import { claimsOver,claimsToKeepOff, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
+import { unfinishedHiddenFromSkill } from "../village/move.ts";
 import { firstStageRefusal } from "./house-first-stage.ts";
 import { holdSite } from "./site-prep.ts";
 import { sameCell } from "./structure-audit.ts";
@@ -61,7 +62,8 @@ export async function checkNewHouseSite({ context, step, plan, what, snapshot, o
   // Those of this dimension, and their claims: the same columns of another dimension stand in no way.
   const areas = (await everyArea(context.runtime, plan.site.door)).filter((area) => areaIn(area, snapshot.dimension));
   // What a new house or wall here would leave untracked, said before anything is replaced (the old structure's step is read first).
-  const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates);
+  const untold = await unfinishedHiddenFromSkill(context, unfinished, snapshot.dimension);
+  const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates, untold);
   // Others' sign claims are kept clear of too unless the step says otherwise.
   const claims = claimsToKeepOff(context, step.ignore_claims).filter((claim) => sameDimension(claim.dimension, snapshot.dimension));
   // The home plot (21 x 21 around the door, 9 x 9 for a starter) of a house must not overlap another home plot of the same bot; a house built
@@ -71,7 +73,7 @@ export async function checkNewHouseSite({ context, step, plan, what, snapshot, o
   const stored = areas.filter((area) => area.holder === undefined);
   const homeClash = (door: Position): ProtectedArea | undefined => !homed || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door, small);
   const rule = homed && context.self !== undefined ? ownSiteRule(stored, context.self, snapshot.dimension, small) : null;
-  const taken = await takenSite(context, { template, plan, what, areas, claims, toward, facing: step.facing, rule, as: step.as }, { own, stored, unfinished, untracked, clashing: homeClash(plan.site.door), small, snapshot });
+  const taken = await takenSite(context, { template, plan, what, areas, claims, toward, facing: step.facing, rule, as: step.as }, { own, stored, unfinished, untracked, untold, clashing: homeClash(plan.site.door), small, snapshot });
   if (taken !== null) {
     await holdSite(context, plan);
     return taken;
@@ -93,6 +95,8 @@ interface SiteAround {
   readonly stored: readonly ProtectedArea[];
   readonly unfinished: UnfinishedHouse | null | undefined;
   readonly untracked: string;
+  /** Whether a pending move hides the unfinished house's step. */
+  readonly untold: boolean;
   /** The stored row the site's home plot overlaps, when it reserves one. */
   readonly clashing: ProtectedArea | undefined;
   readonly small: true | undefined;
@@ -100,14 +104,14 @@ interface SiteAround {
 }
 
 /** The refusal of a site that is taken: over a finished house of her own, over protected areas or claims, or its home plot over a stored one; null when it is free. */
-async function takenSite(context: SkillContext, site: NewSite, { own, stored, unfinished, untracked, clashing, small, snapshot }: SiteAround): Promise<SkillResult | null> {
+async function takenSite(context: SkillContext, site: NewSite, { own, stored, unfinished, untracked, untold, clashing, small, snapshot }: SiteAround): Promise<SkillResult | null> {
   const { template, plan, what, claims } = site;
   // A site over a finished house of her own is told as that house, with the swap of its temporary parts (no claim in the way: it would name them).
   // Among the rows of her own store only: an area another bot holds is never hers, whoever it was made for.
   const blocked = overlapsOf(stored, siteBox(plan));
   const yours = own && blocked.length > 0 && claimsOver(claims, siteBox(plan)).length === 0 ? overHousesOfHers(context, template, blocked, snapshot.dimension, siteBox(plan)) : null;
   if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}) ${yours}` };
-  return await siteRefusal(context, { ...site, unfinished, untracked })
+  return await siteRefusal(context, { ...site, unfinished, untracked, untold })
     ?? (clashing === undefined ? null : await homePlotRefusal(context, { ...site, clashing, small, from: snapshot.position }));
 }
 
