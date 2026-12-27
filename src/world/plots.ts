@@ -172,9 +172,18 @@ export function insideColumns(
   return box.min.x >= outer.min.x && box.min.z >= outer.min.z && box.max.x <= outer.max.x && box.max.z <= outer.max.z;
 }
 
-/** Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows. */
-export function blocksPlot(row: Pick<LandRow, "plot" | "owner">, owner: string): boolean {
-  return row.plot !== undefined || !sameOwner(row.owner, owner);
+/** Whether a row is a loose box of `name`: a row of that owner with no plot (a built box, a plain one). */
+export function isBoxOf(row: Pick<LandRow, "plot" | "owner">, name: string): boolean {
+  return row.plot === undefined && sameOwner(row.owner, name);
+}
+
+/**
+ * Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows.
+ * `toldTo`: the bot storing a plot the village told it, a fact about another member's land, which its own non-plot rows do
+ * not block either (they stay, with their digging protection): else two members hold different land (village run H5).
+ */
+export function blocksPlot(row: Pick<LandRow, "plot" | "owner">, owner: string, toldTo?: string): boolean {
+  return !isBoxOf(row, owner) && (toldTo === undefined || !isBoxOf(row, toldTo));
 }
 
 /** The land count of the ordinary rows: distinct COALESCE(landId, regionId). A seen row counts no land. */
@@ -213,8 +222,10 @@ export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision
   const existing = rows.find((row) => isSamePlot(row, ask));
   if (existing !== undefined) return { kind: "existing", row: existing };
   const askBox = plotBox(ask.kind, ask.centre, ask.small);
+  // A seen row is what the zone pass read, its owner a guess: it gives way to every stored row.
+  const toldTo = ask.village === true && ask.seen !== true ? ask.self : undefined;
   const blocking = rows.find(
-    (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner) && plotGap(row, askBox) === -1,
+    (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner, toldTo) && plotGap(row, askBox) === -1,
   );
   if (blocking !== undefined) return { kind: "plot_overlap", row: blocking };
   const asked: ContactSide = { ...askBox, kind: ask.kind, centre: ask.centre, village: ask.village };

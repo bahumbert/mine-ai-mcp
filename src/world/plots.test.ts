@@ -416,3 +416,40 @@ test("a farm sharing 4 blocks of a side with a small home joins its land; 3 bloc
   assert.deepEqual(decidePlot(rows, farmAt(11, -8)), { kind: "not_touching" }, "3 blocks");
 });
 
+/** Dirk's store in village run H5: Ayla's home, and a loose box of Dirk's own (a wall he built: no plot) on the ground north of it. */
+const H5_ROWS: readonly LandRow[] = [
+  villagePlotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla", null),
+  boxRow(2, "Dirk", { x: -2, y: 64, z: -23 }, { x: 8, y: 66, z: -11 }, null),
+];
+/** A plot of each kind, placed against Ayla's home and over Dirk's box. */
+const OVER_THE_BOX: Readonly<Record<PlotKind, PlotCentre>> = {
+  home: { x: 0, y: 64, z: -21 }, farm: { x: 4, y: 64, z: -17 }, pen: { x: 3, y: 64, z: -18 }, warehouse: { x: 4, y: 64, z: -17 },
+};
+/** The ask Dirk's store gets when the village tells him Ayla's plot. */
+const toldToDirk = (kind: PlotKind) => ({ dimension: DIMENSION, owner: "Ayla", self: "Dirk", kind, centre: OVER_THE_BOX[kind], village: true as const });
+
+test("a plot the village told of another member is not blocked by the storing bot's own loose box", () => {
+  for (const kind of ["home", "farm", "pen", "warehouse"] as const) {
+    assert.deepEqual(decidePlot(H5_ROWS, toldToDirk(kind)), { kind: "create", box: plotBox(kind, OVER_THE_BOX[kind]), landId: 1 }, kind);
+  }
+  assert.equal(decidePlot(H5_ROWS, { ...toldToDirk("farm"), self: "DIRK" }).kind, "create", "owners are compared without case");
+});
+
+test("the storing bot's own loose box still blocks an ask the village did not tell: an ordinary one, a seen one, one naming no storing bot", () => {
+  const { village: _, ...ordinary } = toldToDirk("farm");
+  const { self: __, ...unnamed } = toldToDirk("farm");
+  for (const [name, ask] of [["ordinary", ordinary], ["seen", { ...toldToDirk("farm"), seen: true }], ["no storing bot", unnamed]] as const) {
+    assert.deepEqual(decidePlot(H5_ROWS, ask), { kind: "plot_overlap", row: H5_ROWS[1] }, name);
+  }
+});
+
+test("a told plot is still blocked by the storing bot's own plot, another member's loose box and a stranger's", () => {
+  const onTheSpot = (row: LandRow) => decidePlot([H5_ROWS[0]!, row], toldToDirk("farm"));
+  const ownFarm = plotRow(2, "farm", OVER_THE_BOX.farm, "Dirk", null);
+  // One block of the box's ground each: a member of the village and a player nobody knows.
+  const corner = { x: 4, y: 64, z: -17 };
+  for (const row of [ownFarm, boxRow(2, "Tom", corner, corner, null), boxRow(2, "Steve", corner, corner, null)]) {
+    assert.deepEqual(onTheSpot(row), { kind: "plot_overlap", row }, row.owner);
+  }
+});
+

@@ -212,6 +212,22 @@ test("the host's store takes a village farm of Dirk that touches only its own ho
   });
 });
 
+test("the store takes a farm the village told over this bot's own loose box, keeps the box, and refuses the same ask that is not told", async (t) => {
+  // Dirk's store (village run H5): Ayla's told home, a wall Dirk built and protected, then Ayla's farm over part of it.
+  const store = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  const ofAyla = { dimension: "overworld", owner: "Ayla", reason: "told", createdBy: "Dirk" };
+  await store.protectPlot({ ...ofAyla, kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "Ayla's home", village: true });
+  const wall = await store.protect({
+    dimension: "overworld", min: { x: -2, y: 64, z: -23 }, max: { x: 8, y: 66, z: -21 }, owner: "Dirk", label: "stone wall", reason: "my wall", createdBy: "Dirk",
+  });
+  assert.equal(wall.kind, "created");
+  const farm: PlotRegionRequest = { ...ofAyla, kind: "farm", centre: { x: 4, y: 64, z: -17 }, label: "Ayla's farm" };
+  assert.equal((await store.protectPlot(farm)).kind, "plot_overlap", "not told by the village");
+  assert.equal((await store.protectPlot({ ...farm, village: true })).kind, "created");
+  assert.equal((await store.protectPlot({ ...farm, village: true })).kind, "existing");
+  assert.deepEqual(store.list().map((region) => region.label), ["Ayla's home", "stone wall", "Ayla's farm"]);
+});
+
 test("shared scope: a village ask never flags a plot another host stored, and a peer's row is never village", async (t) => {
   // tmpfs (test-writing T3): the subject is what two hosts of one file see, not durability
   const storage = persistentBotData(t, { directory: tmpfsDirectory() });

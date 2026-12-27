@@ -7,7 +7,7 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { FakeRuntime } from "../testing.ts";
 import { villageRowsSeenBy } from "../testing-land.ts";
 import { landBoxes, litPlots, memberHouses, onVillageLand, villageLand, villageMembers, warehousePlots, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
-import { writeCard } from "./card.ts";
+import { shrinkHomes, writeCard } from "./card.ts";
 import { cardOf } from "./village-fixtures.test.ts";
 import { wallLine } from "./wall-line.ts";
 
@@ -107,6 +107,26 @@ test("writeHouses: a house whose home plot overlaps any row is written as its cl
   assert.equal(stored?.village, true);
   assert.deepEqual(stored?.min, house.min);
   assert.deepEqual(stored?.max, house.max);
+});
+
+test("writeHouses: the bot's own loose box in a house's home plot does not keep the house from its home plot", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  await runtime.protectRegion({ min: { x: 25, y: 64, z: -2 }, max: { x: 26, y: 70, z: 2 }, label: "stone wall", reason: "test" });
+  const writer = writerOf(runtime);
+  const house: HouseSeen = { owner: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } };
+  assert.deepEqual((await writeHouses(writer, [house])).map((entry) => entry.written), ["plot"]);
+  assert.equal(writer.areas.filter((area) => area.label === "stone wall").length, 1, "the box stays");
+});
+
+test("shrinkHomes: the bot's own loose box in a small home's plot does not keep the member's house box large", async () => {
+  const runtime = new FakeRuntime();
+  const door = { x: 21, y: 64, z: 0 };
+  await runtime.protectRegion({ min: { x: 14, y: 64, z: -9 }, max: { x: 28, y: 68, z: 9 }, owner: "Dirk", label: "house of Dirk", reason: "test", village: true });
+  await runtime.protectRegion({ min: { x: 24, y: 64, z: -2 }, max: { x: 26, y: 70, z: 2 }, label: "stone wall", reason: "test" });
+  await shrinkHomes(writerOf(runtime), cardOf("Dirk", { door, small: true }));
+  const home = runtime.areas.find((area) => area.owner === "Dirk");
+  assert.deepEqual([home?.plot?.kind, home?.min.x, home?.max.x], ["home", 17, 25]);
 });
 
 test("writeHouses: a second call writes nothing", async () => {

@@ -151,7 +151,7 @@ function isTooLargeForSmallHome(writer: LandWriter, row: ProtectedArea, door: Po
   const small = plotBox("home", door, true);
   // The store's own block rule; a seen row blocks nothing, as a told plot of another owner replaces it.
   return isDoorRow(row, door) && !writer.areas.some((other) => other !== row && other.seen !== true && sameDimension(other, writer.dimension)
-    && blocksPlot(other, row.owner) && plotGap(other, small) === -1);
+    && blocksPlot(other, row.owner, writer.self) && plotGap(other, small) === -1);
 }
 
 /** Whether a row is a village row of `owner` in the bot's dimension, one the bot's store holds. */
