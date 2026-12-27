@@ -1,13 +1,13 @@
-// Who owns the container a use_container request names (spec D2): a deposit or organize is refused, a withdraw needs a take grant.
+// Who owns the container a use_container request names (spec D2, D11): an organize is refused, a withdraw needs a take grant, a deposit a put grant.
 import type { Bot } from "mineflayer";
-import { containerKey, openGrants, type SqlBotData } from "../../bot-data/index.js";
+import { containerKey, type SqlBotData } from "../../bot-data/index.js";
 import { placedContainerByOp } from "../../bot-data/operations/places.js";
 import { asVec3 } from "../../utils/index.js";
 import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
 import { type PlacedHere, type Position3 as CellPosition, containerCells, containersAbove, judgeContainerOwner } from "../../world/chest-owner.js";
 import { plotBoxesAt } from "../../world/protected-regions.js";
 import { useContainerOutcomes, type UseContainerRequest } from "./contract.js";
-import { takeShortfall, type TakeGrant } from "./take-grant.js";
+import { grantShortfall, type TakeGrant } from "./take-grant.js";
 
 type ContainerBlockAt = NonNullable<ReturnType<Bot["blockAt"]>>;
 type OwnedRequest = Exclude<UseContainerRequest, { readonly operation: "inspect" }>;
@@ -44,17 +44,10 @@ async function otherOwnerOf(bot: Bot, data: SqlBotData, block: ContainerBlockAt)
   return judgeContainerOwner(claims, cells, above, await readPlacedHere(bot, data, bot.game.dimension, [...cells, ...above]), plotBoxesAt(bot));
 }
 
-/** Whether `owner`'s open put grant allows this bot to leave every one of `items`. */
-async function putGranted(bot: Bot, data: SqlBotData, items: readonly { readonly itemName: string; readonly count: number }[], owner: string, now: number): Promise<boolean> {
-  const granted = (await openGrants(data, bot.username, now)).filter((grant) => grant.operation === "put" && grant.owner === owner.toLowerCase());
-  return items.every(({ itemName, count }) => granted.some((grant) => grant.itemName === itemName && grant.remaining >= count));
-}
-
 /**
- * The owner gate (spec D2): an organize of another owner's chest is refused, and a deposit too unless that owner's put
- * grant allows all of it (a trade side left there; the grant is judged per call and ends with its revoke, not counted
- * down); a withdraw from it is paid from that owner's take grant, and the first attempt is judged whole before the
- * window opens (`firstAttempt`).
+ * The owner gate (spec D2, D11): an organize of another owner's chest is refused. A withdraw from it is paid from that
+ * owner's take grant, a deposit into it from that owner's put grant; each grant is reserved and settled per attempt
+ * (`take-grant.ts`), and the first attempt is judged whole before the window opens (`firstAttempt`).
  */
 export async function ownerGate(
   bot: Bot,
@@ -66,12 +59,11 @@ export async function ownerGate(
 ): Promise<OwnerGate> {
   const owner = await otherOwnerOf(bot, data, block);
   if (owner === null) return { take: null };
-  const position = asVec3(request);
-  if (request.operation === "deposit" && await putGranted(bot, data, request.items, owner, now)) return { take: null };
-  if (request.operation !== "withdraw") {
-    return { refusal: useContainerOutcomes.notYoursToPut(block.name, position, owner) };
+  if (request.operation !== "withdraw" && request.operation !== "deposit") {
+    return { refusal: useContainerOutcomes.notYoursToPut(block.name, asVec3(request), owner) };
   }
-  const short = firstAttempt ? await takeShortfall(bot, data, request.items, block.name, position, owner, now) : null;
+  const take: TakeGrant = { kind: request.operation === "withdraw" ? "take" : "put", data, owner, now };
+  const short = firstAttempt ? await grantShortfall(bot, take, request.items, { blockName: block.name, position: asVec3(request) }) : null;
   if (short !== null) return { refusal: short };
-  return { take: { data, owner, now } };
+  return { take };
 }

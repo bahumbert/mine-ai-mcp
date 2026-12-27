@@ -156,7 +156,7 @@ async function executeTransferBatch(
     const available = operation === "deposit" ? bot.inventory.count(itemType, null) : itemCount(before.contents, item.itemName);
     const attempted = Math.min(available, item.count - alreadyMoved[index]!);
     const attempt =
-      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, take !== null);
+      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, take?.kind === "take");
     executions.push({ ...item, available, attempt });
   }
   // A granted take leaves the owner's chest as it lies: a compaction cut short gives the bot the stack in hand, not granted.
@@ -225,21 +225,27 @@ interface TransferAttempt {
   readonly forgetIfGone: () => void;
 }
 
-/** A reflex split an earlier attempt that did move items, and the grant now refuses the rest: report what moved. */
+/**
+ * A reflex split an earlier attempt that did move items, and the grant now refuses the rest: report what moved. A
+ * withdraw counts what the attempts got; a deposit what they put (`alreadyMoved`).
+ */
 function refusedRemainder(
   bot: Bot,
   request: TransferRequest,
   got: WithdrawGot,
   before: ContainerObservation,
   refusal: string,
+  alreadyMoved: readonly number[],
 ): UseContainerResult {
   const notAttempted = request.items.map((item) => ({
     ...item,
-    available: itemCount(before.contents, item.itemName),
+    available: request.operation === "deposit" ? carriedOf(bot, item.itemName) : itemCount(before.contents, item.itemName),
     attempt: { kind: "not_attempted" as const },
   }));
-  // Only a withdraw from another owner's chest has a grant to refuse it.
-  const transfers = settleTransfers("withdraw", notAttempted, withdrawnCounts(notAttempted, got.gained), (item) => wornSlot(bot, item));
+  const transfers =
+    request.operation === "withdraw"
+      ? settleTransfers("withdraw", notAttempted, withdrawnCounts(notAttempted, got.gained), (item) => wornSlot(bot, item))
+      : settleTransfers("deposit", notAttempted, alreadyMoved, (item) => wornSlot(bot, item));
   const error = refusalThen(refusal, withdrawSentences(got, true));
   return { status: "partial", error, container: { ...target(bot, request), ...before, transfers } };
 }
@@ -286,7 +292,7 @@ async function transferResult(
   if (take !== null) {
     const reserved = await reserveTake(bot, take, request.items, alreadyMoved, before.blockName, asVec3(request));
     if ("refusal" in reserved) {
-      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, request, got, before, reserved.refusal);
+      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, request, got, before, reserved.refusal, alreadyMoved);
       return { status: "failed", error: withEarlierGains(got, reserved.refusal), target: transferTarget };
     }
     reservation = reserved.reservation;
@@ -303,7 +309,8 @@ async function transferResult(
     // Also when a cut throws out of the compaction: the store says what the chest holds now, not before the withdrawal
     // (a window the server closed is not read, as above).
     if (execution === undefined && container.isCurrent()) observeAgain();
-    if (request.operation === "withdraw") {
+    // A granted attempt (a withdraw's take, a deposit's put) settles its grant; a withdraw also counts what it got.
+    if (request.operation === "withdraw" || take !== null) {
       await recordWithdrawAttempt(bot, got, {
         container,
         items: request.items,

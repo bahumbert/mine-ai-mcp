@@ -55,6 +55,11 @@ function gainsSince(bot: Bot, carriedAtStart: ReadonlyMap<string, number>, items
   return new Map([...names].map((name) => [name, Math.max(0, carriedOf(bot, name) - (carriedAtStart.get(name) ?? 0))]));
 }
 
+/** The loss of each requested item since the attempt's start: what a deposit took out of the bot's inventory. */
+function lossesSince(bot: Bot, carriedAtStart: ReadonlyMap<string, number>, items: readonly RequestedContainerItem[]) {
+  return new Map(items.map(({ itemName }) => [itemName, Math.max(0, (carriedAtStart.get(itemName) ?? 0) - carriedOf(bot, itemName))]));
+}
+
 /** Why the bot holds more than its grant, by how its window ended. */
 function overGrantReason({ closedByServer, heldAtClose }: WindowClose): string {
   const reasons = useContainerOutcomes.overGrantBecause;
@@ -63,19 +68,26 @@ function overGrantReason({ closedByServer, heldAtClose }: WindowClose): string {
 }
 
 /**
- * Close and resync the window when it needs it, count what the attempt got from the inventory, settle its grant on that
- * count and keep both in `got`.
+ * Close and resync the window when it needs it, count what the attempt moved from or into the inventory, settle its
+ * grant on that count and keep both in `got`. A put's grant is settled on the inventory loss; a put adds nothing to
+ * `got`, its result is read from the window (`depositedCounts`).
  */
 export async function recordWithdrawAttempt(bot: Bot, got: WithdrawGot, end: WithdrawAttemptEnd): Promise<void> {
   const closing = await end.container.syncAfterClose();
   const open = end.container.isCurrent();
   // A window still open holds the client's own count; a closed one not resent holds none.
   const unknown = !closing.synced && !open;
-  const gains = unknown ? new Map<string, number>() : gainsSince(bot, end.carriedAtStart, end.items, open ? null : closing.heldAtClose);
+  const put = end.take?.kind === "put";
+  const gains = unknown
+    ? new Map<string, number>()
+    : put
+      ? lossesSince(bot, end.carriedAtStart, end.items)
+      : gainsSince(bot, end.carriedAtStart, end.items, open ? null : closing.heldAtClose);
   const over =
     end.take !== null && end.reservation !== null
       ? await settleTake(bot, end.take, end.reservation, { ...end, gains, afterClose: !open, unconfirmed: !closing.synced })
       : [];
+  if (put) return;
   if (unknown) {
     got.unknown = useContainerOutcomes.countUnknown(closing.closedByServer);
     return;

@@ -9,7 +9,9 @@ description: >-
   both are refused as Theo's, and a collect_block of each chest with ignore_claims leaves both standing. Theo's grant of
   3 bread to the actor: a withdraw of 3 carries 3, and one more is refused as used up. Then exact grants prove the
   contents: a withdraw of 8 from the room chest and of 5 from the outside one both succeed, so each held at least that
-  much (a surplus is not excluded), and the actor ends with 16. Measured at 20 and 10 tps.
+  much (a surplus is not excluded), and the actor ends with 16. Task 17 (L4, the put grant): Theo's grant of 3
+  cobblestone to leave in the outside chest: a deposit of 5 is refused naming the 3, a deposit of 3 goes in, and one
+  more is refused as not Theo's to put in. Measured at 20 and 10 tps.
 
 reset:
   - "fill -16 -60 -16 20 -40 16 air"
@@ -41,6 +43,8 @@ setup:
 players:
   - name: Actor
     pos: [3.5, -60, -4.5]
+    inventory:
+      - { item: cobblestone, count: 10 }
 
 client:
   command: bun
@@ -87,6 +91,20 @@ params:
       input: { operation: grant, owner: Theo, kind: take, items: [{ item_name: bread, count: 5 }], minutes: 10 }
     - action: use_container
       input: { operation: withdraw, x: 3, y: -60, z: -7, items: [{ item_name: bread, count: 5 }] }
+    # Task 17, the put grant: 3 cobblestone may be left in Theo's outside chest, for 10 minutes. A deposit of 5 is refused
+    # naming the 3; a deposit of 3 goes in; one more is refused as not Theo's to put in.
+    - action: chest_access
+      input: { operation: grant, owner: Theo, kind: put, items: [{ item_name: cobblestone, count: 3 }], minutes: 10 }
+    - action: use_container
+      input: { operation: deposit, x: 3, y: -60, z: -7, items: [{ item_name: cobblestone, count: 5 }] }
+      expect: failed
+      errorContains: ["you may put 3 cobblestone"]
+    - action: use_container
+      input: { operation: deposit, x: 3, y: -60, z: -7, items: [{ item_name: cobblestone, count: 3 }] }
+    - action: use_container
+      input: { operation: deposit, x: 3, y: -60, z: -7, items: [{ item_name: cobblestone, count: 1 }] }
+      expect: failed
+      errorContains: ["not yours"]
 
 goal:
   kind: all
@@ -94,4 +112,6 @@ goal:
   goals:
     - { kind: blocksAt, block: chest, positions: [[5, -60, 2], [3, -60, -7]] }
     - { kind: hasItem, who: Actor, item: bread, count: 16 }
+    # The actor put 3 of its 10 cobblestone in: 7 are left (a surplus is not excluded, as for the bread).
+    - { kind: hasItem, who: Actor, item: cobblestone, count: 7 }
     - { kind: completion, who: Actor }
