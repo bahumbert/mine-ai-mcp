@@ -15,7 +15,7 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { billShortfall } from "../relations/items.ts";
 import { areaKey } from "../runtime-types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { partnerHidingHouse } from "../village/move.ts";
+import { moveHidingHouse } from "../village/move.ts";
 import { smallOf } from "../land/plots.ts";
 import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { walkKeeping } from "../walks.ts";
@@ -107,8 +107,11 @@ async function noHouseDetail(context: SkillContext): Promise<string> {
   const needs = `your ${template.kind} still needs ${lacks} before its blocks are swapped`;
   const { dimension } = await context.runtime.status();
   // A home the pending move hides gets no build step, but for a player's order (`mayFinishStandingHome`).
-  const partner = context.requester === undefined ? await partnerHidingHouse(context, { door: house.door, dimension: home.dimension }, dimension) : null;
-  if (partner !== null) return `${needs}; that old home is left as it is while you move beside ${partner}: {"skill":"build","own":true} builds your house there`;
+  const move = context.requester === undefined ? await moveHidingHouse(context, { door: house.door, dimension: home.dimension }, dimension) : null;
+  if (move !== null) {
+    const walk = move.landIn === null ? "" : `go to ${move.landIn}, then `;
+    return `${needs}; that old home is left as it is while you move beside ${move.partner}: ${walk}{"skill":"build","own":true} builds your house there`;
+  }
   // A build step at the door's coordinates in another dimension would start a second home there.
   if (!sameDimension(dimension, home.dimension)) return `${needs}, and it is in the ${home.dimension}: go there first`;
   const build = resumeStep({ kind: template.kind, template: template.id, site: { door: house.door } }, context.templates, { own: true });

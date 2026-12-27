@@ -406,7 +406,7 @@ test("a moved small home is told to move into no house of its old land, the old 
   assert.equal(await moveInTold([OLD_DOOR], { x: 100, y: 64, z: 0 }), true, "off the old land: still hers to move into");
 });
 
-test("caringFor names what the known chests of the old land held,each chest once and none of another's, and else says the land is still yours, a cut or failed read logged (plan 2026-12-23-collab-s2b-needs Task 17)", async () => {
+test("caringFor names what the known chests of the old land held, each chest once and none of another's, and else says the land is still yours, a cut or failed read logged (plan 2026-12-23-collab-s2b-needs Task 17)", async () => {
   const chestAt = (door: Position, items?: readonly { readonly item: string; readonly count: number }[]): KnownContainer =>
     ({ x: door.x, y: door.y, z: door.z, blockName: "chest", slotCount: items === undefined ? null : 27, usedSlots: items?.length ?? 0, ...(items !== undefined && { items }) });
   const told = async (containers: readonly KnownContainer[], broken = false, prepare: (runtime: FakeRuntime) => void = () => undefined) => {

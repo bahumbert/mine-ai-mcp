@@ -1,14 +1,13 @@
 // What a claim of a free house is offered on, gathered from what a bot keeps and the signs it has read (collaboration S3
 // D6): the free houses it was told of or a sign offers, the claim it began, the signs that name it and its own houses on
 // the village land.
-import { meetsPlot, plotBox } from "../../../src/world/plots.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { namingDoorsQuery } from "../runtime-signs.ts";
 import { readFreeSigns } from "./free-signs.ts";
 import { memoryClaimFacts } from "./knowledge.ts";
-import { isVillagePlot, isWarehouseDoor, landRows, warehousePlots } from "./land.ts";
+import { claimMeetsLand, isVillagePlot, isWarehouseDoor, landRows, warehousePlots } from "./land.ts";
 import type { ClaimFacts, ClaimVotes } from "./offer.ts";
 
 export interface ClaimSources {
@@ -29,9 +28,6 @@ export interface ClaimSources {
 /** The village plots it can see in `dimension`. */
 const villagePlots = (areas: ClaimSources["memory"]["areas"], self: string, dimension: string) =>
   landRows(areas, self, dimension).filter((plot) => isVillagePlot(areas, plot));
-
-/** Whether the ground of a home plot at `door` meets one of those plots: the land a sign naming the bot is offered on. */
-const meetsVillageLand = (door: Position, plots: ReturnType<typeof villagePlots>) => plots.some((plot) => meetsPlot(plotBox("home", door), plot));
 
 /** The facts `claimOffered` and `claimRule` judge. The signs are read only when they can add an offer. Never rejects. */
 export async function readClaimFacts(sources: ClaimSources): Promise<ClaimFacts> {
@@ -64,5 +60,6 @@ async function namedDoors({ memory, self, dimension, query, log }: ClaimSources)
   ];
   const warehouses = warehousePlots(memory.areas, dimension);
   return doors.filter((door) => !known.some((mine) => sameCentre(mine, door)) && !isWarehouseDoor(door, warehouses) &&
-    meetsVillageLand(door, land));
+    // A door whose sign names the bot is a home of its own, so it belongs with its land (`claimMeetsLand`).
+    claimMeetsLand(door, land, true));
 }

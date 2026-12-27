@@ -208,15 +208,18 @@ function groundPlots(bot: Bot, feet: Vec3): ZonePlot[] {
   return [...farms, ...pens];
 }
 
-/** Whether a found plot off a home's own box lies in or beside the normal plot the home meets land as (`contact`). */
-function meetsContact({ box, contact }: ZonePlot, found: ZonePlot): boolean {
-  if (contact === undefined || !isFound(found) || plotGap(box, found.box) === -1) return false;
-  return plotGap(contact, found.box) === -1 || sharedSide(contact, found.box) >= PLOT_CONTACT;
+/**
+ * Whether a plot nobody signs, off a home's own box, lies in or beside the normal plot the home meets land as (`contact`):
+ * a farm, pen or free house, found or stored, so a row one pass wrote is reached by the next.
+ */
+function meetsContact({ box, contact }: ZonePlot, unsigned: ZonePlot): boolean {
+  if (contact === undefined || unsigned.signer !== null || plotGap(box, unsigned.box) === -1) return false;
+  return plotGap(contact, unsigned.box) === -1 || sharedSide(contact, unsigned.box) >= PLOT_CONTACT;
 }
 
 /**
- * Whether two plots are of one zone: a shared side; two signed or stored plots also on an overlap (spec D3); a found plot
- * also by the normal plot of a small home of the bot's own or told as a village row.
+ * Whether two plots are of one zone: a shared side; two signed or stored plots also on an overlap (spec D3); a plot nobody
+ * signs also by the normal plot of a small home of the bot's own or told as a village row.
  */
 function linked(a: ZonePlot, b: ZonePlot): boolean {
   if (sharedSide(a.box, b.box) >= PLOT_CONTACT || meetsContact(a, b) || meetsContact(b, a)) return true;

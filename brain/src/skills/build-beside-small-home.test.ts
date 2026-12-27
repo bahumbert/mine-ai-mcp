@@ -122,6 +122,10 @@ test("with a move pending and the partner here, a player's order with no beside 
     const resumed = await runStep(step, { ...fresh(context), ...asked, villageMove: toBruno(true) });
     assert.match(detailOf(resumed), RESUMED, `${name}: ${detailOf(resumed)}`);
   }
+  // A step that names the bot itself in `for` is its own goal, held to the move as one with no `for`.
+  const own = await partlyBuilt();
+  const moved = await runStep({ ...STEP, for: own.context.self! }, { ...fresh(own.context), villageMove: toBruno(true) });
+  assert.doesNotMatch(detailOf(moved), RESUMED, `for itself: ${detailOf(moved)}`);
   const { context } = await builtHome();
   const finished = await runStep(STEP, { ...fresh(context), requester: "Tom", villageMove: toBruno(true) });
   assert.match(detailOf(finished), /^your small home at x=0 y=64 z=2 /u, "the finished one too");

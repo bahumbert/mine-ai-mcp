@@ -3,7 +3,7 @@
 import type { BlockRole, Facing, Variants } from "../building/blueprint.ts";
 import type { Materials } from "../building/plan.ts";
 import type { ClassicSize } from "../building/templates.ts";
-import { liesBeside, plotBox, plotGap, plotHalf, plotHalfOf, sameOwner } from "../../../src/world/plots.ts";
+import { blocksPlot, liesBeside, plotBox,plotGap, plotHalf, plotHalfOf, sameOwner } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -149,8 +149,9 @@ export async function shrinkHomes(writer: LandWriter, card: LandCard): Promise<v
 function isTooLargeForSmallHome(writer: LandWriter, row: ProtectedArea, door: Position): boolean {
   if (row.plot !== undefined) return row.plot.kind === "home" && sameCentre(row.plot.centre, door) && plotHalfOf(row) >= plotHalf("home");
   const small = plotBox("home", door, true);
+  // The store's own block rule; a seen row blocks nothing, as a told plot of another owner replaces it.
   return isDoorRow(row, door) && !writer.areas.some((other) => other !== row && other.seen !== true && sameDimension(other, writer.dimension)
-    && (other.plot !== undefined || !sameOwner(other.owner, row.owner)) && plotGap(other, small) === -1);
+    && blocksPlot(other, row.owner) && plotGap(other, small) === -1);
 }
 
 /** Whether a row is a village row of `owner` in the bot's dimension, one the bot's store holds. */

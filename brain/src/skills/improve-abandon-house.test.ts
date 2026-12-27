@@ -116,19 +116,22 @@ test("improve_house at home asks for the normal plot for a classic house, and re
 // build. A player's order is not held to the move.
 test("improve_house on a small home a pending move hides names the move's build, not the step at the old door", async () => {
   const atOldDoor = /build again at its door: \{"skill":"build"/u;
-  for (const [name, partnerOnline, asked, hidden] of [
+  for (const [name, partnerOnline, asked, hidden, dimension = "overworld"] of [
     ["the partner here", true, {}, true],
+    ["the partner here, from another dimension than its land", true, {}, true, "the_nether"],
     ["the partner away", false, {}, false],
     ["asked by a player", true, { requester: "Tom" }, false],
   ] as const) {
     const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, dimension };
     const house = { template: "small-home-europe", family: "europe", starter: true, door: HUT_DOOR, facing: "north" as const, materials: { wall: "dirt" }, dimension: "overworld" };
     const home = { name: "home", door: HUT_DOOR, facing: "north" as const, dimension: "overworld", min: { x: -5, y: 64, z: -3 }, max: { x: 5, y: 64, z: 7 }, house };
     const villageMove = { pendingMove: () => ({ partner: "Bruno", door: { x: 40, y: 64, z: 2 }, partnerOnline, dimension: "overworld" }), moveDone: () => {} };
     const result = await runStep({ skill: "improve_house" }, contextFor(runtime, { home: () => home, ownHouse: () => null, remember: () => undefined, self: "Ayla", villageMove, ...asked }));
     const detail = result.status === "failed" ? result.detail : "";
     assert.equal(atOldDoor.test(detail), !hidden, `${name}: ${detail}`);
-    if (hidden) assert.equal(detail, `your small europe home still needs a door and a sign before its blocks are swapped; that old home is left as it is while you move beside Bruno: {"skill":"build","own":true} builds your house there`, name);
+    const walk = dimension === "overworld" ? "" : "go to overworld, then ";
+    if (hidden) assert.equal(detail, `your small europe home still needs a door and a sign before its blocks are swapped; that old home is left as it is while you move beside Bruno: ${walk}{"skill":"build","own":true} builds your house there`, name);
   }
 });
 

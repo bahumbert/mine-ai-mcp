@@ -142,7 +142,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
   // A finished house is the move's own only with its mark: the build beside the partner wrote it.
-  const moveIn = moveInOf(memory, memory.home, leftBehind,({ house }) => !untold(house?.forMove === true ? house : null));
+  const moveIn = moveInOf(memory, memory.home, leftBehind, ({ house }) => !untold(house?.forMove === true ? house : null));
   const oldBed = oldBedOf(memory, memory.home, free);
   const houseFacts: HouseFacts = { smallHome, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);

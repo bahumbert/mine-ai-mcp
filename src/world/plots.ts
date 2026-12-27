@@ -173,7 +173,7 @@ export function insideColumns(
 }
 
 /** Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows. */
-export function blocksPlot(row: LandRow, owner: string): boolean {
+export function blocksPlot(row: Pick<LandRow, "plot" | "owner">, owner: string): boolean {
   return row.plot !== undefined || !sameOwner(row.owner, owner);
 }
 

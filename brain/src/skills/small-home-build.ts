@@ -260,11 +260,12 @@ type StarterPlace = KnownPlace & { readonly house: NonNullable<KnownPlace["house
  * Whether a build step may be the one that goes on with a home of the bot's own that stands, finished or half built: not one
  * that places the house beside someone, not one "as" the warehouse or a free house, and, while a move is pending with its
  * partner online, a step of the bot's own goal only when it names x y z (else the move picks its site). A player's order
- * (`requester`, `for`) is not held to the move.
+ * (`requester`, or `for` another than the bot) is not held to the move.
  */
-export function mayFinishStandingHome(context: Pick<SkillContext, "villageMove" | "requester">, step: Extract<Step, { skill: "build" }>): boolean {
+export function mayFinishStandingHome(context: Pick<SkillContext, "villageMove" | "requester" | "self">, step: Extract<Step, { skill: "build" }>): boolean {
   if (step.beside !== undefined || step.side !== undefined || step.as !== undefined) return false;
-  if (context.requester !== undefined || step.for !== undefined || step.x !== undefined) return true;
+  const forAnother = step.for !== undefined && !sameOwner(step.for, context.self ?? "");
+  if (context.requester !== undefined || forAnother || step.x !== undefined) return true;
   return context.villageMove?.pendingMove()?.partnerOnline !== true;
 }
 

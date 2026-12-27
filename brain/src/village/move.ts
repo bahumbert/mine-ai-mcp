@@ -361,10 +361,15 @@ export async function unfinishedHiddenFromSkill(context: SkillContext, unfinishe
   return pending !== null && unfinishedHiddenByMove(pending.move, pending.known, unfinished);
 }
 
-/** The partner of a pending move that keeps `house` untold in a skill's result (`hiddenByMove`), else null. */
-export async function partnerHidingHouse(context: SkillContext, house: { readonly door: Position; readonly dimension?: string | undefined }, dimension: string): Promise<string | null> {
+/**
+ * The pending move that keeps `house` untold in a skill's result (`hiddenByMove`), else null: its partner, and the
+ * dimension of the partner's land when the bot stands in another, else null.
+ */
+export async function moveHidingHouse(context: SkillContext, house: { readonly door: Position; readonly dimension?: string | undefined }, dimension: string): Promise<{ readonly partner: string; readonly landIn: string | null } | null> {
   const pending = await pendingFromSkill(context, dimension);
-  return pending !== null && hiddenByMove(pending.move, pending.known, house) ? pending.move.partner : null;
+  if (pending === null || !hiddenByMove(pending.move, pending.known, house)) return null;
+  const there = landDimension(pending.move, pending.known);
+  return { partner: pending.move.partner, landIn: there !== undefined && !sameDimensionName(there, dimension) ? there : null };
 }
 
 /** The pending move and what its houses are read against for a skill, in `dimension`; null with none, and nothing is read. */

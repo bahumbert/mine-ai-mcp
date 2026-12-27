@@ -84,8 +84,11 @@ test("a farm beside a member's small home is seen as its normal home's is, and t
   const held = { ...stored(1, "Ayla", door, VILLAGE), ...plotBox("home", door, true) };
   for (const x of [11, 14, 17]) {
     const water = p(x, 63, 0);
-    const result = pass(botIn(farmAt(water)), { regions: [held], claims: [AYLA], signs: [signOf(AYLA)] });
+    const input = { regions: [held], claims: [AYLA], signs: [signOf(AYLA)] };
+    const result = pass(botIn(farmAt(water)), input);
     assert.deepEqual(result, { ...NOTHING, add: [field("farm", "Ayla", water, VILLAGE)] }, `water ${x} east`);
+    const seenFarm = { ...asStored(result.add, 2)[0]!, ...VILLAGE };
+    assert.deepEqual(pass(botIn(farmAt(water)), { ...input, regions: [held, seenFarm] }), NOTHING, `water ${x} east: the row stays on the next pass`);
   }
   const water = p(19, 63, 0);
   assert.deepEqual(pass(botIn(farmAt(water)), { regions: [held], claims: [AYLA], signs: [signOf(AYLA)] }), NOTHING, "two blocks off the normal home's plot");
@@ -97,7 +100,10 @@ test("a farm beside the bot's own small home is seen as beside its normal one", 
   const seenBy = (own: ProtectedRegion) => pass(botIn(farmAt(water)), { regions: [own], claims: [DIRK_WEST], signs: [signOf(DIRK_WEST)] }).add.filter((row) => "kind" in row && row.kind === "farm");
   const normal = stored(1, SELF, door);
   assert.deepEqual(seenBy(normal), [field("farm", "Dirk", water, VILLAGE)]);
-  assert.deepEqual(seenBy({ ...normal, ...plotBox("home", door, true) }), seenBy(normal));
+  const small = { ...normal, ...plotBox("home", door, true) };
+  assert.deepEqual(seenBy(small), seenBy(normal));
+  const seenFarm = stored(2, "Dirk", water, { ...VILLAGE, seen: true }, "farm");
+  assert.deepEqual(pass(botIn(farmAt(water)), { regions: [small, seenFarm], claims: [DIRK_WEST], signs: [signOf(DIRK_WEST)] }).drop, [], "the row stays on the next pass");
 });
 
 test("the same rows from two feet give the same owner for a farm touching two signed homes equally", () => {
