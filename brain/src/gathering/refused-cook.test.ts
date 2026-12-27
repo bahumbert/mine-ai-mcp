@@ -7,7 +7,7 @@ import { HostileInterruptions } from "./hostile-interruptions.ts";
 import { FakeRuntime } from "../testing.ts";
 
 const HOME = { x: 0, y: 64, z: 0 };
-const REFUSAL = "[HUNT_TARGET_NOT_LOADED] No loaded sheep to hunt in sight after observing white_wool 0/4.";
+const REFUSAL = "[HUNT_TARGET_NOT_LOADED] No loaded sheep remained after observing white_wool 0/4.";
 // The real smelt_item code for a furnace transaction that stopped (src/actions/smelt-item/contract.ts `executionFailed`).
 const SMELT_FAILURE = "[SMELT_EXECUTION_FAILED] The furnace transaction stopped: furnace closed.";
 const TWO_ASKS = [{ item: "white_wool", count: 4 }, { item: "cooked_beef", count: 4 }];

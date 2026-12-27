@@ -23,7 +23,7 @@ import { contextFor } from "./skill-fixtures.test.ts";
 const POINTS = minecraftData("1.21.4").foodsByName;
 /** What each animal drops that is food, as the 1.21.4 loot tables give it, each dropped every time here (the rabbit's meat is a 0-1 roll in the game: **(unverified)** here, the loop reads the chance the runtime sends). */
 const DROPS: Readonly<Record<string, string>> = { pig: "porkchop", cow: "beef", sheep: "mutton", rabbit: "rabbit" };
-const NOT_LOADED = "[HUNT_TARGET_NOT_LOADED] No loaded animal to hunt in sight.";
+const NOT_LOADED = "[HUNT_TARGET_NOT_LOADED] No loaded animal remained.";
 const FOOD_STEP = (count: number) => ({ skill: "get_items" as const, items: [{ item: "food", count }] });
 
 type Row = readonly [number, number, number, string, string, number];
@@ -212,7 +212,7 @@ test("a refused get_items hunt leads with the herd", async () => {
   using _timers = clock.install();
   const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 14 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
   const runtime = foodWorld({ mobs: [["cow", 60]] });
-  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight." };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
   // The plain item step, not the food step: its gathering context is `{ ...context }`, so the herds reach the hunt's refusal.
   const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 2 }] }, { ...context(runtime), herds: () => [herd] });
   assert.equal(result.status, "failed", JSON.stringify(result));

@@ -681,9 +681,9 @@ test("the hunt answer leads with the herd", async () => {
   const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 14 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
   const runtime = new FakeRuntime();
   runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: ["plains"], explored: null }] };
-  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight." };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
   const result = await runStep({ skill: "hunt", mob: "cow", drop: "beef", count: 1 }, contextFor(runtime, { herds: () => [herd] }));
-  assert.deepEqual(result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight. (you bred cow at 12 -16, 20 blocks away, 14 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+  assert.deepEqual(result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 12 -16, 20 blocks away, 14 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
 });
 
 // Plan 2026-12-20-goal-met-reads-done Task 5: a step whose action answered is never read as stopped because the agent set it aside after the answer.

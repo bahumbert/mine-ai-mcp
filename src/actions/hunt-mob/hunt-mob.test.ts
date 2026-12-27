@@ -82,7 +82,7 @@ for (const row of [
 
   assert.equal(result.termination, "no_loaded_targets");
   assert.equal(result.status, "failed");
-  assert.match(result.error, /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow to hunt in sight after observing beef 0\/1/);
+  assert.match(result.error, /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow remained after observing beef 0\/1/);
   if (row.answer === null) assert.doesNotMatch(result.error, /protected/);
   else {
     assert.match(result.error, row.answer);

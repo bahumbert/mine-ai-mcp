@@ -41,11 +41,11 @@ test("a hunt for the item, done or failed, ends with the clause", async () => {
   assert.equal(done.status, "done", JSON.stringify(done));
   assert.ok(detailOf(done).endsWith(CLAUSE), detailOf(done));
   const runtime = sheepWorld(shears);
-  runtime.failures.collect_mob_drop = "[HUNT_TARGET_NOT_LOADED] No loaded sheep to hunt in sight.";
+  runtime.failures.collect_mob_drop = "[HUNT_TARGET_NOT_LOADED] No loaded sheep remained.";
   const failed = await runStep(huntWool, contextFor(runtime, knowing(SHEARED)));
   assert.equal(failed.status, "failed", JSON.stringify(failed));
   assert.ok(detailOf(failed).endsWith(CLAUSE), detailOf(failed));
-  assert.match(detailOf(failed), /^\[HUNT_TARGET_NOT_LOADED\] No loaded sheep to hunt in sight\./u, "the refusal text still leads");
+  assert.match(detailOf(failed), /^\[HUNT_TARGET_NOT_LOADED\] No loaded sheep remained\./u, "the refusal text still leads");
 });
 
 const fetchBeef = { skill: "get_items" as const, items: [{ item: "beef", count: 2 }] };

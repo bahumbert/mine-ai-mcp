@@ -70,7 +70,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
   readonly wear?: Knowledge;
   /** Confirmed replacement crafts by class, counted separately from losses of carried spares. */
   readonly toolRemakes?: Map<string, number>;
-  /** False: a refused hunt names no other food animals (the food loop of `get_items food` reads the food sources itself for its next source). */
+  /** False: a refused hunt names no other food near (the food loop of `get_items food` reads the food sources itself for its next source). */
   readonly foodNearText?: false;
 }
 

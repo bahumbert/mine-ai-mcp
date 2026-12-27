@@ -1572,7 +1572,7 @@ test("a step done part way, sent again with the same label, is not sent back as 
   const label = describeStep(hunt);
   const { action, mind } = scriptedMind();
   action.reply({ thought: "Again.", step: hunt }, { thought: "Again.", step: hunt }, { thought: "Done.", done: "got the beef" });
-  const part = workInput("get beef", { steps: [{ step: label, outcome: "done", detail: "part done: [HUNT_TARGET_NOT_LOADED] No loaded cow to hunt in sight.", partly: true }] });
+  const part = workInput("get beef", { steps: [{ step: label, outcome: "done", detail: "part done: [HUNT_TARGET_NOT_LOADED] No loaded cow remained.", partly: true }] });
   assert.deepEqual(await mind.next(part, signal), { kind: "step", step: hunt, thought: "Again." });
   assert.equal(action.requests.length, 1, "no send-back");
   const whole = workInput("get beef", { steps: [{ step: label, outcome: "done", detail: "got 3 beef from cow" }] });

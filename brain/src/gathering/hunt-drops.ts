@@ -1,17 +1,17 @@
 // Hunts one source per item and tells the model where the alternatives can be met and fought.
-import { describePlaces, exploredLead, type SightingPlace } from "#src/world/sighting-words.js";
+import { describePlaces, exploredLead } from "#src/world/sighting-words.js";
 import { listBiomes } from "#src/world/spawn-biome-words.js";
 import { freeAnimals, waterClause } from "../animals-nearby.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownHerd } from "../memory.ts";
 import { minutesAgo } from "../minutes-ago.ts";
-import { type BotSnapshot, errorCode, type MobSource } from "../runtime-client.ts";
+import { errorCode, type MobSource } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
 import type { SkillContext } from "../skills.ts";
 import { penWords } from "../skills/pen-note.ts";
-import { type FoodSource, foodSources } from "./food-source.ts";
+import { foodSources } from "./food-source.ts";
 import { huntSources, type Knowledge } from "./how-to-get.ts";
 
 /**
@@ -112,24 +112,19 @@ export async function assessHuntFailure(context: Pick<GatherContext, "runtime" |
   if (!isHuntSourceFailure(refusal.detail)) return refusal;
   const failure = { ...refusal, sourceFailure: true as const };
   const assessment = await context.runtime.mobSources([item]).catch(() => null);
-  const hunted = assessment?.[item]?.find((source) => source.mob === mob);
-  const keptPlace = hunted === undefined ? "" : describeNearestKept(hunted);
-  const near = context.foodNearText === false || context.signal.aborted ? null : await otherFoodNear(context.runtime, context.signal, item, mob, keptPlace !== "");
+  const near = context.foodNearText === false || context.signal.aborted ? null : await otherFoodNear(context.runtime, context.signal, item, mob);
   // The herd's read comes before the abort check below, so a cancel during it stops the step.
   const herd = context.signal.aborted ? null : await herdLead(context, mob);
   const holds = context.signal.aborted ? null : await penHolds(context, mob);
   if (context.signal.aborted) return { status: "stopped" };
-  if (assessment === null) {
-    const leads = [herd, holds, near].filter((lead): lead is string => lead !== null);
-    return leads.length === 0 ? failure : { ...failure, detail: `${failure.detail} (${leads.join("; ")})` };
-  }
-  const sources = assessment[item] ?? [];
-  const spawns = hunted === undefined || keptPlace !== "" ? "" : describeHuntedPlaces(hunted, near === null);
-  const places = keptPlace !== "" ? keptPlace : spawns === "" ? "" : `${mob}: ${spawns}`;
-  const leads = [herd, holds, places, near].filter((lead): lead is string => lead !== null && lead !== "");
+  const leads = [herd, holds, near].filter((lead) => lead !== null);
   const nearClause = leads.map((lead) => `${lead}; `).join("");
+  if (assessment === null) return leads.length === 0 ? failure : { ...failure, detail: `${failure.detail} (${leads.join("; ")})` };
+  const sources = assessment[item] ?? [];
+  const hunted = sources.find((source) => source.mob === mob);
+  const places = hunted === undefined ? "" : describeHuntedPlaces(hunted, near === null);
   const others = describeSources(sources, mob, near === null);
-  return { ...failure, detail: `${failure.detail} (${nearClause}hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+  return { ...failure, detail: `${failure.detail} (${nearClause}${places === "" ? "" : `${mob}: ${places}; `}hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
 }
 
 /**
@@ -164,52 +159,11 @@ async function penHolds(context: Pick<GatherContext, "runtime"> & Pick<SkillCont
 /** How many other food animals a refused hunt names. */
 const FOOD_NEAR_NAMED = 2;
 
-/** A loaded food animal's clause: its count, its distance, its item and how many of its group are in water. */
-function loadedFoodClause(source: FoodSource, snapshot: BotSnapshot): string {
-  const distance = Math.round(source.distance);
-  const group = snapshot.mobs.find(({ name }) => name === source.mob);
-  const free = group === undefined ? null : freeAnimals(group);
-  const parentheses = [source.item, free === null ? "" : waterClause(free)].filter((part) => part !== "").join("; ");
-  return `${free === null ? "" : `${free.count} `}${source.mob} ${distance} blocks away (${parentheses})`;
-}
-
-/** The place nearest the bot among these (the first of equal distance); null with none. */
-function nearest<T extends { readonly distance: number }>(places: readonly T[]): T | null {
-  return [...places].sort((a, b) => a.distance - b.distance)[0] ?? null;
-}
-
-/** The nearest kept place of a species in the snapshot (the one `foodSources` names for it); null with none. */
-function nearestKeptOf(snapshot: BotSnapshot, species: string): SightingPlace | null {
-  return nearest(snapshot.sightings?.find((entry) => entry.species === species)?.places ?? []);
-}
-
 /**
- * The hunted mob's nearest kept place while none is loaded, in the one wording: no `<mob>: ` prefix, no explored lead, no biome list.
- * "" with none (a loaded one, or no kept place). Plan 2026-12-26-l7-find-words Task 4.
+ * `other food near: 9 pig 19 blocks away (porkchop)` for a hunt of a food (on the game's foods list, or smelting into one): the nearest
+ * food animals loaded or seen lately, other than the hunted mob. Null when the item is no food, none is near, or a read fails.
  */
-function describeNearestKept(source: MobSource): string {
-  const place = (source.loaded ?? 0) > 0 ? null : nearest(source.sightings ?? []);
-  return place === null ? "" : describePlaces(source.mob, [place]);
-}
-
-/** The hunted mob's spawn places while none is loaded and it has no kept place (`describeNearestKept` names that): its spawn biomes or dimensions when listed (the nearest explored biome first), else nothing. Without the biome list, only what is more than "none loaded". */
-function describeHuntedPlaces(source: MobSource, spawnsListed: boolean): string {
-  if ((source.loaded ?? 0) > 0) return "";
-  const hasBiomes = (source.biomes?.length ?? 0) > 0;
-  const spawnsKnown = hasBiomes || (source.elsewhere?.length ?? 0) > 0;
-  if (!spawnsKnown) return "";
-  const places = describeWhereabouts(source, spawnsListed);
-  // Without the biome list, a lead is all there is to say: none of it leaves nothing worth the words.
-  return spawnsListed || !hasBiomes || source.explored != null ? places : "";
-}
-
-/**
- * `other food animals: 9 pig 19 blocks away (porkchop)` for a hunt of a food (on the game's foods list, or smelting into one): the nearest
- * food animals loaded or seen lately, other than the hunted mob. A seen one is its kept place (`describePlaces`, then its item); the
- * lead of the places comes only on the first kept place of the answer (`keptBefore`: one already stood before it). Null when the item
- * is no food, none is near, or a read fails.
- */
-async function otherFoodNear(runtime: GatherContext["runtime"], signal: AbortSignal, item: string, mob: string, keptBefore: boolean): Promise<string | null> {
+async function otherFoodNear(runtime: GatherContext["runtime"], signal: AbortSignal, item: string, mob: string): Promise<string | null> {
   try {
     const foods = await runtime.foods();
     if (signal.aborted) return null;
@@ -217,21 +171,30 @@ async function otherFoodNear(runtime: GatherContext["runtime"], signal: AbortSig
     const smelting = names.includes(item) ? null : await runtime.smeltingRecipes(names);
     if (smelting !== null && !Object.values(smelting.recipes).some((made) => made.some((recipe) => recipe.inputs.includes(item)))) return null;
     const snapshot = await runtime.status();
-    const sources = (await foodSources(runtime, snapshot, signal)).filter((source): source is FoodSource & { readonly mob: string } => (source.kind === "animal" || source.kind === "sighting") && source.mob !== null && source.mob !== mob).slice(0, FOOD_NEAR_NAMED);
+    const sources = (await foodSources(runtime, snapshot, signal)).filter((source) => (source.kind === "animal" || source.kind === "sighting") && source.mob !== mob).slice(0, FOOD_NEAR_NAMED);
     if (sources.length === 0) return null;
-    let kept = keptBefore;
-    const clauses = sources.flatMap((source) => {
-      if (source.kind === "animal") return [loadedFoodClause(source, snapshot)];
-      const place = nearestKeptOf(snapshot, source.mob);
-      if (place === null) return [];
-      const lead = !kept;
-      kept = true;
-      return [`${describePlaces(source.mob, [place], { lead })} (${source.item})`];
-    });
-    return clauses.length === 0 ? null : `other food animals: ${clauses.join("; ")}`;
+    return `other food near: ${sources.map((source) => {
+      const distance = Math.round(source.distance);
+      if (source.kind !== "animal") return `${source.mob} seen ${distance} blocks away (${source.item})`;
+      const group = snapshot.mobs.find(({ name }) => name === source.mob);
+      const free = group === undefined ? null : freeAnimals(group);
+      const parentheses = [source.item, free === null ? "" : waterClause(free)].filter((part) => part !== "").join("; ");
+      return `${free === null ? "" : `${free.count} `}${source.mob} ${distance} blocks away (${parentheses})`;
+    }).join("; ")}`;
   } catch {
     return null;
   }
+}
+
+/** The hunted mob's places while none is loaded: its spawn biomes or dimensions when listed (the nearest explored biome first, then the kept sightings), else its kept sightings alone. Without the biome list, only what is more than "none loaded". */
+function describeHuntedPlaces(source: MobSource, spawnsListed: boolean): string {
+  if ((source.loaded ?? 0) > 0) return "";
+  const spawnsKnown = (source.biomes?.length ?? 0) > 0 || (source.elsewhere?.length ?? 0) > 0;
+  if (!spawnsKnown) return describeLastSeen(source);
+  const places = describeWhereabouts(source, spawnsListed);
+  const hasBiomes = (source.biomes?.length ?? 0) > 0;
+  // Without the biome list, a lead or a kept place is all there is to say: none of them leaves nothing worth the words.
+  return spawnsListed || !hasBiomes || source.explored != null || describeLastSeen(source) !== "" ? places : "";
 }
 
 /** Each alternative in the runtime's order, with its current whereabouts and species margin. */
