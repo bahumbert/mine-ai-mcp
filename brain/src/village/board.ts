@@ -61,6 +61,10 @@ export interface VillagePeer {
   greet?(newcomer: string): void;
   /** Whether this peer still asks `name` for work (spec collab-s2b-needs D3): a taken need of its ends once it does not. */
   stillPartner?(name: string): boolean;
+  /** `storer` told this bot what it put in the warehouse (collaboration S3 D9). */
+  storedBy?(storer: string, items: readonly ItemCount[]): void;
+  /** A care of `carer`'s reached this bot's bag: told once a care (S3 D9). */
+  caredFor?(carer: string, item: string): void;
 }
 
 /** What a poster's bag may still show for its needs: the needs, and their items. */
@@ -126,7 +130,10 @@ export class VillageBoard {
     this.now = options.now ?? monotonicNow;
     this.log = options.log;
     this.journal = options.journal ?? (() => {});
-    this.care = new CareBook({ payBackMs: (options.payBackMinutes ?? 10) * MINUTE_MS, forgetMs: options.offersForgetMinutes * MINUTE_MS, now: this.now });
+    this.care = new CareBook({
+      payBackMs: (options.payBackMinutes ?? 10) * MINUTE_MS, forgetMs: options.offersForgetMinutes * MINUTE_MS, now: this.now,
+      counted: (member, carer, item) => this.telling(member, `counting ${carer}'s care`, (peer) => peer.caredFor?.(carer, item)),
+    });
     this.votes = new VoteBook({
       startMs: this.startMs,
       forgetMs: options.offersForgetMinutes * MINUTE_MS,
@@ -294,9 +301,11 @@ export class VillageBoard {
     return heldWallColumns(this.claims, dimension);
   }
 
-  /** The owner's card, told to the reader: it is kept for that reader only. */
+  /** The owner's card, told to the reader: it is kept for that reader only. A store it tells is handed on at once, as the next card drops it. */
   tell(from: string, to: string, card: LandCard): void {
     this.cards.set(cardKey(to, from), card);
+    const { stored } = card;
+    if (stored !== undefined && stored.length > 0) this.telling(to, `telling of ${from}'s store`, (peer) => peer.storedBy?.(from, stored));
   }
 
   /** The card the owner told the reader, or null when none was told. */

@@ -16,6 +16,8 @@ export interface CareBookOptions {
   readonly forgetMs: number;
   /** Monotonic clock: durations only. */
   readonly now: () => number;
+  /** Told once a care, when the first of its items is counted in `member`'s bag. */
+  readonly counted?: (member: string, carer: string, item: string) => void;
 }
 
 /** The carer that holds a member's family, and when it last took the hold. */
@@ -38,6 +40,7 @@ export class CareBook {
   private readonly payBackMs: number;
   private readonly forgetMs: number;
   private readonly now: () => number;
+  private readonly counted: CareBookOptions["counted"];
   private readonly holds = new Map<string, Hold>();
   private readonly gives = new Map<string, number>();
   private coming: Coming[] = [];
@@ -46,6 +49,7 @@ export class CareBook {
     this.payBackMs = options.payBackMs;
     this.forgetMs = options.forgetMs;
     this.now = options.now;
+    this.counted = options.counted;
   }
 
   /** `by` takes the hold on a member's family; false while another carer holds it. The holder's new take renews it. */
@@ -80,7 +84,7 @@ export class CareBook {
    * and never what that carer's trades with the member still await (`awaited`), which the trades are paid first.
    */
   receive(member: string, gains: readonly ItemCount[], near: ReadonlySet<string>, awaited: (carer: string, item: string) => number): ItemCount[] {
-    this.coming = this.coming.filter((row) => row.count > row.seen && this.now() < row.until);
+    this.dropOver();
     const rows = this.coming.filter((row) => same(row.member, member) && near.has(row.carer.toLowerCase()));
     return gains.flatMap(({ item, count }) => {
       const carers = rows.filter((row) => row.item === item);
@@ -89,12 +93,24 @@ export class CareBook {
       let taken = 0;
       for (const row of carers) {
         const got = Math.min(left, row.count - row.seen);
+        if (got > 0 && row.seen === 0) this.counted?.(member, row.carer, item);
         row.seen += got;
         left -= got;
         taken += got;
       }
       return taken > 0 ? [{ item, count: taken }] : [];
     });
+  }
+
+  /** Whether a care is on its way to `member`: its bag is to be watched, or the care is never counted. */
+  comingTo(member: string): boolean {
+    this.dropOver();
+    return this.coming.some((row) => same(row.member, member));
+  }
+
+  /** The cares all seen, or past their time. */
+  private dropOver(): void {
+    this.coming = this.coming.filter((row) => row.count > row.seen && this.now() < row.until);
   }
 
   /** The carer holding a member's family now, or null when no hold stands. */

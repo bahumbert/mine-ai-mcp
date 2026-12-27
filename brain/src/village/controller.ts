@@ -14,6 +14,7 @@ import type { WeightedNeed } from "../caring.ts";
 import type { MemberNeed } from "../caring-finders.ts";
 import { memberNeedsFor } from "./care.ts";
 import type { EngineSettings } from "../engine-settings.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
@@ -23,6 +24,7 @@ import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "
 import { BuilderFreeHouses, BuilderWarehouse, type VillageFreeHouses, type VillageWarehouse } from "./build-as.ts";
 import { ClaimVoting } from "./claim-vote.ts";
 import { NeedPart } from "./errand.ts";
+import { VillageGifts } from "./gifts.ts";
 import { InviteVotes } from "./invite-vote.ts";
 import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
@@ -51,6 +53,8 @@ export interface VillageDeps {
   readonly journal: (event: Extract<BrainEvent, { kind: "village" }>) => void;
   /** Scores a member that fetched items of a need of this bot (its own relation record). */
   readonly helped?: (partner: string, why: string) => void;
+  /** Scores a member's gift to this bot (S3 D9, `gifts.ts`; its own relation record). */
+  readonly gifted?: (partner: string, why: string) => void;
   readonly log: (line: string) => void;
   /** The persona's own preference lists, carried on the card (absent when it has none). */
   readonly tastes?: Preferences;
@@ -66,7 +70,7 @@ export interface VillageDeps {
 export function createVillage(
   options: Pick<AgentOptions, "villageBoard" | "persona" | "runtime" | "otherAgents" | "journal" | "log">,
   memory: VillageDeps["memory"],
-  relations: Pick<AgentRelations, "rating" | "recordOwnWhisper" | "helped"> | null,
+  relations: Pick<AgentRelations, "rating" | "recordOwnWhisper" | "helped" | "gifted"> | null,
 ): VillageController | null {
   if (options.villageBoard === undefined || relations === null) return null;
   return new VillageController({
@@ -74,6 +78,7 @@ export function createVillage(
     tastes: options.persona.preferences,
     rating: (name) => relations.rating(name), otherAgents: () => options.otherAgents.names(),
     helped: (partner, why) => void relations.helped(partner, why).catch((error: unknown) => options.log(`could not score ${partner}'s help: ${String(error)}`)),
+    gifted: (partner, why) => void relations.gifted(partner, why).catch((error: unknown) => options.log(`could not score ${partner}'s gift: ${String(error)}`)),
     journal: (event) => options.journal?.(event), log: options.log, recordOwnWhisper: relations.recordOwnWhisper,
   });
 }
@@ -109,6 +114,7 @@ export class VillageController implements VillagePeer {
   readonly talk: MoveTalk; // What a chat is shown about a move and what its decision does.
   readonly warehouse: VillageWarehouse; // Its part in the village's warehouse (S3): the job, the note and what the members are told of it.
   readonly freeHouses: VillageFreeHouses;
+  readonly gifts: VillageGifts; // What a member did for it, scored as a gift received (S3 D9).
 
   constructor(private readonly deps: VillageDeps) {
     deps.memory.pendingMove = () => this.pendingMove();
@@ -131,7 +137,8 @@ export class VillageController implements VillagePeer {
       agree: (offer) => this.agree(offer), endPending: (why) => this.endPending(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
-    this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); });
+    this.gifts = new VillageGifts({ self: deps.self, windowMs: deps.settings.offersForgetMinutes * 60_000, now: deps.now ?? monotonicNow, free: () => deps.memory.villageFree, keepFree: (free) => this.rows.keepFree(free), gifted: (partner, why) => deps.gifted?.(partner, why) });
+    this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) { this.told([builder]); this.gifts.claimed(builder, door); } });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
   }
@@ -268,6 +275,8 @@ export class VillageController implements VillagePeer {
   needEnded(need: Need, why: NeedEnd): void { this.needs.ended(need, why); }
 
   stillPartner(name: string): boolean { return this.needs.stillPartner(name); }
+  storedBy(storer: string, items: readonly ItemCount[]): void { this.gifts.stored(storer, items); }
+  caredFor(carer: string, item: string): void { this.gifts.cared(carer, item); }
 
   /** A need line of a need this bot posted: it goes to the bot's journal. */
   needJournal(event: NeedJournalEvent): void { this.deps.journal(event); }

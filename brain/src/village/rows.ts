@@ -166,8 +166,8 @@ export class VillageRows {
 
   private saveNote(): void {
     const { memory } = this.deps;
-    const { villageWarehouseEnded: ended, villageFree: { houses, ended: freeEnded } } = memory;
-    void memory.memorize({ kind: "village_places", warehouse: memory.villagePlaces, ...(ended !== null && { ended }), ...(houses.length > 0 && { free: houses }), ...(freeEnded.length > 0 && { freeEnded }) });
+    const { villageWarehouseEnded: ended, villageFree: { houses, ended: freeEnded, scored } } = memory;
+    void memory.memorize({ kind: "village_places", warehouse: memory.villagePlaces, ...(ended !== null && { ended }), ...(houses.length > 0 && { free: houses }), ...(freeEnded.length > 0 && { freeEnded }), ...(scored !== undefined && { scored }) });
     this.changed();
   }
 

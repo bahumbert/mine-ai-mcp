@@ -30,7 +30,8 @@ test("a member with no house claims the free house: the sign names it, the plot 
   assert.deepEqual([home.min, home.max, home.facing, home.dimension, home.house.template, home.house.claim?.position], [HOUSE.min, HOUSE.max, "south", s.runtime.snapshot.dimension, TEMPLATE.id, SIGN]);
   assert.deepEqual(claimNotes(s), [FREE_DOOR, null]);
   assert.equal(s.memory.villageClaim, null);
-  assert.deepEqual(s.memory.villageFree, { houses: [], ended: [{ ended: FREE_DOOR, builder: "Dirk" }] });
+  assert.deepEqual(s.memory.villageFree, { houses: [], ended: [{ ended: FREE_DOOR, builder: "Dirk" }], scored: [`dirk ${FREE_DOOR.x} ${FREE_DOOR.y} ${FREE_DOOR.z}`] });
+  assert.deepEqual(s.ayla.gifted, [["Dirk", "built the free house you claimed"]]);
   assert.deepEqual(s.ayla.built.map((event) => event.event), ["claimed"]);
   assert.deepEqual(toldTo(s)?.claimed, { door: FREE_DOOR });
   s.ayla.controller.tellMembers();

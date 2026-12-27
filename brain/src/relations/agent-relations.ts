@@ -107,7 +107,12 @@ export class AgentRelations {
     return this.noteEvent(partner, "request_helped", why);
   }
 
-  private noteEvent(partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string): Promise<void> {
+  /** A member gave me something no trade pays for (collaboration S3 D9, `village/gifts.ts`). */
+  gifted(partner: string, why: string): Promise<void> {
+    return this.noteEvent(partner, "gift_received", why);
+  }
+
+  private noteEvent(partner: string, kind: "gift_received" | "request_helped" | "request_refused" | "request_ignored", why: string): Promise<void> {
     return scoredUpdate(this.book, partner, (r) => withScoreEvent(r, { kind, why }, this.now(), this.book.scoring), this.deps.journal);
   }
 

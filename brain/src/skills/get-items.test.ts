@@ -23,7 +23,7 @@ import { smeltAtHome, craftAtHome } from "../gathering/stations.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
 import { smeltCalls, smeltRuntime } from "./smelt-fixtures.test.ts";
-import { warehouseMember } from "../village/village-fixtures.test.ts";
+import { cardOf, warehouseMember } from "../village/village-fixtures.test.ts";
 import { CHEST_FETCH_RANGE } from "../gathering/limits.ts";
 
 /** Enforce settle's cell/count invariant, which the receipt schema cannot express (gathering-b review, 2026-12-05). */
@@ -2497,7 +2497,7 @@ test("in the Nether, logs seen in the overworld are named as the overworld's, no
 
 /** A member whose warehouse is told to hold oak logs, with its chest standing; the chest is a known row once inspected, or from the start. */
 function toldWarehouse(seen: boolean) {
-  const { ayla } = warehouseMember();
+  const { world, ayla } = warehouseMember();
   const runtime = ayla.runtime;
   ayla.memory.villagePlaces = { ...ayla.memory.villagePlaces!, stock: [{ item: "oak_log", count: 8 }] };
   runtime.recipes = HOUSE_RECIPES;
@@ -2528,7 +2528,7 @@ function toldWarehouse(seen: boolean) {
   };
   const context = contextFor(runtime, { self: "Ayla", areas: ayla.memory.areas, villageMove: ayla.controller });
   const sent = () => runtime.submitted.filter((call) => call.tool === "use_container").map((call) => [call.input.operation, call.input.x, call.input.z]);
-  return { ayla, runtime, context, sent };
+  return { world, ayla, runtime, context, sent };
 }
 
 test("a wanted item is taken from the warehouse, its chest inspected first only when just the told stock holds it; the stock left is kept", async () => {
@@ -2579,6 +2579,14 @@ test("a look that opens no chest keeps the told stock", async () => {
   runtime.failNext.use_container = { error: "[CONTAINER_OPEN_FAILED] it did not open", status: "failed" };
   await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
   assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_log", count: 8 }]);
+});
+
+test("a take from the warehouse of what a member stored there scores that member a gift", async () => {
+  const { world, ayla, context } = toldWarehouse(true);
+  world.board.tell("Theo", "Ayla", cardOf("Theo", { stored: [{ item: "oak_log", count: 8 }] }));
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(ayla.gifted, [["Theo", "stored the oak_log you took from the warehouse"]]);
 });
 
 test("a warehouse beyond the fetch range is not walked to for its told stock", async () => {

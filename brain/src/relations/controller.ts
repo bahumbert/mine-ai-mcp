@@ -459,11 +459,11 @@ export class TradeController implements BoardPeer {
     return { items: awaited.items, care: needs.care, receive: (gains, near) => needs.receive(gains, watched, near, (taker, item) => stillOwesMe(this.deps.book.trades(), taker, item)) };
   }
 
-  /** Whether the agent should tick: a trade is open, one broken by them may still be paid late, a hand-off is waiting, a posted need is still to come. */
+  /** Whether the agent should tick: a trade is open, one broken by them may still be paid late, a hand-off is waiting, a posted need or a member's care is still to come. */
   busy(withWindow = true): boolean {
     const wallNow = this.deps.wallNow();
     const waiting = this.deps.book.trades().some((t) => isOpen(t) || (t.state === "broken" && t.brokenBy === "them" && wallNow - (t.endedAt ?? wallNow) - this.pauses.pausedMs(t) < this.deps.settings.offersForgetMinutes * MINUTE_MS && owedItems(t).length > 0));
-    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.leftForMe.size > 0 || this.running.size > 0 || (this.deps.needs?.watch().ids.size ?? 0) > 0;
+    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.leftForMe.size > 0 || this.running.size > 0 || (this.deps.needs?.watch().ids.size ?? 0) > 0 || this.deps.needs?.careComing() === true;
   }
 
   /** Busy for a player's window alone (no trade or hand-off): the agent may poll slowly. */

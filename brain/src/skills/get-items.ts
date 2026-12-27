@@ -158,7 +158,10 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const { shared } = chests;
   let fromShared = false;
   const taking = await takeFromChests(context, items, chests.nextStop, async (stop) => {
-    fromShared ||= shared !== undefined && stop.gave.length > 0 && inWarehouse(shared, stop.stop);
+    if (shared !== undefined && stop.gave.length > 0 && inWarehouse(shared, stop.stop)) {
+      fromShared = true;
+      context.villageMove?.gifts?.took(stop.gave);
+    }
     await recordLentTake(context, chests.loans, stop);
   }, await stockStops(context, before, chests.stock.length > 0, shared));
   if (shared !== undefined && fromShared) await tellStock(context, shared, startDimension, []);

@@ -42,11 +42,14 @@ export interface NeedReceipts {
   watch(): AwaitedReceipts;
   receive(gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>, owed: (taker: string, item: string) => boolean): ItemCount[];
   care(gains: readonly ItemCount[], near: ReadonlySet<string>, awaited: (carer: string, item: string) => number): ItemCount[];
+  /** Whether a care is on its way to the bot. */
+  careComing(): boolean;
 }
 
 export function needReceipts(village: Pick<VillageBoard, "awaitedBy" | "receive" | "care">, self: string): NeedReceipts {
   return {
     watch: () => village.awaitedBy(self), receive: (gains, watched, near, owed) => village.receive(self, gains, watched, near, owed),
     care: (gains, near, awaited) => village.care.receive(self, gains, near, awaited),
+    careComing: () => village.care.comingTo(self),
   };
 }

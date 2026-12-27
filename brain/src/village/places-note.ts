@@ -1,7 +1,7 @@
 // The village places note (collaboration S3, spec D2; kind `village_places`): the warehouse and the free houses this bot
 // built, was told, or was passed on by a member. The newest note is the state (recall keeps the last). The builder's own word
-// wins over a relayed one at the same door; a warehouse or free house that ends leaves its door to pass the end on. The
-// scored ones come with L3.
+// wins over a relayed one at the same door; a warehouse or free house that ends leaves its door to pass the end on. It keeps
+// the claims already scored as their builder's gift too (`gifts.ts`), so a restart scores none twice.
 import { z } from "zod";
 import { materialsSchema, plainRolesSchema, shapesSchema } from "../building/material-schemas.ts";
 import type { Facing } from "../building/blueprint.ts";
@@ -50,10 +50,12 @@ export type EndedWarehouse = EndedPlace;
  */
 export type FreeHouseNote = HouseTold & { readonly dimension?: string; readonly toldByBuilder?: true };
 
-/** The free houses the bot knows, and those that ended, kept to be passed on. */
+/** The free houses the bot knows, those that ended (kept to be passed on), and the claims it has scored. */
 export interface FreeHouses {
   readonly houses: readonly FreeHouseNote[];
   readonly ended: readonly EndedPlace[];
+  /** One key per claimed house whose builder it has scored (`gifts.ts`). */
+  readonly scored?: readonly string[];
 }
 
 export const NO_FREE_HOUSES: FreeHouses = { houses: [], ended: [] };
@@ -64,6 +66,7 @@ export interface PlacesNote {
   readonly ended?: EndedWarehouse;
   readonly free?: readonly FreeHouseNote[];
   readonly freeEnded?: readonly EndedPlace[];
+  readonly scored?: readonly string[];
 }
 
 const warehouseSchema = z.object({
@@ -100,7 +103,7 @@ const freeHouseSchema = z.object({
 
 const endedFreeSchema = endedSchema.extend({ claimedBy: z.string().min(1).optional() });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional() });
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
 
 /**
  * The claim of a free house begun and not finished (S3 D6, kind `claim`): the house as it was told, null once finished. The
@@ -122,7 +125,7 @@ export function describeClaimNote({ claim }: ClaimNote): string {
 
 /** The free houses of a note as recall reads it; none for no note, or one kept before notes had them. */
 export function freeHousesOf(note: PlacesNote | undefined): FreeHouses {
-  return { houses: note?.free ?? [], ended: note?.freeEnded ?? [] };
+  return { houses: note?.free ?? [], ended: note?.freeEnded ?? [], ...(note?.scored !== undefined && { scored: note.scored }) };
 }
 
 /** The note of a warehouse as its card tells it, from `source`, in the card's dimension. */
@@ -171,7 +174,7 @@ export function endWarehouse(current: WarehouseNote | null, ended: EndedWarehous
 /** `free` with `house` kept in place of the one at its door of its builder, whose end it undoes. */
 export function addFreeHouse(free: FreeHouses, house: FreeHouseNote): FreeHouses {
   const houses = free.houses.filter((kept) => !(sameCentre(kept.door, house.door) && sameOwner(kept.builder, house.builder)));
-  return { houses: [...houses, house], ended: free.ended.filter((ended) => !isEndedPlace(house, ended)) };
+  return { ...free, houses: [...houses, house], ended: free.ended.filter((ended) => !isEndedPlace(house, ended)) };
 }
 
 /**
@@ -184,8 +187,8 @@ export function endFreeHouse(free: FreeHouses, ended: EndedPlace): FreeHouses {
   const known = free.ended.find(isSame);
   const learned = known !== undefined && known.claimedBy === undefined && ended.claimedBy !== undefined;
   if (known !== undefined && !learned && houses.length === free.houses.length) return free;
-  if (known === undefined) return { houses, ended: [...free.ended, ended] };
-  return { houses, ended: learned ? free.ended.map((kept) => (isSame(kept) ? ended : kept)) : free.ended };
+  if (known === undefined) return { ...free, houses, ended: [...free.ended, ended] };
+  return { ...free, houses, ended: learned ? free.ended.map((kept) => (isSame(kept) ? ended : kept)) : free.ended };
 }
 
 /** What one member's card tells of free houses, and who reads it. */
