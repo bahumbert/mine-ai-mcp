@@ -10,7 +10,6 @@
  * `MineflayerBot` belongs in `mineflayer/bot.test.ts`, one that constructs a
  * `RouteExecutor` in `execution/route-executor.test.ts`, one that calls
  * `createNavigator().startRun` in `orchestration/navigation-run.test.ts`.
- * The principles behind that rule are in `docs/mcp/testing.md`.
  */
 import type { EffectHandle, MovementPreparation, NavigationBot } from "../navigation/bot.js";
 import type {
