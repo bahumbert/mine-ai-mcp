@@ -84,6 +84,38 @@ function noOwnSite(rule: OwnSiteRule, asked: Position, orAsk: string): string {
     : `${head}: ${land.owner}'s lies ${describeWay(asked, land.middle)}; ${orAsk}walk away from it and build there`;
 }
 
+/** Why a home plot here is too near `land`, the way told from `from`. */
+function tooNearWords(land: NonNullable<ReturnType<typeof landByDoor>>, from: Position): string {
+  return land.on
+    ? `its home plot would overlap ${land.owner}'s land`
+    : `${land.owner}'s land lies ${describeWay(from, land.middle)}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
+}
+
+/** The door of a new house taken instead of the one it was planned on, and what its results say of it. */
+export interface MovedDoor {
+  readonly door: Position;
+  readonly why: string;
+}
+
+/**
+ * A new house whose site nothing named stands on the planned door (where the bot stands) only when that door keeps the
+ * rule's distance to every known base: a code-chosen door repeated in a refusal reaches the model as coordinates, which
+ * the rule never tests (run Z3). Else the nearest door the rule accepts; the search's refusal when there is none, and
+ * the walk there when its ground is not read. Null: the planned door stands.
+ */
+export async function doorAwayFromBases(context: SkillContext, site: NewSite & { readonly rule: OwnSiteRule }): Promise<MovedDoor | SkillResult | null> {
+  const { plan, what, rule } = site;
+  const planned = plan.site.door;
+  const land = landByDoor(nearOthersZone(rule.bases, plotBox("home", planned)), planned);
+  if (land === null) return null;
+  const refused = (where: string): SkillResult => ({ status: "failed", detail: `the site of ${what} (door at ${placeText(planned)}) is too close to another's land; ${where}` });
+  const found = clearDoor(site);
+  if (found === null) return refused(noOwnSite(rule, planned, context.requester ? `${askerWay(context.requester)}, or ` : ""));
+  const door = await standingDoor(context.runtime, found);
+  if (door === null) return refused(await namedSite(context, found, site, { entry: "door", from: planned, of: "" }));
+  return { door, why: `; not built where you stood: ${tooNearWords(land, planned)}` };
+}
+
 /**
  * Why the home hint offers no ready `build` step where the bot stands: the home plot that step would reserve is on
  * another's land or too close to it; empty when it is neither.
@@ -93,10 +125,7 @@ export function noHouseHereWords(areas: readonly ProtectedArea[], self: string, 
   const bases = knownBases(areas.filter((area) => sameDimension(area, dimension)), self);
   const land = landByDoor(nearOthersZone(bases, plotBox("home", door)), door);
   if (land === null) return "";
-  const why = land.on
-    ? `its home plot would overlap ${land.owner}'s land`
-    : `${land.owner}'s land lies ${describeWay(position, land.middle)}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
-  return `; no small home from what you carry where you stand: ${why}; walk away from it to build`;
+  return `; no small home from what you carry where you stand: ${tooNearWords(land, position)}; walk away from it to build`;
 }
 
 /** The nearest door clear of the protected areas and the claims that the site's rule accepts, within its reach. */

@@ -27,6 +27,8 @@ async function detailOf(step: Parameters<typeof runStep>[0], context: SkillConte
   return result.status === "stopped" ? "stopped" : result.detail ?? "";
 }
 
+const detailText = (result: Awaited<ReturnType<typeof runStep>>): string => result.status === "stopped" ? "stopped" : result.detail ?? "";
+
 /** The build passes the site check: nothing carried, so it stops at the first stage's shortfall before any write. */
 async function assertStarts(step: Parameters<typeof runStep>[0], context: SkillContext): Promise<void> {
   const detail = await detailOf(step, context);
@@ -53,6 +55,53 @@ test("a given site 5 free blocks from a seen land, or sharing a side with it, is
     runtime.seedLand({ home: { x: centre, y: 64, z: 0 }, owner: "Ayla", seen: true });
     await assertStarts(ASKED, tom(runtime));
   }
+});
+
+/** Ayla's home 30 blocks east of the bot: clear of it where it stands, but closer than the distance kept. */
+const AYLA_NEAR: Position = { x: 30, y: 64, z: 0 };
+const MOVED = `not built where you stood: "Ayla"'s land lies 30 blocks east, and a house of yours keeps 60 free blocks from it`;
+
+function besideAyla(inventory: FakeRuntime["snapshot"]["inventory"] = []): FakeRuntime {
+  const runtime = botAtOrigin(inventory);
+  runtime.seedLand({ home: AYLA_NEAR, owner: "Ayla", seen: true });
+  return runtime;
+}
+
+test("an own new house that names no site keeps its distance from another's land too, and says why it is not where the bot stands (run Z3)", async () => {
+  const built = await runStep(HOUSE, tom(besideAyla(SMALL_MEDIEVAL_HOUSE)));
+  assert.equal(built.status, "done", JSON.stringify(built));
+  const door = /door at x=(-?\d+) y=64 z=(-?\d+)/u.exec(detailText(built))!;
+  assert.ok(Math.max(Math.abs(Number(door[1]) - AYLA_NEAR.x), Math.abs(Number(door[2]) - AYLA_NEAR.z)) >= 81, detailText(built));
+  assert.ok(detailText(built).endsWith(`; ${MOVED}`), detailText(built));
+  // Short of blocks, a house or a starter: the step to repeat names the door taken, never the spot the bot stands on.
+  for (const step of [HOUSE, { skill: "build", structure: "house", template: "small-home-europe", own: true }] as const) {
+    const short = await detailOf(step, tom(besideAyla()));
+    assert.match(short, /"x":-\d+,/u, short);
+    assert.ok(short.endsWith(`; ${MOVED}`), short);
+  }
+});
+
+test("an own house that names no site stays where the bot stands far enough from another's land, and at night; with no site it is refused", async () => {
+  const far = botAtOrigin();
+  far.seedLand({ home: { x: 100, y: 64, z: 0 }, owner: "Ayla", seen: true });
+  const dark = besideAyla();
+  dark.snapshot = { ...dark.snapshot, clock: { phase: "night", minutesUntilChange: 5 } };
+  for (const runtime of [far, dark]) {
+    const detail = await detailOf(HOUSE, tom(runtime));
+    assert.doesNotMatch(detail, /not built where you stood/u);
+    assert.match(detail, /"x":0,"y":64,/u);
+  }
+  const around = botAtOrigin();
+  aylaHomes(around, AYLA_ALL_AROUND);
+  const refused = await detailOf(HOUSE, tom(around));
+  assert.ok(refused.startsWith("the site of a ") && refused.endsWith(`no site within 126 blocks is both clear and 60 free blocks from another's land: "Ayla"'s lies 75 blocks east; walk away from it and build there`), refused);
+});
+
+test("an own house that names no site, whose site found has no ground read, is told to walk there first", async () => {
+  const runtime = besideAyla();
+  runtime.blocksIn = async () => ({ blocks: new Map(), kinds: {} });
+  const detail = await detailOf(HOUSE, tom(runtime));
+  assert.match(detail, /too close to another's land; the nearest site clear of them and 60 free blocks from another's land has its door .*\(height not read\): walk there with go_to -\d+ -?\d+, then send build without coordinates$/u);
 });
 
 test("a site asked on Ayla's door names the nearest door 60 free blocks from that land, and a build there is finished", async () => {
