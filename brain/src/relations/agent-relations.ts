@@ -18,6 +18,7 @@ import { answerAsk } from "./ask-all.ts";
 import type { BoardAsk, BoardOffer } from "./board.ts";
 import { RelationBook } from "./book.ts";
 import { ChestAsks } from "./chest-asks.ts";
+import { LendShares } from "./lend-share.ts";
 import { needReceipts } from "./controller-deps.ts";
 import { judgedSwap, resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade, type SwapJudge } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
@@ -66,6 +67,7 @@ export class AgentRelations {
   /** Note writes run one after the other in the background: the book never waits for the body's queue. */
   private writes: Promise<unknown> = Promise.resolve();
   private looking = false;
+  private stockKept: KeptStock | null = null;
   /** Monotonic readings of the last look and the last request check (none yet: the first of each runs at once). */
   private lastLookAt = -Infinity;
   private lastRequestCheckAt = -Infinity;
@@ -91,10 +93,12 @@ export class AgentRelations {
     this.handoffs = new HandoffRunner({ trades: this.trades, persona, log, stockGiven: (...of) => void this.stockGiven(...of), ...(deps.board !== undefined && { board: deps.board }), ...(deps.clock !== undefined && { clock: deps.clock }) });
     this.recordOwnWhisper = deps.recordOwnWhisper;
     this.chests = deps.chestBoard === undefined ? null : new ChestAsks({
-      self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes,
+      self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes, strangerMinutes: persona.settings.safety.untrustedWindowMinutes,
       now: () => this.monotonicNow(), isOnline: deps.isOnline, log, lacks: deps.lacks,
       score: (partner, kind, why) => this.noteEvent(partner, kind, why),
+      stockGiven: (partner, share, what, tradeId, ledger) => void this.stockGiven(partner, share, what, tradeId, ledger),
       freeOf: (asker, snapshot, rows) => this.trades.freeOf(asker, snapshot, rows),
+      shares: new LendShares({ persona, board: deps.chestBoard, now: () => this.monotonicNow(), rating: (name) => this.rating(name), memberOf: (name) => deps.memberOf?.(name) === true, tally: () => this.stockKept }),
     });
   }
 
@@ -210,8 +214,8 @@ export class AgentRelations {
   }
 
   /** The character gave stock to `partner`: its cost by `share` of the stock, journaled (asking-cost.ts); the number is the change. */
-  stockGiven(partner: string, share: number, what: string, tradeId?: string): number {
-    return stockGiven(this.askingDeps(), partner, share, what, tradeId);
+  stockGiven(partner: string, share: number, what: string, tradeId?: string, ledger?: string): number {
+    return stockGiven(this.askingDeps(), partner, share, what, tradeId, ledger);
   }
 
   private askingDeps() {
@@ -540,8 +544,11 @@ export class AgentRelations {
   /** Runs one hand-off and tells the controller how it ended. */
   runHandoff(h: Handoff, context: SkillContext, o: HandoffRun = {}): Promise<HandoffEnd> { return this.handoffs.run(h, context, o); }
 
-  /** The step runner's record of what was fetched for each player, which a gift's hand-off reads and uses up. */
-  keepStock(stock: KeptStock): void { this.handoffs.keepStock(stock); }
+  /** The step runner's record of what was fetched for each player, which a gift's hand-off reads and uses up, and its tally, which loans count in. */
+  keepStock(stock: KeptStock): void {
+    this.stockKept = stock;
+    this.handoffs.keepStock(stock);
+  }
 
   /** What a step's or a hand-off's context hears of the trade ledger and tells it (`HandoffRunner.ledgerFacts`). */
   ledgerFacts(): ReturnType<HandoffRunner["ledgerFacts"]> { return this.handoffs.ledgerFacts(); }

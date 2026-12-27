@@ -8,7 +8,9 @@ import { FakeRuntime, movedClocks, scriptedMind, testPersona, until, untrustingP
 import { answersTo, clockUntil } from "../agent/agent-fixtures.test.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { OrderStock } from "../agent/order-stock.ts";
-import { newWork } from "../agent/work.ts";
+import { newWork, type StepRun } from "../agent/work.ts";
+import { chargeStock } from "../agent/stock-charge.ts";
+import type { Step } from "../actions.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { AgentRelations, type AgentRelationsDeps } from "./agent-relations.ts";
@@ -1041,6 +1043,38 @@ test("a gift paid out of my own chest is charged by what the chest says it gave,
   assert.ok(h.relations.book.get("Theo")!.ledger.some((e) => e.kind === "stock_given"), JSON.stringify(h.relations.book.get("Theo")!.ledger));
 });
 
+/** A give that let the whole stack of `give` go: its run and the bag before it, as `chargeStock` reads them. */
+function givenAll(give: { readonly item: string; readonly count: number }) {
+  const run: StepRun = { after: snapshotWith([]), label: "give", result: { status: "done", detail: "" }, started: 0, actions: [], phases: [], stalled: null, died: null };
+  return [run, snapshotWith([{ name: give.item, count: give.count }])] as const;
+}
+
+// Task 6a pin (Task 6b dropped 2026-12-26): goods fetched for the poster and handed over to it cost the taker nothing.
+test("a need handed over from fetched goods changes the taker's score of the poster by 0", async (t) => {
+  const h = relationsOverTime(t, untrustingPersona());
+  const errand = () => newWork({ text: "fetch logs for Theo", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } });
+  const give = { skill: "give_item", player: "Theo", item: "spruce_log", count: 8 } satisfies Step;
+  // The score change of the hand-over is `stockCost`, set at once (the book's write follows later): fetched goods change it by 0.
+  const fetched = errand();
+  chargeStock(h.relations, fetched, give, ...givenAll(give), () => 8);
+  assert.equal(fetched.stockCost, 0, "fetched for the poster: its score changes by 0");
+  assert.equal(fetched.stockCharged, false);
+  // Control: the same hand-over of goods nobody fetched is charged, so the 0 above is the fetch, not a missing charge.
+  const unfetched = errand();
+  chargeStock(h.relations, unfetched, give, ...givenAll(give), () => 0);
+  assert.equal(unfetched.stockCost, -4, "goods nobody fetched: stock_given at the whole stack");
+});
+
+test("a give of lent goods back is charged to the giver as stock_given, by what its bag gave", async (t) => {
+  const h = relationsOverTime(t, untrustingPersona({ username: "Theo" }));
+  const back = newWork({ text: "give the bread back to Ayla", requester: null, purpose: null });
+  const give = { skill: "give_item", player: "Ayla", item: "bread", count: 64 } satisfies Step;
+  chargeStock(h.relations, back, give, ...givenAll(give), () => 0);
+  await until(() => (h.relations.book.get("Ayla")?.ledger ?? []).length > 0);
+  const charged = (h.relations.book.get("Ayla")?.ledger ?? []).filter((e) => e.kind === "stock_given");
+  assert.deepEqual(charged.map((e) => `${e.delta}: ${e.why}`), ["-4: you gave 64 bread"]);
+});
+
 /** An agreed trade with Theo in which I give 5 bread (and get 5 iron ingots), and the refusal text `giveOutsideTrade` gives for it. */
 async function agreedBreadTrade(t: TestContext) {
   const h = relationsOverTime(t);
@@ -1145,6 +1179,61 @@ mockedTest("a no scores the owner once and writes no grant", async (timers) => {
   await h.look();
   assert.deepEqual(h.scored(), ["request_refused Theo: refused to lend you 3 bread"]);
   assert.deepEqual(h.runtime.chestAccesses, []);
+});
+
+/**
+ * Theo's relations (his own name on the board) where Ayla asked him for `asked` bread and his yes lent it at once, with `held`
+ * bread in his chests when he counted. `took` gives what a take of Ayla's out of the loan gave; `stock` reads the stock the
+ * journal wrote for Ayla.
+ */
+function lenderTheo(timers: FakeClock, { asked, held, persona = untrustingPersona({ username: "Theo" }) }: { asked: number; held: number; persona?: ReturnType<typeof untrustingPersona> }) {
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  chestBoard.join("Theo");
+  const made = relationsWithClock(timers, { persona, runtime: new FakeRuntime(), chestBoard });
+  chestBoard.post({ owner: "Theo", asker: "Ayla", items: [{ item: "bread", count: asked }], say: "Bread?", postedAt: made.time.at, dimension: "overworld" });
+  chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [], held: [{ item: "bread", count: held }] }, made.time.at);
+  const took = (count: number) => chestBoard.took(chestBoard.loansTo("Ayla")[0]!, [{ item: "bread", count }]);
+  const stock = () => made.rows.filter((row) => row.scoreKind === "stock_given").map((row) => `${row.partner} ${row.delta}: ${row.why}`);
+  return { ...made, chestBoard, took, stock };
+}
+
+mockedTest("a loan is charged to its asker once, when it is over, for what its takes gave by then; nothing taken and a trusted asker cost nothing and write no record", async (timers) => {
+  interface Loan {
+    readonly name: string;
+    readonly asked?: number;
+    readonly trusted?: true;
+    /** What happens between the yes and the owner's last looks. */
+    readonly then: (h: ReturnType<typeof lenderTheo>) => void | Promise<void>;
+    readonly charged: readonly string[];
+  }
+  const rows: readonly Loan[] = [
+    { name: "25 of 100 held taken", then: (h) => h.took(25), charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "all of 100 held taken", asked: 100, then: (h) => h.took(100), charged: ["Ayla -4: you lent 100 bread"] },
+    { name: "nothing taken, its minutes up", then: (h) => { h.time.at += 10 * MIN; }, charged: [] },
+    { name: "stopped while a take is landing, landed before the owner looks", then: (h) => { h.took(10); h.chestBoard.stop("Theo", "Ayla"); h.took(15); }, charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "a take that lands after the charge is not charged", then: async (h) => { h.took(10); h.chestBoard.stop("Theo", "Ayla"); await h.look(); h.took(15); }, charged: ["Ayla -1: you lent 10 bread"] },
+    {
+      name: "a newer yes replaced it",
+      then: (h) => {
+        h.took(10);
+        h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: [{ item: "bread", count: 25 }], say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+        h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [], held: [{ item: "bread", count: 100 }] }, h.time.at);
+      },
+      charged: ["Ayla -1: you lent 10 bread"],
+    },
+    { name: "the asker left with part taken", then: (h) => { h.took(10); h.chestBoard.leave("Ayla"); }, charged: ["Ayla -1: you lent 10 bread"] },
+    { name: "the owner left and is back before the rest is taken", then: (h) => { h.took(5); h.chestBoard.leave("Theo"); h.chestBoard.join("Theo"); h.took(20); }, charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "a trusted asker", trusted: true, then: (h) => h.took(25), charged: [] },
+  ];
+  for (const { name, asked = 25, trusted, then, charged } of rows) {
+    const h = lenderTheo(timers, { asked, held: 100, ...(trusted && { persona: untrustingPersona({ username: "Theo", authority: ["Ayla"] }) }) });
+    await then(h);
+    await h.look();
+    await h.look();
+    assert.deepEqual(h.stock(), charged, name);
+    assert.equal(h.relations.book.get("Ayla") === null, charged.length === 0, `${name}: a record only where it is charged`);
+  }
 });
 
 /** The owner's chat call showed it the ask: what makes its silence count. */

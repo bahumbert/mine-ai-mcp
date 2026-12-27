@@ -23,16 +23,27 @@ export interface LentTaking extends Position {
   readonly at: string;
 }
 
+/**
+ * Why code gave a no: the asker is no member, friend or trusted name ("stranger"), its share allows none of what lies there
+ * ("limit"), the owner knows of none in its chests ("none-known"), or all of it is owed or lent ("none-free").
+ */
+export type LendNo = "stranger" | "limit" | "none-known" | "none-free";
+
+/** Whether a no is for want of goods: the owner had none it could lend, which its asker does not hold against it. */
+export const saysNone = (why: LendNo | undefined): boolean => why === "none-known" || why === "none-free";
+
 /** The owner's answer: yes lends the chest at the places it names, no refuses. */
 export type ChestAnswer = {
   readonly lend: "yes";
   readonly places: readonly ChestPlace[];
-  /** What the yes lends where that is less than asked: the rest is owed elsewhere. Absent: all that was asked. */
+  /** What the yes lends where that is less than asked: the rest is owed elsewhere or past the asker's share. Absent: all that was asked. */
   readonly items?: readonly ItemCount[];
+  /** What the owner's chests held of each asked item, free of any deal, when it said yes. */
+  readonly held?: readonly ItemCount[];
 } | {
   readonly lend: "no";
-  /** Set when the owner's yes came with nothing left to lend: what the asker is told. */
-  readonly why?: string;
+  /** Set when code gave the no, an ask it may not lend for or a yes with nothing left to lend. Absent: the owner's own no. */
+  readonly why?: LendNo;
 };
 
 /** An ask of `asker` to `owner` for items out of the owner's chest, with what the asker said to the owner. */
@@ -51,10 +62,14 @@ export interface ChestAsk {
   heard?: true;
   /** What the owner answered after the deadline: nothing is lent by it. */
   late?: "yes" | "no";
+  /** The code's no for want of goods is this ask's answer, landed too late or still to land: the owner's silence is not scored. */
+  noneToLend?: boolean;
 }
 
 /** What a yes lent: open from `lentAt` for the grant's minutes, unless the owner takes it back. */
 export interface ChestLoan {
+  /** The board's own number for the loan: its trade id in the owner's ledger, so a loan is charged once. */
+  readonly id: number;
   readonly ask: ChestAsk;
   readonly lentAt: number;
   /** The owner said stop: the asker revokes its grant, then ends the loan. */
@@ -64,9 +79,6 @@ export interface ChestLoan {
   /** What the asker's takes gave of it, per item. */
   readonly taken: Map<string, number>;
 }
-
-/** What a refusal of `ask` adds for the asker: why the owner's yes lent nothing, when it was one. */
-export const refusalWhy = ({ answer }: ChestAsk): string => (answer?.lend === "no" && answer.why !== undefined ? `: ${answer.why}` : "");
 
 /** What `loan` has not given yet: the lent counts less what its takes gave; an item all taken is left out. */
 export function leftToTake({ items, taken }: ChestLoan): readonly ItemCount[] {
@@ -109,6 +121,9 @@ export class ChestBoard {
   private readonly helped = new Map<string, ChestAsk[]>();
   /** Per owner: what borrowers took out of its chests. Kept when a bot leaves: what is gone stays gone. */
   private readonly takings = new Map<string, LentTaking[]>();
+  /** Per owner: the loans whose takes gave something, handed to the owner once they are over ({@link takeLent}). */
+  private readonly lentTakes = new Map<string, ChestLoan[]>();
+  private nextLoanId = 1;
 
   constructor(private readonly settings: { readonly requestAnswerMinutes: number }) {}
 
@@ -124,8 +139,8 @@ export class ChestBoard {
 
   /**
    * A character of this brain leaves the game: no bot can ask it, the asks it made and the loans it got are dropped, and
-   * each ask it could still answer is marked for its asker. A yes it already gave runs on. The reports kept for it and
-   * the help it has not scored go with it.
+   * each ask it could still answer is marked for its asker. A yes it already gave runs on, and what its takes give is
+   * charged when the character is back. The reports kept for it and the help it has not scored go with it.
    */
   leave(name: string, now = monotonicNow()): void {
     this.names.delete(name.toLowerCase());
@@ -144,7 +159,7 @@ export class ChestBoard {
    * Opens an ask of `asker` to `owner`: it waits for the owner's answer until its deadline. The returned function takes
    * back a post whose whisper did not go out: the pair's earlier ask returns, unless this one was answered meanwhile.
    */
-  post(ask: Omit<ChestAsk, "answer" | "ownerLeft" | "heard" | "late">): () => void {
+  post(ask: Omit<ChestAsk, "answer" | "ownerLeft" | "heard" | "late" | "noneToLend">): () => void {
     const at = key(ask.owner, ask.asker);
     const earlier = this.asks.get(at);
     const posted: ChestAsk = { ...ask, answer: null };
@@ -178,11 +193,14 @@ export class ChestBoard {
     const ask = this.pending(owner, asker, now);
     if (ask === undefined) {
       const over = this.asks.get(key(owner, asker));
-      if (over !== undefined && over.answer === null && this.expired(over, now)) over.late = answer.lend;
+      if (over !== undefined && over.answer === null && this.expired(over, now)) {
+        over.late = answer.lend;
+        if (answer.lend === "no" && saysNone(answer.why)) over.noneToLend = true;
+      }
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(key(owner, asker), { ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
+    if (answer.lend === "yes") this.loans.set(key(owner, asker), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
     return true;
   }
 
@@ -243,6 +261,23 @@ export class ChestBoard {
     if (!first || loan.taken.size === 0) return;
     const asker = loan.ask.asker.toLowerCase();
     this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
+    const owner = loan.ask.owner.toLowerCase();
+    this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
+  }
+
+  /**
+   * The loans of `owner` whose takes gave something and that are over at `now` (stopped, past their grant's `grantMs`, all
+   * taken, ended or replaced), each handed once; the others stay queued until they are over.
+   */
+  takeLent(owner: string, now: number, grantMs: number): readonly ChestLoan[] {
+    const at = owner.toLowerCase();
+    const queued = this.lentTakes.get(at) ?? [];
+    const over = queued.filter((loan) => this.lentOver(loan, now, grantMs));
+    if (over.length === 0) return over;
+    const kept = queued.filter((loan) => !over.includes(loan));
+    if (kept.length === 0) this.lentTakes.delete(at);
+    else this.lentTakes.set(at, kept);
+    return over;
   }
 
   /** The asks of `asker` whose loan first gave something since the last call; each is handed once. */
@@ -274,6 +309,11 @@ export class ChestBoard {
     if (ask.answer?.lend !== "yes") return false;
     const loan = this.loans.get(key(ask.owner, ask.asker));
     return loan?.ask !== ask || loan.stopped;
+  }
+
+  /** Whether a loan is over at `now`: stopped, past its grant, all taken, or no longer the pair's loan (ended or replaced). */
+  private lentOver(loan: ChestLoan, now: number, grantMs: number): boolean {
+    return loan.stopped || now >= loan.lentAt + grantMs || leftToTake(loan).length === 0 || this.loans.get(key(loan.ask.owner, loan.ask.asker)) !== loan;
   }
 
   private expired(ask: ChestAsk, now: number): boolean {

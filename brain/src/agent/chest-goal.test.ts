@@ -1,14 +1,14 @@
 // A running agent from the goal hint of another's house to the work call that can ask (plan 2026-12-23-collab-s2a-chests
 // Task 12c, spec D6): the goal prompt, the objective it picks, the first work call, and a mined block had by its drop.
 import assert from "node:assert/strict";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { memoryNote } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import { FakeRuntime, until } from "../testing.ts";
-import { agentFor, others, say, steveAt, talkOptions } from "./agent-fixtures.test.ts";
+import { agentFor, clockUntil, onClock, others, say, steveAt, talkOptions } from "./agent-fixtures.test.ts";
 
 /** How the offer line starts after the items it says are lacked. */
 const OFFER = `"Bo" has a house near: you can ask them for items`;
@@ -24,7 +24,7 @@ const DOORLESS_HOME: HomeRecord = {
  * Ayla and Bo on one chest board, Bo's claimed house two blocks off. `homed` (the default): Ayla's small home has no door
  * yet, so its house materials are lacked; false: she has no house.
  */
-function nearBosHouse(t: TestContext, persona: { readonly goal?: string; readonly style?: string } = {}, homed = true) {
+function nearBosHouse(t: Parameters<typeof agentFor>[0], persona: { readonly goal?: string; readonly style?: string } = {}, homed = true) {
   const runtime = new FakeRuntime();
   if (homed) runtime.notes = [memoryNote({ kind: "home", home: DOORLESS_HOME })];
   const query = runtime.queryBotData.bind(runtime);
@@ -35,7 +35,7 @@ function nearBosHouse(t: TestContext, persona: { readonly goal?: string; readonl
   board.join("Bo");
   const tiers = agentFor(t, runtime, persona, talkOptions({ chestBoard: board, otherAgents: others("Bo") }));
   const sent = (requests: readonly (readonly { readonly content: string }[])[], index: number) => (requests[index] ?? []).map((turn) => turn.content).join("\n");
-  return { runtime, ...tiers, sent };
+  return { runtime, board, ...tiers, sent };
 }
 
 const GOAL = { goal: "live well", style: "medieval" };
@@ -51,6 +51,25 @@ test("a goal picked from the offer of a house gets the offer and the ask_chest l
   assert.match(work, new RegExp(`^- you lack [^\\n]*: ${OFFER}`, "mu"));
   assert.ok(work.includes(USAGE));
 });
+
+// Plan 2026-12-26-collab-share-and-lend Task 5b: after "you are a stranger" the offer says so and names no ask, for 30 minutes.
+for (const { minutesAgo, barred } of [{ minutesAgo: 29, barred: true }, { minutesAgo: 31, barred: false }]) {
+  test(`${minutesAgo} minutes after Bo lent her nothing as a stranger, the goal call and first work call ${barred ? "say Bo lends only to village and friends, with no ask_chest line" : "offer the ask again"}`, onClock(async (clock, scope) => {
+    const h = nearBosHouse(scope, GOAL);
+    const askedAt = monotonicNow() - minutesAgo * 60_000;
+    h.board.post({ owner: "Bo", asker: "Ayla", items: [{ item: "oak_door", count: 1 }], say: "A door?", postedAt: askedAt, dimension: "overworld" });
+    h.board.answer("Bo", "Ayla", { lend: "no", why: "stranger" }, askedAt);
+    h.planner.reply({ objective: "Ask Bo for planks from their chest", for: "building" });
+    h.action.reply({ give_up: "enough" });
+    await clockUntil(clock, () => h.action.requests.length >= 1);
+    const said = `"Bo" lends only to their village and friends: you can trade with them`;
+    const goal = h.sent(h.planner.requests, 0);
+    const work = h.sent(h.action.requests, 0);
+    assert.equal(goal.includes(said), barred, goal);
+    assert.equal(work.includes(said), barred, work);
+    assert.equal(work.includes(USAGE), !barred, work);
+  }));
+}
 
 test("a goal of asking for materials partly carried still gets the offer and the ask_chest line in its first work call", async (t) => {
   // No house: nothing is lacked for one by name (main's small homes), so the lack is the needs list's, 4 planks wanted.

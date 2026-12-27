@@ -55,9 +55,12 @@ export function alwaysObeys(persona: Persona, name: string): boolean {
   return lowerCased(persona.authority).has(name.toLowerCase());
 }
 
-/** Items let go to one untrusted requester, kept on the monotonic clock: an in-memory budget, never written or shown. */
+/**
+ * Items let go to an untrusted requester by its orders, and items lent to any asker, kept on the monotonic clock: an
+ * in-memory budget, never written or shown.
+ */
 export class LetGoTally {
-  private readonly entries = new Map<string, { readonly count: number; readonly at: number }[]>();
+  private readonly entries = new Map<string, { readonly count: number; readonly at: number; readonly loan?: object }[]>();
 
   /** Counts `count` of `item` let go at `requester`'s word at `now`; entries older than the longest window are forgotten. */
   record(requester: string, item: string, count: number, now: number): void {
@@ -65,6 +68,17 @@ export class LetGoTally {
     const key = tallyKey(requester, item);
     const kept = (this.entries.get(key) ?? []).filter((entry) => now - entry.at <= UNTRUSTED_WINDOW_MAX_MINUTES * MINUTE_MS);
     this.entries.set(key, [...kept, { count, at: now }]);
+  }
+
+  /**
+   * Sets what `loan` counts of `item` for `requester`, in an entry of its own: an order's takes stay as they are. While
+   * the loan is `open` the entry is as of `now`, so it counts however long the loan runs; after, it ages as any other.
+   */
+  countLoan(requester: string, item: string, loan: object, { count, open, now }: { readonly count: number; readonly open: boolean; readonly now: number }): void {
+    const key = tallyKey(requester, item);
+    const entries = this.entries.get(key) ?? [];
+    const old = entries.find((entry) => entry.loan === loan);
+    this.entries.set(key, [...entries.filter((entry) => entry !== old), { count, at: open || old === undefined ? now : old.at, loan }]);
   }
 
   /** How many of `item` went at `requester`'s word in the `windowMs` up to `now`, its first ms included. */
@@ -238,9 +252,15 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
 }
 
 /**
+ * What a `share` leaves of `own` of an item when `before` of it went already, orders and loans alike:
+ * `max(0, floor(share × (own + before)) − before)`.
+ */
+export const shareLeft = (share: number, own: number, before: number): number => Math.max(0, Math.floor(share * (own + before) + FLOOR_SLACK) - before);
+
+/**
  * How many of `item` the requester's orders may still take: what the order's own work fetched (`free`), plus the share
- * (`orderShare`: the score's, or a member's) of the rest and of what went to them in the window, less what went:
- * `free + max(0, floor(share × (own + before)) − before)`.
+ * (`orderShare`: the score's, or a member's) of the rest and of what went to them in the window, less what went
+ * ({@link shareLeft}).
  */
 function allowedToLetGo(input: ConsentInput, requester: string, item: string): number {
   const { untrustedWindowMinutes } = input.persona.settings.safety;
@@ -248,7 +268,7 @@ function allowedToLetGo(input: ConsentInput, requester: string, item: string): n
   const held = carried(input.inventory, item);
   const free = Math.min(Math.max(0, input.gained(item)), held);
   const before = input.tally.inWindow(requester, item, input.now, untrustedWindowMinutes * MINUTE_MS);
-  return free + Math.max(0, Math.floor(share * (held - free + before) + FLOOR_SLACK) - before);
+  return free + shareLeft(share, held - free, before);
 }
 
 /**

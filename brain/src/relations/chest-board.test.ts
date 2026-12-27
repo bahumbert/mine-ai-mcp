@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position } from "../runtime-client.ts";
-import { ChestBoard, leftToTake } from "./chest-board.ts";
+import { ChestBoard, leftToTake, type ChestLoan } from "./chest-board.ts";
 
 const REQUEST_MINUTES = 2;
 const MINUTE_MS = 60_000;
@@ -265,4 +265,53 @@ test("a bot that leaves the brain takes the reports kept for it and the help que
   asker.leave("Theo");
   assert.deepEqual(asker.takeHelped("Theo"), []);
   assert.equal(asker.takeReports("Ayla").length, 1, "what the asker saw still reaches its owner");
+});
+
+test("a loan whose take gave something is handed to its owner once it is over, whichever way it ends, and then not again; a newer loan has an id of its own", () => {
+  // Each row: what ends the loan, after one take of a bread (two more are left); `over` returns the time it is over at.
+  const rows: readonly (readonly [string, (chestBoard: ChestBoard, loan: ChestLoan) => number])[] = [
+    ["its grant's minutes are up", () => t0 + 1 + GRANT_MS],
+    ["all of it is taken", (chestBoard, loan) => (chestBoard.took(loan, [{ item: "bread", count: 2 }]), t0 + 2)],
+    ["the owner stopped it", (chestBoard) => (chestBoard.stop("Ayla", "Theo"), t0 + 2)],
+    ["it ended", (chestBoard, loan) => (chestBoard.endLoan(loan), t0 + 2)],
+    // The old loan is not ended first: the newer yes alone puts it out of the pair's place.
+    ["a newer yes replaced it", (chestBoard, loan) => {
+      askOf(chestBoard, "Ayla", "Theo", t0 + 5);
+      chestBoard.answer("Ayla", "Theo", { lend: "yes", places: [lentChest] }, t0 + 6);
+      assert.notEqual(chestBoard.loansTo("Theo")[0]!.id, loan.id, "the newer loan's id");
+      return t0 + 6;
+    }],
+  ];
+  for (const [ends, over] of rows) {
+    const chestBoard = lentBoard();
+    const loan = chestBoard.loansTo("Theo")[0]!;
+    chestBoard.took(loan, [{ item: "bread", count: 1 }]);
+    assert.deepEqual(chestBoard.takeLent("Ayla", t0 + 1 + GRANT_MS - 1, GRANT_MS), [], `${ends}: not over before`);
+    const now = over(chestBoard, loan);
+    assert.deepEqual(chestBoard.takeLent("Ayla", now, GRANT_MS), [loan], ends);
+    assert.deepEqual(chestBoard.takeLent("Ayla", now + MINUTE_MS, GRANT_MS), [], `${ends}: once`);
+  }
+});
+
+test("a loan that gave nothing is never queued for its owner", () => {
+  const idle = lentBoard();
+  idle.took(idle.loansTo("Theo")[0]!, [{ item: "bread", count: 0 }]);
+  idle.stop("Ayla", "Theo");
+  assert.deepEqual(idle.takeLent("Ayla", t0 + 2, GRANT_MS), [], "a take that gave nothing is not queued");
+});
+
+test("an owner or an asker that leaves keeps the loan queued for the owner, which is handed it once with all its takes gave", () => {
+  const owner = lentBoard();
+  const lent = owner.loansTo("Theo")[0]!;
+  owner.took(lent, [{ item: "bread", count: 1 }]);
+  owner.leave("Ayla");
+  owner.join("Ayla");
+  owner.took(lent, [{ item: "bread", count: 1 }]);
+  assert.deepEqual(owner.takeLent("Ayla", t0 + 1 + GRANT_MS, GRANT_MS), [lent]);
+  assert.deepEqual([...lent.taken], [["bread", 2]]);
+  const asker = lentBoard();
+  const loan = asker.loansTo("Theo")[0]!;
+  asker.took(loan, [{ item: "bread", count: 1 }]);
+  asker.leave("Theo");
+  assert.deepEqual(asker.takeLent("Ayla", t0 + 2, GRANT_MS), [loan], "its loan ended with it: one charge");
 });

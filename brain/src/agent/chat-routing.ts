@@ -14,7 +14,7 @@ import { shownOrder } from "../chat-place.ts";
 import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations, HandMark } from "../relations/agent-relations.ts";
 import { isMemberBot } from "../order-consent.ts";
-import { lendOnly } from "../relations/chest-asks.ts";
+import { barredOnly, lendOnly } from "../relations/chest-asks.ts";
 import type { ChestAsk } from "../relations/chest-board.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
 import { placeSaid, withoutAnyPlaceSaid } from "../relations/places.ts";
@@ -370,13 +370,13 @@ type CheckedReply = Pick<HeardDecision, "decision" | "checked">;
 
 /**
  * The chat tier's first answer as it goes on: its trades checked, then its order weighed. An answer to a chest ask, need,
- * vote or move takes on no order or trade of its own, and a second answer (a refused trade's line, a weighed order) is
- * held to the same.
+ * vote or move takes on no order or trade of its own, a reply to a chest ask it may not lend for takes on no order, and a
+ * second answer (a refused trade's line, a weighed order) is held to the same.
  */
 async function checkedReply(host: ChatRoutingHost, first: ChatDecision, input: ChatInput, village: ChatInput["village"], heard: Heard | undefined, heardAt: number): Promise<CheckedReply> {
   const { log } = host.options;
   const speaker = input.message.username;
-  const answersOnly = (reply: ChatDecision): ChatDecision => voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), speaker, log), speaker, log), input, speaker, log);
+  const answersOnly = (reply: ChatDecision): ChatDecision => barredOnly(voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), speaker, log), speaker, log), input, speaker, log), input.chest?.barred !== undefined, speaker, log);
   const traded = await withTradesChecked(host, answersOnly(first), input, heardAt);
   const weighed = await withOrderWeighed(host, { ...traded, decision: answersOnly(traded.decision) }, input, heard, heardAt);
   return { ...weighed, decision: answersOnly(weighed.decision) };

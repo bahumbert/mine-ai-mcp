@@ -35,6 +35,8 @@ export interface AgentRelationsDeps {
   readonly board?: TradeBoard;
   /** The brain's chest board, when the characters of one process ask each other for items out of their chests. */
   readonly chestBoard?: ChestBoard;
+  /** Whether the name is a member of my village, read now (`isMemberBot`): it may borrow all it asks for. Absent: nobody is. */
+  readonly memberOf?: (name: string) => boolean;
   /** The brain's village board: what reaches the bag for the needs the bot posted there pays no trade. */
   readonly villageBoard?: VillageBoard;
   /** Records a line a skill whispered to `to` itself, as the agent records its own lines. */

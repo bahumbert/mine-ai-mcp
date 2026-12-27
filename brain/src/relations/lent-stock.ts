@@ -89,22 +89,32 @@ export interface Lendable {
   readonly held: readonly ItemCount[];
   /** Set when a deal keeps some of what was asked for: all of it (no yes), or a part, so `held` is less than lies there. */
   readonly kept?: "all" | "part";
-  /** Set only when less than asked is lent: the rest is kept for a deal. */
+  /** Set only when less than asked is lent: the rest is kept for a deal, or past the asker's share. */
   readonly lend?: readonly ItemCount[];
+  /** Set when the asker's share lends less than the deals would allow. */
+  readonly limited?: true;
   readonly places: readonly ChestPlace[];
 }
 
+/** The most the asker's share lends of `item` (`lend-share.ts`): `held` is what is free of it, `anyHeld` whether any asked item is. */
+export type LendLimit = (item: string, held: number, anyHeld: boolean) => number;
+
 /**
  * What of `asked` can be lent from `places` (nearest first), `free` being what no deal keeps of an item. Where none of what
- * the chests hold is kept, all that was asked is lent; else only what is left over, never more than asked. The chests
- * named are cut from `namable` (`places` without what is out of them), farthest first: the nearer ones are what a deal fetches.
+ * the chests hold is kept, all that was asked is lent; else only what is left over, never more than asked; and never more
+ * than `limit` allows. The chests named are cut from `namable` (`places` without what is out of them), farthest first: the
+ * nearer ones are what a deal fetches.
  */
-export function lendable(asked: readonly ItemCount[], places: readonly ChestPlace[], free: (item: string) => number, namable: readonly ChestPlace[] = places): Lendable {
-  const counts = asked.map(({ item, count }) => {
+export function lendable(asked: readonly ItemCount[], places: readonly ChestPlace[], free: (item: string) => number, namable: readonly ChestPlace[] = places, limit: LendLimit = () => Infinity): Lendable {
+  const found = asked.map(({ item, count }) => {
     const stored = places.flatMap((place) => place.items).filter((stack) => stack.item === item).reduce((sum, stack) => sum + stack.count, 0);
-    const open = Math.max(0, Math.min(stored, free(item)));
-    const lend = open < stored ? Math.min(count, open) : count;
-    return { item, held: open, lend, cut: lend < count, kept: open < stored };
+    return { item, count, stored, open: Math.max(0, Math.min(stored, free(item))) };
+  });
+  const anyHeld = found.some(({ open }) => open > 0);
+  const counts = found.map(({ item, count, stored, open }) => {
+    const unowed = open < stored ? Math.min(count, open) : count;
+    const lend = Math.min(unowed, limit(item, open, anyHeld));
+    return { item, held: open, lend, cut: lend < count, kept: open < stored, limited: lend < unowed };
   });
   const lent = counts.map(({ item, lend }) => ({ item, count: lend })).filter(({ count }) => count > 0);
   const cuts = counts.some(({ cut }) => cut);
@@ -122,6 +132,7 @@ export function lendable(asked: readonly ItemCount[], places: readonly ChestPlac
     // Kept "all": a deal keeps something and nothing of anything asked is free, so no yes is offered.
     ...(counts.some(({ kept }) => kept) && { kept: counts.every(({ held }) => held === 0) ? "all" as const : "part" as const }),
     ...(cuts && { lend: lent }),
+    ...(counts.some(({ limited }) => limited) && { limited: true as const }),
     places: cut.filter((place) => place.items.length > 0),
   };
 }
