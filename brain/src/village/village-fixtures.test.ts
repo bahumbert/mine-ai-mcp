@@ -87,7 +87,6 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     villageWarehouseEnded: null as EndedWarehouse | null,
     villageFree: { houses: [], ended: [] } as FreeHouses,
     villageClaim: null as FreeHouseNote | null,
-    pendingMove: () => null as ReturnType<VillageController["pendingMove"]>,
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };
