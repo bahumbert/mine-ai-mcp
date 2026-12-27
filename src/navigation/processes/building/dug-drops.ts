@@ -1,8 +1,8 @@
 /**
- * The blocks a scaffold takedown dug out drop as items, and the build call ends when the last dig is done: an item that
- * landed out of the bot's reach lay where it fell and the next call started with fewer scaffold blocks than the last
- * one had taken (Mine Labs 2026-11-12, template-roof-counted-scaffold-medieval-small: the last dig was made from three
- * blocks away, call 6 placed 2 dirt and got 1 back). The sweep walks to each such item before the takedown returns.
+ * Picking up what a build's digs dropped: the scaffold it takes down, and what rested on a block it dug. A build call ends
+ * when the last dig is done: an item that landed out of the bot's reach lay where it fell and the next call started with
+ * fewer scaffold blocks than the last one had taken (Mine Labs 2026-11-12, template-roof-counted-scaffold-medieval-small:
+ * the last dig was made from three blocks away, call 6 placed 2 dirt and got 1 back). The sweep walks to each such item.
  */
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
@@ -57,17 +57,16 @@ async function pickUpDrop(bot: Bot, request: BuildRequest, progress: BuildProgre
 }
 
 /**
- * Walks to and picks up the items the takedown's digs of `removed` dropped (each item tried once: `tried` is the takedown's
- * own set, shared by the sweeps of all its rounds, and takes the ids tried), through the request's
- * own route with the structure protected; what the walk places is recorded as scaffold in `progress`. An item it cannot
- * reach is left (the build is complete either way); an abort ends the sweep with the abort, and a policy stop
- * (`request.stopSignal`) ends it at once. The baseline is the request's: entities lying when its first takedown began.
+ * Walks to and picks up the items the digs of `removed` dropped (each item tried once: `tried` is the caller's own set,
+ * shared by the sweeps of all its rounds, and takes the ids tried), through the request's own route with the structure
+ * protected; what the walk places is recorded as scaffold in `progress`. An item it cannot reach is left (the build is
+ * complete either way); an abort ends the sweep with the abort, and a policy stop (`request.stopSignal`) ends it at once.
+ * `baseline`: the entities lying before those digs, which are none of them.
  * No wait for a late drop: the dig's own confirmation and the build loop's turn after it pass the packets that follow
  * the block's change (the item spawn came 1 ms after it in the Mine Labs run).
  */
-export async function pickUpScaffoldDrops(bot: Bot, request: BuildRequest, progress: BuildProgress, removed: readonly BlockPosition[], tried: Set<number>, leaveDrop: (position: BlockPosition) => boolean): Promise<void> {
-  const baseline = progress.lyingBeforeTakedown;
-  if (removed.length === 0 || baseline === null) return;
+export async function pickUpDugDrops(bot: Bot, request: BuildRequest, progress: BuildProgress, removed: readonly BlockPosition[], baseline: ReadonlySet<number>, tried: Set<number>, leaveDrop: (position: BlockPosition) => boolean = () => false): Promise<void> {
+  if (removed.length === 0) return;
   const movements = request.movements(new Set(request.cells.map((cell) => packKey(cell.position.x, cell.position.y, cell.position.z))));
   for (let drop = nextDrop(bot, baseline, tried, removed, leaveDrop); drop !== null; drop = nextDrop(bot, baseline, tried, removed, leaveDrop)) {
     request.signal?.throwIfAborted();

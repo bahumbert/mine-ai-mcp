@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import { asVec3 } from "../../../utils/index.js";
 import { facingVector } from "../../../world/facing.js";
 import type { WorldBlock } from "../../../world/index.js";
-import { clickHalf, hingeClick, holdsCell, singleOfDouble, takesTwoSlabs, withoutForeignHinge, withoutOpen, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { clickHalf, hingeClick, holdsCell, itemOfCell, singleOfDouble,takesTwoSlabs, withoutForeignHinge, withoutOpen, type BuildCell, type BuildCellState } from "./build-cell.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
 
 /**
@@ -20,7 +20,7 @@ export async function placeCell(
   state: Extract<BuildCellState, { kind: "placeable" }>,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const item = bot.inventory.items().find((candidate) => candidate.name === target.blockName)!;
+  const item = bot.inventory.items().find((candidate) => candidate.name === itemOfCell(target))!;
   const { facing, hinge } = withoutForeignHinge(bot.registry, target);
   // A double slab is two placements: the first answers with a single slab (any type of the block), the second merges
   // into it and answers with the double the cell asks.

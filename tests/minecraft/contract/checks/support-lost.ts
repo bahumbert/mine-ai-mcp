@@ -1,6 +1,6 @@
 /**
  * Digging the block something rests on takes it down, in the same answer of the server: a door (both halves) and a torch
- * on top, a wall torch and a ladder on a side face, each dropping its item. A torch clicked on a side face becomes a
+ * on top, a wall torch, a ladder and a wall sign on a side face, each dropping its item. A torch clicked on a side face becomes a
  * wall torch facing away from that face. `build_structure` puts back what its own digs took down from these answers.
  */
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { type ContractSubject, type LocalPoint, settleWithin } from "../subject.
 const SUPPORTS: readonly { readonly support: LocalPoint; readonly held: readonly LocalPoint[] }[] = [
   { support: [2, -60, 0], held: [[2, -59, 0], [2, -58, 0]] },
   { support: [0, -60, 2], held: [[0, -59, 2]] },
-  { support: [-2, -60, 0], held: [[-2, -60, 1], [-1, -60, 0]] },
+  { support: [-2, -60, 0], held: [[-2, -60, 1], [-1, -60, 0], [-2, -60, -1]] },
 ];
 /** The stone whose south face the carried torch is clicked on. */
 const WALL = [0, -60, -2] as const;
@@ -57,6 +57,7 @@ function supportLostAt(tickRate: 20 | 10): ContractCheck {
         "-2,-60,0": "dirt",
         "-2,-60,1": { name: "wall_torch", properties: { facing: "south" } },
         "-1,-60,0": { name: "ladder", properties: { facing: "east", waterlogged: "false" } },
+        "-2,-60,-1": { name: "oak_wall_sign", properties: { facing: "north", waterlogged: "false" } },
         "0,-60,-2": "stone",
       },
       carried: { torch: 1 },
@@ -79,8 +80,8 @@ function supportLostAt(tickRate: 20 | 10): ContractCheck {
       }
       await serverQuiet(subject, "the items the digs dropped");
       assert.deepEqual(
-        { door: held(subject, "oak_door"), torch: held(subject, "torch"), ladder: held(subject, "ladder") },
-        { door: 1, torch: 2, ladder: 1 },
+        { door: held(subject, "oak_door"), torch: held(subject, "torch"), ladder: held(subject, "ladder"), sign: held(subject, "oak_sign") },
+        { door: 1, torch: 2, ladder: 1, sign: 1 },
       );
     },
   };

@@ -61,7 +61,7 @@ import { StepOutWatch } from "./build-step-out.js";
 import { routeDigRecorder, type RouteDig } from "./route-digs.js";
 import { inWorkOrder, pitExit } from "./work-order.js";
 import { finishBuild, type HoleLeft } from "./build-end.js";
-import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, itemOfCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { CellUses, stateToUse } from "./use-cell.js";
 import { blockRangeOf, eyeOver, withinBlockReach } from "./build-reach.js";
 import { watchWalk } from "./build-walk-watch.js";
@@ -334,7 +334,7 @@ export class BuildTargeting {
     const clings = clingsBehindFacing(this.bot.registry, cell.blockName);
     const placement = findPlacementSupport(this.bot, position, (support) => isSolid(support) && !this.awaitsFinalBlock(support) && !supportTakesSlab(support, cell), (face) => faceFits(face, withoutForeignHinge(this.bot.registry, cell), clings));
     if (!placement) return { kind: "unsupported" };
-    if ((carried.get(cell.blockName) ?? 0) === 0) return { kind: "not_carried" };
+    if ((carried.get(itemOfCell(cell)) ?? 0) === 0) return { kind: "not_carried" };
     const after = new Set(this.#obstructingCells);
     if (!clings) after.add(keyOf(cell.position));
     if (enclosesBot(this.bot, feet, after, this.#bounds)) return { kind: "would_enclose" };

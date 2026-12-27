@@ -8,7 +8,7 @@ import { observation } from "./navigation.js";
  * `spawn`: one dirt entity in the broken cell, as the server drops it (`scaffold-drops.ts`, Mine Labs 2026-11-12).
  * `walkTarget`: the entity a route's goal walks to, which the goal names when the route fake shows it nothing.
  * `collect`: the server's answer once the walk arrives (`fake-bot-entities.ts` `pickUp`): the collect, the entity gone,
- * the stack in the bag.
+ * the stack in the bag. It and `walkTarget` serve any lying item, one the fake server dropped itself too.
  */
 export function dirtDrops(harness: FakeHarness) {
   const spawn = ({ x, y, z }: { x: number; y: number; z: number }): number =>
@@ -20,9 +20,10 @@ export function dirtDrops(harness: FakeHarness) {
   };
   const collect = (id: number): void => {
     const { bot } = harness;
+    const lying = bot.entities[id]!.getDroppedItem()!;
     bot.emit("playerCollect", bot.entity, bot.entities[id]!);
     harness.entities.remove(id);
-    harness.inventory.updateSlot(harness.inventory.firstEmptySlotRange(9, 45)!, itemOf(bot.registry, "dirt", 1));
+    harness.inventory.updateSlot(harness.inventory.firstEmptySlotRange(9, 45)!, itemOf(bot.registry, lying.name, lying.count));
   };
   return { spawn, walkTarget, collect };
 }

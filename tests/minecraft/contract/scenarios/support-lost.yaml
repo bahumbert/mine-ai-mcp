@@ -2,7 +2,7 @@ template: ../../templates/flat-single-action.yaml
 name: contract-support-lost
 tags:
   - contract
-description: "A dug support takes down the door, torch, wall torch and ladder that rested on it, and a torch clicked on a side face becomes a wall torch. Contract check tests/minecraft/contract/checks/support-lost.ts, also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
+description: "A dug support takes down the door, torch, wall torch, ladder and wall sign that rested on it, and a torch clicked on a side face becomes a wall torch. Contract check tests/minecraft/contract/checks/support-lost.ts, also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
 client:
   command: bun
   cwd: ../..
@@ -24,6 +24,7 @@ setup:
   - setblock -2 -60 0 dirt
   - setblock -2 -60 1 wall_torch[facing=south]
   - setblock -1 -60 0 ladder[facing=east,waterlogged=false]
+  - setblock -2 -60 -1 oak_wall_sign[facing=north,waterlogged=false]
   - setblock 0 -60 -2 stone
 players:
   - name: Actor

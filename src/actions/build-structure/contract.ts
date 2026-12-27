@@ -251,6 +251,28 @@ export const leftCellSchema = z.strictObject({
   cause: z.enum(REFUSAL_CAUSES).optional(),
 });
 
+/** Why a block that came down is not back: why its cell was left, or why nothing can put it back. */
+const FALLEN_REASONS = [...LEFT_REASONS, "sign_text_lost", "drops_nothing"] as const;
+
+/** The blocks that came down when the build dug their support: how many it put back, and those that are not back. */
+export const fallenAuditSchema = z.strictObject({
+  restored: z.number().int().nonnegative(),
+  left: z.array(z.strictObject({
+    x: z.number().int(),
+    y: z.number().int(),
+    z: z.number().int(),
+    block: z.string(),
+    reason: z.enum(FALLEN_REASONS),
+    /** What refused it, when something did. */
+    detail: z.string().optional(),
+    /** The words for what puts it back. */
+    step: z.string(),
+  })).max(NAMED_CELLS_PER_REASON),
+  leftCount: z.number().int().nonnegative(),
+});
+
+export type FallenAudit = z.output<typeof fallenAuditSchema>;
+
 export const structureAuditSchema = z.strictObject({
   dimension: z.string(),
   cells: z.number().int().nonnegative(),
@@ -291,6 +313,8 @@ export const structureAuditSchema = z.strictObject({
       leftCount: z.number().int().nonnegative(),
     })
     .optional(),
+  /** Present when a block came down because the build dug its support. */
+  fallen: fallenAuditSchema.optional(),
 });
 
 export const buildStructureResultSchema = z.discriminatedUnion("status", [

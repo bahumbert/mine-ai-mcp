@@ -6,7 +6,7 @@ import type { FakeWorld } from "./fake-world.js";
 
 /** The measured blocks that rest on the block below them, and those that hang on the block behind their facing. */
 const STANDING = new Set(["torch"]);
-const HANGING = new Map([["wall_torch", "torch"], ["ladder", "ladder"]]);
+const HANGING = new Map([["wall_torch", "torch"], ["ladder", "ladder"], ["oak_wall_sign", "oak_sign"]]);
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
 
 /** One block that came down: the cells it empties and the item it drops. */
