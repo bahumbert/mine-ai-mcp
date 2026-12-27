@@ -124,6 +124,12 @@ export const runtimeMessageSchema = z.discriminatedUnion("kind", [
   }),
   /** A promise the runtime left unhandled: the supervisor records it as a `process_fault` incident. */
   z.object({ kind: z.literal("fault"), fault: processFaultSchema }),
+  /** The runtime's Minecraft connection was lost: `final` is the refusal the server named, if no retry can change it. */
+  z.object({
+    kind: z.literal("connection_lost"),
+    reason: z.string(),
+    final: z.enum(["name_in_use", "banned", "not_whitelisted"]).nullable(),
+  }),
 ]);
 export type RuntimeMessage = z.infer<typeof runtimeMessageSchema>;
 

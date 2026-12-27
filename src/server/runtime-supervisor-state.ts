@@ -5,6 +5,7 @@ import type { z } from "zod";
 import type { IncidentReference, IncidentRetention } from "../bot-data/incident-log.js";
 import type { IncidentRecorder, SourceIdentity } from "../diagnostics/incident-recorder.js";
 import type { RestartStreak } from "./restart-policy.js";
+import type { FinalRefusal } from "./lost-connection.js";
 import type { RestartSettings, RuntimeActivity, runtimeMessageSchema } from "./runtime-liveness.js";
 import type { LinkHub } from "./runtime-supervisor-links.js";
 
@@ -17,8 +18,11 @@ export interface PendingRequest {
   readonly path: string;
   readonly httpMethod: string;
 }
-/** What the watchdog or the child's exit observed; a failed restart has a code of its own. */
-export type ObservedFailureCode = "RUNTIME_UNRESPONSIVE" | "RUNTIME_EXITED";
+/**
+ * What the watchdog or the child's exit observed; a failed restart has a code of its own. `RUNTIME_DISCONNECTED`: the
+ * child's Minecraft connection was lost after it had joined, so the supervisor starts it again to join once more.
+ */
+export type ObservedFailureCode = "RUNTIME_UNRESPONSIVE" | "RUNTIME_EXITED" | "RUNTIME_DISCONNECTED";
 export interface RuntimeFailure {
   readonly actionId?: string;
   readonly code: ObservedFailureCode | "RUNTIME_RESTART_FAILED";
@@ -28,9 +32,10 @@ export interface RuntimeFailure {
   readonly activity: RuntimeActivity | null;
   /**
    * When the supervisor starts the runtime again (`at`: display only) or `null` when it stays down; last field. Under
-   * the rule `window`, `attempt` of `of` is the stall restart inside the window, or the start-up retry in a row.
+   * the rule `window`, `attempt` of `of` is the stall restart inside the window, or the start-up retry in a row. A
+   * reconnect after a lost connection has no `of`: its tries are not budgeted.
    */
-  readonly restart: { readonly attempt: number; readonly of: number; readonly at: string } | null;
+  readonly restart: { readonly attempt: number; readonly of?: number; readonly at: string } | null;
 }
 export type RuntimeState =
   | { kind: "starting" }
@@ -152,6 +157,17 @@ export interface SupervisorState {
   heartbeat: HeartbeatMessage | null;
   /** The last freeze record the current child wrote; the next heartbeat or restart clears it, and a failure carries it. */
   freeze: object | null;
+  /** Whether the runtime has ever reported `ready`: a connection lost before that is a failed join, not a lost connection. */
+  everReady: boolean;
+  /** Set from a lost connection until the next `ready`: the reason, the refusal named (if any) and the tries so far. */
+  outage: ConnectionOutage | null;
+}
+
+/** A lost Minecraft connection not yet rejoined: `attempts` counts the reconnect tries the supervisor has planned. */
+export interface ConnectionOutage {
+  readonly reason: string;
+  readonly final: FinalRefusal | null;
+  attempts: number;
 }
 export const TICK_HISTORY_MS = 60_000;
 

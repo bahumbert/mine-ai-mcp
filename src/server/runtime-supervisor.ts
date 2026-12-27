@@ -120,6 +120,8 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
     activity: null,
     heartbeat: null,
     freeze: null,
+    everReady: false,
+    outage: null,
   };
 
   const links = new LinkHub({
@@ -178,7 +180,7 @@ function startRuntimeChild(parts: SupervisorParts): void {
   started.on("message", (raw: unknown) => {
     // Link frames of the current, ready child go to their link; everything else is the runtime's own report.
     if (started === sup.child && sup.runtime.kind === "ready" && links.route(raw)) return;
-    handleRuntimeMessage(sup, started, raw);
+    handleRuntimeMessage(parts, started, raw);
   });
   started.once("error", (error) => {
     if (started === sup.child) void parts.fail("RUNTIME_EXITED", error.message);
@@ -291,13 +293,28 @@ function startWatchdog(sup: SupervisorState, fail: (code: ObservedFailureCode, m
   }, heartbeatMs);
 }
 
-/** Applies one message of the current runtime child; a failed, failing or replaced child's messages are ignored. */
-function handleRuntimeMessage(sup: SupervisorState, from: RuntimeChild, raw: unknown): void {
+/**
+ * Applies one message of the current runtime child; a failed, failing or replaced child's messages are ignored. A
+ * `connection_lost` before the first ready is the join failing (`RUNTIME_EXITED`); after it, the lost connection is
+ * an outage the reconnect retries (`RUNTIME_DISCONNECTED`), and the outage's tries count on.
+ */
+function handleRuntimeMessage(parts: SupervisorParts, from: RuntimeChild, raw: unknown): void {
+  const { sup } = parts;
   const parsed = runtimeMessageSchema.safeParse(raw);
   if (from !== sup.child || !parsed.success || sup.runtime.kind === "failed" || sup.runtime.kind === "failing") return;
   const event = parsed.data;
   if (event.kind === "fault") {
     reportProcessFault(sup, event.fault, "runtime");
+    return;
+  }
+  if (event.kind === "connection_lost") {
+    sup.recorder.record(event.kind, event);
+    if (!sup.everReady) {
+      void parts.fail("RUNTIME_EXITED", `Runtime exited: the Minecraft join failed: ${event.reason}.`);
+      return;
+    }
+    sup.outage = { reason: event.reason, final: event.final, attempts: sup.outage?.attempts ?? 0 };
+    void parts.fail("RUNTIME_DISCONNECTED", `The Minecraft connection was lost: ${event.reason}.`);
     return;
   }
   if (event.kind !== "ready") sup.activity = event.activity;
@@ -308,12 +325,15 @@ function handleRuntimeMessage(sup: SupervisorState, from: RuntimeChild, raw: unk
     sup.freeze = null;
   }
   if (event.kind === "ready") {
+    const reconnected = sup.outage !== null;
     sup.runtime = { kind: "ready", port: event.port };
     sup.startFailures = 0;
+    sup.everReady = true;
+    sup.outage = null;
     // Ready shows a live loop; the shorter deadline counts from here, not from the last start-up heartbeat.
     sup.lastHeartbeat = sup.clock.now();
     sup.streak = readyAgain(sup.streak, sup.lastHeartbeat);
-    if (sup.streak.attempts > 0) printSupervisorLine(sup, { event: "runtime_ready", observedAt: new Date().toISOString(), attempt: sup.streak.attempts });
+    if (reconnected || sup.streak.attempts > 0) printSupervisorLine(sup, { event: "runtime_ready", observedAt: new Date().toISOString(), attempt: sup.streak.attempts });
   }
 }
 

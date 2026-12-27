@@ -30,6 +30,12 @@ mineflayer.createBot = () => {
   const { bot } = createFakeBot({ loadedColumns: [] });
   fakeBot = bot;
   queueMicrotask(() => {
+    // A join the server kicks before its login (the case's `FIXTURE_JOIN_KICK`, the raw kick reason as JSON).
+    const joinKick = process.env.FIXTURE_JOIN_KICK;
+    if (joinKick !== undefined) {
+      bot.emit("kicked", JSON.parse(joinKick), false);
+      return;
+    }
     bot._client.emit("login", { worldState: { hashedSeed: 1n } });
     bot.emit("spawn");
   });
@@ -44,9 +50,17 @@ async function silence(): Promise<void> {
   await callLimitClock.advance(61_000, 1_000);
 }
 
-process.on("message", (message: { kind?: string; how?: "deaths" | "silence" }) => {
+process.on("message", (message: { kind?: string; how?: "deaths" | "silence"; kick?: string | object }) => {
+  if (message.kind === "ping") {
+    // The case's proof that the process is still up after its report: it answers, so it has not exited.
+    process.send?.({ kind: "pong" });
+    return;
+  }
   if (message.kind === "lose-connection") {
-    // The server's end of the connection, as minecraft-protocol reports it: the bot's `end` with the socket's reason.
+    // The server's end of the connection, as minecraft-protocol reports it: a kick first when the case gives one (its
+    // reason is the raw text component, a JSON string or an NBT compound), then the bot's `end` with the socket's reason.
+    // mineflayer types the kick reason as a string; the server's NBT compound reaches it as the object (a cast: the test's own value).
+    if (message.kick !== undefined) fakeBot!.emit("kicked", message.kick as string, true);
     fakeBot!.emit("end", "socketClosed");
     return;
   }

@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { ExecutionScope, observeExecution, type ExecutionEvent } from "../execution/execution-scope.js";
 import { INCIDENT_HISTORY_MS } from "../diagnostics/incident-recorder.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
+import type { FinalRefusal } from "../server/lost-connection.js";
 import type { RuntimeActivity } from "../server/runtime-liveness.js";
 import type { ProcessFault } from "../server/process-faults.js";
 import type { RuntimeChild, SupervisorClock } from "../server/runtime-supervisor.js";
@@ -35,6 +36,8 @@ export interface FakeRuntimeChild extends RuntimeChild {
   readonly freeze: PassThrough | null;
   beat(activity?: RuntimeActivity): void;
   ready(): Promise<void>;
+  /** The child's report that its Minecraft connection was lost: its words and the refusal the server named, if any. */
+  loseConnection(reason: string, final?: FinalRefusal | null): void;
   fault(fault: ProcessFault): void;
   exit(code: number | null, signal: NodeJS.Signals | null): void;
   arrived(path: string): Promise<void>;
@@ -107,6 +110,10 @@ class FakeChild extends EventEmitter implements FakeRuntimeChild {
 
   fault(fault: ProcessFault): void {
     if (!this.#exited) this.emit("message", { kind: "fault", fault });
+  }
+
+  loseConnection(reason: string, final: FinalRefusal | null = null): void {
+    if (!this.#exited) this.emit("message", { kind: "connection_lost", reason, final });
   }
 
   kill(signal: NodeJS.Signals = "SIGTERM"): boolean {

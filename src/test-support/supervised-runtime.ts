@@ -168,12 +168,26 @@ export const mcpCall = (url: string, id: number, tool: string) =>
 export const stateOf = async (url: string): Promise<string> => (await (await fetch(`${url}/diagnostics/runtime`)).json()).state;
 export const errorMessageOf = async (response: Response): Promise<string> => JSON.parse(await response.text()).error.message;
 
-/** Hangs the newest child with one call and advances past its deadline; returns that call's error message. */
+/**
+ * After a failed start-up (rule `window`), waits for `starting` before the clock moves: the retry's timer is set only
+ * once the incident is written (`failing` until then). Call only once the failure is decided (suite red 2026-12-24).
+ */
+export async function whenStartRetryArmed(url: string): Promise<void> {
+  while ((await stateOf(url)) !== "starting") await nextTurn();
+}
+
+/**
+ * Hangs the newest child with one call and advances past its deadline; returns that call's error message. The restart's
+ * wait is armed only once the incident is on disk, which can be after that advance: the clock moves on until the
+ * restarted child is ready.
+ */
 export async function hangNewest(runtime: Pick<FakeSupervised, "url" | "clock" | "children">, id: number): Promise<string> {
   const request = mcpCall(runtime.url, id, "hang");
   await runtime.children.at(-1)!.arrived("/hang");
   await runtime.clock.advance(1_250);
   const message = await errorMessageOf(await request);
-  if (!message.includes("[RUNTIME_STOPPED]")) await whenHealthy(runtime.url);
+  if (!message.includes("[RUNTIME_STOPPED]")) {
+    while (!(await fetch(`${runtime.url}/health`)).ok) await runtime.clock.advance(50);
+  }
   return message;
 }
