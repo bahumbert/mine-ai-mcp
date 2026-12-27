@@ -179,6 +179,16 @@ test("a code no that says none is known or free costs the asker nothing when it 
   }
 });
 
+test("a member's no to an ask that offered no yes says none is free; where a yes was offered it is the owner's own no", async () => {
+  // `free`: what no deal keeps of the 10 bread held. At 0 the call is told it cannot lend them.
+  for (const { free, answered } of [{ free: 0, answered: { lend: "no", why: "none-free" } }, { free: 1, answered: { lend: "no" } }] as const) {
+    const h = lendingTheo(0, 10, { member: true, free });
+    const shown = await h.ask();
+    h.chests.answer("Ayla", "no", shown.ask, h.runtime.snapshot);
+    assert.deepEqual(h.answer(), answered, `${free} free`);
+  }
+});
+
 test("a yes that lends nothing while some kind is free says the share is why for a friend, and none free for a member", async () => {
   const asked = [...THREE_BREAD, { item: "fish", count: 3 }];
   for (const { member, why } of [{ member: false, why: "limit" }, { member: true, why: "none-free" }] as const) {

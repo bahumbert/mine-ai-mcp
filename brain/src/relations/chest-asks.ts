@@ -235,7 +235,9 @@ export class ChestAsks {
       return;
     }
     if (shown === undefined || board.ask(self, speaker) !== shown) return log(`${speaker}'s chest ask is gone: my ${lend} is not taken`);
-    this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot) : { lend });
+    // With all of it owed or lent the call was offered no yes: its no is for want of goods, not the owner's choice.
+    const noneFree = this.offers.get(shown)?.facts.asked?.kept === "all";
+    this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot) : { lend, ...(noneFree && { why: "none-free" as const }) });
   }
 
   /**
@@ -265,18 +267,10 @@ export class ChestAsks {
     const still = this.lendableNow(ask, offer.stored, snapshot);
     const items = ask.items.map((wanted) => ({ item: wanted.item, count: Math.min(lentOf(offer.lend, wanted), lentOf(still.lend, wanted)) })).filter(({ count }) => count > 0);
     // Kept "all" as when shown: no yes is left, though a kind that lies in no chest is still counted as asked.
-    if (still.kept === "all" || items.length === 0) return { lend: "no", why: this.barOf(ask.asker, still, offer.stored) ?? this.emptyYesWhy(ask.asker, still) };
+    // Where no bar says why, a share below the whole has some kind free, only not one the owner was shown: the share is why.
+    if (still.kept === "all" || items.length === 0) return { lend: "no", why: this.barOf(ask.asker, still, offer.stored) ?? ((this.deps.shares?.shareOf(ask.asker) ?? 1) < 1 ? "limit" : "none-free") };
     const whole = ask.items.every((wanted) => items.some(({ item, count }) => item === wanted.item && count === wanted.count));
     return { lend: "yes", places: still.places, held: still.held, ...(!whole && { items }) };
-  }
-
-  /**
-   * Why an unbarred yes counted with `still` lends nothing: with some kind still free, but not one the owner was shown, a
-   * share below the whole is why ("limit"); else none is free.
-   */
-  private emptyYesWhy(asker: string, still: Lendable): LendNo {
-    const someFree = still.kept !== "all" && (still.lend?.length ?? 0) > 0;
-    return someFree && (this.deps.shares?.shareOf(asker) ?? 1) < 1 ? "limit" : "none-free";
   }
 
   /** What of `ask` can be lent out of the chests `stored` now: what no deal keeps and no other's loan holds. */
@@ -381,7 +375,7 @@ export class ChestAsks {
 
   /**
    * As owner: a loan that is over charges its asker as stock given, by the largest share of the held stock its takes gave
-   * (a kind with none held counts as all of it). Nothing taken, nothing charged.
+   * (a kind with none held counts as all of it; the score caps it at 1). Nothing taken, nothing charged.
    */
   private chargeLent(loan: ChestLoan): void {
     const taken = [...loan.taken].filter(([, count]) => count > 0).map(([item, count]) => ({ item, count }));
@@ -390,7 +384,7 @@ export class ChestAsks {
     const held = answer?.lend === "yes" ? answer.held ?? [] : [];
     const share = Math.max(...taken.map(({ item, count }) => {
       const of = held.find((stock) => stock.item === item)?.count ?? 0;
-      return of > 0 ? Math.min(1, count / of) : 1;
+      return of > 0 ? count / of : 1;
     }));
     const what = itemsText(taken);
     this.deps.stockGiven?.(loan.ask.asker, share, what, `chest-loan:${loan.id}`, `you lent ${what}`);
