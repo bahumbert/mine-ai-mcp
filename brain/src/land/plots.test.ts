@@ -12,7 +12,7 @@ import { buildLevel } from "./build-level.ts";
 import type { LandPlot } from "./farm-land.ts";
 import { findPlot, noRoomWhy, plotName, plotPlaces, plotsNamed, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
 import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
-import { homePlotClash, landNear, ownPlots, PLOT_SIDES, ruleRow, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
+import { homePlotClash, knownBases, landNear, ownPlots, PLOT_SIDES, ruleRow, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
 import { noteArea } from "../skills/protected-areas.ts";
 import { protectedAreaOfRow } from "../runtime-regions.ts";
 import { LandSurvey } from "./survey.ts";
@@ -45,6 +45,16 @@ function boxRow(regionId: number, owner: string, min: Position, max: Position, l
 function placesOf(areas: readonly ProtectedArea[], owner = "Ayla", standing: Position = ORIGIN): readonly PlotPlace[] {
   return plotPlaces("farm", ownPlots(areas, owner, DIM), areas, standing, owner);
 }
+
+// A village home is judged on its contact box: what stands beside a small one is its land, not a stranger's base.
+test("a seen row beside a village's small home, off its 9 x 9 plot but on its 21 x 21 box, is no base to keep off; a plain bot's small home reads as before", () => {
+  const home = (village: boolean): ProtectedArea => ({ ...plotRow(1, "home", ORIGIN, "Ayla"), ...plotBox("home", ORIGIN, true), ...(village && { village: true }) });
+  const seenFrom = (x: number): ProtectedArea => ({ ...boxRow(2, "Tom", { x, y: 63, z: -4 }, { x: x + 8, y: 70, z: 4 }), seen: true });
+  // The 21 x 21 box round the door ends at x 10: a row from 11 shares a side of it, one from 12 does not.
+  for (const [village, x, base] of [[true, 11, false], [true, 12, true], [false, 11, true]] as const) {
+    assert.deepEqual(knownBases([home(village), seenFrom(x)], "Ayla"), base ? [seenFrom(x)] : [], `village ${village}, row from x ${x}`);
+  }
+});
 
 /** The place beside the plot of region `regionId` on `side`, if it has room. */
 function placeOf(places: readonly PlotPlace[], regionId: number, side: PlotSide): PlotPlace | undefined {

@@ -17,7 +17,7 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { runStep, type UnfinishedHouse } from "../skills.ts";
 import { abortAtBuild, BUILD, builder, detailOf, fresh } from "../skills/unfinished-note-fixtures.test.ts";
 import { claim, DIM, HOST, homePlotsOf, mover, moveState, PARTNER, scene, villageRow } from "./move-fixtures.test.ts";
-import { moveBuildSite, moveHouseLeft, moveOfHouse, moveSite, moveUsage, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
+import { moveBuildSite, moveDoorStep, moveHouseLeft, moveOfHouse, moveSite, moveUsage, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
 import { haulNoteSchema, type HaulNote } from "./notes.ts";
 import { plotRow } from "./village-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -252,6 +252,26 @@ test("the move's small home with no door: the refusal names the door and the bui
       ? `your house beside Ayla already stands, its door at ${placeText(door)}: it still needs its claim sign; ${sign}`
       : `your house beside Ayla already stands, its door at ${placeText(door)}: it has no door yet: get a door, then send ${step}; its claim sign comes after that: ${sign}`);
   }
+});
+
+// The whole way out of a move's small home built with no door: its door step, then the claim sign, ends the move.
+test("the move's door step, run to the end: the door hangs, the sign is claimed and no move is pending", async () => {
+  const world = mover({ sign: false });
+  // The walls of the first build stand for the door step to read.
+  world.runtime.placesBuiltBlocks();
+  world.runtime.snapshot = { ...world.runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
+  const first = await runStep(stepSchema.parse({ skill: "build", template: "small-home-europe", own: true }), fresh(world.context));
+  assert.equal(first.status, "done", detailOf(first));
+  const house = world.places.at(-1)!.house!;
+  assert.deepEqual([house.hung === true, world.move.done], [false, []], "a small home with no door, unclaimed");
+
+  world.runtime.snapshot = { ...world.runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  const hung = await runStep(stepSchema.parse(JSON.parse(moveDoorStep(house)!)), fresh(world.context));
+  assert.equal(hung.status, "done", detailOf(hung));
+  const place = world.places.at(-1)!;
+  assert.equal(moveDoorStep(place.house!), null, "its door hangs");
+  assert.match((await visit(world, place)) ?? "", /^claim visit: placed/u);
+  assert.equal(world.move.pendingMove(), null);
 });
 
 test("set_home back to the older house before the sign: build names the move's house, and only its claim ends the move", async () => {

@@ -110,6 +110,32 @@ test("a third member's home a card calls small is held small once its sign is re
   assert.deepEqual(rowsOf(ayla, "Tom", "home").map(plotHalfOf), [4]);
 });
 
+// A shrink releases the full row before it writes the small one: a refused write leaves no row, and later statuses mend it.
+test("a small rewrite refused once: later statuses end with one small row for that home, and nothing more is released", async () => {
+  const { ayla, dirk } = await movedBeside(false, false);
+  const tom = { x: -21, y: 64, z: 0 };
+  const claims = [claimAt("Tom", tom)];
+  ayla.memory.claims.push(...claims);
+  dirk.memory.areas.push({ regionId: 900, label: "home", owner: "Tom", ...plotBox("home", tom, true), plot: { kind: "home", centre: tom }, landId: 1, dimension: "overworld", village: true });
+  dirk.controller.told(["Ayla"]);
+  const releases = () => ayla.runtime.submitted.filter((call) => call.tool === "unprotect_region").length;
+  const status = async () => {
+    await writeMemberHouses(writer(ayla), claims, ayla.memory.home, []);
+    await ayla.controller.atStatus(ayla.snapshot());
+  };
+  await writeMemberHouses(writer(ayla), claims, ayla.memory.home, []);
+  const before = releases();
+  ayla.runtime.refuseNextPlot("PLOT_NOT_TOUCHING");
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.deepEqual([rowsOf(ayla, "Tom", "home"), releases() - before], [[], 1], "released, its small rewrite refused");
+  await status();
+  assert.deepEqual(rowsOf(ayla, "Tom", "home").map(plotHalfOf), [4]);
+  const mended = releases();
+  await status();
+  await status();
+  assert.deepEqual([rowsOf(ayla, "Tom", "home").map(plotHalfOf), releases()], [[4], mended]);
+});
+
 test("a member's small home is the wall's own land, its claim no stranger's", async () => {
   const { dirk } = await movedBeside(true, false);
   const site = wallSite({ source: dirk.runtime, self: "Dirk", dimension: DIM, at: BESIDE, home: dirk.memory.home!, areas: dirk.memory.areas, claims: dirk.memory.claims, lightBlock: "torch" });

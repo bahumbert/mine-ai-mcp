@@ -24,6 +24,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts } from "../opportunities.ts";
 import type { BlockCell, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import type { ChestAsks, ChestOffer } from "../relations/chest-asks.ts";
+import { besideLand, moveHouse, type MoveFacts, type PendingVillageMove } from "../village/move.ts";
 import type { HaulNote } from "../village/notes.ts";
 import { oldLand, readOldChests } from "../village/old-land.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -64,7 +65,7 @@ export interface OpportunitySource {
   /** The item names this bot lacks by its trade needs list (`trade-work.ts`): the lacking the chest offer is made of. */
   readonly lacking?: (inventory: BotSnapshot["inventory"]) => readonly string[];
   /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), the move it has still to make, and the haul note; absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; pendingMove?(): { readonly partnerOnline: boolean } | null; haulNote?(): HaulNote | null } | null;
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; pendingMove?(): PendingVillageMove | null; haulNote?(): HaulNote | null } | null;
 }
 
 /** The door of the old house while a moved home still leaves land of it in this dimension, so that `move_things` has something to do; else undefined. */
@@ -114,7 +115,10 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   await refreshPen(memory, source.runtime, snapshot, source.log);
   const ownHome = memory.hasOwnHome();
   const unfinished = memory.building.unfinished;
-  const halfBuilt = halfBuiltStep(memory, snapshot.dimension);
+  // A move beside a partner who is here: the build picks its site beside them, so no site or house of the old land is told.
+  const move = source.village?.pendingMove?.() ?? null;
+  const moving = move?.partnerOnline === true ? move : null;
+  const halfBuilt = halfBuiltStep(source, moving, snapshot.dimension);
   let starter: StarterFacts | null = null;
   let smallHome: SmallHomeFacts | null = null;
   let temporaryHouse: OpportunityFacts["temporaryHouse"] = null;
@@ -122,23 +126,21 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   let homeRead: HomeSurveyRead = { sites: [], here: null };
   // The houses count only what no trade is owed, as their steps do.
   const free = { ...snapshot, inventory: freeBag(source, snapshot.inventory) };
-  // A move beside a partner who is here: the build picks its site beside them, so no site or house of the old land is told.
-  const moving = source.village?.pendingMove?.()?.partnerOnline === true;
   const oldDoor = source.village?.haulNote?.()?.oldDoor;
   try {
     // Read only while the no-house hint offers a new home: a house of her own (a small home or not) has none, a half-built
     // small home is finished instead, an unfinished normal house does.
     if (!ownHome && halfBuilt === null) {
-      if (!moving) homeRead = await surveyFor(source.runtime, source.log).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
-      starter = await starterFacts(source, free, homeRead.sites[0]?.door ?? null, moving);
+      if (moving === null) homeRead = await surveyFor(source.runtime, source.log).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
+      starter = await starterFacts(source, free, homeRead.sites[0]?.door ?? null, moving !== null);
     }
     smallHome = await smallHomeFacts(source, free);
     temporaryHouse = await temporaryHouseFacts(source);
-    if (!moving) normalHouse = await normalHouseFacts(source, free, smallHome, oldDoor);
+    if (moving === null) normalHouse = await normalHouseFacts(source, free, smallHome, oldDoor);
   } catch (error) {
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
-  const moveIn = moveInOf(memory, memory.home, oldDoor);
+  const moveIn = moveInOf(memory, memory.home, oldDoor, (place) => moving === null || moveHouse(moving, moveFacts(source, snapshot.dimension), [place]) !== null);
   const oldBed = oldBedOf(memory, memory.home, free);
   const houseFacts: HouseFacts = { smallHome, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);
@@ -147,7 +149,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const chest = await chestFor(source, snapshot);
   const pen = await carriedPen(source, snapshot);
   // With no known site the hint's step builds where the bot stands, which may be too close to another's land.
-  const noHouseHere = !moving && homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
+  const noHouseHere = moving === null && homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
   const oldHouse = movesThings ? await oldHomeFacts(source, snapshot.dimension) : {};
   return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed, ...oldHouse }, weight), houseFacts, carriedPen: pen };
 }
@@ -253,10 +255,19 @@ export async function digAt(source: OpportunitySource, snapshot: BotSnapshot, te
   }
 }
 
-/** The step that finishes a small home of the bot's own that stands half built in this dimension (`halfBuiltStarter`), else null. */
-function halfBuiltStep(memory: AgentMemory, dimension: string): string | null {
-  const house = halfBuiltStarter(memory.building.unfinished, memory.username, dimension);
-  return house === null ? null : resumeStep(house, undefined, { own: true });
+/** What a pending move's own house is read against: the land as the memory knows it, in `dimension`. */
+function moveFacts({ memory, self }: OpportunitySource, dimension: string): MoveFacts {
+  return { areas: memory.areas, claims: memory.claims, self, dimension };
+}
+
+/**
+ * The step that finishes a small home of the bot's own that stands half built in this dimension (`halfBuiltStarter`), else
+ * null; while `moving`, only when that home is the move's own (its plot beside the partner's land).
+ */
+function halfBuiltStep(source: OpportunitySource, moving: PendingVillageMove | null, dimension: string): string | null {
+  const house = halfBuiltStarter(source.memory.building.unfinished, source.memory.username, dimension);
+  if (house === null || (moving !== null && !besideLand(moving, moveFacts(source, house.dimension ?? dimension), house.site.door))) return null;
+  return resumeStep(house, undefined, { own: true });
 }
 
 /**

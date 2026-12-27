@@ -139,7 +139,8 @@ async function resumedOrNew(context: SkillContext, step: Extract<Step, { skill: 
   const given: Position | null = step.x !== undefined && step.y !== undefined && step.z !== undefined ? { x: step.x, y: step.y, z: step.z } : null;
   const unfinished = context.building?.unfinished;
   const back = given === null ? leftAs(step, unfinished, snapshot.dimension) ?? await moveHouseLeft(context, step, unfinished, snapshot.dimension) : null;
-  const resumed = resumable(unfinished, { template, as: step.as }, templates, back ?? given ?? snapshot.position);
+  const near = resumable(unfinished, { template, as: step.as }, templates, back ?? given ?? snapshot.position);
+  const resumed = near !== null && await passesOverHalfBuilt(context, step, template, near) ? null : near;
   const unstarted = step.as === undefined ? null : (step.as === "warehouse" ? startWarehouse : startFree)(context, template, { unfinished, resumed, dimension: snapshot.dimension });
   return unstarted ?? { at: back !== null && resumed !== null ? back : given, resumed };
 }
@@ -203,7 +204,17 @@ function resumable(unfinished: UnfinishedHouse | null | undefined, { template, a
   return inside ? unfinished : null;
 }
 
-/** Why `build` has no template to build: the id the step gave is unknown, or no classic file of her style and size exists. */
+/**
+ * Whether a step leaves the bot's own half-built small home it stands near and starts another: the finished home's rule
+ * (`mayFinishStandingHome`), except for the pending move's own house. Its note stays for a later step.
+ */
+async function passesOverHalfBuilt(context: SkillContext, step: Extract<Step, { skill: "build" }>, template: Template, { owner, site, dimension }: UnfinishedHouse): Promise<boolean> {
+  if (smallOf(template) === undefined || mayFinishStandingHome(context, step)) return false;
+  if (owner !== undefined && (context.self === undefined || !sameOwner(owner, context.self))) return false;
+  return (await moveOfHouse(context, { owner, door: site.door, dimension })) === null;
+}
+
+/** Why `build` has no template to build:the id the step gave is unknown, or no classic file of her style and size exists. */
 function noTemplate(id: string | undefined, templates: ReadonlyMap<string, Template>): string {
   const known = housesOf(templates).map((template) => template.id).sort().join(", ");
   return id === undefined

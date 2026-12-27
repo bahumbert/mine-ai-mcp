@@ -89,6 +89,51 @@ test("with a move pending, a build beside the partner or with no x y z builds be
   }
 });
 
+const RESUMED = /resumed your unfinished small europe home/u;
+
+// The same rule as a finished home's: the old small home left half built is not gone on with by a move's build.
+test("with a small home half built, a build beside the partner or with no x y z builds beside them and keeps the old record; a later plain build resumes it", async () => {
+  for (const step of [{ ...STEP, beside: "Bruno's home" }, { ...STEP, side: "west" }, STEP] as const) {
+    const { runtime, context } = await partlyBuilt();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
+    const old = structuredClone(context.building!.unfinished!);
+    const moved = await runStep(step, { ...fresh(context), villageMove: toBruno(true) });
+    const name = JSON.stringify(step);
+    assert.equal(moved.status, "done", `${name}: ${detailOf(moved)}`);
+    assert.doesNotMatch(detailOf(moved), RESUMED, name);
+    assert.ok(Math.abs(context.home!()!.door.x - 40) <= 21, `${name}: the new home stands beside Bruno, at x ${context.home!()!.door.x}`);
+    assert.deepEqual(context.building!.unfinished, old, `${name}: the old home's record stays`);
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "dirt", count: 40 }] };
+    const later = await runStep(STEP, fresh(context));
+    assert.match(detailOf(later), RESUMED, `${name}: a later plain build`);
+  }
+});
+
+test("a half-built small home is resumed as today with the partner away, with x y z at its door, or when it is the move's own", async () => {
+  /** Bruno's home close enough that the half-built home at x 0 is already beside their land. */
+  const nextDoor = { pendingMove: () => ({ partner: "Bruno", door: { x: 21, y: 64, z: 2 }, partnerOnline: true, dimension: "overworld" }), moveDone: () => {} };
+  for (const [name, step, villageMove] of [
+    ["the partner away", STEP, toBruno(false)],
+    ["x y z at its door", AT_DOOR, toBruno(true)],
+    ["the move's own", STEP, nextDoor],
+    ["the move's own, with a side", { ...STEP, side: "west" }, nextDoor],
+  ] as const) {
+    const { runtime, context } = await partlyBuilt();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
+    const resumed = await runStep(step, { ...fresh(context), villageMove });
+    assert.match(detailOf(resumed), RESUMED, `${name}: ${detailOf(resumed)}`);
+  }
+});
+
+// "beside" and "side" are a move's words: with none agreed they no longer go on with the half-built home unread.
+test("with no move agreed, a build with a side does not resume the half-built small home and says what side is for", async () => {
+  const { context } = await partlyBuilt();
+  const old = structuredClone(context.building!.unfinished!);
+  const refusal = failed(await runStep({ ...STEP, side: "west" }, fresh(context)));
+  assert.match(refusal, /beside and side are for moving next to someone you agreed to live with/u);
+  assert.deepEqual(context.building!.unfinished, old);
+});
+
 // The offer says "from the blocks you carry": under a door on ground that cannot be kept, the build takes one more.
 test("a refused house offers the small home only when the blocks carried cover its ground too", async () => {
   for (const [ground, blocks, offered] of [["grass_block", 25, true], ["sand", 25, false], ["sand", 26, true]] as const) {

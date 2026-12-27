@@ -330,7 +330,7 @@ export async function moveSite(context: SkillContext, wish: MoveWish, plan: Hous
 }
 
 /** Whether a home plot on `door` touches the partner's land, or lies over it. */
-function besideLand(move: PendingVillageMove, known: MoveFacts, door: Position): boolean {
+export function besideLand(move: PendingVillageMove, known: MoveFacts, door: Position): boolean {
   const box = plotBox("home", door);
   return partnerLand(move, known)?.plots.some((plot) => meetsPlot(box, plot)) === true;
 }

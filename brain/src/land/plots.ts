@@ -1,7 +1,7 @@
 // The brain's land (ADR-035): the plots a bot keeps and the rows they are kept in: which are its own, which lie near it, and
 // which stored row a home plot's door clashes with. The plot rule itself is the store's (`src/world/plots.ts`); this file only
 // asks it. Where a plot may go is `places.ts`, its reservation `reserve.ts`, its levelling `build-level.ts`.
-import { decidePlot, insideColumns, PLOT_CONTACT, plotBox, plotGap, plotHalfOf, sameOwner, sharedSide, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { decidePlot, insideColumns, plotBox, plotGap, plotHalfOf, plotsTouch, sameOwner, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { HOME_LIGHT_RANGE } from "./light-range.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -198,16 +198,19 @@ export function blocked(areas: readonly ProtectedArea[], self: string, box: Plot
 
 /**
  * The bases a new farm or pen keeps its distance from (spec D8): the rows of others that are a plot row or a seen row. Not a
- * village row (a village's own land is not a zone), not a row sharing a side of at least PLOT_CONTACT blocks with a village
- * row or with the bot's own home plot (that land is the row's own), and not a plain unseen box or a levelling margin.
+ * village row (a village's own land is not a zone), not a row joined to a village row or to the bot's own home plot
+ * (`touchesKeptLand`: that land is the row's own), and not a plain unseen box or a levelling margin.
  */
 export function knownBases(areas: readonly ProtectedArea[], self: string): readonly ProtectedArea[] {
   return areas.filter((area) => !sameOwner(area.owner, self) && area.village !== true && (area.seen === true || area.plot !== undefined) && !touchesKeptLand(area, areas, self));
 }
 
-/** Whether `area` shares PLOT_CONTACT blocks of a side with a village row, or with the bot's own home plot row. */
+/**
+ * Whether `area` is joined by its sides (`plotsTouch`) to a village row or to the bot's own home plot row: a village home
+ * on its full 21 x 21 box, a small one too.
+ */
 function touchesKeptLand(area: ProtectedArea, areas: readonly ProtectedArea[], self: string): boolean {
-  return areas.some((other) => other !== area && (other.village === true || (other.plot?.kind === "home" && sameOwner(other.owner, self))) && sharedSide(other, area) >= PLOT_CONTACT);
+  return areas.some((other) => other !== area && (other.village === true || (other.plot?.kind === "home" && sameOwner(other.owner, self))) && plotsTouch(other, area));
 }
 
 /**

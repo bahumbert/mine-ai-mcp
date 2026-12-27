@@ -23,9 +23,9 @@ export const notYours = (owner: string) => `the chest at 1 64 1 is ${JSON.string
 export const errorOf = (result: { readonly status: string; readonly error?: string }) => result.error;
 
 /** The bot's sign memory holds `owner`'s room: the rows are read on the store, so the memory answers before the call. */
-export async function claimsHeldBy(data: SceneData, bot: Bot, owner: string, claim: SignClaim = roomClaim(owner)): Promise<void> {
+export async function claimsHeldBy(data: SceneData, bot: Bot, owner: string, claim: SignClaim = roomClaim(owner), sign: SignObservation = THEO_SIGN): Promise<void> {
   const memory = new SignMemory(data, bot.username);
-  memory.record(THEO_SIGN, claim, SEEN);
+  memory.record(sign, claim, SEEN);
   await memory.settled();
   setSignClaimsProvider(bot, () => memory);
 }

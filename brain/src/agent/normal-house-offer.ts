@@ -191,15 +191,15 @@ async function placeOf(source: OfferSource, snapshot: BotSnapshot, home: HomeRec
  * The finished normal house of her own (a non-starter house, written only once its build finished), or null. The house a
  * move left (`oldDoor`, the haul note's) is none: it is being emptied and its land given up.
  */
-function finishedNormalPlace(memory: AgentMemory, oldDoor: Position | null | undefined): KnownPlace | null {
+function finishedNormalPlace(memory: AgentMemory, oldDoor: Position | null | undefined, isTold: (place: KnownPlace) => boolean = () => true): KnownPlace | null {
   return memory.places.find((known) => known.own === true && known.house !== undefined && templateOfHouse(known.house)?.starter !== true
-    && !(oldDoor && sameCentre(known.house.door, oldDoor))) ?? null;
+    && !(oldDoor && sameCentre(known.house.door, oldDoor)) && isTold(known)) ?? null;
 }
 
-/** The finished house of her own to move into, when the home is a small home and such a house stands: its name and door. */
-export function moveInOf(memory: AgentMemory, home: HomeRecord | null, oldDoor?: Position | null): { readonly kind: string; readonly at: Position } | null {
+/** The finished house of her own to move into, when the home is a small home and such a house stands: its name and door. `isTold` leaves out a house a pending move keeps untold. */
+export function moveInOf(memory: AgentMemory, home: HomeRecord | null, oldDoor?: Position | null, isTold?: (place: KnownPlace) => boolean): { readonly kind: string; readonly at: Position } | null {
   if (home === null || templateOfHouse(home.house)?.starter !== true) return null;
-  const place = finishedNormalPlace(memory, oldDoor);
+  const place = finishedNormalPlace(memory, oldDoor, isTold);
   if (place?.house === undefined) return null;
   return { kind: templateOfHouse(place.house)?.id ?? place.name, at: place.house.door };
 }

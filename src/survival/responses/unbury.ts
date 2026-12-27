@@ -1,6 +1,6 @@
 /**
  * The buried-head response: the eye cell a full block covers, how the head gets free (that block dug, or a side way out
- * when the dig would let lava in), and the digging and stepping that do it.
+ * when the dig would let lava in or another owner guards the block), and the digging and stepping that do it.
  */
 import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
@@ -48,13 +48,16 @@ const SIDE_STEP_TICKS = 20;
 /** The bot's own column, tried as a way out before the four sides: an eye box reaching a neighbour's block leaves it. */
 const OWN_COLUMN = new Vec3(0, 0, 0);
 
+/** Why the covering block stays when digging it would pour lava onto the bot. */
+const LAVA_BEHIND = "digging it would let lava in";
+
 /**
- * How a covered head gets free: the covering block dug; when that would let lava in, the head and feet cell of one column
- * dug (`digs`, in that order) and stepped into; or neither, and why.
+ * How a covered head gets free: the covering block dug; when that block stays (`because`: lava behind it, or another
+ * owner guards it), the head and feet cell of one column dug (`digs`, in that order) and stepped into; or neither, and why.
  */
 export type UnburyPlan =
   | { readonly kind: "dig" }
-  | { readonly kind: "aside"; readonly feet: Vec3; readonly digs: readonly Vec3[] }
+  | { readonly kind: "aside"; readonly feet: Vec3; readonly digs: readonly Vec3[]; readonly because: string }
   | { readonly kind: "none"; readonly why: string };
 
 export type UnburyOutcome = { readonly dug: number; readonly cell: Vec3 | null } & (
@@ -101,10 +104,13 @@ function isFullCube(block: Block | null): boolean {
  * the head stays covered.
  */
 export function unburyPlan(bot: Bot, cell: Vec3): UnburyPlan {
-  const refusal = unburyRefusal(bot, cell);
+  // A protected region's block stands the reflex down; a block another owner guards stays, and the head may still leave it.
+  if (foreignRegionAt(bot, cell) !== null) return { kind: "none", why: "the block is in another owner's protected region" };
+  const guarded = guardedBreak(bot, cell);
+  if (guarded !== null) return sideWayOut(bot, guarded);
+  const refusal = digRefusal(bot, cell);
   if (refusal !== null) return { kind: "none", why: refusal };
-  if (!digLetsLavaIn(bot, cell)) return { kind: "dig" };
-  return sideWayOut(bot);
+  return digLetsLavaIn(bot, cell) ? sideWayOut(bot, LAVA_BEHIND) : { kind: "dig" };
 }
 
 /**
@@ -123,10 +129,12 @@ export function digLetsLavaIn(bot: Bot, cell: Vec3): boolean {
 }
 
 /**
- * The side way out: the safe column whose digs take the shortest time, or why none is taken. A column with digs is taken
- * only when they and the step are over before suffocation ends the health left; one already open needs no such time.
+ * The side way out from a covering block that stays (`because`): the safe column whose digs take the shortest time, or why
+ * none is taken. A column with digs is taken only when they and the step are over before suffocation ends the health left;
+ * one already open needs no such time. `guardedBreak` is a break rule: asked of the cells to dig, never of one only walked
+ * into.
  */
-function sideWayOut(bot: Bot): UnburyPlan {
+function sideWayOut(bot: Bot, because: string): UnburyPlan {
   const own = headCell(bot);
   let best: { readonly feet: Vec3; readonly digs: readonly Vec3[]; readonly ticks: number } | null = null;
   for (const side of own === null ? [] : [OWN_COLUMN, ...SIDES]) {
@@ -134,25 +142,26 @@ function sideWayOut(bot: Bot): UnburyPlan {
     const feet = head.offset(0, -1, 0);
     if (!safeToStandIn(bot, feet, head)) continue;
     const digs = [head, feet].filter((cell) => solid(bot.blockAt(cell)));
+    if (digs.some((cell) => guardedBreak(bot, cell) !== null)) continue;
     const ticks = digTicksOf(bot, digs).reduce((total, each) => total + each, 0);
     if (Number.isFinite(ticks) && (best === null || ticks < best.ticks)) best = { feet, digs, ticks };
   }
-  if (best === null) return { kind: "none", why: "digging it would let lava in, and no side way out is safe" };
+  if (best === null) return { kind: "none", why: `${because}, and no side way out is safe` };
   if (best.digs.length > 0 && best.ticks + SIDE_STEP_TICKS > bot.health * SUFFOCATION_TICKS_PER_HEALTH) {
-    return { kind: "none", why: "digging it would let lava in, and every safe side way out takes longer to dig than the health left lasts" };
+    return { kind: "none", why: `${because}, and every safe side way out takes longer to dig than the health left lasts` };
   }
-  return { kind: "aside", feet: best.feet, digs: best.digs };
+  return { kind: "aside", feet: best.feet, digs: best.digs, because };
 }
 
 /**
  * Whether the body may move into the column of `feet` and `head`: a floor at its own height that does not fall when a
  * cell beside it is dug, nothing in the floor or the two cells that hurts or holds the body, both cells and every cell
- * around them loaded and free of lava, nothing falling in from above, and neither cell another owner's (a protected
- * region's, or a block `guardedBreak` guards).
+ * around them loaded and free of lava, nothing falling in from above, and neither cell in another owner's protected
+ * region.
  */
 function safeToStandIn(bot: Bot, feet: Vec3, head: Vec3): boolean {
   if (!floorHoldsCentre(bot, feet) || fallingInto(bot, head.offset(0, 1, 0))) return false;
-  if ([feet, head].some((cell) => ownerRefusal(bot, cell) !== null)) return false;
+  if (foreignRegionAt(bot, feet) !== null || foreignRegionAt(bot, head) !== null) return false;
   const read = liveBlockReader(bot);
   const above = read(head.x, head.y + 1, head.z);
   if (above.kind !== "loaded" || above.traits.falling) return false;
@@ -178,15 +187,8 @@ function digTicksOf(bot: Bot, cells: readonly Vec3[]): number[] {
   });
 }
 
-/** Why the cell's block is another owner's to keep: their protected region, or `guardedBreak`'s reason; null when neither. */
-function ownerRefusal(bot: Bot, cell: Vec3): string | null {
-  return foreignRegionAt(bot, cell) !== null ? "the block is in another owner's protected region" : guardedBreak(bot, cell);
-}
-
-/** Why this body may not dig the cell now (another owner's block, or no finite dig time), or null when it may. */
-function unburyRefusal(bot: Bot, cell: Vec3): string | null {
-  const owned = ownerRefusal(bot, cell);
-  if (owned !== null) return owned;
+/** Why this body cannot dig the cell's block (not loaded, or no finite dig time), or null when it can. */
+function digRefusal(bot: Bot, cell: Vec3): string | null {
   const block = bot.blockAt(cell);
   if (!block) return "the block is not loaded";
   return carriedDigMs(bot, cell, block) === null ? "no tool carried digs it" : null;
@@ -203,7 +205,7 @@ function carriedDigMs(bot: Bot, cell: Vec3, block: Block): number | null {
  * covering block's, or a side way's, which lava arriving mid-claim turns to.
  */
 export function unburyDigTicks(bot: Bot, cell: Vec3): number {
-  const side = sideWayOut(bot);
+  const side = sideWayOut(bot, LAVA_BEHIND);
   const ticks = digTicksOf(bot, [cell, ...(side.kind === "aside" ? side.digs : [])]);
   return Math.max(0, ...ticks.filter(Number.isFinite));
 }
@@ -269,7 +271,7 @@ async function unburyStep(bot: Bot, covering: Vec3, plan: Exclude<UnburyPlan, { 
 
 /** Why a plan whose move failed `REJECTIONS_STUCK` times in a row is given up. */
 function refusedMove(plan: Exclude<UnburyPlan, { kind: "none" }>): string {
-  if (plan.kind === "aside" && plan.digs.length === 0) return "digging it would let lava in, and the step aside did not get there";
+  if (plan.kind === "aside" && plan.digs.length === 0) return `${plan.because}, and the step aside did not get there`;
   return "the dig did not finish three times in a row";
 }
 
