@@ -146,7 +146,7 @@ test("improve_house names which house it works on, what it swaps when no role is
 });
 
 test("the wait line says what it does and when to use it", () => {
-  assert.equal(skillUsage("wait", "europe"), '{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still that long; "for" (optional): only until that player has moved, when a result says a player must move first');
+  assert.equal(skillUsage("wait", "europe"), '{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)');
 });
 
 test("dig_shelter takes home: true with minutes 1 to 15 or none, and its line says it shuts you in your small home; the plain step is unchanged (plan 2026-12-24-small-homes-w2 Task 2e)", () => {

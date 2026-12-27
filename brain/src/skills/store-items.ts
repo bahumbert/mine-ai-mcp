@@ -5,11 +5,10 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { besideHouseSpots, chestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
 import { templateOfHouse } from "../building/templates.ts";
-import { carriedRows, INVENTORY_SLOTS, kindOf, STORAGE_FAMILY } from "../inventory-room.ts";
+import { carriedRows, INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotSnapshot, CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
-import { bedFitsRoom, bedInRoom, layoutOfHouse } from "../shelter/home-shelter.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { placeText } from "#src/world/place-text.js";
@@ -61,19 +60,6 @@ function itemsToStore(items: readonly { item: string; count?: number | undefined
   }
   const absent = [...new Set(items.map((entry) => entry.item))].filter((item) => carriedOf(inventory, item) === 0);
   return { target, notes: [...own.kept, ...(absent.length === 0 ? [] : [`you carry no ${absent.join(", ")}`])] };
-}
-
-/**
- * The step that leaves a kept bed at home, said when a bed asked to be stored was kept: not when a bed already stands in
- * the home's room, or its room has no pair for one. A room that cannot be read says nothing against it.
- */
-async function leaveBedNote(context: SkillContext, home: HomeRecord, items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[]): Promise<string[]> {
-  const beds = inventory.filter((stack) => kindOf(stack) === "bed");
-  const asked = items.flatMap(({ item, count }) => (beds.some((stack) => stack.name === item) ? [{ item, ...(count !== undefined && { count }) }] : []));
-  if (keepLastOfKind(asked, inventory).kept.length === 0) return [];
-  const layout = layoutOfHouse(home.house, context.templates);
-  if (layout !== null && (await bedInRoom(context.runtime, layout).catch(() => false) || await bedFitsRoom(context.runtime, layout, true).catch(() => null) === false)) return [];
-  return ['{"skill":"sleep","home":true} leaves your bed in your home'];
 }
 
 /** What is still to store: each item's target less what went in, never more than is carried now (a placed container may be one of them). */
@@ -204,8 +190,6 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
   const before = await context.runtime.status();
   if (home === null || !sameDimension(home.dimension, before.dimension)) return { status: "failed", detail: NO_HOME };
   const { target, notes } = itemsToStore(step.items, before.inventory);
-  notes.push(...await leaveBedNote(context, home, step.items, before.inventory));
-  if (context.signal.aborted) return { status: "stopped" };
   if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
   const chests = await homeChests(context, home);
   const container = before.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));

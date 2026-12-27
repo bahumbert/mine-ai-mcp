@@ -10,7 +10,6 @@ import type { BotSnapshot as Snapshot, CarriedStack, ForegroundState, Foreground
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { houseBox } from "../building/house-site.ts";
-import { cellKey, homeRig, RECORD, ROOM } from "../shelter/home-shelter-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
 
@@ -351,50 +350,6 @@ test("only what is not carried, or only the last tool, leaves nothing to store: 
   assert.equal(kept.status, "failed");
   assert.match(detailOf(kept), /^nothing stored; kept 1 stone_pickaxe: your only pickaxe; you carry no dirt/u);
   assert.deepEqual(runtime.submitted, []);
-});
-
-// T3 of plan 2026-12-26-l7-homes (H2): a refused store of the only bed names the step that leaves it at home.
-const BED: CarriedStack = { name: "white_bed", count: 1, families: ["bed"] };
-const LEAVES_BED = '{"skill":"sleep","home":true} leaves your bed in your home';
-
-/** A small home with its doorway open, the bot carrying only `carried`. */
-function bedHome(carried: CarriedStack[] = [BED]) {
-  const r = homeRig({ outside: true, inventory: carried });
-  r.runtime.itemFamilies = { bed: ["white_bed", "red_bed"] };
-  return r;
-}
-
-test("a kept only bed with a small home whose room has a pair free names the step that leaves it there; a full or bedded room does not", async () => {
-  const items = [{ item: "white_bed" }];
-  const note = async (r: ReturnType<typeof bedHome>, home: HomeRecord | null = RECORD) => detailOf(await store(r.runtime, items, { home }));
-  assert.equal(await note(bedHome()), `nothing stored; kept 1 white_bed: your only bed; ${LEAVES_BED}`);
-  // A room that is not loaded is not known to be full: the note stays.
-  const far = bedHome();
-  for (const cell of ROOM) far.runtime.unloadedCells.add(cellKey(cell));
-  assert.match(await note(far), /leaves your bed in your home$/u);
-  const bedded = bedHome();
-  bedded.bedInRoom();
-  const full = bedHome();
-  for (const cell of ROOM) full.runtime.world.set(cellKey(cell), "cobblestone");
-  for (const r of [bedded, full]) assert.equal(await note(r), "nothing stored; kept 1 white_bed: your only bed");
-  assert.doesNotMatch(await note(bedHome(), null), /"home":true/u);
-  // A home with no room to read (no starter) keeps the note.
-  assert.match(await note(bedHome(), { ...RECORD, house: { ...RECORD.house, starter: false } }), /leaves your bed in your home$/u);
-  // A stop during the room's read ends the step with no walk.
-  const stopped = bedHome();
-  const controller = new AbortController();
-  const read = stopped.runtime.cellsAt.bind(stopped.runtime);
-  stopped.runtime.cellsAt = async (cells) => { controller.abort(); return read(cells); };
-  assert.deepEqual(await store(stopped.runtime, items, { home: RECORD, signal: controller.signal }), { status: "stopped" });
-  assert.deepEqual(stopped.runtime.submitted, []);
-});
-
-test("no note when no bed was kept: a second bed goes in the chest, or another kind was kept", async () => {
-  const second = bedHome([{ ...BED, count: 2 }]);
-  second.runtime.containers = [chestAt(0, 2)];
-  playTheGame(second.runtime);
-  assert.doesNotMatch(detailOf(await store(second.runtime, [{ item: "white_bed", count: 1 }], { home: RECORD })), /"home":true/u);
-  assert.doesNotMatch(detailOf(await store(bedHome([STONE_PICKAXE, BED]).runtime, [{ item: "stone_pickaxe" }], { home: RECORD })), /"home":true/u);
 });
 
 // Aborts: each point ends the step with nothing more sent.
