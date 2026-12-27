@@ -219,6 +219,8 @@ export const useContainerResultSchema = z.discriminatedUnion("status", [
     error: z.string(),
     target: containerTargetSchema,
     container: containerUseEvidenceSchema.optional(),
+    /** On the refusal of a deposit a reflex cut and resumed: what the earlier attempts put in, empty for nothing. */
+    alreadyPut: z.array(z.strictObject({ item: z.string(), transferred: z.number().int().positive() })).optional(),
   }),
 ]);
 
@@ -245,7 +247,7 @@ function batchItemText(result: ContainerTransferResult): string {
 }
 
 export const useContainerOutcomes = {
-  /** A deposit or organize in another owner's container: no ask brings a yes to it (`ask_chest` asks to take), so none is named. */
+  /** A deposit or organize in another owner's container. The ask that may open it to a deposit is the brain's to offer (`ask_chest` with `op: "put"`, after a store that found no room). */
   notYoursToPut: (block: string, position: { readonly x: number; readonly y: number; readonly z: number }, owner: string) =>
     `the ${block} at ${position.x} ${position.y} ${position.z} is ${JSON.stringify(owner)}'s, not yours: nothing is put in it or sorted; use a chest of your own, or give them the items`,
   /** Another owner's container (spec D2): the owner's name is JSON-quoted; a line that is not a player name ends at "not yours". */
@@ -307,10 +309,11 @@ export const useContainerOutcomes = {
   alreadyMoved: (operation: "deposit" | "withdraw", moved: string) =>
     operation === "deposit" ? `Before this stop the deposit had already put in ${moved}.` : `Before this stop the withdraw had already got you ${moved}.`,
   /**
-   * A resumed deposit the put grant refuses because the attempt a reflex cut keeps its reserve spent. The brain reads the
-   * code as the body being taken (`brain/src/skills/step-outcome.ts`).
+   * The refusal of a deposit a reflex cut and the runtime resumed; `leaveUsed`: the cut attempt's reserve from a put grant
+   * stays spent. The brain reads the code as the body being taken (`brain/src/skills/step-outcome.ts`).
    */
-  putCut: (refusal: string) => `[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: ${refusal}`,
+  putCut: (refusal: string, leaveUsed: boolean) =>
+    `[CONTAINER_PUT_CUT] a reflex cut in on this deposit${leaveUsed ? ", and the leave it had set aside stays used" : ""}: ${refusal}`,
   /** Each item's count; an item that did not move everything carries its own error in brackets. */
   batchIncomplete: (items: readonly ContainerTransferResult[]) =>
     `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(batchItemText).join(", ")}.`,

@@ -43,6 +43,47 @@ export function slotsOf(window: { readonly slots: readonly ({ readonly name: str
   return Object.fromEntries(slots.map((slot) => [slot, stackOf(window.slots[slot])]));
 }
 
+/** One window packet as the client read it, with its state id and its stacks as `stackOf` reads them. */
+export interface HeardWindow {
+  readonly name: "window_items" | "set_slot" | "set_cursor_item" | "close_window";
+  /** `set_cursor_item` has none: -1. */
+  readonly windowId: number;
+  readonly stateId?: number;
+  /** `set_slot` only. */
+  readonly slot?: number;
+  /** `set_slot` and `set_cursor_item`. */
+  readonly stack?: string | null;
+  /** `window_items` only. */
+  readonly stacks?: readonly (string | null)[];
+  readonly carried?: string | null;
+}
+
+/** Record the window packets the client receives, with their state ids and stacks, until `stop()`. */
+export function hearWindows(bot: Bot): { readonly heard: HeardWindow[]; stop(): void } {
+  const ItemClass = createRequire(import.meta.url)("prismarine-item")(bot.registry) as { fromNotch(notch: unknown): Parameters<typeof stackOf>[0] };
+  const read = (notch: unknown) => stackOf(ItemClass.fromNotch(notch));
+  const heard: HeardWindow[] = [];
+  const onItems = (packet: { windowId: number; stateId: number; items: unknown[]; carriedItem: unknown }) =>
+    void heard.push({ name: "window_items", windowId: packet.windowId, stateId: packet.stateId, stacks: packet.items.map(read), carried: read(packet.carriedItem) });
+  const onSlot = (packet: { windowId: number; stateId: number; slot: number; item: unknown }) =>
+    void heard.push({ name: "set_slot", windowId: packet.windowId, stateId: packet.stateId, slot: packet.slot, stack: read(packet.item) });
+  const onCursor = (packet: { contents: unknown }) => void heard.push({ name: "set_cursor_item", windowId: CURSOR_WINDOW_ID, stack: read(packet.contents) });
+  const onClose = (packet: { windowId: number }) => void heard.push({ name: "close_window", windowId: packet.windowId });
+  bot._client.on("window_items", onItems);
+  bot._client.on("set_slot", onSlot);
+  bot._client.on("set_cursor_item", onCursor);
+  bot._client.on("close_window", onClose);
+  return {
+    heard,
+    stop: () => {
+      bot._client.off("window_items", onItems);
+      bot._client.off("set_slot", onSlot);
+      bot._client.off("set_cursor_item", onCursor);
+      bot._client.off("close_window", onClose);
+    },
+  };
+}
+
 /** What the client got of one answer: the slot it carries (`set_slot` only) and the stack as `variantStackOf` reads it (`null` for an empty slot). */
 export interface WindowAnswer {
   readonly name: "set_slot" | "set_cursor_item";

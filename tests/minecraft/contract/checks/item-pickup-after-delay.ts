@@ -15,7 +15,7 @@ import { type TimedMark, latenessRecorded, latenessSaid, markTimed, readingWindo
 import { markNow, tickOf } from "./server-tick-marks.ts";
 
 /** Thirty-five different items of one each, so they fill 35 of the 36 slots and the cobblestone stack has the last. */
-const FILLER = [
+export const FILLER = [
   "dirt", "sand", "gravel", "stick", "coal", "iron_ingot", "gold_ingot", "diamond", "emerald", "redstone", "glass", "clay_ball",
   "brick", "paper", "book", "string", "feather", "flint", "bone", "leather", "apple", "bread", "carrot", "potato", "wheat",
   "sugar", "egg", "snowball", "arrow", "torch", "ladder", "oak_planks", "oak_log", "stone", "granite",

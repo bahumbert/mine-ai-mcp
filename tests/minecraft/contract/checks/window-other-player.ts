@@ -6,11 +6,10 @@
  * it again only for a click with an impossible state id, as `window_items`.
  */
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import type { ContractCheck } from "../checks.ts";
 import { ANSWER_WALL_MS, answerSettled, serverQuiet } from "../server-answer.ts";
-import { type ContractSubject, settleWithin } from "../subject.ts";
-import { slotsOf, stackOf } from "../window-packets.ts";
+import { settleWithin } from "../subject.ts";
+import { hearWindows, slotsOf, stackOf } from "../window-packets.ts";
 
 /** The chest's cell in the fixture's frame; `subject.world` moves it to the lane. */
 const CHEST = [0, -60, 0] as const;
@@ -23,44 +22,6 @@ const COBBLESTONE_SLOT = 1;
 const TORCH_SLOT = 2;
 /** A main inventory slot in neither the first nor the last row, so neither the torches nor the stack given back land on it. */
 const GIVEN_SLOT = 13;
-
-type Stack = Parameters<typeof stackOf>[0];
-/** One window packet as the client read it, its stacks as `stackOf` reads them. */
-interface Heard {
-  readonly name: "window_items" | "set_slot" | "close_window";
-  readonly windowId: number;
-  readonly stateId?: number;
-  /** `set_slot` only. */
-  readonly slot?: number;
-  readonly stack?: string | null;
-  /** `window_items` only. */
-  readonly stacks?: readonly (string | null)[];
-  readonly carried?: string | null;
-}
-
-/** Record the window packets the client receives, with their state ids and stacks, until `stop()`. */
-function hearWindows(subject: ContractSubject): { readonly heard: Heard[]; stop(): void } {
-  const { bot } = subject;
-  const ItemClass = createRequire(import.meta.url)("prismarine-item")(bot.registry) as { fromNotch(notch: unknown): Stack };
-  const read = (notch: unknown) => stackOf(ItemClass.fromNotch(notch));
-  const heard: Heard[] = [];
-  const onItems = (packet: { windowId: number; stateId: number; items: unknown[]; carriedItem: unknown }) =>
-    void heard.push({ name: "window_items", windowId: packet.windowId, stateId: packet.stateId, stacks: packet.items.map(read), carried: read(packet.carriedItem) });
-  const onSlot = (packet: { windowId: number; stateId: number; slot: number; item: unknown }) =>
-    void heard.push({ name: "set_slot", windowId: packet.windowId, stateId: packet.stateId, slot: packet.slot, stack: read(packet.item) });
-  const onClose = (packet: { windowId: number }) => void heard.push({ name: "close_window", windowId: packet.windowId });
-  bot._client.on("window_items", onItems);
-  bot._client.on("set_slot", onSlot);
-  bot._client.on("close_window", onClose);
-  return {
-    heard,
-    stop: () => {
-      bot._client.off("window_items", onItems);
-      bot._client.off("set_slot", onSlot);
-      bot._client.off("close_window", onClose);
-    },
-  };
-}
 
 export const windowOtherPlayer: ContractCheck = {
   name: "window-other-player",
@@ -77,7 +38,7 @@ export const windowOtherPlayer: ContractCheck = {
   async run(subject) {
     const { bot } = subject;
     const chest = subject.world(CHEST);
-    const recording = hearWindows(subject);
+    const recording = hearWindows(bot);
     const { heard } = recording;
     // A name of the bot's own, so two lanes that run this check do not log in as one player.
     const other = await subject.joinPlayer(`o_${bot.username}`.slice(0, 16));
