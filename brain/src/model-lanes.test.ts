@@ -10,7 +10,7 @@ test("tierCall maps every tier: a person's line urgent in the chat lane at 0 or 
   assert.deepEqual(tierCall("chat"), { lane: "chat", priority: 0 }, "no line facts: bot chat at 0, not urgent");
   assert.deepEqual(tierCall("conversation"), { lane: "chat", priority: 3 });
   assert.deepEqual(tierCall("conversation", undefined, { need: true }), { lane: "chat", priority: 1.5 }, "a trade ask goes after narration and before another agent's line");
-  assert.deepEqual(tierCall("conversation", undefined, { memory: true }), { lane: "chat", priority: 2 }, "a talk's summary stands in line with other agents' lines");
+  assert.deepEqual(tierCall("conversation", undefined, { memory: true }), { lane: "chat", priority: 2.5 }, "a talk's summary goes behind another agent's line (2) and before a conversation opening (3)");
   assert.deepEqual(tierCall("narrate"), { lane: "chat", priority: 1 }, "narration goes before bots' lines: a person waits for 'done'");
   assert.deepEqual(tierCall("sign"), { lane: "shared", priority: 3 }, "a sign is part of an action: shared");
   assert.deepEqual(tierCall("goal"), { lane: "shared", priority: 4 });

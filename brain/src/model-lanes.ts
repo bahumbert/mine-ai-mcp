@@ -39,9 +39,10 @@ export interface CallPlace {
  * The lane, the order and the urgency of a model call (spec 2026-12-23-chat-lane D1; lower priority goes first). A
  * person's line to the bot is urgent at 0, to everyone at 1 (every bot in range asks): it takes any idle slot. The bot's
  * own chat shares the bot chat cap: 1 narration (a person waits for "done"), 1.5 a conversation opening the bot needs (a
- * trade ask: its work waits for it), 2 another agent's line and an ended talk's summary (`memory`: it stands in line with
- * them, spec 2026-12-26-l7-talk-cost D2), 3 a conversation opening (read at leisure). A sign is part of an action (3),
- * goals, work and the order check the bots' own pace (4).
+ * trade ask: its work waits for it), 2 another agent's line, 2.5 an ended talk's summary (`memory`: behind the other
+ * agents' lines, so their replies do not wait behind it; spec 2026-12-26-l7-talk-cost D2, plan 2026-12-27-l7-live-findings
+ * T2), 3 a conversation opening (read at leisure). A sign is part of an action (3), goals, work and the order check the
+ * bots' own pace (4).
  */
 export function tierCall(tier: MindTier, line?: LineFacts, talk?: { readonly need?: boolean; readonly memory?: true }): CallPlace {
   switch (tier) {
@@ -52,7 +53,7 @@ export function tierCall(tier: MindTier, line?: LineFacts, talk?: { readonly nee
     case "narrate":
       return { lane: "chat", priority: 1 };
     case "conversation":
-      if (talk?.memory === true) return { lane: "chat", priority: 2 };
+      if (talk?.memory === true) return { lane: "chat", priority: 2.5 };
       return { lane: "chat", priority: talk?.need === true ? 1.5 : 3 };
     case "sign":
       return { lane: "shared", priority: 3 };

@@ -1529,6 +1529,63 @@ test("a talk's summary stands in line: after the bot reply held before it, befor
   assert.equal(ending.memories[0]?.talk.gist, SUMMARY.gist);
 });
 
+// T2 (plan 2026-12-27-l7-live-findings): a summary is queued before a bot's reply and still goes behind it.
+test("a bot's reply queued after a talk's summary is granted first when the chat slot frees", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { queue, replies, free } = heldChatSlot();
+  const order: string[] = [];
+  const ending = talkOnQueue(queue, answersAfter(clock, 0, SUMMARY, () => order.push("summary")));
+  ending.controller.end("silence");
+  void queue.track(replies.model, "Dara").complete([{ role: "system", content: "reply 1" }], signal, BOT_LINE);
+  free();
+  await clock.advance(0);
+  assert.deepEqual([replies.entered, order], [["reply 0", "reply 1"], []], "the reply queued after the summary goes first");
+  replies.settle(1);
+  await clock.advance(0);
+  assert.deepEqual(order, ["summary"], "the summary is granted once the reply has gone");
+  await clock.settle(ending.controller.finished(), 1_000);
+  assert.equal(ending.memories[0]?.talk.gist, SUMMARY.gist);
+});
+
+// T2 (plan 2026-12-27-l7-live-findings): live 2026-12-27, the bots' replies came every 8 s and took 9 s each: the summary
+// waited behind them for the whole 120 s, and got the stock line.
+test("a summary behind a bot's reply every 8 s is held for the whole 120 s: the stock line at 120,000 ms, and no call reaches the model", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 3, chatSlots: 1, file: null });
+  let replyCalls = 0;
+  const dara = queue.track(answersAfter(clock, 9_000, { say: "ok" }, () => { replyCalls += 1; }), "Dara");
+  void dara.complete([{ role: "system", content: "reply 0" }], signal, BOT_LINE);
+  let summaryCalls = 0;
+  const t = talkOnQueue(queue, answersAfter(clock, 0, SUMMARY, () => { summaryCalls += 1; }));
+  t.controller.end("silence");
+  for (let k = 1; k <= 15; k += 1) clock.after(8_000 * k, () => void dara.complete([{ role: "system", content: `reply ${k}` }], signal, BOT_LINE));
+  await clock.advance(119_999);
+  assert.deepEqual([t.memories.length, summaryCalls], [0, 0], "still held at 119,999 ms");
+  await clock.advance(1);
+  await clock.settle(t.controller.finished(), 0);
+  assert.equal(t.memories[0]?.talk.gist, STOCK_GIST, "the stock line at 120,000 ms");
+  await clock.advance(200_000);
+  assert.deepEqual([summaryCalls, queue.waiting(), queue.inFlight(), clock.pendingGlobalTimers()], [0, 0, 0, 0], "the summary left the line: no call reached the model, no timer is left");
+  assert.ok(replyCalls > 0, "the replies did run");
+});
+
+// T2 control: one idle second in the line lets the summary through (the replies come every 10 s, each takes 9 s).
+test("a summary is granted in the idle second between two bot replies", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 3, chatSlots: 1, file: null });
+  const dara = queue.track(answersAfter(clock, 9_000, { say: "ok" }), "Dara");
+  void dara.complete([{ role: "system", content: "reply 0" }], signal, BOT_LINE);
+  const t = talkOnQueue(queue, answersAfter(clock, 0, SUMMARY));
+  t.controller.end("silence");
+  clock.after(10_000, () => void dara.complete([{ role: "system", content: "reply 1" }], signal, BOT_LINE));
+  await clock.advance(9_000);
+  await clock.settle(t.controller.finished(), 1_000);
+  assert.equal(t.memories[0]?.talk.gist, SUMMARY.gist, "the summary is asked at 9,000 ms, when no reply waits");
+});
+
 test("a summary held for a slot takes the stock line at 120,000 ms, not 1 ms before, and leaves the line", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

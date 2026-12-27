@@ -9,7 +9,7 @@ import { ModelUnavailable } from "../chat-model.ts";
 import { LlmMind } from "../llm-mind.ts";
 import type { Objective, StepRecord } from "../mind.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "../order-end-check.ts";
-import { FakeRuntime, testPersona } from "../testing.ts";
+import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
 import { applyBuilds, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import { ScriptedModel, scriptedMind } from "../testing-model.ts";
 import type { AgentOptions } from "./agent-options.ts";
@@ -19,6 +19,8 @@ import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtur
 import { newWork, type Work } from "./work.ts";
 
 const DIRT = { step: { skill: "collect_block", block: "dirt", count: 2 } };
+/** The carried sign a small home's claim is written on, so the house is finished (its `whole` step). */
+const SIGN = [{ name: "oak_sign", count: 1, families: ["sign"] }] as const;
 type ObjectiveEvent = Extract<BrainEvent, { readonly kind: "objective" }>;
 const finishedEvents = (events: readonly BrainEvent[]): ObjectiveEvent[] => events.filter((event): event is ObjectiveEvent => event.kind === "objective" && event.event === "finished");
 
@@ -29,7 +31,7 @@ function checkedAgent(scope: Scope, runtime: FakeRuntime, options: Partial<Agent
   const mind = new LlmMind({ chat: tiers.chat, action: tiers.action, planner: tiers.planner, check });
   const logs: string[] = [];
   const agent = journaledAgent(scope, runtime, persona, { mind, log: (line) => logs.push(line), ...options });
-  return { agent: agent.agent, events: agent.events, chat: tiers.chat, action: tiers.action, planner: tiers.planner, check, logs };
+  return { agent: agent.agent, events: agent.events, chat: tiers.chat, action: tiers.action, planner: tiers.planner, check, logs, mind };
 }
 
 test("a check that says finished ends the order with the steps that ended done, and the next order is taken without another work call", onClock(async (clock, scope) => {
@@ -199,12 +201,14 @@ test("a step that went on is closed by a whole step of the same skill with anoth
 // T3 (plan 2026-12-26-l7-goal-end).
 test("an own goal's whole step is checked: finished ends the goal, and the goal tier plans the next one with no work call between", onClock(async (clock, scope) => {
   const runtime = levelingWorld();
-  for (const cell of ["-10,64,-10", "10,64,-10", "10,64,10"]) runtime.world.set(cell, "dirt");
   runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
-  const { events, planner, action, check } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  const { events, planner, action, check, mind } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
   planner.reply({ objective: "level the ground" }, { objective: "rest a while" });
   const zone = { step: { skill: "level_area", around: "Tom", radius: 16 } };
-  const patch = { step: { skill: "level_area", x1: 0, z1: 0, x2: 3, z2: 3, y: 64 } };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL_HOUSE, ...SIGN] };
+  runtime.placesSigns();
+  mind.signLines = async () => [];
+  const patch = { step: { skill: "build", structure: "house", size: "small" } };
   action.reply(zone, patch);
   check.reply({ finished: true });
   await clockUntil(clock, () => check.requests.length === 1);
@@ -216,12 +220,14 @@ test("an own goal's whole step is checked: finished ends the goal, and the goal 
 
 test("an own goal's whole step checked as goes on: not asked again for it, the work call decides next, and the model's own done ends the goal at once", onClock(async (clock, scope) => {
   const runtime = levelingWorld();
-  for (const cell of ["-10,64,-10", "10,64,-10", "10,64,10"]) runtime.world.set(cell, "dirt");
   runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
-  const { events, planner, action, check } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  const { events, planner, action, check, mind } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
   planner.reply({ objective: "level the ground" });
   const zone = { step: { skill: "level_area", around: "Tom", radius: 16 } };
-  const patch = { step: { skill: "level_area", x1: 0, z1: 0, x2: 3, z2: 3, y: 64 } };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL_HOUSE, ...SIGN] };
+  runtime.placesSigns();
+  mind.signLines = async () => [];
+  const patch = { step: { skill: "build", structure: "house", size: "small" } };
   action.reply(zone, patch, { done: "the ground is level" });
   check.reply({ finished: false });
   await clockUntil(clock, () => check.requests.length === 1);
@@ -229,6 +235,44 @@ test("an own goal's whole step checked as goes on: not asked again for it, the w
   assert.equal(check.requests.length, 1, "not asked again for the step it said goes on about");
   assert.equal(action.requests.length, 3, "the work call takes the step after the check's goes on");
   assert.equal(finishedEvents(events)[0]?.detail, "the ground is level");
+}));
+
+// T1 (plan 2026-12-27-l7-live-findings): a finished levelling is preparation, so an own goal ending in one is not checked.
+test("an own goal whose last step is a finished levelling is not checked: the work call decides the next step", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  const { events, planner, action, check } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  planner.reply({ objective: "clear a flat space to start my cottage" });
+  // Nothing to move in the zone: the levelling ends done, with no part left and no `whole`.
+  action.reply({ step: { skill: "level_area", around: "Tom", radius: 16 } }, { done: "the ground is level" });
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, 0, "a levelling never ends the goal: no check is asked");
+  assert.equal(action.requests.length, 2, "the work call after the levelling decides");
+  assert.equal(finishedEvents(events)[0]?.detail, "the ground is level");
+}));
+
+// T1 (plan 2026-12-27-l7-live-findings): a levelling that answers "already level" again and again is no check's to end; the loop rule ends it.
+test("an own goal whose levelling is already level each time ends by the loop rule, and no check is asked", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  const { events, planner, action, check } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  planner.reply({ objective: "level the ground" });
+  const zone = { step: { skill: "level_area", around: "Tom", radius: 16 } };
+  action.reply(zone, zone, zone, zone, zone, zone);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, 0, "no check is asked for a levelling");
+  assert.equal(finishedEvents(events)[0]?.ended, "loop", "the loop rule ends it: three levellings that changed nothing");
+  assert.equal(action.requests.length, 4, "the work call takes each step until the rule ends the goal");
+}));
+
+// T1 control: a player's order is checked after a finished levelling too, the check does not ask for `whole` of an order.
+test("a player's order whose last step is a finished levelling is checked", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  const { agent, events, chat, action, check } = checkedAgent(scope, runtime);
+  chat.reply({ say: "On it.", route: "act", request: "level the ground around me" }, { say: "Done, Steve!" });
+  action.reply({ step: { skill: "level_area", around: "Tom", radius: 16 } }, { done: "the ground is level" });
+  check.reply({ finished: true });
+  await clock.settle(agent.handle(say("Steve", "level the ground around me")), 10_000);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, 1, "the order's check is asked after its levelling");
 }));
 
 /** The agent harness of the situation tests, over a mind with a check model; the action model is `tiers.action`. */
