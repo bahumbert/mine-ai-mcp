@@ -270,14 +270,9 @@ export class OrderStock {
     return shareLeft(share, held, Math.max(0, before - reopened));
   }
 
-  /** `count` of `item` lent to `asker`, counted as if its orders had taken it. */
-  recordLent(asker: string, item: string, count: number): void {
-    this.tally.record(asker, item, count, this.now());
-  }
-
-  /** `count` of `item` counted as lent to `asker` that no take gave. */
-  releaseLent(asker: string, item: string, count: number): void {
-    this.tally.release(asker, item, count);
+  /** What `loan` to `asker` counts of `item` beside its orders: all it lends while `open`, after that what its takes gave. */
+  countLent(asker: string, item: string, loan: object, { count, open }: { readonly count: number; readonly open: boolean }): void {
+    this.tally.countLoan(asker, item, loan, { count, open, now: this.now() });
   }
 
   /**

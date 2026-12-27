@@ -24,16 +24,18 @@ interface Setup {
   readonly score?: number;
   readonly member?: boolean;
   readonly authority?: string[];
+  readonly grantMinutes?: number;
 }
 
-/** Ayla, with `held` in her chest, whom Theo asks to lend from it. */
-function lender({ held = [bread(100)], score = 60, member = false, authority = [] }: Setup = {}) {
+/** Ayla, with `held` in her chest, whom Theo (or Dirk) asks to lend from it. */
+function lender({ held = [bread(100)], score = 60, member = false, authority = [], grantMinutes = 10 }: Setup = {}) {
   const time = { at: 1_000_000 };
   const board = new ChestBoard({ requestAnswerMinutes: 2 });
   board.join("Ayla");
   board.join("Theo");
+  board.join("Dirk");
   const base = untrustingPersona({ authority });
-  const persona = { ...base, settings: { ...base.settings, relations: { ...base.settings.relations, temperament: { ...base.settings.relations.temperament, defaultOpinion: score } } } };
+  const persona = { ...base, settings: { ...base.settings, relations: { ...base.settings.relations, chestGrantMinutes: grantMinutes, temperament: { ...base.settings.relations.temperament, defaultOpinion: score } } } };
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: [] };
   const relations = new AgentRelations({
@@ -48,12 +50,13 @@ function lender({ held = [bread(100)], score = 60, member = false, authority = [
   };
   chestsHold(held);
 
-  /** Theo asks for `items`: what Ayla's chat call is shown of it, and her yes. */
-  const asks = async (...items: ItemCount[]) => {
-    board.post({ owner: "Ayla", asker: "Theo", items, say: "Please?", postedAt: time.at, dimension: "overworld" });
-    const shown = await relations.chests!.shown("Theo", runtime.snapshot);
-    return { facts: shown.facts, yes: () => relations.chests!.answer("Theo", "yes", shown.ask, runtime.snapshot) };
+  /** `asker` asks for `items`: what Ayla's chat call is shown of it, and her yes. */
+  const askedBy = async (asker: string, ...items: ItemCount[]) => {
+    board.post({ owner: "Ayla", asker, items, say: "Please?", postedAt: time.at, dimension: "overworld" });
+    const shown = await relations.chests!.shown(asker, runtime.snapshot);
+    return { facts: shown.facts, yes: () => relations.chests!.answer(asker, "yes", shown.ask, runtime.snapshot) };
   };
+  const asks = (...items: ItemCount[]) => askedBy("Theo", ...items);
   const answer = () => board.ask("Ayla", "Theo")?.answer;
   const lent = () => board.loan("Ayla", "Theo", time.at, GRANT_MS)?.items ?? [];
   const takes = (count: number) => board.took(board.loansTo("Theo")[0]!, [bread(count)]);
@@ -75,7 +78,7 @@ function lender({ held = [bread(100)], score = 60, member = false, authority = [
     stock.noteBagBeforeStep(persona, order, before);
     stock.noteStepEnd(null, persona, order, give(count), { label: "give", result: { status: "done", detail: "", taken: count }, started: 0, actions: [], phases: [], after: runtime.snapshot, stalled: null, died: null }, before, stock.mark);
   };
-  return { relations, board, runtime, time, stock, chestsHold, asks, answer, lent, takes, settle, mayOrder, gave };
+  return { relations, board, runtime, time, stock, chestsHold, askedBy, asks, answer, lent, takes, settle, mayOrder, gave };
 }
 
 test("a friend outside the village is lent its share of what the chests hold: the owner is told, the yes names what was counted, the asker is granted and told that much", async () => {
@@ -119,7 +122,7 @@ test("what was taken of a loan stays counted when a new yes replaces it", async 
   assert.deepEqual(h.lent(), [bread(15)]);
 });
 
-test("with its whole share taken, a yes to a friend lends nothing and the asker reads why", async () => {
+test("with its whole share taken, a yes to a friend lends nothing and the no says why", async () => {
   const h = lender();
   (await h.asks(bread(100))).yes();
   h.takes(25);
@@ -131,7 +134,53 @@ test("with its whole share taken, a yes to a friend lends nothing and the asker 
 
   const given = h.answer();
   assert.equal(given?.lend, "no");
-  assert.equal(given?.lend === "no" && given.why, "you may not be lent more of it for now, offer them a trade for it");
+  assert.equal(given?.lend === "no" && given.why, "you may not borrow it for now, offer them a trade for it");
+});
+
+test("an order's take during a loan stays counted for its own window after the loan ends", async () => {
+  const h = lender();
+  (await h.asks(bread(100))).yes();
+  h.time.at += 9 * MINUTE_MS;
+  h.gave(4);
+  h.time.at += MINUTE_MS;
+  await h.settle();
+  // The loan's own entry is 30 min old, the order's take 21 min: floor(0.25 x (96 + 4)) - 4 = 21.
+  h.time.at += 20 * MINUTE_MS + 1;
+
+  assert.equal(h.mayOrder(96), 21);
+});
+
+test("an open loan counts however old it is, also with a grant longer than the orders' window", async () => {
+  const h = lender({ grantMinutes: 40 });
+  (await h.asks(bread(100))).yes();
+  h.time.at += 31 * MINUTE_MS;
+  await h.settle();
+
+  assert.equal(h.mayOrder(75), 0);
+});
+
+test("a take counts when it lands less than a grant's length after the loan's end, not later", async () => {
+  for (const { after, left } of [{ after: 2 * GRANT_MS - 1, left: 11 }, { after: 2 * GRANT_MS, left: 18 }]) {
+    const h = lender();
+    (await h.asks(bread(100))).yes();
+    const loan = h.board.loansTo("Theo")[0]!;
+    h.time.at += after;
+    await h.settle();
+    h.board.took(loan, [bread(10)]);
+    await h.settle();
+
+    // Counted: floor(0.25 x (75 + 10)) - 10 = 11; else floor(0.25 x 75) = 18.
+    assert.equal(h.mayOrder(75), left, `${after} ms after the yes`);
+  }
+});
+
+test("a second asker's share is of what the first one's loan leaves free", async () => {
+  const h = lender();
+  (await h.askedBy("Dirk", bread(100))).yes();
+  (await h.asks(bread(100))).yes();
+
+  // Dirk holds 25 of the 100, so 75 are free: floor(0.25 x 75) = 18.
+  assert.deepEqual(h.lent(), [bread(18)]);
 });
 
 test("an order for the same kind during the loan counts what is lent, and a loan that ends with nothing taken gives it back", async (t) => {

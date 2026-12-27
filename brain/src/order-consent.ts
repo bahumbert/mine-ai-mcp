@@ -55,9 +55,12 @@ export function alwaysObeys(persona: Persona, name: string): boolean {
   return lowerCased(persona.authority).has(name.toLowerCase());
 }
 
-/** Items let go to one untrusted requester, kept on the monotonic clock: an in-memory budget, never written or shown. */
+/**
+ * Items let go to an untrusted requester by its orders, and items lent to any asker, kept on the monotonic clock: an
+ * in-memory budget, never written or shown.
+ */
 export class LetGoTally {
-  private readonly entries = new Map<string, { readonly count: number; readonly at: number }[]>();
+  private readonly entries = new Map<string, { readonly count: number; readonly at: number; readonly loan?: object }[]>();
 
   /** Counts `count` of `item` let go at `requester`'s word at `now`; entries older than the longest window are forgotten. */
   record(requester: string, item: string, count: number, now: number): void {
@@ -67,16 +70,15 @@ export class LetGoTally {
     this.entries.set(key, [...kept, { count, at: now }]);
   }
 
-  /** Takes back `count` of `item` counted for `requester` that never went (what a loan lent and no take gave), newest first. */
-  release(requester: string, item: string, count: number): void {
+  /**
+   * Sets what `loan` counts of `item` for `requester`, in an entry of its own: an order's takes stay as they are. While
+   * the loan is `open` the entry is as of `now`, so it counts however long the loan runs; after, it ages as any other.
+   */
+  countLoan(requester: string, item: string, loan: object, { count, open, now }: { readonly count: number; readonly open: boolean; readonly now: number }): void {
     const key = tallyKey(requester, item);
-    let left = count;
-    const kept = [...this.entries.get(key) ?? []].reverse().map((entry) => {
-      const back = Math.min(left, entry.count);
-      left -= back;
-      return { ...entry, count: entry.count - back };
-    });
-    this.entries.set(key, kept.reverse().filter((entry) => entry.count > 0));
+    const entries = this.entries.get(key) ?? [];
+    const old = entries.find((entry) => entry.loan === loan);
+    this.entries.set(key, [...entries.filter((entry) => entry !== old), { count, at: open || old === undefined ? now : old.at, loan }]);
   }
 
   /** How many of `item` went at `requester`'s word in the `windowMs` up to `now`, its first ms included. */

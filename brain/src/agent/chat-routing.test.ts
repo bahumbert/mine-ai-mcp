@@ -1109,12 +1109,14 @@ test("a whisper naming nobody from a bot with a pending ask is heard, and a yes 
 }));
 
 test("a bot the village rows name is lent all it asks for; one they do not name is a stranger, lent nothing (plan 2026-12-26-collab-share-and-lend Task 5a)", onClock(async (clock, scope) => {
-  for (const { rows, state } of [{ rows: [plotRow(52, "home", { x: 42, y: 64, z: 0 }, "Theo", { village: true })], state: "lent" }, { rows: [], state: "refused" }]) {
+  const theos = plotRow(52, "home", { x: 42, y: 64, z: 0 }, "Theo", { village: true });
+  for (const { rows, state, lent } of [{ rows: [theos], state: "lent", lent: [{ item: "bread", count: 3 }] }, { rows: [], state: "refused", lent: undefined }]) {
     const { runtime, chestBoard, chat } = chestOwner(scope, true, { settings: untrustingPersona().settings });
     runtime.areas.push(...rows);
     chat.reply(lendReply("yes"));
     runtime.inbox.push(askWhisper);
     await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === state);
+    assert.deepEqual(chestBoard.loansTo("Theo")[0]?.items, lent);
   }
 }));
 
