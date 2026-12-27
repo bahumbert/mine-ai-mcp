@@ -522,7 +522,7 @@ test("store_items puts what a yes allows in the owner's chest first, the rest at
   assert.deepEqual([board.takenFrom("Theo"), board.takeLent("Theo", monotonicNow() + 600_000, 600_000)], [[], []]);
 });
 
-test("store_items with a leave that names no chest (a player's yes, spec 2026-12-23-collab-s2a-chests D10) stores at home", async () => {
+test("store_items with a bot's yes that named no chest stores at home", async () => {
   const runtime = homeRuntime([COBBLE(8)]);
   granted(runtime, { cobblestone: 3 });
   const { result } = await storeLet(runtime, letIn([{ item: "cobblestone", count: 3 }], []));

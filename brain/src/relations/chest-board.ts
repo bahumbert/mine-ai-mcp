@@ -280,17 +280,18 @@ export class ChestBoard {
   /**
    * A take of `loan` gave `gave` (to a put leave: a deposit put it in): counted on the loan, one stopped, ended or replaced
    * meanwhile too. The loan's first gain queues it for its asker to score the help. `from`: the chest it came out of and when
-   * it was seen after. A put leave is never charged to its asker and takes nothing out of the owner's chest.
+   * it was seen after. A put leave is never charged to its asker and takes nothing out of the owner's chest. A player
+   * reads neither takings nor lent takes (D10): neither is kept for one.
    */
   took(loan: ChestLoan, gave: readonly ItemCount[], from?: { readonly position: Position; readonly at: string }): void {
     const first = loan.taken.size === 0;
     for (const { item, count } of gave) if (count > 0) loan.taken.set(item, (loan.taken.get(item) ?? 0) + count);
-    const goods = opOf(loan.ask) === "take";
-    if (from !== undefined && goods) this.noteTaking(loan.ask, gave, from);
+    const booked = opOf(loan.ask) === "take" && loan.ask.player !== true;
+    if (from !== undefined && booked) this.noteTaking(loan.ask, gave, from);
     if (!first || loan.taken.size === 0) return;
     const asker = loan.ask.asker.toLowerCase();
     this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
-    if (!goods) return;
+    if (!booked) return;
     const owner = loan.ask.owner.toLowerCase();
     this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
   }

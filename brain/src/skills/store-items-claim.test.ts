@@ -1,0 +1,112 @@
+// store_items with a put leave a player gave in chat, which names no chest (spec 2026-12-23-collab-s2a-chests D10, D11, plan Task 20).
+import assert from "node:assert/strict";
+import test from "node:test";
+import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
+import { stepSchema } from "../actions.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import type { ChestBoard } from "../relations/chest-board.ts";
+import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
+import { carriedOf, claimWorld, granted, IN_HOUSE, MALLORYS, ON_PLOT, opened, playerLeave, type ClaimWorld } from "./claim-chest-fixtures.test.ts";
+import { contextFor } from "./skill-fixtures.test.ts";
+
+const COBBLE = (count: number) => ({ name: "cobblestone", count });
+
+async function store(world: ClaimWorld, board: ChestBoard, extra: Partial<SkillContext> = {}): Promise<SkillResult> {
+  const step = stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }] });
+  return runStep(step, contextFor(world.runtime, { self: "Ayla", home: () => null, chestBoard: board, ...extra }));
+}
+
+const detailOf = (result: SkillResult): string => (result.status === "stopped" ? "" : result.detail);
+const deposits = (world: ClaimWorld) => world.runtime.submitted.filter(({ tool, input }) => tool === "use_container" && input.operation === "deposit")
+  .map(({ input }) => [input.x, input.z, (input.items as { count: number }[]).map(({ count }) => count)]);
+
+/** Theo lets Ayla put `allowed` cobblestone in; Ayla carries 8; Mallory's chest stands on Theo's plot. */
+function letIn(allowed: number) {
+  const world = claimWorld([{ at: IN_HOUSE, holds: {} }, { at: ON_PLOT, holds: {} }, { at: MALLORYS, holds: {} }], [COBBLE(8)]);
+  granted(world.runtime, { cobblestone: allowed });
+  return { world, board: playerLeave("Ayla", [{ item: "cobblestone", count: allowed }], "put") };
+}
+
+test("a player's put leave: store_items walks to the claim and puts what the leave allows in their chests only", async () => {
+  const { world, board } = letIn(3);
+  const result = await store(world, board);
+  assert.equal(world.runtime.submitted[0]?.tool, "navigate", "the walk comes first: the claim is not loaded from where it starts");
+  assert.deepEqual(opened(world.runtime).filter(([, x]) => x === MALLORYS.x), [], "another owner's chest on the same plot is not touched");
+  assert.deepEqual(deposits(world).map(([, , counts]) => counts), [[3]]);
+  assert.equal(carriedOf(world.runtime, "cobblestone"), 5);
+  assert.match(detailOf(result), /put 3 cobblestone in "Theo"'s chest at x=\d+ y=64 z=-?\d+/u);
+  assert.deepEqual(board.loansTo("Ayla").flatMap((loan) => [...loan.taken]), [["cobblestone", 3]]);
+  assert.deepEqual([board.takeReports("Theo"), board.takenFrom("Theo"), board.takeLent("Theo", monotonicNow() + 600_000, 600_000)], [[], [], []]);
+  // The leave is used up: the next store walks to no claim.
+  const before = world.runtime.submitted.length;
+  await store(world, board);
+  assert.deepEqual(world.runtime.submitted.slice(before), []);
+});
+
+test("a refused put in one of their chests is said, and the next one takes it", async () => {
+  const { world, board } = letIn(8);
+  // The look on the way arrives; the deposit is refused.
+  const full = useContainerOutcomes.openFailed("it is locked");
+  world.runtime.failNext.use_container = { error: full };
+  const result = await store(world, board);
+  assert.equal(deposits(world).length, 1);
+  assert.ok(detailOf(result).includes(`could not put into "Theo"'s chest at`), detailOf(result));
+  assert.equal(carriedOf(world.runtime, "cobblestone"), 0, detailOf(result));
+});
+
+/** Each way the claim takes nothing: what is said, and that the bot goes on with what it carries. */
+const NOTHING: readonly { title: string; arrange: (world: ClaimWorld, board: ChestBoard) => void; said: RegExp }[] = [
+  { title: "no claim of theirs is known", arrange: (world) => { world.claims = []; }, said: /you know no claim of "Theo" here/u },
+  { title: "no chest stands in the claim", arrange: (world) => { world.runtime.world.clear(); }, said: /you found no chest of "Theo"'s at their claim/u },
+  { title: "the player left the game", arrange: (world) => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; }, said: /"Theo" is not in the game/u },
+  { title: "the player says stop on the way", arrange: (world, board) => { world.runtime.durations.navigate = 2; world.runtime.succeedEffects.navigate = () => void board.stop("Theo", "Ayla"); }, said: /"Theo" took back their leave: nothing is put there/u },
+];
+
+for (const { title, arrange, said } of NOTHING) {
+  test(`a player's put leave when ${title}: said, nothing put, and the bot goes on`, async () => {
+    const { world, board } = letIn(3);
+    arrange(world, board);
+    const result = await store(world, board);
+    assert.match(detailOf(result), said);
+    assert.deepEqual(deposits(world), []);
+    assert.equal(carriedOf(world.runtime, "cobblestone"), 8);
+    const next = await runStep({ skill: "go_to", x: 0, z: 0 }, contextFor(world.runtime, { self: "Ayla" }));
+    assert.equal(next.status, "done", detailOf(next));
+  });
+}
+
+test("a leave whose minutes end while the bot walks to the claim, or that is not written yet: said, nothing put", async () => {
+  const { world, board } = letIn(3);
+  world.runtime.succeedEffects.navigate = () => { world.runtime.chestGrantRows = []; };
+  assert.match(detailOf(await store(world, board)), /what "Theo" let you put in their chests has ended or is not recorded yet: nothing is put there/u);
+  assert.deepEqual(deposits(world), []);
+  const before = world.runtime.submitted.length;
+  assert.match(detailOf(await store(world, board)), /has ended or is not recorded yet/u);
+  assert.deepEqual(world.runtime.submitted.slice(before), [], "no row: no walk");
+});
+
+test("nothing carried that the leave names: no walk to their claim", async () => {
+  const { world, board } = letIn(3);
+  world.runtime.snapshot = { ...world.runtime.snapshot, inventory: [{ name: "dirt", count: 4 }] };
+  await store(world, board);
+  assert.deepEqual(world.runtime.submitted, []);
+});
+
+test("a body taken on the way to their claim ends the store, and store_items again puts", async () => {
+  const { world, board } = letIn(3);
+  world.runtime.failNext.navigate = { error: "cancelled by a reflex", status: "cancelled" };
+  const cut = await store(world, board);
+  assert.equal(cut.status, "failed");
+  assert.match(detailOf(cut), /cancelled by a reflex \(the body was taken: a reflex or an event cut it short; send store_items again when it is over\)/u);
+  assert.deepEqual(deposits(world), []);
+  await store(world, board);
+  assert.equal(carriedOf(world.runtime, "cobblestone"), 5);
+});
+
+test("a stop on the way to their claim ends the store with nothing put", async () => {
+  const { world, board } = letIn(3);
+  const stop = new AbortController();
+  world.runtime.succeedEffects.navigate = () => stop.abort();
+  assert.deepEqual(await store(world, board, { signal: stop.signal }), { status: "stopped" });
+  assert.deepEqual(deposits(world), []);
+});

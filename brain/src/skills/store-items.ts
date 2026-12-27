@@ -5,6 +5,7 @@ import type { Step } from "../actions.ts";
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
 import { grantKey, grantsLeft, loansIn } from "../gathering/chest-stock.ts";
+import { claimChests } from "../gathering/claim-chests.ts";
 import { recordLoanUse } from "../gathering/lent-takes.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
 import { leftToTake, type ChestLoan } from "../relations/chest-board.ts";
@@ -356,20 +357,74 @@ async function reachAndPut(context: SkillContext, ledger: Ledger, at: Position, 
   }
 }
 
+/** One owner's leave as a store goes through it. */
+interface Leave {
+  readonly loan: ChestLoan;
+  /** How many of each item the leave and the grant rows still allow; lowered by each deposit. */
+  readonly allows: Map<string, number>;
+  /** What the step would still put under this leave: none once the owner took it back. */
+  readonly wanted: () => ItemCount[];
+  /** Where the store began. */
+  readonly from: Position;
+}
+
 /**
- * {@link putInLent} at the chests one owner's yes named, nearest first and none past {@link CHEST_FETCH_RANGE}: no more
- * than its leave and its grant allow, nor than is `free` to give.
+ * {@link putInLent} for one owner's leave: no more than it and its grant allow, nor than is `free` to give, into the chests
+ * the yes named, or, for a player, whose yes names none, those found in their claim.
  */
 async function putIntoChests(context: SkillContext, lent: LentPuts, loan: ChestLoan, owner: string, { grants, free, from }: { grants: ReadonlyMap<string, number>; free: ReadonlyMap<string, number>; from: Position }, why: string): Promise<"stopped" | "went on"> {
-  const { ledger, into, refused } = lent;
+  const { ledger } = lent;
   const allows = new Map(leftToTake(loan).map(({ item, count }) => [item, Math.min(count, grants.get(grantKey(owner, item)) ?? 0)]));
-  const wanted = (): ItemCount[] => [...remainingOf(ledger)]
-    .map(([item, left]) => ({ item, count: Math.min(left, allows.get(item) ?? 0, (free.get(item) ?? 0) - (ledger.moved.get(item) ?? 0)) }))
+  const spare = (): ItemCount[] => [...remainingOf(ledger)]
+    .map(([item, left]) => ({ item, count: Math.min(left, (free.get(item) ?? 0) - (ledger.moved.get(item) ?? 0)) }))
     .filter(({ count }) => count > 0);
-  const places = loan.ask.answer?.lend === "yes" ? [...loan.ask.answer.places] : [];
-  for (const place of places.sort((a, b) => distanceBetween(a, from) - distanceBetween(b, from))) {
+  const wanted = (): ItemCount[] => loan.stopped ? [] : spare().map(({ item, count }) => ({ item, count: Math.min(count, allows.get(item) ?? 0) })).filter(({ count }) => count > 0);
+  const leave: Leave = { loan, allows, wanted, from };
+  if (loan.ask.player !== true) return putAtPlaces(context, lent, leave, loan.ask.answer?.lend === "yes" ? loan.ask.answer.places : [], why);
+  // Nothing carried that the leave names: no walk to their claim.
+  if (!spare().some(({ item }) => leftToTake(loan).some((entry) => entry.item === item))) return "went on";
+  return putInClaim(context, lent, leave, why);
+}
+
+/**
+ * Puts into the chests of a player's claim, one claim at a time (`claimChests`). The walk takes time: the player's stop and
+ * the end of the grant are read again on arrival.
+ */
+async function putInClaim(context: SkillContext, lent: LentPuts, leave: Leave, why: string): Promise<"stopped" | "went on"> {
+  const { loan, wanted } = leave;
+  const { owner } = loan.ask;
+  const over = `what ${quotedName(owner)} let you put in their chests has ended or is not recorded yet: nothing is put there`;
+  if (wanted().length === 0) {
+    lent.refused.push(over);
+    return "went on";
+  }
+  for await (const look of claimChests(context, owner, why)) {
+    if ("cut" in look) {
+      if (context.signal.aborted) return "stopped";
+      noteFailure(lent.ledger, look.cut, "navigate");
+      break;
+    }
+    if ("note" in look) {
+      lent.refused.push(look.note);
+      continue;
+    }
+    const grants = await grantsLeft(context.runtime, context.self ?? "", [owner], Date.now, "put");
+    if (loan.stopped || !wanted().some(({ item }) => (grants.get(grantKey(owner, item)) ?? 0) > 0)) {
+      lent.refused.push(loan.stopped ? `${quotedName(owner)} took back their leave: nothing is put there` : over);
+      break;
+    }
+    if (await putAtPlaces(context, lent, leave, look.chests, why) === "stopped") return "stopped";
+    if (lent.ledger.interrupted || wanted().length === 0) break;
+  }
+  return "went on";
+}
+
+/** Puts what the leave wants into `places`, nearest first, none past {@link CHEST_FETCH_RANGE} and {@link MAX_CHEST_STOPS} a step at most. */
+async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows, wanted, from }: Leave, places: readonly Position[], why: string): Promise<"stopped" | "went on"> {
+  const { ledger, into, refused } = lent;
+  for (const place of places.toSorted((a, b) => distanceBetween(a, from) - distanceBetween(b, from))) {
     if (wanted().length === 0 || lent.stops >= MAX_CHEST_STOPS) break;
-    const chest = `${quotedName(owner)}'s chest at ${placeText(place)}`;
+    const chest = `${quotedName(loan.ask.owner)}'s chest at ${placeText(place)}`;
     if (distanceBetween(place, from) > CHEST_FETCH_RANGE) {
       refused.push(`${chest} is more than ${CHEST_FETCH_RANGE} blocks off: not put there`);
       continue;

@@ -179,11 +179,19 @@ async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<C
   }
 }
 
-/** What `left` of an open loan says can be done; a yes that named no chest says so, since nothing can be taken or put yet. */
+/**
+ * What `left` of an open loan says can be done. A player's yes names no chest: the step looks for them in their claim
+ * (`gathering/claim-chests.ts`). A bot's yes that named none says so, since nothing can be taken or put.
+ */
 function openLine(name: string, { ask }: ChestLoan, left: readonly ItemCount[]): string {
   const none = ask.answer?.lend === "yes" && ask.answer.places.length === 0;
-  if (opOf(ask) === "put") return `${name} lets you put ${itemsText(left)} in their chests${none ? ", but you know no chest of theirs with room" : ": store_items puts them there"}`;
-  return `${name} lends you ${itemsText(left)} from their chests${none ? ", but you know no chest of theirs that holds it" : ""}`;
+  const looks = (step: string): string => `: ${step} looks for the chests of their claim`;
+  if (opOf(ask) === "put") {
+    const how = ask.player === true ? looks("store_items") : none ? ", but you know no chest of theirs with room" : ": store_items puts them there";
+    return `${name} lets you put ${itemsText(left)} in their chests${how}`;
+  }
+  const how = ask.player === true ? looks("get_items") : none ? ", but you know no chest of theirs that holds it" : "";
+  return `${name} lends you ${itemsText(left)} from their chests${how}`;
 }
 
 /**

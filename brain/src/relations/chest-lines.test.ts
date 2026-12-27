@@ -132,6 +132,20 @@ test("an open loan says what the grant rows still allow: each item left, without
   assert.deepEqual(await h.states(), []);
 });
 
+test("a player's yes, which names no chest, says which step looks for the chests of their claim", async () => {
+  // Per op: the lent row, then the line read.
+  for (const [op, line] of [
+    ["take", `"Dana" lends you 3 bread from their chests: get_items looks for the chests of their claim`],
+    ["put", `"Dana" lets you put 3 bread in their chests: store_items looks for the chests of their claim`],
+  ] as const) {
+    const h = setup();
+    h.board.post({ owner: "Dana", asker: "Theo", ...(op === "put" && { op }), player: true, items: THREE_BREAD, say: "Please?", postedAt: h.time.at, dimension: "overworld" });
+    h.board.answer("Dana", "Theo", { lend: "yes", places: [] }, h.time.at);
+    h.rows([["bread", 3]]);
+    assert.deepEqual(await h.states(), [line]);
+  }
+});
+
 test("a yes that named no chest says that no chest of theirs is known to hold it", async () => {
   const h = setup();
   h.ask("Ayla");

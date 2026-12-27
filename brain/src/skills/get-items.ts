@@ -2,6 +2,7 @@
 import { holds } from "#src/world/chest-owner.js";
 import { describeMaterials } from "../building/blueprint.ts";
 import { plotBoxesIn } from "../chest-facts.ts";
+import { claimStock } from "../gathering/claim-chests.ts";
 import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { recordLentTake } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
@@ -81,15 +82,32 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
     if (ended !== null) return ended;
     stock = await read();
   }
+  // A player's yes names no chest: what it lends is looked for in their claim, when the chests known here are short.
+  const claim = await claimStock(context, loans, items, stock, before.position);
+  if (claim.cut !== undefined) return context.signal.aborted ? { status: "stopped" } : bodyTakenFetch(claim.cut.error);
+  stock = [...stock, ...claim.rows];
   const lenders = [...new Set(stock.flatMap((row) => row.owner === undefined ? [] : [row.owner]))];
   // The grants read now: each stop and the note are planned from what the grant rows allow at that moment.
   const grantsNow = async (): Promise<Map<string, number>> => self === null || lenders.length === 0 ? new Map<string, number>() : grantsLeft(context.runtime, self, lenders);
   // One stop per call, planned from what is still short and the grants left now: a chest that gave less than its stock said leaves the rest to the next (takeFromChests asks again).
-  const nextStop: NextStop = async (short, visited) => nextChestStop(short, stock.filter((row) => !visited.has(chestKey(row))), CHEST_FETCH_RANGE, await grantsNow());
+  // A lender's stop between two chests ends what is taken from them at once, before the grant is revoked.
+  const openRows = (visited: ReadonlySet<string>) => stock.filter((row) => !visited.has(chestKey(row)) && loans.get(row.owner ?? "")?.stopped !== true);
+  const nextStop: NextStop = async (short, visited) => nextChestStop(short, openRows(visited), CHEST_FETCH_RANGE, await grantsNow());
   const chests: Chests = { stock, loans, nextStop, grantsNow };
   const fetch = () => fetchAndReturn(context, before, items, options, shared === null ? chests : { ...chests, shared });
   // What the chests give is not scaffolding either, on the way there and back (the gather keeps its own items likewise).
-  return (await nextStop(items, new Set())) === undefined ? fetch() : withMaterialsKept(context.runtime, names, fetch);
+  const result = await ((await nextStop(items, new Set())) === undefined ? fetch() : withMaterialsKept(context.runtime, names, fetch));
+  return ledBy(claim.notes, result);
+}
+
+/** A result with what was found about the lenders' chests said first. */
+function ledBy(notes: readonly string[], result: SkillResult): SkillResult {
+  return notes.length === 0 || result.status === "stopped" ? result : { ...result, detail: `${notes.join("; ")}; ${result.detail}` };
+}
+
+/** The end of a fetch whose look into chests was cut by a reflex or an event. */
+function bodyTakenFetch(error: string | null): SkillResult {
+  return { status: "failed", detail: `${error ?? "cancelled"} (the body was taken: a reflex or an event cut it short; send get_items again when it is over)` };
 }
 
 /** The chests a fetch may stop at: the stock read, the loans behind its lent chests, the stop each step plans, and the grants read now (for the note of what is left). */
@@ -114,17 +132,16 @@ function toldOnly(shared: WarehouseNote, stock: readonly HeldStock[], names: rea
  */
 async function lookInWarehouse(context: SkillContext, shared: WarehouseNote, dimension: string): Promise<SkillResult | null> {
   const why = "Look in the village warehouse for what I need.";
-  const taken = (error: string | null): SkillResult => ({ status: "failed", detail: `${error ?? "cancelled"} (the body was taken: a reflex or an event cut it short; send get_items again when it is over)` });
   const walk = await context.body.act("navigate", navigateInput(shared.door, GO_TO_RANGE), why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  if (walk.status === "cancelled") return taken(walk.error);
+  if (walk.status === "cancelled") return bodyTakenFetch(walk.error);
   if (walk.status !== "succeeded") return null;
   const chests = await warehouseChests(context.runtime, shared);
   let seen = chests.length === 0;
   for (const { x, y, z } of chests) {
     const opened = await context.body.act("use_container", { operation: "inspect", x, y, z }, why, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
-    if (opened.status === "cancelled") return taken(opened.error);
+    if (opened.status === "cancelled") return bodyTakenFetch(opened.error);
     seen ||= opened.status === "succeeded";
   }
   // With no chest opened it saw nothing: the stock it was told stays.
