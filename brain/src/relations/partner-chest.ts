@@ -47,13 +47,19 @@ export interface ChestOfPartner {
 /** How long the put grant of a left side lasts when its end is lost with the runtime: it is ended as the deposit ends. */
 const PUT_GRANT_MINUTES = 10;
 
+/** Writes the put grant; one not written is logged with why. It stops nothing: a chest that needs none takes the deposit, a claimed one refuses it. */
+async function writePutGrant(runtime: Pick<BotRuntime, "chestAccess">, partner: string, items: readonly ItemCount[], log: DepositBounds["log"]): Promise<void> {
+  const refused = await runtime.chestAccess({ operation: "grant", kind: "put", owner: partner, items, minutes: PUT_GRANT_MINUTES })
+    .then(({ status, error }) => (status === "succeeded" ? null : error ?? status), (error: unknown) => String(error));
+  if (refused !== null) log?.(`trade: no leave to put ${sideText(items)} in ${partner}'s chest is written, so ${partner}'s chest may refuse my side: ${refused}`);
+}
+
 /**
  * Runs `deposit` under the put grant of `partner`: naming the chest was its yes to exactly these items in it, which the
  * runtime's owner gate asks for in a claimed house. The grant ends with the deposit, however that ended.
  */
-async function underPutGrant<T>(runtime: Pick<BotRuntime, "chestAccess">, partner: string, items: readonly ItemCount[], deposit: () => Promise<T>): Promise<T> {
-  // A grant not written stops nothing: a chest that needs none takes the deposit, a claimed one refuses it.
-  await runtime.chestAccess({ operation: "grant", kind: "put", owner: partner, items, minutes: PUT_GRANT_MINUTES }).catch(() => undefined);
+async function underPutGrant<T>(runtime: Pick<BotRuntime, "chestAccess">, partner: string, items: readonly ItemCount[], log: DepositBounds["log"], deposit: () => Promise<T>): Promise<T> {
+  await writePutGrant(runtime, partner, items, log);
   try {
     return await deposit();
   } finally {
@@ -73,6 +79,7 @@ export interface DepositBounds {
   readonly credit?: TakenCredit;
   /** Aborted when the trade ends, which cuts the deposit. */
   readonly closed?: AbortSignal;
+  readonly log?: (line: string) => void;
 }
 
 /**
@@ -80,7 +87,7 @@ export interface DepositBounds {
  * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in is read from the bag
  * and credited; a rest leaves the give failed and due.
  */
-export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed }: DepositBounds): Promise<ChestResult | "in_view" | null> {
+export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed, log }: DepositBounds): Promise<ChestResult | "in_view" | null> {
   const before = await context.runtime.status();
   if ((findPlayer(before, partner)?.position ?? null) !== null) return "in_view";
   const at = await chest.find(before) ?? known;
@@ -90,7 +97,7 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   if (over()) return { status: "failed", detail: "the trade is over: nothing given" };
   if (at === null) return null;
   const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
-  const outcome = await underPutGrant(context.runtime, partner, items, () => context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) }));
+  const outcome = await underPutGrant(context.runtime, partner, items, log, () =>context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) }));
   const { inventory } = await context.runtime.status();
   const left = items.map(({ item, count }) => ({ item, count: Math.min(count, carriedOf(before.inventory, item) - carriedOf(inventory, item)) })).filter(({ count }) => count > 0);
   // Counted even when the step was stopped after the deposit: the items are in their chest.

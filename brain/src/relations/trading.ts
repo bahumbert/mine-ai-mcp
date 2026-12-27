@@ -160,6 +160,19 @@ export class TradeAsks {
   private fastFailures: number[] = [];
   private pausedUntil = -Infinity;
 
+  /** `voteHold`: the fact of a village vote that holds a partner's answer (collaboration S4), or null. */
+  constructor(private readonly voteHold: (partner: string) => string | null = () => null) {}
+
+  /** The fact of the vote that holds that partner's answer now, or null. */
+  heldBy(partner: string): string | null {
+    return this.voteHold(partner);
+  }
+
+  /** That partner is not one to ask for these now: a vote holds its answer (noted against nobody), or it refused every one of them lately. */
+  leftOut(partner: string, items: readonly string[], now: number): boolean {
+    return this.heldBy(partner) !== null || this.refused.isRefused(partner, items, now);
+  }
+
   /**
    * An own objective failed: the items it was out to get, with the count each wanted to carry (`wanted`: item -> count),
    * that the bot carries fewer of, are what it could trade for; a different need ends the pause.
@@ -255,7 +268,7 @@ export function heardNeeds(relations: readonly Relation[], inventory: Inventory,
   return relations
     .filter((record) => wanted === undefined || wanted.includes(record.partner.toLowerCase()))
     .flatMap((record) => record.saidNeeds
-      .filter((said) => clocks.wallNow - said.at <= forgetMinutes * MINUTE_MS && carriedOf(free, said.item) >= 1 && !metSince(record, said) && only.asks?.refused.isRefused(record.partner, [said.item], clocks.now) !== true)
+      .filter((said) => clocks.wallNow - said.at <= forgetMinutes * MINUTE_MS && carriedOf(free, said.item) >= 1 && !metSince(record, said) && only.asks?.leftOut(record.partner, [said.item], clocks.now) !== true)
       .map((said) => ({ partner: record.partner, item: said.item, carried: carriedOf(inventory, said.item), saidAt: said.at })))
     .sort((a, b) => b.saidAt - a.saidAt);
 }
@@ -296,9 +309,9 @@ export function partnersInReach(partners: readonly string[], snapshot: BotSnapsh
   });
 }
 
-/** The partners that did not refuse any trade lately. */
+/** The partners that can be asked: no vote holds their answer and they did not refuse any trade lately. */
 export function tradingPartners(partners: readonly string[], asks: TradeAsks, now: number): string[] {
-  return partners.filter((partner) => !asks.refused.refusedAnything(partner, now));
+  return partners.filter((partner) => asks.heldBy(partner) === null && !asks.refused.refusedAnything(partner, now));
 }
 
 /**
@@ -313,7 +326,7 @@ export function withoutRefusedTrading(available: readonly Activity[], partners: 
 
 /** The goal tier's trade-needs fact: what is needed, the partners not yet refused for it, and what can be offered (not the house's `bill`). */
 export function tradeNeedsFacts(needs: readonly string[], partners: readonly string[], asks: TradeAsks, inventory: Inventory, now: number, bill: readonly string[] = [], owed: readonly OwedItem[] = []): { items: string[]; partners: string[]; offer: ItemCount[] } {
-  return { items: [...needs], partners: partners.filter((partner) => !asks.refused.isRefused(partner, needs, now)), offer: offerFor(inventory, needs, bill, owed) };
+  return { items: [...needs], partners: partners.filter((partner) => !asks.leftOut(partner, needs, now)), offer: offerFor(inventory, needs, bill, owed) };
 }
 
 const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -334,7 +347,7 @@ export interface TradeReach {
  */
 function offerPlan(objective: string, partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, { inReach, heard, bill = [], owed = [] }: TradeReach): { readonly want: never[]; readonly partner: string; readonly offer: string[] } | { readonly failed: string } | null {
   const asked = wantedItems(objective, []);
-  const offers = heard.filter((need) => carriedOf(givable(snapshot.inventory, owed), need.item) >= 1 && !asks.refused.isRefused(need.partner, [need.item], now) && (!bill.includes(need.item) || asked.includes(need.item)));
+  const offers = heard.filter((need) => carriedOf(givable(snapshot.inventory, owed), need.item) >= 1 && !asks.leftOut(need.partner, [need.item], now) && (!bill.includes(need.item) || asked.includes(need.item)));
   const named = partners.find((partner) => namesWord(objective, partner));
   const pick = named === undefined ? offers.find((need) => inReach.some((partner) => sameName(partner, need.partner))) : offers.find((need) => sameName(need.partner, named));
   if (pick === undefined) return null;
@@ -388,9 +401,11 @@ export function tradePlan(objective: string, needs: readonly string[], partners:
   const tooFar = partners.find((partner) => namesWord(objective, partner) && !inReach.includes(partner));
   if (tooFar !== undefined) return { failed: `${tooFar} is too far away to trade with` };
   if (partners.length > 0 && inReach.length === 0) return { failed: `no one within reach to trade ${want.join(", ")} with` };
-  const eligible = inReach.filter((partner) => !asks.refused.isRefused(partner, want, now));
+  const eligible = inReach.filter((partner) => !asks.leftOut(partner, want, now));
   const partner = eligible.length === 0 ? null : pickPartner(objective, eligible, snapshot);
-  return partner === null ? { failed: `no one to trade ${want.join(", ")} with` } : { want, partner };
+  if (partner !== null) return { want, partner };
+  const held = inReach.map((name) => asks.heldBy(name)).find((fact) => fact !== null);
+  return { failed: `no one to trade ${want.join(", ")} with${held === undefined ? "" : `: ${held}`}` };
 }
 
 /** {@link TradeReach} with what it wants once its house's materials are counted (`Needs.wanted`), and who is a bot of this brain. */

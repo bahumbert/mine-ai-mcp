@@ -378,8 +378,8 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   if ("failed" in plan) {
     const carried = carriedNames(work.objective.text, open, snapshot.inventory);
     if (carried.length > 0) return endCarried(host, work, carried, `already carry ${carried.join(", ")}`);
-    // It failed before any ask: after two in a row trading is not drawn for a while.
-    host.asks.failedFast(monotonicNow());
+    // It failed before any ask: after two in a row trading is not drawn for a while. A vote over a partner's answer is no such failure.
+    if (!inReach.some((name) => host.asks.heldBy(name) !== null)) host.asks.failedFast(monotonicNow());
     return host.finish(work, "failed", plan.failed);
   }
   const { want, partner, offer } = plan;
@@ -475,7 +475,7 @@ function othersToAsk(host: TradeWorkHost, snapshot: BotSnapshot, partner: string
   if (host.options.tradeBoard === undefined || want.length === 0 || !isBot(host)(partner)) return false;
   if (host.asks.toAnyone.has(want, monotonicNow()) || !tradingOpen(host, snapshot)) return false;
   return acquaintancesOnline(host.relations!.book.records(), snapshot, isBot(host))
-    .some((record) => record.partner.toLowerCase() !== partner.toLowerCase() && !host.asks.refused.isRefused(record.partner, want, monotonicNow()));
+    .some((record) => record.partner.toLowerCase() !== partner.toLowerCase() && !host.asks.leftOut(record.partner, want, monotonicNow()));
 }
 
 /**

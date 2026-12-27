@@ -8,6 +8,7 @@ import { TradeBoard } from "../relations/board.ts";
 import { chest, known, playChests } from "../skills/chest-fixtures.test.ts";
 import { VillageBoard } from "../village/board.ts";
 import { homeAt, plotRow } from "../village/village-fixtures.test.ts";
+import type { FakeRuntime } from "../testing.ts";
 import { clockUntil, onClock, say } from "./agent-fixtures.test.ts";
 import { ACCEPT_THEO, heldTrade, MIN, moodyAgent, PREFS, THEO_OFFER, tradingRuntime } from "./trade-fixtures.test.ts";
 
@@ -15,6 +16,16 @@ const OLD = { x: 0, y: 64, z: 0 };
 const NEW = { x: 40, y: 64, z: 0 };
 const OLD_CHEST = { x: 2, y: 64, z: -2 };
 const ORDER = { spoken_to: ["Ayla"], asks: "", language: "English", say: "On my way.", route: "act", request: "carry your things from your old house to your new home", work: "building" };
+
+/** As in game, `use_container` walks to its chest: a call on the old one leaves the bot beside it, and beside Theo when he stands there. */
+function standsAtOldChest(runtime: FakeRuntime): void {
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = (tool, input) => {
+    const { x, z } = input as { x?: unknown; z?: unknown };
+    if (tool === "use_container" && x === OLD_CHEST.x && z === OLD_CHEST.z) runtime.snapshot = { ...runtime.snapshot, position: { x: OLD_CHEST.x + 0.5, y: OLD_CHEST.y, z: OLD_CHEST.z + 1.5 } };
+    return submit(tool, input);
+  };
+}
 
 /** Ayla moved house, its old chest holding 5 iron_ingot, with Theo, `theoX` along, owing it 5 iron_ingot; a board for needs. */
 async function movedAyla(clock: FakeClock, t: Parameters<typeof moodyAgent>[0], theoX: number) {
@@ -29,6 +40,7 @@ async function movedAyla(clock: FakeClock, t: Parameters<typeof moodyAgent>[0], 
   const chests = [chest(OLD_CHEST, { iron_ingot: 5 }), chest({ x: 39, y: 64, z: -1 })];
   runtime.containers = chests.map((one) => ({ ...known(one), placedBy: "Ayla" }));
   playChests(runtime, chests);
+  standsAtOldChest(runtime);
   runtime.notes.push(
     memoryNote({ kind: "home", home: { ...homeAt(NEW), dimension: runtime.snapshot.dimension, moved: true } }),
     memoryNote({ kind: "haul", oldDoor: OLD, carried: [], released: { doors: [], centres: [] } }),

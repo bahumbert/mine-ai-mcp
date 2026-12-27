@@ -61,8 +61,10 @@ async function runErrand(relations: AgentRelations, work: Work, errand: TradeErr
     if (id !== null) work.proposedAt = relations.trades.openWith(partner)?.createdAt ?? null;
   };
   const result = await tradeRoutine({ ...deps, newTalk: true, openWaitMs: OPENING_WAIT_MS, opened });
-  const unanswered = result.status === "failed" || (result.status === "done" && result.voteWait === true);
-  return unanswered ? answerAfterTalk(deps, result) : result;
+  if (result.status === "failed") return answerAfterTalk(deps, result);
+  // A silence a village vote explains leaves the order unmet: its giver is told the fact, never "done".
+  if (result.status === "done" && result.voteWait === true) return answerAfterTalk(deps, { status: "failed", detail: result.detail });
+  return result;
 }
 
 /** Why the ordered terms cannot be proposed, else null. One trade at a time with a partner: one already agreed is given a while to be handed over. */

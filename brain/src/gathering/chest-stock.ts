@@ -22,6 +22,8 @@ export interface HeldStock {
   readonly count: number;
   readonly distance: number;
   readonly owner?: string;
+  /** When the chest was last seen (ISO wall time), on rows of the bot's own chests. */
+  readonly observedAt?: string;
 }
 
 /**

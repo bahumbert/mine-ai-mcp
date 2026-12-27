@@ -7,7 +7,7 @@ import { shownAt, type PromptPart } from "../prompt-budget.ts";
 import type { BotRuntime } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import type { ChestOffer } from "./chest-asks.ts";
-import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan } from "./chest-board.ts";
+import { leftToTake, refusalWhy, type ChestAsk, type ChestBoard, type ChestLoan } from "./chest-board.ts";
 import type { ItemCount } from "./types.ts";
 
 const MINUTE_MS = 60_000;
@@ -110,7 +110,7 @@ function askLine({ self, board, now, grantMinutes, isOnline }: ChestLinesDeps, a
   const what = itemsText(ask.items);
   if (state === "waiting") return `you asked ${name} for ${what}: no answer yet`;
   if (state === null || state === "lent" || now() - ask.postedAt >= grantMinutes * MINUTE_MS) return undefined;
-  if (state === "refused") return `${name} refused to lend you ${what}`;
+  if (state === "refused") return `${name} refused to lend you ${what}${refusalWhy(ask)}`;
   if (state === "left") return isOnline(ask.owner) ? undefined : `${name} left the game: your ask for ${what} is over`;
   if (neverRead(ask)) return `${name} had not read your ask for ${what} in time`;
   return `${name} did not answer your ask for ${what}${ask.late === "yes" ? "; their yes came too late: nothing is lent" : ""}`;

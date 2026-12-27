@@ -132,7 +132,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
  * goes on from here: an accept the village code does not agree is said as nothing.
  */
 async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string): Promise<ChatDecision> {
-  const { decision: read, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const { decision: read, snapshot, checked, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
   const { log } = host.options;
   await host.relations?.answered(read, speaker);
   // The chat call was told the roll turned the speaker down, but a reply read some other way (held, left alone) was never sent back for its yes.
@@ -142,7 +142,8 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   if (errand !== null) takeErrand(host, errand);
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
   if (castShownVote(host.help, answered.vote, seenVoteId, speaker, log)) await host.village?.atStatus(snapshot);
-  if (answered.lend !== undefined) host.relations?.chests?.answer(speaker, answered.lend, chestAsk);
+  // A yes is counted again on the world after the model call: a deal made meanwhile keeps its goods.
+  if (answered.lend !== undefined) host.relations?.chests?.answer(speaker, answered.lend, chestAsk, checked ?? snapshot);
   return answered;
 }
 

@@ -78,7 +78,7 @@ export class TradeController implements BoardPeer {
 
   constructor(private readonly deps: TradeControllerDeps) {
     this.gives = new GiveBook(deps.now, deps.wallNow, deps.settings.payBackMinutes * MINUTE_MS);
-    this.holdings = new DealHoldings({ deps, creditedTo: (partner) => creditedTo(this.host, partner, this.openWith(partner)), heldWindow: () => this.heldWindow() });
+    this.holdings = new DealHoldings({ deps, creditedTo: (partner) => creditedTo(this.host, partner, this.openWith(partner)), leftOf: (trade) => this.gives.leftOf(trade), heldWindow: () => this.heldWindow() });
     this.queue = new HandoffQueue(this.gives, deps.now, (h) => this.gifts.handOut(h));
     this.pauses = new PayBackPauses(deps.now, deps.wallNow);
     this.leftForMe = new LeftForMe({ now: deps.now, triedForMs: deps.settings.payBackMinutes * MINUTE_MS, take: deps.takeHandoff, log: deps.log });

@@ -111,7 +111,7 @@ test("refuses a grant outside its bounds, a duplicate item and a field of anothe
     { ...take, minutes: 61 },
     { ...take, kind: "give" },
     { ...take, kind: "put", items: [0, 1, 2, 3, 4].map((n) => ({ item_name: `item${n}`, count: 1 })) },
-    { ...take, kind: "put", items: [{ item_name: "cobblestone", count: 65 }] },
+    { ...take, kind: "put", items: [{ item_name: "cobblestone", count: 257 }] },
     { ...take, owner: undefined },
     { ...take, owner: "  " },
     { ...take, owner: "a".repeat(65) },
@@ -123,8 +123,9 @@ test("refuses a grant outside its bounds, a duplicate item and a field of anothe
   const edges: Record<string, unknown>[] = [
     { ...take, items: [{ item_name: "cobblestone", count: 64 }, { item_name: "stone", count: 1 }], minutes: 60 },
     { ...take, minutes: 1, owner: "a".repeat(64) },
-    // A put grant is one side of a trade: up to 4 entries of up to 64 each.
+    // A put grant is one side of a trade: up to 4 entries of up to 64 each, those of one item summed.
     { ...take, kind: "put", items: [{ item_name: "cobblestone", count: 64 }, ...[1, 2, 3].map((n) => ({ item_name: `item${n}`, count: 1 }))] },
+    { ...take, kind: "put", items: [{ item_name: "cobblestone", count: 256 }] },
     { operation: "revoke", owner: "Theo", kind: "put" },
   ];
   for (const input of edges) assert.doesNotThrow(() => parseChestAccessRequest(input), `accepted: ${JSON.stringify(input)}`);
@@ -165,6 +166,16 @@ test("grant: the owner's take is open to the asker until its minutes end, counte
     { owner: "theo", operation: "take", itemName: "cobblestone", remaining: 3 },
   ]);
   assert.equal((await openGrants(data, "StorageBot", NOW + 10 * 60_000)).length, 0, "closed at its end time");
+});
+
+test("grant: a put at its fullest, one item filling a whole trade side, is one row of 256", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const action = createChestAccessAction(world(), data, { wallNow: () => new Date(NOW) });
+
+  const result = await action.execute(action.parse({ operation: "grant", owner: "Theo", kind: "put", items: [{ item_name: "cobblestone", count: 256 }], minutes: 10 }), {});
+
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual((await openGrants(data, "StorageBot", NOW)).map(({ operation, itemName, remaining }) => [operation, itemName, remaining]), [["put", "cobblestone", 256]]);
 });
 
 test("revoke: ends the grants of that owner only", async (t) => {

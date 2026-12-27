@@ -14,6 +14,8 @@ export interface HoldingsHost {
   readonly deps: Pick<TradeControllerDeps, "book" | "board" | "lentOut">;
   /** What of my side the partner already took outside a hand-off, per item. */
   creditedTo(partner: string): ReadonlyMap<string, number>;
+  /** What of my side of a trade is still to give. */
+  readonly leftOf: NonNullable<HoldsInput["leftOf"]>;
   /** How long a payment held for an ended trade counts, as of now. */
   heldWindow(): HeldWindow;
 }
@@ -43,7 +45,7 @@ export class DealHoldings {
     const trades = this.host.deps.book.trades();
     // Players' gifts still to come count in no one's open trades (`AwaitedGifts.cap` bounds them).
     const counted = trades.filter((t) => !isAwaitedGift(t, (name) => board?.isLocal(name) === true));
-    return { speaker, snapshot: { inventory }, trades: counted, givenOutside: this.host.creditedTo(speaker), held: heldOwed(trades, this.host.heldWindow()), offered: offeredToPlayers(board, trades, speaker), stored, lent: lentOut?.(stored) ?? [] };
+    return { speaker, snapshot: { inventory }, trades: counted, givenOutside: this.host.creditedTo(speaker), held: heldOwed(trades, this.host.heldWindow()), offered: offeredToPlayers(board, trades, speaker), stored, lent: lentOut?.(stored) ?? [], leftOf: this.host.leftOf };
   }
 
   /** What the decision check counts as mine, per item, for an offer of the speaker: the offer line shows it (`offerLine`), so both read one count. */

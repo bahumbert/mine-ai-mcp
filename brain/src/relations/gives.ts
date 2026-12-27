@@ -1,4 +1,5 @@
 // The give half of a trade controller's memory: what of my side the partner took, how a give went, when it may be taken again.
+import { perItem } from "./items.ts";
 import { isOpen } from "./trade.ts";
 import type { GiveProgress, ItemCount, Trade } from "./types.ts";
 
@@ -23,7 +24,7 @@ export class GiveBook {
 
   /** Adds items the partner took to what is credited for the trade, capped at the side. */
   credit(trade: Trade, item: string, count: number): void {
-    const wanted = trade.give.find((g) => g.item === item)?.count ?? 0;
+    const wanted = perItem(trade.give).find((g) => g.item === item)?.count ?? 0;
     const given = this.outside.get(trade.id) ?? new Map<string, number>();
     given.set(item, Math.min(wanted, (given.get(item) ?? 0) + Math.max(0, count)));
     this.outside.set(trade.id, given);
@@ -32,11 +33,11 @@ export class GiveBook {
   /** The credit of a trade whose side is given whole is no longer needed. */
   clearCredit(tradeId: string): void { this.outside.delete(tradeId); }
 
-  /** What of my side is still to give for a trade: null when it is not open or my side was given. */
+  /** What of my side is still to give for a trade, one entry an item: null when it is not open or my side was given. */
   leftOf(t: Trade): ItemCount[] | null {
     if (!isOpen(t) || t.gaveAt !== null) return null;
     const given = this.outside.get(t.id);
-    return t.give.map((g) => ({ item: g.item, count: g.count - (given?.get(g.item) ?? 0) })).filter((g) => g.count > 0);
+    return perItem(t.give).map((g) => ({ item: g.item, count: g.count - (given?.get(g.item) ?? 0) })).filter((g) => g.count > 0);
   }
 
   /** The give was handed to the agent. */

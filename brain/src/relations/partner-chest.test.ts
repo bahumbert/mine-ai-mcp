@@ -45,12 +45,13 @@ function character(name: string, partner: string, board: TradeBoard, bag: ItemCo
 }
 
 /** Finn agreed to give 8 bread first for Ayla's 4 logs, then she walked `aylaAt` away, out of sight; `chests` are hers. */
-async function walkedOff(chests: Chest[], o: { readonly aylaAt?: Position; readonly keeps?: number } = {}) {
+async function walkedOff(chests: Chest[], o: { readonly aylaAt?: Position; readonly keeps?: number; readonly give?: ItemCount[] } = {}) {
   const board = new TradeBoard();
   const finn = character("Finn", "Ayla", board, bread, o.keeps === undefined ? {} : { keeps: o.keeps });
   const ayla = character("Ayla", "Finn", board, logs);
-  await finn.relations.trades.onDecision({ action: "propose", give: bread, get: logs, first: "me" }, "Ayla", finn.runtime.snapshot);
-  await ayla.relations.trades.onDecision({ action: "accept", give: logs, get: bread, first: "them" }, "Finn", ayla.runtime.snapshot);
+  const side = o.give ?? bread;
+  await finn.relations.trades.onDecision({ action: "propose", give: side, get: logs, first: "me" }, "Ayla", finn.runtime.snapshot);
+  await ayla.relations.trades.onDecision({ action: "accept", give: logs, get: side, first: "them" }, "Finn", ayla.runtime.snapshot);
   await finn.relations.trades.settled();
   finn.setPartner(null);
   ayla.setPartner(null);
@@ -113,6 +114,25 @@ test("the partner naming its chest is its yes: the giver holds a grant to put ex
     await run();
     if (!refused) assert.deepEqual(during, [granted]);
     assert.deepEqual(finn.runtime.chestAccesses, [granted, ended], `refused: ${refused}`);
+  }
+});
+
+test("a side that names an item twice is one entry of the grant, which names each item once", async () => {
+  const { finn, run } = await walkedOff([chestAt(60)], { give: [{ item: "bread", count: 5 }, { item: "bread", count: 3 }] });
+  const end = await run();
+  assert.equal(end.outcome, "done", end.detail);
+  assert.deepEqual(finn.runtime.chestAccesses[0], { operation: "grant", kind: "put", owner: "Ayla", items: bread, minutes: 10 });
+  assert.deepEqual(finn.calls("use_container"), [{ operation: "deposit", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
+});
+
+test("a put grant the runtime refuses, or cannot be asked for, is said in the log with why", async () => {
+  for (const fault of ["refused", "thrown"] as const) {
+    const { finn, run } = await walkedOff([chestAt(60)]);
+    if (fault === "refused") finn.runtime.chestAccessRefusal = "items: each item is named once";
+    else finn.runtime.chestAccessFails.push("the bot database is locked");
+    await run();
+    const why = fault === "refused" ? "items: each item is named once" : "the bot database is locked";
+    assert.ok(finn.lines.some((line) => line.includes("Ayla's chest may refuse my side") && line.includes(why)), `${fault}: ${finn.lines.join("\n")}`);
   }
 });
 

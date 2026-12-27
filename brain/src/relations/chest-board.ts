@@ -10,6 +10,17 @@ import { monotonicNow } from "../monotonic-clock.ts";
 export interface ChestPlace extends Position {
   readonly blockName: string;
   readonly items: readonly ItemCount[];
+  /** When the owner last saw the chest (ISO wall time); absent for one never seen. */
+  readonly observedAt?: string;
+}
+
+/** What a take out of a lent chest gave: gone from it, also while the owner's record still shows it. */
+export interface LentTaking extends Position {
+  readonly item: string;
+  readonly count: number;
+  readonly borrower: string;
+  /** When the chest was seen after the take (ISO wall time): a record of the chest as new as this counts it. */
+  readonly at: string;
 }
 
 /** The owner's answer: yes lends the chest at the places it names, no refuses. */
@@ -18,7 +29,11 @@ export type ChestAnswer = {
   readonly places: readonly ChestPlace[];
   /** What the yes lends where that is less than asked: the rest is owed elsewhere. Absent: all that was asked. */
   readonly items?: readonly ItemCount[];
-} | { readonly lend: "no" };
+} | {
+  readonly lend: "no";
+  /** Set when the owner's yes came with nothing left to lend: what the asker is told. */
+  readonly why?: string;
+};
 
 /** An ask of `asker` to `owner` for items out of the owner's chest, with what the asker said to the owner. */
 export interface ChestAsk {
@@ -49,6 +64,9 @@ export interface ChestLoan {
   /** What the asker's takes gave of it, per item. */
   readonly taken: Map<string, number>;
 }
+
+/** What a refusal of `ask` adds for the asker: why the owner's yes lent nothing, when it was one. */
+export const refusalWhy = ({ answer }: ChestAsk): string => (answer?.lend === "no" && answer.why !== undefined ? `: ${answer.why}` : "");
 
 /** What `loan` has not given yet: the lent counts less what its takes gave; an item all taken is left out. */
 export function leftToTake({ items, taken }: ChestLoan): readonly ItemCount[] {
@@ -89,6 +107,8 @@ export class ChestBoard {
   private readonly reports = new Map<string, ChestReport[]>();
   /** Per asker: the asks whose loan has given something and whose owner the asker has not scored yet. */
   private readonly helped = new Map<string, ChestAsk[]>();
+  /** Per owner: what borrowers took out of its chests. Kept when a bot leaves: what is gone stays gone. */
+  private readonly takings = new Map<string, LentTaking[]>();
 
   constructor(private readonly settings: { readonly requestAnswerMinutes: number }) {}
 
@@ -207,13 +227,19 @@ export class ChestBoard {
     if (this.asks.get(at) === loan.ask) this.asks.delete(at);
   }
 
+  /** What borrowers took out of `owner`'s chests. */
+  takenFrom(owner: string): readonly LentTaking[] {
+    return this.takings.get(owner.toLowerCase()) ?? [];
+  }
+
   /**
    * A take of `loan` gave `gave`: counted on the loan, one stopped, ended or replaced meanwhile too. The loan's first gain
-   * queues it for its asker to score the help.
+   * queues it for its asker to score the help. `from`: the chest it came out of and when it was seen after.
    */
-  took(loan: ChestLoan, gave: readonly ItemCount[]): void {
+  took(loan: ChestLoan, gave: readonly ItemCount[], from?: { readonly position: Position; readonly at: string }): void {
     const first = loan.taken.size === 0;
     for (const { item, count } of gave) if (count > 0) loan.taken.set(item, (loan.taken.get(item) ?? 0) + count);
+    if (from !== undefined) this.noteTaking(loan.ask, gave, from);
     if (!first || loan.taken.size === 0) return;
     const asker = loan.ask.asker.toLowerCase();
     this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
@@ -234,6 +260,13 @@ export class ChestBoard {
   /** The sightings kept for `owner`, oldest first; each is handed once. */
   takeReports(owner: string): readonly ChestReport[] {
     return drain(this.reports, owner.toLowerCase());
+  }
+
+  private noteTaking(ask: ChestAsk, gave: readonly ItemCount[], { position, at }: { readonly position: Position; readonly at: string }): void {
+    const owner = ask.owner.toLowerCase();
+    const { x, y, z } = position;
+    const taken = gave.filter(({ count }) => count > 0).map(({ item, count }) => ({ x, y, z, item, count, borrower: ask.asker, at }));
+    this.takings.set(owner, [...(this.takings.get(owner) ?? []), ...taken]);
   }
 
   /** Whether the ask's yes lends nothing any more: its loan was taken back, or ended. */

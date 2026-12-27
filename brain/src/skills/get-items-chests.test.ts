@@ -637,6 +637,8 @@ test("a granted withdraw hands the owner what the chest held and counts what it 
   assert.deepEqual(left(), [{ item: "bread", count: 5 }]);
   assert.deepEqual(board.takeHelped("Tester").map((ask) => ask.owner), ["Ayla"]);
   assert.ok(runtime.queries.includes(seenChestSql("Tester", { x: 100, y: 64, z: 0 }, runtime.snapshot.dimension)!), "the row read is this bot's own of that cell");
+  // Gone from the lender's chest as of the time it was seen: the record that report writes counts it.
+  assert.deepEqual(board.takenFrom("Ayla"), [{ x: 100, y: 64, z: 0, item: "bread", count: 3, borrower: "Tester", at: "2026-12-25T10:00:00.000Z" }]);
 });
 
 test("a withdraw from the bot's own chest hands no report and counts nothing on a loan", async () => {
@@ -731,10 +733,14 @@ test("a chest row that cannot be read, or is not there, leaves the take counted 
     const { runtime, board, step, left } = borrower();
     const query = runtime.queryBotData;
     runtime.queryBotData = async (sql) => sql.includes("FROM observed_containers WHERE") ? read() : query(sql);
+    const before = new Date().toISOString();
     const result = await step(3);
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.deepEqual(board.takeReports("Ayla"), []);
     assert.deepEqual(left(), [{ item: "bread", count: 5 }]);
+    // With no sight of the chest after, the taking is dated now: only a later look of the lender's counts it.
+    const [taken] = board.takenFrom("Ayla");
+    assert.ok(taken !== undefined && taken.count === 3 && taken.at >= before, JSON.stringify(taken));
   }
 });
 

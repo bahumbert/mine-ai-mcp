@@ -33,9 +33,9 @@ export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers" |
   if (read === null) return null;
   const known = await withoutWarehouseChests(areas, read, dimension).catch(() => null);
   if (known === null) return null;
-  const rows = known.flatMap(({ x, y, z, blockName, items = [] }) => {
+  const rows = known.flatMap(({ x, y, z, blockName, items = [], observedAt }) => {
     const distance = Math.hypot(x - position.x, z - position.z);
-    return items.filter(({ count }) => count > 0).map(({ item, count }): HeldStock => ({ x, y, z, blockName, item, count, distance }));
+    return items.filter(({ count }) => count > 0).map(({ item, count }): HeldStock => ({ x, y, z, blockName, item, count, distance, ...(observedAt !== undefined && { observedAt }) }));
   });
   return { near: rows.filter((row) => row.distance <= TRADE_CHEST_REACH), far: rows.filter((row) => row.distance > TRADE_CHEST_REACH) };
 }

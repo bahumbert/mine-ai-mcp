@@ -95,6 +95,47 @@ test("a trading objective that ends refused is not asked again: the next goal ca
   assert.doesNotMatch(situation, /feel most like.*trading|trade for iron_ingot/u);
 }));
 
+/** An agent after a failed iron objective whose talks say a village vote holds Theo's answer while `vote.open`. */
+async function underTheosVote(clock: Parameters<Parameters<typeof onClock>[0]>[0], t: Parameters<typeof failedIronObjective>[0], vote: { open: boolean }) {
+  const built = await failedIronObjective(t);
+  built.runtime.notes.push(...acquaintanceNotes("Theo"));
+  const { talks, asks } = built.agent as unknown as { talks: ConversationController; asks: TradeAsks };
+  talks.silentByVote = (partner) => (partner === "Theo" && vote.open ? "Theo has not answered yet" : null);
+  return { ...built, asks, goalSaid: (call: number) => built.planner.requests[call]?.[1]?.content ?? "" };
+}
+
+test("a partner whose answer a village vote holds is offered to no goal call while the vote is open, and is offered again once it is over", onClock(async (clock, t) => {
+  const vote = { open: true };
+  const { planner, goalSaid } = await underTheosVote(clock, t, vote);
+  planner.reply({ objective: "gather wood" }, { objective: "gather stone" });
+  await clockUntil(clock, () => planner.requests.length >= 2);
+  assert.doesNotMatch(goalSaid(1), /ask Theo|feel most like[^.]*trading/u);
+
+  vote.open = false;
+  await clockUntil(clock, () => planner.requests.length >= 3);
+  assert.match(goalSaid(2), /ask Theo \(/u);
+}));
+
+test("a vote that opens while the goal is picked: the ask fails naming it, Theo is asked nothing, and it counts neither against Theo nor towards a trading pause", onClock(async (clock, t) => {
+  const vote = { open: false };
+  const { events, chat, planner, asks, goalSaid } = await underTheosVote(clock, t, vote);
+  await clockUntil(clock, () => planner.requests.length >= 1);
+  const release = planner.hold();
+  planner.reply({ objective: "ask Theo for iron", for: "trading" }, { objective: "gather wood" });
+  await clockUntil(clock, () => planner.requests.length >= 2);
+  assert.match(goalSaid(1), /ask Theo \(/u);
+  asks.failedFast(monotonicNow());
+  vote.open = true;
+  release();
+
+  await clockUntil(clock, () => planner.requests.length >= 3);
+
+  assert.deepEqual(tradeFinished(events), ["failed: no one to trade iron_ingot with: Theo has not answered yet"]);
+  assert.equal(chat.requests.length, 0);
+  assert.equal(asks.paused(monotonicNow()), false, "one fast failure stood already: this one would have paused trading");
+  assert.equal(asks.refused.refusedAnything("Theo", monotonicNow()), false);
+}));
+
 test("F7: a trading objective naming only carried items asks Theo for the need instead of failing 'already carry'", onClock(async (clock, t) => {
   const { events, agent, action, planner, chat } = await failedIronObjective(t);
   planner.reply({ objective: "ask Theo to trade me 1 bread for some of my bread", for: "trading" });

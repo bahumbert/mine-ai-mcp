@@ -655,6 +655,19 @@ for (const [whose, village, expected] of [
   });
 }
 
+test("a vote over before the line is said excuses no silence: the partner that then says nothing did not answer", async () => {
+  const open = { vote: true };
+  const t = setup(false, theoAt(90), { ...OUR_BOT, village: villageVoting(HELD, open) });
+  const release = t.chat.hold();
+  t.chat.reply(OPEN, { gist: "He said nothing." });
+  const running = t.run({ clock: ticking(t) });
+  await until(() => t.chat.requests.length === 1);
+  open.vote = false;
+  release();
+  assert.deepEqual(await running, NO_ANSWER);
+  assert.equal(t.spoken.length, 1, "the line was said, after the vote");
+});
+
 test("a whispered talk the partner keeps alive is ended by the routine at its minutes cap", async () => {
   const t = setup(true, THEO_FAR, { village: villageOffering(true) });
   t.chat.reply(PROPOSE, { gist: "Talked." });

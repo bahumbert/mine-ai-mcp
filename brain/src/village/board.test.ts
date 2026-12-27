@@ -989,6 +989,13 @@ test("a receipt takes at most what is still to come, adds to what was received, 
   assert.deepEqual(b.awaitedBy("Finn").items, new Set(["stone"]));
 });
 
+test("the item an errand hands over is taken though a trade has the taker owe it; another item of the need it owes too is not", () => {
+  const { b } = takenByTheo();
+  const watched = b.awaitedBy("Finn").ids;
+  b.progressNeed("need-1", 4, true, "spruce_log");
+  assert.deepEqual(b.receive("Finn", [...gained("spruce_log", 4), ...gained("stone", 2)], watched, NEAR, () => true), gained("spruce_log", 4));
+});
+
 test("a need not watched at the previous look takes nothing: what was gained before the yes is no delivery", () => {
   const { b } = takenByTheo();
   assert.deepEqual(b.receive("Finn", gained("spruce_log", 20), new Set(), NEAR), []);

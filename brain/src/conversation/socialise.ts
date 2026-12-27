@@ -86,11 +86,12 @@ function beyondTalk(snapshot: BotSnapshot, at: Position | null, talkRange: numbe
 }
 
 /**
- * Says the fact of a village vote that holds `partner`'s answer, kept once seen: it is read before the talk, as it opens
- * and at its end, since a short vote closes before the talk does.
+ * Says the fact of a village vote that holds `partner`'s answer, kept once seen. It is read only from the moment the line
+ * is said (as the talk opens and at its end, since a short vote closes before the talk does): a vote already over then
+ * excuses nothing.
  */
 function voteWatch(talks: ConversationController, partner: string): () => string | null {
-  let seen: string | null = talks.silentByVote(partner);
+  let seen: string | null = null;
   return () => (seen = talks.silentByVote(partner) ?? seen);
 }
 
