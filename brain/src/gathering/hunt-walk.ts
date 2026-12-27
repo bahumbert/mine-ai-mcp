@@ -5,6 +5,7 @@ import type { BotRuntime } from "../runtime-client.ts";
 import { errorCode } from "../runtime-errors.ts";
 import type { FailedGather, GatherResult } from "./gather-materials.ts";
 import { describeWay } from "./fetch-farther.ts";
+import { stalledRequest } from "./gather-action.ts";
 import { canFight, type Knowledge } from "./how-to-get.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 
@@ -215,6 +216,10 @@ function placeKey(mob: string, place: { readonly x: number; readonly z: number }
   return `${mob}:${place.x},${place.z}`;
 }
 
-function isNotLoaded(result: GatherResult | null): boolean {
-  return result?.status === "failed" && errorCode(result.detail) === NOT_LOADED;
+/**
+ * Whether a hunt was refused because its animal is not loaded, which a walk to where it was seen may answer. A hunt that also
+ * stalled (`stalledRequest`) is not: the walk would meet the same fights.
+ */
+export function isNotLoaded(result: { readonly status: string; readonly detail?: string } | null): boolean {
+  return result?.status === "failed" && errorCode(result.detail) === NOT_LOADED && !stalledRequest(result.detail);
 }

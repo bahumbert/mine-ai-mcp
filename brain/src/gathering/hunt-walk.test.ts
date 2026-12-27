@@ -113,6 +113,23 @@ test("a refusal other than not loaded is answered as it is: no place is walked t
   assert.equal(hunts(runtime).length, 1);
 });
 
+for (const [name, send] of [
+  ["a hunt step", (runtime: FakeRuntime) => hunt(runtime, "pig", "porkchop", 1)],
+  ["get_items", (runtime: FakeRuntime) => getItems(runtime, "cooked_porkchop", 2)],
+] as const) {
+  // The pig was gone when the tenth flight ended the hunt: the refusal's code leads, and the stall sentence follows it.
+  const stalled = `${REFUSED} [HOSTILE_CONTACT] evade response for zombie#1 at 2,64,0 (2 blocks). [HOSTILE_STALLED] 10 hostile responses (10 evades) from zombie#1`;
+  test(`${name} whose hunt stalled among fights walks to no other place, though its pig is not loaded`, async () => {
+    const runtime = porkWorld();
+    sightingsAt(runtime, [FAR]);
+    failTimes(runtime, "collect_mob_drop", 1, { error: stalled });
+    const result = await send(runtime);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.deepEqual([walks(runtime), hunts(runtime).length], [[], 1]);
+    assert.match(detailOf(result), /\[HOSTILE_STALLED\]/u);
+  });
+}
+
 test("four places, none with a pig: three walks and at most four hunts; the detail leads with the last walk, then the refusal", async () => {
   const runtime = porkWorld();
   sightingsAt(runtime, [{ x: 40, z: 0 }, { x: 60, z: 0 }, { x: 80, z: 0 }, { x: 100, z: 0 }]);

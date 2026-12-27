@@ -6,8 +6,8 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownHerd } from "../memory.ts";
 import { minutesAgo } from "../minutes-ago.ts";
 import { errorCode, type MobSource } from "../runtime-client.ts";
-import { act, keptWalk } from "./gather-action.ts";
-import { huntFarther, knowledgeScope, type HuntAttempt, type HuntFarther, type HuntScope, type HuntWalkContext } from "./hunt-walk.ts";
+import { act, keptWalk, stalledRequest } from "./gather-action.ts";
+import { huntFarther, isNotLoaded, knowledgeScope, type HuntAttempt, type HuntFarther, type HuntScope, type HuntWalkContext } from "./hunt-walk.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
 import type { SkillContext } from "../skills.ts";
@@ -66,7 +66,7 @@ export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string,
       if (context.signal.aborted) return done.length === hunts.size ? { status: "done", detail: gotAnswer(inOrder(done)) } : { status: "stopped" };
       continue;
     }
-    if (raw.status === "failed" && !attempt.part && errorCode(raw.detail) === NOT_LOADED && holdable(item)) {
+    if (raw.status === "failed" && !attempt.part && isNotLoaded(raw) && holdable(item)) {
       held.push({ index: at, item, mob, count, refusal: raw });
       refusedMobs.set(mob, raw);
       heldMobs.add(mob);
@@ -124,8 +124,6 @@ interface Assessed {
   readonly code: string | null;
   readonly failure: FailedGather;
 }
-
-const NOT_LOADED = "HUNT_TARGET_NOT_LOADED";
 
 /** The items of a round in their order, by `index`. */
 function inOrder<T extends { readonly index: number }>(list: readonly T[]): T[] {
@@ -206,8 +204,9 @@ function huntHeld(context: GatherContext, entry: Held, moved: boolean, purpose: 
   return huntFarther(walk, { mob: entry.mob, drop: entry.item, purpose, scope, refusal: entry.refusal, resend: moved }, () => huntAttempt(context, entry.item, entry.mob, entry.count, purpose));
 }
 
-/** Source refusals can be answered by the model choosing another mob or exploring. */
+/** Source refusals can be answered by the model choosing another mob or exploring; a stalled hunt (`stalledRequest`) is about the fights around it. */
 export function isHuntSourceFailure(detail: string): boolean {
+  if (stalledRequest(detail)) return false;
   const code = errorCode(detail);
   return code === "HUNT_TARGET_NOT_LOADED" || code === "HUNT_NO_SHIELD" || code === "HUNT_OUTMATCHED"
     || code === "HUNT_DROP_NOT_GIVEN" || code === "HUNT_APPROACH_STOPPED";

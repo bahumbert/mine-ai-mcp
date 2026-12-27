@@ -8,7 +8,7 @@ import { carriesFamily } from "../inventory-room.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type Position, type ProtectedArea, type SeenBlock, type SignClaimFact } from "../runtime-client.ts";
 import { boatToMake } from "./boat-wood.ts";
-import { act, blocksBroken, keptWalk } from "./gather-action.ts";
+import { act, blocksBroken, keptWalk, stalledRequest } from "./gather-action.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
 import { craftedFromCrop, nearbyWoods, newKnowledge, RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
 import { FAR_TRIES, FETCH_RANGE } from "./limits.ts";
@@ -362,8 +362,8 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     complete &&= sameLife(snapshot, initial);
     const step = attempt.result;
     if (attempt.navigationFailed && step !== null) {
-      // A slow walk is about her tools or depth, not the place (spec P4-02c D4, 2026-11-07).
-      if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_SLOW") return keepClaimWords({ ...step, unavailable: block }, offer);
+      // Both end the search: a slow walk is about her tools or depth, not the place (spec P4-02c D4, 2026-11-07); after a stalled one (`[HOSTILE_STALLED]`) the next walk would send the same order into the same fights (plan 2026-12-27-fix-hurt-no-food T3b).
+      if (step.status === "failed" && (errorCode(step.detail) === "NAVIGATION_SLOW" || stalledRequest(step.detail))) return keepClaimWords({ ...step, unavailable: block }, offer);
       // A failed walk after a tool out of reach is still that miss: the words name the places left.
       last = failed.status === "failed" && failed.toolOutOfReach === true && step.status === "failed" ? { ...step, toolOutOfReach: true } : step;
       // The same water lies between her and any farther place: none is walked to (live 2026-10-10 run 10: ~1500 blocks swum). A nearer one is still walked.

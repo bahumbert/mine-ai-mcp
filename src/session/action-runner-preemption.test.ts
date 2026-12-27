@@ -22,6 +22,7 @@ function preemptible(runs: { count: number }, execution: ActionExecution): StubA
 
 const CONTACT = "[HOSTILE_CONTACT] evade response for zombie#12 at 1,2,3 (4.0 blocks).";
 const SETTLED = "[HOSTILE_SETTLED] evade ended with capability_limit at health 6: x.";
+const OWN_STOP = "[HUNT_TARGET_NOT_LOADED] No loaded chicken remained.";
 
 for (const { name, continuation, result, expectedResult } of [
   {
@@ -49,11 +50,15 @@ for (const { name, continuation, result, expectedResult } of [
     continuation: { kind: "return", reason: SETTLED }, result: { status: "succeeded" },
     expectedResult: { status: "succeeded" },
   },
-  ...(["failed", "partial"] as const).map((status) => ({
-    name: `a returned preemption keeps a ${status} result untouched`,
-    continuation: { kind: "return", reason: SETTLED } as const, result: { status, error: CONTACT },
-    expectedResult: { status, error: CONTACT },
-  })),
+  ...(["failed", "partial"] as const).flatMap((status) => [{
+    name: `a returned preemption keeps a ${status} result of the executor's own untouched`,
+    continuation: { kind: "return", reason: SETTLED } as const, result: { status, error: OWN_STOP },
+    expectedResult: { status, error: OWN_STOP },
+  }, {
+    name: `a returned preemption a ${status} result reports appends its settle reason`,
+    continuation: { kind: "return", reason: SETTLED } as const, result: { status, error: `${OWN_STOP} ${CONTACT}` },
+    expectedResult: { status, error: `${OWN_STOP} ${CONTACT} ${SETTLED}` },
+  }]),
   ...([CONTACT, `${CONTACT} ${SETTLED}`]).map((error) => ({
     name: `a non-resumable held preemption appends its receipt once to ${error}`,
     continuation: { kind: "hold", owner: "hostile_reflex", backstopTicks: 600, reason: SETTLED } as const,
@@ -84,6 +89,34 @@ for (const { name, continuation, result, expectedResult } of [
     assert.equal(runner.status().busy, false);
   });
 }
+
+// A zombie that has not moved gives the same contact text again: a failed result that reports it says it once.
+for (const { status, error } of [
+  { status: "failed", error: `${CONTACT} ${SETTLED} [HOSTILE_STALLED] stopped.` },
+  // A cancelled result keeps the text it has always had, the repeated contact included.
+  { status: "cancelled", error: `${CONTACT} ${SETTLED} ${CONTACT} [HOSTILE_STALLED] stopped.` },
+] as const) test(`a held ${status} result whose next contact repeats the first reads ${status === "failed" ? "it once" : "as before"}`, async () => {
+  const runner = new ActionRunner();
+  const runs = { count: 0 };
+  const task = stubAction(async (_request, context) => {
+    runs.count++;
+    await new Promise<void>((resolve) => context.signal!.addEventListener("abort", () => resolve(), { once: true }));
+    return { status, error: CONTACT };
+  }, { kind: "resumable_task" });
+  const pending = runner.run(task, { block_name: "iron_ore" });
+  await started(runs, 1);
+  const first = runner.claim("hostile_reflex", CONTACT, async () => ({ value: null,
+    continuation: { kind: "hold" as const, owner: "hostile_reflex", backstopTicks: 600, reason: SETTLED } }));
+  assert.equal(first.kind, "claimed");
+  await (first.kind === "claimed" ? first.outcome : undefined);
+  const second = runner.claim("hostile_reflex", CONTACT, async () => ({ value: null,
+    continuation: { kind: "return" as const, reason: "[HOSTILE_STALLED] stopped." } }));
+  assert.equal(second.kind, "claimed");
+  const output = await pending;
+  assert.deepEqual(output.result, { status, error });
+  assert.equal(runs.count, 1);
+  assert.equal(runner.status().busy, false);
+});
 
 test("a resumable task preempted by a reflex runs again once the body is handed back fit", async () => {
   const runs = { count: 0 };

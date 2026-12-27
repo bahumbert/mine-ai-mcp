@@ -12,8 +12,7 @@ import { act, lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
 import { arrivals } from "../stock-log.ts";
 import { assessHuntFailure, isHuntSourceFailure } from "../gathering/hunt-drops.ts";
-import { huntFarther, newHuntScope, type HuntAttempt, type HuntWalkContext } from "../gathering/hunt-walk.ts";
-import { errorCode } from "../runtime-client.ts";
+import { huntFarther, isNotLoaded, newHuntScope, type HuntAttempt, type HuntWalkContext } from "../gathering/hunt-walk.ts";
 import type { ActOutcome } from "../body.ts";
 import { noSpareFact } from "../relations/items.ts";
 import type { BotSnapshot, ForegroundTool, Position } from "../runtime-client.ts";
@@ -392,14 +391,12 @@ type HuntStep = Extract<Step, { skill: "hunt" }>;
  */
 async function huntCall(context: SkillContext, mob: string, drop: string, count: number, why: string): Promise<SkillResult> {
   const { step, outcome } = await actOnce(context, "collect_mob_drop", { mob_name: mob, drop_name: drop, count }, why, `got ${count} ${drop} from ${mob}`);
-  if (step.status === "failed" && errorCode(step.detail) === NOT_LOADED) return await huntWalked(context, mob, drop, count, why, step.detail);
+  if (step.status === "failed" && isNotLoaded(step)) return await huntWalked(context, mob, drop, count, why, step.detail);
   if (step.status === "failed") return await assessHuntFailure(context, drop, mob, step);
   if (step.status !== "done" || step.partly !== true || outcome?.error == null || !isHuntSourceFailure(outcome.error)) return step;
   const assessed = await assessHuntFailure(context, drop, mob, { status: "failed", detail: outcome.error });
   return assessed.status === "failed" ? { status: "done", partly: true, detail: partDoneDetail(assessed.detail) } : step;
 }
-
-const NOT_LOADED = "HUNT_TARGET_NOT_LOADED";
 
 /**
  * A hunt refused as not loaded walks to where its animal was last seen (`huntFarther`), each walk kept as a means fetch's walk is

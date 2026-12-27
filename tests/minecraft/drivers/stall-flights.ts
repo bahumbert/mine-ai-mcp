@@ -84,8 +84,9 @@ function refusalOf(request: Request, order: Awaited<ReturnType<typeof runOrder>>
   const { own, flights, died, call } = order;
   if (died) return `the bot died after ${flights} flights: ${call.summary}`;
   if (flights > request.max_flights) return `${flights} flights and the order had not ended: ${call.summary}`;
-  // The whole answer the model reads: a returned hunt carries the stall sentence among its interruptions, not in its error.
-  if (own && call.result.status !== "succeeded" && call.summary.includes(STALLED_CODE)) return null;
+  // The error, not the summary: it is what the brain reads of a returned hunt (the interruptions are not).
+  const error = "error" in call.result ? String(call.result.error) : "";
+  if (own && call.result.status !== "succeeded" && error.includes(STALLED_CODE)) return null;
   const what = own ? `ended without ${STALLED_CODE}` : "was still running at its tick budget";
   return flights < request.max_flights
     ? `NOT EXERCISED: after ${flights} flights the order ${what}: ${call.summary}`

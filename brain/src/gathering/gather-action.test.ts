@@ -301,3 +301,4 @@ test("a failed action says it was refused for want of a tool only when a collect
     assert.deepEqual(failed?.status === "failed" ? failed.sealTools : undefined, expected && (refused.result.sealed as { tools: string[] }).tools, name);
   }
 });
+
