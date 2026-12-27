@@ -10,6 +10,7 @@ import { selectHarvestTool } from "../../navigation/mineflayer/movement-policy.j
 import { releasesLava } from "../../navigation/movements/excavation.js";
 import { hasUnstableFallingSupport } from "../../navigation/world/block-geometry.js";
 import { raceSignal } from "../../utils/race-signal.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { qualifiedEyeHeight } from "../../world/eyes-in-water.js";
 import { foreignRegionAt } from "../../world/protected-regions.js";
 import { STALE_AGE_TICKS, ticksOnTime, waitForServerTicks } from "../../world/world-age.js";
@@ -146,11 +147,12 @@ function sideWayOut(bot: Bot): UnburyPlan {
 /**
  * Whether the body may move into the column of `feet` and `head`: a floor at its own height that does not fall when a
  * cell beside it is dug, nothing in the floor or the two cells that hurts or holds the body, both cells and every cell
- * around them loaded and free of lava, nothing falling in from above, and neither cell another owner's.
+ * around them loaded and free of lava, nothing falling in from above, and neither cell another owner's (a protected
+ * region's, or a block `guardedBreak` guards).
  */
 function safeToStandIn(bot: Bot, feet: Vec3, head: Vec3): boolean {
   if (!floorHoldsCentre(bot, feet) || fallingInto(bot, head.offset(0, 1, 0))) return false;
-  if (foreignRegionAt(bot, feet) !== null || foreignRegionAt(bot, head) !== null) return false;
+  if ([feet, head].some((cell) => ownerRefusal(bot, cell) !== null)) return false;
   const read = liveBlockReader(bot);
   const above = read(head.x, head.y + 1, head.z);
   if (above.kind !== "loaded" || above.traits.falling) return false;
@@ -176,9 +178,15 @@ function digTicksOf(bot: Bot, cells: readonly Vec3[]): number[] {
   });
 }
 
-/** Why this body may not dig the cell now (another owner's protected region, or no finite dig time), or null when it may. */
+/** Why the cell's block is another owner's to keep: their protected region, or `guardedBreak`'s reason; null when neither. */
+function ownerRefusal(bot: Bot, cell: Vec3): string | null {
+  return foreignRegionAt(bot, cell) !== null ? "the block is in another owner's protected region" : guardedBreak(bot, cell);
+}
+
+/** Why this body may not dig the cell now (another owner's block, or no finite dig time), or null when it may. */
 function unburyRefusal(bot: Bot, cell: Vec3): string | null {
-  if (foreignRegionAt(bot, cell) !== null) return "the block is in another owner's protected region";
+  const owned = ownerRefusal(bot, cell);
+  if (owned !== null) return owned;
   const block = bot.blockAt(cell);
   if (!block) return "the block is not loaded";
   return carriedDigMs(bot, cell, block) === null ? "no tool carried digs it" : null;

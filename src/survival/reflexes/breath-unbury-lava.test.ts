@@ -17,7 +17,7 @@ import { sendCellStates } from "../../test-support/fake-bot/fake-server-digging.
 import { listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
 import { setAir } from "../../test-support/water.js";
-import { guardedBreak } from "../../world/chest-owner.js";
+import { roomClaim } from "../../test-support/room-claim.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { attachBreathReflex } from "./breath.js";
 
@@ -161,17 +161,26 @@ for (const { name, cells, arrange, premise = LAVA_PREMISE } of REFUSED_SIDES) {
   });
 }
 
-// What the code does now, no spec decides it: the side way out asks `foreignRegionAt` only, never `guardedBreak` (which
-// the roof dig of `breath.ts` and the shaft of `shelter-cells.ts` ask). Theo's room (x 0..2, y 63..66, z 0..2) is a sign
-// claim, in no protected region.
-test("a side way out through another owner's guarded chest in no protected region is not refused: the chest is dug and the bot steps there (the join of main's side way out and the collaboration track's guardedBreak)", async (t) => {
-  using body = lavaBody(t, { ...ONLY_EAST, "1,64,0": "chest", "1,65,0": "dirt", "0,66,0": "lava" });
-  await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo");
-  assert.match(guardedBreak(body.bot, { x: 1, y: 64, z: 0 }) ?? "", /^it is "Theo"'s chest: leave it$/u);
-  await reflexRun(body, 20_000);
-  assert.equal(body.outcomes[0]?.kind, "freed");
-  assert.deepEqual(body.dug, ["1,65,0", "1,64,0"]);
-  assert.equal(column(body), "1,0");
+// A block another owner guards is refused as a protected region's is (`guardedBreak`, as the roof dig and the shaft ask).
+// Theo's room (x 0..2, y 63..66, z 0..2) is a sign claim, in no protected region.
+for (const [where, chest] of [["feet", "1,64,0"], ["head", "1,65,0"]] as const) {
+  test(`a side way out is refused for another owner's guarded chest in its ${where} cell: nothing is dug and the reflex names the lava`, async (t) => {
+    using body = lavaBody(t, { ...ONLY_EAST, "1,64,0": "dirt", "1,65,0": "dirt", "0,66,0": "lava", [chest]: "chest" });
+    await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo");
+    await reflexRun(body, 2_000, () => false);
+    assert.deepEqual([body.claims, body.starts, body.dug], [[], [], []]);
+    assert.match(body.decisions.at(-1) ?? "", LAVA_PREMISE);
+  });
+}
+
+test("a covering block another owner guards is not dug: the reflex stands down and says whose it is", async (t) => {
+  using body = buriedBody(t, "gravel");
+  // A claimed door above the head: the block under a door is its owner's, whatever it is.
+  await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo", { ...roomClaim("Theo"), door: { x: 0, y: 66, z: 0 } });
+  await reflexRun(body, 2_000, () => false);
+  assert.deepEqual([body.claims, body.starts], [[], []]);
+  // The decision is JSON: the owner's name is quoted inside it.
+  assert.match(body.decisions.at(-1) ?? "", /gravel at 0 65 0 fills the bot's head, and it is \\"Theo\\"'s gravel: leave it.*Move out of this block\./);
 });
 
 // The health budget holds the digs' own time, not the answer margin a dig's wait carries (about 20 ticks a dig).
