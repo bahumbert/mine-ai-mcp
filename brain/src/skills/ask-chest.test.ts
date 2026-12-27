@@ -286,11 +286,9 @@ test("an ask to put whispers the owner, posts a put on the board and returns no 
   assert.equal(chestBoard.ask("Ayla", "Theo")?.op, "put");
   assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.items, [{ item: "cobblestone", count: 3 }]);
   assert.equal(describeStep(putStep), "ask Ayla to keep 3 cobblestone in their chest");
-});
-
-test("an ask to take is posted as before, with no op", async () => {
-  const chestBoard = boardWith("Theo", "Ayla");
-  await runStep(askStep, contextFor(world(), { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
-  assert.equal(chestBoard.ask("Ayla", "Theo")?.op, undefined);
+  // The control: an ask to take is posted as before, with no op.
+  const taking = boardWith("Theo", "Ayla");
+  await runStep(askStep, contextFor(world(), { self: "Theo", claims: [claimOf("Ayla")], chestBoard: taking }));
+  assert.equal(taking.ask("Ayla", "Theo")?.op, undefined);
   assert.equal(describeStep(askStep), "ask Ayla for 3 bread out of their chest");
 });

@@ -4,7 +4,7 @@ import { placeText } from "#src/world/place-text.js";
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
-import { sameDimension } from "../bot-data-sql.ts";
+import { hasRoom, sameDimension } from "../bot-data-sql.ts";
 import { bestTool, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import { carriedOf, heldKinds, spareEntry } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
@@ -78,7 +78,7 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   if (context.self === undefined) return null;
   // A warehouse plot's chests are stores for the members, never the place a drop deposits into (collaboration S3 D5).
   const chests = await privateContainers(context.runtime, context.self, before.position, CHEST_REACH, before.dimension);
-  const chest = chests.find((known) => known.slotCount === null || known.usedSlots < known.slotCount);
+  const chest = chests.find(hasRoom);
   if (chest === undefined) return null;
   const held = chestHeldKinds(chests);
   const items = entries.filter((entry) => !held.has(entry.item)).map((entry) => ({ item_name: entry.item, count: Math.min(entry.count ?? carriedOf(before.inventory, entry.item), carriedOf(before.inventory, entry.item)) })).filter((entry) => entry.count > 0);

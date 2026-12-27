@@ -105,9 +105,6 @@ export function grantSql(botId: string, owner: string, operation: "take" | "put"
   return `SELECT item_name, remaining, expires_at FROM chest_grants WHERE bot_id = '${botId}' AND owner = '${owner.toLowerCase()}' AND operation = '${operation}'`;
 }
 
-/** {@link grantSql} of a loan out of the owner's chests. */
-export const takeGrantSql = (botId: string, owner: string): string | null => grantSql(botId, owner, "take");
-
 /** Whether a known chest has a free slot; one never opened (`slotCount` unknown) counts as free. */
 export const hasRoom = ({ slotCount, usedSlots }: Pick<KnownContainer, "slotCount" | "usedSlots">): boolean => slotCount === null || usedSlots < slotCount;
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setGrant } from "../../src/bot-data/index.js";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
-import { grantRow, grantSql, takeGrantSql } from "./bot-data-sql.ts";
+import { grantRow, grantSql } from "./bot-data-sql.ts";
 
 const END = Date.parse("2026-12-24T12:00:00.000Z");
 const bread = [{ itemName: "bread", count: 3 }];
@@ -15,7 +15,7 @@ test("the grant rows read are this bot's take rows of that owner, with item, rem
   await setGrant(data, "Ayla", "Theo", "put", [{ itemName: "oak_log", count: 5 }], END);
   await setGrant(data, "Ayla", "Finn", "take", [{ itemName: "torch", count: 2 }], END);
   await setGrant(data, "Vex", "Theo", "take", [{ itemName: "apple", count: 4 }], END);
-  const rows = (await data.query(takeGrantSql("Ayla", "THEO")!)).map((row) => grantRow(Object.values(row) as (string | number | null)[]));
+  const rows = (await data.query(grantSql("Ayla", "THEO", "take")!)).map((row) => grantRow(Object.values(row) as (string | number | null)[]));
   assert.deepEqual(rows.toSorted((a, b) => a!.item.localeCompare(b!.item)), [
     { item: "bread", remaining: 3, expiresAt: "2026-12-24T12:00:00.000Z" },
     { item: "dirt", remaining: 1, expiresAt: "2026-12-24T12:00:00.000Z" },
@@ -32,11 +32,11 @@ test("the put grant rows read are this bot's put rows of that owner only", async
 });
 
 test("a name that could break the statement gives none", () => {
-  assert.equal(takeGrantSql("Ayla", "Theo'"), null);
-  assert.equal(takeGrantSql("Ay'la", "Theo"), null);
-  assert.equal(takeGrantSql("Ayla", ""), null);
-  assert.equal(takeGrantSql("Ayla", "a".repeat(17)), null);
-  assert.notEqual(takeGrantSql("Ayla", "a".repeat(16)), null);
+  assert.equal(grantSql("Ayla", "Theo'", "take"), null);
+  assert.equal(grantSql("Ay'la", "Theo", "take"), null);
+  assert.equal(grantSql("Ayla", "", "take"), null);
+  assert.equal(grantSql("Ayla", "a".repeat(17), "take"), null);
+  assert.notEqual(grantSql("Ayla", "a".repeat(16), "take"), null);
 });
 
 test("a row that is no grant row reads as none", () => {

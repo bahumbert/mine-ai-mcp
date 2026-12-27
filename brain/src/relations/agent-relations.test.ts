@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
-import { takeGrantSql } from "../bot-data-sql.ts";
+import { grantSql } from "../bot-data-sql.ts";
 import { orderRefusalNote } from "../chat-reply-checks.ts";
 import { FakeRuntime, movedClocks, scriptedMind, testPersona, until, untrustingPersona } from "../testing.ts";
 import { answersTo, clockUntil } from "../agent/agent-fixtures.test.ts";
@@ -1419,7 +1419,7 @@ for (const retry of RETRIES) {
     h.time.at += 60_000;
     await h.look();
     assert.equal(h.runtime.chestAccesses.length, retry.sent ? 2 : 1);
-    assert.deepEqual(grantReads(h.runtime), [takeGrantSql("Ayla", "Theo")]);
+    assert.deepEqual(grantReads(h.runtime), [grantSql("Ayla", "Theo", "take")]);
     assert.equal(h.logs.filter((line) => line === "the chest grant for Theo is already written: not sent again").length, retry.sent ? 0 : 1);
   });
 }

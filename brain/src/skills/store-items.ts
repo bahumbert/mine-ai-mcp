@@ -3,7 +3,7 @@ import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { insideHome } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
 import { quotedName } from "#src/actions/chest-access/contract.ts";
-import { sameDimension } from "../bot-data-sql.ts";
+import { hasRoom, sameDimension } from "../bot-data-sql.ts";
 import { grantKey, grantsLeft, loansIn } from "../gathering/chest-stock.ts";
 import { recordLoanUse } from "../gathering/lent-takes.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
@@ -103,7 +103,7 @@ async function homeChests(context: SkillContext, home: HomeRecord): Promise<{ al
   const known = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => []);
   const distance = (chest: Position) => (chest.x - home.door.x) ** 2 + (chest.z - home.door.z) ** 2;
   const all = known.filter((chest) => insideHome(home, chest)).sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
-  return { all, usable: all.filter((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount) };
+  return { all, usable: all.filter(hasRoom) };
 }
 
 /** Sends one deposit of `items` into the chest at `at`. */

@@ -3,6 +3,7 @@ import { swappableRoles } from "../building/house-swap.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { heldKinds } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
+import { hasRoom } from "../bot-data-sql.ts";
 import type { BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 
 /** Whether a position lies inside the home's box, its edges included. */
@@ -37,7 +38,7 @@ export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[
   const inside = chests.filter((chest) => insideHome(home, chest));
   const stored = new Map<string, number>();
   for (const { item, count } of inside.flatMap((chest) => chest.items ?? [])) stored.set(item, (stored.get(item) ?? 0) + count);
-  return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length, held: heldKinds(inside), stored };
+  return { room: inside.some(hasRoom), chests: inside.length, held: heldKinds(inside), stored };
 }
 
 /** The home's inside chests as the no-free-cell fact compares them: how many, and whether one has room (see `homeChestRoom`). */
