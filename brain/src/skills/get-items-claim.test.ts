@@ -135,13 +135,13 @@ test("a chest of its own that holds what is asked is enough: no walk to the play
 
 /** Each way the claim gives nothing: what is said, and the next action from there. */
 const NOTHING: readonly { title: string; arrange: (world: ClaimWorld) => void; said: RegExp; walks: boolean }[] = [
-  { title: "no claim of theirs is known", arrange: (world) => { world.claims = []; }, said: /you know no claim of "Theo" here: their chests cannot be found/u, walks: false },
-  { title: "the player left the game", arrange: (world) => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; }, said: /"Theo" is not in the game: their chests are left alone/u, walks: false },
-  { title: "no chest stands in the claim", arrange: (world) => { world.runtime.world.clear(); }, said: /you found no chest of "Theo"'s at their claim at x=40 y=64 z=-2/u, walks: true },
+  { title: "no claim of theirs is known", arrange: (world) => { world.claims = []; }, said: /you know no claim of "Theo" here: their chests cannot be found; do without their chests/u, walks: false },
+  { title: "the player left the game", arrange: (world) => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; }, said: /"Theo" is not in the game: their chests are left alone; try again when they are back/u, walks: false },
+  { title: "no chest stands in the claim", arrange: (world) => { world.runtime.world.clear(); }, said: /you found no chest of "Theo"'s at their claim at x=40 y=64 z=-2; do without their chests/u, walks: true },
   { title: "the claim is still not loaded on arrival", arrange: (world) => { world.runtime.walkOnNavigate = false; }, said: /"Theo"'s claim at x=40 y=64 z=-2 is not loaded: go_to it, then try again/u, walks: true },
   { title: "the walk there fails", arrange: (world) => { world.runtime.failures.navigate = "[NAVIGATION_STOPPED] no way"; }, said: /could not walk to "Theo"'s claim at x=40 y=64 z=-2: \[NAVIGATION_STOPPED\] no way; go_to it, then try again/u, walks: true },
   { title: "the claim is too far", arrange: (world) => { world.claims = [claimRow("Theo", { x: 2000, y: 63, z: 0 }, { x: 2004, y: 66, z: 4 }, { x: 2002, y: 64, z: 0 })]; }, said: /"Theo"'s claim at x=2002 y=64 z=0 is more than 1024 blocks off: go_to it first/u, walks: false },
-  { title: "their chests hold none of it", arrange: (world) => { for (const chest of world.held.values()) chest.clear(); }, said: /"Theo"'s chests hold no bread now/u, walks: true },
+  { title: "their chests hold none of it", arrange: (world) => { for (const chest of world.held.values()) chest.clear(); }, said: /"Theo"'s chests hold no bread now; do without their chests/u, walks: true },
 ];
 
 for (const { title, arrange, said, walks } of NOTHING) {
@@ -165,13 +165,13 @@ test("a chest of theirs that cannot be opened is said, and the next one is looke
   const { world, board } = lent(3, 2, 5);
   world.runtime.failNext.use_container = { error: useContainerOutcomes.openFailed("it is locked") };
   const result = await get(world, board, 3);
-  assert.match(detailOf(result), /could not look into the chest at x=\d+ y=64 z=-?\d+ of "Theo"'s: \[CONTAINER_OPEN_FAILED\]/u);
+  assert.match(detailOf(result), /could not look into the chest at x=\d+ y=64 z=-?\d+ of "Theo"'s: \[CONTAINER_OPEN_FAILED\].*; try it again later/u);
   assert.equal(withdrawn(world).length, 1, detailOf(result));
 });
 
 /** What may happen while the bot is on its way: the player's words reach the board, its minutes end the grant's rows, its claim goes. */
 const ON_THE_WAY: readonly { title: string; happens: (world: ClaimWorld, board: ChestBoard) => void; said: RegExp }[] = [
-  { title: "takes its claim away", happens: (world) => { world.claims = []; }, said: /"Theo"'s claim at x=40 y=64 z=-2 is gone: what stood there is not theirs to lend now/u },
+  { title: "takes its claim away", happens: (world) => { world.claims = []; }, said: /"Theo"'s claim at x=40 y=64 z=-2 is gone: what stood there is not theirs to lend now; do without their chests/u },
   { title: "says stop",happens: (_world, board) => void board.stop("Theo", "Tester"), said: /"Theo" took back what they lent you: nothing more is taken/u },
   { title: "lends for minutes that end", happens: (world) => { world.runtime.chestGrantRows = [["bread", 3, "2000-01-01T00:00:00.000Z"]]; }, said: /what "Theo" lent you has ended or is not recorded yet/u },
   { title: "leaves the game", happens: (world) => { world.runtime.snapshot = { ...world.runtime.snapshot, players: [] }; }, said: /"Theo" is not in the game: their chests are left alone/u },

@@ -25,7 +25,9 @@ export type ClaimLook =
   | { readonly note: string }
   | { readonly cut: ActOutcome };
 
-const gone = (name: string): string => `${name} is not in the game: their chests are left alone`;
+const gone = (name: string): string => `${name} is not in the game: their chests are left alone; try again when they are back`;
+/** The next step where their chests give nothing. */
+const WITHOUT = "do without their chests";
 const unread = (name: string): string => `the claims could not be read, so ${name}'s chests cannot be found now: try again`;
 
 /** The claims of `dimension` in this bot's data, and among them those of the player `owner`; null when they cannot be read. */
@@ -70,7 +72,7 @@ async function chestsAt(context: SkillContext, owner: string, claim: Claim): Pro
   const known = await claimsOf(context, owner, now.dimension);
   if (known === null) return { note: unread(name) };
   const where = `${name}'s claim at ${placeText(at)}`;
-  if (!known.theirs.some((other) => flatDistance(placeOf(other), at) === 0)) return { note: `${where} is gone: what stood there is not theirs to lend now` };
+  if (!known.theirs.some((other) => flatDistance(placeOf(other), at) === 0)) return { note: `${where} is gone: what stood there is not theirs to lend now; ${WITHOUT}` };
   const { min, max } = areaOf(claim);
   const { containers, unloaded } = await storageBlocks(context.runtime, min, max);
   const plots = plotBoxesIn(await context.runtime.protectedRegions().catch(() => []), now.dimension);
@@ -79,7 +81,7 @@ async function chestsAt(context: SkillContext, owner: string, claim: Claim): Pro
     return judged !== null && sameOwner(judged, owner);
   });
   if (theirs.length > 0) return { chests: theirs.toSorted((a, b) => flatDistance(a, now.position) - flatDistance(b, now.position)) };
-  return { none: unloaded ? `${where} is not loaded: go_to it, then try again` : `you found no chest of ${name}'s at their claim at ${placeText(at)}` };
+  return { none: unloaded ? `${where} is not loaded: go_to it, then try again` : `you found no chest of ${name}'s at their claim at ${placeText(at)}; ${WITHOUT}` };
 }
 
 /** The player's claims to walk to from `start`, nearest first, or why there is none. */
@@ -88,7 +90,7 @@ async function claimsToVisit(context: SkillContext, owner: string, start: BotSna
   if (findPlayer(start, owner) === undefined) return gone(name);
   const known = await claimsOf(context, owner, start.dimension);
   if (known === null) return unread(name);
-  if (known.theirs.length === 0) return `you know no claim of ${name} here: their chests cannot be found`;
+  if (known.theirs.length === 0) return `you know no claim of ${name} here: their chests cannot be found; ${WITHOUT}`;
   return known.theirs.toSorted((a, b) => flatDistance(placeOf(a), start.position) - flatDistance(placeOf(b), start.position));
 }
 
@@ -230,7 +232,7 @@ async function lookInto({ context, loan, short }: Borrowing, chests: readonly St
     const opened = await context.body.act("use_container", { operation: "inspect", x, y, z }, TAKE_WHY, { signal: context.signal });
     if (context.signal.aborted || opened.status === "cancelled") return opened;
     const answer = opened.status === "succeeded" ? lookAnswer(opened) : null;
-    if (answer === null) seen.notes.push(`could not look into the ${blockName} at ${placeText(chest)} of ${quotedName(loan.ask.owner)}'s: ${opened.error ?? opened.status}`);
+    if (answer === null) seen.notes.push(`could not look into the ${blockName} at ${placeText(chest)} of ${quotedName(loan.ask.owner)}'s: ${opened.error ?? opened.status}; try it again later`);
     else keepSeen(short, seen, chest, answer);
   }
   return null;
@@ -260,7 +262,7 @@ async function borrow(borrowing: Borrowing, seen: Seen): Promise<ActOutcome | nu
     if (cut !== null) return cut;
     if (covered(short, seen)) break;
   }
-  if (seen.looked > 0 && seen.places.length === 0 && seen.notes.length === said) seen.notes.push(`${quotedName(owner)}'s chests hold no ${short.map(({ item }) => item).join(" or ")} now`);
+  if (seen.looked > 0 && seen.places.length === 0 && seen.notes.length === said) seen.notes.push(`${quotedName(owner)}'s chests hold no ${short.map(({ item }) => item).join(" or ")} now; ${WITHOUT}`);
   return null;
 }
 
