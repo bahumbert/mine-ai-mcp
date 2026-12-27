@@ -162,9 +162,9 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, Side
 /**
    * The containers `owner` placed itself (`placed_containers`), plus the ones it opened inside a protected region it
    * owns, in `dimension` (`BotSnapshot.dimension`, either spelling), within `within` blocks of `near` (horizontally),
-   * nearest first. A chest it only opened elsewhere (a village's, another bot's) is not listed; unreadable areas count as no village.
+   * nearest first. A chest it only opened elsewhere (a village's, another bot's) is not listed; unreadable areas count as no village. `areas`: the caller's one read of the protected areas, shared with its filter.
    */
-  knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]>;
+  knownContainers(owner: string, near: Position, within: number, dimension: string, areas?: BotRuntime["readProtectedRegions"]): Promise<readonly KnownContainer[]>;
   readKnownContainers(owner: string, near: Position, within: number, dimension: string): Promise<KnowledgeRead<KnownContainer>>;
   /** One read-only SQL statement over the bot's data (`query_bot_data`), as rows of cells in column order. */
   queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]>;
@@ -461,9 +461,9 @@ export class McpBotRuntime implements BotRuntime {
     return { status: result.status, error: result.error ?? null };
   }
 
-  async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> { return (await this.readKnownContainers(owner, near, within, dimension)).values; }
+  async knownContainers(owner: string, near: Position, within: number, dimension: string, areas?: BotRuntime["readProtectedRegions"]): Promise<readonly KnownContainer[]> { return (await this.readKnownContainers(owner, near, within, dimension, areas)).values; }
 
-  async readKnownContainers(owner: string, near: Position, within: number, dimension: string): Promise<KnowledgeRead<KnownContainer>> { return readKnownChests(ownContainersSql(owner, near, within, dimension), (sql) => this.readQueryBotData(sql), (text) => this.queryBotData(text), this.username, dimension, () => this.protectedRegions().catch(() => [])); }
+  async readKnownContainers(owner: string, near: Position, within: number, dimension: string, areas: BotRuntime["readProtectedRegions"] = () => this.readProtectedRegions()): Promise<KnowledgeRead<KnownContainer>> { return readKnownChests(ownContainersSql(owner, near, within, dimension), (sql) => this.readQueryBotData(sql), (text) => this.queryBotData(text), this.username, dimension, () => areas().then((read) => read.values, () => [])); }
 
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
     return (await this.readQueryBotData(sql)).values;

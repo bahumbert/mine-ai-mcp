@@ -1,7 +1,7 @@
 // The chest board's asks as one bot handles them (spec 2026-12-23-collab-s2a-chests D3-D5, D7, D8): as owner, what its chat
 // call is told, the answer its reply gives and the reports of its chests it writes; as asker, the grant, the revoke and
 // the scores an answer and a take bring.
-import { withoutWarehouseChests } from "../chest-facts.ts";
+import { areasOnce, withoutWarehouseChests } from "../chest-facts.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
@@ -302,8 +302,9 @@ export class ChestAsks {
 
   /** My chests of the asker's dimension that hold any item of the ask: never a warehouse's, which is not mine to lend. */
   private async holding(ask: ChestAsk, near: Position): Promise<readonly KnownContainer[]> {
-    const known = await this.deps.runtime.knownContainers(this.deps.self, near, EVERY_CHEST, ask.dimension);
-    const chests = await withoutWarehouseChests(this.deps.runtime, known, ask.dimension);
+    const areas = areasOnce(this.deps.runtime);
+    const known = await this.deps.runtime.knownContainers(this.deps.self, near, EVERY_CHEST, ask.dimension, areas.readProtectedRegions);
+    const chests = await withoutWarehouseChests(areas, known, ask.dimension);
     return chests.filter((chest) => chest.items?.some(({ item }) => ask.items.some((wanted) => wanted.item === item)) === true);
   }
 
