@@ -302,8 +302,10 @@ test("covered recovery keeps uncooked meat for cooking above the raw_food health
   const { bot } = createFakeBot({ carried: { beef: 4 }, health: 12, food: 10,
     overrides: { consume: async () => assert.fail("raw beef must not be eaten at health 12") } });
   const survival = survivalResources();
+  // This test's subject is the wording of a withheld meal, so it keeps the old health floor of 10 as its own rule.
+  const policy = () => ({ ...DEFAULT_SURVIVAL_POLICY, food: { ...DEFAULT_SURVIVAL_POLICY.food, raw: { ...DEFAULT_SURVIVAL_POLICY.food.raw, health_below: 10 } } });
   const result = await recoverUnderCover(bot, {
-    policy: () => DEFAULT_SURVIVAL_POLICY,
+    policy,
     survival,
     signal: new AbortController().signal,
     recoverTo: 18,
@@ -341,6 +343,54 @@ test("below the raw_food health floor covered recovery spends the uncooked meat"
   assert.deepEqual(result, { kind: "recovered", ate: "beef" });
   assert.equal(bot.inventory.items()[0]!.count, 3);
 });
+
+/**
+ * A covered hold at hunger 17 carrying two raw mutton. The bite is the fake's own (32 server ticks, then the meal), so
+ * at 10 tps it is answered late. Its server steps are one second of fake time each, at the server's pace; the first
+ * sets health to `healthAfterStep`.
+ */
+async function holdWithRawMutton(ticksPerSecond: number, { health, recoverTo, healthAfterStep }: { health: number; recoverTo: number; healthAfterStep: number }) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot } = createFakeBot({ clock, health, food: 17, carried: { mutton: 2 }, server: { ticksPerSecond } });
+  bot.foodSaturation = 0;
+  let steps = 0;
+  using _timers = clock.install();
+  const result = await clock.settle(recoverUnderCover(bot, {
+    signal: new AbortController().signal, recoverTo, maximumMs: 10_000,
+    isProtected: () => true,
+    defendIntruder: async () => {}, releaseItemUse: () => {},
+    wait: async () => {
+      await clock.sleep(1_000);
+      if (++steps === 1) bot.health = healthAfterStep;
+    },
+    survival: survivalResources(), policy: () => DEFAULT_SURVIVAL_POLICY,
+  }), 40_000);
+  return { result, count: bot.inventory.count(bot.registry.itemsByName.mutton!.id, null) };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  // A bot at 11 health is below the 18 floor, so one mutton is eaten; the server step heals only to 13, and the hold ends at its budget.
+  test(`at ${ticksPerSecond} tps a hold at health 11 eats one raw mutton and ends held when its step heals only to 13`, async () => {
+    const { result, count } = await holdWithRawMutton(ticksPerSecond, { health: 11, recoverTo: 18, healthAfterStep: 13 });
+    assert.equal(result.kind, "held");
+    assert.equal(result.kind === "held" && result.stop, "exhausted");
+    assert.equal(result.ate, "mutton");
+    assert.equal(count, 1, "one mutton is eaten, the second is kept");
+  });
+
+  test(`at ${ticksPerSecond} tps a hold at health 11 eats one raw mutton and recovers when its step heals to 18`, async () => {
+    const { result, count } = await holdWithRawMutton(ticksPerSecond, { health: 11, recoverTo: 18, healthAfterStep: 18 });
+    assert.deepEqual(result, { kind: "recovered", ate: "mutton" });
+    assert.equal(count, 1);
+  });
+
+  test(`at ${ticksPerSecond} tps a hold at health 19 with a 20 target eats nothing and ends at once`, async () => {
+    const { result, count } = await holdWithRawMutton(ticksPerSecond, { health: 19, recoverTo: 20, healthAfterStep: 20 });
+    assert.equal(result.kind === "held" && result.stop, "unavailable");
+    assert.equal(result.ate, null);
+    assert.equal(count, 2, "above the 18 floor the mutton is kept");
+  });
+}
 
 /** The feet cell of a bot at (0.5, 64, 0.5), and a fire in it: the probe's state when a shelter closes around a burning cell. */
 const FEET_FIRE = { "0,64,0": "fire" } as const;

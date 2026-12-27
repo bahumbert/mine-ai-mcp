@@ -52,9 +52,8 @@ export const foodPolicySchema = z.strictObject({
 });
 export type FoodPolicy = z.infer<typeof foodPolicySchema>;
 export const DEFAULT_FOOD_POLICY: Readonly<FoodPolicy> = Object.freeze({
-  // Sprinting stops at six hunger; ten is half health, where the fight and
-  // hide decisions already treat the bot as in trouble.
-  raw: Object.freeze({ allow: "emergency_only", hunger_at_most: 6, health_below: 10 }),
+  // Sprinting stops at six hunger; 18 health is what a hide aims to heal to, and food 18 heals without meat.
+  raw: Object.freeze({ allow: "emergency_only", hunger_at_most: 6, health_below: 18 }),
   keep: Object.freeze([]),
 });
 

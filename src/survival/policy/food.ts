@@ -17,7 +17,8 @@ export interface RawFoodVerdict {
  * until going without it costs something real: sprinting stops at six hunger,
  * and a wounded bot below the health floor cannot regenerate without eating.
  * The floors are policy so the model can move them for a long trip or a
- * fight it wants to finish on whatever it carries.
+ * fight it wants to finish on whatever it carries. The default health floor
+ * is 18, the health a hide aims to heal to.
  */
 export function rawFoodPermitted(
   rule: RawFoodRule,

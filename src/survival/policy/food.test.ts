@@ -9,14 +9,13 @@ test("by default uncooked food waits for the sprint floor or a wounded bot that 
   assert.equal(rawFoodPermitted(rule, { health: 20, hunger: 14 }).permitted, false, "ordinary hunger keeps it for cooking");
   assert.equal(rawFoodPermitted(rule, { health: 20, hunger: 7 }).permitted, false, "sprinting still works at seven");
   assert.equal(rawFoodPermitted(rule, { health: 20, hunger: 6 }).permitted, true, "sprinting stops at six");
-  assert.equal(rawFoodPermitted(rule, { health: 12, hunger: 14 }).permitted, false, "above half health it waits");
-  assert.equal(rawFoodPermitted(rule, { health: 9, hunger: 14 }).permitted, true, "below half health it heals");
-  assert.equal(
-    rawFoodPermitted(rule, { health: 9, hunger: 18 }).permitted,
-    false,
-    "at regeneration hunger the wound heals without spending the meat",
-  );
-  assert.match(rawFoodPermitted(rule, { health: 20, hunger: 14 }).reason, /at most 6.*below 10/);
+  assert.equal(rawFoodPermitted(rule, { health: 17.9, hunger: 17 }).permitted, true, "just under the 18 health floor it heals");
+  assert.equal(rawFoodPermitted(rule, { health: 18, hunger: 17 }).permitted, false, "at 18 health it waits");
+  assert.equal(rawFoodPermitted(rule, { health: 19, hunger: 17 }).permitted, false, "above 18 health it waits");
+  assert.equal(rawFoodPermitted(rule, { health: 11, hunger: 17 }).permitted, true, "a hurt bot heals with its meat");
+  assert.equal(rawFoodPermitted(rule, { health: 11, hunger: 18 }).permitted, false, "at regeneration hunger the meat is kept");
+  assert.equal(rawFoodPermitted(rule, { health: 12, hunger: 14 }).permitted, true, "half health is no floor: 18 is");
+  assert.match(rawFoodPermitted(rule, { health: 20, hunger: 14 }).reason, /at most 6.*below 18/);
 });
 
 test("the model can move the floors or switch the rule off in either direction", () => {

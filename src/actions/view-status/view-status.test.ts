@@ -340,7 +340,7 @@ test("reports vitals, the clock, position, inventory, and loaded neighbours from
       { slot: 45, location: "off-hand", name: "shield", count: 1, held: false, durability: { remaining: 336, maximum: 336 }, families: ["shield"] },
     ],
     foods: [],
-    rawFood: { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 },
+    rawFood: { allow: "emergency_only", hungerAtMost: 6, healthBelow: 18, regenerationHunger: 18 },
   });
   // Players, the bot's own entity, and dropped items are in no mob category, and
   // the loaded-mob summary reaches entities the bounded threat list cannot: the
@@ -801,7 +801,7 @@ test("the raw-food rule follows policy edits and reset", async (t) => {
   assert.deepEqual((await observeLiveSituation(never, data, idleActivity)).inventory.rawFood, {
     allow: "never",
     hungerAtMost: 6,
-    healthBelow: 10,
+    healthBelow: 18,
     regenerationHunger: 18,
   });
   await policy.reset("test reset");
