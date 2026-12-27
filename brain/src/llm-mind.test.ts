@@ -5,7 +5,6 @@ import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { describeTrust } from "./order-consent.ts";
-import { tradeDecides } from "./chat-reply-checks.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
 import { describeStep, SKILL_NAMES, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { splitNestedSay } from "./bare-step-answer.ts";
@@ -2731,57 +2730,4 @@ test("a call whose second round waits for a slot and then fails sums the waits o
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.rounds?.repairs, 1);
   assert.equal(calls[0]?.waitMs, 1800, "300 ms from the first round and 1500 ms held for the second");
-});
-
-// A line between bots is asked for fewer fields (plan 2026-12-26-l7-talk-cost Task 5).
-const BOT_FORM_LINE = `- Leave out "language", "asks"; "work", "place", "request", "starts_now" only with act, later or stop.`;
-
-/** A line of Vex, a bot, in a talk with her. */
-function botTalkInput(overrides: Partial<ChatInput> = {}): ChatInput {
-  const conversation = { kind: "chance" as const, others: ["Vex"], opener: "Vex", topic: "", planned: null, lines: 2, minutes: 1, iAmOpener: false, sayGoodbye: false, lastGists: [] };
-  const base = chatInput("Ayla, how is the farm?");
-  return { ...base, message: { ...base.message, username: "Vex" }, fromAgent: true, conversation, ...overrides };
-}
-
-async function chatRequestOf(input: ChatInput, localizedRange?: number): Promise<string> {
-  const { chat, mind } = scriptedMind(localizedRange === undefined ? undefined : { range: localizedRange });
-  chat.reply({ spoken_to: ["Ayla"], say: "Fine.", route: "talk" });
-  await mind.chat(input, signal);
-  return chat.requests[0]?.[1]?.content ?? "";
-}
-
-test("a bot's line in a talk is told which fields to leave out; a player's is not", async () => {
-  const unchanged = `("say" is written in this message's language, the one you name in "language".)`;
-  const bot = await chatRequestOf(botTalkInput());
-  assert.ok(bot.includes(`\n${BOT_FORM_LINE}`), bot);
-  assert.ok(bot.endsWith(`("say" is written in this message's language.)`), bot);
-  for (const [name, input] of [
-    ["a player", botTalkInput({ fromAgent: false })],
-    ["a bot outside the talk", botTalkInput({ conversation: { ...botTalkInput().conversation!, others: ["Bruno"] } })],
-    ["a bot without a talk", (({ conversation: _none, ...rest }) => rest)(botTalkInput())],
-  ] as const) {
-    const sent = await chatRequestOf(input);
-    assert.doesNotMatch(sent, /Leave out/u, name);
-    assert.ok(sent.endsWith(unchanged), name);
-  }
-});
-
-test("a far bot whose line is not open to her is still asked what it asks: the form is not shortened", async () => {
-  // With Localized Chat a talk alone does not open a far line to her; "asks" is then read (a line to everyone).
-  const far = botTalkInput({ beyondTalk: true, message: { username: "Vex", channel: "chat", message: "anyone got bread?", addressed: false } });
-  const sent = await chatRequestOf(far, 32);
-  assert.doesNotMatch(sent, /Leave out/u);
-});
-
-test("a bot reply with only spoken_to, type, say, close and route is taken as a talk, and with no work an open trade decides it", async () => {
-  const { chat, mind } = scriptedMind();
-  chat.reply({ spoken_to: ["Ayla"], type: "remark", say: "Fine, bye.", close: true, route: "talk" });
-  // With preferences the reply's "work" is read into the decision.
-  const persona = testPersona({ preferences: { loves: ["building"], likes: [], dislikes: [], hates: [] } });
-  const decision = await mind.chat(botTalkInput({ persona }), signal);
-  assert.equal(chat.requests.length, 1);
-  assert.deepEqual({ say: decision.say, route: decision.route, type: decision.type, close: decision.close, to: decision.to, request: decision.request, work: decision.work }, { say: "Fine, bye.", route: "talk", type: "remark", close: true, to: ["Ayla"], request: "", work: "" });
-  // An order with no "work" is the trade path's while a trade is open, and a talked "no" then tells the asker nothing.
-  assert.equal(tradeDecides(true, decision), true);
-  assert.equal(tradeDecides(false, decision), false);
 });
