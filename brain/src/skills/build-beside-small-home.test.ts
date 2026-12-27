@@ -5,7 +5,8 @@ import { stepSchema } from "../actions.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
 import { farAway } from "./skill-fixtures.test.ts";
-import { agent, AT_DOOR, builtHome, failed, NORMAL, OFFER, partlyBuilt, site, STEP } from "./small-home-fixtures.test.ts";
+import type { FakeRuntime } from "../testing.ts";
+import { agent, AT_DOOR, builtHome, failed, NORMAL, OFFER, partlyBuilt, refusePart, site, STEP } from "./small-home-fixtures.test.ts";
 import { detailOf, fresh, noted } from "./unfinished-note-fixtures.test.ts";
 
 /** Where a refusal says the nearest clear site has its door. */
@@ -107,6 +108,61 @@ test("with a small home half built, a build beside the partner or with no x y z 
     const later = await runStep(STEP, fresh(context));
     assert.match(detailOf(later), RESUMED, `${name}: a later plain build`);
   }
+});
+
+// The move holds the bot's own goal only: a player who orders a house gets main's rule at the home, half built or not.
+test("with a move pending and the partner here, a player's order with no beside or side goes on with the bot's own small home", async () => {
+  const orders = [
+    ["asked by Tom", STEP, { requester: "Tom" }],
+    ["for Tom", { ...STEP, for: "Tom" }, {}],
+  ] as const;
+  for (const [name, step, asked] of orders) {
+    const { runtime, context } = await partlyBuilt();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
+    const resumed = await runStep(step, { ...fresh(context), ...asked, villageMove: toBruno(true) });
+    assert.match(detailOf(resumed), RESUMED, `${name}: ${detailOf(resumed)}`);
+  }
+  const { context } = await builtHome();
+  const finished = await runStep(STEP, { ...fresh(context), requester: "Tom", villageMove: toBruno(true) });
+  assert.match(detailOf(finished), /^your small home at x=0 y=64 z=2 /u, "the finished one too");
+});
+
+/** A normal house of the bot's own left half built at x 0, its third part refused, the bot beside it with a house's blocks. */
+async function halfBuiltNormal(): Promise<{ readonly runtime: FakeRuntime; readonly context: SkillContext; readonly old: UnfinishedHouse }> {
+  const runtime = site(SMALL_MEDIEVAL_HOUSE);
+  const { context } = agent(runtime);
+  refusePart(runtime, 3);
+  assert.equal((await runStep({ ...NORMAL, x: 0, y: 64, z: 2 }, context)).status, "failed");
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL_HOUSE };
+  return { runtime, context, old: structuredClone(context.building!.unfinished!) };
+}
+
+// The move's ready step names no template: the persona's small classic house, which is the half-built one's own.
+test("with a normal house half built on the old land, the move's build starts beside the partner and keeps its record; with the partner away, or x y z at its door, it is resumed", async () => {
+  const ready = { skill: "build", structure: "house", own: true, beside: "Bruno's home", side: "east" } as const;
+  for (const [step, partnerOnline, then] of [
+    [ready, true, "moves"],
+    [NORMAL, true, "moves"],
+    [NORMAL, false, "resumes"],
+    [{ ...NORMAL, x: 0, y: 64, z: 2 }, true, "resumes"],
+  ] as const) {
+    const { context, old } = await halfBuiltNormal();
+    const result = await runStep(step, { ...fresh(context), villageMove: toBruno(partnerOnline) });
+    const name = `${JSON.stringify(step)}, partner online ${partnerOnline}: ${detailOf(result)}`;
+    assert.equal(result.status, "done", name);
+    if (then === "moves") {
+      assert.doesNotMatch(detailOf(result), /resumed your unfinished/u, name);
+      assert.ok(Math.abs(context.home!()!.door.x - 40) <= 21 && context.home!()!.door.x !== old.site.door.x, `${name}: the new home stands beside Bruno, at x ${context.home!()!.door.x}`);
+      assert.deepEqual(context.building!.unfinished, old, `${name}: the old house's record stays`);
+    } else assert.match(detailOf(result), /resumed your unfinished small medieval house/u, name);
+  }
+});
+
+test("with a move pending, a step with as goes on with its own half-built house", async () => {
+  const { context, old } = await halfBuiltNormal();
+  context.building!.unfinished = { ...old, as: "free" };
+  const result = await runStep({ ...NORMAL, as: "free" }, { ...fresh(context), villageMove: toBruno(true) });
+  assert.match(detailOf(result), /resumed your unfinished/u, detailOf(result));
 });
 
 const OLD_STEP = `\\{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2[^}]*\\}`;

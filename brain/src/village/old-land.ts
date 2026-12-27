@@ -8,6 +8,7 @@ import { type Plot, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BotRuntime, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import { joinedPlots, workedPlots } from "./land.ts";
+import type { HaulNote } from "./notes.ts";
 
 /**
  * The old chests: the containers it knows near each old plot that lie in an old row and are not another owner's, each
@@ -113,6 +114,23 @@ function onReleased(box: { readonly min: Position; readonly max: Position }, rel
   return released.centres.some((centre) => insideColumns(box, plotBox(kind, centre)));
 }
 
+/** Whether the house on `door` stood on land the haul note released, and no own land stands there again (`standing`). */
+function isHouseReleased(door: Position, released: ReleasedPlaces, standing: readonly ProtectedArea[]): boolean {
+  const at = { min: door, max: door };
+  return (released.doors.some((doorOf) => sameCentre(doorOf, door)) || onReleased(at, released, "home")) && !standing.some((area) => insideColumns(at, area));
+}
+
+/**
+ * Whether a house of the bot's own on a door is one its move left behind: the old door's, one on the old land still held
+ * (`oldLand`), or one on land the haul note released. None with no haul note.
+ */
+export function housesLeftBehind(areas: readonly ProtectedArea[], self: string, home: Pick<HomeRecord, "door" | "dimension" | "moved"> | null, haul: HaulNote | null): (door: Position) => boolean {
+  if (haul === null) return () => false;
+  const old = home === null ? [] : oldLand(areas, self, home.dimension, home, haul.oldDoor);
+  const own = areas.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self));
+  return (door) => (haul.oldDoor !== null && sameCentre(haul.oldDoor, door)) || old.some((area) => insideColumns({ min: door, max: door }, area)) || isHouseReleased(door, haul.released, own);
+}
+
 /** The parts of a recall {@link forgetReleased} reads and filters. */
 export interface Recallable {
   readonly haul: { readonly released: ReleasedPlaces } | null;
@@ -133,15 +151,11 @@ export function forgetReleased<R extends Recallable>(recalled: R, standing: read
   const released = recalled.haul?.released;
   if (released === undefined || (released.doors.length === 0 && released.centres.length === 0)) return recalled;
   const lost = (box: { readonly min: Position; readonly max: Position }, kind: PlotKind): boolean => onReleased(box, released, kind) && !standing.some((area) => insideColumns(box, area));
-  const houseLost = (door: Position): boolean => {
-    const at = { min: door, max: door };
-    return (released.doors.some((doorOf) => sameCentre(doorOf, door)) || lost(at, "home")) && !standing.some((area) => insideColumns(at, area));
-  };
   const home = recalled.home;
   return {
     ...recalled,
-    home: home !== null && houseLost(home.door) ? null : home,
-    places: recalled.places.filter((place) => place.house === undefined || !houseLost(place.house.door)),
+    home: home !== null && isHouseReleased(home.door, released, standing) ? null : home,
+    places: recalled.places.filter((place) => place.house === undefined || !isHouseReleased(place.house.door, released, standing)),
     farms: recalled.farms.filter((farm) => !lost({ min: farm.centre, max: farm.centre }, "farm")),
     pens: recalled.pens.filter((pen) => !lost(pen.box, "pen")),
   };

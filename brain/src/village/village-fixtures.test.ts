@@ -6,6 +6,7 @@ import type { Memory } from "../memory.ts";
 import type { ChatDecision, HomeRecord, KnownPlace } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import type { SignClaimFact } from "../runtime-signs.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
@@ -29,6 +30,11 @@ type VillageEvent = Extract<BrainEvent, { kind: "village"; partner: string }>;
 export function homeAt(door: Position, materials: HomeRecord["house"]["materials"] = {}): HomeRecord {
   const box = plotBox("home", door);
   return { name: "house", door, facing: "south", dimension: DIM, min: box.min, max: box.max, house: { size: "small", style: "medieval", door, facing: "south", materials, claim: { position: door, facing: "south", attach: "ground", placed: true } } };
+}
+
+/** The claim of `owner`'s house with its door at `door`: a box of the house as built, as its sign gives it. */
+export function claimAt(owner: string, door: Position): SignClaimFact {
+  return { owner, kind: "structure", pending: false, dimension: DIM, min: { x: door.x - 2, y: door.y, z: door.z - 1 }, max: { x: door.x + 2, y: door.y + 3, z: door.z + 3 }, sign: door, lines: [], door };
 }
 
 /** A stored row for a plot of `kind` at `centre` (box from the rule), owned by `owner`; `village` marks a row written for a member. */

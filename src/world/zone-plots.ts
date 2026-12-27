@@ -55,6 +55,8 @@ interface PlotWrite {
 interface ZonePlot {
   readonly centre: BlockCorner;
   readonly box: PlotBox;
+  /** The normal home plot on the door of a home of the bot's own or a told one: a small home meets found land as it does. */
+  readonly contact?: PlotBox;
   /** The other player or bot whose sign names it; null where none does. */
   readonly signer: string | null;
   /** The bot's own home plot or a row it was told: its chain is the bot's village (spec D7). */
@@ -105,12 +107,17 @@ function foundPlot(kind: PlotKind, label: string, centre: BlockCorner): ZonePlot
 /** A row the bot was told as a village row, not one it saw (spec D7). */
 const isTold = (region: ProtectedRegion): boolean => region.village === true && region.seen !== true;
 
+/** A home of the bot's own or told as a village row meets found land as the normal home plot on its door does (small-homes D7). */
+const homeContact = (region: ProtectedRegion | undefined, centre: BlockCorner, self: string): Pick<ZonePlot, "contact"> =>
+  region !== undefined && region.plot?.kind === "home" && (isTold(region) || isOwnPlot(region, self)) ? { contact: plotBox("home", centre) } : {};
+
 /**
- * The doors others' signs name (spec D3), one plot for each owner of a door. A home the bot signed for another is not
- * written, whatever other sign of that owner names its door, so the building goes on. A door a told plain box holds is a
- * member's (spec D7).
+ * The doors others' signs name (spec D3), one plot for each owner of a door: the home plot held on it, a small home's row
+ * included, else a normal one. A home the bot signed for another is not written, whatever other sign of that owner names
+ * its door, so the building goes on. A door a told plain box holds is a member's (spec D7).
  */
-function claimedHomes(claims: readonly StoredClaim[], self: string, toldBoxes: readonly ProtectedRegion[], warehouses: readonly ProtectedRegion[]): ZonePlot[] {
+function claimedHomes(claims: readonly StoredClaim[], self: string, regions: readonly ProtectedRegion[], warehouses: readonly ProtectedRegion[]): ZonePlot[] {
+  const toldBoxes = regions.filter((region) => isTold(region) && region.plot === undefined);
   const homes = new Map<string, ZonePlot>();
   for (const claim of claims) {
     const { door, owner } = claim;
@@ -123,7 +130,9 @@ function claimedHomes(claims: readonly StoredClaim[], self: string, toldBoxes: r
       ? null
       : { kind: "home", label: "home", claim: { owner, claimBox: { min: claim.min, max: claim.max }, pending: claim.pending } };
     const member = toldBoxes.some((region) => regionHolds(region, door.x, door.y, door.z));
-    homes.set(key, { centre: door, box: plotBox("home", door), signer: owner, member, write });
+    const held = regions.find((region) => region.seen !== true && region.plot?.kind === "home" && sameOwner(region.owner, owner) && cellKey(region.plot.centre) === cellKey(door));
+    const box = held === undefined ? plotBox("home", door) : { min: held.min, max: held.max };
+    homes.set(key, { centre: door, box, ...homeContact(held, door, self), signer: owner, member, write });
   }
   return [...homes.values()];
 }
@@ -144,7 +153,7 @@ function storedPlots(regions: readonly ProtectedRegion[], evidence: SignEvidence
     if (!own && !told && region.seen !== true && !holdsDoor && signer === null) return [];
     const member = told || (own && region.plot?.kind === "home");
     const box = region.plot === undefined ? plotBox("home", centre) : { min: region.min, max: region.max };
-    return [{ centre, box, signer, member, write: null, ...(region.seen === true ? { seenRow: region } : {}) }];
+    return [{ centre, box, ...homeContact(region, centre, self), signer, member, write: null, ...(region.seen === true ? { seenRow: region } : {}) }];
   });
 }
 
@@ -199,9 +208,18 @@ function groundPlots(bot: Bot, feet: Vec3): ZonePlot[] {
   return [...farms, ...pens];
 }
 
-/** Whether two plots are of one zone: a shared side; two signed or stored plots also on an overlap (spec D3). */
+/** Whether a found plot off a home's own box lies in or beside the normal plot the home meets land as (`contact`). */
+function meetsContact({ box, contact }: ZonePlot, found: ZonePlot): boolean {
+  if (contact === undefined || !isFound(found) || plotGap(box, found.box) === -1) return false;
+  return plotGap(contact, found.box) === -1 || sharedSide(contact, found.box) >= PLOT_CONTACT;
+}
+
+/**
+ * Whether two plots are of one zone: a shared side; two signed or stored plots also on an overlap (spec D3); a found plot
+ * also by the normal plot of a small home of the bot's own or told as a village row.
+ */
 function linked(a: ZonePlot, b: ZonePlot): boolean {
-  if (sharedSide(a.box, b.box) >= PLOT_CONTACT) return true;
+  if (sharedSide(a.box, b.box) >= PLOT_CONTACT || meetsContact(a, b) || meetsContact(b, a)) return true;
   return !isFound(a) && !isFound(b) && plotGap(a.box, b.box) === -1;
 }
 
@@ -520,7 +538,7 @@ export function zonePass(bot: Bot, input: ZonePassInput): ZonePassResult {
   const claims = here(input.claims);
   const regions = here(input.regions);
   const toldBoxes = regions.filter((region) => region.plot === undefined && isTold(region));
-  const signed = claimedHomes(claims, input.self, toldBoxes, regions.filter((region) => region.plot?.kind === "warehouse"));
+  const signed = claimedHomes(claims, input.self, regions, regions.filter((region) => region.plot?.kind === "warehouse"));
   // With no home signed by another and no seen row there is no zone to find or to keep: nothing is read (spec D2, D3).
   if (signed.length === 0 && !regions.some((region) => region.seen === true)) return { add: [], drop: [], village: [] };
   const signs = here(input.signs);

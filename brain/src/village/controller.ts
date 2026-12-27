@@ -24,7 +24,7 @@ import { NeedPart } from "./errand.ts";
 import { InviteVotes } from "./invite-vote.ts";
 import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
-import { villageMembers } from "./land.ts";
+import { villageMembers, type KinHomes } from "./land.ts";
 import { toldChange, toldNeeds, type NeedTold } from "./needs-told.ts";
 import type { NeedEnd, Need } from "./need.ts";
 import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
@@ -42,7 +42,7 @@ export interface VillageDeps {
   readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
-  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome"> & Partial<Pick<AgentMemory, "pendingMove">>;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome"> & Partial<Pick<AgentMemory, "pendingMove" | "kinHomes">>;
   /** How this bot rates another now (its own relation record, drifted). */
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];
@@ -110,6 +110,7 @@ export class VillageController implements VillagePeer {
 
   constructor(private readonly deps: VillageDeps) {
     deps.memory.pendingMove = () => this.pendingMove();
+    deps.memory.kinHomes = () => this.kinHomes();
     this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state, needs: this.toldCaring, claimVotes: this.claimVotes }));
     this.rows = new VillageRows(deps, () => this.tellMembers());
     this.asker = new VoteAsker({ deps, online: () => this.online, told: (names) => this.told(names) });
@@ -210,6 +211,11 @@ export class VillageController implements VillagePeer {
 
   members(): string[] {
     return [this.deps.self, ...villageMembers(this.deps.memory.areas, this.deps.self)];
+  }
+
+  /** The homes that belong with this bot's already, for the house writes (`claimMeetsLand`). */
+  kinHomes(): KinHomes {
+    return this.knows.kinHomes();
   }
 
   factsFor(partner: string): VillageFacts {

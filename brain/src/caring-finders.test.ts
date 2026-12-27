@@ -384,7 +384,29 @@ test("caringFor finds the old house's need only with a moved home, a noted old d
   assert.equal(await oldNeed(moved, OLD_DOOR, "the_nether"), false, "another dimension");
 });
 
-test("caringFor names what the known chests of the old land held, each chest once and none of another's, and else says the land is still yours, a cut or failed read logged (plan 2026-12-23-collab-s2b-needs Task 17)", async () => {
+// The old land is being given up: a finished house on it is no house to move back into, whether the land is still held or
+// its plot is already released.
+test("a moved small home is told to move into no house of its old land, the old door's or another on it", async () => {
+  const beside = { x: 20, y: 64, z: 0 };
+  const moveInTold = async (released: readonly Position[], house = beside) => {
+    const runtime = new FakeRuntime();
+    const persona = testPersona();
+    const memory = new AgentMemory({ runtime, log: () => undefined, persona }, new Body(runtime, () => undefined, INSTANT_TYPING));
+    memory.home = { ...homeAt(NEW_DOOR), moved: true, house: { template: "small-home-europe", family: "europe", starter: true, door: NEW_DOOR, facing: "north", materials: {}, dimension: "overworld" } };
+    memory.learnPlace({ name: "House", detail: "", own: true, house: { template: "medieval-small", family: "europe", door: house, facing: "north", materials: {}, dimension: "overworld" } });
+    memory.areas.push({ ...plotRow(2, "home", NEW_DOOR, persona.username), landId: 2 });
+    if (released.length === 0) memory.areas.push(plotRow(1, "home", OLD_DOOR, persona.username), plotRow(3, "home", beside, persona.username));
+    const note: HaulNote = { kind: "haul", oldDoor: OLD_DOOR, carried: [], released: { doors: [], centres: [...released] } };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, haulNote: () => note };
+    const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: persona.username, village }, snapshotWith([]), 1);
+    return needs.some((entry) => entry.text.includes(`stands at ${house.x} ${house.y} ${house.z}`));
+  };
+  assert.equal(await moveInTold([]), false, "on the old land still held");
+  assert.equal(await moveInTold([OLD_DOOR, beside]), false, "on a plot already released");
+  assert.equal(await moveInTold([OLD_DOOR], { x: 100, y: 64, z: 0 }), true, "off the old land: still hers to move into");
+});
+
+test("caringFor names what the known chests of the old land held,each chest once and none of another's, and else says the land is still yours, a cut or failed read logged (plan 2026-12-23-collab-s2b-needs Task 17)", async () => {
   const chestAt = (door: Position, items?: readonly { readonly item: string; readonly count: number }[]): KnownContainer =>
     ({ x: door.x, y: door.y, z: door.z, blockName: "chest", slotCount: items === undefined ? null : 27, usedSlots: items?.length ?? 0, ...(items !== undefined && { items }) });
   const told = async (containers: readonly KnownContainer[], broken = false, prepare: (runtime: FakeRuntime) => void = () => undefined) => {

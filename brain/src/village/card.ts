@@ -3,7 +3,7 @@
 import type { BlockRole, Facing, Variants } from "../building/blueprint.ts";
 import type { Materials } from "../building/plan.ts";
 import type { ClassicSize } from "../building/templates.ts";
-import { liesBeside, plotBox, plotHalf, plotHalfOf, sameOwner } from "../../../src/world/plots.ts";
+import { liesBeside, plotBox, plotGap, plotHalf, plotHalfOf, sameOwner } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -11,7 +11,7 @@ import { FREE_PLOT_LABEL, sameCentre, sameDimension } from "../land/plots.ts";
 import { protectPlot } from "../land/reserve.ts";
 import type { Preferences } from "../persona.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
-import { isDoorRow, releaseRow, type LandWriter } from "./land.ts";
+import { isDoorRow, releaseRow, type LandWriter, type ListedHome } from "./land.ts";
 import type { NeedTold } from "./needs-told.ts";
 import type { EndedPlace, EndedWarehouse } from "./places-note.ts";
 
@@ -96,6 +96,13 @@ interface Pending {
   readonly owner: string;
 }
 
+/** Every home a card lists, by its owner: the sender's own, the houses it holds and the free houses. */
+export function homesOfCard({ owner, door, houses, free = [], dimension }: LandCard): ListedHome[] {
+  const own = door === null ? [] : [{ owner, door }];
+  const listed = [...own, ...houses, ...free.map((house) => ({ owner: house.builder, door: house.door }))];
+  return listed.map((home) => ({ owner: home.owner, door: home.door, dimension }));
+}
+
 /**
  * Writes a card's home (under its owner, before its plots), the listed houses, the free houses (no sign claims them) and
  * the plots as village rows, each under its owner; the warehouse is one more plot of the same passes, so it is tried again
@@ -120,19 +127,30 @@ export async function writeCard(writer: LandWriter, card: LandCard): Promise<"ke
 }
 
 /**
- * A village home row held full, of a home its card calls small, is released and written small, whoever reads the card: a
- * home first read from its sign is written full (a sign does not say its size), a plot never changes its size, and a full
- * row refuses the farm or pen that stands against the small home. No row is made for a home not held. A refusal is logged,
- * and the next status tries again while the full row stands.
+ * A village row held too large, of a home its card calls small, is released and written small, whoever reads the card: a
+ * home first read from its sign is written full (a sign does not say its size), as its claim's box where the full plot
+ * meets another row; neither changes its size, and both refuse the farm or pen that stands against the small home. No row
+ * is made for a home not held. A refusal is logged, and the next status tries again while the row stands.
  */
 export async function shrinkHomes(writer: LandWriter, card: LandCard): Promise<void> {
   if (!sameDimensionName(card.dimension, writer.dimension)) return;
   const own = card.door !== null && card.small === true ? [{ owner: card.owner, door: card.door }] : [];
   for (const { owner, door } of [...own, ...card.houses.filter((house) => house.small === true)]) {
     if (sameOwner(owner, writer.self)) continue;
-    const full = writer.areas.filter((area) => isVillageRowOf(writer, area, owner) && area.plot?.kind === "home" && sameCentre(area.plot.centre, door) && plotHalfOf(area) >= plotHalf("home"));
-    if (full.length > 0 && await releaseAll(writer, full)) await writeHome(writer, { owner, door, small: true });
+    const large = writer.areas.filter((area) => isVillageRowOf(writer, area, owner) && isTooLargeForSmallHome(writer, area, door));
+    if (large.length > 0 && await releaseAll(writer, large)) await writeHome(writer, { owner, door, small: true });
   }
+}
+
+/**
+ * Whether a row of the home on `door` is larger than its small plot: the full plot centred there, or a claim's box holding
+ * the door. A box counts only while the small plot would fit, else its release would leave no row.
+ */
+function isTooLargeForSmallHome(writer: LandWriter, row: ProtectedArea, door: Position): boolean {
+  if (row.plot !== undefined) return row.plot.kind === "home" && sameCentre(row.plot.centre, door) && plotHalfOf(row) >= plotHalf("home");
+  const small = plotBox("home", door, true);
+  return isDoorRow(row, door) && !writer.areas.some((other) => other !== row && other.seen !== true && sameDimension(other, writer.dimension)
+    && (other.plot !== undefined || !sameOwner(other.owner, row.owner)) && plotGap(other, small) === -1);
 }
 
 /** Whether a row is a village row of `owner` in the bot's dimension, one the bot's store holds. */

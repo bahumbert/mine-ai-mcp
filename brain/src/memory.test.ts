@@ -106,7 +106,7 @@ test("the help and haul notes come back after a restart as data, the newest of e
 });
 
 // The store cuts a long answer from its end: every house of its own is read, so these notes are ordered before them.
-test("the pending move, its haul, a claim and the village's places are read before any house of its own, more houses than the answer holds included", (t) => {
+test("the pending move, its haul, a claim, the village's places and the house left unfinished are read before any house of its own, more houses than the answer holds included", (t) => {
   const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
   const pending = { partner: "Theo", role: "mover" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
   const single = [
@@ -114,6 +114,7 @@ test("the pending move, its haul, a claim and the village's places are read befo
     memoryNote({ kind: "haul", oldDoor: { x: 1, y: 64, z: 2 }, carried: [], released: { doors: [], centres: [] } }),
     memoryNote({ kind: "claim", claim: null }),
     memoryNote({ kind: "village_places", warehouse: null }),
+    memoryNote({ kind: "unfinished_house", house: { kind: "small medieval house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" }, part: 2 } }),
   ].map((made) => made.context);
   const houses = Array.from({ length: 120 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "built", own: true, house: { size: "small", style: "medieval", door: { x: index * 30, y: 64, z: 0 }, facing: "south", materials: {}, dimension: "overworld" } } }).context);
   data.transaction((database) => {

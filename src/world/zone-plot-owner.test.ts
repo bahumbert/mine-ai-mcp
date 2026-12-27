@@ -2,14 +2,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
+import { plotBox } from "./plots.js";
 import type { ProtectedRegion } from "./protected-regions.js";
 import type { ZonePassResult } from "./zone-plots.js";
-import { SELF, SEEN, AYLA, AYLA_HOME, claim, sign, botIn, farmAt, field, pass, p, signOf, stored, storedBox, type Point } from "../test-support/zone-fixtures.js";
+import { SELF, SEEN, AYLA, AYLA_HOME, NOTHING, VILLAGE, claim, sign, botIn, farmAt, field, pass, p, signOf, stored, storedBox, type Point } from "../test-support/zone-fixtures.js";
 
 /** A sign this bot placed, with no claim: a loose sign home (spec D7), since its door search need not be loaded. */
 const looseSign = (position: Point, front: string[]) => ({ ...sign(position, front), placedBy: SELF });
 
 const DIRK = claim("Dirk", p(-21, 64, 0));
+/** Near enough west of a home at x 0 for Dirk's plot to share a side with its small one. */
+const DIRK_WEST = claim("Dirk", p(-15, 64, 0));
 const FARM = p(17, 63, 0);
 /** Beside FARM on its east side: plots touch in x and share 13 blocks of a side, and do not overlap. */
 const SECOND_FARM = p(30, 63, 0);
@@ -72,6 +75,29 @@ test("a stored seen farm touching only a loose sign home is dropped and not give
   const result = pass(botIn(farmAt(LOOSE_FARM)), { regions: [seenFarm], claims: [AYLA], signs: [signOf(AYLA), loose] });
   assert.deepEqual(result.drop, [2]);
   assert.equal(ownerAt(result.add, LOOSE_FARM), undefined, "a loose home gives no owner: no row is added for the farm");
+});
+
+// A member's small home is held as its 9 x 9 row, which meets land as its normal home will (small-homes D7): the pass sees
+// the farms beside it as the brain's writes place them, and gives the home no second row.
+test("a farm beside a member's small home is seen as its normal home's is, and the held home gets no second row", () => {
+  const door = p(0, 64, 0);
+  const held = { ...stored(1, "Ayla", door, VILLAGE), ...plotBox("home", door, true) };
+  for (const x of [11, 14, 17]) {
+    const water = p(x, 63, 0);
+    const result = pass(botIn(farmAt(water)), { regions: [held], claims: [AYLA], signs: [signOf(AYLA)] });
+    assert.deepEqual(result, { ...NOTHING, add: [field("farm", "Ayla", water, VILLAGE)] }, `water ${x} east`);
+  }
+  const water = p(19, 63, 0);
+  assert.deepEqual(pass(botIn(farmAt(water)), { regions: [held], claims: [AYLA], signs: [signOf(AYLA)] }), NOTHING, "two blocks off the normal home's plot");
+});
+
+test("a farm beside the bot's own small home is seen as beside its normal one", () => {
+  const door = p(0, 64, 0);
+  const water = p(17, 63, 0);
+  const seenBy = (own: ProtectedRegion) => pass(botIn(farmAt(water)), { regions: [own], claims: [DIRK_WEST], signs: [signOf(DIRK_WEST)] }).add.filter((row) => "kind" in row && row.kind === "farm");
+  const normal = stored(1, SELF, door);
+  assert.deepEqual(seenBy(normal), [field("farm", "Dirk", water, VILLAGE)]);
+  assert.deepEqual(seenBy({ ...normal, ...plotBox("home", door, true) }), seenBy(normal));
 });
 
 test("the same rows from two feet give the same owner for a farm touching two signed homes equally", () => {

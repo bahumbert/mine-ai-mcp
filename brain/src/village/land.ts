@@ -22,7 +22,25 @@ export interface LandWriter {
   readonly log: (line: string) => void;
   /** The sign claims the bot reads: a village row whose owner has a claim at its door was written from that claim (S3 D2). */
   readonly claims?: readonly SignClaimFact[];
+  /** The homes that belong with the bot's already ({@link claimMeetsLand}); absent: only its village rows do. */
+  readonly kin?: KinHomes | undefined;
 }
+
+/** A home of another as a member's card lists it, by its owner, door and dimension. */
+export interface ListedHome {
+  readonly owner: string;
+  readonly door: Position;
+  readonly dimension: string;
+}
+
+/** The homes that belong with the bot's besides the village rows it holds: a pending move's partner's, and those cards list. */
+export interface KinHomes {
+  readonly partner: string | null;
+  readonly listed: readonly ListedHome[];
+}
+
+/** What says whether a signed home belongs with the bot's already: the village rows held, and the {@link KinHomes}. */
+type KinSources = KinHomes & { readonly areas: readonly ProtectedArea[] };
 
 /** A member's house: its claim's owner and door, and the box its claim gives (the house as built). */
 export interface HouseSeen {
@@ -41,20 +59,37 @@ export interface HouseOutcome {
 }
 
 /**
- * The houses among `claims` in the bot's dimension: a claim with a door whose home plot meets a plot of `land`
- * (`meetsPlot`). The bot's own name is never a member's house, in any case. A door inside one of the `warehouses` boxes
- * is no house (a warehouse is a plot of its own, S3 D2).
+ * The houses among `claims` in the bot's dimension: a claim with a door whose home stands on `land`
+ * ({@link claimMeetsLand}; `kin` absent: no home belongs yet). The bot's own name is never a member's house, in any case.
+ * A door inside one of the `warehouses` boxes is no house (a warehouse is a plot of its own, S3 D2).
  */
-export function memberHouses(options: { readonly land: readonly Plot[]; readonly claims: readonly SignClaimFact[]; readonly self: string; readonly dimension: string; readonly warehouses: readonly PlotBox[] }): HouseSeen[] {
+export function memberHouses(options: { readonly land: readonly Plot[]; readonly claims: readonly SignClaimFact[]; readonly self: string; readonly dimension: string; readonly warehouses: readonly PlotBox[]; readonly kin?: KinSources }): HouseSeen[] {
   const houses: HouseSeen[] = [];
   for (const claim of options.claims) {
     if (claim.door === undefined || sameOwner(claim.owner, options.self) || !sameDimensionName(claim.dimension, options.dimension)) continue;
     const door = claim.door;
     if (isWarehouseDoor(door, options.warehouses)) continue;
-    const home = plotBox("home", door);
-    if (options.land.some((plot) => meetsPlot(home, plot))) houses.push({ owner: claim.owner, door, min: claim.min, max: claim.max });
+    const kin = options.kin !== undefined && isKinHome(claim.owner, door, options.dimension, options.kin);
+    if (claimMeetsLand(door, options.land, kin)) houses.push({ owner: claim.owner, door, min: claim.min, max: claim.max });
   }
   return houses;
+}
+
+/**
+ * Whether the home of a signed door stands on one of `plots`. The one place that says which contact holds (2026-12-27): a
+ * home that belongs with the bot's already (`kin`) is judged on the full 21 x 21 box round each home's door (`meetsPlot`);
+ * every other one on the stored boxes (spec S1: a signed house that touches the land), so no stranger joins from farther.
+ */
+export function claimMeetsLand(door: Position, plots: readonly Plot[], kin: boolean): boolean {
+  const home = plotBox("home", door);
+  return plots.some((plot) => meetsPlot(home, kin ? plot : { min: plot.min, max: plot.max }));
+}
+
+/** Whether `owner`'s home on `door` belongs with the bot's already: the pending partner's, one held as a village row, or one a card lists. */
+function isKinHome(owner: string, door: Position, dimension: string, { areas, partner, listed }: KinSources): boolean {
+  return (partner !== null && sameOwner(owner, partner))
+    || areas.some((area) => area.village === true && area.seen !== true && sameOwner(area.owner, owner) && sameDimension(area, dimension) && isDoorRow(area, door))
+    || listed.some((home) => sameOwner(home.owner, owner) && sameCentre(home.door, door) && sameDimensionName(home.dimension, dimension));
 }
 
 /** Writes each house's row (see the file's note); returns what was written for each, in order. Releases only a held row of the same door. */
@@ -85,7 +120,8 @@ export function homeSigned(places: readonly KnownPlace[], home: HomeRecord): boo
 export async function writeMemberHouses(writer: LandWriter, claims: readonly SignClaimFact[], home: HomeRecord | null, places: readonly KnownPlace[]): Promise<void> {
   if (home === null || !homeSigned(places, home) || !sameDimensionName(home.dimension, writer.dimension)) return;
   try {
-    const houses = memberHouses({ land: workedPlots(writer.areas, writer.self, writer.dimension, home), claims, self: writer.self, dimension: writer.dimension, warehouses: warehousePlots(writer.areas, writer.dimension) });
+    const kin = { partner: null, listed: [], ...writer.kin, areas: writer.areas };
+    const houses = memberHouses({ land: workedPlots(writer.areas, writer.self, writer.dimension, home), claims, self: writer.self, dimension: writer.dimension, warehouses: warehousePlots(writer.areas, writer.dimension), kin });
     if (houses.length > 0) await writeHouses(writer, houses);
   } catch (error) {
     writer.log(`could not write the village houses: ${String(error)}`);
@@ -154,7 +190,7 @@ export function landBoxes(areas: readonly ProtectedArea[], self: string, dimensi
 export function litPlots(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): Plot[] {
   const land = villageLand(areas, self, dimension, door);
   if (!land.some((plot) => isVillagePlot(areas, plot))) return homeLand(ownPlots(areas, self, dimension), door);
-  const mine =land.filter((plot) => sameOwner(rowOf(areas, plot.regionId)?.owner ?? "", self));
+  const mine = land.filter((plot) => sameOwner(rowOf(areas, plot.regionId)?.owner ?? "", self));
   return mine.some((plot) => plot.kind === "home" && insideColumns({ min: door, max: door }, plot)) ? mine : [];
 }
 

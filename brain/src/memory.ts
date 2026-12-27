@@ -440,8 +440,8 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
 
 /**
  * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind (`newestFirst` puts
- * them in order). Its home, the notes of its move, claim and village, and each house of its own are read past newer
- * places, and are the last a cut answer leaves out.
+ * them in order). Its home, the notes of its move, claim and village, the house it left unfinished, and each house of its
+ * own are read past newer places, and are the last a cut answer leaves out.
  * `username` is a validated Minecraft username (letters, digits, underscore), so it is safe inside the literal.
  */
 export function recallQuery(username: string, limits: RecallLimits): string {
@@ -449,8 +449,8 @@ export function recallQuery(username: string, limits: RecallLimits): string {
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
   const kinds = [latest("place", limits.places), ownHouses, latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("claim", 1), latest("help", 1), latest("haul", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])];
   // The order is what a cut answer keeps (rows and bytes): the single notes a move, a claim and a village hang on, with the
-  // home; then its own houses, then the newest (`newestFirst`).
-  const singles = (["home", "village", "haul", "claim", "village_places"] as const).map(starts).join(" OR ");
+  // home and the house left unfinished; then its own houses, then the newest (`newestFirst`).
+  const singles = (["home", "village", "haul", "claim", "village_places", "unfinished_house"] as const).map(starts).join(" OR ");
   return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY (${singles}) DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
 }
 
