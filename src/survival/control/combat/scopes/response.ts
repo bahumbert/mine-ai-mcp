@@ -9,6 +9,19 @@ import { recoveryScope } from "./recovery.js";
 
 export type CombatResponse = "fight" | "hide" | "evade" | "deflect";
 
+/**
+ * The cell an evade starts in, built at the claim: its scope, with the threats it was claimed against as facts. A threat
+ * gone ends the answer there; a threat that only moves keeps it, since its id is the fact and not its position. What it
+ * stores at settlement is the cell's facts as they then read, with the threats of the claim (`remembered`): a block the
+ * flight placed or dug does not reopen its start cell, and a threat gone during the flight still ends it.
+ */
+export function evadeStartScope(bot: Bot, base: AnsweredScope, threatIds: readonly number[]): AnsweredScope {
+  const present = (ids: readonly number[]) => ids.filter((id) => bot.entities[id]?.isValid === true);
+  const claimed = present(threatIds);
+  const withThreats = (threats: readonly number[]) => ({ ...(base.facts() as { readonly [name: string]: Facts }), threats });
+  return { ...base, facts: () => withThreats(present(claimed)), remembered: () => withThreats(claimed) };
+}
+
 /** The families a fight's answered-response record lists: what the bot can hit, shoot or guard with. */
 const FIGHT_TRACE_FAMILIES: readonly ItemFamily[] = ["bow", "crossbow", "arrow", "sword", "axe", "shield"];
 

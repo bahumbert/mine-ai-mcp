@@ -18,7 +18,7 @@ import { responsePolicyChanged } from "../policy/combat/permissions.js";
 import type { HostileResponse } from "../policy/combat/response.js";
 import { messageOf, offHandItem, type HostileScene } from "./hostile-scene.js";
 import { prepareShield, respondToHostile, type ShieldPrepared } from "./hostile-respond.js";
-import { decideHostile, heldThreatEnded, hostileDecisionFacts, hostileScope, senseHostile, type ShieldPreparation } from "./hostile-sense.js";
+import { decideHostile, heldThreatEnded, hostileDecisionFacts, hostileScope, hostileStartScope, senseHostile, type ShieldPreparation } from "./hostile-sense.js";
 import { ThreatChains } from "../state/threat-chains.js";
 import { RequestStalls, stallReason } from "../state/request-stall.js";
 import { CoverObligations, type CoverObligation } from "../state/cover-obligation.js";
@@ -165,7 +165,7 @@ export function attachHostileReflex(
     decisionFacts: hostileDecisionFacts,
     decide: decideHostile,
     heldEnded: (held, observed, decision) => heldHostileEnded(scene, held, observed, decision),
-    facts: (response) => hostileScope(scene, response),
+    facts: (response) => hostileScope(scene, response), startScope: (response) => hostileStartScope(scene, response),
     limits: (response) => (response.kind === "prepare_shield" ? SHIELD_LIMITS : COMBAT_LIMITS),
     bodyTravel: (response) => response.kind !== "fight",
     escalateStandDown: (response) => response.kind === "fight",

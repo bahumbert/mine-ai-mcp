@@ -13,7 +13,7 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { engagingCombat } from "../../test-support/combat.js";
 import { createFakeBot, createFakeClock, flush, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { serverTickPace } from "../../world/server-tick-pace.js";
-import { answeredEvadeKind, answeredResponses, responseScope, secondFlightScope } from "../control/combat/scopes/response.js";
+import { answeredEvadeKind, answeredResponses, evadeStartScope, responseScope, secondFlightScope } from "../control/combat/scopes/response.js";
 import { ReflexDriver } from "../control/driver.js";
 import { CombatPerception } from "../perception/combat/observations.js";
 import { swingReadiness } from "../weapons/swing-readiness.js";
@@ -23,10 +23,12 @@ import { FoeMarks } from "../state/foe-marks.js";
 /** A is where the first flight ends, B where the second one does. */
 const CELL_A = new Vec3(0, 64, 0);
 const MOVE_TO_B = 8;
+const CELL_B = new Vec3(MOVE_TO_B, 64, 0);
 const SKELETON = 7;
 const HURT = 6; // under critical_health 8: the cover is not permitted here, so a flight is the answer
 
-async function scene(ticksPerSecond: number, options: { readonly moveOnSecond?: boolean } = {}) {
+async function scene(ticksPerSecond: number,
+  options: { readonly moveOnSecond?: boolean; readonly finishFirst?: boolean; readonly placesBlock?: boolean } = {}) {
   const clock = createFakeClock({ mode: "mocked" });
   const installed = clock.install();
   const h = createFakeBot({ clock, server: { ticksPerSecond, startAge: 1_000 }, username: "SpentRangedBot", position: CELL_A.clone(),
@@ -50,6 +52,15 @@ async function scene(ticksPerSecond: number, options: { readonly moveOnSecond?: 
       if (routes.count === 2 && options.moveOnSecond) {
         bot.entity.position.x += MOVE_TO_B;
         bot.entities[SKELETON]!.position.x += MOVE_TO_B;
+      }
+      // Route 1 walks A -> B and returns completed; the flight goes on from B (a second leg) until its clock ends it there:
+      // the settlement happens at B, the start at A. `placesBlock` puts a block one cell from A during that flight (the
+      // flight's own construction beside its start cell).
+      if (routes.count === 1 && options.finishFirst) {
+        bot.entity.position.x += MOVE_TO_B;
+        bot.entities[SKELETON]!.position.x += MOVE_TO_B;
+        if (options.placesBlock) h.world.setCell(new Vec3(1, 63, 0), "cobblestone");
+        return { status: "completed" as const, reason: "the route reached its goal", elapsedMs: 0 };
       }
       const stop = AbortSignal.any([signal!, stopSignal!]);
       if (!stop.aborted) await new Promise<void>((resolve) => stop.addEventListener("abort", () => resolve(), { once: true }));
@@ -120,6 +131,83 @@ for (const rate of [20, 10]) test(`a spent ranged flight gets one second flight 
   assert.match(JSON.stringify(f.decisions.at(-1)), /"a3DecisionVersion":2/, "the selection receipt carries the a3 version");
   await f.clock.advance(5_000);
   assert.equal(f.routes.count, 2, "no third flight under unchanged premises");
+  // N1: the second flight's start cell A is answered with both entries; a walk back there starts no third flight.
+  f.bot.entity.position.x = CELL_A.x;
+  assert.deepEqual([...answeredResponses(f.bot, f.policy, f.driver)].sort(), ["evade", "evade_second"],
+    "the second flight's start cell A is answered too");
+  await f.clock.advance(10_000);
+  assert.equal(f.routes.count, 2, "no third flight from A");
+  assert.match(JSON.stringify(f.decisions.at(-1)), /COMBAT_CONSTRAINED/);
+});
+
+// A flight settled at B (route 1 completed there, its clock ended the flight at B) is also answered at A, where it started:
+// a bot walked back to A finds the evade answered there, so the flight cannot be bought again by moving before it fails.
+// The flight's own block change beside A (a placed block, a door, a dug bank) does not end that answer: it reads the cell
+// as the flight left it. It lasts while the shooter it fled is there; once that one is gone, A is an ordinary cell again.
+for (const rate of [20, 10]) test(`a flight that ends at B stays answered at its start cell A while its shooter lives (${rate} tps)`, async () => {
+  await using f = await scene(rate, { finishFirst: true, placesBlock: true });
+  await f.until("the flight is settled at B", () => f.answeredAt("combat.evade") !== null);
+  assert.equal(f.answeredAt("combat.evade")?.failure.kind, "flight_ran_out");
+  assert.equal(f.bot.entity.position.floored().x, MOVE_TO_B, "the flight ended at B");
+  f.bot.entity.position.x = CELL_A.x;
+  assert.ok(answeredResponses(f.bot, f.policy, f.driver).has("evade"),
+    "the start cell A stays answered after the flight's own block placement");
+  f.entities.remove(SKELETON);
+  assert.equal(answeredResponses(f.bot, f.policy, f.driver).has("evade"), false,
+    "the shooter gone: A is no longer answered, so an ordinary first flight may start there");
+});
+
+// The next action from the start cell: route 1 completed at B and the flight's clock ended it there (its second leg from B);
+// its one second flight ran from B (admitted at once there, as the rig shows). Back at A the start answer admits one second
+// flight from A, which settles at A (it does not move), so no third flight starts from that cell.
+for (const rate of [20, 10]) test(`back at the start cell, one second flight runs from A and no third follows (${rate} tps)`, async () => {
+  await using f = await scene(rate, { finishFirst: true });
+  await f.until("the flight is settled at B", () => f.answeredAt("combat.evade") !== null);
+  await f.until("the second flight from B is remembered at B and ended", () =>
+    f.answeredAt("combat.evade_second") !== null && f.hostile.activeResponse() === null);
+  assert.equal(f.routes.starts[2], CELL_B.toString(), "the second flight from B ran where the first one ended");
+  const before = f.routes.count;
+  f.bot.entity.position.x = CELL_A.x;
+  await f.until("a flight from A runs", () => f.routes.count > before);
+  assert.equal(f.routes.starts[before], CELL_A.toString(), "the flight after the walk back starts at A");
+  assert.match(f.reasons.at(-1) ?? "", /second_flight/);
+  await f.until("the second flight is remembered at A", () => f.answeredAt("combat.evade_second") !== null);
+  assert.equal(f.answeredAt("combat.evade_second")?.failure.kind, "second_flight_spent");
+  await f.clock.advance(5_000);
+  assert.equal(f.routes.count, before + 1, "no third flight from A under unchanged premises");
+});
+
+// The claim fixes which threats the start answer lasts for: one gone before the settlement still ends it.
+test("a shooter gone during the flight ends the answer of the flight's start cell", async () => {
+  await using f = await scene(20);
+  const start = evadeStartScope(f.bot, responseScope(f.bot, f.policy, "evade"), [SKELETON]);
+  f.entities.remove(SKELETON);
+  f.driver.answered.remember(start, { kind: "flight_ran_out", why: "seeded: the flight ran out after the shooter left" });
+  assert.equal(f.driver.answered.find(start.capability, start.scope), null);
+});
+
+// The failure path: a response that throws after moving the body answers the cell it started in as well.
+test("a response that throws after moving the body answers its start scope too", async () => {
+  const { bot } = createFakeBot();
+  await using driver = new ReflexDriver(bot, new ActionRunner());
+  const scope = (cell: string) => ({ capability: "evade", response: "evade", scope: cell, facts: () => null, permissions: () => null });
+  let cell = "A";
+  driver.register({
+    name: "hostile_reflex",
+    sense: () => ({ kind: "observed", danger: true, evidence: true }),
+    decide: () => ({ kind: "respond", response: true, name: "evade", reason: "Observed aggression." }),
+    facts: () => scope(cell),
+    startScope: () => scope(cell),
+    act: async () => { cell = "B"; throw new Error("Native movement rejected"); },
+    failure: () => null,
+    continuation: () => ({ kind: "resume" }),
+    describe: () => null,
+    limits: () => ({ ceilingTicks: 12_000, noProgressTicks: 12_000, standDownTicks: 40 }),
+  });
+  bot.emit("physicsTick");
+  await flush();
+  assert.equal(driver.answered.find("evade", "B")?.failure.kind, "execution_failed", "the settled cell");
+  assert.equal(driver.answered.find("evade", "A")?.failure.kind, "execution_failed", "the start cell");
 });
 
 // Under a stopped server the reflex runner's own no-progress limit ends the first flight before the evade's wall does
