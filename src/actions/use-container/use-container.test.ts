@@ -615,7 +615,7 @@ test("another owner's chest: withdraw, deposit and organize are refused before t
   }
 });
 
-const NOT_PUT = 'the chest at 1 64 1 is "Theo"\'s, not yours: nothing is put in it';
+const NOT_PUT ='the chest at 1 64 1 is "Theo"\'s, not yours: nothing is put in it or sorted; use a chest of your own, or give them the items';
 const DEPOSIT = (count: number) => ({ operation: "deposit" as const, x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count }] });
 
 test("Theo's put grant lets this bot leave exactly those items in Theo's chest: not more, not another kind, and nothing comes out on it", async (t) => {

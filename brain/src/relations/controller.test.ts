@@ -10,9 +10,12 @@ import { type BoardPeer, TradeBoard } from "./board.ts";
 import { TradeController } from "./controller.ts";
 import { needReceipts } from "./controller-deps.ts";
 import { VillageBoard } from "../village/board.ts";
+import { errandStep } from "../village/errand.ts";
+import type { HelpHost } from "../village/help.ts";
+import { newWork } from "../agent/work.ts";
 import type { Handoff } from "./handoff.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
-import { agreeTrade, cancelTrade, newestTrade, proposeTrade, sameDealTerms } from "./trade.ts";
+import { agreeTrade, cancelTrade, newestTrade, proposeTrade, sameDealTerms, stillOwesMe } from "./trade.ts";
 import type { Body } from "../body.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import type { ItemCount, RelationEvent, Trade, TradeEvent, TradeSettings } from "./types.ts";
@@ -2701,14 +2704,45 @@ test("while a trade with the taker still owes the poster the item, what comes pa
   assert.deepEqual(village.needOf("n1")?.received, []);
 });
 
-test("what the taker's errand hands over while that trade is open is the need's, and pays nothing of the trade", async () => {
+/** Theo's errand gives Ayla `count` iron for her need, and its step ends: the board holds what Theo reported. `during` runs before the give answers. */
+async function errandGave(village: VillageBoard, count: number, during: () => Promise<void> = async () => {}): Promise<void> {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = snapshot({ inventory: bagWith(count) });
+  const help = { board: village, self: "Theo" } as unknown as HelpHost;
+  const work = newWork({ text: "mine for Ayla", requester: null, purpose: "mining", needErrand: { needId: "n1", poster: "Ayla", items: ingots(2) } });
+  const step = { skill: "give_item", player: "Ayla", item: "iron_ingot", count } as const;
+  await errandStep({ help, options: { runtime }, relations: null }, work, step, async () => {
+    await during();
+    return { status: "done", detail: "gave", taken: count };
+  });
+}
+
+test("a look while the errand's give runs counts for the need what it hands over, not for the trade", async () => {
   const { village, h } = await neededAndTraded();
-  village.progressNeed("n1", 2, true, "iron_ingot");
 
+  await errandGave(village, 1, () => ticked(h, 1));
+
+  assert.deepEqual([village.needOf("n1")?.received, theirTrade(h).received], [ingots(1), []]);
+});
+
+test("what the errand reported as taken stays the need's when the poster looks after the step ended, and the rest pays the trade", async () => {
+  const { village, h } = await neededAndTraded();
+
+  await errandGave(village, 1);
+  await ticked(h, 1);
+  assert.deepEqual([village.needOf("n1")?.received, theirTrade(h).received], [ingots(1), []]);
+  await errandGave(village, 1);
   await ticked(h, 2);
+  assert.deepEqual([village.needOf("n1"), theirTrade(h).received], [null, []], "both counted for the need, which is done");
+  await ticked(h, 23);
+  assert.deepEqual(theirTrade(h).received, ingots(21), "what Theo then pays is the trade's, and its side is whole");
+});
 
-  assert.equal(village.needOf("n1"), null, "both ingots counted: the need is done");
-  assert.deepEqual(theirTrade(h).received, []);
+test("only an open, agreed trade has a partner still owe an item: a proposal and an ended one do not", async () => {
+  const { h } = await neededAndTraded();
+  const agreed = theirTrade(h);
+  const cases = [["agreed", agreed, true], ["proposed", { ...agreed, state: "proposed" as const }, false], ["cancelled", cancelTrade(agreed, "over", h.state.now), false]] as const;
+  for (const [what, trade, owes] of cases) assert.equal(stillOwesMe([trade], "theo", "iron_ingot"), owes, what);
 });
 
 test("the poster's count starts at the yes: 20 gained before it and 1 after is 1", async () => {

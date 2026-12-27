@@ -154,7 +154,7 @@ async function report(host: ErrandHost, help: HelpHost, id: string, handing?: st
   const need = help.board.needOf(id);
   if (need === null) return snapshot;
   const count = snapshot === null ? 0 : reached(need, snapshot.inventory);
-  const held = handing !== undefined ||(snapshot !== null && need.items.every(({ item, count: wanted }) => givenOf(need, item) + carriedOf(snapshot.inventory, item) >= wanted));
+  const held = handing !== undefined || (snapshot !== null && need.items.every(({ item, count: wanted }) => givenOf(need, item) + carriedOf(snapshot.inventory, item) >= wanted));
   help.board.progressNeed(id, count, held, handing);
   return snapshot;
 }

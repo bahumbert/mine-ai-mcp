@@ -288,6 +288,8 @@ test("chestAccess sends a grant or a revoke in the tool's own shape and reads it
   const answers: unknown[] = [
     { result: { status: "succeeded" } },
     { result: { status: "failed", error: "[ACTION_FAILED] nothing to revoke" } },
+    { result: { status: "succeeded" } },
+    { result: { status: "succeeded" } },
   ];
   const sent: { name: string; arguments?: Record<string, unknown> }[] = [];
   const client: ToolClient = {
@@ -299,13 +301,16 @@ test("chestAccess sends a grant or a revoke in the tool's own shape and reads it
   const runtime = runtimeOver(client);
   assert.deepEqual(await runtime.chestAccess({ operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 }), { status: "succeeded", error: null });
   assert.deepEqual(await runtime.chestAccess({ operation: "revoke", kind: "take", owner: "Theo" }), { status: "failed", error: "[ACTION_FAILED] nothing to revoke" });
-  const [grant, revoke] = sent.map(({ name, arguments: args }) => {
+  await runtime.chestAccess({ operation: "grant", kind: "put", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 });
+  await runtime.chestAccess({ operation: "revoke", kind: "put", owner: "Theo" });
+  const [grant, revoke, put, putEnd] = sent.map(({ name, arguments: args }) => {
     const { rationale: _rationale, response_format: _format, ...input } = args!;
     return { name, input };
   });
   assert.deepEqual(grant, { name: "chest_access", input: { operation: "grant", owner: "Theo", kind: "take", items: [{ item_name: "bread", count: 3 }], minutes: 10 } });
   assert.deepEqual(revoke, { name: "chest_access", input: { operation: "revoke", kind: "take", owner: "Theo" } });
-  for (const { input } of [grant!, revoke!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
+  assert.deepEqual([put!.input.kind, putEnd!.input.kind], ["put", "put"], "a put is never sent as a take");
+  for (const { input } of [grant!, revoke!, put!, putEnd!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
 });
 
 test("chestAccess sends the owner's report of a chest in the tool's own shape, which the tool's parser accepts", async () => {

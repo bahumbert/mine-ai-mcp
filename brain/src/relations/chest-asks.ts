@@ -10,7 +10,7 @@ import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runti
 import { bodyAway } from "../runtime-errors.ts";
 import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan, type ChestReport } from "./chest-board.ts";
 import { chestWorkLines, itemsText, loanRows, neverRead, type ChestWorkLines } from "./chest-lines.ts";
-import { lendable, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
+import { freeToLend, lendable, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
 import type { OwnedBox } from "#src/world/chest-owner.js";
 
 const MINUTE_MS = 60_000;
@@ -48,7 +48,7 @@ export interface ChestAsksDeps {
   readonly wallNow?: () => number;
   readonly isOnline: (name: string) => boolean;
   /** What no deal of mine keeps of each item, with `rows` of my chests counted, for a deal with `asker`: the trades' own count. Absent: there are no deals. */
-  readonly freeOf?:(asker: string, snapshot: BotSnapshot, rows: readonly HeldStock[]) => (item: string) => { readonly free: number };
+  readonly freeOf?: (asker: string, snapshot: BotSnapshot, rows: readonly HeldStock[]) => (item: string) => { readonly free: number };
   /** Scores one event on this bot's record of `partner`. */
   readonly score: (partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string) => Promise<void>;
   readonly log: (line: string) => void;
@@ -331,10 +331,9 @@ export class ChestAsks {
       const places = (await this.holding(ask, snapshot.position)).map(({ x, y, z, blockName, items = [] }) => ({ x, y, z, blockName, items: items.filter(({ item }) => wanted(item)) }));
       const rows = rowsOf(places, snapshot.position);
       const free = this.deps.freeOf?.(ask.asker, snapshot, rows) ?? (() => ({ free: Infinity }));
-      // A loan to the asker that is open is replaced by a yes to this ask, so it keeps nothing from it.
-      const replaced = this.outOnLoan(rows).filter((entry) => entry.partner === ask.asker);
-      const counted = lendable(ask.items, places, (item) => free(item).free + replaced.filter((entry) => entry.item === item).reduce((sum, entry) => sum + entry.count, 0));
-      return { asked: { list: ask.items, held: counted.held }, places: counted.places, lend: counted.lend };
+      const loans = this.outOnLoan(rows);
+      const counted = lendable(ask.items, places, (item) => freeToLend(item, ask.asker, rows, loans, free(item).free));
+      return { asked: { list: ask.items, held: counted.held, ...(counted.kept !== undefined && { kept: counted.kept }) }, places: counted.places, lend: counted.lend };
     } catch (error) {
       if (bodyAway(error)) throw error;
       this.deps.log(`could not read my chests for ${ask.asker}'s ask, so it is not shown: ${String(error)}`);

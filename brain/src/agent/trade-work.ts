@@ -182,8 +182,7 @@ async function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds:
   // Getting an item failed lately: trading takes the second place while someone has not refused it yet.
   host.asks.dropRefused(partners(host), monotonicNow());
   host.asks.needs.setHouse(house);
-  // What it already asks its village for is no want of a trade: one lack is asked once.
-  const asked = new Set((host.help === undefined ? [] : myOpenNeeds(host.help)).flatMap((need) => need.items.map(({ item }) => item)));
+  const asked = askedOfVillage(host);
   const needs = host.asks.needs.current(monotonicNow(), own).filter((item) => !asked.has(item));
   // With a need no trade goes beside, a bot is asked only for what answers it. With the chat mod nothing changes.
   const held = host.options.localizedChat === undefined ? answering : null;
@@ -339,6 +338,9 @@ function endCarried(host: TradeWorkHost, work: Work, items: readonly string[], h
   host.finish(work, brought.length > 0 ? "done" : "failed", [has, ...brought].join("; "));
 }
 
+/** What an open need of its own asks its village for: no want of a trade, so one lack is asked once. */
+const askedOfVillage = (host: TradeWorkHost): ReadonlySet<string> => new Set((host.help === undefined ? [] : myOpenNeeds(host.help)).flatMap((need) => need.items.map(({ item }) => item)));
+
 /** Whether something came while the step read the status (an order, a night, a stop): it found no step to end, so the routine runs later. */
 const overtaken = (host: TradeWorkHost, work: Work): boolean => host.stack.at(-1) !== work || host.runSignal().aborted;
 
@@ -352,7 +354,8 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   const stock = await host.relations.ownStock(snapshot);
   if (overtaken(host, work)) return;
   const own = ownInventory(snapshot, stock);
-  const needs = host.asks.needs.current(monotonicNow(), own);
+  const byVillage = askedOfVillage(host);
+  const needs = host.asks.needs.current(monotonicNow(), own).filter((item) => !byVillage.has(item));
   // What an earlier ask of this objective went out for: the need may be forgotten since, the objective still wants it.
   const asked = [...work.wanted.keys()];
   const unmet = [...work.wanted].filter(([item, count]) => carriedOf(own, item) < count).map(([item]) => item);
@@ -362,7 +365,7 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   const heard = heardNeeds(host.relations.book.records(), withStored(snapshot.inventory, stock.near), { now: monotonicNow(), wallNow: Date.now() }, host.options.persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach, owed: owedNow(host) });
   const open = [...new Set([...needs, ...unmet])];
   // The house's materials too, as the goal's hint named them: asked of bots only.
-  const short = host.asks.needs.wanted(monotonicNow(), own);
+  const short = host.asks.needs.wanted(monotonicNow(), own).filter(({ item }) => !byVillage.has(item));
   const wanted = [...new Set([...short.map((want) => want.item), ...unmet])];
   // What an asked item's need is full at: fewer of its own is not yet what was asked for.
   const full = new Map(short.map(({ item, count }) => [item, carriedOf(own, item) + count]));

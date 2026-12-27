@@ -19,6 +19,15 @@ export function outOnLoan(loans: readonly ChestLoan[], rows: readonly HeldStock[
   });
 }
 
+/**
+ * What of `item` a yes to `asker` can lend from `rows`: what no deal keeps (`free`), with its own open loan back (the yes
+ * replaces it), and never what the chests hold for another's loan, which the bag cannot cover.
+ */
+export function freeToLend(item: string, asker: string, rows: readonly HeldStock[], loans: readonly LentItem[], free: number): number {
+  const lentTo = (own: boolean) => loans.filter((loan) => loan.item === item && (loan.partner === asker) === own).reduce((sum, loan) => sum + loan.count, 0);
+  return Math.min(free + lentTo(true), storedOf(rows, item) - lentTo(false));
+}
+
 /** The stacks of `places` as rows of own stock, seen from `from`. */
 export const rowsOf = (places: readonly ChestPlace[], from: Position): readonly HeldStock[] =>
   places.flatMap(({ x, y, z, blockName, items }) => items.map(({ item, count }) => ({ x, y, z, blockName, item, count, distance: Math.hypot(x - from.x, z - from.z) })));
@@ -26,6 +35,8 @@ export const rowsOf = (places: readonly ChestPlace[], from: Position): readonly 
 /** What a yes to an ask would lend, the counts the owner is shown of it, and the chests cut to those counts. */
 export interface Lendable {
   readonly held: readonly ItemCount[];
+  /** Set when a deal keeps some of what was asked for: all of it (no yes), or a part, so `held` is less than lies there. */
+  readonly kept?: "all" | "part";
   /** Set only when less than asked is lent: the rest is kept for a deal. */
   readonly lend?: readonly ItemCount[];
   readonly places: readonly ChestPlace[];
@@ -40,8 +51,10 @@ export function lendable(asked: readonly ItemCount[], places: readonly ChestPlac
     const stored = places.flatMap((place) => place.items).filter((stack) => stack.item === item).reduce((sum, stack) => sum + stack.count, 0);
     const open = Math.max(0, Math.min(stored, free(item)));
     const lend = open < stored ? Math.min(count, open) : count;
-    return { item, held: open, lend, kept: lend < count };
+    return { item, held: open, lend, cut: lend < count, kept: open < stored };
   });
+  const lent = counts.map(({ item, lend }) => ({ item, count: lend })).filter(({ count }) => count > 0);
+  const cuts = counts.some(({ cut }) => cut);
   const left = new Map(counts.map(({ item, held }) => [item, held]));
   const cut = places.map((place) => ({
     ...place,
@@ -53,7 +66,8 @@ export function lendable(asked: readonly ItemCount[], places: readonly ChestPlac
   }));
   return {
     held: counts.map(({ item, held }) => ({ item, count: held })),
-    ...(counts.some(({ kept }) => kept) && { lend: counts.map(({ item, lend }) => ({ item, count: lend })).filter(({ count }) => count > 0) }),
+    ...(counts.some(({ kept }) => kept) && { kept: cuts && lent.length === 0 ? "all" as const : "part" as const }),
+    ...(cuts && { lend: lent }),
     places: cut.filter((place) => place.items.length > 0),
   };
 }

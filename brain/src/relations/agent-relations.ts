@@ -71,7 +71,8 @@ export class AgentRelations {
   private lastRequestCheckAt = -Infinity;
   private readonly moods: ObeyMoods;
   /** The asks to anyone read already: each is answered once. */
-  private readonly asksRead = new WeakSet<BoardAsk>();  private readonly fights: Fights;
+  private readonly asksRead = new WeakSet<BoardAsk>();
+  private readonly fights: Fights;
   private readonly handoffs: HandoffRunner;
   /** The gift trades whose stock was charged already (asking-cost.ts `stockGiven`): one charge per trade. */
   private readonly chargedTrades = new Set<string>();

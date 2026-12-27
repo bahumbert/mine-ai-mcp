@@ -52,7 +52,8 @@ const PUT_GRANT_MINUTES = 10;
  * runtime's owner gate asks for in a claimed house. The grant ends with the deposit, however that ended.
  */
 async function underPutGrant<T>(runtime: Pick<BotRuntime, "chestAccess">, partner: string, items: readonly ItemCount[], deposit: () => Promise<T>): Promise<T> {
-  await runtime.chestAccess({ operation: "grant", kind: "put", owner: partner, items, minutes: PUT_GRANT_MINUTES });
+  // A grant not written stops nothing: a chest that needs none takes the deposit, a claimed one refuses it.
+  await runtime.chestAccess({ operation: "grant", kind: "put", owner: partner, items, minutes: PUT_GRANT_MINUTES }).catch(() => undefined);
   try {
     return await deposit();
   } finally {

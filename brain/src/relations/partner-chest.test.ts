@@ -116,6 +116,22 @@ test("the partner naming its chest is its yes: the giver holds a grant to put ex
   }
 });
 
+test("a put grant that cannot be written or taken back never stops the deposit, and a deposit that throws still ends its grant", async () => {
+  for (const fault of ["grant", "deposit", "revoke"] as const) {
+    const { finn, run } = await walkedOff([chestAt(60)]);
+    const move = finn.runtime.succeedEffects.use_container!;
+    finn.runtime.succeedEffects.use_container = (input) => {
+      if (fault === "deposit") throw new Error("the connection was lost");
+      move(input);
+      if (fault === "revoke") finn.runtime.chestAccessFails.push("the bot database is locked");
+    };
+    if (fault === "grant") finn.runtime.chestAccessFails.push("the bot database is locked");
+    const end = await run().then((done) => done.outcome, () => "threw");
+    assert.deepEqual(finn.runtime.chestAccesses.map((access) => access.operation), ["grant", "revoke"], fault);
+    if (fault !== "deposit") assert.equal(end, "done", fault);
+  }
+});
+
 test("a fetch waits while I wait for a partner: a giver walks to the spot I told", async () => {
   const t = await agreed(); // Theo waits for Ayla's bread
   const id = tradeOf(t.theo).id;
