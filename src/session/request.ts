@@ -11,7 +11,12 @@ export interface RequestEvidence {
    * cannot be measured now (another dimension); absent for an action that does not publish one. The stall tracker
    * bounds only a request that publishes it (`survival/state/request-stall.ts`).
    */
-  readonly objective?: { readonly remaining: number; readonly tolerance: number } | null;
+  readonly objective?: {
+    readonly remaining: number;
+    readonly tolerance: number;
+    /** a count of items owed: only the flight limit bounds it */
+    readonly evadesOnly?: boolean;
+  } | null;
   /**
    * The action's own goal holds now (the hunt carries its requested net gain; navigate's arrival test holds); absent for
    * an action that publishes none. A reflex fight that continues the request reads it.

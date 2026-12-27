@@ -21,6 +21,7 @@ import { caveReader } from "../../world/cave.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { scanMineTargets } from "../../navigation/processes/mining/mine-target-scan.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import type { RequestEvidence } from "../../session/request.js";
 
 /** Rewrite how many of `name` the harness's window carries, as the server's slot updates would. */
 function carry(harness: FakeHarness, name: string, total: number): void {
@@ -1932,3 +1933,21 @@ for (const rate of [20, 10, "stopped"] as const) {
     assert.equal(clock.pendingGlobalTimers(), 0);
   });
 }
+
+test("the published objective counts the blocks broken: 0 before, minus the breaks after, with only the flight limit", async () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  const cell = { x: 3, y: 63, z: 0 };
+  const perform: MineRun = async (_bot, request) => {
+    request.onBroken?.(cell);
+    return { status: "exhausted", broken: [cell], reason: null };
+  };
+  const lifetime = new AbortController();
+  const observed: { read: (() => RequestEvidence) | null } = { read: null };
+  const run = beginCollectBlock(bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", count: 2 }),
+    createDiscardedItems(), (read) => { observed.read = read; }, lifetime.signal, { mineRun: perform });
+  const before = observed.read!().objective;
+  await run({});
+  lifetime.abort();
+  assert.deepEqual(before, { remaining: 0, tolerance: 1, evadesOnly: true });
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true });
+});

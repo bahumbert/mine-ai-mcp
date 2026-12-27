@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { ActionRunner } from "../../session/action-runner.js";
+import type { RequestEvidence } from "../../session/request.js";
 import { Budgets } from "../../survival/state/budgets.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
@@ -17,7 +18,7 @@ import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import { COLLECT_MOB_DROP_DESCRIPTION, huntMobOutcomes, huntTerminationSchema, parseHuntMobRequest } from "./contract.js";
 import { createCollectMobDropAction, engageTarget, formatHuntMobResult, fruitlessKillLimit, huntMob, HUNT_FRUITLESS_KILLS, type HuntMobDependencies } from "./hunt-mob.js";
 import { SpawnerCamp } from "./spawner-camp.js";
-import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, huntOf, protectedStore, young, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
+import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, huntOf, killing, protectedStore, young, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
 
 /** A harness whose bot sees `targets` and nothing else of the hunt (engagement tests). */
 function engagementHarness(targets: readonly EntitySpec[]) {
@@ -1049,6 +1050,32 @@ test("a terminal observation result held while a reflex interrupts the handoff i
   assert.equal(finishes, 2);
   assert.ok("hunt" in output.result && output.result.termination === "observation_exhausted");
   assert.deepEqual(budgets.snapshot(), []);
+});
+
+test("the published objective counts the deaths the hunt saw: 0 before, -1 after one kill, and eating the drop does not raise it", async (t) => {
+  const inventory = { count: 0 };
+  const registry = minecraftData("1.21.4");
+  const bot = huntBot([mob(7, registry.entitiesByName.sheep.id, "sheep", 3)], inventory);
+  const killed: number[] = [];
+  const action = createCollectMobDropAction(bot, fakeNavigation, fakeCombat, createDiscardedItems(), {
+    ...dependencies(bot, inventory, []),
+    engageTarget: killing(bot, killed),
+    collectDropAfterDeath: async () => { inventory.count++; return { kind: "collected" as const }; },
+  });
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const observed: { read: (() => RequestEvidence) | null } = { read: null };
+  const run = action.begin(parseHuntMobRequest({ mob_name: "sheep", drop_name: "white_wool", count: 1, observe_for_ms: 0 }),
+    lifetime.signal, (read) => { observed.read = read; });
+  const before = observed.read!().objective;
+  const result = await run({});
+
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(killed, [7]);
+  assert.deepEqual(before, { remaining: 0, tolerance: 1, evadesOnly: true });
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true });
+  inventory.count = 0;
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true }, "eaten drops do not raise it");
 });
 
 test("the checkpoint shows the window in game ticks: 0 of 40 at the start, then the ticks since the cached age", async () => {

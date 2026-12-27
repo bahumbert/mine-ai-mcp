@@ -12,6 +12,7 @@ import { ITEM_GONE_SETTLE_TICKS } from "../../world/item-pickup.js";
 import { AGE_PACKET_TICKS, MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { createPickUpItemsAction } from "./pick-up-items.js";
+import type { RequestEvidence } from "../../session/request.js";
 
 for (const cause of ["whole take", "silent removal", "partial take then silent removal"] as const) {
   test(`pickup reports ${cause} with only confirmed collector evidence`, async (t) => {
@@ -533,4 +534,22 @@ test("a cancel landing during a pickup turn ends it before the next drop", async
   await assert.rejects(clock.settle(run({ signal: cancel.signal }), 6_000), /cancelled during the turn/);
   const { currentTargetId } = read!().checkpoint as { currentTargetId: number | null };
   assert.equal(currentTargetId, null, "no drop was selected after the cancel");
+});
+
+for (const rate of [20, 10]) test(`the published objective counts the items collected: 0 before, minus the collected count after (${rate} tps)`, async (t) => {
+  const { bot, clock, entities } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate } });
+  using _timers = clock.install();
+  bot.entity.position.set(3, 64, 0);
+  entities.spawn({ name: "item", position: new Vec3(3, 64, 0), item: { name: "gold_ingot", count: 1 }, pickupDelayTicks: 0 });
+  const action = createPickUpItemsAction(bot, { navigate: async () => (
+    { status: "stopped", reason: "item removed", elapsedMs: 0 }) } as never, temporaryBotData({ closeAfter: t }), createDiscardedItems());
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const observed: { read: (() => RequestEvidence) | null } = { read: null };
+  const run = action.begin({ radius: 8, recoverDeathItems: false }, lifetime.signal, (read) => { observed.read = read; });
+  const before = observed.read!().objective;
+  const result = await clock.settle(run({}), 6_000);
+  assert.equal(result.pickup.sightings[0]?.outcome, "collected");
+  assert.deepEqual(before, { remaining: 0, tolerance: 1, evadesOnly: true });
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true });
 });

@@ -83,6 +83,7 @@ class CullCollection {
     observe(() => ({
       baseline: { item: "kills", count: 0 },
       goalMet: this.done(),
+      objective: { remaining: 0 - this.kills, tolerance: 1, evadesOnly: true },
       checkpoint: {
         phase: this.phase.kind, selectedTargetId: this.selectedTargetId, attacks: this.attacks, targetDeathsObserved: this.kills,
         inventory: 0, gained: this.kills, requested: this.cull.maxKills, observationStartedAt: null, observationUntil: null,

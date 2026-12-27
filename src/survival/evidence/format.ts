@@ -21,7 +21,7 @@ function stalledOutcome(value: Facts | undefined): string | null {
   // A receipt written before fights counted has `evades` only: every response of it was an evade.
   const responses = typeof stall.responses === "number" ? stall.responses : stall.evades;
   return stallReason({ requestId: stall.requestId, action: stall.action, responses, evades: stall.evades, ticks: stall.ticks,
-    best: stall.best, current: stall.current, limit: stall.limit,
+    best: stall.best, current: stall.current, limit: stall.limit, evadesOnly: stall.evadesOnly === true,
     threats: threats.map((threat) => ({ id: threat.id as number, name: threat.name as string })) });
 }
 

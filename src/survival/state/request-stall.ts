@@ -24,6 +24,8 @@ export interface StallFacts {
   readonly current: number | null;
   /** The limit reached: the evade count, the world ticks, or the real-time backstop of a stopped server. */
   readonly limit: "evades" | "ticks" | "wall" | null;
+  /** The objective counts work done (kills, blocks, pickups): only the evade count bounds it. */
+  readonly evadesOnly?: boolean;
 }
 
 interface Tracker {
@@ -35,6 +37,7 @@ interface Tracker {
   evades: number;
   progressAge: number | null;
   progressMs: number;
+  evadesOnly: boolean;
   readonly threats: Map<number, string>;
 }
 
@@ -115,9 +118,10 @@ export class RequestStalls {
     const tracker = sameRequest
       ? known
       : (this.#tracker = { requestId: request.id, action: request.action, best: null, current: null,
-        responses: 0, evades: 0, progressAge: age, progressMs: nowMs, threats: new Map() });
+        responses: 0, evades: 0, progressAge: age, progressMs: nowMs, evadesOnly: false, threats: new Map() });
     tracker.progressAge ??= age;
     const { objective } = request.evidence;
+    if (objective) tracker.evadesOnly = objective.evadesOnly === true;
     tracker.current = objective?.remaining ?? null;
     // The first reading sets `best` and is no progress; every later one is judged against it.
     const first = objective && tracker.best === null;
@@ -144,13 +148,14 @@ function factsOf(tracker: Tracker, age: number | null, nowMs: number): StallFact
   const ticks = age !== null && tracker.progressAge !== null ? age - tracker.progressAge : null;
   const chained = tracker.responses >= 2;
   const limit = tracker.evades >= STALL_EVADES ? "evades"
+    : tracker.evadesOnly ? null
     : chained && ticks !== null && ticks >= STALL_TICKS ? "ticks"
     : chained && nowMs - tracker.progressMs >= serverPacedWallMs(STALL_TICKS) ? "wall"
     : null;
   return {
     requestId: tracker.requestId, action: tracker.action, responses: tracker.responses, evades: tracker.evades, ticks,
     threats: [...tracker.threats].map(([id, name]) => ({ id, name })),
-    best: tracker.best, current: tracker.current, limit,
+    best: tracker.best, current: tracker.current, limit, evadesOnly: tracker.evadesOnly,
   };
 }
 
@@ -160,7 +165,8 @@ const blocks = (distance: number | null): string => (distance === null ? "unknow
 export function stallReason(stall: StallFacts): string {
   const who = stall.threats.map((threat) => `${threat.name}#${threat.id}`).join(", ");
   const over = stall.ticks === null ? "an unknown number of" : String(stall.ticks);
-  return `${STALLED_CODE} ${stall.responses} hostile responses (${stall.evades} evades) from ${who} over ${over} server ticks without progress on ${stall.action} `
-    + `(best remaining ${blocks(stall.best)}, now ${blocks(stall.current)}); `
-    + "the reflex still protects the body; choose the next action.";
+  // Work done is a count, not a distance: its best and now values say nothing the model can act on.
+  const distance = stall.evadesOnly ? "" : ` (best remaining ${blocks(stall.best)}, now ${blocks(stall.current)})`;
+  return `${STALLED_CODE} ${stall.responses} hostile responses (${stall.evades} evades) from ${who} over ${over} server ticks without progress on ${stall.action}`
+    + `${distance}; the reflex still protects the body; choose the next action.`;
 }

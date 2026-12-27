@@ -504,3 +504,34 @@ test("the facts name the threats once each and the reason says what the model ca
   );
   assert.equal(STALLED_CODE, "[HOSTILE_STALLED]");
 });
+
+// Task 3: a count of work done (kills, blocks, pickups) is an objective that only the evade limit bounds.
+const evadesOnly = (remaining: number): Objective => ({ remaining, tolerance: 1, evadesOnly: true });
+
+atRates("an evades-only objective: 9 evades no limit, the 10th returns with evades only", (s) => {
+  const request = requestOf(evadesOnly(0), { action: "hunt_mob" });
+  s.observe(request);
+  for (let evade = 1; evade < STALL_EVADES; evade++) assert.equal(s.evade(request)?.limit, null, `evade ${evade}`);
+  const atLimit = s.evade(request);
+  assert.deepEqual([atLimit?.limit, atLimit?.evades, atLimit?.evadesOnly], ["evades", STALL_EVADES, true]);
+});
+
+atRates("an evades-only objective: 2 evades at 1,700 ticks are no limit", async (s) => {
+  const hunt = requestOf(evadesOnly(0), { action: "hunt_mob" });
+  s.observe(hunt);
+  s.evade(hunt);
+  s.evade(hunt);
+  await s.toAge(1_700);
+  assert.deepEqual([s.check(hunt)?.limit, s.check(hunt)?.evadesOnly], [null, true]);
+});
+
+atRates("an evades-only objective: 2 evades on a stopped server past the wall backstop are no limit", async (s) => {
+  const request = requestOf(evadesOnly(0), { action: "pick_up_items" });
+  s.observe(request);
+  s.evade(request);
+  s.evade(request);
+  s.harness.server.stop();
+  await s.pass(WALL_MS * 4);
+  assert.deepEqual([s.check(request)?.limit, s.check(request)?.evades], [null, 2]);
+});
+

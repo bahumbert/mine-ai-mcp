@@ -371,6 +371,7 @@ function begin(
   });
   observe(() => ({
             baseline: {...before},
+            objective: {remaining: 0 - state.targets.filter(t => t.outcome === 'collected').length, tolerance: 1, evadesOnly: true},
             checkpoint: {
               observed: state.targets.length,
               collected: state.targets.filter(t => t.outcome === 'collected').length,

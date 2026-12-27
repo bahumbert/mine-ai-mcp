@@ -268,7 +268,7 @@ export function beginCollectBlock(
   lifetime?.addEventListener("abort", () => { attempt.toolLoss.close(); attempt.routeGuard.dispose(); }, { once: true });
   const fortune = carriesFortune(bot);
   observe(() => ({
-    baseline: { ...inventoryBefore },
+    baseline: { ...inventoryBefore }, objective: { remaining: 0 - attempt.broken.length, tolerance: 1, evadesOnly: true },
     checkpoint: { broken: attempt.broken.length, gained: attempt.gained(), requested: request.requested },
     completion: {
       kind: "current",

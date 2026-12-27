@@ -375,7 +375,7 @@ function observeHuntProgress(bot: Bot, request: HuntMobRequest, observation: Hun
     const gained = current - observation.inventoryBefore;
     return {
       baseline: { item: request.dropName, count: observation.inventoryBefore },
-      goalMet: gained >= request.count,
+      goalMet: gained >= request.count, objective: { remaining: 0 - observation.targetDeathsObserved, tolerance: 1, evadesOnly: true },
       checkpoint: {
         phase, selectedTargetId: observation.selectedTargetId,
         attacks: observation.attacks, targetDeathsObserved: observation.targetDeathsObserved,

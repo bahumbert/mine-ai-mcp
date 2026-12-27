@@ -51,6 +51,15 @@ test("the outcome line retains evade details, stalled requests and response chai
   }
 });
 
+test("a stalled hunt names its action and leaves out the distance wording", () => {
+  const line = formatSurvivalOutcome({ kind: "outcome", source: "hostile_reflex", status: snapshot(),
+    evidence: { outcome: { outcome: "safe_separation", stall: { requestId: "hunt", action: "hunt_mob", responses: 10,
+      evades: 10, ticks: 300, threats: [{ id: 5550, name: "zombie" }], best: -1, current: -1, limit: "evades",
+      evadesOnly: true } } } });
+  assert.match(line, /\[HOSTILE_STALLED\] 10 hostile responses \(10 evades\) from zombie#5550 over 300 server ticks without progress on hunt_mob; the reflex still protects the body; choose the next action\./, line);
+  assert.doesNotMatch(line, /best remaining/);
+});
+
 test("ordinary replies omit diagnostics without losing them from JSON", () => {
   const status = snapshot();
   const before = structuredClone(status);
