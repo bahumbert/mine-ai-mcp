@@ -63,8 +63,8 @@ export interface OpportunitySource {
   readonly chests?: ChestAsks | null;
   /** The item names this bot lacks by its trade needs list (`trade-work.ts`): the lacking the chest offer is made of. */
   readonly lacking?: (inventory: BotSnapshot["inventory"]) => readonly string[];
-  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), and the haul note; absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; haulNote?(): HaulNote | null } | null;
+  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), the move it has still to make, and the haul note; absent without one. */
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; pendingMove?(): { readonly partnerOnline: boolean } | null; haulNote?(): HaulNote | null } | null;
 }
 
 /** The door of the old house while a moved home still leaves land of it in this dimension, so that `move_things` has something to do; else undefined. */
@@ -122,20 +122,23 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   let homeRead: HomeSurveyRead = { sites: [], here: null };
   // The houses count only what no trade is owed, as their steps do.
   const free = { ...snapshot, inventory: freeBag(source, snapshot.inventory) };
+  // A move beside a partner who is here: the build picks its site beside them, so no site or house of the old land is told.
+  const moving = source.village?.pendingMove?.()?.partnerOnline === true;
+  const oldDoor = source.village?.haulNote?.()?.oldDoor;
   try {
     // Read only while the no-house hint offers a new home: a house of her own (a small home or not) has none, a half-built
     // small home is finished instead, an unfinished normal house does.
     if (!ownHome && halfBuilt === null) {
-      homeRead = await surveyFor(source.runtime, source.log).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
-      starter = await starterFacts(source, free, homeRead.sites[0]?.door ?? null);
+      if (!moving) homeRead = await surveyFor(source.runtime, source.log).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
+      starter = await starterFacts(source, free, homeRead.sites[0]?.door ?? null, moving);
     }
     smallHome = await smallHomeFacts(source, free);
     temporaryHouse = await temporaryHouseFacts(source);
-    normalHouse = await normalHouseFacts(source, free, smallHome);
+    if (!moving) normalHouse = await normalHouseFacts(source, free, smallHome, oldDoor);
   } catch (error) {
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
-  const moveIn = moveInOf(memory, memory.home);
+  const moveIn = moveInOf(memory, memory.home, oldDoor);
   const oldBed = oldBedOf(memory, memory.home, free);
   const houseFacts: HouseFacts = { smallHome, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);
@@ -144,7 +147,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const chest = await chestFor(source, snapshot);
   const pen = await carriedPen(source, snapshot);
   // With no known site the hint's step builds where the bot stands, which may be too close to another's land.
-  const noHouseHere = homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
+  const noHouseHere = !moving && homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
   const oldHouse = movesThings ? await oldHomeFacts(source, snapshot.dimension) : {};
   return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed, ...oldHouse }, weight), houseFacts, carriedPen: pen };
 }
@@ -199,10 +202,10 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
  * The small home a bot with no house of its own would start (spec 2026-12-24-small-homes D2): the starter of its style's
  * family, the full blocks it takes and the carried ones it may use (`countStarter`), at the first surveyed site's door
  * (`at`), else where the bot stands. It reads the ground under that door, and the dig of a house where the bot stands
- * (`digAt`). None when no starter is shipped for
+ * (`digAt`; not while `moving`: the house then goes beside the partner). None when no starter is shipped for
  * the family.
  */
-async function starterFacts(source: OpportunitySource, snapshot: BotSnapshot, at: Position | null): Promise<StarterFacts | null> {
+async function starterFacts(source: OpportunitySource, snapshot: BotSnapshot, at: Position | null, moving: boolean): Promise<StarterFacts | null> {
   const template = starterFor(styleOrDefault(source.style).family);
   if (template === undefined) return null;
   const site = at === null ? chooseSite(snapshot.position, null) : siteAt(at, null);
@@ -213,7 +216,7 @@ async function starterFacts(source: OpportunitySource, snapshot: BotSnapshot, at
   const kinds = await source.facts.kindsOf([...carried.keys(), ...(ground === null ? [] : [ground])]);
   const unused = await unusedItems(source.runtime);
   const { blocks, usable } = countStarter(cells, carried, ground, (name) => kinds.get(name), unused);
-  const dig = await digAt(source, snapshot, template);
+  const dig = moving ? undefined : await digAt(source, snapshot, template);
   return { template: template.id, blocks, carried: usable, at, dig };
 }
 
@@ -326,12 +329,12 @@ async function tonight(source: OpportunitySource, snapshot: BotSnapshot): Promis
 }
 
 /** The normal house offer, read only for a small home with its door and sign hung (spec D4; the reads are kept per bot). */
-async function normalHouseFacts(source: OpportunitySource, snapshot: BotSnapshot, smallHome: SmallHomeFacts | null): Promise<NormalHouseRead | null> {
+async function normalHouseFacts(source: OpportunitySource, snapshot: BotSnapshot, smallHome: SmallHomeFacts | null, oldDoor: Position | null | undefined): Promise<NormalHouseRead | null> {
   const home = source.memory.home;
   if (home === null) return null;
   const signed = smallHome !== null && smallHome.door === null && smallHome.sign === null;
   const { runtime, memory, self, landSurvey, signal } = source;
-  return normalHouseOffer({ runtime, memory, self, family: styleOrDefault(source.style).family, data: source.facts.data, landSurvey, signal, owed: source.owed?.() }, snapshot, home, signed);
+  return normalHouseOffer({ runtime, memory, self, family: styleOrDefault(source.style).family, data: source.facts.data, landSurvey, signal, owed: source.owed?.(), oldDoor }, snapshot, home, signed);
 }
 
 /** The house `improve_house` works on (`houseToImprove`), which roles are temporary, and what improving them needs beyond what it carries. */

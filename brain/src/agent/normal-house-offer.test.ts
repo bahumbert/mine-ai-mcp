@@ -20,6 +20,8 @@ import { housesOf, starterFor, templateFor, TEMPLATES } from "../building/templa
 import { homeLand, ownPlots } from "../land/plots.ts";
 import { sideOf } from "../land/places.ts";
 import { LandSurvey } from "../land/survey.ts";
+import { GameFacts } from "./game-facts.ts";
+import { caringFor } from "./house-opportunities.ts";
 import type { SkillContext } from "../skills.ts";
 import type { GoalInput, HomeRecord } from "../mind.ts";
 import type { BotSnapshot, Position, SignClaimFact } from "../runtime-client.ts";
@@ -534,6 +536,30 @@ test("the goal prompt of a bot with a finished normal house says to move in, and
   const lines = await goalLines();
   assert.ok(lines.includes(moveInLine("medieval-medium", { x: 20, y: 64, z: 20 })), lines);
   assert.doesNotMatch(lines, /your normal house/u);
+});
+
+// Join review B4: while a move beside the partner is pending, or once it is made, the lines about the old land are not true.
+test("a mover is offered no normal house on its old land while the partner is online, and is not told to move back into the old house", async () => {
+  const oldHouse = { x: 20, y: 64, z: 20 };
+  const cases = [
+    { name: "no village", move: null, haul: undefined, grow: true, back: true },
+    { name: "partner away", move: { partnerOnline: false }, haul: undefined, grow: true, back: true },
+    { name: "moving", move: { partnerOnline: true }, haul: undefined, grow: false, back: true },
+    { name: "moved, the old house a normal one", move: null, haul: oldHouse, grow: true, back: false },
+  ] as const;
+  for (const { name, move, haul, grow, back } of cases) {
+    const read = async (withOldHouse: boolean) => {
+      const { runtime, memory } = await atSmallHome();
+      runtime.blockTags = { ...runtime.blockTags, oak_door: ["doors"] };
+      runtime.world.set(`${DOOR.x},${DOOR.y},${DOOR.z}`, "oak_door");
+      if (withOldHouse) memory.learnPlace(normal("medieval-medium", oldHouse));
+      const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, pendingMove: () => move, haulNote: () => (haul === undefined ? null : { kind: "haul" as const, oldDoor: haul, carried: [], released: { doors: [], centres: [] } }) };
+      const source = { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, self: "self", log: () => undefined, landSurvey: new LandSurvey(), village };
+      return (await caringFor(source, await runtime.status(), 1)).needs.map((need) => need.kind);
+    };
+    assert.equal((await read(false)).includes("home_grow"), grow, `${name}: the normal house offer`);
+    assert.equal((await read(true)).includes("home_move"), back, `${name}: the move-in line`);
+  }
 });
 
 /** The skill context of a bot at its small home: what `build`, `improve_house` and `set_home` read and keep. */

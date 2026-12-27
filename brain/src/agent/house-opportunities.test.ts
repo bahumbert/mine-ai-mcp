@@ -212,6 +212,20 @@ test("the no-house hint counts a block for a ground that cannot be kept, at the 
   }
 });
 
+// Join review B4: a site surveyed round the bot has nothing to do with the partner it agreed to move beside.
+test("a mover with no house is told no surveyed site while the partner is online: its build picks the site beside them", async () => {
+  for (const [partnerOnline, sited] of [[true, false], [false, true]] as const) {
+    const { runtime, source, snapshot } = rig([]);
+    runtime.queryBotData = async (sql) => (sql.includes("frontier_chunk_ground") ? [[0, 0, 64, 0, 0, 0, 8, 8]] : []);
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, pendingMove: () => ({ partnerOnline }) };
+    const { needs } = await caringFor({ ...source, village }, { ...snapshot, inventory: [{ name: "dirt", count: 30 }] }, 1);
+    const text = needs.find((need) => need.kind === "home")?.text ?? "";
+    assert.match(text, /a small home takes|the 25 full blocks a small home takes/u, text);
+    assert.equal(/"x":/u.test(text), sited, `partner online ${partnerOnline}: ${text}`);
+    assert.doesNotMatch(text, /where you stand/u, "no site is not the same as no room here");
+  }
+});
+
 test("the no-house hint shows with no own home and is absent once an older normal house is the home (spec 2026-12-24-small-homes D2)", async () => {
   const noHome = rig([]);
   const shown = await caringFor(noHome.source, noHome.snapshot, 1);

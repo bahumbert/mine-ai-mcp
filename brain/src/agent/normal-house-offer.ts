@@ -6,7 +6,7 @@ import type { BlockRole, MaterialCount, Position } from "../building/blueprint.t
 import { supplyOf, supplyReadsOf } from "../building/supply.ts";
 import type { FixedGameData } from "../gathering/fixed-game-data.ts";
 import { normalHouseFootprint } from "../building/house-site.ts";
-import { homeLand, landOutOfReach, ownPlots, sameDimension, spotKey } from "../land/plots.ts";
+import { homeLand, landOutOfReach, ownPlots, sameCentre, sameDimension, spotKey } from "../land/plots.ts";
 import { plotPlaces } from "../land/places.ts";
 import type { LandSurvey } from "../land/survey.ts";
 import { claimsOver } from "../protected-areas.ts";
@@ -84,9 +84,10 @@ export interface NormalHouseRead { readonly qualifying: readonly OfferStep[]; re
 /**
  * What the reads need from the bot: the runtime, its memory, its name, the style's family, the game's recipes and drops,
  * and the land survey farms and pens use (none: no place is named) with the run's stop signal for its judge. `owed`: what
- * trades are promised, which the caller's bag is already free of: a new promise is a new read.
+ * trades are promised, which the caller's bag is already free of: a new promise is a new read. `oldDoor`: the house a move
+ * left, which counts as no finished house.
  */
-export interface OfferSource { readonly runtime: BotRuntime; readonly memory: AgentMemory; readonly self: string; readonly family: string; readonly data: FixedGameData; readonly landSurvey?: LandSurvey | undefined; readonly signal?: AbortSignal | undefined; readonly owed?: readonly OwedItem[] | undefined }
+export interface OfferSource { readonly runtime: BotRuntime; readonly memory: AgentMemory; readonly self: string; readonly family: string; readonly data: FixedGameData; readonly landSurvey?: LandSurvey | undefined; readonly signal?: AbortSignal | undefined; readonly owed?: readonly OwedItem[] | undefined; readonly oldDoor?: Position | null | undefined }
 
 const offerKept = new WeakMap<BotRuntime, { readonly key: string; readonly at: number; readonly value: NormalHouseRead | null }>();
 
@@ -97,7 +98,7 @@ const offerKept = new WeakMap<BotRuntime, { readonly key: string; readonly at: n
  */
 export async function normalHouseOffer(source: OfferSource, snapshot: BotSnapshot, home: HomeRecord, signed: boolean): Promise<NormalHouseRead | null> {
   if (!signed || source.memory.building.unfinished) return null;
-  if (templateOfHouse(home.house)?.starter !== true || finishedNormalPlace(source.memory) !== null) return null;
+  if (templateOfHouse(home.house)?.starter !== true || finishedNormalPlace(source.memory, source.oldDoor) !== null) return null;
   // A place held since the last read (a build refused there) is taken out of the offer at once.
   const promised = (source.owed ?? []).map(({ item, count }) => `${count} ${item}`).sort().join();
   const key = `${spotKey(home.door)}|${source.landSurvey?.holdsTaken ?? 0}|${promised}`;
@@ -186,15 +187,19 @@ async function placeOf(source: OfferSource, snapshot: BotSnapshot, home: HomeRec
   return survey.spotsByWork("home", landId, snapshot.position).find(free) ?? null;
 }
 
-/** The finished normal house of her own (a non-starter house, written only once its build finished), or null. */
-function finishedNormalPlace(memory: AgentMemory): KnownPlace | null {
-  return memory.places.find((known) => known.own === true && known.house !== undefined && templateOfHouse(known.house)?.starter !== true) ?? null;
+/**
+ * The finished normal house of her own (a non-starter house, written only once its build finished), or null. The house a
+ * move left (`oldDoor`, the haul note's) is none: it is being emptied and its land given up.
+ */
+function finishedNormalPlace(memory: AgentMemory, oldDoor: Position | null | undefined): KnownPlace | null {
+  return memory.places.find((known) => known.own === true && known.house !== undefined && templateOfHouse(known.house)?.starter !== true
+    && !(oldDoor && sameCentre(known.house.door, oldDoor))) ?? null;
 }
 
 /** The finished house of her own to move into, when the home is a small home and such a house stands: its name and door. */
-export function moveInOf(memory: AgentMemory, home: HomeRecord | null): { readonly kind: string; readonly at: Position } | null {
+export function moveInOf(memory: AgentMemory, home: HomeRecord | null, oldDoor?: Position | null): { readonly kind: string; readonly at: Position } | null {
   if (home === null || templateOfHouse(home.house)?.starter !== true) return null;
-  const place = finishedNormalPlace(memory);
+  const place = finishedNormalPlace(memory, oldDoor);
   if (place?.house === undefined) return null;
   return { kind: templateOfHouse(place.house)?.id ?? place.name, at: place.house.door };
 }
