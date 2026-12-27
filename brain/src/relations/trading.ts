@@ -4,6 +4,7 @@ import type { Activity } from "../activities.ts";
 import { ANSWERED_BY } from "../caring.ts";
 import { monotonicClock, pickPartner, positionOf, socialise, type SocialiseDeps } from "../conversation/socialise.ts";
 import { isListed, manhattan } from "../conversation/state.ts";
+import { ASK_MEMORY_MS, Refusals, UnansweredAsks } from "./ask-refusals.ts";
 import { reachedBy } from "./checks.ts";
 import { namesWord } from "../llm-mind.ts";
 import type { OpenFacts } from "../conversation/controller.ts";
@@ -21,8 +22,6 @@ import { type ItemCount, MINUTE_MS, type Relation, type SaidItem, type Trade } f
 // takes monotonic readings (`now`). What is compared with a stored wall time takes the wall time (`wallNow`): a heard
 // need's `said.at`, a trade's `endedAt`/`createdAt`, a talk's `endedAt`, the `spent()` step records of `tradingShare`.
 
-/** A need, and a partner's refusal, are forgotten after this long. */
-const ASK_MEMORY_MS = 10 * MINUTE_MS;
 /** Two trading objectives that fail before any ask within this long pause trading for as long. */
 const FAST_FAILURE_WINDOW_MS = 5 * MINUTE_MS;
 const FAST_FAILURES_TO_PAUSE = 2;
@@ -149,56 +148,6 @@ class Needs {
 
   drop(item: string): void {
     this.items = this.items.filter((kept) => kept.item !== item);
-  }
-}
-
-/** Who refused which item, per bot and for a few minutes only. */
-class Refusals {
-  private readonly at = new Map<string, number>();
-  /** When an ask to that partner for those items was last missed (the talk ended before the bot could ask). */
-  private readonly missedAt = new Map<string, number>();
-
-  private key = (partner: string, item: string): string => `${partner.toLowerCase()}\u0000${item}`;
-
-  add(partner: string, items: readonly string[], now: number): void {
-    for (const item of items) this.at.set(this.key(partner, item), now);
-  }
-
-  /** The bot never got to ask: the first miss is noted, a second within the memory time is a refusal (a partner who always ends the talk first cannot loop the bot). */
-  missed(partner: string, items: readonly string[], now: number): void {
-    const key = this.key(partner, [...items].sort().join(","));
-    if (now - (this.missedAt.get(key) ?? -Infinity) <= ASK_MEMORY_MS) this.add(partner, items, now);
-    else this.missedAt.set(key, now);
-  }
-
-  /** That partner refused any item lately. */
-  refusedAnything(partner: string, now: number): boolean {
-    const prefix = this.key(partner, "");
-    return [...this.at].some(([key, at]) => key.startsWith(prefix) && now - at <= ASK_MEMORY_MS);
-  }
-
-  /** Every item of the ask was refused by that partner lately. */
-  isRefused(partner: string, items: readonly string[], now: number): boolean {
-    return items.length > 0 && items.every((item) => now - (this.at.get(this.key(partner, item)) ?? -Infinity) <= ASK_MEMORY_MS);
-  }
-}
-
-/** The items an ask to anyone got no yes for, each for a few minutes. */
-class UnansweredAsks {
-  private readonly at = new Map<string, number>();
-
-  add(items: readonly string[], now: number): void {
-    for (const item of items) this.at.set(item, now);
-  }
-
-  /** The items not asked in vain lately: those left to ask anyone for. */
-  unasked(items: readonly string[], now: number): string[] {
-    return items.filter((item) => now - (this.at.get(item) ?? -Infinity) > ASK_MEMORY_MS);
-  }
-
-  /** Every one of the items was asked in vain lately. */
-  has(items: readonly string[], now: number): boolean {
-    return this.unasked(items, now).length === 0;
   }
 }
 
