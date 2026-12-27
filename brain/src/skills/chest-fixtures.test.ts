@@ -1,6 +1,7 @@
 // Chests for brain tests, played over the shared runtime fake as the game moves items: a deposit and a withdraw move them
 // whole, an inspect answers the slots, and a chest that is not there answers as a gone one.
 import type { ForegroundState, KnownContainer, Position } from "../runtime-client.ts";
+import { transfersOf } from "../testing-containers.ts";
 import type { FakeRuntime } from "../testing.ts";
 
 /** A chest of the world: what it holds and how many slots it has. */
@@ -46,5 +47,7 @@ function arm(runtime: FakeRuntime, at: Chest | undefined, input: Readonly<Record
       runtime.addItem(item, input.operation === "withdraw" ? moved : -moved);
     }
   };
-  runtime.succeedNext.use_container = { result: { status: "succeeded", container: { blockName: "chest", slotCount: at.slots, contents } }, effect };
+  // A finished transfer says what moved; an inspect moves nothing.
+  const moved = input.operation === "inspect" ? [] : itemsOf(input).map(({ item_name: item, count }) => ({ item, requested: count, transferred: input.operation === "withdraw" ? Math.min(count, at.holds.get(item) ?? 0) : count }));
+  runtime.succeedNext.use_container = { result: { status: "succeeded", container: { blockName: "chest", slotCount: at.slots, contents, ...(moved.length > 0 && transfersOf(moved).container as object) } }, effect };
 }

@@ -216,7 +216,7 @@ export class StepRunner {
     let result: SkillResult;
     let after: BotSnapshot | null = null;
     let left: string | null = null;
-    const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick }, (receipt) => { if (!sealed) evidence.record(receipt); });
+    const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick, step: decision.step }, (receipt) => { if (!sealed) evidence.record(receipt); });
     Object.assign(context, shelter);
     try {
       const canStart = work.situation?.canStart;
@@ -404,7 +404,7 @@ export class StepRunner {
   }
 
   /** What a skill gets to run `work`'s step: the runtime, the body, what the agent knows and keeps, and the signals it reports back through. */
-  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], chosen: { caves: "avoid" | "accept" | undefined; pick: PenPick }, onCollectEvidence: (result: unknown) => void): SkillContext {
+  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], chosen: { caves: "avoid" | "accept" | undefined; pick: PenPick; step: Step }, onCollectEvidence: (result: unknown) => void): SkillContext {
     const { caves, pick } = chosen;
     const { options, body, memory } = this.host;
     const { persona, runtime } = options;
@@ -421,7 +421,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...moveContext(this.host),
+      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...moveContext(this.host, chosen.step),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       ...memoryContext(memory),

@@ -168,7 +168,7 @@ test("a skill's context carries claims", async () => {
   const { runner, memory } = stepRunnerFor(runtime);
   const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
   // No skill reads claims yet (T6a will): the context is read where the runner builds it.
-  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null } }, () => undefined);
+  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null }, step: LOOK }, () => undefined);
   assert.deepEqual(context.claims, []);
   // A claim read while the step runs (a chat line's decision) reaches the running skill: the context holds the agent's live list.
   const { x, y, z } = runtime.snapshot.position;
@@ -185,7 +185,7 @@ test("a skill's context gives the wall step the board and the watch's own memo; 
     const body = new Body(runtime, () => {}, INSTANT_TYPING);
     const memory = new AgentMemory(options, body);
     const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
-    return { memory, context: runner["stepContext"](newWork({ text: "build a wall", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null } }, () => undefined) };
+    return { memory, context: runner["stepContext"](newWork({ text: "build a wall", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null }, step: LOOK }, () => undefined) };
   };
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
   const { memory, context } = contextOf(board);
@@ -1325,7 +1325,7 @@ function errandOf(count: number, carried: number) {
     runtime.submit = async (tool, input) => { if (tool === "drop_item") await before(); return submit(tool, input); };
   };
   const need = () => board.needOf("n1");
-  return { clock, runtime, board, ayla, work, send, toss, onGive, need, stop, tradeGives, runner };
+  return { clock, runtime, board, ayla, work, send, toss, onGive, need, stop, tradeGives, runner, relations };
 }
 
 const give = (count: number, player = "Ayla", item = LOG): Step => ({ skill: "give_item", player, item, count });
@@ -1338,6 +1338,20 @@ test("an errand's give counts what the poster took, not what was tossed, pays no
   assert.deepEqual(e.need()?.taken, [{ item: LOG, count: 30 }]);
   assert.deepEqual(e.tradeGives, []);
   assert.match(result.status === "done" ? result.detail : "", /you still owe "Ayla" 34 spruce_log: give_item them too\.$/u);
+});
+
+test("an errand's hand-over of the very item an agreed trade has me give its poster runs: the need takes it, the trade is owed still", async () => {
+  const e = errandOf(4, 6);
+  await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
+    id: "Theo-Ayla-1", partner: "Ayla", give: [{ item: LOG, count: 2 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
+    createdAt: 1, agreedAt: 1, receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
+  }] }));
+  e.toss(4, 4);
+  const result = await e.send(give(4));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(e.need(), null, "delivered");
+  assert.deepEqual([e.relations.book.trades()[0]?.state, e.relations.book.trades()[0]?.gaveSome], ["agreed", []]);
+  assert.deepEqual(e.tradeGives, []);
 });
 
 test("a second give adds to the first, and the one that completes the need ends it delivered", async () => {

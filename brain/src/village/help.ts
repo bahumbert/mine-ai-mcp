@@ -14,7 +14,7 @@ import type { BotRuntime, ItemCount, Position } from "../runtime-client.ts";
 import { onceEach } from "../skills/ask-chest.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
-import { progressText, type NeedBounds } from "./need.ts";
+import { progressText, type Need, type NeedBounds } from "./need.ts";
 import type { HelpNote } from "./notes.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
@@ -211,9 +211,14 @@ export function helpOnly(decision: ChatDecision, speaker: string, log: (line: st
   return { ...rest, route: order ? "talk" : decision.route, request: "" };
 }
 
+/** What the bot asks its village for now: its own open needs. */
+export function myOpenNeeds({ board, self }: Pick<HelpHost, "board" | "self">): readonly Need[] {
+  return ACTIVITIES.flatMap((activity) => board.openNeed(self, activity) ?? []);
+}
+
 /** Ends every open need of the bot, or says there is none. */
 function cancelNeeds(host: HelpHost): SkillResult {
-  const open = ACTIVITIES.flatMap((activity) => host.board.openNeed(host.self, activity) ?? []);
+  const open = myOpenNeeds(host);
   if (open.length === 0) return { status: "done", detail: "you have no open ask: there is nothing to stop, so go on with your goal.", told: true };
   for (const need of open) host.board.endNeed(need.id, "cancelled");
   return { status: "done", detail: `you stopped asking for ${open.map((need) => describeItemList(need.items)).join(" and ")}: get them yourself, or go on with something else.` };

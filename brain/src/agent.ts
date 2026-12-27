@@ -193,7 +193,7 @@ export class Agent {
       combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
     this.tradeHost = {
-      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, village: this.village, own: this.own, asks: this.asks, tradePlaces: this.tradePlaces,
+      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, village: this.village, help: this.chatHost.help, own: this.own, asks: this.asks, tradePlaces: this.tradePlaces,
       startedAt: () => this.startedAt, lastHeard: this.lastHeard, state: this.state,
       lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal,
       journalState: (step) => this.journalState(step),

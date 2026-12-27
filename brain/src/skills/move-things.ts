@@ -10,6 +10,7 @@ import { sameDimension as inDimension } from "../land/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
+import { tellingTrades } from "../gathering/chest-stock.ts";
 import { carried } from "../gathering/stacks.ts";
 import { INVENTORY_SLOTS } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
@@ -222,7 +223,11 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
   const planned = new Map(noted);
   for (const [item, count] of takes) add(planned, item, count);
   haul.keep(planned);
-  const outcome = await context.body.act("use_container", { operation: "withdraw", x, y, z, items: entriesOf(takes).map(({ item, count }) => ({ item_name: item, count })) }, WHY, { signal: context.signal });
+  const items = entriesOf(takes).map(({ item, count }) => ({ item_name: item, count }));
+  const withdraw = () => context.body.act("use_container", { operation: "withdraw", x, y, z, items }, WHY, { signal: context.signal });
+  // What comes out is its own: the trades are told, so no partner's payment or posted need is counted from it.
+  const { takingOut } = context;
+  const outcome = takingOut === undefined ? await withdraw() : (await tellingTrades(context, { x, y, z, blockName, takes: entriesOf(takes) }, { takingOut, at: snapshot }, withdraw)).outcome;
   const after = (await context.runtime.status()).inventory;
   const out: { item: string; count: number }[] = [];
   for (const item of takes.keys()) {
