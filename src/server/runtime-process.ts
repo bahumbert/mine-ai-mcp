@@ -29,8 +29,8 @@ try {
     source,
     { ...configuration, listenHost: "127.0.0.1", listenPort: 0 },
     endOnStoppedStore,
-    (reason) => {
-      process.stderr.write(`[mine-ai-mcp] the Minecraft connection was lost (${reason}): ending the runtime.\n`);
+    (loss) => {
+      process.stderr.write(`[mine-ai-mcp] the Minecraft connection was lost (${loss.reason}): ending the runtime.\n`);
       endLostRuntime(
         () => host.closeRuntime(),
         () => process.exit(1),

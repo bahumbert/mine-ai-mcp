@@ -501,7 +501,7 @@ export class TradeController implements BoardPeer {
   }
 
   /**
-   * A give the survival reflex cut: dropped, with no try counted. Its time is marked as a failed give's, so a partner the
+   * A give the survival reflex or a restart under the body cut (`thrownEnd`): dropped, with no try counted. Its time is marked as a failed give's, so a partner the
    * give walks to is reached at the place it waits also after a busy end. A cut collect re-arms its watch instead.
    */
   handoffCut(tradeId: string, detail: string): void {
