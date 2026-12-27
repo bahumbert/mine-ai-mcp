@@ -9,7 +9,7 @@ import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.
 import { contextFor, MEDIEVAL_SMALL_RECORD } from "../skills/skill-fixtures.test.ts";
 import type { VillageWarehouse } from "../village/build-as.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
-import { replacedHouseNote } from "./new-site.ts";
+import { ownSiteRule, replacedHouseNote } from "./new-site.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
 import { classicTemplate, templateFor } from "./templates.ts";
@@ -330,4 +330,12 @@ test("a failed peer read leaves the site check as before", async () => {
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno", claims: [claim] })));
   assert.match(detail, /overlaps a place claimed by a sign \("Tom"/u);
   assert.match(detail, /"ignore_claims":true/u);
+});
+
+test("a small home's site is searched with its 9 x 9 kept off the bot's own plots, not a full home plot's 21 x 21", () => {
+  // The own plot spans x -10..10: a door at x 15 has its 9 x 9 from x 11 and a full home plot from x 5.
+  const rows = [plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla")];
+  const door = { x: 15, y: 64, z: 0 };
+  assert.equal(ownSiteRule(rows, "Ayla", "overworld", true).fits(door), true);
+  assert.equal(ownSiteRule(rows, "Ayla", "overworld").fits(door), false);
 });

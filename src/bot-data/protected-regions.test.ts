@@ -563,6 +563,15 @@ test("a told farm one block off a seen farm replaces it: one farm row, not seen"
   assert.deepEqual(shape(store), [[1, true, null], [2, undefined, 1]], "the seen farm is gone; the told farm joins the home's land");
 });
 
+test("a told small home replaces no seen row outside its own 9 x 9, though its 21 x 21 would reach it", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data, "Ayla");
+  // The farm's 13 x 13 starts at x 8: past the small home's x 4, inside a full home plot's x 10.
+  await store.protectPlot({ ...homePlot, owner: "Tom", kind: "farm", centre: { x: 14, y: 64, z: 0 }, label: "farm", seen: true });
+  assert.equal((await store.protectPlot({ ...homePlot, owner: "Tom", label: "Tom's home", small: true })).kind, "created");
+  assert.deepEqual(store.list().map((region) => region.seen), [true, undefined]);
+});
+
 test("a told plot on the centre of Tom's seen plot of its kind is the same row, not seen (a farm, a home)", async (t) => {
   // Case 1: a seen farm beside a seen home. Case 2: only a seen home.
   const cases = [

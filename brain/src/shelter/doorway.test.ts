@@ -191,6 +191,8 @@ test("outside at night, a build that will not finish this home does not open it:
   const uses: ReadonlyArray<readonly [Record<string, unknown>, Partial<SkillContext>, boolean]> = [
     [{ ...own, beside: "Bruno's home" }, {}, false],
     [{ ...own, side: "west" }, {}, false],
+    // Refused at its start (a small home is no house for the village), so nothing of this home is finished.
+    [{ ...own, own: undefined, as: "free" }, {}, false],
     [own, { villageMove: moving }, false],
     [{ ...own, x: DOOR.x, y: DOOR.y, z: DOOR.z }, { villageMove: moving }, true],
     [own, { villageMove: away }, true],

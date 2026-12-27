@@ -747,6 +747,26 @@ test("a stop while the finished warehouse's sign is written, then the resume, jo
 
 const AS_FREE = stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "free" });
 const freeAt = (door: Position) => stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "free", ...door });
+
+// A free house is a new start's: no start check reads a move agreed after it was begun.
+test("a free house begun before a move was agreed and finished beside the partner is not the house of the move", async () => {
+  const { ayla } = pair();
+  const done: Position[] = [];
+  let agreed = false;
+  const villageMove = Object.assign(Object.create(ayla.controller) as typeof ayla.controller, {
+    pendingMove: () => (agreed ? { partner: "Theo", door: null, partnerOnline: true } : null),
+    moveDone: (door: Position) => void done.push(door),
+  });
+  const { context, places } = freeBuilder(ayla, { villageMove });
+  ayla.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  // South of Theo's home, so it shares a side with the partner's land.
+  const beside = freeAt({ x: THEO_DOOR.x, y: 64, z: 21 });
+  assert.equal((await runStep(beside, context)).status, "failed", "cut");
+  agreed = true;
+  const finished = await runStep(beside, context);
+  assert.equal(finished.status, "done", detail(finished));
+  assert.deepEqual([places.map((place) => place.house?.forMove).filter(Boolean), done], [[], []]);
+});
 const signsSent = (bot: Villager): string[][] => bot.runtime.submitted.filter((call) => call.tool === "place_sign").map((call) => call.input.lines as string[]);
 /** Ayla's home plots away from her own home: her free houses'. */
 const freePlotsOf = (bot: Villager): ProtectedArea[] => bot.runtime.areas.filter((area) => area.plot?.kind === "home" && area.owner === bot.name && !sameCentre(area.plot.centre, AYLA_DOOR));

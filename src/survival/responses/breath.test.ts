@@ -8,6 +8,8 @@ import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/p
 import { setSignClaimsProvider } from "../../world/claim-provider.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
+import { claimsHeldBy } from "../../test-support/chest-grant-scene.js";
+import { roomClaim } from "../../test-support/room-claim.js";
 import { SignMemory } from "../../bot-data/sign-claims.js";
 import { Budgets } from "../state/budgets.js";
 import { roofDigFits, surface } from "./breath.js";
@@ -326,6 +328,17 @@ for (const ticksPerSecond of [20, 10]) {
       protectedRegion({ regionId: 1, dimension: "overworld", owner: "Tom", label: "house", min: new Vec3(1, 2, 0), max: new Vec3(1, 2, 0) }),
     ]);
     await world.run(300);
+    assert.deepEqual(digs, ["0,2,0"]);
+  });
+
+  // The other side ceiling has lava over it: the guarded one is the only lava-free one.
+  test(`a ceiling beside the bot another owner guards is not dug: the bot's own roof is (${ticksPerSecond} tps)`, async (t) => {
+    const world = swim(t, threeWide);
+    const digs = withLava(world, [new Vec3(0, 2, 1), new Vec3(-1, 3, 0)]);
+    // Theo's claimed door above that ceiling: the block under a door is its owner's.
+    await claimsHeldBy(temporaryBotData({ closeAfter: t }), world.bot, "Theo", { ...roomClaim("Theo"), door: { x: 1, y: 3, z: 0 } });
+    // Run past the attempt's own bound: a bot held at the guarded ceiling ends stuck with nothing dug.
+    await world.run(700, 600);
     assert.deepEqual(digs, ["0,2,0"]);
   });
 
