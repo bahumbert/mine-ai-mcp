@@ -221,7 +221,7 @@ test("the goal worst case with a member's care offer for a 16-character member, 
     snapshot: { ...goalP50().snapshot, inventory: [{ name: "netherite_sword", count: 2, families: ["sword"] }] }, ownHome: true, unfinished: false, ranged: null,
     memberNeeds: [{ member: VILLAGE_PARTNER_16, kind: "weapon", family: "sword" }],
   }, 1).filter((need) => need.kind === "member_need");
-  const line = `"${VILLAGE_PARTNER_16}" of your village has no sword; you carry a spare netherite_sword: give_item it to them if you want`;
+  const line = `"${VILLAGE_PARTNER_16}" of your village is short of sword; you carry a spare netherite_sword: give_item it to them if you want`;
   assert.deepEqual(offers.map((need) => need.text), [line], "the finders produce the offer line");
   // The worst list is full (six hint lines): the offer is not pressing, so it is the line cut first; the pressing hints stay.
   const goal: GoalInput = { ...base, opportunities: [...base.opportunities, ...caringHints(offers)] };
@@ -238,7 +238,7 @@ test("the goal with a member's care offer and room in the hint list shows the of
     snapshot: { ...goalP50().snapshot, inventory: [{ name: "netherite_sword", count: 2, families: ["sword"] }] }, ownHome: true, unfinished: false, ranged: null,
     memberNeeds: [{ member: VILLAGE_PARTNER_16, kind: "weapon", family: "sword" }],
   }, 1).filter((need) => need.kind === "member_need");
-  const line = `"${VILLAGE_PARTNER_16}" of your village has no sword; you carry a spare netherite_sword: give_item it to them if you want`;
+  const line = `"${VILLAGE_PARTNER_16}" of your village is short of sword; you carry a spare netherite_sword: give_item it to them if you want`;
   const goal: GoalInput = { ...base, opportunities: caringHints(offers) };
   assert.ok(unlimited(goalParts(goal), "goal").text.includes(line), "the offer's line is in the worst case");
   const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);

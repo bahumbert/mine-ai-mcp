@@ -513,9 +513,6 @@ export function pensLine(pens: readonly KnownPen[], position: Position, now: num
   return `${pensHead(pens)}: ${parts.join(" | ")}${unshown > 0 ? ` | ${unshown} more pen${unshown === 1 ? "" : "s"}` : ""}`;
 }
 
-/** The words of the lack in a care offer, by the family the member lacks; a family not listed here is no offer. */
-const FAMILY_WORDS: Partial<Record<string, string>> = { sword: "no sword", axe: "no axe", pickaxe: "no pickaxe", bow: "no bow", arrow: "too few arrows", food: "too little food", bed: "no bed", [STORAGE_FAMILY]: "no chest" };
-
 /** A `home_*` kind (`home_bed` among them) is no care offer: the member's house is not an item to bring. */
 const isHomeKind = (kind: CaringKind): boolean => kind.startsWith("home");
 
@@ -543,12 +540,11 @@ const memberNeed: CaringFinder = ({ snapshot, spareInventory, foodReserve = ENOU
   const stacks = spareInventory ?? snapshot.inventory;
   const offered = new Set<string>();
   return memberNeeds.flatMap(({ member, kind, family }): CaringNeed[] => {
-    const words = isHomeKind(kind) ? undefined : FAMILY_WORDS[family];
-    if (words === undefined || offered.has(member)) return [];
+    if (isHomeKind(kind) || offered.has(member)) return [];
     const item = spareItem(stacks, snapshot.foods, kind, family, foodReserve);
     if (item === null) return [];
     offered.add(member);
-    return [{ kind: "member_need", urgency: URGENCY.memberNeed, basic: false, text: `"${member}" of your village has ${words}; you carry a spare ${item}: give_item it to them if you want` }];
+    return [{ kind: "member_need", urgency: URGENCY.memberNeed, basic: false, text: `"${member}" of your village is short of ${family}; you carry a spare ${item}: give_item it to them if you want` }];
   });
 };
 

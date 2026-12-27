@@ -5,8 +5,6 @@
 // memory too: a restart frees them.
 // The village's votes are its `votes` member (`vote-board.ts`): this board gives them its bots' peers and lapses them.
 import type { Activity } from "../activities.ts";
-import { sameDimension } from "../bot-data-sql.ts";
-import { bareDimension } from "../land/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
@@ -14,9 +12,10 @@ import { CareBook } from "./care.ts";
 import { askedNobody, clockLapsed, countOf, covered, endedUndone, givenTotal, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import type { NeedJournalEvent } from "./notes.ts";
-import { columnKey, type Column } from "./wall-line.ts";
+import type { Column } from "./wall-line.ts";
 import type { Vote } from "./vote.ts";
 import { VoteBook } from "./vote-board.ts";
+import { claimWallColumns, heldWallColumns, releaseWallColumns, type WallClaims } from "./wall-claims.ts";
 
 /** A wall column held by a bot, in one dimension (`claimColumns`). */
 export interface ColumnClaim extends Column {
@@ -107,7 +106,7 @@ export class VillageBoard {
   private readonly cards = new Map<string, LandCard>();
   private readonly needs = new Map<string, Need>();
   /** The wall columns a bot is building on, keyed by dimension and column (`claimColumns`). */
-  private readonly claims = new Map<string, { readonly dimension: string; readonly column: Column; readonly by: string }>();
+  private readonly claims: WallClaims = new Map();
   /** The latest end of each poster's need per activity: when, and whether it counts as lately ended (`endedLately`). */
   private readonly ends = new Map<string, { at: number; lately: boolean }>();
   private unseen: Unseen[] = [];
@@ -129,8 +128,14 @@ export class VillageBoard {
     this.journal = options.journal ?? (() => {});
     this.care = new CareBook({ payBackMs: (options.payBackMinutes ?? 10) * MINUTE_MS, forgetMs: options.offersForgetMinutes * MINUTE_MS, now: this.now });
     this.votes = new VoteBook({
-      startMs: this.startMs, forgetMs: options.offersForgetMinutes * MINUTE_MS,
-      board: { peerOf: (name) => this.peers.get(key(name)), telling: (name, what, action) => this.telling(name, what, action), lapse: (now) => this.lapse(now), now: this.now },
+      startMs: this.startMs,
+      forgetMs: options.offersForgetMinutes * MINUTE_MS,
+      board: {
+        peerOf: (name) => this.peers.get(key(name)),
+        telling: (name, what, action) => this.telling(name, what, action),
+        lapse: (now) => this.lapse(now),
+        now: this.now,
+      },
     });
   }
 
@@ -259,21 +264,12 @@ export class VillageBoard {
    * bot; a refused claim holds none of its columns. A bot's repeat claim of its own columns is ok.
    */
   claimColumns(dimension: string, columns: readonly Column[], by: string): { ok: true } | { holder: string } {
-    for (const column of columns) {
-      const held = this.claims.get(claimKey(dimension, column));
-      if (held !== undefined && !same(held.by, by)) return { holder: held.by };
-    }
-    // The holder keeps the name it first claimed under: a repeat claim in another case stores nothing new.
-    const holder = columns.map((column) => this.claims.get(claimKey(dimension, column))?.by).find((name) => name !== undefined) ?? by;
-    for (const column of columns) this.claims.set(claimKey(dimension, column), { dimension, column, by: holder });
-    return { ok: true };
+    return claimWallColumns(this.claims, dimension, columns, by);
   }
 
   /** Frees every column `by` holds; the columns of other bots stay held. */
   releaseColumns(by: string): void {
-    for (const [mapKey, claim] of this.claims) {
-      if (same(claim.by, by)) this.claims.delete(mapKey);
-    }
+    releaseWallColumns(this.claims, by);
   }
 
   /** Takes the warehouse job for `by`, at once (no await between the look and the take). False while another holds it. */
@@ -295,11 +291,7 @@ export class VillageBoard {
 
   /** The columns held in `dimension`, each with its holder. */
   heldColumns(dimension: string): ColumnClaim[] {
-    const held: ColumnClaim[] = [];
-    for (const claim of this.claims.values()) {
-      if (sameDimension(claim.dimension, dimension)) held.push({ x: claim.column.x, z: claim.column.z, by: claim.by });
-    }
-    return held;
+    return heldWallColumns(this.claims, dimension);
   }
 
   /** The owner's card, told to the reader: it is kept for that reader only. */
@@ -588,10 +580,6 @@ function same(a: string, b: string): boolean {
 
 function endKey(poster: string, activity: Activity): string {
   return `${key(poster)}\u0000${activity}`;
-}
-
-function claimKey(dimension: string, column: Column): string {
-  return `${bareDimension(dimension)}\u0000${columnKey(column)}`;
 }
 
 function cardKey(reader: string, owner: string): string {

@@ -67,7 +67,7 @@ test("a member's told need a bot can spare for is a care offer that names the sp
     memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }],
   }, weight);
   const neutral = offer(1).filter((need) => need.kind === "member_need");
-  assert.deepEqual(neutral.map((need) => need.text), ['"Theo" of your village has no sword; you carry a spare stone_sword: give_item it to them if you want']);
+  assert.deepEqual(neutral.map((need) => need.text), ['"Theo" of your village is short of sword; you carry a spare stone_sword: give_item it to them if you want']);
   assert.equal(neutral[0]!.urgency, 0.45);
   assert.equal(neutral[0]!.shown, true);
   assert.deepEqual(caringHints(neutral).map((hint) => hint.pressing), [false]);
@@ -88,17 +88,22 @@ function careOffers(need: { kind: CaringKind; family: string }, inventory: BotSn
 test("a care offer names the spare, never the best item the bag keeps, and counts only what no trade owes", () => {
   const best = { name: "diamond_sword", count: 1, families: ["sword"], durability: { maximum: 1561, remaining: 1561 } };
   const worse = { name: "wooden_sword", count: 1, families: ["sword"], durability: { maximum: 59, remaining: 59 } };
-  const text = '"Theo" of your village has no sword; you carry a spare wooden_sword: give_item it to them if you want';
+  const text = '"Theo" of your village is short of sword; you carry a spare wooden_sword: give_item it to them if you want';
   assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [best, worse]), [text], "the best sword is kept, whatever the bag's order");
   assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [worse, best]), [text]);
   assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [best, worse], [best]), [], "one sword is free: the other is owed to a trade");
 });
 
-test("a care offer states the family the member lacks: no pickaxe, too few arrows, the words of that family", () => {
+test("a care offer states the family the member is short of, in the family's own word", () => {
   assert.deepEqual(careOffers({ kind: "tools", family: "pickaxe" }, [{ name: "stone_pickaxe", count: 2, families: ["pickaxe"] }]),
-    ['"Theo" of your village has no pickaxe; you carry a spare stone_pickaxe: give_item it to them if you want']);
+    ['"Theo" of your village is short of pickaxe; you carry a spare stone_pickaxe: give_item it to them if you want']);
   assert.deepEqual(careOffers({ kind: "ranged", family: "arrow" }, [{ name: "arrow", count: 3, families: ["arrow"] }]),
-    ['"Theo" of your village has too few arrows; you carry a spare arrow: give_item it to them if you want']);
+    ['"Theo" of your village is short of arrow; you carry a spare arrow: give_item it to them if you want']);
+});
+
+test("a family the code has no word for is still offered: the sentence takes the family itself", () => {
+  assert.deepEqual(careOffers({ kind: "weapon", family: "shield" }, [{ name: "shield", count: 2, families: ["shield"] }]),
+    ['"Theo" of your village is short of shield; you carry a spare shield: give_item it to them if you want']);
 });
 
 test("a member need gets one care offer: the first family this bot can spare for", () => {
@@ -107,13 +112,13 @@ test("a member need gets one care offer: the first family this bot can spare for
     snapshot: snapshot({ inventory }), ownHome: true, unfinished: false, ranged: null,
     memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }, { member: "Theo", kind: "weapon", family: "axe" }],
   }, 1).filter((found) => found.kind === "member_need").map((found) => found.text),
-  ['"Theo" of your village has no sword; you carry a spare stone_sword: give_item it to them if you want']);
+  ['"Theo" of your village is short of sword; you carry a spare stone_sword: give_item it to them if you want']);
 });
 
 test("a food offer names a food it can give while the rest keeps the reserve, never an avoided food", () => {
   const bread = { name: "bread", count: 3, families: ["food"] };
   const breadFoods = [{ name: "bread", count: 3, points: 5, saturation: 6 }];
-  const food = '"Theo" of your village has too little food; you carry a spare bread: give_item it to them if you want';
+  const food = '"Theo" of your village is short of food; you carry a spare bread: give_item it to them if you want';
   assert.deepEqual(careOffers({ kind: "food", family: "food" }, [bread], undefined, 10, breadFoods), [food], "15 points: one bread leaves 10, the reserve");
   assert.deepEqual(careOffers({ kind: "food", family: "food" }, [bread], undefined, 11, breadFoods), [], "one bread would leave 10, under 11");
   const rotten = [{ name: "rotten_flesh", count: 4, families: ["food", "avoided_food"] }];
