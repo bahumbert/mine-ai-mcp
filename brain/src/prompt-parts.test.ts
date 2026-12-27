@@ -213,6 +213,15 @@ test("the goal worst case with a village offer to a 16-character partner fits th
   assert.ok(fitted.text.includes(hint), "the pressing offer hint is kept");
 });
 
+/** The goal worst case with a member's care offer (`member_need`, not pressing) for a 16-character member: the offer is a caring hint, so it is one more line of the worst case (plan 2026-12-23-collab-s3-warehouse Task 18 step 3). */
+test("the goal worst case with a member's care offer for a 16-character member fits the goal budget (plan 2026-12-23-collab-s3-warehouse Task 18 step 3)", () => {
+  const base = goalWorst();
+  const offer = `"${VILLAGE_PARTNER_16}" of your village has too little food; you carry a spare bread: give_item it to them if you want`;
+  const goal: GoalInput = { ...base, opportunities: [...base.opportunities, { activities: ["caring"], pressing: false, text: offer }] };
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+});
+
 /** The goal worst case with the village wall's hint at its longest: two gates, two stretches to build and two partly standing, five-digit coordinates (plan 2026-12-23-collab-s5-walls Task 15 step 2 and Task 16). */
 function goalWorstWall(): GoalInput {
   const base = goalWorst();

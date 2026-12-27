@@ -3,7 +3,7 @@ import test from "node:test";
 import type { KnownFarm, KnownPen, PenCensus } from "./memory.ts";
 import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, opportunityLine, villageMoveHint, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
-import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
+import { caringHints, caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
 import { PEN_SIZES } from "./building/pen.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -57,6 +57,23 @@ test("shown caring needs precede drawn hints and suppress gear for missing tools
   }
   assert.ok(findOpportunities(facts, [], []).some((hint) => hint.text.startsWith("your gear:")));
   assert.deepEqual(findOpportunities(settled({ snapshot: snapshot() })), []);
+});
+
+test("a member's told need a bot can spare for is a care offer that names the spare, is not pressing, and shows only at a bar the feeling clears", () => {
+  const carrying = (count: number) => snapshot({ inventory: [{ name: "stone_sword", count, families: ["sword"] }] });
+  const offer = (weight: number, inventory: BotSnapshot = carrying(2)) => caringNeeds({
+    snapshot: inventory, ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }],
+  }, weight);
+  const neutral = offer(1).filter((need) => need.kind === "member_need");
+  assert.deepEqual(neutral.map((need) => need.text), ['"Theo" of your village has no weapon; you carry a spare stone_sword: give_item it to them if you want']);
+  assert.equal(neutral[0]!.urgency, 0.45);
+  assert.equal(neutral[0]!.shown, true);
+  assert.deepEqual(caringHints(neutral).map((hint) => hint.pressing), [false]);
+  const carefree = offer(0.5).filter((need) => need.kind === "member_need");
+  assert.equal(carefree.length, 1);
+  assert.equal(carefree[0]!.shown, false, "a carefree persona's weight keeps it under the show bar");
+  assert.equal(offer(1, carrying(1)).some((need) => need.kind === "member_need"), false, "one sword is no spare");
 });
 
 test("a village offer is a pressing socialising hint with the best friend's name", () => {

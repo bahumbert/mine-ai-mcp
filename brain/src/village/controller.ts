@@ -11,6 +11,8 @@ import type { Activity } from "../activities.ts";
 import type { Recalled } from "../memory.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { WeightedNeed } from "../caring.ts";
+import type { MemberNeed } from "../caring-finders.ts";
+import { memberNeedsFor } from "./care.ts";
 import type { EngineSettings } from "../engine-settings.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Preferences } from "../persona.ts";
@@ -166,6 +168,12 @@ export class VillageController implements VillagePeer {
     const [warehouse, standing, claim] = [this.warehouse.offered(), this.freeHouses.offered(), this.knows.claimDoor()];
     if (!warehouse && standing === null && claim === undefined) return move;
     return { ...move, ...(warehouse && { warehouse: true }), ...(standing !== null && { buildFree: { standing } }), ...(claim !== undefined && { claim }) };
+  }
+
+  /** The care offers this bot can make its members: what it can spare for a family a member's card tells it lacks (`memberNeedsFor`). */
+  memberNeeds(): readonly MemberNeed[] {
+    const board = this.deps.board;
+    return memberNeedsFor({ care: board.care, membersOf: (name) => board.membersOf(name), cardOf: (reader, owner) => board.cardOf(reader, owner), postedBy: (name) => board.postedBy(name), takingFor: (name) => board.heldBy(name) > 0 }, this.deps.self);
   }
 
   /** The agreed move (hidden while the partner is offline), else the best friend to talk to, or for a member to invite. */

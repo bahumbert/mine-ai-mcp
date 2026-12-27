@@ -66,7 +66,7 @@ export interface OpportunitySource {
   /** The item names this bot lacks by its trade needs list (`trade-work.ts`): the lacking the chest offer is made of. */
   readonly lacking?: (inventory: BotSnapshot["inventory"]) => readonly string[];
   /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), the move it has still to make, and the haul note; absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; pendingMove?(): PendingVillageMove | null; haulNote?(): HaulNote | null } | null;
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; pendingMove?(): PendingVillageMove | null; haulNote?(): HaulNote | null; memberNeeds?(): CaringFacts["memberNeeds"] } | null;
 }
 
 /** The door of the old house while a moved home still leaves land of it in this dimension, so that `move_things` has something to do; else undefined. */
@@ -153,7 +153,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   // With no known site the hint's step builds where the bot stands, which may be too close to another's land.
   const noHouseHere = !moving && homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
   const oldHouse = movesThings ? await oldHomeFacts(source, snapshot.dimension) : {};
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed, ...oldHouse }, weight), houseFacts, carriedPen: pen };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed, memberNeeds: source.village?.memberNeeds?.(), ...oldHouse }, weight), houseFacts, carriedPen: pen };
 }
 
 /** The bag less what trades are owed (`freeInventory`). */

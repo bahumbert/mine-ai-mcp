@@ -17,7 +17,7 @@ const card: LandCard = { owner: "Finn", dimension: "minecraft:overworld", door: 
 /** The board on a manual fake clock: `clock.advance` moves its time. */
 function board() {
   const clock = createFakeClock({ mode: "manual", startMs: t0 });
-  const b = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
+  const b = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, payBackMinutes: 10, now: () => clock.now(), log: () => {} });
   const offer = (proposer: string, partner: string, mover: "proposer" | "partner" = "proposer"): VillageOffer =>
     ({ id: `${proposer}>${partner}`, proposer, partner, mover, postedAt: clock.now(), proposerFacts: facts });
   return { b, clock, offer };
@@ -34,6 +34,19 @@ function peer(best: string | null = null) {
   };
   return fake;
 }
+
+test("the board's care book holds a member's family for payBackMinutes and hides a care given for offersForgetMinutes", async () => {
+  const { b, clock } = board();
+  assert.equal(b.care.hold("Theo", "sword", "Ayla"), true);
+  assert.equal(b.care.hold("Theo", "sword", "Bram"), false);
+  await clock.advance(10 * minute);
+  assert.equal(b.care.hold("Theo", "sword", "Bram"), true, "the hold is free once payBackMinutes have passed");
+  b.care.given("Bram", "Theo", "sword");
+  await clock.advance(60 * minute - 1);
+  assert.equal(b.care.offeredTo("Bram", "Theo", "sword"), false);
+  await clock.advance(1);
+  assert.equal(b.care.offeredTo("Bram", "Theo", "sword"), true, "the care is forgotten at offersForgetMinutes");
+});
 
 test("the village warehouse job is one member's at a time, the holder's own again in any case, and freed when it ends or leaves", () => {
   const { b } = board();

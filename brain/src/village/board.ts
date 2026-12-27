@@ -10,6 +10,7 @@ import { bareDimension } from "../land/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
+import { CareBook } from "./care.ts";
 import { askedNobody, clockLapsed, countOf, covered, endedUndone, givenTotal, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -87,6 +88,8 @@ export interface VillageBoardOptions {
   readonly startMinutes: number;
   /** How long a refused candidate stays refused, and a passed claim holds its door (relation settings `offersForgetMinutes`). */
   readonly offersForgetMinutes: number;
+  /** How long a care hold on a member's family stands (relation settings `payBackMinutes`; the engine's 10 when absent). */
+  readonly payBackMinutes?: number;
   /** Monotonic clock (`monotonicNow()` by default): durations only, never wall time. */
   readonly now?: () => number;
   readonly log: (line: string) => void;
@@ -112,6 +115,8 @@ export class VillageBoard {
   private warehouseBuilder: string | null = null;
   /** The village's votes (`vote-board.ts`): open them, answer them, and read what a closed one keeps. */
   readonly votes: VoteBook;
+  /** The care offers of the village: holds on a member's family, and the offers a carer was given lately (`care.ts`). */
+  readonly care: CareBook;
   private readonly startMs: number;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -122,15 +127,10 @@ export class VillageBoard {
     this.now = options.now ?? monotonicNow;
     this.log = options.log;
     this.journal = options.journal ?? (() => {});
+    this.care = new CareBook({ payBackMs: (options.payBackMinutes ?? 10) * MINUTE_MS, forgetMs: options.offersForgetMinutes * MINUTE_MS, now: this.now });
     this.votes = new VoteBook({
-      startMs: this.startMs,
-      forgetMs: options.offersForgetMinutes * MINUTE_MS,
-      board: {
-        peerOf: (name) => this.peers.get(key(name)),
-        telling: (name, what, action) => this.telling(name, what, action),
-        lapse: (now) => this.lapse(now),
-        now: this.now,
-      },
+      startMs: this.startMs, forgetMs: options.offersForgetMinutes * MINUTE_MS,
+      board: { peerOf: (name) => this.peers.get(key(name)), telling: (name, what, action) => this.telling(name, what, action), lapse: (now) => this.lapse(now), now: this.now },
     });
   }
 
@@ -523,6 +523,9 @@ export class VillageBoard {
       if (leaving === undefined || !same(name, leaving)) this.telling(name, "telling of an ended need", (peer) => peer.needEnded?.(need, why));
     }
   }
+
+  /** Whether a member posts an open need: its care is not offered meanwhile (`memberNeedsFor`, care.ts). */
+  postedBy(name: string): boolean { this.lapse(); return [...this.needs.values()].some((need) => same(need.poster, name)); }
 
   /** How many open needs a member holds as taker. */
   heldBy(name: string): number {

@@ -17,8 +17,10 @@ import { cookableFoods } from "./status-snapshot.ts";
 
 export { bedNeedFires };
 
-export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "home_door" | "home_sign" | "home_grow" | "home_move" | "home_bed" | "bed"| "chest" | "old_home" | "home_light";
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "home_door" | "home_sign" | "home_grow" | "home_move" | "home_bed" | "bed"| "chest" | "old_home" | "home_light" | "member_need";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
+/** A member's told need of a family it lacks, that this bot may spare for (`memberNeedsFor`, care.ts). */
+export interface MemberNeed { readonly member: string; readonly kind: CaringKind; readonly family: string }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
 /** One mob-sourced ingredient of a bed's recipe: its count, the first source (`from`) and the first source the bot can hunt now (`hunt`, or null). */
 export interface BedMobSource { readonly item: string; readonly count: number; readonly from: MobSource; readonly hunt: MobSource | null }
@@ -117,6 +119,8 @@ export interface CaringFacts {
   readonly moveIn?: { readonly kind: string; readonly at: Position } | null;
   /** Her respawn point is still the bed in the small home she moved out of (null or absent: no line; spec D4). */
   readonly oldBed?: OldBed | null;
+  /** The members' told needs this bot may spare for (absent or empty: no care offer). */
+  readonly memberNeeds?: readonly MemberNeed[];
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
@@ -129,7 +133,7 @@ export function homeLightUrgency(interiorUncovered: number, areaUncovered: numbe
   if (interiorUncovered > 0) return HOME_LIGHT_URGENCY.inside;
   return areaUncovered > 0 ? HOME_LIGHT_URGENCY.area : 0;
 }
-const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, noWeapon: 0.77 /* estimate: a bot with no weapon by day, over the home, its door and the bed, under unworn armour (spec 2026-12-24-small-homes D5) */, bowBesideBlade: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, homeDoor: 0.75, homeSign: 0.65, homeGrow: 0.45 /* estimate: over the show line, under weapon and armour (spec D4) */, homeMove: 0.45, homeBed: 0.45 /* estimate, spec D4: as moving in */, chest: 0.7 /* estimate: a home without storage, under the bed */, oldHome: 0.7 /* spec 2026-12-23-collab-s2b-needs D8 */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, noWeapon: 0.77 /* estimate: a bot with no weapon by day, over the home, its door and the bed, under unworn armour (spec 2026-12-24-small-homes D5) */, bowBesideBlade: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, homeDoor: 0.75, homeSign: 0.65, homeGrow: 0.45 /* estimate: over the show line, under weapon and armour (spec D4) */, homeMove: 0.45, homeBed: 0.45 /* estimate, spec D4: as moving in */, chest: 0.7 /* estimate: a home without storage, under the bed */, oldHome: 0.7 /* spec 2026-12-23-collab-s2b-needs D8 */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, memberNeed: 0.45 /* estimate: just over the show line at the neutral weight; a carefree persona's weight keeps it under */, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
 /** The armour slots of the status contract (`ARMOUR_SLOT_NAMES`, `src/actions/view-status/armour-next.ts`; the `armourNext` enum of `status-schema.ts`). */
 const ARMOUR_SLOTS: readonly string[] = ["head", "torso", "legs", "feet"];
 
@@ -506,13 +510,34 @@ export function pensLine(pens: readonly KnownPen[], position: Position, now: num
   return `${pensHead(pens)}: ${parts.join(" | ")}${unshown > 0 ? ` | ${unshown} more pen${unshown === 1 ? "" : "s"}` : ""}`;
 }
 
+/** The words of a member's need in a care offer; a kind not listed here is no offer. */
+const CARE_WORDS: Partial<Record<CaringKind, string>> = { weapon: "no weapon", ranged: "no bow or arrows", tools: "no tools", food: "too little food", bed: "no bed", chest: "no chest" };
+
+/** The item this bot can spare for a family: one of several carried (food: the points above the reserve). Null with none. */
+function spareItem(snapshot: BotSnapshot, kind: CaringKind, family: string, foodReserve: number): string | null {
+  if (kind === "food") {
+    const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
+    return points > foodReserve ? snapshot.foods[0]?.name ?? null : null;
+  }
+  const stacks = snapshot.inventory.filter((stack) => stack.families?.includes(family));
+  return stacks.reduce((sum, stack) => sum + stack.count, 0) > 1 ? stacks[0]!.name : null;
+}
+
+/** A member's told need this bot can spare for: a care offer that names the spare, never pressing (the goal tier's caring hint). */
+const memberNeed: CaringFinder = ({ snapshot, foodReserve = ENOUGH_FOOD_POINTS, memberNeeds = [] }) => memberNeeds.flatMap(({ member, kind, family }): CaringNeed[] => {
+  const words = CARE_WORDS[kind];
+  const item = words === undefined ? null : spareItem(snapshot, kind, family, foodReserve);
+  if (words === undefined || item === null) return [];
+  return [{ kind: "member_need", urgency: URGENCY.memberNeed, basic: false, text: `"${member}" of your village has ${words}; you carry a spare ${item}: give_item it to them if you want` }];
+});
+
 /**
  * Finders in tie-break order. The small home's door and sign come first, then the home line, then the bed: the home text
  * leads the shared house line (plan 2026-12-24-small-homes Task 5, spec D5). The bed-first order was measured on the old
  * house text (bench arm `bed-first`, plan 2026-12-13-l6fix-home-texts Task 2); the new order is for the trial of
  * plan 2026-12-24-small-homes Task 13, with a bed bar and a house bar.
  */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, homeDoor, homeSign, home, homeGrow, homeMove, homeBed, bed, chest, oldHome, homeLight];
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, homeDoor, homeSign, home, homeGrow, homeMove, homeBed, bed, chest, oldHome, homeLight, memberNeed];
 
 /** Find all needs in tie-break order. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {
