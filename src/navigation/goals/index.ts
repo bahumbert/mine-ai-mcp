@@ -362,13 +362,16 @@ function ticksToStance(stance: EntityStance, feet: BlockPosition, target: BlockP
 /**
  * A goal toward a live entity: `within` says whether a body with these feet is where it should be, `ticksTo` how far it is
  * from there. Other cells are planned at their centres; the current cell is judged at the actual body position, so an
- * already satisfied coarse cell cannot repeatedly return outside the requested range.
+ * already satisfied coarse cell cannot repeatedly return outside the requested range. `arrives` is a further test of a
+ * cell within, against the world it is planned or walked in: the estimate and the revision leave it out, as the run
+ * judges the goal again after every step (a door that opens or shuts needs no revision of its own).
  */
 function followEntityGoal(
   entity: EntityReference,
   kind: string,
   within: (feet: BlockPosition, target: BlockPosition) => boolean,
   ticksTo: (feet: BlockPosition, target: BlockPosition) => number,
+  arrives: (feet: BlockPosition, target: BlockPosition, world: WorldView) => boolean = () => true,
 ): Goal {
   return {
     resolve(observation) {
@@ -381,7 +384,7 @@ function followEntityGoal(
       return {
         kind: "active",
         revision: `${kind}:entity:${entity.id}:${target.position.x},${target.position.y},${target.position.z}:${current.x},${current.y},${current.z}:${withinAt(current)}`,
-        isSatisfied: (node) => withinAt(node.feet),
+        isSatisfied: (node, world) => withinAt(node.feet) && arrives(positionAt(node.feet), target.position, world),
         heuristic: (node) => (withinAt(node.feet) ? 0 : ticksTo(positionAt(node.feet), target.position)),
       };
     },
@@ -431,6 +434,7 @@ export function stanceBesideEntityGoal(entity: EntityReference, stance: EntitySt
         condition ? `${kind}:${condition.revision}` : kind,
         (feet, target) => inEntityStance(stance, feet, target) && (condition?.holds(feet, target) ?? true),
         (feet, target) => ticksToStance(stance, feet, target),
+        condition?.holdsInWorld,
       ).resolve(observation);
     },
   };
@@ -439,6 +443,8 @@ export function stanceBesideEntityGoal(entity: EntityReference, stance: EntitySt
 /** What a stance must meet besides its cylinder: a test of two feet positions, and a text that changes whenever its answers do. */
 export interface StanceCondition {
   readonly holds: (feet: BlockPosition, target: BlockPosition) => boolean;
+  /** A further test that reads the world's blocks, asked only of a cell that meets the cylinder and `holds`, never by the estimate. */
+  readonly holdsInWorld?: (feet: BlockPosition, target: BlockPosition, world: WorldView) => boolean;
   readonly revision: string;
 }
 

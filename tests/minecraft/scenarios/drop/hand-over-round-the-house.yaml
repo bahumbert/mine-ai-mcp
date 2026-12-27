@@ -1,0 +1,41 @@
+template: ../../templates/spectator.yaml
+
+name: hand-over-round-the-house
+tags: [regression]
+description: >-
+  The longest usual way to a recipient behind a wall: a 7 by 7 house, the giver outside the wall away from its shut door
+  and the recipient inside, 1.9 blocks through the wall. The walk round and in counts in the hand-over's 10 s; the
+  recipient must end up holding all three logs.
+minecraft: { version: "1.21.4" }
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  - "fill -16 -61 -16 20 -61 16 grass_block"
+  - "fill -16 -60 -16 20 -40 16 air"
+  - "kill @e[type=item]"
+setup:
+  - "fill -3 -60 1 3 -58 7 oak_planks"
+  - "fill -2 -60 2 2 -59 6 air"
+  - "setblock 0 -60 7 oak_door[half=lower,facing=north,open=false]"
+  - "setblock 0 -59 7 oak_door[half=upper,facing=north,open=false]"
+players:
+  - name: Giver
+    pos: [0.5, -60, 0.48]
+    inventory:
+      - { item: oak_log, count: 3 }
+  - name: Receiver
+    pos: [0.5, -60, 2.38]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hand-over.ts]
+params: { giver: 0, receiver: 1, item_name: oak_log, count: 3 }
+
+goal:
+  kind: all
+  timeout: 40
+  goals:
+    - { kind: hasItem, who: Receiver, item: oak_log, count: 3 }
+    - { kind: completion, who: Giver }

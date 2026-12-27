@@ -162,7 +162,7 @@ export const dropItemAnnotations = {
   openWorldHint: false,
 } satisfies ToolAnnotations;
 
-/** The code `drop_item` answers with when the recipient stands still where no floor in reach lets a toss rest at their feet (a ledge): nothing was tossed. */
+/** The code `drop_item` answers with when the recipient stands still where no spot in reach gives a toss that gets to them (a ledge, a wall between): nothing was tossed. */
 export const RECIPIENT_OUT_OF_REACH_CODE = "[DROP_RECIPIENT_OUT_OF_REACH]";
 
 /** The code `drop_item` answers with when other players stand so close to the recipient that they could pick the toss up: nothing was tossed. */
@@ -189,6 +189,8 @@ export const dropItemOutcomes = {
     `[DROP_RECIPIENT_MOVING] ${name} did not stand still within 2 blocks for ${seconds} s; nothing was tossed. Hand over again once they stop.`,
   recipientOutOfReach: (name: string, height: string, recipientIsAbove: boolean) =>
     `${RECIPIENT_OUT_OF_REACH_CODE} ${name} stands still ${height}, where I found no floor to toss from that lets an item rest at their feet; nothing was tossed. ${recipientIsAbove ? "Ask them to come down to my floor" : "Walk down to their floor first"}, then hand over again.`,
+  recipientBehindSolid: (name: string) =>
+    `${RECIPIENT_OUT_OF_REACH_CODE} ${name} stands behind something solid, and I found no way to a spot beside them where a toss reaches them; nothing was tossed. Ask them to come out, then hand over again.`,
   recipientCrowded: (name: string, others: readonly string[]) =>
     `${RECIPIENT_CROWDED_CODE} ${others.length > 0 ? `${others.join(", ")} ${others.length === 1 ? "stands" : "stand"}` : "Other players stand"} so close to ${name} that they could pick the items up first, and I reached no side where only ${name} could; nothing was tossed. Hand over again once there is room around ${name}.`,
   groundUnavailable: (): string =>

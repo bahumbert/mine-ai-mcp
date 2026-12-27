@@ -1,0 +1,41 @@
+template: ../../templates/spectator.yaml
+
+name: hand-over-behind-shut-door
+tags: [regression]
+description: >-
+  Live 2026-12-27 (vg5b Dirk-Brea, vg5c Mira-Ayla): a giver 1.9 blocks away outside a shut door counted as beside the
+  recipient, and 6 of 6 tosses came to rest against the door. The giver must go in through the door; the recipient must
+  end up holding all three logs.
+minecraft: { version: "1.21.4" }
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  - "fill -16 -60 -16 20 -40 16 air"
+  - "kill @e[type=item]"
+setup:
+  # A small home's room, 3 by 2 inside (small-home-europe), roofed, its shut door between the two.
+  - "fill -2 -60 1 2 -58 4 oak_planks"
+  - "fill -1 -60 2 1 -59 3 air"
+  - "setblock 0 -60 1 oak_door[half=lower,facing=south,open=false]"
+  - "setblock 0 -59 1 oak_door[half=upper,facing=south,open=false]"
+players:
+  - name: Giver
+    pos: [0.5, -60, 0.48]
+    inventory:
+      - { item: oak_log, count: 3 }
+  - name: Receiver
+    pos: [0.5, -60, 2.38]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hand-over.ts]
+params: { giver: 0, receiver: 1, item_name: oak_log, count: 3 }
+
+goal:
+  kind: all
+  timeout: 40
+  goals:
+    - { kind: hasItem, who: Receiver, item: oak_log, count: 3 }
+    - { kind: completion, who: Giver }

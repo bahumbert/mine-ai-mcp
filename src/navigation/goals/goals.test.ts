@@ -400,6 +400,27 @@ test("a stance with a condition is only the cells that meet it, the others estim
   assert.notEqual(second.revision, first.revision);
 });
 
+test("a stance's test against the world is asked of a cell in the stance with that world, and by no estimate", () => {
+  const beside = watching({ x: 0.5, y: 63, z: 0.5 }, { position: { x: 2.5, y: 63, z: 0.5 }, width: 0.6, height: 1.8 });
+  const asked: unknown[] = [];
+  const goal = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({
+    holds: () => true,
+    holdsInWorld: (feet, _target, world) => {
+      asked.push(world);
+      return feet.x > 2;
+    },
+    revision: "",
+  })).resolve(beside));
+  const west = node({ x: 1, y: 63, z: 0 });
+  const east = node({ x: 3, y: 63, z: 0 });
+  assert.equal(goal.heuristic(west), 0, "the estimate keeps the cylinder alone");
+  assert.equal(goal.isSatisfied(node({ x: 9, y: 63, z: 0 }), goalTestWorld), false);
+  assert.deepEqual(asked, [], "a cell outside the stance, and the estimate, ask nothing of the world");
+  assert.equal(goal.isSatisfied(west, goalTestWorld), false);
+  assert.equal(goal.isSatisfied(east, goalTestWorld), true);
+  assert.deepEqual(asked, [goalTestWorld, goalTestWorld]);
+});
+
 test("a stance goal on an entity that is not observed is invalid, like near", () => {
   assert.equal(stanceBesideEntityGoal({ id: 9 }, handOverLike).resolve(observation()).kind, "invalid");
 });

@@ -1,14 +1,16 @@
 // Walking up to a recipient is not enough for a hand-over: the giver waits until they stand still, bounded by the wall
 // clock, and tosses nothing when they never do.
 import assert from "node:assert/strict";
-import type { Goal } from "../../navigation/index.js";
-import type { FakeBot, FakeClock } from "../../test-support/fake-bot/index.js";
+import { Vec3 } from "vec3";
+import { createMovements, createNavigationRuntime, exactBlockGoal, liveBlockReader, type Goal } from "../../navigation/index.js";
+import type { FakeBot, FakeCell, FakeClock } from "../../test-support/fake-bot/index.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { parseDropItemRequest } from "./contract.js";
 import { dropItem } from "./drop-item.js";
 import { approachPlayer } from "./drop-walks.js";
 import { PLAYER_EYE_HEIGHT, tossAimHeight } from "./hand-over.js";
-import { dropBot, dropTest, deps, pitchesAtTosses } from "./drop-item-fixtures.test.js";
+import { tossFlight } from "./toss-flight.js";
+import { dropBot, dropTest, deps, pitchesAtTosses, type DropTestContext } from "./drop-item-fixtures.test.js";
 
 const DEV = 42;
 /** The failure line of a drop result; empty for one that succeeded. */
@@ -288,4 +290,179 @@ dropTest("the hand-over toss leaves with the aimed pitch when the yaw was alread
   const aimed = Math.atan2(64 + tossAimHeight(reach) - (64 + PLAYER_EYE_HEIGHT), reach);
   assert.equal(pitches.length, 1, "one toss");
   assert.ok(Math.abs(pitches[0]! - aimed) < 0.01, `the server held pitch ${pitches[0]} at the toss, aimed ${aimed}`);
+});
+
+// Something solid between the giver and a recipient: the walks are the real navigation's, over the fake's blocks.
+const BEHIND = { x: 0.5, y: 64, z: 2.4 };
+const INFRONT = { x: 0.5, y: 64, z: 0.5 };
+const lower = (open: boolean): FakeCell => ({ name: "oak_door", properties: { facing: "south", half: "lower", open, hinge: "left" } });
+const upper = (open: boolean): FakeCell => ({ name: "oak_door", properties: { facing: "south", half: "upper", open, hinge: "left" } });
+
+/** A giver at 0.5,0.5 and a recipient 1.9 south of it, with `cells` set into the world. */
+function behind(clock: FakeClock, cells: Record<string, FakeCell>, giver = INFRONT, ticksPerSecond = 20) {
+  const made = dropBot({ carried, players: { Dev: { id: DEV, position: BEHIND } }, position: giver, ticksPerSecond, tossWaitsForSpawn: true, simulatePhysics: true }, clock);
+  for (const [at, cell] of Object.entries(cells)) made.harness.world.setCell(new Vec3(...(at.split(",").map(Number) as [number, number, number])), cell);
+  const tossedFrom: Vec3[] = [];
+  /** At each toss: whether the flight from the giver's feet got to the recipient, in the world as it then was. */
+  const clear: boolean[] = [];
+  const read = liveBlockReader(made.bot);
+  const tossStack = made.bot.tossStack.bind(made.bot);
+  made.bot.tossStack = async (stack) => {
+    const giver = made.bot.entity.position.clone();
+    tossedFrom.push(giver);
+    clear.push(tossFlight(read, giver, BEHIND, Math.hypot(BEHIND.x - giver.x, BEHIND.z - giver.z)));
+    await tossStack(stack);
+    // The fake's item does not fly: the recipient's pickup is announced, as `drop-item-handover.test.ts` does.
+    const item = Object.values(made.bot.entities).find((entity) => entity.name === "item")!;
+    made.harness.entities.takenBy(made.bot.entities[DEV]!, item, stack.count);
+  };
+  return { ...made, tossedFrom, clear };
+}
+
+/** Two high of `block` along the given cells. */
+const wall = (cells: readonly (readonly [number, number])[], block: FakeCell = "barrier") =>
+  Object.fromEntries(cells.flatMap(([x, z]) => [[`${x},64,${z}`, block], [`${x},65,${z}`, block]]));
+/** A room's cells x -2..2, z 2..5, walled but for the doorway at 0,1. */
+const ROOM = wall([
+  ...[-3, -2, -1, 1, 2, 3].map((x) => [x, 1] as const),
+  ...[-3, -2, -1, 0, 1, 2, 3].map((x) => [x, 6] as const),
+  ...[2, 3, 4, 5].flatMap((z) => [[-3, z], [3, z]] as const),
+]);
+const roomWithDoor = (open: boolean) => ({ ...ROOM, "0,64,1": lower(open), "0,65,1": upper(open) });
+
+const walking = (bot: FakeBot) => {
+  const navigation = createNavigationRuntime(bot);
+  return { navigation, dependencies: deps({ navigate: navigation.navigate, createMovements }) };
+};
+
+/** A test that waits on the server, at its usual rate and at half of it. */
+function atBothRates(name: string, body: (context: DropTestContext, ticksPerSecond: number) => Promise<void>): void {
+  for (const ticksPerSecond of [20, 10]) dropTest(`${name} (${ticksPerSecond} tps)`, (context) => body(context, ticksPerSecond));
+}
+
+atBothRates("a shut door between at 1.9 blocks: no toss at it, the giver opens it and tosses through", async ({ clock, run }, tps) => {
+  const { bot, clear } = behind(clock, roomWithDoor(false), INFRONT, tps);
+  const { navigation, dependencies } = walking(bot);
+  await using _navigation = navigation;
+  const result = await run(dropItem(bot, handOverRequest, {}, dependencies, createDiscardedItems()));
+  assert.equal(result.status, "succeeded", errorOf(result));
+  assert.deepEqual(clear, [true], "one toss, with the way open to the recipient as it left");
+});
+
+dropTest("the same door open: tossed at once, from where the giver stands", async ({ clock, run }) => {
+  const { bot, tossedFrom } = behind(clock, roomWithDoor(true));
+  await run(dropItem(bot, handOverRequest, {}, deps({ navigate: walkOffAfterToss(bot) }), createDiscardedItems()));
+  assert.equal(tossedFrom[0]!.z, INFRONT.z);
+});
+
+const OBSTACLES: readonly (readonly [string, Record<string, FakeCell>])[] = [
+  ["a two-high wall", wall([[0, 1]], "stone")],
+  ["a full block", { "0,64,1": "stone" }],
+];
+for (const [what, cells] of OBSTACLES) {
+  dropTest(`${what} between: the giver walks to another cell and tosses from there`, async ({ clock, run }) => {
+    // Lidded: nothing to stand on top of, so the way is round it.
+    const { bot, tossedFrom } = behind(clock, { ...cells, "0,66,1": "barrier" });
+    const { navigation, dependencies } = walking(bot);
+    await using _navigation = navigation;
+    const result = await run(dropItem(bot, handOverRequest, {}, dependencies, createDiscardedItems()));
+    assert.equal(result.status, "succeeded", errorOf(result));
+    assert.ok(tossedFrom[0] && tossedFrom[0].distanceTo(new Vec3(INFRONT.x, 64, INFRONT.z)) > 0.3, `tossed from ${tossedFrom[0]}`);
+  });
+}
+
+const SHUT_IN = "[DROP_RECIPIENT_OUT_OF_REACH] Dev stands behind something solid, and I found no way to a spot beside them where a toss reaches them; nothing was tossed. Ask them to come out, then hand over again.";
+
+// Walls the game lets a bot dig through: a hand-over digs none of them.
+const HOUSE = Object.fromEntries(Object.keys({ ...ROOM, ...wall([[0, 1]]) }).map((at) => [at, "oak_planks"]));
+const SHUT_INS: readonly (readonly [string, Record<string, FakeCell>, { x: number; y: number; z: number }])[] = [
+  ["on every side", { ...ROOM, ...wall([[0, 1]]) }, INFRONT],
+  ["by planks, the giver at the wall", HOUSE, INFRONT],
+];
+for (const [what, cells, giver] of SHUT_INS) {
+  atBothRates(`a recipient shut in ${what}: behind something solid, nothing dug or tossed`, async ({ clock, run }, tps) => {
+    const { bot, harness, items, tossedFrom } = behind(clock, cells, giver, tps);
+    const { navigation, dependencies } = walking(bot);
+    await using _navigation = navigation;
+    const result = await run(dropItem(bot, handOverRequest, {}, dependencies, createDiscardedItems()));
+    assert.equal(errorOf(result), SHUT_IN);
+    assert.equal(tossedFrom.length, 0);
+    assert.equal(items()[0]?.count, 3);
+    for (const at of Object.keys(cells)) {
+      const [x, y, z] = at.split(",").map(Number) as [number, number, number];
+      assert.equal(harness.world.blockAt(new Vec3(x, y, z))?.name, cells[at], `the wall at ${at} stands`);
+    }
+  });
+}
+
+atBothRates("a route that ends at once with no better place is sent twice, not on to the wait's bound", async ({ clock, run }, tps) => {
+  // The one cell a toss passes from is the body's own, and the body stands badly in it: the block beside catches the item's edge.
+  const at = { x: 0.1, y: 64, z: 0.5 };
+  const { bot, items } = behind(clock, { "-1,64,1": "stone" }, at, tps);
+  bot.entities[DEV]!.position.set(0.1, 64, 2.4);
+  let routes = 0;
+  const navigate = (async () => ({ status: "completed", elapsedMs: (routes += 1) })) as never;
+  const started = clock.now();
+  const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate }), createDiscardedItems()));
+  assert.equal(routes, 2);
+  assert.equal(errorOf(result), SHUT_IN);
+  assert.equal(items()[0]?.count, 3);
+  assert.ok(clock.now() - started < 3_000);
+});
+
+atBothRates("a door shut while the giver waits for the recipient to stand still: nothing is tossed at it", async ({ clock, run }, tps) => {
+  const { bot, harness, clear } = behind(clock, roomWithDoor(true), INFRONT, tps);
+  clock.after(200, () => {
+    harness.world.setCell(new Vec3(0, 64, 1), lower(false));
+    harness.world.setCell(new Vec3(0, 65, 1), upper(false));
+  });
+  const { navigation, dependencies } = walking(bot);
+  await using _navigation = navigation;
+  const result = await run(dropItem(bot, handOverRequest, {}, dependencies, createDiscardedItems()));
+  assert.equal(result.status, "succeeded", errorOf(result));
+  assert.deepEqual(clear, [true]);
+});
+
+atBothRates("a door shut while the giver turns to the recipient: nothing is tossed at it", async ({ clock, run }, tps) => {
+  const { bot, harness, clear } = behind(clock, roomWithDoor(true), INFRONT, tps);
+  const lookAt = bot.lookAt.bind(bot);
+  let shut = false;
+  bot.lookAt = async (point, force) => {
+    await lookAt(point, force);
+    if (shut) return;
+    shut = true;
+    harness.world.setCell(new Vec3(0, 64, 1), lower(false));
+    harness.world.setCell(new Vec3(0, 65, 1), upper(false));
+  };
+  const { navigation, dependencies } = walking(bot);
+  await using _navigation = navigation;
+  const result = await run(dropItem(bot, handOverRequest, {}, dependencies, createDiscardedItems()));
+  assert.equal(result.status, "succeeded", errorOf(result));
+  assert.ok(shut);
+  assert.deepEqual(clear, [true]);
+});
+
+dropTest("a shut door with the server stopped: the hand-over ends, nothing tossed, no timer left", async ({ clock, run }) => {
+  const { bot, harness, items } = behind(clock, roomWithDoor(false));
+  harness.server.stop();
+  const { navigation, dependencies } = walking(bot);
+  const result = await run(dropItem(bot, handOverRequest, {}, { ...dependencies, recipientWaitMs: 2_000 }, createDiscardedItems()));
+  // The wall bound cuts the walk: no way was found in time, which is all that is known.
+  assert.match(errorOf(result), /^\[DROP_PLAYER_UNREACHABLE\].* within 2 s\./);
+  assert.equal(items()[0]?.count, 3);
+  await run(Promise.resolve(navigation[Symbol.asyncDispose]()));
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+atBothRates("after its toss inside the room the giver walks out by the door and holds none of the goods", async ({ clock, run }, tps) => {
+  // The giver starts inside the room, its door shut behind it.
+  const { bot, items } = behind(clock, roomWithDoor(false), { x: 0.5, y: 64, z: 4.5 }, tps);
+  const { navigation, dependencies } = walking(bot);
+  await using _navigation = navigation;
+  const handed = await run(dropItem(bot, handOverRequest, {}, dependencies, createDiscardedItems()));
+  assert.equal(handed.status, "succeeded", errorOf(handed));
+  const out = await run(navigation.navigate({ movements: createMovements(bot), goal: exactBlockGoal({ x: 0, y: 64, z: -3 }) }));
+  assert.equal(out.status, "completed");
+  assert.ok(bot.entity.position.z < 0, `outside: ${bot.entity.position}`);
+  assert.deepEqual(items(), []);
 });
