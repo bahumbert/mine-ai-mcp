@@ -28,6 +28,8 @@ export interface VariantTransferOptions {
   readonly wallMs?: number;
   /** Called as each click is sent: a caller tells a refusal before any click (nothing moved) from one after clicks. */
   readonly onClick?: () => void;
+  /** For a deposit: how many of the items placed the chest is seen to hold, told once per source stack, also when it failed. */
+  readonly onSeenInChest?: (count: number) => void;
   /**
    * For a take that must not pass its count (a grant's): each pick-up waits for the server's answer before anything is put
    * down, so the placing counts what the hand holds, not what the client believed the slot held (another player may have
@@ -72,6 +74,8 @@ class VariantTransfer {
   private held: Held | null = null;
   /** Clicks written to the window since the transfer began: a failure after one waits for its answer (`moveFromSource`). */
   private clicksSent = 0;
+  /** Items the placements that ran to their end put on a destination. */
+  private placed = 0;
   private readonly sourceStart: number;
   private readonly sourceEnd: number;
   private readonly destStart: number;
@@ -150,14 +154,30 @@ class VariantTransfer {
     return `Can't find ${name} in ${where} (slots ${this.sourceStart} - ${this.sourceEnd}, item id ${itemType})${moved > 0 ? ` after moving ${moved}` : ""}: read what it holds before asking for more.`;
   }
 
-  /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. Returns what the bot's side moved. */
+  /** Move up to `wanted` of one source stack, and return what moved: a deposit by its count, a withdraw by the bag's gain. */
   private async moveFromSource(source: WindowStack, wanted: number): Promise<number> {
-    const sourceSlot = source.slot;
     const key = itemVariantKey(source);
-    // The player's side of the move: what a deposit took out of the bag (`put-tally.ts`), what a withdraw put into it. The
-    // chest's side can change under another player's hand (a take or an add meanwhile), so it is not counted here.
+    // A deposit counts what left the bag (`put-tally.ts`): another player's take or add changes the chest, not that. A
+    // partial pick-up hides part of it, so what the chest is seen to hold of the items placed there counts where it is more.
     using put = this.operation === "deposit" ? tallyPuts(this.bot, [key], itemVariantKey, () => this.countIn(this.sourceStart, this.sourceEnd, key)) : null;
-    const gainBefore = this.countIn(this.destStart, this.destEnd, key);
+    const destBefore = this.countIn(this.destStart, this.destEnd, key);
+    const placedBefore = this.placed;
+    const seenInChest = (): number => Math.max(0, Math.min(this.countIn(this.destStart, this.destEnd, key) - destBefore, this.placed - placedBefore));
+    try {
+      await this.clickStack(source, key, wanted);
+    } finally {
+      if (put) this.options.onSeenInChest?.(seenInChest());
+    }
+    const moved = put ? Math.max(put.moved().get(key)!, seenInChest()) : this.countIn(this.destStart, this.destEnd, key) - destBefore;
+    if (moved <= 0) {
+      throw new Error(`The server took none of the ${source.name} taken from slot ${source.slot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
+    }
+    return moved;
+  }
+
+  /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. */
+  private async clickStack(source: WindowStack, key: string, wanted: number): Promise<void> {
+    const sourceSlot = source.slot;
     const sentAtStart = this.clicksSent;
     let answer = watchClickAnswer(this.bot, this.window, this.options.timing);
     try {
@@ -183,11 +203,6 @@ class VariantTransfer {
       answer.stop();
     }
     await this.settleCursor(sourceSlot);
-    const moved = put ? put.moved().get(key)! : this.countIn(this.destStart, this.destEnd, key) - gainBefore;
-    if (moved <= 0) {
-      throw new Error(`The server took none of the ${source.name} taken from slot ${sourceSlot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
-    }
-    return moved;
   }
 
   /**
@@ -220,7 +235,11 @@ class VariantTransfer {
   private async placeAndReturn(sourceSlot: number, wanted: number): Promise<void> {
     try {
       let left = Math.min(wanted, this.held!.count);
-      while (left > 0) left -= await this.placeOnDestination(sourceSlot, left);
+      while (left > 0) {
+        const took = await this.placeOnDestination(sourceSlot, left);
+        this.placed += took;
+        left -= took;
+      }
     } catch (cause) {
       await this.putBackBestEffort(sourceSlot);
       throw cause;

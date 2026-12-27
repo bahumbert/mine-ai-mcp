@@ -6,6 +6,7 @@ import { BodyDown } from "../body-down.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { transfersOf } from "../testing-containers.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
@@ -20,8 +21,8 @@ const bread: ItemCount[] = [{ item: "bread", count: 8 }];
 const logs: ItemCount[] = [{ item: "oak_log", count: 4 }];
 const chestAt = (x: number, more: Partial<Chest> = {}): Chest => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [], ...more });
 
-/** A character whose `use_container` moves items between its bag and nothing: `keeps` cuts what a deposit takes (a chest that fills up). */
-function character(name: string, partner: string, board: TradeBoard, bag: ItemCount[], o: { readonly at?: Position; readonly keeps?: number } = {}) {
+/** A character whose `use_container` moves items between its bag and nothing. */
+function character(name: string, partner: string, board: TradeBoard, bag: ItemCount[]) {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
   const clock = { now: 1_000_000 };
@@ -29,7 +30,7 @@ function character(name: string, partner: string, board: TradeBoard, bag: ItemCo
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: bag.map(({ item, count }) => ({ name: item, count })) };
   setPartner({ x: 2, y: 64, z: 0 });
   runtime.succeedEffects.use_container = (input) => {
-    for (const { item_name: item, count } of input.items as Moved) runtime.addItem(item, input.operation === "deposit" ? -Math.min(count, o.keeps ?? count) : count);
+    for (const { item_name: item, count } of input.items as Moved) runtime.addItem(item, input.operation === "deposit" ? -count : count);
   };
   const handoffs: Handoff[] = [];
   const lines: string[] = [];
@@ -45,9 +46,9 @@ function character(name: string, partner: string, board: TradeBoard, bag: ItemCo
 }
 
 /** Finn agreed to give 8 bread first for Ayla's 4 logs, then she walked `aylaAt` away, out of sight; `chests` are hers. */
-async function walkedOff(chests: Chest[], o: { readonly aylaAt?: Position; readonly keeps?: number; readonly give?: ItemCount[] } = {}) {
+async function walkedOff(chests: Chest[], o: { readonly aylaAt?: Position; readonly give?: ItemCount[] } = {}) {
   const board = new TradeBoard();
-  const finn = character("Finn", "Ayla", board, bread, o.keeps === undefined ? {} : { keeps: o.keeps });
+  const finn = character("Finn", "Ayla", board, bread);
   const ayla = character("Ayla", "Finn", board, logs);
   const side = o.give ?? bread;
   await finn.relations.trades.onDecision({ action: "propose", give: side, get: logs, first: "me" }, "Ayla", finn.runtime.snapshot);
@@ -180,13 +181,19 @@ test("a deposit a reflex cuts is a give not made: no try counted, nothing credit
 /** The runtime's answer to a deposit under a put grant that a reflex cut and it resumed: refused, the leave set aside still used. */
 const PUT_CUT = `[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: the chest at 60 64 0 is "Ayla"'s, not yours: nothing is put in it or sorted`;
 
-for (const [when, status, moved] of [["after 1 of the 8 went in", "partial", 1], ["before its first click", "failed", 0]] as const) {
+// Cut after 1 went in, the resumed attempt is refused with what had gone in; cut before the first click, refused with no
+// transfers. Either way the hunger reflex that cut it then ate 2 of the bread: the bag's drop is not what went in.
+for (const [when, status, moved, result] of [
+  ["after 1 of the 8 went in", "partial", 1, transfersOf([{ item: "bread", requested: 8, transferred: 1 }])],
+  ["before its first click", "failed", 0, undefined],
+] as const) {
   test(`a chest deposit a reflex cut ${when} counts no try: the retake gives the rest under a fresh grant, and the 8 are counted once`, async () => {
     const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+    finn.runtime.addItem("bread", 4);
     // Two cuts in a row: counted as tries they would end the trade.
     for (let cut = 0; cut < 2; cut += 1) {
       const gone = cut === 0 ? moved : 0;
-      finn.runtime.failNext.use_container = { error: PUT_CUT, status, effect: () => finn.runtime.addItem("bread", -gone) };
+      finn.runtime.failNext.use_container = { error: PUT_CUT, status, ...(cut === 0 && result && { result }), effect: () => finn.runtime.addItem("bread", -(gone + 2)) };
       const end = await run();
       assert.deepEqual([end.outcome, end.cut], ["dropped", true], end.detail);
     }
@@ -275,7 +282,11 @@ test("a partner in another dimension names no chest", async () => {
 });
 
 test("a chest that takes only a part: that part is counted on both sides, the rest stays due", async () => {
-  const { finn, ayla, run } = await walkedOff([chestAt(60)], { keeps: 5 });
+  const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+  // The chest fills up after 5: the runtime answers partial with its own count.
+  finn.runtime.failNext.use_container = {
+    error: "[CONTAINER_BATCH_INCOMPLETE] bread 5/8", status: "partial", result: transfersOf([{ item: "bread", requested: 8, transferred: 5 }]), effect: () => finn.runtime.addItem("bread", -5),
+  };
   const end = await run();
   assert.equal(end.outcome, "failed");
   assert.deepEqual(finn.relations.trades.leftToGive(finn.trade().id), [{ item: "bread", count: 3 }]);

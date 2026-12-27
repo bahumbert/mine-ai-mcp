@@ -34,7 +34,7 @@ export function answered(outcome: ActOutcome): boolean {
 const COVER_ROUTE_REFUSED = "[COVER_ROUTE_REFUSED]";
 
 /** What a resumed deposit under a put grant carries after a reflex cut it (`src/actions/use-container/contract.ts` `putCut`). */
-const PUT_CUT = "[CONTAINER_PUT_CUT]";
+export const PUT_CUT = "[CONTAINER_PUT_CUT]";
 
 /**
  * The survival reflex had the body: the action was refused, or cancelled, or its route out of cover was refused, or its

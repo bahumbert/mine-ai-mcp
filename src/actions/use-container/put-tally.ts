@@ -12,8 +12,8 @@ export interface PutTally extends Disposable {
 /**
  * Count what left the bag: the drop in what `carried` reads, plus what the bot picked up off the floor meanwhile (a
  * pick-up hides that much of the drop). Only the bot's own side is read: another player's take or add changes the chest,
- * never this count. A pick-up that fits in part sends no `collect` (contract check `item-pickup-after-delay`) and is not
- * seen; a deposit's stack in hand leaves its slot free, so one fits whole there.
+ * never this count. A pick-up that fits in part sends no `collect` (contract check `item-pickup-after-delay`), and an
+ * arrow has no dropped item: neither is seen here, so a deposit also counts what reaches the chest (`variant-transfer.ts`).
  */
 export function tallyPuts(bot: Bot, keys: readonly string[], keyOf: (item: Item) => string, carried: (key: string) => number): PutTally {
   const before = new Map(keys.map((key) => [key, carried(key)]));

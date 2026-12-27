@@ -49,8 +49,9 @@ async function arranged(t: TestContext, ticksPerSecond: number, { contents = [],
   const inChest = () => container.contents.reduce((total, stack) => (stack.name === "cobblestone" ? total + stack.count : total), 0);
   /**
    * The bot takes `count` cobblestone off the floor, into the empty slot 30, the window open: `collect`, the slot, the removal
-   * (contract check `item-pickup-after-delay`; an open window hears its own slots as `window-other-player` measured them
-   * for `/item replace`, unverified for a pick-up). `collector`: who the packet names.
+   * (contract check `item-pickup-after-delay`). `collector`: who the packet names. Stopgap: the open window hears its own
+   * slot as `window-other-player` measured it for `/item replace`; it waits for a contract check of a floor pick-up while a
+   * container window is open.
    */
   const floorPickUp = (count: number, collector = harness.bot.entity) => {
     const item = harness.entities.spawn({ name: "item", position: new Vec3(20, 64, 0), item: { name: "cobblestone", count }, pickupDelayTicks: 1_000_000 });
@@ -112,8 +113,26 @@ for (const { name, grant } of CHESTS) {
     });
   }
 
+  // A floor stack bigger than the room left joins the stack put back in part: the slot alone is sent, no `collect`
+  // (contract check `item-pickup-after-delay`).
+  atEachRate(`a deposit of 3 ${name} from a full bag, part of a floor stack joining the rest just put back: 3 go in and the result says 3`, async (t, ticksPerSecond) => {
+    const { harness, bot, use, carried, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { grant });
+    for (let slot = 9; slot <= 44; slot += 1) harness.windows.setPlayerSlot(slot, itemOf(bot.registry, slot === 9 ? "cobblestone" : "dirt", slot === 9 ? 62 : 64));
+    // Take, three single items, then the put-back: the fifth click.
+    atClick(5, () => harness.server.answer(() => harness.windows.setPlayerSlot(9, itemOf(bot.registry, "cobblestone", 64))));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(inChest(), 3);
+    assert.equal(carried("cobblestone"), 64);
+    assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+    assert.deepEqual(await remaining(), []);
+  });
+
   atEachRate(`a deposit of 3 ${name}, the server stopped with its second click in the air: the result says all that left the bag, unconfirmed`, async (t, ticksPerSecond) => {
     const { harness, use, carried, atClick, remaining } = await arranged(t, ticksPerSecond, { contents: [cobble(5)], grant });
+    const listening = listenersAddedSince(harness.bot);
     atClick(2, () => harness.server.stop());
 
     const result = await use(DEPOSIT(3));
@@ -123,10 +142,12 @@ for (const { name, grant } of CHESTS) {
     assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
     assert.equal(errorOf(result), UNANSWERED_CLICK);
     assert.deepEqual(await remaining(), []);
+    assert.equal(listening("playerCollect"), 0);
   });
 
   atEachRate(`a deposit of 3 ${name}, the server closes the window and stops: how much went in is said unknown`, async (t, ticksPerSecond) => {
     const { harness, use, atClick, remaining } = await arranged(t, ticksPerSecond, { grant });
+    const listening = listenersAddedSince(harness.bot);
     atClick(1, () => harness.server.answer(() => {
       harness.windows.closeOpenWindow();
       harness.server.stop();
@@ -137,6 +158,7 @@ for (const { name, grant } of CHESTS) {
     assert.equal(result.status, "failed");
     assert.equal(errorOf(result), UNCONFIRMED_CLOSE);
     assert.deepEqual(await remaining(), []);
+    assert.equal(listening("playerCollect"), 0);
   });
 }
 
@@ -179,9 +201,11 @@ atEachRate("a put of 3 whose destination is emptied under the click: the whole 6
 async function cutAtFirstItem(t: TestContext, ticksPerSecond: number, grant: number | null) {
   const built = await arranged(t, ticksPerSecond, { grant });
   const owner = new AbortController();
+  const listening = listenersAddedSince(built.harness.bot);
   built.atClick(2, () => owner.abort(new Error("hunger reflex")));
   const run = beginUseContainer(built.bot, built.data, DEPOSIT(3), undefined, built.dependencies);
   await assert.rejects(built.settled(run({ signal: owner.signal })), /hunger reflex/);
+  assert.equal(listening("playerCollect"), 0);
   return { ...built, resume: () => built.settled(run({ signal: new AbortController().signal })) };
 }
 
@@ -215,7 +239,12 @@ atEachRate("a put a reflex cuts before its first click: the resumed attempt says
   const owner = new AbortController();
   const run = beginUseContainer(bot, data, DEPOSIT(3), undefined, dependencies);
   const cut = run({ signal: owner.signal });
-  while (reserve.calls === 0) await harness.clock.advance(50);
+  // A run that ends without reserving fails the assert below instead of hanging here.
+  let ended = false;
+  const end = (): void => void (ended = true);
+  void cut.then(end, end);
+  while (reserve.calls === 0 && !ended) await harness.clock.advance(50);
+  assert.equal(reserve.calls, 1);
   owner.abort(new Error("hunger reflex"));
   reserve.release();
   await assert.rejects(settled(cut), /hunger reflex/);

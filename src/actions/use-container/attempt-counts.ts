@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import type { ContainerContent } from "../../bot-data/index.js";
 import { useContainerOutcomes, type ContainerTransferResult, type RequestedContainerItem } from "./contract.js";
 import type { ContainerOperationAttempt, OpenedContainer, WindowClose } from "./opened-container.js";
-import { carriedOf, itemCount, settleGrant, type AttemptGrant, type GrantReservation, type OverGrant, type SettledBatch } from "./grant-use.js";
+import { carriedOf, itemCount, settleGrant, type AttemptGrant, type GrantReservation, type OverGrant } from "./grant-use.js";
 import type { PutTally } from "./put-tally.js";
 
 /** One item of a batch as an attempt ran it. */
@@ -52,7 +52,7 @@ export interface AttemptEnd {
   readonly reservation: GrantReservation | null;
   readonly before: readonly ContainerContent[];
   readonly after: readonly ContainerContent[] | undefined;
-  readonly execution: SettledBatch | undefined;
+  readonly execution: { readonly items: readonly TransferExecution[] } | undefined;
   readonly aborted: boolean;
 }
 
@@ -61,6 +61,18 @@ function gainsSince(bot: Bot, carriedAtStart: ReadonlyMap<string, number>, items
   const names = new Set(items.map(({ itemName }) => itemName));
   if (heldAtClose !== null) names.add(heldAtClose);
   return new Map([...names].map((name) => [name, Math.max(0, carriedOf(bot, name) - (carriedAtStart.get(name) ?? 0))]));
+}
+
+/**
+ * A deposit's count by item: the bag's (`put-tally.ts`), or what its stacks saw reach the chest where that is more (a
+ * partial pick-up hides part of the bag's drop). A window the server closed shows only predictions: the bag's alone then.
+ */
+function putMoved(tally: PutTally, execution: AttemptEnd["execution"], closedByServer: boolean): ReadonlyMap<string, number> {
+  const seen = new Map<string, number>();
+  for (const { itemName, attempt } of closedByServer ? [] : (execution?.items ?? [])) {
+    if (attempt.kind !== "not_attempted") seen.set(itemName, (seen.get(itemName) ?? 0) + (attempt.seenInChest ?? 0));
+  }
+  return new Map([...tally.moved()].map(([name, count]) => [name, Math.max(count, seen.get(name) ?? 0)]));
 }
 
 /** Why the bot holds more than its take grant, by how its window ended. */
@@ -91,7 +103,7 @@ export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: 
   const moved = unknown
     ? new Map<string, number>()
     : end.putTally
-      ? end.putTally.moved()
+      ? putMoved(end.putTally, end.execution, closing.closedByServer)
       : gainsSince(bot, end.carriedAtStart, end.items, open ? null : closing.heldAtClose);
   const over =
     end.grant !== null && end.reservation !== null
