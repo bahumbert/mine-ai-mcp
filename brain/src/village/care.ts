@@ -65,6 +65,8 @@ export interface CareView {
   readonly care: CareBook;
   membersOf(self: string): string[];
   cardOf(reader: string, owner: string): LandCard | null;
+  /** The member is on the board and in sight of `reader`'s status: an away member is offered nothing. */
+  present(reader: string, member: string): boolean;
   /** The member posts an open need: none of its families is offered meanwhile. */
   postedBy(name: string): boolean;
   /** The member takes an open need: none of its families is offered meanwhile. */
@@ -74,11 +76,11 @@ export interface CareView {
 /**
  * The needs `self` may offer its members: each family a member's card tells as lacking, offered to `self` (not held by
  * another carer, not given lately). A member that posts a need or takes one is offered nothing (the board keeps no item to
- * family map, so the whole member is held back).
+ * family map, so the whole member is held back). A member not in sight is offered nothing either.
  */
 export function memberNeedsFor(view: CareView, self: string): MemberNeed[] {
   return view.membersOf(self)
-    .filter((member) => !same(member, self) && !view.postedBy(member) && !view.takingFor(member))
+    .filter((member) => !same(member, self) && view.present(self, member) && !view.postedBy(member) && !view.takingFor(member))
     .flatMap((member) => (view.cardOf(self, member)?.needs ?? []).flatMap((told) => told.families
       .filter((family) => view.care.offeredTo(self, member, family))
       .map((family) => ({ member, kind: told.kind, family }))));

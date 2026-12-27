@@ -153,7 +153,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   // With no known site the hint's step builds where the bot stands, which may be too close to another's land.
   const noHouseHere = !moving && homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
   const oldHouse = movesThings ? await oldHomeFacts(source, snapshot.dimension) : {};
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed, memberNeeds: source.village?.memberNeeds?.(), ...oldHouse }, weight), houseFacts, carriedPen: pen };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed, memberNeeds: source.village?.memberNeeds?.(), spareInventory: freeBag(source, snapshot.inventory), ...oldHouse }, weight), houseFacts, carriedPen: pen };
 }
 
 /** The bag less what trades are owed (`freeInventory`). */

@@ -214,12 +214,36 @@ test("the goal worst case with a village offer to a 16-character partner fits th
 });
 
 /** The goal worst case with a member's care offer (`member_need`, not pressing) for a 16-character member: the offer is a caring hint, so it is one more line of the worst case (plan 2026-12-23-collab-s3-warehouse Task 18 step 3). */
-test("the goal worst case with a member's care offer for a 16-character member fits the goal budget (plan 2026-12-23-collab-s3-warehouse Task 18 step 3)", () => {
+test("the goal worst case with a member's care offer for a 16-character member, built by the finders, fits the goal budget; a full list cuts the offer, never a pressing hint (plan 2026-12-23-collab-s3-warehouse Task 18 step 3)", () => {
+  assert.equal(VILLAGE_PARTNER_16.length, 16, "the longest Minecraft name");
   const base = goalWorst();
-  const offer = `"${VILLAGE_PARTNER_16}" of your village has too little food; you carry a spare bread: give_item it to them if you want`;
-  const goal: GoalInput = { ...base, opportunities: [...base.opportunities, { activities: ["caring"], pressing: false, text: offer }] };
+  const offers = caringNeeds({
+    snapshot: { ...goalP50().snapshot, inventory: [{ name: "netherite_sword", count: 2, families: ["sword"] }] }, ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: VILLAGE_PARTNER_16, kind: "weapon", family: "sword" }],
+  }, 1).filter((need) => need.kind === "member_need");
+  const line = `"${VILLAGE_PARTNER_16}" of your village has no sword; you carry a spare netherite_sword: give_item it to them if you want`;
+  assert.deepEqual(offers.map((need) => need.text), [line], "the finders produce the offer line");
+  // The worst list is full (six hint lines): the offer is not pressing, so it is the line cut first; the pressing hints stay.
+  const goal: GoalInput = { ...base, opportunities: [...base.opportunities, ...caringHints(offers)] };
   const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
   assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  const whole = unlimited(goalParts(goal), "goal").text;
+  for (const pressing of base.opportunities.filter((hint) => hint.pressing === true)) assert.ok(whole.includes(pressing.text), "a pressing hint is in the worst case");
+  assert.equal(fitted.text.includes(line), false, "a full list cuts the non-pressing offer");
+});
+
+test("the goal with a member's care offer and room in the hint list shows the offer's line, worst case and fitted (plan 2026-12-23-collab-s3-warehouse Task 18 step 3)", () => {
+  const base = goalWorst();
+  const offers = caringNeeds({
+    snapshot: { ...goalP50().snapshot, inventory: [{ name: "netherite_sword", count: 2, families: ["sword"] }] }, ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: VILLAGE_PARTNER_16, kind: "weapon", family: "sword" }],
+  }, 1).filter((need) => need.kind === "member_need");
+  const line = `"${VILLAGE_PARTNER_16}" of your village has no sword; you carry a spare netherite_sword: give_item it to them if you want`;
+  const goal: GoalInput = { ...base, opportunities: caringHints(offers) };
+  assert.ok(unlimited(goalParts(goal), "goal").text.includes(line), "the offer's line is in the worst case");
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.ok(fitted.text.includes(line), "the offer's line is in the fitted prompt");
 });
 
 /** The goal worst case with the village wall's hint at its longest: two gates, two stretches to build and two partly standing, five-digit coordinates (plan 2026-12-23-collab-s5-walls Task 15 step 2 and Task 16). */

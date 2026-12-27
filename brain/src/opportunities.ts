@@ -414,7 +414,9 @@ export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activ
   const pressing = [acquaintanceTrade, tradeNeeds, offersAsked, villageHints, () => wallHint(facts.wall)].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
   const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, temporaryHouse, noFarm, noPen, penCensus, warehouseHint, freeHouseHints, chestOffers].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
-  return [...caringHints(caring), ...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
+  // A care offer (not pressing) follows the pressing hints, so a full list never cuts one of them.
+  const hints = caringHints(caring);
+  return [...hints.filter((hint) => hint.pressing !== false), ...pressing, ...hints.filter((hint) => hint.pressing === false), ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }
 
 /** The opportunities for the drawn activities first, then the others, each group in its order: none is dropped. */

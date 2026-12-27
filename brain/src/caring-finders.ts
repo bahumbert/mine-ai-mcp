@@ -9,7 +9,8 @@ import { ENOUGH_FOOD_POINTS } from "./engine-settings.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { nearlyWorn } from "./carried-stack.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
-import { STORAGE_FAMILY, carriesFamily } from "./inventory-room.ts";
+import { STORAGE_FAMILY, bestTool, carriesFamily } from "./inventory-room.ts";
+import { isFoodStack } from "./gathering/food-source.ts";
 import { bedNeedFires } from "./bed-recipe.ts";
 import { fewerSince, type KnownPen, type PenCensus } from "./memory.ts";
 import type { BotSnapshot, ItemCount, Position } from "./runtime-client.ts";
@@ -121,6 +122,8 @@ export interface CaringFacts {
   readonly oldBed?: OldBed | null;
   /** The members' told needs this bot may spare for (absent or empty: no care offer). */
   readonly memberNeeds?: readonly MemberNeed[];
+  /** The bag less what trades are owed: what a care offer may spare (absent: the whole bag). */
+  readonly spareInventory?: BotSnapshot["inventory"];
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
@@ -510,26 +513,44 @@ export function pensLine(pens: readonly KnownPen[], position: Position, now: num
   return `${pensHead(pens)}: ${parts.join(" | ")}${unshown > 0 ? ` | ${unshown} more pen${unshown === 1 ? "" : "s"}` : ""}`;
 }
 
-/** The words of a member's need in a care offer; a kind not listed here is no offer. */
-const CARE_WORDS: Partial<Record<CaringKind, string>> = { weapon: "no weapon", ranged: "no bow or arrows", tools: "no tools", food: "too little food", bed: "no bed", chest: "no chest" };
+/** The words of the lack in a care offer, by the family the member lacks; a family not listed here is no offer. */
+const FAMILY_WORDS: Partial<Record<string, string>> = { sword: "no sword", axe: "no axe", pickaxe: "no pickaxe", bow: "no bow", arrow: "too few arrows", food: "too little food", bed: "no bed", [STORAGE_FAMILY]: "no chest" };
 
-/** The item this bot can spare for a family: one of several carried (food: the points above the reserve). Null with none. */
-function spareItem(snapshot: BotSnapshot, kind: CaringKind, family: string, foodReserve: number): string | null {
+/** A `home_*` kind (`home_bed` among them) is no care offer: the member's house is not an item to bring. */
+const isHomeKind = (kind: CaringKind): boolean => kind.startsWith("home");
+
+/**
+ * The item this bot can spare for a member's lack, from its free stacks (`spareInventory`): never the best of its family
+ * (the one it keeps, `bestTool`), unless only that stack is carried in two or more. Food: a food whose points keep the rest of
+ * the free food at or above the reserve; an avoided food is no spare. Null with none.
+ */
+function spareItem(stacks: BotSnapshot["inventory"], foods: BotSnapshot["foods"], kind: CaringKind, family: string, foodReserve: number): string | null {
   if (kind === "food") {
-    const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-    return points > foodReserve ? snapshot.foods[0]?.name ?? null : null;
+    const points = (stack: BotSnapshot["inventory"][number]) => foods.find((entry) => entry.name === stack.name)?.points;
+    const total = stacks.reduce((sum, stack) => sum + (isFoodStack(stack) ? (points(stack) ?? 0) * stack.count : 0), 0);
+    const spare = stacks.find((stack) => isFoodStack(stack) && points(stack) !== undefined && total - points(stack)! >= foodReserve);
+    return spare?.name ?? null;
   }
-  const stacks = snapshot.inventory.filter((stack) => stack.families?.includes(family));
-  return stacks.reduce((sum, stack) => sum + stack.count, 0) > 1 ? stacks[0]!.name : null;
+  const held = stacks.filter((stack) => stack.count > 0 && stack.families?.includes(family));
+  const best = bestTool(held);
+  if (best === undefined || held.reduce((sum, stack) => sum + stack.count, 0) <= 1) return null;
+  const others = held.filter((stack) => stack !== best);
+  return bestTool(others.length > 0 ? others : held)?.name ?? null;
 }
 
-/** A member's told need this bot can spare for: a care offer that names the spare, never pressing (the goal tier's caring hint). */
-const memberNeed: CaringFinder = ({ snapshot, foodReserve = ENOUGH_FOOD_POINTS, memberNeeds = [] }) => memberNeeds.flatMap(({ member, kind, family }): CaringNeed[] => {
-  const words = CARE_WORDS[kind];
-  const item = words === undefined ? null : spareItem(snapshot, kind, family, foodReserve);
-  if (words === undefined || item === null) return [];
-  return [{ kind: "member_need", urgency: URGENCY.memberNeed, basic: false, text: `"${member}" of your village has ${words}; you carry a spare ${item}: give_item it to them if you want` }];
-});
+/** A member's told need this bot can spare for: one care offer per member, never pressing (the goal tier's caring hint). */
+const memberNeed: CaringFinder = ({ snapshot, spareInventory, foodReserve = ENOUGH_FOOD_POINTS, memberNeeds = [] }) => {
+  const stacks = spareInventory ?? snapshot.inventory;
+  const offered = new Set<string>();
+  return memberNeeds.flatMap(({ member, kind, family }): CaringNeed[] => {
+    const words = isHomeKind(kind) ? undefined : FAMILY_WORDS[family];
+    if (words === undefined || offered.has(member)) return [];
+    const item = spareItem(stacks, snapshot.foods, kind, family, foodReserve);
+    if (item === null) return [];
+    offered.add(member);
+    return [{ kind: "member_need", urgency: URGENCY.memberNeed, basic: false, text: `"${member}" of your village has ${words}; you carry a spare ${item}: give_item it to them if you want` }];
+  });
+};
 
 /**
  * Finders in tie-break order. The small home's door and sign come first, then the home line, then the bed: the home text

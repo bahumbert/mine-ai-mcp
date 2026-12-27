@@ -173,7 +173,7 @@ export class VillageController implements VillagePeer {
   /** The care offers this bot can make its members: what it can spare for a family a member's card tells it lacks (`memberNeedsFor`). */
   memberNeeds(): readonly MemberNeed[] {
     const board = this.deps.board;
-    return memberNeedsFor({ care: board.care, membersOf: (name) => board.membersOf(name), cardOf: (reader, owner) => board.cardOf(reader, owner), postedBy: (name) => board.postedBy(name), takingFor: (name) => board.heldBy(name) > 0 }, this.deps.self);
+    return memberNeedsFor({ care: board.care, membersOf: (name) => board.membersOf(name), cardOf: (reader, owner) => board.cardOf(reader, owner), present: (reader, member) => board.isLocal(member) && board.sees(reader, member), postedBy: (name) => board.postedBy(name), takingFor: (name) => board.heldBy(name) > 0 }, this.deps.self);
   }
 
   /** The agreed move (hidden while the partner is offline), else the best friend to talk to, or for a member to invite. */

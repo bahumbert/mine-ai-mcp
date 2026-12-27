@@ -4,6 +4,7 @@ import type { KnownFarm, KnownPen, PenCensus } from "./memory.ts";
 import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, opportunityLine, villageMoveHint, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringHints, caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
+import type { CaringKind } from "./caring-finders.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
 import { PEN_SIZES } from "./building/pen.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -66,7 +67,7 @@ test("a member's told need a bot can spare for is a care offer that names the sp
     memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }],
   }, weight);
   const neutral = offer(1).filter((need) => need.kind === "member_need");
-  assert.deepEqual(neutral.map((need) => need.text), ['"Theo" of your village has no weapon; you carry a spare stone_sword: give_item it to them if you want']);
+  assert.deepEqual(neutral.map((need) => need.text), ['"Theo" of your village has no sword; you carry a spare stone_sword: give_item it to them if you want']);
   assert.equal(neutral[0]!.urgency, 0.45);
   assert.equal(neutral[0]!.shown, true);
   assert.deepEqual(caringHints(neutral).map((hint) => hint.pressing), [false]);
@@ -74,6 +75,60 @@ test("a member's told need a bot can spare for is a care offer that names the sp
   assert.equal(carefree.length, 1);
   assert.equal(carefree[0]!.shown, false, "a carefree persona's weight keeps it under the show bar");
   assert.equal(offer(1, carrying(1)).some((need) => need.kind === "member_need"), false, "one sword is no spare");
+});
+
+/** The member_need offers of a bot carrying `inventory` (with its free `spareInventory`, when given) for one member need. */
+function careOffers(need: { kind: CaringKind; family: string }, inventory: BotSnapshot["inventory"], spareInventory?: BotSnapshot["inventory"], foodReserve?: number, foods?: BotSnapshot["foods"]): string[] {
+  return caringNeeds({
+    snapshot: snapshot({ inventory, ...(foods && { foods }) }), ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", ...need }], ...(spareInventory && { spareInventory }), ...(foodReserve !== undefined && { foodReserve }),
+  }, 1).filter((found) => found.kind === "member_need").map((found) => found.text);
+}
+
+test("a care offer names the spare, never the best item the bag keeps, and counts only what no trade owes", () => {
+  const best = { name: "diamond_sword", count: 1, families: ["sword"], durability: { maximum: 1561, remaining: 1561 } };
+  const worse = { name: "wooden_sword", count: 1, families: ["sword"], durability: { maximum: 59, remaining: 59 } };
+  const text = '"Theo" of your village has no sword; you carry a spare wooden_sword: give_item it to them if you want';
+  assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [best, worse]), [text], "the best sword is kept, whatever the bag's order");
+  assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [worse, best]), [text]);
+  assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [best, worse], [best]), [], "one sword is free: the other is owed to a trade");
+});
+
+test("a care offer states the family the member lacks: no pickaxe, too few arrows, the words of that family", () => {
+  assert.deepEqual(careOffers({ kind: "tools", family: "pickaxe" }, [{ name: "stone_pickaxe", count: 2, families: ["pickaxe"] }]),
+    ['"Theo" of your village has no pickaxe; you carry a spare stone_pickaxe: give_item it to them if you want']);
+  assert.deepEqual(careOffers({ kind: "ranged", family: "arrow" }, [{ name: "arrow", count: 3, families: ["arrow"] }]),
+    ['"Theo" of your village has too few arrows; you carry a spare arrow: give_item it to them if you want']);
+});
+
+test("a member need gets one care offer: the first family this bot can spare for", () => {
+  const inventory = [{ name: "stone_sword", count: 2, families: ["sword"] }, { name: "iron_axe", count: 2, families: ["axe"] }];
+  assert.deepEqual(caringNeeds({
+    snapshot: snapshot({ inventory }), ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }, { member: "Theo", kind: "weapon", family: "axe" }],
+  }, 1).filter((found) => found.kind === "member_need").map((found) => found.text),
+  ['"Theo" of your village has no sword; you carry a spare stone_sword: give_item it to them if you want']);
+});
+
+test("a food offer names a food it can give while the rest keeps the reserve, never an avoided food", () => {
+  const bread = { name: "bread", count: 3, families: ["food"] };
+  const breadFoods = [{ name: "bread", count: 3, points: 5, saturation: 6 }];
+  const food = '"Theo" of your village has too little food; you carry a spare bread: give_item it to them if you want';
+  assert.deepEqual(careOffers({ kind: "food", family: "food" }, [bread], undefined, 10, breadFoods), [food], "15 points: one bread leaves 10, the reserve");
+  assert.deepEqual(careOffers({ kind: "food", family: "food" }, [bread], undefined, 11, breadFoods), [], "one bread would leave 10, under 11");
+  const rotten = [{ name: "rotten_flesh", count: 4, families: ["food", "avoided_food"] }];
+  assert.deepEqual(careOffers({ kind: "food", family: "food" }, rotten, undefined, 1, [{ name: "rotten_flesh", count: 4, points: 4, saturation: 0 }]), [], "an avoided food is no spare");
+});
+
+test("a non-pressing care offer comes after the pressing hints, so a full list never cuts a pressing one", () => {
+  const offer = caringNeeds({
+    snapshot: snapshot({ inventory: [{ name: "stone_sword", count: 2, families: ["sword"] }] }), ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }],
+  }, 1).filter((found) => found.kind === "member_need");
+  const found = findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" } } }, [], offer);
+  const pressingAt = found.findIndex((hint) => hint.pressing === true);
+  assert.ok(pressingAt >= 0, "the village offer is pressing");
+  assert.ok(found.findIndex((hint) => hint.text.startsWith('"Theo"')) > pressingAt, "the care offer follows the pressing hint");
 });
 
 test("a village offer is a pressing socialising hint with the best friend's name", () => {
