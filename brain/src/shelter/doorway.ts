@@ -20,7 +20,7 @@ import type { ShelterAct } from "./resume.ts";
 type SmallHome = NonNullable<KnownPlace["house"]>;
 
 /** The steps that cannot walk: they never open the doorway. */
-const STAYS_PUT: ReadonlySet<SkillName> = new Set<SkillName>(["eat", "equip", "wait", "combat_stance", "list_houses", "set_home", "release_area", "abandon_house", "call_off_fight"]);
+const STAYS_PUT: ReadonlySet<SkillName> = new Set<SkillName>(["eat", "equip", "wait", "combat_stance", "list_houses", "set_home", "release_area", "abandon_house", "call_off_fight", "ask_chest", "ask_help"]);
 /** Outside by day, any walking step opens the doorway this close to its door (estimate). */
 const HOME_DOORWAY_RANGE = 16;
 /** A doorway cell this far from her eyes is dug with no walk: under the raw dig's 4.5-block reach (`raw-action.ts`). */
