@@ -1,13 +1,12 @@
 // A trade's side left in the partner's own chest while the partner is out of sight (private ticket #27): the partner, a
 // character of this brain, names the chest itself (nobody reads its files), counts what was left, and fetches it.
-import type { ActOutcome } from "../body.ts";
 import { privateContainers } from "../chest-facts.ts";
 import { chestKey, takeFromChests, transfersOf } from "../gathering/chest-stock.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { openHomeDoorway } from "../shelter/doorway.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { findPlayer, isInView } from "../skills/positions.ts";
-import { bodyTaken, PUT_CUT } from "../skills/step-outcome.ts";
+import { answered, bodyTaken } from "../skills/step-outcome.ts";
 import { RETAKE_AFTER_MS } from "./gives.ts";
 import type { Handoff, TakenCredit } from "./handoff.ts";
 import { carriedOf, sideText } from "./items.ts";
@@ -45,7 +44,21 @@ export interface ChestOfPartner {
   readonly find: (from: Place) => Promise<Position | null>;
   /** Tells the partner what now lies in its chest. */
   readonly left: (at: Position, items: readonly ItemCount[]) => void;
+  /** The trade's deposit in that chest the server never answered, kept until it is counted. */
+  readonly unanswered: { readonly get: () => UnansweredDeposit | undefined; readonly set: (deposit: UnansweredDeposit | undefined) => void };
 }
+
+/** A deposit of my side whose count is only the client's guess: what it asked and answered, and my bag before it. */
+export interface UnansweredDeposit {
+  readonly at: Position;
+  readonly items: readonly ItemCount[];
+  /** What the runtime said had gone in; null when it gave no count. */
+  readonly counted: readonly ItemCount[] | null;
+  readonly before: Bag;
+}
+
+/** What a deposit's or a later result says when the server's answer is missing (`src/actions/use-container/contract.ts`). */
+const COUNT_UNCONFIRMED = "[CONTAINER_COUNT_UNCONFIRMED]";
 
 /** How long the put grant of a left side lasts when its end is lost with the runtime: it is ended as the deposit ends. */
 const PUT_GRANT_MINUTES = 10;
@@ -86,21 +99,50 @@ export interface DepositBounds {
 }
 
 /**
- * How much of each item of my side a deposit put in: the runtime's own count where it answered one, since my bag also loses
- * what I eat and gains what I pick up. A cut deposit refused before any click (`PUT_CUT`, no count) put nothing in; with no
- * answer otherwise (cancelled, or a count unknown), the bag's drop.
+ * How much of each item of my side a deposit put in, at most the side: the runtime's own count where it answered one, since
+ * my bag also loses what I eat and gains what I pick up; with none (cancelled, or a count unknown), the bag's drop.
  */
-function wentIn(outcome: ActOutcome, items: readonly ItemCount[], before: Bag, after: Bag): readonly ItemCount[] {
-  const counted = transfersOf(outcome) ?? (outcome.error?.includes(PUT_CUT) === true ? [] : null);
+function wentIn(items: readonly ItemCount[], counted: readonly ItemCount[] | null, before: Bag, after: Bag): readonly ItemCount[] {
   const putOf = (item: string): number =>
     counted === null ? carriedOf(before, item) - carriedOf(after, item) : counted.filter((entry) => entry.item === item).reduce((sum, entry) => sum + entry.count, 0);
   return items.map(({ item, count }) => ({ item, count: Math.min(count, putOf(item)) })).filter(({ count }) => count > 0);
 }
 
+/** Counts `left` toward my side and tells the partner it lies in its chest. */
+function tellLeft(chest: ChestOfPartner, at: Position, left: readonly ItemCount[], credit: TakenCredit | undefined): void {
+  if (left.length === 0) return;
+  for (const entry of left) credit?.(entry);
+  chest.left(at, left);
+}
+
+/**
+ * Counts the trade's unanswered deposit, once my bag can be read back: opening that chest again makes the server send it.
+ * Per item no more than the runtime guessed (what I ate since is no payment) and no more than left the bag (it may all
+ * still be there). What went in is credited and told to the partner; none waiting gives nothing. Null while the server
+ * still gives no answer: nothing is counted, and nothing may be given before, or it could be paid twice.
+ */
+export async function countUnanswered(context: SkillContext, partner: string, chest: ChestOfPartner, credit: TakenCredit | undefined): Promise<readonly ItemCount[] | null> {
+  const deposit = chest.unanswered.get();
+  if (deposit === undefined) return [];
+  const { at, items, counted, before } = deposit;
+  // No stop cuts it: as with a toss on its way, this is what keeps the items from being given twice.
+  const seen = await context.body.act("use_container", { operation: "inspect", ...at }, `See what my deposit in ${partner}'s chest did.`);
+  if (!answered(seen)) return null;
+  const { inventory } = await context.runtime.status();
+  const went = wentIn(items, counted, before, inventory).map(({ item, count }) => ({ item, count: Math.min(count, carriedOf(before, item) - carriedOf(inventory, item)) })).filter(({ count }) => count > 0);
+  tellLeft(chest, at, went, credit);
+  chest.unanswered.set(undefined);
+  return went;
+}
+
+/** A give that waits for the server's answer about an earlier deposit: cut, so no try is counted. */
+export const stillUnanswered = (partner: string): SkillResult =>
+  ({ status: "failed", detail: `the server has not answered my deposit in ${partner}'s chest, so what went in is not known yet: nothing counted`, reason: "body_taken" });
+
 /**
  * Puts my side into the chest a partner out of sight names; null when it names none. The way there ends once the partner is
- * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in (`wentIn`) is
- * credited; a rest leaves the give failed and due.
+ * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in (`wentIn`, or
+ * `countUnanswered` for a count the server never confirmed) is credited; a rest leaves the give failed and due.
  */
 export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed, log }: DepositBounds): Promise<ChestResult | "in_view" | null> {
   const before = await context.runtime.status();
@@ -113,12 +155,16 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   if (at === null) return null;
   const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
   const outcome = await underPutGrant(context.runtime, partner, items, log, () => context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) }));
-  const { inventory } = await context.runtime.status();
-  const left = wentIn(outcome, items, before.inventory, inventory);
   // Counted even when the step was stopped after the deposit: the items are in their chest.
-  if (left.length > 0) {
-    for (const entry of left) credit?.(entry);
-    chest.left(at, left);
+  let left: readonly ItemCount[];
+  if (outcome.error?.includes(COUNT_UNCONFIRMED) === true) {
+    chest.unanswered.set({ at, items, counted: transfersOf(outcome), before: before.inventory });
+    const counted = await countUnanswered(context, partner, chest, credit);
+    if (counted === null) return stillUnanswered(partner);
+    left = counted;
+  } else {
+    left = wentIn(items, transfersOf(outcome), before.inventory, (await context.runtime.status()).inventory);
+    tellLeft(chest, at, left, credit);
   }
   const whole = items.every(({ item, count }) => left.some((entry) => entry.item === item && entry.count === count));
   if (whole) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest at ${cellText(at)}` };

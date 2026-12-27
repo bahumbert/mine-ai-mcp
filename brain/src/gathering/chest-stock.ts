@@ -360,12 +360,17 @@ const given = ({ takes }: ChestStop, lost: (item: string) => number): readonly I
 
 const countOf = (items: readonly ItemCount[], item: string): number => items.filter((entry) => entry.item === item).reduce((sum, { count }) => sum + count, 0);
 
-const transfersSchema = z.object({ container: z.object({ transfers: z.array(z.object({ item: z.string(), transferred: z.number() })) }) });
+const movedSchema = z.array(z.object({ item: z.string(), transferred: z.number() }));
+/** A finished action's transfers, or what the refusal of a resumed deposit says its earlier attempts put in. */
+const transfersSchema = z.union([
+  z.object({ container: z.object({ transfers: movedSchema }) }).transform(({ container }) => container.transfers),
+  z.object({ alreadyPut: movedSchema }).transform(({ alreadyPut }) => alreadyPut),
+]);
 
-/** What a finished withdrawal or deposit says it moved; null for one that says nothing (it was cut, or found no way). */
+/** What a withdrawal or deposit says it moved; null for one that says nothing (it was cut, or found no way). */
 export function transfersOf({ result }: ActOutcome): readonly ItemCount[] | null {
   const answer = transfersSchema.safeParse(result);
-  return answer.success ? answer.data.container.transfers.map(({ item, transferred }) => ({ item, count: transferred })) : null;
+  return answer.success ? answer.data.map(({ item, transferred }) => ({ item, count: transferred })) : null;
 }
 
 /** What one of my own chests holds, as its last opening showed it; null when that is not known. */

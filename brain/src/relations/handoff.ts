@@ -15,7 +15,7 @@ import { armTimeout } from "../wall-timers.ts";
 import { RETAKE_AFTER_MS } from "./gives.ts";
 import { carriedOf, heldTotal, holdsBack, sideText } from "./items.ts";
 import { fetchFromOwnChests } from "./own-chest-fetch.ts";
-import { type ChestOfPartner, type ChestResult, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
+import { type ChestOfPartner, type ChestResult, countUnanswered, fetchKey, fetchLeft, leaveInChest, stillUnanswered } from "./partner-chest.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
 
 /** How far around itself a collect looks for the partner's items. */
@@ -195,12 +195,19 @@ export function tellUnreachable(result: SkillResult, witness: PartnerWitness | u
   if (result.status === "failed" && result.reason === "recipient_unreachable") witness?.cannotReach();
 }
 
+/** `items` less what `covered` answers for each (asked once an item), the covered ones left out. */
+const less = (items: readonly ItemCount[], covered: (entry: ItemCount) => number): ItemCount[] =>
+  items.flatMap((entry) => {
+    const rest = entry.count - covered(entry);
+    return rest > 0 ? [{ item: entry.item, count: rest }] : [];
+  });
+
 /** Credits what the partner's record already shows received (an earlier toss it took after the wait) and returns what is still to give. */
 function claimShown(items: readonly ItemCount[], witness: PartnerWitness | undefined, credit: TakenCredit | undefined): ItemCount[] {
-  return items.flatMap(({ item, count }) => {
+  return less(items, ({ item, count }) => {
     const shown = Math.min(count, shownOf(witness, item));
     if (shown > 0) credit?.({ item, count: shown });
-    return count - shown > 0 ? [{ item, count: count - shown }] : [];
+    return shown;
   });
 }
 
@@ -317,8 +324,13 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
   // From a toss to its credit (the drop under a situation's stop, the pick-back, the wait for their record) a stop waits: nothing is given twice.
   const toss: SkillContext = { ...context, signal: finishing };
   const dropSignal = dropCut(context.signal, finishing);
+  // First what a deposit the server never answered did: until that is known nothing is given, or it could be given twice.
+  const earlier = witness?.chest === undefined ? [] : await countUnanswered(context, partner, witness.chest, credit);
+  if (earlier === null) return stillUnanswered(partner);
+  const due = less(items, ({ item }) => earlier.find((entry) => entry.item === item)?.count ?? 0);
+  if (due.length === 0) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest (the server confirms it now)` };
   // Before a retake fetches or tosses: what the partner's record shows received since the last give ended is not given twice.
-  const left = claimShown(items, witness, credit);
+  const left = claimShown(due, witness, credit);
   if (left.length === 0) return { status: "done", detail: `gave ${sideText(items)} to ${partner} (their record shows it received)` };
   const short = await shortOf(context, partner, left);
   if (short.length > 0) {
