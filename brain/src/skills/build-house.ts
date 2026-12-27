@@ -114,19 +114,35 @@ async function buildFromStep(context: SkillContext, step: Extract<Step, { skill:
     const failed = await walkToSite(context, { plan, what, at, whole, resumed: resumed !== null, again });
     if (failed !== null) return said(failed);
   }
+  const result = await buildCleared(context, step, { own, asker, resumed, house, home, dimension: snapshot.dimension, replaced, replacedWhenBuilt, again, unfinished }).then(said);
+  return result.status === "stopped" ? result : { ...result, site };
+}
+
+/** A house {@link buildFromStep} has cleared to build: its site is good and, when the step named one, reached. */
+interface Cleared extends Pick<SitePlan, "own" | "resumed" | "house" | "replaced" | "replacedWhenBuilt" | "again"> {
+  /** The player an ordered house is for. */
+  readonly asker: string | undefined;
+  /** A small home's plan: its bill is its own. */
+  readonly home: { readonly bill: readonly MaterialCount[] } | null;
+  readonly dimension: string;
+  readonly unfinished: UnfinishedHouse | null | undefined;
+}
+
+/** A cleared house on its site: the stage it goes on at, what that and the later ones take and whose it is, then {@link buildOnSite}. */
+async function buildCleared(context: SkillContext, step: Extract<Step, { skill: "build" }>, { own, asker, resumed, house, home, dimension, replaced, replacedWhenBuilt, again, unfinished }: Cleared): Promise<SkillResult> {
+  const { plan } = house;
   // One read (spec D2): what the house still takes and the stage it goes on at come from this one answer.
   const start = resumed === null ? 0 : await resumeStage(plan, resumed.part, context.runtime);
   if (context.signal.aborted) return { status: "stopped" };
   const remaining = home?.bill ?? billFrom(plan, plan.stages[start]!.first);
   const identity = resumed === null
-    ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: asker }), dimension: snapshot.dimension }
+    ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: asker }), dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
   // The note this house keeps of the one it replaces (one level).
   const previous = resumed === null ? previousOfReplaced(context, plan, identity.dimension, unfinished) : resumed.previous ?? null;
   // Whether this is the house of the pending move: it is then marked, and its claim ends the move.
-  const moving = step.as === undefined && homed(own, template, step.as) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
-  const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, house, start, remaining, replaced, replacedWhenBuilt, identity, again, previous, release }), home === null ? undefined : () => home.bill.map((entry) => entry.item)).then(said);
-  return result.status === "stopped" ? result : { ...result, site };
+  const moving = step.as === undefined && homed(own, plan.template, step.as) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
+  return await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, house, start, remaining, replaced, replacedWhenBuilt, identity, again, previous, release }), home === null ? undefined : () => home.bill.map((entry) => entry.item));
 }
 
 /**
