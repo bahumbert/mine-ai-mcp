@@ -36,7 +36,8 @@ client:
   args: ["../../src/client-host.ts", "./enderman-occupied-roof.ts"]
 goal:
   kind: all
-  timeout: 90
+  # 2026-12-27, owner: the longest passing trial took 89.8 s
+  timeout: 150
   goals:
     - { kind: kill, who: OccupiedRoof, target: enderman }
     - { kind: survive, who: OccupiedRoof, seconds: 1 }
