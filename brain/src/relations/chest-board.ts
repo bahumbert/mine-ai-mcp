@@ -29,6 +29,9 @@ export interface LentTaking extends Position {
  */
 export type LendNo = "stranger" | "limit" | "none-known" | "none-free";
 
+/** Whether a no is for want of goods: the owner had none it could lend, which its asker does not hold against it. */
+export const saysNone = (why: LendNo | undefined): boolean => why === "none-known" || why === "none-free";
+
 /** The owner's answer: yes lends the chest at the places it names, no refuses. */
 export type ChestAnswer = {
   readonly lend: "yes";
@@ -59,6 +62,8 @@ export interface ChestAsk {
   heard?: true;
   /** What the owner answered after the deadline: nothing is lent by it. */
   late?: "yes" | "no";
+  /** The code's no for want of goods is this ask's answer, landed too late or still to land: the owner's silence is not scored. */
+  noneToLend?: boolean;
 }
 
 /** What a yes lent: open from `lentAt` for the grant's minutes, unless the owner takes it back. */
@@ -134,14 +139,13 @@ export class ChestBoard {
 
   /**
    * A character of this brain leaves the game: no bot can ask it, the asks it made and the loans it got are dropped, and
-   * each ask it could still answer is marked for its asker. A yes it already gave runs on. The reports kept for it and
-   * the help it has not scored go with it.
+   * each ask it could still answer is marked for its asker. A yes it already gave runs on, and what its takes give is
+   * charged when the character is back. The reports kept for it and the help it has not scored go with it.
    */
   leave(name: string, now = monotonicNow()): void {
     this.names.delete(name.toLowerCase());
     this.reports.delete(name.toLowerCase());
     this.helped.delete(name.toLowerCase());
-    this.lentTakes.delete(name.toLowerCase());
     for (const [at, ask] of this.asks) {
       if (same(ask.asker, name)) this.asks.delete(at);
       else if (same(ask.owner, name) && ask.answer === null && !this.expired(ask, now)) ask.ownerLeft = true;
@@ -155,7 +159,7 @@ export class ChestBoard {
    * Opens an ask of `asker` to `owner`: it waits for the owner's answer until its deadline. The returned function takes
    * back a post whose whisper did not go out: the pair's earlier ask returns, unless this one was answered meanwhile.
    */
-  post(ask: Omit<ChestAsk, "answer" | "ownerLeft" | "heard" | "late">): () => void {
+  post(ask: Omit<ChestAsk, "answer" | "ownerLeft" | "heard" | "late" | "noneToLend">): () => void {
     const at = key(ask.owner, ask.asker);
     const earlier = this.asks.get(at);
     const posted: ChestAsk = { ...ask, answer: null };
@@ -189,7 +193,10 @@ export class ChestBoard {
     const ask = this.pending(owner, asker, now);
     if (ask === undefined) {
       const over = this.asks.get(key(owner, asker));
-      if (over !== undefined && over.answer === null && this.expired(over, now)) over.late = answer.lend;
+      if (over !== undefined && over.answer === null && this.expired(over, now)) {
+        over.late = answer.lend;
+        if (answer.lend === "no" && saysNone(answer.why)) over.noneToLend = true;
+      }
       return false;
     }
     ask.answer = answer;

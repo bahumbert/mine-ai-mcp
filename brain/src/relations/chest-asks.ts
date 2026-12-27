@@ -9,7 +9,7 @@ import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { ItemCount } from "./types.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
-import { leftToTake, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport, type LendNo } from "./chest-board.ts";
+import { leftToTake, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport, type LendNo } from "./chest-board.ts";
 import { chestWorkLines, itemsText, loanRows, neverRead, refusalBecause, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
 import type { LendShares } from "./lend-share.ts";
 import { freeToLend, lendable, namableFor, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
@@ -216,9 +216,14 @@ export class ChestAsks {
     return { minutesAgo: Math.floor((now - ask.postedAt) / MINUTE_MS), state: state === "no answer" && neverRead(ask) ? "unread" : state, ...(why !== undefined && { why }) };
   }
 
-  /** As owner: the chat call that was shown `ask` was made, so my silence on it counts. */
+  /**
+   * As owner: the chat call that was shown `ask` was made, so my silence on it counts, unless it was told I have none to
+   * lend: that no is the code's and is fixed by now, though it lands only once the reply is checked.
+   */
   heard(ask: ChestAsk | undefined): void {
-    if (ask !== undefined) ask.heard = true;
+    if (ask === undefined) return;
+    ask.heard = true;
+    ask.noneToLend = saysNone(this.offers.get(ask)?.facts.barred?.why);
   }
 
   /** As owner: the reply's `lend`. A yes or a no answers the ask that was shown; a stop takes back the open grant. */
@@ -260,9 +265,18 @@ export class ChestAsks {
     const still = this.lendableNow(ask, offer.stored, snapshot);
     const items = ask.items.map((wanted) => ({ item: wanted.item, count: Math.min(lentOf(offer.lend, wanted), lentOf(still.lend, wanted)) })).filter(({ count }) => count > 0);
     // Kept "all" as when shown: no yes is left, though a kind that lies in no chest is still counted as asked.
-    if (still.kept === "all" || items.length === 0) return { lend: "no", why: this.barOf(ask.asker, still, offer.stored) ?? "none-free" };
+    if (still.kept === "all" || items.length === 0) return { lend: "no", why: this.barOf(ask.asker, still, offer.stored) ?? this.emptyYesWhy(ask.asker, still) };
     const whole = ask.items.every((wanted) => items.some(({ item, count }) => item === wanted.item && count === wanted.count));
     return { lend: "yes", places: still.places, held: still.held, ...(!whole && { items }) };
+  }
+
+  /**
+   * Why an unbarred yes counted with `still` lends nothing: with some kind still free, but not one the owner was shown, a
+   * share below the whole is why ("limit"); else none is free.
+   */
+  private emptyYesWhy(asker: string, still: Lendable): LendNo {
+    const someFree = still.kept !== "all" && (still.lend?.length ?? 0) > 0;
+    return someFree && (this.deps.shares?.shareOf(asker) ?? 1) < 1 ? "limit" : "none-free";
   }
 
   /** What of `ask` can be lent out of the chests `stored` now: what no deal keeps and no other's loan holds. */
@@ -353,14 +367,15 @@ export class ChestAsks {
     if (this.ended.has(ask) || state === null || state === "waiting" || state === "lent") return;
     this.ended.add(ask);
     if (state === "left") return log(`${ask.owner} left the game: my ask for ${what} is over`);
+    // A no for want of goods is no offence of the owner's to score, nor is the silence that no lands too late to end.
+    const hadNone = `${ask.owner} had none of ${what} to lend me: not held against them`;
     if (state === "refused") {
-      // A no that says none is known or free: the owner has none of it to lend, which is no offence of the asker's to score.
-      const why = whyRefused(ask);
-      if (why === "none-known" || why === "none-free") return log(`${ask.owner} had none of ${what} to lend me: not held against them`);
+      if (saysNone(whyRefused(ask))) return log(hadNone);
       return this.deps.score(ask.owner, "request_refused", `refused to lend you ${what}${refusalBecause(ask)}`);
     }
     if (!this.deps.isOnline(ask.owner)) return log(`no answer to my ask for ${what}: ${ask.owner} is not in the game, so it is not held against them`);
     if (ask.heard !== true) return log(`${ask.owner} had not read my ask for ${what} in time: no answer is not held against them`);
+    if (ask.noneToLend === true) return log(hadNone);
     return this.deps.score(ask.owner, "request_ignored", `did not answer when you asked for ${what} from their chest`);
   }
 

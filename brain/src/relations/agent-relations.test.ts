@@ -1196,75 +1196,43 @@ function lenderTheo(timers: FakeClock, { asked, held, persona = untrustingPerson
   return { ...made, chestBoard, took, stock };
 }
 
-mockedTest("a loan is charged to its asker once it is over: 25 of 100 held taken costs -2, the ledger says what was lent", async (timers) => {
-  const h = lenderTheo(timers, { asked: 25, held: 100 });
-  h.took(25);
-  h.time.at += 10 * MIN;
-  await h.look();
-  await h.look();
-  assert.deepEqual(h.stock(), ["Ayla -2: you lent 25 bread"]);
-});
-
-mockedTest("a loan all taken of 100 held costs -4, once", async (timers) => {
-  const h = lenderTheo(timers, { asked: 100, held: 100 });
-  h.took(100);
-  await h.look();
-  await h.look();
-  assert.deepEqual(h.stock(), ["Ayla -4: you lent 100 bread"]);
-});
-
-mockedTest("a loan that gave nothing costs nothing, however long it ran", async (timers) => {
-  const h = lenderTheo(timers, { asked: 25, held: 100 });
-  h.time.at += 10 * MIN;
-  await h.look();
-  assert.deepEqual(h.stock(), []);
-});
-
-mockedTest("a loan the owner stopped while a take is landing is charged once, for all of what it gave", async (timers) => {
-  const h = lenderTheo(timers, { asked: 25, held: 100 });
-  h.took(10);
-  h.chestBoard.stop("Theo", "Ayla");
-  h.took(15);
-  await h.look();
-  await h.look();
-  assert.deepEqual(h.stock(), ["Ayla -2: you lent 25 bread"]);
-});
-
-mockedTest("a loan a newer yes replaced is charged for what its takes gave before", async (timers) => {
-  const h = lenderTheo(timers, { asked: 25, held: 100 });
-  h.took(10);
-  h.chestBoard.endLoan(h.chestBoard.loansTo("Ayla")[0]!);
-  h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: [{ item: "bread", count: 25 }], say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
-  h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [], held: [{ item: "bread", count: 100 }] }, h.time.at);
-  await h.look();
-  assert.deepEqual(h.stock(), ["Ayla -1: you lent 10 bread"]);
-});
-
-mockedTest("an asker that leaves with part of its loan taken is charged once for that part", async (timers) => {
-  const h = lenderTheo(timers, { asked: 25, held: 100 });
-  h.took(10);
-  h.chestBoard.leave("Ayla");
-  await h.look();
-  await h.look();
-  assert.deepEqual(h.stock(), ["Ayla -1: you lent 10 bread"]);
-});
-
-mockedTest("an owner that leaves the game is charged for nothing: what its takes gave is no score of its own", async (timers) => {
-  const h = lenderTheo(timers, { asked: 25, held: 100 });
-  h.took(10);
-  h.chestBoard.leave("Theo");
-  await h.look();
-  await h.look();
-  assert.deepEqual(h.stock(), []);
-});
-
-mockedTest("a trusted asker is charged nothing for what a loan gave it: no write, no row", async (timers) => {
-  const h = lenderTheo(timers, { asked: 25, held: 100, persona: untrustingPersona({ username: "Theo", authority: ["Ayla"] }) });
-  h.took(25);
-  await h.look();
-  await h.look();
-  assert.deepEqual(h.stock(), []);
-  assert.equal(h.relations.book.get("Ayla"), null, "no record is written for it");
+mockedTest("a loan is charged to its asker once, when it is over, for what its takes gave by then; nothing taken and a trusted asker cost nothing and write no record", async (timers) => {
+  interface Loan {
+    readonly name: string;
+    readonly asked?: number;
+    readonly trusted?: true;
+    /** What happens between the yes and the owner's last looks. */
+    readonly then: (h: ReturnType<typeof lenderTheo>) => void | Promise<void>;
+    readonly charged: readonly string[];
+  }
+  const rows: readonly Loan[] = [
+    { name: "25 of 100 held taken", then: (h) => h.took(25), charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "all of 100 held taken", asked: 100, then: (h) => h.took(100), charged: ["Ayla -4: you lent 100 bread"] },
+    { name: "nothing taken, its minutes up", then: (h) => { h.time.at += 10 * MIN; }, charged: [] },
+    { name: "stopped while a take is landing, landed before the owner looks", then: (h) => { h.took(10); h.chestBoard.stop("Theo", "Ayla"); h.took(15); }, charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "a take that lands after the charge is not charged", then: async (h) => { h.took(10); h.chestBoard.stop("Theo", "Ayla"); await h.look(); h.took(15); }, charged: ["Ayla -1: you lent 10 bread"] },
+    {
+      name: "a newer yes replaced it",
+      then: (h) => {
+        h.took(10);
+        h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: [{ item: "bread", count: 25 }], say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+        h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [], held: [{ item: "bread", count: 100 }] }, h.time.at);
+      },
+      charged: ["Ayla -1: you lent 10 bread"],
+    },
+    { name: "the asker left with part taken", then: (h) => { h.took(10); h.chestBoard.leave("Ayla"); }, charged: ["Ayla -1: you lent 10 bread"] },
+    { name: "the owner left and is back before the rest is taken", then: (h) => { h.took(5); h.chestBoard.leave("Theo"); h.chestBoard.join("Theo"); h.took(20); }, charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "the loan ended while the owner was away", then: (h) => { h.took(10); h.chestBoard.leave("Theo"); h.time.at += 10 * MIN; h.chestBoard.join("Theo"); }, charged: ["Ayla -1: you lent 10 bread"] },
+    { name: "a trusted asker", trusted: true, then: (h) => h.took(25), charged: [] },
+  ];
+  for (const { name, asked = 25, trusted, then, charged } of rows) {
+    const h = lenderTheo(timers, { asked, held: 100, ...(trusted && { persona: untrustingPersona({ username: "Theo", authority: ["Ayla"] }) }) });
+    await then(h);
+    await h.look();
+    await h.look();
+    assert.deepEqual(h.stock(), charged, name);
+    assert.equal(h.relations.book.get("Ayla") === null, charged.length === 0, `${name}: a record only where it is charged`);
+  }
 });
 
 /** The owner's chat call showed it the ask: what makes its silence count. */

@@ -32,18 +32,19 @@ function ownerOf(extra: (board: ChestBoard, now: () => number) => Partial<ChestA
  * for 3 bread and shows it to his chat call. `free`: what no deal of his keeps of each item.
  */
 function lendingTheo(score: number, held: number, { member = false, free, friendTake }: { readonly member?: boolean; readonly free?: number; readonly friendTake?: number } = {}) {
-  const rates = { score };
+  // `free`: a test may change it, to one count for every item or one an item (0 for an item it leaves out).
+  const rates: { score: number; free: number | Readonly<Record<string, number>> | undefined } = { score, free };
   const { settings } = untrustingPersona();
   const { score: scoring } = settings.relations;
   const take = friendTake === undefined ? scoring.take : { ...scoring.take, atFriend: friendTake, atTop: friendTake };
   const persona: LendSharesDeps["persona"] = { ...untrustingPersona(), username: "Theo", settings: { ...settings, relations: { ...settings.relations, score: { ...scoring, take } } } };
   const h = ownerOf((board, now) => ({
     shares: new LendShares({ persona, board, now, rating: () => rates.score, memberOf: () => member, tally: () => null }),
-    ...(free !== undefined && { freeOf: () => () => ({ free }) }),
+    freeOf: () => (item) => ({ free: typeof rates.free === "object" ? rates.free[item] ?? 0 : rates.free ?? Infinity }),
   }));
   h.runtime.containers = held > 0 ? [breadChest(5, held)] : [];
-  const ask = () => {
-    h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+  const ask = (items: readonly ItemCount[] = THREE_BREAD) => {
+    h.chestBoard.post({ owner: "Theo", asker: "Ayla", items, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
     return h.chests.shown("Ayla", h.runtime.snapshot);
   };
   const answer = () => h.chestBoard.ask("Theo", "Ayla")?.answer;
@@ -138,6 +139,57 @@ test("the asker scores a refused ask once, its ledger says why; a no that says n
     await h.chests.settle();
     await h.chests.settle();
     assert.deepEqual(scores, lines, String(why));
+  }
+});
+
+test("a code no that says none is known or free costs the asker nothing when it lands after the deadline, before or after the asker looks; any other silence does", async () => {
+  type Theo = ReturnType<typeof lendingTheo>;
+  const barred = (h: Theo) => h.chests.answerBarred("Ayla", h.chestBoard.ask("Theo", "Ayla"));
+  // Each row: Theo, his reply after the deadline, whether Ayla looked between the two, and whether his silence is scored.
+  const rows: readonly { readonly name: string; readonly score?: number; readonly held: number; readonly member?: boolean; readonly free?: number; readonly lookFirst?: true; readonly reply?: (h: Theo, shown: Awaited<ReturnType<Theo["ask"]>>) => void; readonly scored: boolean }[] = [
+    { name: "none known, she looks first", held: 0, lookFirst: true, reply: barred, scored: false },
+    { name: "none known, the no lands first", held: 0, reply: barred, scored: false },
+    { name: "none free, she looks first", score: 60, held: 10, free: 0, lookFirst: true, reply: barred, scored: false },
+    {
+      name: "a member's yes counted to none free, the no lands first",
+      held: 10,
+      member: true,
+      reply: (h, shown) => {
+        h.rates.free = 0;
+        h.chests.answer("Ayla", "yes", shown.ask, h.runtime.snapshot);
+      },
+      scored: false,
+    },
+    { name: "a stranger's no, the no lands first", held: 10, reply: barred, scored: true },
+    { name: "a stranger's no, she looks first", held: 10, lookFirst: true, reply: barred, scored: true },
+    { name: "the owner's own no, landed first", held: 10, member: true, reply: (h, shown) => h.chests.answer("Ayla", "no", shown.ask, h.runtime.snapshot), scored: true },
+    { name: "a member that knows of none never answers", held: 0, member: true, scored: true },
+  ];
+  for (const { name, score = 0, held, member = false, free, lookFirst, reply, scored } of rows) {
+    const h = lendingTheo(score, held, { member, ...(free !== undefined && { free }) });
+    const scores: string[] = [];
+    const ayla = new ChestAsks({ self: "Ayla", board: h.chestBoard, runtime: new FakeRuntime(), grantMinutes: 10, now: () => h.time.at, isOnline: () => true, score: async (partner, kind) => { scores.push(`${kind} ${partner}`); }, log: () => {} });
+    const shown = await h.ask();
+    h.chests.heard(shown.ask);
+    h.time.at += 2 * 60_000;
+    if (lookFirst) await ayla.settle();
+    reply?.(h, shown);
+    await ayla.settle();
+    assert.deepEqual(scores, scored ? ["request_ignored Theo"] : [], name);
+  }
+});
+
+test("a yes that lends nothing while some kind is free says the share is why for a friend, and none free for a member", async () => {
+  const asked = [...THREE_BREAD, { item: "fish", count: 3 }];
+  for (const { member, why } of [{ member: false, why: "limit" }, { member: true, why: "none-free" }] as const) {
+    const h = lendingTheo(member ? 0 : 60, 0, { member });
+    h.runtime.containers = [{ ...breadChest(5, 40), items: [{ item: "bread", count: 40 }, { item: "fish", count: 40 }] }];
+    h.rates.free = { bread: 40 };
+    const shown = await h.ask(asked);
+    // What was shown is owed by now, and what was owed is free: no kind of the yes is left.
+    h.rates.free = { fish: 40 };
+    h.chests.answer("Ayla", "yes", shown.ask, h.runtime.snapshot);
+    assert.deepEqual(h.answer(), { lend: "no", why }, `${member}`);
   }
 });
 

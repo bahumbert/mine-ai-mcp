@@ -212,7 +212,7 @@ test("what is promised or lent after the owner was shown the ask is not lent: th
   assert.deepEqual(later.lent(), [iron(4)]);
 });
 
-test("a yes with nothing left to lend is a no that says why, to the asker too", async () => {
+test("a yes with nothing left to lend is a no that says why: the asker reads it on its work line, logs that it does not hold it against the owner and writes no ledger line", async () => {
   const h = await village(10);
   h.loans.join("Dirk");
   const first = await h.theoAsks(10);
@@ -223,6 +223,8 @@ test("a yes with nothing left to lend is a no that says why, to the asker too", 
   assert.deepEqual(h.loans.ask("Ayla", "Dirk")?.answer, { lend: "no", why: "none-free" });
   assert.ok(h.lines.some((line) => line.includes("answered Dirk's chest ask: no (none-free)")), h.lines.join("\n"));
   await h.dirk.relations.chests!.settle();
+  assert.deepEqual((await h.dirk.relations.chests!.lines(undefined)).states, [`"Ayla" refused to lend you 10 iron_ingot: none of it is free any more: it is owed in a trade, lent or already taken`]);
+  assert.ok(h.lines.some((line) => line.includes("Ayla had none of 10 iron_ingot to lend me: not held against them")), h.lines.join("\n"));
   // plan 2026-12-26-collab-share-and-lend Task 6a: a none-free no costs the asker nothing, so the book gets no line
   assert.deepEqual(h.dirk.relations.book.get("Ayla")?.ledger ?? [], []);
 });
