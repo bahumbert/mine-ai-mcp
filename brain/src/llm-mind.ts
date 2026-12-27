@@ -186,9 +186,8 @@ export class LlmMind implements Mind {
       }
       reply = remarkSaidAsTalk(input, reply, typeHold.type); // before every check below: each reads it as talk
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
-      const acts = reply.route === "act" || reply.route === "later";
       // Only a request is taken on; a reply carrying a trade is decided by the trade path (C6).
-      if (acts && !carriesTrade(input, reply)) {
+      if ((reply.route === "act" || reply.route === "later") && !carriesTrade(input, reply)) {
         if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
         typeHold.check(reply.route, reply.type);
       }
