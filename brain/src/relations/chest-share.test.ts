@@ -246,31 +246,21 @@ test("a share that gives nothing of what the chests hold lends nothing, and the 
   assert.deepEqual(h.lent(), []);
 });
 
-test("a member is lent all it asks for, at any score", async () => {
-  const h = lender({ member: true, score: -40 });
-  const ask = await h.asks(bread(100));
-  assert.equal(ask.facts?.asked?.most, undefined);
-  ask.yes();
+test("a member or a trusted name is lent what it asks up to what the chests hold, all it asks where none is known; a friend is lent nothing then", async () => {
+  const rows: readonly { readonly who: Setup; readonly asked: number; readonly lend: "yes" | "no"; readonly lent: readonly ItemCount[] }[] = [
+    { who: { member: true, score: -40 }, asked: 100, lend: "yes", lent: [bread(100)] },
+    { who: { member: true, score: 0, held: [bread(10)] }, asked: 100, lend: "yes", lent: [bread(10)] },
+    { who: { authority: ["Theo"], score: 0, held: [bread(10)] }, asked: 100, lend: "yes", lent: [bread(10)] },
+    { who: { authority: ["Theo"], held: [dirt(5)] }, asked: 3, lend: "yes", lent: [bread(3)] },
+    { who: { held: [dirt(5)] }, asked: 3, lend: "no", lent: [] },
+  ];
+  for (const { who, asked, lend, lent } of rows) {
+    const h = lender(who);
+    const ask = await h.asks(bread(asked));
+    // The owner is told of no limit where all it asks is lent.
+    if (lent[0]?.count === asked) assert.equal(ask.facts?.asked?.most, undefined, JSON.stringify(who));
+    ask.yes();
 
-  assert.deepEqual(h.lent(), [bread(100)]);
-});
-
-test("a member or a trusted name is lent no more than the chests hold", async () => {
-  for (const who of [{ member: true }, { authority: ["Theo"] }]) {
-    const h = lender({ ...who, held: [bread(10)], score: 0 });
-    (await h.asks(bread(100))).yes();
-
-    assert.deepEqual(h.lent(), [bread(10)], JSON.stringify(who));
+    assert.deepEqual([h.answer()?.lend, h.lent()], [lend, lent], JSON.stringify(who));
   }
-});
-
-test("with none of it known in any chest, a trusted name is granted what it asked and a friend nothing", async () => {
-  const trusted = lender({ held: [dirt(5)], authority: ["Theo"] });
-  (await trusted.asks(bread(3))).yes();
-  assert.deepEqual(trusted.lent(), [bread(3)]);
-
-  const friend = lender({ held: [dirt(5)] });
-  (await friend.asks(bread(3))).yes();
-  assert.equal(friend.answer()?.lend, "no");
-  assert.deepEqual(friend.lent(), []);
 });
