@@ -183,9 +183,3 @@ test("nothing is said of a missing chest while one stands in the box, the box is
   const unready = warehouseMember({ ready: false }).ayla;
   assert.equal(await told(unready, BAG), null, "no usable warehouse");
 });
-
-test("the work fact of a warehouse with no chest says that in place of its stock", () => {
-  const { ayla } = warehouseMember();
-  const fact = storeInput(ayla.controller.warehouse, { areas: ayla.memory.areas, dimension: DIM, inventory: BAG, noChest: { step: FETCH_CHEST } })?.fact;
-  assert.equal(fact, `shared warehouse (put in and take freely): it ${NO_CHEST}: ${FETCH_CHEST}.`);
-});

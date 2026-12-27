@@ -1,6 +1,9 @@
 // Helpers shared by the village controller tests: each bot is a controller of its own over its own fake runtime, on one
 // shared board.
 import assert from "node:assert/strict";
+import type { AgentOptions } from "../agent.ts";
+import { AgentMemory } from "../agent/agent-memory.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { Memory } from "../memory.ts";
 import type { ChatDecision, HomeRecord, KnownPlace } from "../mind.ts";
@@ -155,6 +158,19 @@ export function warehouseMember(options: { readonly ready?: boolean; readonly di
   ayla.controller.warehouse.reserved({ builder: "Ayla", door: WAREHOUSE_DOOR, facing: "south", ...plotBox("warehouse", WAREHOUSE_DOOR), template: "medieval-small", ready: false, stock: [] }, options.dimension ?? DIM);
   if (options.ready !== false) ayla.controller.warehouse.built(WAREHOUSE_DOOR);
   return { world, ayla };
+}
+
+/** {@link warehouseMember}'s Ayla with her persona and memory, carrying `inventory`, `chest` the chest her game crafts. */
+export function carryingMember(inventory: BotSnapshot["inventory"], mind: AgentOptions["mind"]) {
+  const { ayla } = warehouseMember();
+  const persona = { ...testPersona(), username: "Ayla" };
+  const { runtime } = ayla;
+  runtime.snapshot = { ...runtime.snapshot, dimension: DIM, inventory, chestItem: "chest" };
+  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  memory.areas.push(...ayla.memory.areas);
+  memory.home = ayla.memory.home;
+  return { ayla, persona, runtime, options, memory };
 }
 
 /** Ayla proposes to Dirk (her line is told with its card, as the agent does), Dirk sees the offer. */

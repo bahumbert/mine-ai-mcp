@@ -3,11 +3,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentOptions } from "../agent.ts";
-import { Body, INSTANT_TYPING } from "../body.ts";
 import { memoryNote } from "../memory.ts";
-import { scriptedMind, testPersona } from "../testing.ts";
-import { warehouseMember } from "../village/village-fixtures.test.ts";
-import { AgentMemory } from "./agent-memory.ts";
+import { scriptedMind } from "../testing.ts";
+import { carryingMember } from "../village/village-fixtures.test.ts";
 import { GameFacts } from "./game-facts.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -21,17 +19,9 @@ import { acquaintanceNotes, ARMED, goalCall as goalInput, HOME_DOOR, smallHomeNo
 
 /** The goal's hints of Ayla, a member of the village, with `inventory` and no chest to be seen in her warehouse. */
 async function warehouseHints(inventory: BotSnapshot["inventory"]): Promise<readonly string[]> {
-  const { ayla } = warehouseMember();
-  const persona = { ...testPersona(), username: "Ayla" };
-  const runtime = ayla.runtime;
-  runtime.itemFamilies = { storage: ["chest"] };
-  runtime.snapshot = { ...runtime.snapshot, inventory, chestItem: "chest" };
-  const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
-  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
-  memory.areas.push(...ayla.memory.areas);
-  memory.home = ayla.memory.home;
+  const { ayla, persona, runtime, memory } = carryingMember(inventory, scriptedMind().mind);
   const source = { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "Ayla", village: ayla.controller };
-  const { opportunities } = await prepareGoalInput(source, { ...await runtime.status(), dimension: "minecraft:overworld" }, persona, () => 0.5);
+  const { opportunities } = await prepareGoalInput(source, await runtime.status(), persona, () => 0.5);
   return opportunities.map((found) => found.text).filter((text) => text.includes("shared warehouse"));
 }
 
