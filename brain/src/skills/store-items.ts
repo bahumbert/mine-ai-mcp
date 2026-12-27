@@ -6,6 +6,7 @@ import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { grantKey, grantsLeft, loansIn } from "../gathering/chest-stock.ts";
 import { recordLoanUse } from "../gathering/lent-takes.ts";
+import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
 import { leftToTake, type ChestLoan } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
 import { besideHouseSpots, chestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
@@ -204,7 +205,7 @@ async function placeOnSpot(context: SkillContext, spotOf: () => Position | undef
   return refusal === null ? { at: null, error: words.full, noFreeCell: true } : { at: null, error: `could not place a chest in ${words.where}: ${refusal}` };
 }
 
-/** The carried container in the warehouse: the template's spots, then the cells beside the house inside the plot; its own full text, never `noFreeCell` (the home's). */
+/** The carried container in the warehouse: the template's spots, then the cells beside the house inside the plot; its own full text. */
 async function placeShared(context: SkillContext, note: WarehouseNote, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
   const area = await context.runtime.blocksIn(note.min, note.max);
   const blueprint = templateOfHouse({ ...(note.template !== undefined && { template: note.template }) }, context.templates)?.blueprint;
@@ -215,8 +216,7 @@ async function placeShared(context: SkillContext, note: WarehouseNote, container
   // What it can do next: its chests are offered only when one stands there, the home only when it has one here.
   const next = [taken.length > 0 ? "take something out of its chests" : "clear a floor cell there", ...(await hasHomeHere(context) ? ["store at home (leave \"to\" out)"] : [])];
   const full = `no free cell in the shared warehouse to put the chest on: ${next.join(", or ")}`;
-  const placed = await placeOnSpot(context, spotOf, container, taken, ledger, why, { full, where: "the shared warehouse" });
-  return placed === "stopped" ? placed : { at: placed.at, error: placed.error };
+  return placeOnSpot(context, spotOf, container, taken, ledger, why, { full, where: "the shared warehouse" });
 }
 
 /** Walks to `door`, `named` in the refusal; null when there, else the step's result. */
@@ -271,7 +271,8 @@ async function storeShared(context: SkillContext, step: Extract<Step, { skill: "
   if (listItems(remainingOf(ledger)) === "") context.foundRoom?.(true);
   else if (none || placement.noFreeCell === true) context.foundRoom?.(false);
   const full = `no chest in the shared warehouse took them and you carry none to spare (${ledger.lastError ?? "no chest stands there"})${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}`;
-  return describeOutcome(ledger, none ? { at: null, error: full } : placement, kept, "the shared warehouse");
+  // Never the placement's `noFreeCell` in the result: the agent keeps that one for the home.
+  return describeOutcome(ledger, none ? { at: null, error: full } : { at: placement.at, error: placement.error }, kept, "the shared warehouse");
 }
 
 /**
@@ -309,11 +310,13 @@ function roomWords(inventory: readonly CarriedStack[]): string {
   return free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
 }
 
-/** What went into other owners' chests under their put leaves: a clause for each chest, one for each refusal. */
+/** What went into other owners' chests under their put leaves: a clause for each chest, one for each not put into. */
 interface LentPuts {
   readonly ledger: Ledger;
   readonly into: string[];
   readonly refused: string[];
+  /** The chests it has gone to: {@link MAX_CHEST_STOPS} at most. */
+  stops: number;
 }
 
 /**
@@ -328,33 +331,53 @@ async function putInLent(context: SkillContext, step: Extract<Step, { skill: "st
   const grants = await grantsLeft(context.runtime, self, [...loans.keys()], Date.now, "put");
   const { target } = itemsToStore(step.items, before.inventory);
   const free = itemsToStore(sparedEntries(context.owed?.() ?? [], step.items, before.inventory).entries, before.inventory).target;
-  const lent: LentPuts = { ledger: await ledgerOf(context, target, retry), into: [], refused: [] };
+  const lent: LentPuts = { ledger: await ledgerOf(context, target, retry), into: [], refused: [], stops: 0 };
   for (const [owner, loan] of loans) {
-    if (await putIntoChests(context, lent, loan, owner, { grants, free }, why) === "stopped") return "stopped";
+    if (await putIntoChests(context, lent, loan, owner, { grants, free, from: before.position }, why) === "stopped") return "stopped";
     if (lent.ledger.interrupted) break;
   }
   return lent;
 }
 
-/** {@link putInLent} at the chests one owner's yes named: no more than its leave and its grant allow, nor than is `free` to give. */
-async function putIntoChests(context: SkillContext, { ledger, into, refused }: LentPuts, loan: ChestLoan, owner: string, { grants, free }: { grants: ReadonlyMap<string, number>; free: ReadonlyMap<string, number> }, why: string): Promise<"stopped" | "went on"> {
+/**
+ * Goes to the chest at `at` and deposits there what `wanted` still gives on arrival: the bag is read between the two, so
+ * what the walk spent (blocks to bridge or pillar with) is not counted as put. `gone`: what the deposit moved.
+ */
+async function reachAndPut(context: SkillContext, ledger: Ledger, at: Position, wanted: () => readonly ItemCount[], why: string): Promise<{ outcome: ActOutcome; gone: readonly ItemCount[] }> {
+  context.heading?.({ x: at.x, z: at.z });
+  try {
+    const reached = await context.body.act("use_container", { operation: "inspect", x: at.x, y: at.y, z: at.z }, why, { signal: context.signal });
+    ledger.inventory = (await context.runtime.status()).inventory;
+    const items = wanted();
+    if (context.signal.aborted || reached.status !== "succeeded" || items.length === 0) return { outcome: reached, gone: [] };
+    return { outcome: await deposit(context, at, items, why), gone: await countGone(context, ledger) };
+  } finally {
+    context.heading?.(null);
+  }
+}
+
+/**
+ * {@link putInLent} at the chests one owner's yes named, nearest first and none past {@link CHEST_FETCH_RANGE}: no more
+ * than its leave and its grant allow, nor than is `free` to give.
+ */
+async function putIntoChests(context: SkillContext, lent: LentPuts, loan: ChestLoan, owner: string, { grants, free, from }: { grants: ReadonlyMap<string, number>; free: ReadonlyMap<string, number>; from: Position }, why: string): Promise<"stopped" | "went on"> {
+  const { ledger, into, refused } = lent;
   const allows = new Map(leftToTake(loan).map(({ item, count }) => [item, Math.min(count, grants.get(grantKey(owner, item)) ?? 0)]));
-  for (const place of loan.ask.answer?.lend === "yes" ? loan.ask.answer.places : []) {
-    const items = [...remainingOf(ledger)]
-      .map(([item, left]) => ({ item, count: Math.min(left, allows.get(item) ?? 0, (free.get(item) ?? 0) - (ledger.moved.get(item) ?? 0)) }))
-      .filter(({ count }) => count > 0);
-    if (items.length === 0) break;
-    context.heading?.({ x: place.x, z: place.z });
-    let outcome: ActOutcome;
-    try {
-      outcome = await deposit(context, place, items, why);
-    } finally {
-      context.heading?.(null);
+  const wanted = (): ItemCount[] => [...remainingOf(ledger)]
+    .map(([item, left]) => ({ item, count: Math.min(left, allows.get(item) ?? 0, (free.get(item) ?? 0) - (ledger.moved.get(item) ?? 0)) }))
+    .filter(({ count }) => count > 0);
+  const places = loan.ask.answer?.lend === "yes" ? [...loan.ask.answer.places] : [];
+  for (const place of places.sort((a, b) => distanceBetween(a, from) - distanceBetween(b, from))) {
+    if (wanted().length === 0 || lent.stops >= MAX_CHEST_STOPS) break;
+    const chest = `${quotedName(owner)}'s chest at ${placeText(place)}`;
+    if (distanceBetween(place, from) > CHEST_FETCH_RANGE) {
+      refused.push(`${chest} is more than ${CHEST_FETCH_RANGE} blocks off: not put there`);
+      continue;
     }
-    const gone = await countGone(context, ledger);
+    lent.stops += 1;
+    const { outcome, gone } = await reachAndPut(context, ledger, place, wanted, why);
     for (const { item, count } of gone) allows.set(item, (allows.get(item) ?? 0) - count);
     await recordLoanUse(context, loan, { x: place.x, y: place.y, z: place.z }, gone, outcome.error);
-    const chest = `${quotedName(owner)}'s chest at ${placeText(place)}`;
     if (gone.length > 0) into.push(`put ${listItems(new Map(gone.map(({ item, count }) => [item, count])))} in ${chest}`);
     if (context.signal.aborted) return "stopped";
     if (outcome.status === "succeeded") continue;
@@ -366,15 +389,15 @@ async function putIntoChests(context: SkillContext, { ledger, into, refused }: L
 }
 
 /**
- * Stores the items: to the warehouse when asked, else first what a put leave allows into its owner's chest, then the rest
+ * Stores the items: first what a put leave allows into its owner's chest, then the rest in the warehouse when asked, else
  * at home ({@link storeHome}).
  */
 export async function storeItems(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string, retry?: string): Promise<SkillResult> {
-  if (step.to === "warehouse") return storeShared(context, step, why);
+  const storeRest = (left: Extract<Step, { skill: "store_items" }>): Promise<SkillResult> => left.to === "warehouse" ? storeShared(context, left, why) : storeHome(context, left, why, retry);
   const before = await context.runtime.status();
   const lent = await putInLent(context, step, before, why, retry);
   if (lent === "stopped") return { status: "stopped" };
-  if (lent === null || (lent.into.length === 0 && lent.refused.length === 0 && !lent.ledger.interrupted)) return storeHome(context, step, why, retry);
+  if (lent === null || (lent.into.length === 0 && lent.refused.length === 0 && !lent.ledger.interrupted)) return storeRest(step);
   const { notes } = itemsToStore(step.items, before.inventory);
   const rest = [...remainingOf(lent.ledger)].filter(([, count]) => count > 0).map(([item, count]) => ({ item, count }));
   if (lent.ledger.interrupted) {
@@ -385,10 +408,10 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
     context.foundRoom?.(true);
     return { status: "done", detail: [...lent.into, roomWords(lent.ledger.inventory), ...lent.refused, ...notes].join("; ") };
   }
-  const home = await storeHome(context, { ...step, items: rest }, why, retry);
-  if (home.status === "stopped") return home;
-  const detail = home.status === "done" ? [...lent.into, home.detail, ...lent.refused, ...notes] : [home.detail, ...lent.into.map((clause) => `${clause} first`), ...lent.refused, ...notes];
-  return { ...home, detail: detail.join("; ") };
+  const stored = await storeRest({ ...step, items: rest });
+  if (stored.status === "stopped") return stored;
+  const detail = stored.status === "done" ? [...lent.into, stored.detail, ...lent.refused, ...notes] : [stored.detail, ...lent.into.map((clause) => `${clause} first`), ...lent.refused, ...notes];
+  return { ...stored, detail: detail.join("; ") };
 }
 
 /** Tells whether the home store left things for lack of room: all went in, or nothing is left that has room (chests read again). */

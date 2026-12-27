@@ -1,6 +1,7 @@
 // Tests of store_items: the walk home, the deposits into the home's chests, and the container it places when none has room (plan 2026-12-11-l6-storage-stock Task 2).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
 import { stepSchema } from "../actions.ts";
 import { planTemplate } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
@@ -501,15 +502,17 @@ async function storeLet(runtime: FakeRuntime, chestBoard: ChestBoard, extra: Par
   return { result, room };
 }
 
-const deposits = (runtime: FakeRuntime) => calls(runtime, "use_container").map((call) => [call.x, call.z, (call.items as { count: number }[]).map(({ count }) => count)]);
+const deposits = (runtime: FakeRuntime) => calls(runtime, "use_container").filter((call) => call.operation === "deposit").map((call) => [call.x, call.z, (call.items as { count: number }[]).map(({ count }) => count)]);
 
 test("store_items puts what a yes allows in the owner's chest first, the rest at home", async () => {
   const runtime = homeRuntime([COBBLE(8)]);
   const board = letIn([{ item: "cobblestone", count: 3 }]);
   granted(runtime, { cobblestone: 3 });
   const { result, room } = await storeLet(runtime, board);
-  assert.deepEqual(tools(runtime), ["use_container", "navigate", "use_container"]);
+  assert.deepEqual(tools(runtime), ["use_container", "use_container", "navigate", "use_container"]);
+  assert.deepEqual(calls(runtime, "use_container").map((call) => call.operation), ["inspect", "deposit", "deposit"]);
   assert.deepEqual(deposits(runtime), [[10, 10, [3]], [-1, -1, [5]]]);
+  assert.ok(runtime.queries.some((sql) => sql.includes("chest_grants") && sql.includes("operation = 'put'")), "the put rows are read, not the take rows");
   assert.equal(result.status, "done");
   assert.match(detailOf(result), /^put 3 cobblestone in "Theo"'s chest at x=10 y=64 z=10; stored 5 cobblestone in your home chest at x=-1 y=64 z=-1; /u);
   assert.deepEqual(room, [true]);
@@ -524,7 +527,7 @@ test("store_items with all allowed by a yes walks nowhere else, and the next one
   granted(runtime, { cobblestone: 3 });
   const board = letIn([{ item: "cobblestone", count: 3 }]);
   const { result } = await storeLet(runtime, board);
-  assert.deepEqual(tools(runtime), ["use_container"]);
+  assert.deepEqual(tools(runtime), ["use_container", "use_container"]);
   assert.equal(result.status, "done");
   assert.match(detailOf(result), /^put 3 cobblestone in "Theo"'s chest at x=10 y=64 z=10; the inventory has room again: /u);
   // The next action from there: what is carried afterwards is stored at home, though a grant row were still read.
@@ -551,27 +554,70 @@ test("store_items with a yes and no home puts what the yes allows and says why t
   const { result } = await storeLet(runtime, letIn([{ item: "cobblestone", count: 3 }]), { home: () => null });
   assert.equal(result.status, "failed");
   assert.equal(detailOf(result), 'you have no home: build your own house or set_home first (drop_item buries instead); put 3 cobblestone in "Theo"\'s chest at x=10 y=64 z=10 first');
-  assert.deepEqual(tools(runtime), ["use_container"]);
+  assert.deepEqual(tools(runtime), ["use_container", "use_container"]);
 });
 
 test("a refused put in the owner's chest is said and the items are stored at home", async () => {
   const runtime = homeRuntime([COBBLE(8)]);
   granted(runtime, { cobblestone: 3 });
-  failInTurn(runtime, "use_container", ["[CONTAINER_NOT_GRANTED] not yours"]);
+  const refusal = useContainerOutcomes.notYoursToPut("chest", THEIRS, "Theo");
+  // The walk to it arrives; the deposit is refused.
+  runtime.succeedNext.use_container = { result: {}, effect: () => { runtime.failNext.use_container = { error: refusal }; } };
   const { result } = await storeLet(runtime, letIn([{ item: "cobblestone", count: 3 }]));
   assert.deepEqual(deposits(runtime), [[10, 10, [3]], [-1, -1, [8]]]);
   assert.equal(result.status, "done");
-  assert.match(detailOf(result), /; could not put into "Theo"'s chest at x=10 y=64 z=10: \[CONTAINER_NOT_GRANTED\] not yours/u);
+  assert.ok(detailOf(result).includes(`; could not put into "Theo"'s chest at x=10 y=64 z=10: ${refusal}`), detailOf(result));
+});
+
+test("blocks spent on the walk to the owner's chest are not counted as put into it", async () => {
+  const lost = homeRuntime([COBBLE(8)]);
+  granted(lost, { cobblestone: 8 });
+  const board = letIn([{ item: "cobblestone", count: 8 }]);
+  // `use_container` walks to its chest itself: here the walk bridges with 4 blocks and never gets there.
+  failInTurn(lost, "use_container", ["[CONTAINER_UNREACHABLE] no way"], "failed", () => lost.addItem("cobblestone", -4));
+  const { result } = await storeLet(lost, board);
+  assert.deepEqual(board.loansTo("Ayla").flatMap((loan) => [...loan.taken]), []);
+  assert.deepEqual(deposits(lost), [[-1, -1, [4]]]);
+  assert.match(detailOf(result), /^stored 4 cobblestone in your home chest .*; could not put into "Theo"'s chest at x=10 y=64 z=10: \[CONTAINER_UNREACHABLE\] no way/u);
+  // A walk that arrives puts and counts only what the deposit moved.
+  const arrived = homeRuntime([COBBLE(8)]);
+  granted(arrived, { cobblestone: 8 });
+  const lent = letIn([{ item: "cobblestone", count: 8 }]);
+  arrived.succeedNext.use_container = { result: {}, effect: () => arrived.addItem("cobblestone", -4) };
+  const after = await storeLet(arrived, lent);
+  assert.deepEqual(lent.loansTo("Ayla").flatMap((loan) => [...loan.taken]), [["cobblestone", 4]]);
+  assert.match(detailOf(after.result), /^put 4 cobblestone in "Theo"'s chest/u);
+});
+
+test("store_items puts into the owner's nearest chests first, into none past the fetch range, and reaches six at most", async () => {
+  const runtime = homeRuntime([COBBLE(64)]);
+  granted(runtime, { cobblestone: 64 });
+  // No chest is reached: each attempt is one `use_container`.
+  failInTurn(runtime, "use_container", Array.from({ length: 6 }, () => "[CONTAINER_UNREACHABLE] no way"));
+  const places = [5000, 70, 10, 20, 30, 40, 50, 60].map((x) => ({ ...THEIRS, x }));
+  await storeLet(runtime, letIn([{ item: "cobblestone", count: 64 }], places));
+  assert.deepEqual(calls(runtime, "use_container").map((call) => call.x), [10, 20, 30, 40, 50, 60, -1]);
+  const far = homeRuntime([COBBLE(64)]);
+  granted(far, { cobblestone: 64 });
+  const only = await storeLet(far, letIn([{ item: "cobblestone", count: 64 }], [{ ...THEIRS, x: 5000 }]));
+  assert.deepEqual(calls(far, "use_container").map((call) => call.x), [-1]);
+  assert.match(detailOf(only.result), /; "Theo"'s chest at x=5000 y=64 z=10 is more than 1024 blocks off: not put there/u);
 });
 
 test("an abort or a reflex during the put in the owner's chest ends the step: nothing more is sent", async () => {
   const controller = new AbortController();
   const stopped = homeRuntime([COBBLE(8)]);
   granted(stopped, { cobblestone: 3 });
-  stopped.succeedEffects.use_container = () => controller.abort();
+  stopped.succeedNext.use_container = { result: {}, effect: () => controller.abort() };
   const cut = await storeLet(stopped, letIn([{ item: "cobblestone", count: 3 }]), { signal: controller.signal });
   assert.equal(cut.result.status, "stopped");
   assert.deepEqual(tools(stopped), ["use_container"]);
+  const later = new AbortController();
+  const mid = homeRuntime([COBBLE(8)]);
+  granted(mid, { cobblestone: 3 });
+  mid.succeedEffects.use_container = (input) => { if (input.operation === "deposit") later.abort(); };
+  assert.equal((await storeLet(mid, letIn([{ item: "cobblestone", count: 3 }]), { signal: later.signal })).result.status, "stopped");
+  assert.deepEqual(tools(mid), ["use_container", "use_container"]);
   const reflex = homeRuntime([COBBLE(8)]);
   granted(reflex, { cobblestone: 3 });
   reflex.failNext.use_container = { error: "[ACTION_CANCELLED] the reflex", status: "cancelled" };
@@ -599,6 +645,9 @@ test("foundRoom says false when things are left for lack of room, true when all 
   const walk = homeRuntime([COBBLE(64)]);
   walk.failNext.navigate = { error: "[NAVIGATION_STOPPED] no path" };
   assert.deepEqual((await storeLet(walk, letIn([], []))).room, []);
+  const unreached = homeRuntime([COBBLE(64)]);
+  unreached.failNext.use_container = { error: "[CONTAINER_UNREACHABLE] no way" };
+  assert.deepEqual((await storeLet(unreached, letIn([], []))).room, [], "a chest with room is still listed");
 });
 
 async function storeShared(bot: ReturnType<typeof shared>, items: unknown[], extra: Partial<SkillContext> = {}): Promise<SkillResult> {
@@ -608,6 +657,14 @@ async function storeShared(bot: ReturnType<typeof shared>, items: unknown[], ext
 }
 
 const storedIn = (bot: ReturnType<typeof shared>) => bot.ayla.built.filter((event) => event.event === "stored_warehouse");
+
+test("a store to the warehouse puts what a yes allows in the owner's chest first, the rest there, with no home too", async () => {
+  const bot = shared([COBBLE(64)]);
+  granted(bot.runtime, { cobblestone: 3 });
+  const result = await storeShared(bot, [{ item: "cobblestone" }], { chestBoard: letIn([{ item: "cobblestone", count: 3 }]), home: () => null });
+  assert.deepEqual(deposits(bot.runtime), [[10, 10, [3]], [1, 14, [61]]]);
+  assert.match(detailOf(result), /^put 3 cobblestone in "Theo"'s chest at x=10 y=64 z=10; stored 61 cobblestone in the shared warehouse chest at x=1 y=64 z=14/u);
+});
 
 test("to \"home\" sends what a step with no \"to\" sends", async () => {
   const plain = homeRuntime([COBBLE(64)]);
@@ -705,8 +762,10 @@ test("a chest gone from the warehouse is reported and the next one takes the ite
 test("with no spot left in the warehouse the refusal says so and never keeps noFreeCell for the home", async () => {
   const bot = shared([COBBLE(64), CHEST_STACK], []);
   for (let x = -6; x <= 6; x += 1) for (let z = 11; z <= 23; z += 1) bot.runtime.world.set(`${x},64,${z}`, "white_bed");
-  const result = await storeShared(bot, [{ item: "cobblestone" }]);
+  const room: boolean[] = [];
+  const result = await storeShared(bot, [{ item: "cobblestone" }], { foundRoom: (found) => void room.push(found) });
   assert.equal(result.status, "failed");
+  assert.deepEqual(room, [false], "no free cell is no room");
   assert.match(detailOf(result), /^no free cell in the shared warehouse to put the chest on: clear a floor cell there, or store at home \(leave "to" out\)/u);
   assert.equal("noFreeCell" in result, false);
   assert.deepEqual(tools(bot.runtime), ["navigate"]);
