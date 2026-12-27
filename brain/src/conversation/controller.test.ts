@@ -284,6 +284,22 @@ test("the fallback gist is never empty", async () => {
   assert.equal((await gistOf(["x".repeat(300)], "Theo"))?.length, 124, "the line cut to 100 characters, quoted: 22 + 1 + 100 + 1");
 });
 
+test("a sum-up of 400 characters is stored as 300", async () => {
+  const t = setup();
+  t.chat.reply({ gist: "g".repeat(400) });
+  t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+  t.controller.end("silence");
+  await t.controller.finished();
+  assert.equal(t.memories[0]?.talk.gist, "g".repeat(300));
+});
+
+test("an opening topic of 90 characters is stored as 80, and a cut on an emoji leaves it whole", async () => {
+  const t = setup();
+  t.chat.reply({ ...OPEN, topic: `${"a".repeat(79)}😀${"b".repeat(10)}` });
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal), true);
+  assert.equal(t.controller.current?.topic, `${"a".repeat(79)}😀`);
+});
+
 test("an empty gist from the model uses the fallback", async () => {
   const t = setup();
   t.chat.reply({ gist: "" });

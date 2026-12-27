@@ -1,6 +1,7 @@
 // The relationship record's rules: facts counted from ended trades, what a partner said, the note form and its migration, and the journaled write of a scoring change.
 import { z } from "zod";
 import type { RelationBook } from "./book.ts";
+import { cutText } from "../said-text.ts";
 import { sideText } from "./items.ts";
 import { band, drifted, newScoredRows } from "./score.ts";
 import { type HeldWindow, heldPayment, isOpen } from "./trade.ts";
@@ -68,10 +69,14 @@ export function withEndedTrade(r: Relation, trade: Trade, held?: HeldWindow): Re
   return replaceTrade({ ...r, facts }, trade, held);
 }
 
+/** The newest eight of one side; each item cut to 40 characters, so a stored record stays under the note limits. */
+const SAID_KEPT = 8;
+const SAID_ITEM_MAX = 40;
+
 function mergeSaid(old: readonly SaidItem[], said: readonly (ItemCount | string)[], now: number): SaidItem[] {
-  const fresh = said.map((s): SaidItem => (typeof s === "string" ? { item: s, count: null, at: now } : { item: s.item, count: s.count, at: now }));
+  const fresh = said.map((s): SaidItem => (typeof s === "string" ? { item: cutText(s, SAID_ITEM_MAX), count: null, at: now } : { item: cutText(s.item, SAID_ITEM_MAX), count: s.count, at: now }));
   const names = new Set(fresh.map((s) => s.item));
-  return [...old.filter((s) => !names.has(s.item)), ...fresh];
+  return [...old.filter((s) => !names.has(s.item)), ...fresh].slice(-SAID_KEPT);
 }
 
 /** Merges what the partner said it has and needs by item, newest first-hand word wins. */

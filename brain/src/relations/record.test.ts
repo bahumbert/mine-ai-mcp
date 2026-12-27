@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { memoryNote } from "../memory.ts";
 import { testScoring } from "../testing.ts";
 import { openRequest } from "./requests.ts";
 import { withHit, withScoreEvent } from "./score.ts";
@@ -98,6 +99,44 @@ test("only open trades and the last 3 ended ones are kept", () => {
   assert.equal(r.facts.giftsGiven, 4, "facts survive the trimmed history");
   const replaced = withTrade(r, { ...r.trades.find((t) => t.state === "agreed")!, state: "i_gave" });
   assert.equal(replaced.trades.length, 4);
+});
+
+test("what a partner said is kept as the newest eight a side, each item cut to 40 characters", () => {
+  const items = Array.from({ length: 30 }, (_, i) => (i === 29 ? "y".repeat(300) : `item${i}`));
+  const r = withSaid(fresh(), items, items, t0);
+  const kept = [...items.slice(22, 29), "y".repeat(40)];
+  assert.deepEqual(r.saidHas.map((s) => s.item), kept);
+  assert.deepEqual(r.saidNeeds.map((s) => s.item), kept);
+  const first = Array.from({ length: 8 }, (_, i) => `a${i}`);
+  const later = withSaid(withSaid(fresh(), first, [], t0), ["b0", "b1"], [], t0 + MIN);
+  assert.deepEqual(later.saidHas.map((s) => s.item), [...first.slice(2), "b0", "b1"], "the oldest go first, across talks");
+  assert.equal(withSaid(fresh(), [{ item: "z".repeat(41), count: 1 }], [], t0).saidHas[0]!.item, "z".repeat(40), "a stored item is cut in the object form too");
+});
+
+test("the largest record the writers make fits a relation note: under 4,000 characters of note and 20,000 of context", () => {
+  const ledger = Array.from({ length: 30 }, (_, i) => ({ kind: "nudge" as const, delta: 1, why: "w".repeat(200), at: t0 + i }));
+  let r: Relation = { ...fresh(), ledger };
+  for (let i = 0; i < 3; i += 1) r = openRequest(r, "q".repeat(200), t0, true, { line: "l".repeat(514) });
+  const many = Array.from({ length: 30 }, (_, i) => `${i}`.padEnd(300, "h"));
+  r = withSaid(r, many, many, t0);
+  for (let i = 0; i < 4; i += 1) r = withTrade(r, deal("me", { now: t0 + i }));
+  const note = memoryNote({ kind: "relation", relation: r }, scoring);
+  assert.ok(note.note.length < 4000, `note is ${note.note.length} characters`);
+  assert.ok(note.context.length < 20000, `context is ${note.context.length} characters`);
+});
+
+test("a record with a swap, three broken trades and three gifts, four long ids a side, still fits a relation note", () => {
+  const items = ["waxed_weathered_cut_copper_stairs", "waxed_oxidized_cut_copper_stairs", "waxed_exposed_cut_copper_stairs", "polished_blackstone_brick_stairs"].map((item) => ({ item, count: 64 }));
+  const partner = "Theo_the_long_nm";
+  const trade = (i: number, give: ItemCount[]) => agreeTrade(null, { self: "Ayla", partner, give, get: items, first: "them", now: t0 + i });
+  const ledger = Array.from({ length: 10 }, (_, i) => ({ kind: "nudge" as const, delta: 1, why: "w".repeat(200), at: t0 + i }));
+  const said = Array.from({ length: 8 }, (_, i) => `${i}`.padEnd(40, "h"));
+  let r: Relation = withSaid({ ...newRelation(partner, t0, 0), ledger }, said, said, t0);
+  r = withTrade(r, trade(0, items));
+  for (let i = 0; i < 3; i += 1) r = withEndedTrade(r, { ...trade(100 + i, items), state: "broken", brokenBy: "them", gaveAt: t0 + 100, endedAt: t0 + 200 + i, note: "did not pay within 10 minutes" });
+  for (let i = 0; i < 3; i += 1) r = withTrade(r, trade(300 + i, []));
+  const note = memoryNote({ kind: "relation", relation: r }, scoring);
+  assert.ok(note.note.length <= 4000, `note is ${note.note.length} characters`);
 });
 
 test("withSaid merges by item, newest wins, and old entries are forgotten", () => {

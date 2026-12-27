@@ -1,5 +1,6 @@
 /** One character's conversation controller: the gates for opening a talk, its record and how it ends (spec 2026-10-18-conversations-design). */
 import { namesWord } from "../llm-mind.ts";
+import { cutText } from "../said-text.ts";
 import type { ChatLine, ConversationFacts, Nearby, OpeningDecision, OpeningInput } from "../mind.ts";
 import { placedLine, withoutAnyPlaceSaid } from "../relations/places.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -354,7 +355,7 @@ export class ConversationController {
     if (!o.slot.take()) return this.refuse(to.join(", "), "conversation limit");
     const waitUntil = calling ? now + CALL_WAIT_MS : undefined;
     const c = openConversation({
-      self: this.deps.self, opener: this.deps.self, kind, members: to, topic: decision.topic, planned: decision.length, whisper: false, now, wallNow,
+      self: this.deps.self, opener: this.deps.self, kind, members: to, topic: cutText(decision.topic, 80), planned: decision.length, whisper: false, now, wallNow,
       ...(waitUntil !== undefined && { waitUntil }),
     });
     this.begin(c, o.slot);
@@ -512,7 +513,7 @@ export class ConversationController {
     const { relations } = this.deps;
     const input = { persona: this.deps.persona, others, topic: c.topic, lines, ...(relations !== undefined && { relations: relations.blocksFor(others) }) };
     const task = sumUp(this.deps.mind, input, [signal, this.deps.shutdown]).then(({ gist, partners }) => {
-      finish(gist === "" ? fallback : gist);
+      finish(cutText(gist === "" ? fallback : gist, 300));
       if (partners.length > 0) relations?.ended(partners);
     }, () => finish(fallback));
     const tracked = task.finally(() => this.pending.delete(tracked));
