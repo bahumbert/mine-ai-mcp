@@ -1,26 +1,142 @@
-// The owner's side of the chest board's asks: what is left of a loan in its chat call, and the reports of its chests it
-// writes (plan 2026-12-23-collab-s2a-chests Task 11b). The asker's side runs through `agent-relations.test.ts`.
+// The owner's side of the chest board's asks: what is left of a loan in its chat call, the ask it is told it may not lend for
+// (plan 2026-12-26-collab-share-and-lend Task 5b) and the reports of its chests it writes (plan 2026-12-23-collab-s2a-chests
+// Task 11b). The asker's side runs through `agent-relations.test.ts`.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FakeRuntime } from "../testing.ts";
+import { FakeRuntime, untrustingPersona } from "../testing.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
-import { ChestAsks } from "./chest-asks.ts";
-import { ChestBoard, type ChestReport } from "./chest-board.ts";
+import { ChestAsks, type ChestAsksDeps } from "./chest-asks.ts";
+import { ChestBoard, type ChestReport, type LendNo } from "./chest-board.ts";
+import { LendShares, type LendSharesDeps } from "./lend-share.ts";
+import { chestLines } from "./prompts.ts";
 
 const THREE_BREAD = [{ item: "bread", count: 3 }];
 
 /** Theo's side of a chest board where Ayla may ask him: what his chat call is told, and what he writes of his chests. */
-function ownerOf() {
+function ownerOf(extra: (board: ChestBoard, now: () => number) => Partial<ChestAsksDeps> = () => ({})) {
   const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
   chestBoard.join("Ayla");
   chestBoard.join("Theo");
   const runtime = new FakeRuntime();
   const logs: string[] = [];
   const time = { at: 1_000_000 };
-  const chests = new ChestAsks({ self: "Theo", board: chestBoard, runtime, grantMinutes: 10, now: () => time.at, isOnline: () => true, score: async () => {}, log: (line) => logs.push(line) });
+  const now = () => time.at;
+  const chests = new ChestAsks({ self: "Theo", board: chestBoard, runtime, grantMinutes: 10, strangerMinutes: 30, now, isOnline: () => true, score: async () => {}, log: (line) => logs.push(line), ...extra(chestBoard, now) });
   const lentOpen = async () => (await chests.shown("Ayla", runtime.snapshot)).facts?.lentOpen?.list;
   return { chestBoard, runtime, logs, time, chests, lentOpen };
 }
+
+/**
+ * Theo, who rates Ayla `rates.score` (a test may move it), with `held` bread in the one chest he knows. `ask` posts her ask
+ * for 3 bread and shows it to his chat call. `free`: what no deal of his keeps of each item.
+ */
+function lendingTheo(score: number, held: number, { member = false, free, friendTake }: { readonly member?: boolean; readonly free?: number; readonly friendTake?: number } = {}) {
+  const rates = { score };
+  const { settings } = untrustingPersona();
+  const { score: scoring } = settings.relations;
+  const take = friendTake === undefined ? scoring.take : { ...scoring.take, atFriend: friendTake, atTop: friendTake };
+  const persona: LendSharesDeps["persona"] = { ...untrustingPersona(), username: "Theo", settings: { ...settings, relations: { ...settings.relations, score: { ...scoring, take } } } };
+  const h = ownerOf((board, now) => ({
+    shares: new LendShares({ persona, board, now, rating: () => rates.score, memberOf: () => member, tally: () => null }),
+    ...(free !== undefined && { freeOf: () => () => ({ free }) }),
+  }));
+  h.runtime.containers = held > 0 ? [breadChest(5, held)] : [];
+  const ask = () => {
+    h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+    return h.chests.shown("Ayla", h.runtime.snapshot);
+  };
+  const answer = () => h.chestBoard.ask("Theo", "Ayla")?.answer;
+  return { ...h, rates, ask, answer };
+}
+
+const OUTSIDER_LINE = `"Ayla" asks for 3 bread from your chests. They are no member of your village and not your friend: you do not lend to them. You may offer them a trade.`;
+const BARRED_LINES: Record<LendNo, string> = {
+  stranger: OUTSIDER_LINE,
+  limit: `"Ayla" asks for 3 bread from your chests. You may not lend them more of it for now.`,
+  "none-known": `"Ayla" asks for 3 bread from your chests. You know of none of it in your chests, so you have none to lend them.`,
+  "none-free": `"Ayla" asks for 3 bread from your chests. Your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it.`,
+};
+
+test("an ask my share lends nothing of is barred: the chat call is told why and is offered no yes", async () => {
+  const rows: readonly { readonly score: number; readonly held: number; readonly free?: number; readonly friendTake?: number; readonly why: LendNo }[] = [
+    { score: 0, held: 10, why: "stranger" },
+    { score: 59, held: 10, why: "stranger" },
+    // A share of 25 % of 3 bread is none.
+    { score: 60, held: 3, why: "limit" },
+    // A friend whose share the settings put at nothing is a friend all the same.
+    { score: 60, held: 10, friendTake: 0, why: "limit" },
+    { score: 60, held: 10, free: 0, why: "none-free" },
+    { score: 0, held: 0, why: "none-known" },
+    { score: 60, held: 0, why: "none-known" },
+  ];
+  for (const { score, held, free, friendTake, why } of rows) {
+    const h = lendingTheo(score, held, { ...(free !== undefined && { free }), ...(friendTake !== undefined && { friendTake }) });
+    const shown = await h.ask();
+    assert.deepEqual(shown.facts, { barred: { list: THREE_BREAD, why } }, `${score} ${held} ${why}`);
+    assert.equal(shown.ask, h.chestBoard.ask("Theo", "Ayla"), why);
+    assert.equal(chestLines("Ayla", shown.facts), BARRED_LINES[why]);
+  }
+});
+
+test("an ask a share lends some of, or a member's where no chest is known, is not barred: the call is asked", async () => {
+  for (const { score, held, member } of [{ score: 60, held: 10, member: false }, { score: 0, held: 0, member: true }]) {
+    const h = lendingTheo(score, held, { member });
+    const facts = (await h.ask()).facts;
+    assert.deepEqual([facts?.barred, facts?.asked?.list], [undefined, THREE_BREAD], `${score} ${held} ${member}`);
+    h.chests.answerBarred("Ayla", h.chestBoard.ask("Theo", "Ayla"));
+    assert.equal(h.answer(), null, "nothing is answered by code");
+  }
+});
+
+test("a barred ask is answered no by code, with its why, once the chat call that was told so is made, and never yes", async () => {
+  const h = lendingTheo(0, 10);
+  const shown = await h.ask();
+  h.chests.answerBarred("Ayla", shown.ask);
+  assert.equal(h.answer(), null, "no call was made yet");
+  h.chests.heard(shown.ask);
+  h.chests.answerBarred("Ayla", shown.ask);
+  assert.deepEqual(h.answer(), { lend: "no", why: "stranger" });
+  assert.deepEqual(h.logs, ["answered Ayla's chest ask: no (stranger)"]);
+
+  const again = await h.ask();
+  h.chests.answer("Ayla", "yes", again.ask, h.runtime.snapshot);
+  assert.deepEqual([h.answer(), h.chestBoard.loansTo("Ayla")], [{ lend: "no", why: "stranger" }, []]);
+});
+
+test("an ask no longer barred when it is shown again, or replaced since, gets no code answer", async () => {
+  const friendNow = lendingTheo(0, 10);
+  const first = await friendNow.ask();
+  friendNow.chests.heard(first.ask);
+  friendNow.rates.score = 60;
+  await friendNow.chests.shown("Ayla", friendNow.runtime.snapshot);
+  friendNow.chests.answerBarred("Ayla", first.ask);
+  assert.equal(friendNow.answer(), null);
+
+  const replaced = lendingTheo(0, 10);
+  const old = await replaced.ask();
+  replaced.chests.heard(old.ask);
+  replaced.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread!", postedAt: replaced.time.at, dimension: "overworld" });
+  replaced.chests.answerBarred("Ayla", old.ask);
+  assert.equal(replaced.answer(), null);
+});
+
+test("the asker scores a barred ask refused once, and its ledger says why", async () => {
+  const rows: readonly (readonly [LendNo, string])[] = [
+    ["stranger", "they lend only to their village and friends"],
+    ["limit", "they may not lend more of it for now"],
+    ["none-known", "they know of none in their chests"],
+    ["none-free", "none of it is free any more: it is owed in a trade, lent or already taken"],
+  ];
+  for (const [why, because] of rows) {
+    const scores: string[] = [];
+    const h = ownerOf(() => ({ self: "Ayla", score: async (partner, kind, text) => { scores.push(`${kind} ${partner}: ${text}`); } }));
+    h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+    h.chestBoard.answer("Theo", "Ayla", { lend: "no", why }, h.time.at);
+    await h.chests.settle();
+    await h.chests.settle();
+    assert.deepEqual(scores, [`request_refused Theo: refused to lend you 3 bread: ${because}`], why);
+  }
+});
 
 test("the owner's open-grant line lists what is left of the loan, and there is none once it is all taken", async () => {
   const h = ownerOf();

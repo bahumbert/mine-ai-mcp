@@ -35,7 +35,7 @@ function nearBosHouse(t: TestContext, persona: { readonly goal?: string; readonl
   board.join("Bo");
   const tiers = agentFor(t, runtime, persona, talkOptions({ chestBoard: board, otherAgents: others("Bo") }));
   const sent = (requests: readonly (readonly { readonly content: string }[])[], index: number) => (requests[index] ?? []).map((turn) => turn.content).join("\n");
-  return { runtime, ...tiers, sent };
+  return { runtime, board, ...tiers, sent };
 }
 
 const GOAL = { goal: "live well", style: "medieval" };
@@ -51,6 +51,25 @@ test("a goal picked from the offer of a house gets the offer and the ask_chest l
   assert.match(work, new RegExp(`^- you lack [^\\n]*: ${OFFER}`, "mu"));
   assert.ok(work.includes(USAGE));
 });
+
+// Plan 2026-12-26-collab-share-and-lend Task 5b: after "you are a stranger" the offer says so and names no ask, for 30 minutes.
+for (const { minutesAgo, barred } of [{ minutesAgo: 29, barred: true }, { minutesAgo: 31, barred: false }]) {
+  test(`${minutesAgo} minutes after Bo lent her nothing as a stranger, the goal call and first work call ${barred ? "say Bo lends only to village and friends, with no ask_chest line" : "offer the ask again"}`, async (t) => {
+    const h = nearBosHouse(t, GOAL);
+    const askedAt = monotonicNow() - minutesAgo * 60_000;
+    h.board.post({ owner: "Bo", asker: "Ayla", items: [{ item: "oak_door", count: 1 }], say: "A door?", postedAt: askedAt, dimension: "overworld" });
+    h.board.answer("Bo", "Ayla", { lend: "no", why: "stranger" }, askedAt);
+    h.planner.reply({ objective: "Ask Bo for planks from their chest", for: "building" });
+    h.action.reply({ give_up: "enough" });
+    await until(() => h.action.requests.length >= 1, 5_000);
+    const said = `"Bo" lends only to their village and friends: you can trade with them`;
+    const goal = h.sent(h.planner.requests, 0);
+    const work = h.sent(h.action.requests, 0);
+    assert.equal(goal.includes(said), barred, goal);
+    assert.equal(work.includes(said), barred, work);
+    assert.equal(work.includes(USAGE), !barred, work);
+  });
+}
 
 test("a goal of asking for materials partly carried still gets the offer and the ask_chest line in its first work call", async (t) => {
   // No house: nothing is lacked for one by name (main's small homes), so the lack is the needs list's, 4 planks wanted.

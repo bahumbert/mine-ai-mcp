@@ -6,7 +6,7 @@ import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { ChatDecision, ChatInput, HomeRecord } from "../mind.ts";
-import { lendOnly } from "../relations/chest-asks.ts";
+import { barredOnly, lendOnly } from "../relations/chest-asks.ts";
 import { answerOnly } from "../village/answer-line.ts";
 import { helpOnly } from "../village/help.ts";
 import { voteOnly } from "../village/voter.ts";
@@ -1341,7 +1341,7 @@ for (const [lend, state] of [["yes", "lent"], ["no", "refused"]] as const) {
 async function theoLooksLate(chestBoard: ChestBoard) {
   const scores: string[] = [];
   const logs: string[] = [];
-  const theo = new ChestAsks({ self: "Theo", board: chestBoard, runtime: new FakeRuntime(), grantMinutes: 10, now: () => monotonicNow() + 2 * 60_000, isOnline: () => true, score: async (partner, kind) => { scores.push(`${kind} ${partner}`); }, log: (line) => logs.push(line) });
+  const theo = new ChestAsks({ self: "Theo", board: chestBoard, runtime: new FakeRuntime(), grantMinutes: 10, strangerMinutes: 30, now: () => monotonicNow() + 2 * 60_000, isOnline: () => true, score: async (partner, kind) => { scores.push(`${kind} ${partner}`); }, log: (line) => logs.push(line) });
   await theo.settle();
   await theo.settle();
   return { scores, logs };
@@ -2211,6 +2211,85 @@ test("an asker in authority is never rolled: its lend yes stands though the roll
   await clockUntil(clock, () => chestBoard.loansTo("Theo").length === 1);
   assert.equal(chat.requests.length, 1);
 }));
+
+// An owner who lends an asker nothing (plan 2026-12-26-collab-share-and-lend Task 5b): the chat call is told, and code records the no.
+
+/** Ayla, who rates Theo `score` and counts him no member, with his ask for 3 bread. */
+function aylaRating(scope: Parameters<typeof agentFor>[0], score: number) {
+  const { settings } = untrustingPersona();
+  const temperament = { ...settings.relations.temperament, defaultOpinion: score };
+  return chestOwner(scope, true, { settings: { ...settings, relations: { ...settings.relations, temperament } } });
+}
+
+const STRANGER_LINE = /"Theo" asks for 3 bread from your chests\. They are no member of your village and not your friend: you do not lend to them\. You may offer them a trade\./u;
+
+for (const score of [0, 59]) {
+  test(`an outsider rated ${score}: the chat call is offered no lend, the no is recorded by code, its order is dropped and its trade kept, and the asker reads why and ends its get_items`, onClock(async (clock, scope) => {
+    const { runtime, chestBoard, chat, action, events, agent } = aylaRating(scope, score);
+    const trade = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
+    chat.reply({ spoken_to: ["Ayla"], say: "I only lend to friends. Trade?", route: "act", request: "give Theo 3 bread", trade });
+    runtime.inbox.push(askWhisper);
+    await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
+    await clock.advance(5_000);
+    assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "no", why: "stranger" });
+    const [system, user] = chat.requests[0] ?? [];
+    assert.match(user?.content ?? "", STRANGER_LINE);
+    assert.doesNotMatch(`${system?.content}\n${user?.content}`, /"lend"/u);
+    assert.deepEqual([takenOrders(events), action.requests.length, chestBoard.loansTo("Theo")], [[], 0, []]);
+    assert.equal(agent["relations"]?.book.get("Theo")?.trades.length, 1, "the trade of the same line is kept");
+    const scores: string[] = [];
+    const theo = new ChestAsks({ self: "Theo", board: chestBoard, runtime: new FakeRuntime(), grantMinutes: 10, strangerMinutes: 30, now: () => monotonicNow(), isOnline: () => true, score: async (partner, kind) => { scores.push(`${kind} ${partner}`); }, log: () => undefined });
+    await theo.settle();
+    await theo.settle();
+    assert.deepEqual(scores, ["request_refused Ayla"]);
+    assert.deepEqual((await theo.lines(undefined)).states, [`"Ayla" lends from their chests only to their village and friends: you can trade with them for 3 bread`]);
+    // What the asker does next: with no loan its get_items ends.
+    const result = await clock.settle(runStep({ skill: "get_items", items: [{ item: "bread", count: 3 }] }, contextFor(new FakeRuntime(), { self: "Theo", chestBoard })), 60_000);
+    assert.ok(result.status === "done" || result.status === "failed", JSON.stringify(result));
+  }));
+}
+
+test("a barred ask whose line its speaker has spoken past is read again and answered once", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = aylaRating(scope, 0);
+  chat.reply(noAnswer, noAnswer);
+  const release = chat.hold();
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chat.requests.length === 1);
+  runtime.inbox.push({ ...askWhisper, message: "please?" });
+  // The poll empties the runtime's inbox as it takes the newer line.
+  await clockUntil(clock, () => runtime.inbox.length === 0);
+  release();
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
+  await clock.advance(5_000);
+  assert.equal(chat.requests.length, 2);
+  assert.equal(lines.filter((line) => line === "answered Theo's chest ask: no (stranger)").length, 1);
+}));
+
+test("a barred ask of a line left alone with no model call is not answered", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, mind, lines } = aylaRating(scope, 0);
+  let calls = 0;
+  mind.chat = async () => { calls += 1; return { route: "ignore", say: "", request: "", asked: false }; };
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => calls === 1 && lines.some((line) => line.startsWith('Theo: "could you help me out?" -> ignore')));
+  assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "waiting");
+}));
+
+test("a barred reply takes on no order: its act, later, request and errand go; its trade, words and asks stay", () => {
+  const logs: string[] = [];
+  const log = (line: string) => logs.push(line);
+  const trade = { action: "propose", give: [{ item: "bread", count: 3 }], get: [{ item: "oak_log", count: 5 }], first: "me" } as const;
+  const errand = { partner: "Vex", give: [{ item: "oak_log", count: 8 }], get: [{ item: "iron_ingot", count: 2 }], first: "them" } as const;
+  const words: ChatDecision = { say: "Let's trade.", route: "talk", request: "", trade, asksOf: ["Theo"], asksWhat: "logs" };
+  for (const route of ["act", "later"] as const) {
+    assert.deepEqual(barredOnly({ ...words, route, request: "give Theo 3 bread", errand }, true, "Theo", log), words, route);
+  }
+  assert.deepEqual(barredOnly({ ...words, route: "stop", request: "stop that" }, true, "Theo", log), { ...words, route: "stop" });
+  assert.equal(logs.length, 3);
+  assert.equal(barredOnly(words, true, "Theo", log), words);
+  const order: ChatDecision = { ...words, route: "act", request: "give Theo 3 bread" };
+  assert.equal(barredOnly(order, false, "Theo", log), order);
+  assert.equal(logs.length, 3);
+});
 
 test("a lend, help or village offer answer opens no request from its asks_of", () => {
   const reply: ChatDecision = { say: "No. Can you bring me iron?", route: "talk", request: "", asksOf: ["Theo"], asksWhat: "iron" };

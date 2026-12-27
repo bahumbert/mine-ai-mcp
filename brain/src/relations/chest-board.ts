@@ -23,6 +23,12 @@ export interface LentTaking extends Position {
   readonly at: string;
 }
 
+/**
+ * Why code gave a no: the asker is no member, friend or trusted name ("stranger"), its share allows none of what lies there
+ * ("limit"), the owner knows of none in its chests ("none-known"), or all of it is owed or lent ("none-free").
+ */
+export type LendNo = "stranger" | "limit" | "none-known" | "none-free";
+
 /** The owner's answer: yes lends the chest at the places it names, no refuses. */
 export type ChestAnswer = {
   readonly lend: "yes";
@@ -33,8 +39,8 @@ export type ChestAnswer = {
   readonly held?: readonly ItemCount[];
 } | {
   readonly lend: "no";
-  /** Set when the owner's yes came with nothing left to lend: what the asker is told. */
-  readonly why?: string;
+  /** Set when code gave the no, an ask it may not lend for or a yes with nothing left to lend. Absent: the owner's own no. */
+  readonly why?: LendNo;
 };
 
 /** An ask of `asker` to `owner` for items out of the owner's chest, with what the asker said to the owner. */
@@ -66,9 +72,6 @@ export interface ChestLoan {
   /** What the asker's takes gave of it, per item. */
   readonly taken: Map<string, number>;
 }
-
-/** What a refusal of `ask` adds for the asker: why the owner's yes lent nothing, when it was one. */
-export const refusalWhy = ({ answer }: ChestAsk): string => (answer?.lend === "no" && answer.why !== undefined ? `: ${answer.why}` : "");
 
 /** What `loan` has not given yet: the lent counts less what its takes gave; an item all taken is left out. */
 export function leftToTake({ items, taken }: ChestLoan): readonly ItemCount[] {

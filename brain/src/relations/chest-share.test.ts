@@ -129,12 +129,12 @@ test("with its whole share taken, a yes to a friend lends nothing and the no say
   h.chestsHold([bread(75)]);
   const again = await h.asks(bread(100));
 
-  assert.deepEqual(again.facts?.asked?.most, []);
+  assert.deepEqual(again.facts, { barred: { list: [bread(100)], why: "limit" } });
   again.yes();
 
   const given = h.answer();
   assert.equal(given?.lend, "no");
-  assert.equal(given?.lend === "no" && given.why, "you may not borrow it for now, offer them a trade for it");
+  assert.equal(given?.lend === "no" && given.why, "limit");
 });
 
 test("an order's take during a loan stays counted for its own window after the loan ends", async () => {
@@ -238,7 +238,7 @@ test("a share that gives nothing of what the chests hold lends nothing, and the 
   const ask = await h.asks(bread(3));
 
   const line = chestLines("Theo", ask.facts);
-  assert.match(line, /You may lend them none of it for now\./u);
+  assert.match(line, /You may not lend them more of it for now\./u);
   assert.doesNotMatch(line, /"lend": "yes"/u);
   ask.yes();
 

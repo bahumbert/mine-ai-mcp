@@ -144,6 +144,8 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
   if (castShownVote(host.help, answered.vote, seenVoteId, speaker, log)) await host.village?.atStatus(snapshot);
   if (answered.lend !== undefined) await answerChestAsk(host, speaker, answered.lend, chestAsk, snapshot);
+  // An ask the call was told it may not lend for has no "lend" field: its no is the code's.
+  host.relations?.chests?.answerBarred(speaker, chestAsk);
   return answered;
 }
 

@@ -5,7 +5,7 @@ import type { Persona } from "../persona.ts";
 import type { ChestBoard, ChestLoan } from "./chest-board.ts";
 import type { KeptStock } from "./handoff-run.ts";
 import type { LendLimit } from "./lent-stock.ts";
-import { orderShare } from "./score.ts";
+import { isFriend, orderShare } from "./score.ts";
 
 const MINUTE_MS = 60_000;
 
@@ -32,6 +32,12 @@ export class LendShares {
   shareOf(asker: string): number {
     const { persona, rating, memberOf } = this.deps;
     return isTrusted(persona, asker) ? 1 : orderShare(rating(asker), persona.settings.relations.score, memberOf(asker));
+  }
+
+  /** Whether `asker` is no trusted name, no member of my village and no friend of mine: it is lent nothing. */
+  outsider(asker: string): boolean {
+    const { persona, rating, memberOf } = this.deps;
+    return !isTrusted(persona, asker) && !memberOf(asker) && !isFriend(rating(asker), persona.settings.relations.score.bands);
   }
 
   /**

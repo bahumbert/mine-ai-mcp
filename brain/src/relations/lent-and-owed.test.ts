@@ -220,11 +220,10 @@ test("a yes with nothing left to lend is a no that says why, to the asker too", 
   first.yes();
   second.yes();
   assert.deepEqual(h.lent("Dirk"), []);
-  const why = "none of it is free any more: it is owed in a trade, lent or already taken";
-  assert.deepEqual(h.loans.ask("Ayla", "Dirk")?.answer, { lend: "no", why });
-  assert.ok(h.lines.some((line) => line.includes("answered Dirk's chest ask: no (none of it is free any more")), h.lines.join("\n"));
+  assert.deepEqual(h.loans.ask("Ayla", "Dirk")?.answer, { lend: "no", why: "none-free" });
+  assert.ok(h.lines.some((line) => line.includes("answered Dirk's chest ask: no (none-free)")), h.lines.join("\n"));
   await h.dirk.relations.chests!.settle();
-  assert.deepEqual(h.dirk.relations.book.get("Ayla")?.ledger.map((event) => event.why), [`refused to lend you 10 iron_ingot: ${why}`]);
+  assert.deepEqual(h.dirk.relations.book.get("Ayla")?.ledger.map((event) => event.why), ["refused to lend you 10 iron_ingot: none of it is free any more: it is owed in a trade, lent or already taken"]);
 });
 
 test("the loans of one chest together never hold more than it has: a chest its owner took from keeps no carried item back", async () => {

@@ -6,6 +6,7 @@ import { BodyStopped } from "../runtime-stopped.ts";
 import { FakeRuntime } from "../testing.ts";
 import { ChestAsks } from "./chest-asks.ts";
 import { ChestBoard, type ChestAnswer, type ChestPlace } from "./chest-board.ts";
+import { chestOfferText, offersAskChest } from "./chest-lines.ts";
 
 const NOW = 1_000_000;
 const WALL = Date.parse("2026-12-24T10:00:00.000Z");
@@ -26,7 +27,7 @@ function setup() {
   const away = new Set<string>();
   const logs: string[] = [];
   const chests = new ChestAsks({
-    self: "Theo", board, runtime, grantMinutes: 10, now: () => time.at, wallNow: () => WALL + (time.at - NOW),
+    self: "Theo", board, runtime, grantMinutes: 10, strangerMinutes: 30, now: () => time.at, wallNow: () => WALL + (time.at - NOW),
     isOnline: (name) => !away.has(name), score: async () => {}, log: (line) => logs.push(line),
   });
   /** Theo asks `owner`, who has read the ask when `heard`. */
@@ -48,7 +49,10 @@ test("each state of an ask says its own line: waiting, refused, no answer, its l
     ["never read", (h) => void (h.time.at += 2 * MINUTE_MS), [`"Ayla" had not read your ask for 3 bread in time`], false],
     ["waiting", () => {}, [`you asked "Ayla" for 3 bread: no answer yet`]],
     ["refused", (h) => void h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at), [`"Ayla" refused to lend you 3 bread`]],
-    ["refused with why", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "none of it is free any more" }, h.time.at), [`"Ayla" refused to lend you 3 bread: none of it is free any more`]],
+    ["nothing free", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "none-free" }, h.time.at), [`"Ayla" refused to lend you 3 bread: none of it is free any more: it is owed in a trade, lent or already taken`]],
+    ["a stranger", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "stranger" }, h.time.at), [`"Ayla" lends from their chests only to their village and friends: you can trade with them for 3 bread`]],
+    ["past the share", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "limit" }, h.time.at), [`"Ayla" may not lend more of 3 bread for now`]],
+    ["none known", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "none-known" }, h.time.at), [`you asked "Ayla" for 3 bread: they know of none in their chests`]],
     ["no answer", (h) => void (h.time.at += 2 * MINUTE_MS), [`"Ayla" did not answer your ask for 3 bread`]],
     ["a yes too late", (h) => {
       h.time.at += 2 * MINUTE_MS;
@@ -69,6 +73,39 @@ test("each state of an ask says its own line: waiting, refused, no answer, its l
     h.ask("Ayla", THREE_BREAD, read);
     happens(h);
     assert.deepEqual(await h.states(), lines, state);
+  }
+});
+
+/** Ayla's claimed house next to Theo. */
+const AYLAS_HOUSE = { owner: "Ayla", kind: "structure" as const, own: false, claimedAt: "2026-12-23T10:00:00.000Z", min: { x: 1, y: 63, z: -1 }, max: { x: 3, y: 66, z: 1 }, door: null };
+
+/** Theo's work lines and goal hint after `owner`'s no of `why` to his ask, `minutes` after it was made. */
+async function offerAfter(why: "stranger" | "limit" | "none-known" | "none-free", afterMs: number) {
+  const h = setup();
+  h.ask("Ayla");
+  h.board.answer("Ayla", "Theo", { lend: "no", why }, h.time.at);
+  h.time.at += afterMs;
+  const offer = h.chests.offer([AYLAS_HOUSE], h.runtime.snapshot, ["bread"]);
+  assert.ok(offer);
+  const lines = await h.chests.lines(offer);
+  return { lines, hint: chestOfferText(offer), asks: offersAskChest({ chestLines: lines }) };
+}
+
+test("after an owner lends me nothing as a stranger, their offer says they lend only to village and friends and offers no ask for 30 minutes", async () => {
+  const said = `"Ayla" lends only to their village and friends: you can trade with them`;
+  const early = await offerAfter("stranger", 5 * MINUTE_MS);
+  assert.deepEqual(early.lines, { states: [said, `"Ayla" lends from their chests only to their village and friends: you can trade with them for 3 bread`] });
+  assert.deepEqual([early.hint, early.asks], [said, false]);
+  const last = await offerAfter("stranger", 30 * MINUTE_MS - 1);
+  assert.deepEqual([last.lines, last.hint, last.asks], [{ states: [said] }, said, false]);
+  const after = await offerAfter("stranger", 30 * MINUTE_MS);
+  assert.deepEqual([after.lines.offer, after.asks], [OFFER, true]);
+});
+
+test("after any other no the offer still offers an ask, and says an owner who knew of none did not refuse", async () => {
+  for (const [why, note] of [["limit", "they refused"], ["none-free", "they refused"], ["none-known", "they knew of none"]] as const) {
+    const after = await offerAfter(why, 2 * MINUTE_MS);
+    assert.deepEqual([after.lines.offer, after.asks], [`${OFFER} (you asked 2 min ago: ${note})`, true], why);
   }
 });
 

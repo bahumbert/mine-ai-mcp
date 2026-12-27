@@ -93,7 +93,7 @@ export class AgentRelations {
     this.handoffs = new HandoffRunner({ trades: this.trades, persona, log, stockGiven: (...of) => void this.stockGiven(...of), ...(deps.board !== undefined && { board: deps.board }), ...(deps.clock !== undefined && { clock: deps.clock }) });
     this.recordOwnWhisper = deps.recordOwnWhisper;
     this.chests = deps.chestBoard === undefined ? null : new ChestAsks({
-      self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes,
+      self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes, strangerMinutes: persona.settings.safety.untrustedWindowMinutes,
       now: () => this.monotonicNow(), isOnline: deps.isOnline, log, lacks: deps.lacks,
       score: (partner, kind, why) => this.noteEvent(partner, kind, why),
       freeOf: (asker, snapshot, rows) => this.trades.freeOf(asker, snapshot, rows),
