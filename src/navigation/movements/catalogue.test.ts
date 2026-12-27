@@ -1367,3 +1367,62 @@ for (const [name, world, reads] of GUARDS) {
     assert.equal(generateFrom(world(), ORIGIN).some(reads), true, "no row offers the drop");
   });
 }
+
+/** Vine columns at the given x,z from y 63 to 66, over a floor at y 62. */
+function vineColumns(...columns: readonly (readonly [number, number])[]): MemoryWorld {
+  const world = flatWorld();
+  for (let x = -2; x <= 3; x += 1)
+    for (let z = -2; z <= 3; z += 1) for (let y = 62; y <= 68; y += 1) world.load({ x, y, z }, y === 62 ? SOLID : AIR);
+  for (const [x, z] of columns) for (let y = 63; y <= 66; y += 1) world.load({ x, y, z }, VINE);
+  return world;
+}
+
+const kindsTo = (world: MemoryWorld, from: Cell, x: number, y: number, z: number) =>
+  generateFrom(world, from).filter(to(x, y, z)).map((movement) => movement.step.kind);
+
+test("no sideways step, straight or diagonal, from one hanging cell to the next: the body would slide past it", () => {
+  const world = vineColumns([0, 0], [1, 0], [1, 1]);
+  for (const y of [64, 65, 67]) {
+    assert.deepEqual(kindsTo(world, { x: 0, y, z: 0 }, 1, y, 0), [], `straight at y ${y}`);
+    assert.deepEqual(kindsTo(world, { x: 0, y, z: 0 }, 1, y, 1), [], `diagonal at y ${y}`);
+  }
+});
+
+test("a sideways step with only one end hanging, a climb and a drop out of a column stay offered", () => {
+  const world = vineColumns([0, 0]);
+  world.load({ x: -1, y: 64, z: 0 }, SOLID);
+  assert.deepEqual(kindsTo(world, { x: -1, y: 65, z: 0 }, 0, 65, 0), ["walk"], "a floor into a vine");
+  assert.equal(kindsTo(world, { x: 0, y: 65, z: 0 }, -1, 65, 0).length, 1, "a vine onto a floor");
+  assert.deepEqual(kindsTo(world, { x: 0, y: 65, z: 0 }, 0, 66, 0), ["climb"]);
+  assert.deepEqual(kindsTo(world, { x: 0, y: 65, z: 0 }, 0, 64, 0), ["climb"]);
+  assert.deepEqual(kindsTo(world, { x: 0, y: 65, z: 0 }, 1, 63, 0), ["drop"], "off the vine to the floor two down");
+});
+
+/** A vine column standing on a floor at `floorY`, in a shaft of air, with a block over a body at y 63. */
+function cappedShaft(floorY: number): MemoryWorld {
+  const world = flatWorld();
+  for (let x = -1; x <= 1; x += 1)
+    for (let z = -1; z <= 1; z += 1) for (let y = 50; y <= 68; y += 1) world.load({ x, y, z }, AIR);
+  world.load({ x: 0, y: floorY, z: 0 }, SOLID);
+  for (let y = floorY + 1; y <= 64; y += 1) world.load({ x: 0, y, z: 0 }, VINE);
+  world.load({ x: 0, y: 65, z: 0 }, SOLID);
+  return world;
+}
+
+/** The climbs up from the shaft's body, each as the y of the blocks it breaks. */
+const cappedClimbs = (world: MemoryWorld) =>
+  generateFrom(world, ORIGIN).filter((movement) => movement.step.kind === "climb" && movement.step.to.y === 64)
+    .map((movement) => movement.step.operations.flatMap((operation) => (operation.kind === "break" ? [operation.position.y] : [])));
+
+test("a climb breaks no block over its column when the fall under it is deeper than the policy allows", () => {
+  // The default policy allows a fall of 3.
+  assert.deepEqual(cappedClimbs(cappedShaft(59)), [[65]], "3 deep");
+  assert.deepEqual(cappedClimbs(cappedShaft(58)), [], "4 deep");
+  const flooded = cappedShaft(54);
+  flooded.load({ x: 0, y: 61, z: 0 }, { stateId: 9, collisionShapes: [], traits: { empty: true, liquid: "water" } });
+  assert.deepEqual(cappedClimbs(flooded), [[65]], "water breaks the fall");
+  const capAtTheFeet = cappedShaft(54);
+  capAtTheFeet.load({ x: 0, y: 65, z: 0 }, AIR);
+  capAtTheFeet.load({ x: 0, y: 64, z: 0 }, SOLID);
+  assert.deepEqual(cappedClimbs(capAtTheFeet), [], "a block where the feet go");
+});

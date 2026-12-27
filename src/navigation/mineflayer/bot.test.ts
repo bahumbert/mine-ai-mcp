@@ -80,7 +80,7 @@ function surface(overrides: Partial<MineflayerBotSurface>): MineflayerBotSurface
     entities: {},
     inventory: { items: () => [] },
     setControlState: () => undefined,
-    holdWaterStance: () => () => undefined,
+    holdDigStance: () => () => undefined,
     waitForTicks: async () => undefined,
     lookAt: async () => undefined,
     equip: async () => undefined,
@@ -114,7 +114,7 @@ function edgeDig(options: FakeBotOptions = {}) {
     // The shared fake's dig models Mineflayer's prediction, not a server block-change packet.
     watchServerChange: undefined,
     lookAt: async () => {}, look: async () => {},
-    holdWaterStance: (_signal, control) => {
+    holdDigStance: (_signal, control) => {
       holds++;
       control("left", true);
       return () => { holds--; control("left", false); };
@@ -167,8 +167,8 @@ for (const preparation of ["equip", "hold", "landing", "look", "centring", "corn
     const loseSupport = () => run.world.setCell(new Vec3(0, 62, 0), "air");
     if (preparation === "equip") run.port.equip = async () => { loseSupport(); };
     if (preparation === "hold") {
-      const hold = run.port.holdWaterStance;
-      run.port.holdWaterStance = (...args) => { loseSupport(); return hold(...args); };
+      const hold = run.port.holdDigStance;
+      run.port.holdDigStance =(...args) => { loseSupport(); return hold(...args); };
     }
     if (preparation === "landing") run.port.landOnStanceFloor = async () => { loseSupport(); return true; };
     if (preparation === "look") run.port.lookAt = async () => { loseSupport(); };
@@ -569,7 +569,7 @@ test("a break planned from a water stance holds that floor and lands on it befor
     const stances: unknown[] = [];
     const bot = surface({
       entity: { position: { x: 2.7, y: -59.62, z: 0.5 }, onGround: false, isInWater: true, yaw: 0 },
-      holdWaterStance: (_signal, _setControl, held) => {
+      holdDigStance: (_signal, _setControl, held) => {
         stances.push(held);
         return () => undefined;
       },
@@ -1286,7 +1286,7 @@ test("the bot surface reports a dig to the observers of the raw bot the navigate
 test("a water stance held through the bot surface is counted on the raw bot the runtime asks (review 2026-10-19 #2)", () => {
   const { bot: raw } = createFakeBot();
   Object.assign(raw.entity, { isInWater: true });
-  const release = mineflayerBotSurface(raw).holdWaterStance(undefined, () => {});
+  const release = mineflayerBotSurface(raw).holdDigStance(undefined, () => {});
   assert.equal(waterStancesHeld(raw), 1, "runtime.steering asks with the raw bot");
   release();
   assert.equal(waterStancesHeld(raw), 0);

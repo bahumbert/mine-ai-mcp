@@ -1,11 +1,12 @@
 import { waterableLanding } from "../world/water-landing.js";
 import { admissible, fallDamage } from "../../world/fall-damage.js";
 import {
-  holdsCentredBody, isClimbable, isDry, isFalling, isHeadPassable, isLiquid, isPanelTop, isPassable, isSafeSupport,
+  hangsOnClimbable,holdsCentredBody, isClimbable, isDry, isFalling,isHeadPassable, isLiquid, isPanelTop, isPassable, isSafeSupport,
   isSolid, isStandableTop, isWater, standsFree, stopsCentredBody,
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";
-import { canOccupyWater } from "./water-admission.js";
+import { canOccupyWater, deepWaterLanding } from "./water-admission.js";
+import { cutsDeepColumn } from "./climb-admission.js";
 import { type CellRole, ExpansionCells, type FarmlandRefusals, FEET, HEAD, NO_CELL, policyPenalty, refusesFarmlandLanding } from "./expansion-cells.js";
 import { type GeneratedMovements, MovementCandidates } from "./movement-candidates.js";
 import { GAP_SPANS, panelInColumn } from "./gap-jump-spans.js";
@@ -427,6 +428,7 @@ function traverse(context: MovementGenerationContext, a: Approach, out: Movement
   // keeps the lateral entry a ladder shaft needs at mid-height. A climbable
   // standing on its own floor is unaffected; only its support is read here.
   const hangingEntry = isClimbable(a.below);
+  if (hangsOnClimbable(a.below, a.target) && hangsOnClimbable(context.support, context.feetCell)) return true;
   const kind = isWater(a.target)
     ? "swim"
     : canSprint(context) && !hangingEntry && sprintLookaheadClear(context, a.x, a.y, a.z, a.dx, a.dz)
@@ -588,26 +590,6 @@ function fallIntoDeepWater(context: MovementGenerationContext, a: Approach, star
 /** The longest fall into deep water that is planned: a little over the height of the world's open column. */
 export const MAXIMUM_WATER_LANDING_FALL = 320;
 
-/** Water blocks a column needs from the landing cell down for a fall of any height to end in it unharmed. */
-const WATER_LANDING_DEPTH = 2;
-
-/** Whether the landing cell and the ones under it hold enough water to break a fall; `sourceOnly` (a fall past the dry reach): source water only. */
-function deepWaterLanding(
-  context: MovementGenerationContext,
-  x: number,
-  landingY: number,
-  z: number,
-  { sourceOnly }: { sourceOnly: boolean },
-): boolean {
-  for (let depth = 0; depth < WATER_LANDING_DEPTH; depth += 1) {
-    const block = look(context, x, landingY - depth, z);
-    if (block.kind !== "loaded" || !isWater(block)) return false;
-    if (block.traits.liquidSource) continue;
-    if (sourceOnly || !canOccupyWater(context, x, landingY - depth, z)) return false;
-  }
-  return true;
-}
-
 /** The cell, or `NO_CELL` when it is one dig that would let lava in. */
 function unlessLava(context: MovementGenerationContext, cell: number, x: number, y: number, z: number): number {
   const cells = context.cells;
@@ -637,13 +619,8 @@ function descend(context: MovementGenerationContext, dx: number, dz: number, out
   const grid = context.cells;
   // The route may not open the cell under a tread it has already stood on.
   if (grid.cellDug(tread) && context.protectedFeet?.has(packKey(x, y + 1, z))) return;
-  if (asItStands(grid, tread) && asItStands(grid, destinationHead) && asItStands(grid, transitionHead)) return;
+  if (grid.cellAsItStands(tread) && grid.cellAsItStands(destinationHead) && grid.cellAsItStands(transitionHead)) return;
   out.open("drop", x, y, z).cell(tread).cell(destinationHead).cell(transitionHead).overshoot(dx, dz).offer();
-}
-
-/** Whether the cell is passed with nothing dug and nothing opened. */
-function asItStands(grid: ExpansionCells, cell: number): boolean {
-  return !grid.cellDug(cell) && !grid.cellOpens(cell);
 }
 
 /**
@@ -798,7 +775,7 @@ function climb(context: MovementGenerationContext, out: MovementCandidates): voi
         .cell(feet)
         .offer();
   }
-  if (!insideClimbable) return;
+  if (!insideClimbable || cutsDeepColumn(context)) return;
   const feet = prepareCell(x, y + 1, z, context);
   if (feet === NO_CELL) return;
   const head = prepareHeadCell(x, y + 2, z, context);

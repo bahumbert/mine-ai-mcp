@@ -68,6 +68,9 @@ import { watchWalk } from "./build-walk-watch.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
 import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal } from "./build-enclosure.js";
 
+import { liveBlockReader } from "../../mineflayer/world.js";
+import { hangsOnClimbable, isClimbable } from "../../world/block-geometry.js";
+
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { boundsOf, enclosesBot, feetOf, keyOf } from "./build-enclosure.js";
 export type { CellKeys } from "../../mineflayer/movement-policy.js";
@@ -177,6 +180,19 @@ export function carriedCounts(bot: Bot): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of bot.inventory.items()) counts.set(item.name, (counts.get(item.name) ?? 0) + item.count);
   return counts;
+}
+
+/**
+ * Whether a body hanging at `standing` is carried by the block at `target`: its own vine or ladder, or one above it in
+ * the same unbroken column, up to the block the column hangs from. Digging it would drop the body (run vg5).
+ */
+function carriesHangingBody(bot: Bot, target: BlockPosition, standing: Position3): boolean {
+  const x = Math.floor(standing.x), y = Math.floor(standing.y + 1e-6), z = Math.floor(standing.z);
+  if (target.x !== x || target.z !== z || target.y < y) return false;
+  const read = liveBlockReader(bot);
+  if (!hangsOnClimbable(read(x, y - 1, z), read(x, y, z))) return false;
+  for (let at = y; at < Math.max(target.y, y + 1); at += 1) if (!isClimbable(read(x, at, z))) return false;
+  return true;
 }
 
 /**
@@ -369,7 +385,7 @@ export class BuildTargeting {
     const kind = this.stateOf(cell).kind;
     // The server refuses a block placed into the body (live run 5: a door 0.02 into the bot's body, "still air").
     if (kind === "placeable") return !cellIntersectsPlayerBody(cell.position, standing);
-    return kind !== "diggable" || this.request.canSeeDig(cell.position, standing);
+    return kind !== "diggable" || (!carriesHangingBody(this.bot, cell.position, standing) && this.request.canSeeDig(cell.position, standing));
   }
 
   wrong(): readonly BuildCell[] {

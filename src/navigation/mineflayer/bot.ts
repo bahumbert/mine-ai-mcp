@@ -3,7 +3,8 @@ import { readNavigationPolicy } from "../../survival/state/navigation-policy.js"
 import { elapsedSince, monotonicNow } from "../../utils/monotonic-clock.js";
 import { waitForPhysicsTicks, waitForTicksOrCancel } from "../../utils/physics-ticks.js";
 import { SupportedPositionController } from "../execution/supported-position-controller.js";
-import { holdWaterPosition, landOnStanceFloor } from "../steering/hold-water-position.js";
+import { holdDigStance } from "../steering/hold-climbable-dig.js";
+import { landOnStanceFloor } from "../steering/hold-water-position.js";
 import { holdSwimDepth } from "../world/swimming.js";
 import { horizontalControlsToward } from "../steering/local-steering.js";
 /**
@@ -118,8 +119,7 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
     },
     worldAge: () => bot.time?.age ?? null,
     setControlState: (control, state) => bot.setControlState(control, state),
-    holdWaterStance: (signal, setControl, stance) =>
-      holdWaterPosition(bot, signal, setControl, stance && { stance, read: liveBlockReader(bot) }),
+    holdDigStance: (signal, setControl, stance) => holdDigStance(bot, signal, setControl, liveBlockReader(bot), stance),
     landOnStanceFloor: (stance, signal) => landOnStanceFloor(bot, { stance, read: liveBlockReader(bot) }, signal),
     bucketDrop: async (target, signal) => {
       const result = await saveWaterLanding(bot, { target, signal, permitted: () => readNavigationPolicy(bot).bucket_drops });
@@ -639,7 +639,7 @@ export class MineflayerBot implements NavigationBot {
     const yaw = this.bot.entity.yaw;
     const digStartedAt = monotonicNow();
     const inWater = this.bot.entity.isInWater;
-    const releaseStance = this.bot.holdWaterStance(
+    const releaseStance = this.bot.holdDigStance(
       signal,
       (control, active) => this.#control(control, active),
       operation.stance,

@@ -37,9 +37,9 @@ import { provenEndpoints } from "./endpoint-proof.js";
 import { PlanningStall } from "./planning-stall.js";
 import { searchFinishedEvent } from "./search-events.js";
 import { awaitLanding } from "./landing-wait.js";
+import { routeMayEndAt } from "../search/route-end.js";
 import {
-  blockKey,
-  blockLabel,
+  blockKey, blockLabel,
   blockPosition,
   samePosition,
   type BlockPosition,
@@ -892,7 +892,7 @@ export class NavigationRun {
     this.#farmland.standsAt(arrival);
     const revised = this.#resolveGoal(this.context.bot.observe(), arrival);
     if (revised.kind === "invalid") return "goal_revised";
-    if (revised.goal.isSatisfied(revised.node, this.context.world)) return "goal_satisfied";
+    if (routeMayEndAt(revised.goal, revised.node, this.context.world, step.from)) return "goal_satisfied";
     if (goalRevisesRoute(goal, revised.goal, plan, revised.node, this.context.world)) return "goal_revised";
     // Last: a goal that finished or revised the route settles it first, and a replanned route is judged at its own commit.
     const remaining = plan.steps.slice(plan.steps.indexOf(step) + 1);

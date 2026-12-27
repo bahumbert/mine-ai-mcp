@@ -30,6 +30,7 @@ import type { ClosestNodeEvidence, SearchLimitEvidence } from "../orchestration/
 import { type PartialRouteCheckpoint, type SearchLimits, type SearchEvidence, SearchRefusals } from "./search-result.js";
 import { lavaWatchCells, routeLavaDependencies } from "../world/lava-watch.js";
 import { blockKey, packKey, type NavigationObservation, type WorldView } from "../world/world.js";
+import { routeMayEndAt } from "./route-end.js";
 import { breakRemovesEdgeSupport } from "../world/body-support.js";
 import type { GenerationContext, MovementCatalogue, PlanningState } from "../movements/catalogue.js";
 import { digContextAt } from "./dig-context.js";
@@ -425,13 +426,8 @@ export class IncrementalSearch {
       this.#noteFarthest(current);
       expanded += 1;
       this.#noteClosest(current);
-      if (
-        store.finish[current] ||
-        this.#goal.isSatisfied(
-          store.state[current]!.node,
-          store.state[current]!.overlay.view(this.#context.world),
-        )
-      ) {
+      if (store.finish[current] || routeMayEndAt(this.#goal, store.state[current]!.node, store.state[current]!.overlay.view(this.#context.world),
+        store.parent[current] === NO_NODE ? null : store.feet(store.parent[current]!))) {
         return this.#finish(() => {
           const plan = buildPlan(this.#options, store, current, this.#visited, true);
           if (plan === null) return { kind: "stale", evidence: this.#evidence() };
@@ -638,10 +634,7 @@ export class IncrementalSearch {
       const node = store.add(key, arrival, cost, heuristic, cost + heuristic, depth, current, null);
       store.progress[node] = this.#goal.progress!(arrival.node);
       this.#arrivals.keep(node);
-      if (
-        this.#goal.isSatisfied(arrival.node, arrival.overlay.view(context.world)) &&
-        (this.#bestGoal === NO_NODE || cost < store.cost[this.#bestGoal]!)
-      ) {
+      if (routeMayEndAt(this.#goal, arrival.node, arrival.overlay.view(context.world), store.feet(current)) && (this.#bestGoal === NO_NODE || cost < store.cost[this.#bestGoal]!)) {
         this.#bestGoal = node;
       }
       this.#candidates.consider(node);

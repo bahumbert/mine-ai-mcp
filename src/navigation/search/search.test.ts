@@ -788,3 +788,36 @@ test("lava flowing into a cell beside a route cell invalidates the route, for a 
   const ledger = new ExpectedMutationLedger();
   assert.equal(ledger.classify(flow, done.plan.dependencies, monotonicNow(), done.plan.lavaDependencies), "invalidating");
 });
+
+/** A ledge (stone at 1,63,0) beside a vine column that hangs five over the floor, with open air around. */
+function vineBesideLedge(): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = -3; x <= 3; x += 1)
+    for (let z = -3; z <= 3; z += 1) for (let y = 50; y <= 70; y += 1) world.load({ x, y, z }, { stateId: y === 55 ? 1 : 0 });
+  for (let y = 61; y <= 66; y += 1) world.load({ x: 0, y, z: 0 }, { stateId: 7, collisionShapes: [], traits: { empty: true, climbable: true } });
+  world.load({ x: 1, y: 63, z: 0 }, { stateId: 1 });
+  return world;
+}
+
+/** The route from `start` to `goal` in the world, under the shipped catalogue and policy. */
+function climbRoute(world: MemoryWorld, start: { x: number; y: number; z: number }, goal: ActiveGoal) {
+  return new IncrementalSearch({ id: goal.revision, start: planningStart(start), goal, now: () => 0,
+    context: { world, policy: createMovementPolicy(), player: WELL_FED, catalogue: createMovementCatalogue() },
+  }).advance({ maximumExpansions: 5_000, maximumMilliseconds: Infinity });
+}
+
+test("a route does not end on the sideways step into a vine: a climb step follows and arrives", () => {
+  const column = goalOf("in-the-column", (node) => Math.abs(node.feet.x), (node) => node.feet.x === 0 && node.feet.z === 0);
+  const plan = expect(climbRoute(vineBesideLedge(), { x: 1, y: 64, z: 0 }, column), "complete").plan;
+  assert.deepEqual(plan.steps.map((step) => step.kind).slice(-2), ["walk", "climb"]);
+  assert.equal(plan.end.x, 0);
+});
+
+test("an exact goal in the middle of a ladder is still reached by climbing to it", () => {
+  const world = vineBesideLedge();
+  for (let y = 56; y <= 60; y += 1) world.load({ x: 0, y, z: 0 }, { stateId: 7, collisionShapes: [], traits: { empty: true, climbable: true } });
+  const plan = expect(climbRoute(world, { x: 0, y: 56, z: 0 }, destination({ x: 0, y: 63, z: 0 })), "complete").plan;
+  assert.deepEqual(plan.end, { x: 0, y: 63, z: 0 });
+  assert.equal(plan.steps.at(-1)!.kind, "climb");
+});
+

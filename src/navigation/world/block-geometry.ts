@@ -501,6 +501,19 @@ export function holdsCentredBody(support: BlockObservation, laid: BlockObservati
   return isSafeSupport(support) && !isPanelTop(support, laid);
 }
 
+/** Whether a floor, and not only a climbable, holds a centred body in the cell `feet` over `support`: a carpet laid there included. */
+export function floorHolds(support: BlockObservation, feet: BlockObservation): boolean {
+  return laidFloorHolds(feet) || (!isClimbable(support) && holdsCentredBody(support, feet));
+}
+
+/**
+ * Whether a centred body in the cell `feet` over `support` is carried by a ladder or vine alone: it slides down unless it
+ * holds `jump` or `sneak`, and a sideways step from such a cell to the next never arrives (run vg5, 2026-12-27).
+ */
+export function hangsOnClimbable(support: BlockObservation, feet: BlockObservation): boolean {
+  return (isClimbable(support) || isClimbable(feet)) && !isWater(feet) && !floorHolds(support, feet);
+}
+
 /**
  * Whether a body falling through this cell is stopped by it: a loaded cell with a collision box under a centred body.
  * A fall row stops at such a cell unless it digs or opens it (H5, plan 2026-12-26-l7-homes Task 6).

@@ -4,7 +4,7 @@ import { MemoryWorld } from "./memory-world.js";
 import minecraftData from "minecraft-data";
 import { blockClass, liveBlockReader, observeMineflayerBlock } from "../mineflayer/world.js";
 import { offsetBlocks } from "../../world/block-offset.js";
-import { describeBlockGeometry, heldByBlockAt, isSafeSupport, knockbackCorridorHazard, observationBits, standsOnDryGround, standsOnDryGroundThroughDoors } from "./block-geometry.js";
+import { describeBlockGeometry, hangsOnClimbable, heldByBlockAt, isSafeSupport,knockbackCorridorHazard, observationBits, standsOnDryGround, standsOnDryGroundThroughDoors } from "./block-geometry.js";
 import { collisionBoxesAt } from "./world.js";
 import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { loadNamedBlock } from "../../test-support/layered-world.js";
@@ -182,3 +182,22 @@ test("a floor lower than a tenth of a block holds her too: two layers of snow, a
   assert.equal(heldByBlockAt(read, { x: 1.5, y: 63.09375, z: 0.5 }), true, "a lily pad: top 0.09375");
   assert.equal(heldByBlockAt(read, { x: 1.5, y: 63.6, z: 0.5 }), false, "0.5 above the pad");
 });
+
+for (const { name, support, feet, hangs } of [
+  { name: "a vine over air", support: "air", feet: "vine", hangs: true },
+  { name: "a vine standing on a floor", support: "stone", feet: "vine", hangs: false },
+  { name: "the cell of air over the last vine", support: "vine", feet: "air", hangs: true },
+  { name: "a ladder over a ladder", support: "ladder", feet: "ladder", hangs: true },
+  { name: "a carpet laid over a vine", support: "vine", feet: "white_carpet", hangs: false },
+  { name: "water over a vine", support: "vine", feet: "water", hangs: false },
+  { name: "air over a floor", support: "stone", feet: "air", hangs: false },
+  { name: "air over air", support: "air", feet: "air", hangs: false },
+]) {
+  test(`${name}: ${hangs ? "a body is carried by the climbable alone" : "not a hanging cell"}`, () => {
+    const { bot } = createFakeBot();
+    const world = new MemoryWorld();
+    loadNamedBlock(world, bot, { x: 0, y: 63, z: 0 }, support);
+    loadNamedBlock(world, bot, { x: 0, y: 64, z: 0 }, feet);
+    assert.equal(hangsOnClimbable(world.blockAt(0, 63, 0), world.blockAt(0, 64, 0)), hangs);
+  });
+}
