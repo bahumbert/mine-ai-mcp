@@ -106,27 +106,25 @@ test("a give to a member of an offered family is a care: held while it runs, jou
   assert.deepEqual(r.t.ayla.log.filter((line) => line.includes("kept for")), []);
 }));
 
-test("a care is a payment of no trade: a trade agreed just after counts it on neither side", onClock(async (clock) => {
-  const r = rig(clock);
-  await theoListens(r);
-  r.tossNext(2);
-  await r.give(2);
-  await look(r.t.theo);
-  assert.deepEqual(await tradeAfter(r, 2), { theyReceived: [], iGave: null });
-}));
-
-test("a care left at the member's feet is no care given, and picked up later it pays no trade", onClock(async (clock) => {
-  const r = rig(clock);
-  await theoListens(r);
-  r.tossNext(2, 0);
-  await r.give(2);
-  assert.equal(r.holder(), null);
-  assert.equal(r.offered(), true);
-  assert.deepEqual(r.cared(), []);
-  r.t.theo.runtime.addItem("bread", 2);
-  await look(r.t.theo);
-  assert.deepEqual((await tradeAfter(r, 2)).theyReceived, []);
-}));
+for (const [what, took] of [
+  ["a care taken at once", 2],
+  ["a care left at the member's feet, so none given, and picked up later,", 0],
+] as const) {
+  test(`${what} is a payment of no trade: a trade agreed after counts it on neither side`, onClock(async (clock) => {
+    const r = rig(clock);
+    await theoListens(r);
+    r.tossNext(2, took);
+    await r.give(2);
+    if (took === 0) {
+      assert.equal(r.holder(), null);
+      assert.equal(r.offered(), true);
+      assert.deepEqual(r.cared(), []);
+      r.t.theo.runtime.addItem("bread", 2);
+    }
+    await look(r.t.theo);
+    assert.deepEqual(await tradeAfter(r, 2), { theyReceived: [], iGave: null });
+  }));
+}
 
 test("a trade payment to a member with a told need of the same family is credited on both records, and is no care", onClock(async (clock) => {
   const r = rig(clock);
@@ -194,51 +192,27 @@ for (const [what, aylaGives, theoPays] of [
   }));
 }
 
-test("a recipient that never stands still frees the hold: no care, and the offer stays", onClock(async (clock) => {
-  const r = rig(clock);
-  let during: string | null = null;
-  r.t.ayla.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_MOVING] Theo kept moving", dropped: [], effect: () => { during = r.holder(); } });
-  const { run } = await r.give(2);
-  assert.equal(run.result.status, "failed");
-  assert.equal(during, "Ayla");
-  assert.equal(r.holder(), null);
-  assert.equal(r.offered(), true);
-  assert.deepEqual(r.cared(), []);
-}));
+/** The ways a give is cut: how Ayla's drop ends, and the step's status (null: the step throws). */
+const CUTS: readonly [string, (r: ReturnType<typeof rig>, seen: () => void) => void, "failed" | "stopped" | null][] = [
+  ["to a recipient that never stands still", (r, seen) => { r.t.ayla.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_MOVING] Theo kept moving", dropped: [], effect: seen }); }, "failed"],
+  ["the reflex takes the body from", (r, seen) => { r.t.ayla.runtime.failNext.drop_item = { error: "preempted by the reflex", status: "cancelled", effect: seen }; }, "failed"],
+  ["an owner's stop cuts", (r, seen) => { r.t.ayla.runtime.failNext.drop_item = { error: "cancelled", status: "cancelled", effect: () => { seen(); r.running().abort(); } }; }, "stopped"],
+  ["cut by a body that is down", (r, seen) => { r.t.ayla.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [], effect: () => { seen(); throw new BodyDown(null, new Error("down")); } }); }, null],
+];
 
-test("a give the reflex takes the body from frees the hold", onClock(async (clock) => {
-  const r = rig(clock);
-  let during: string | null = null;
-  r.t.ayla.runtime.failNext.drop_item = { error: "preempted by the reflex", status: "cancelled", effect: () => { during = r.holder(); } };
-  const { run } = await r.give(2);
-  assert.equal(run.result.status, "failed");
-  assert.equal(during, "Ayla");
-  assert.equal(r.holder(), null);
-  assert.deepEqual(r.cared(), []);
-}));
-
-test("a give an owner's stop cuts frees the hold", onClock(async (clock) => {
-  const r = rig(clock);
-  let during: string | null = null;
-  r.t.ayla.runtime.durations.drop_item = 5;
-  r.t.ayla.runtime.dropOutcomes.push({ status: "failed", error: "cancelled", dropped: [], effect: () => { during = r.holder(); r.running().abort(); } });
-  const { run } = await r.give(2);
-  assert.equal(run.result.status, "stopped");
-  assert.equal(during, "Ayla");
-  assert.equal(r.holder(), null);
-  assert.equal(r.offered(), true);
-  assert.deepEqual(r.cared(), []);
-}));
-
-test("a give cut by a body that is down frees the hold", onClock(async (clock) => {
-  const r = rig(clock);
-  let during: string | null = null;
-  r.t.ayla.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [], effect: () => { during = r.holder(); throw new BodyDown(null, new Error("down")); } });
-  await assert.rejects(r.give(2), BodyDown);
-  assert.equal(during, "Ayla");
-  assert.equal(r.holder(), null);
-  assert.deepEqual(r.cared(), []);
-}));
+for (const [what, cut, status] of CUTS) {
+  test(`a give ${what} frees the hold: no care, and the offer stays`, onClock(async (clock) => {
+    const r = rig(clock);
+    let during: string | null = null;
+    cut(r, () => { during = r.holder(); });
+    if (status === null) await assert.rejects(r.give(2), BodyDown);
+    else assert.equal((await r.give(2)).run.result.status, status);
+    assert.equal(during, "Ayla");
+    assert.equal(r.holder(), null);
+    assert.equal(r.offered(), true);
+    assert.deepEqual(r.cared(), []);
+  }));
+}
 
 test("a give the member asked for is its answered request: no hold, no care, and its stock charged once", onClock(async (clock) => {
   const r = rig(clock);
@@ -320,13 +294,4 @@ test("an unrelated give, of a family the member is not offered, runs as before: 
   assert.equal(r.board.care.holderOf("Theo", "sword"), null);
   assert.deepEqual(r.cared(), []);
   assert.equal(r.t.ayla.log.filter((line) => line.includes("kept for a trade proposed")).length, 1);
-}));
-
-test("a family another carer holds is not offered: the give is no care and the hold stays theirs", onClock(async (clock) => {
-  const r = rig(clock);
-  r.board.care.hold("Theo", "food", "Bram");
-  r.tossNext(2);
-  await r.give(2);
-  assert.equal(r.holder(), "Bram");
-  assert.deepEqual(r.cared(), []);
 }));

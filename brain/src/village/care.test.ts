@@ -124,22 +124,28 @@ const bread = (count: number) => [{ item: "bread", count }];
 const carerNear = new Set(["ayla"]);
 const nothingAwaited = (): number => 0;
 
-test("a care on its way takes what the member gains of it, once, up to its count", () => {
-  const { care } = book();
-  care.sending("Ayla", "Theo", "bread", 3);
-  assert.deepEqual(care.receive("Theo", bread(2), carerNear, nothingAwaited), bread(2));
-  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), bread(1));
-  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), []);
-});
+/** A look of `member`: what it gained, what the care takes of that, and the carers it sees near (Ayla unless named). */
+type Look = readonly [member: string, gains: { item: string; count: number }[], takes: { item: string; count: number }[], near?: Set<string>];
+/** A care of bread from Ayla to Theo: the count on its way, then in order the member's looks and the give's settle at a care part. */
+const CARES: readonly [string, number, (number | Look)[]][] = [
+  ["on its way takes what the member gains of it, once, up to its count", 3, [["Theo", bread(2), bread(2)], ["Theo", bread(5), bread(1)], ["Theo", bread(5), []]]],
+  ["takes no other member's gain, no other item, and nothing while its carer is away", 3, [
+    ["Nia", bread(3), []], ["Theo", [{ item: "beef", count: 3 }], []], ["Theo", bread(3), [], new Set(["bram"])], ["Theo", bread(3), bread(3)]]],
+  ["settled keeps only its care part", 5, [2, ["Theo", bread(5), bread(2)]]],
+  ["settled with a care part of none is dropped", 5, [0, ["Theo", bread(5), []]]],
+  ["settled after the member took some counts that against its care part", 5, [["Theo", bread(2), bread(2)], 3, ["Theo", bread(5), bread(1)]]],
+];
 
-test("a care takes no other member's gain, no other item, and nothing while its carer is away", () => {
-  const { care } = book();
-  care.sending("Ayla", "Theo", "bread", 3);
-  assert.deepEqual(care.receive("Nia", bread(3), carerNear, nothingAwaited), []);
-  assert.deepEqual(care.receive("Theo", [{ item: "beef", count: 3 }], carerNear, nothingAwaited), []);
-  assert.deepEqual(care.receive("Theo", bread(3), new Set(["bram"]), nothingAwaited), []);
-  assert.deepEqual(care.receive("Theo", bread(3), carerNear, nothingAwaited), bread(3));
-});
+for (const [what, count, steps] of CARES) {
+  test(`a care ${what}`, () => {
+    const { care } = book();
+    const settle = care.sending("Ayla", "Theo", "bread", count);
+    for (const step of steps) {
+      if (typeof step === "number") settle(step);
+      else assert.deepEqual(care.receive(step[0], step[1], step[3] ?? carerNear, nothingAwaited), step[2]);
+    }
+  });
+}
 
 test("a care takes only what the carer's trades with the member do not still await", () => {
   const { care } = book();
@@ -147,22 +153,6 @@ test("a care takes only what the carer's trades with the member do not still awa
   const awaited = (carer: string, item: string): number => (carer === "Ayla" && item === "bread" ? 3 : 0);
   assert.deepEqual(care.receive("Theo", bread(2), carerNear, awaited), []);
   assert.deepEqual(care.receive("Theo", bread(5), carerNear, awaited), bread(2));
-});
-
-test("a settled care keeps only its care part, and a care of none is dropped", () => {
-  const { care } = book();
-  care.sending("Ayla", "Theo", "bread", 5)(2);
-  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), bread(2));
-  care.sending("Ayla", "Theo", "bread", 5)(0);
-  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), []);
-});
-
-test("what the member took before the give settled counts against its care part", () => {
-  const { care } = book();
-  const settle = care.sending("Ayla", "Theo", "bread", 5);
-  assert.deepEqual(care.receive("Theo", bread(2), carerNear, nothingAwaited), bread(2));
-  settle(3);
-  assert.deepEqual(care.receive("Theo", bread(5), carerNear, nothingAwaited), bread(1));
 });
 
 test("a settled care is waited for one minute, a give not yet settled for payBackMinutes", async () => {
