@@ -213,7 +213,7 @@ async function soilRowAt(runtime: SkillContext["runtime"], spot: Position): Prom
  * Any other spot gets the ground check of `chooseSite`, from its soil row, which moves the farm only to another spot of
  * the list.
  */
-async function chooseSpot(context: SkillContext, spots: readonly Position[], size: FarmSize, dimension: string, land: readonly Plot[], claims: readonly SignClaimFact[]): Promise<{ readonly centre: Position } | { readonly refused: string }> {
+async function chooseSpot(context: SkillContext, spots: readonly Position[], size: FarmSize, dimension: string, land: readonly Plot[], claims: readonly SignClaimFact[]): Promise<{ readonly centre: Position } | { readonly refused: string; readonly byOthers?: true }> {
   // `findPlot` offers at least one spot.
   const first = spots[0]!;
   const self = context.self ?? "";
@@ -242,7 +242,7 @@ async function chooseSpot(context: SkillContext, spots: readonly Position[], siz
   // Claims alone in the way are a default the step may override; with no clear plot, an order's asker hears why (T5a).
   const claimsOnly = site.claimed !== undefined && site.overlaps === undefined;
   const asker = context.requester && (site.claimed ?? site.overlaps) !== undefined ? `; ${askerWay(context.requester)}` : "";
-  return { refused: `${site.refusal}${claimsOnly ? ignoreClaimsClause("farm here") : ""}${asker}` };
+  return { refused: `${site.refusal}${claimsOnly ? ignoreClaimsClause("farm here") : ""}${asker}`, ...((site.claimed ?? site.overlaps) !== undefined && { byOthers: true as const }) };
 }
 
 /** The farm of `plot`: its items checked, the walk there, then its plot reserved and the farm made (`plot.keep`: a dry one again). */
@@ -328,7 +328,7 @@ async function levelFarm(context: SkillContext, plot: MadePlot, what: string, he
   // Read again rather than told from the text: a missing tool or fill is no refusal of the ground.
   const covered = overlapsOf(await context.runtime.protectedRegions(), levelBox(zone, level), ownRegions).length > 0;
   const refused = covered || (await planLevelFor(context.runtime, zone, level, options)).floating;
-  if (refused) context.landSurvey?.hold("farm", land, plot.water);
+  if (refused) context.landSurvey?.hold("farm", land, plot.water, true);
   // The leveling's own advice names a height or a zone, which a farm step does not take.
   const next = refused ? `; a farm takes no height or zone: name another place with "beside" and "side"` : "";
   return { status: "failed", detail: `could not level the site of ${what}: ${leveled.detail}${next}` };

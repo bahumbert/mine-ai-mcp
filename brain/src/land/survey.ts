@@ -59,8 +59,8 @@ export class LandSurvey {
   readonly #running = new Map<SurveyKind, Run>();
   /** Kinds whose last judge came to nothing (or threw), with its land and ground, and until when the work call leaves them. */
   readonly #rests = new Map<SurveyKind, { readonly landId: number; readonly generation: number; readonly until: number }>();
-  /** Held places by `kind|place`, with the plot they are beside and when the hold ends (monotonic ms). */
-  readonly #holds = new Map<string, { readonly regionId: number; readonly until: number }>();
+  /** Held places by `kind|place`, with the plot they are beside, when the hold ends (monotonic ms), and `other` (`hold`). */
+  readonly #holds = new Map<string, { readonly regionId: number; readonly until: number; readonly other?: true }>();
   #generation = 0;
   #failing = false;
   #holdsTaken = 0;
@@ -175,11 +175,25 @@ export class LandSurvey {
     return this.#holdsTaken;
   }
 
-  /** A build refused the ground at `centre`: its places are left out of `work()` for `REFUSAL_HOLD_MS`. */
-  hold(kind: SurveyKind, land: readonly Plot[], centre: Position): void {
+  /**
+   * A build refused the ground at `centre`: its places are left out of `work()` for `REFUSAL_HOLD_MS`. `other`: the
+   * refusal was not the ground's (another's area or claim, a platform in the air); a place keeps it while held.
+   */
+  hold(kind: SurveyKind, land: readonly Plot[], centre: Position, other?: true): void {
     const until = monotonicNow() + REFUSAL_HOLD_MS;
     this.#holdsTaken += 1;
-    for (const place of this.#placesAt(kind, land, centre)) this.#holds.set(`${kind}|${placeKey(place)}`, { regionId: place.beside.regionId, until });
+    for (const place of this.#placesAt(kind, land, centre)) {
+      const key = `${kind}|${placeKey(place)}`;
+      const kept = other ?? (this.held(kind, place) ? this.#holds.get(key)?.other : undefined);
+      this.#holds.set(key, { regionId: place.beside.regionId, until, ...(kept && { other: kept }) });
+    }
+  }
+
+  /** Whether a live hold of `kind` beside a plot of `land` was made for something other than the ground (`hold`). */
+  heldForOther(kind: SurveyKind, land: readonly Plot[]): boolean {
+    const plots = new Set(land.map((plot) => plot.regionId));
+    const now = monotonicNow();
+    return [...this.#holds].some(([key, hold]) => hold.other === true && now < hold.until && key.startsWith(`${kind}|`) && plots.has(hold.regionId));
   }
 
   /** A build stands at `centre`: its places are held no more. */
