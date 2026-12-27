@@ -1605,6 +1605,20 @@ test("a player's later order pauses the errand", onClock(async (clock) => {
   assert.equal(errand.step?.signal.aborted, true);
 }));
 
+// What the code does now, no spec decides it: an errand has no requester, so a hand-off that arrives treats it as the
+// bot's own work, not as a player's running order (under which it would wait).
+test("a trade hand-off that arrives while an errand runs goes on top of it, and the errand's step is stopped (the join of main's hand-off on top and the collaboration track's errand)", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  post(board, "n1");
+  bot.chat.reply(helpReply("yes"));
+  await handled(clock, bot, theoWhisper());
+  const errand = running(bot.stack[0]!);
+  bot.agent["takeHandoff"]({ kind: "give", tradeId: "t1", partner: "Vex", items: [{ item: "bread", count: 5 }] });
+  assert.deepEqual(bot.stack.map((work) => work.objective.needErrand?.needId ?? work.objective.handoff?.tradeId), ["n1", "t1"]);
+  assert.equal(errand.step?.signal.aborted, true);
+}));
+
 test("a need's whisper read by the chat poll is taken even when a newer line supersedes it", onClock(async (clock, scope) => {
   const { board, journal } = needBoard();
   const runtime = new FakeRuntime();

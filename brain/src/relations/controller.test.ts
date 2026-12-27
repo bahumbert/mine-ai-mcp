@@ -2668,6 +2668,19 @@ test("what the bot's own steps yield is no delivery, and a gain during its other
   assert.deepEqual(village.needOf("n1")?.received, ingots(1), "iron that came while it dug for logs");
 });
 
+// What the code does now, no spec decides it: the goods an own taking gives back go through the same crediting as a tick's gains, the need's receipts first.
+test("iron that came while an own taking ran is no delivery while it runs; once the taking answers that it brought none, the next tick counts it for the posted need (the join of main's own takings and the collaboration track's need receipts)", async () => {
+  const village = neededIron(5);
+  const h = harness({ village });
+  await ticked(h, 0);
+  const answered = h.c.takingOut([{ item: "iron_ingot", count: Infinity }], bagWith(0));
+  await ticked(h, 3, new Set(), true);
+  assert.deepEqual(village.needOf("n1")?.received, [], "read as the taking's own while it runs");
+  answered([], bagWith(3));
+  await ticked(h, 3, new Set(), true);
+  assert.deepEqual(village.needOf("n1")?.received, ingots(3));
+});
+
 test("the poster's count starts at the yes: 20 gained before it and 1 after is 1", async () => {
   const village = neededIron(64, false);
   const h = harness({ village });

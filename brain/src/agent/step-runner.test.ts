@@ -1391,6 +1391,19 @@ test("a poster who keeps walking counts nothing: the errand goes on with no word
   assert.deepEqual(e.need()?.taken, []);
 });
 
+// What the code does now, no spec decides it: only `recipient_busy` is kept apart, so a give the reflex cut is an errand's failed give like any other.
+test("an errand's give the reflex cut (body_taken) counts nothing for the need, is told where the poster is and is remembered as one failed step (the join of main's body_taken reason and the collaboration track's errand give)", async () => {
+  const e = errandOf(4, 4);
+  // The poster's own peer says it stands elsewhere than the taker sees it: what any failed give of an errand is told.
+  e.ayla.position = { ...e.ayla.position, x: 100, y: 70, z: -5 };
+  const error = "Cancelled: the survival reflex took the body.";
+  e.runtime.failNext.drop_item = { status: "cancelled", error };
+  const result = await e.send(give(4));
+  assert.deepEqual(result, { status: "failed", detail: `${error}; "Ayla" is at 100 70 -5: go_to it, then give_item again.`, reason: "body_taken" });
+  assert.deepEqual(e.need()?.taken, []);
+  assert.deepEqual(e.runner["host"].failedSteps.earlier(await e.runtime.status()).map(({ count }) => count), [1]);
+});
+
 test("a give that cannot reach the poster is told where they are, and in another dimension which one", async () => {
   for (const [at, told] of [
     [{ x: 100, y: 70, z: -5 }, '"Ayla" is at 100 70 -5: go_to it, then give_item again.'],

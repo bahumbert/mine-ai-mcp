@@ -268,6 +268,23 @@ atEachRate("a reflex cuts in as the server closes: the call rejects, and the res
   assert.equal(listening(), 0);
 });
 
+// What the code does now, no spec decides it: the read after a throw is made only on a window still open, so the store
+// keeps the opening's read, which the chest no longer holds.
+atEachRate("a reflex cuts in as the server closes during the compaction: the call rejects, the chest is left with 10 of its 84 items and the store, not read again, still says 84 (the join of main's store read after a throw and the collaboration track's closed window that is never read)", async (t, ticksPerSecond) => {
+  const cobble = (slot: number): ContainerStack => ({ slot, name: "cobblestone", count: 10 });
+  const { data, bot, container, dependencies, settled, carried, closeAfterClick } = await arranged(t, ticksPerSecond, { contents: [bread(64), cobble(1), cobble(5)], grant: null });
+  const owner = new AbortController();
+  // The stack of bread is the first two clicks; the third is the compaction's pick-up of a partial stack of cobblestone.
+  closeAfterClick(3, () => owner.abort(new Error("hunger reflex")));
+  const run = beginUseContainer(bot, data, WITHDRAW_BREAD(64), undefined, dependencies);
+
+  await assert.rejects(settled(run({ signal: owner.signal })), /hunger reflex/);
+
+  // The stack in hand at the close went to the bot.
+  assert.deepEqual([carried("bread"), carried("cobblestone"), container.contents], [64, 10, [cobble(1)]]);
+  assert.deepEqual(data.read("SELECT SUM(item_count) AS held FROM observed_container_slots"), [{ held: 84 }]);
+});
+
 atEachRate("a resumed attempt refused at the reserve after it got bread says each thing as its own sentence, and points at no contents", async (t, ticksPerSecond) => {
   const { data, bot, container, dependencies, settled, closeAfterClick } = await arranged(t, ticksPerSecond);
   const owner = new AbortController();

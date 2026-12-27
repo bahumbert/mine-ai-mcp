@@ -3065,6 +3065,17 @@ const askedVote: ChatInput["vote"] ={ id: "vote-1", kind: "join", asker: "Steve"
 /** A vote's whisper naming nobody, as the chat tier reads it when the vote is shown. */
 const voteWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "may I live by your village?", addressed: false }, vote: askedVote });
 
+// What the code does now, no spec decides it: the help or vote answer returns before the order-refusal hold reads the reply.
+test("under an order refusal an act that answers a need or a vote is taken in one call, its line kept and its answer with it: it is not sent back for the roll (the join of main's order-refusal hold and the collaboration track's help and vote answers)", async () => {
+  for (const [field, input] of [["help", needWhisper()], ["vote", voteWhisper()]] as const) {
+    const { chat, mind } = scriptedMind();
+    const yes = { ...YES_TO_STEVE, [field]: "yes" };
+    chat.reply(yes, yes);
+    const decision = await mind.chat({ ...input, orderRefusal: REFUSAL }, signal);
+    assert.deepEqual([chat.requests.length, decision.route, decision.say, decision[field]], [1, "act", YES_TO_STEVE.say, "yes"], field);
+  }
+});
+
 test("a chat with a vote shows its line in the user message and the reply's vote comes back on the decision; with no vote shown the user message is as before and the vote is dropped, as is one neither yes nor no", async () => {
   const { chat, mind } = scriptedMind();
   const reply = { spoken_to: "Ayla", route: "talk", say: "", vote: "yes" };

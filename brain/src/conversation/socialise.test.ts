@@ -628,6 +628,19 @@ for (const [where, players] of [["out of earshot", THEO_FAR], ["within earshot",
   });
 }
 
+// What the code does now, no spec decides it: `fromHere` is read before the walk a proposable move asks for.
+test("words carry to a bot partner 90 blocks away that a move can be proposed to: no walk, no call and no own turn, the proposal is said once from where the bot stands, not shouted, and unanswered it fails as any talk from here (the join of main's fromHere and the collaboration track's walk to a partner it can propose to)", async () => {
+  const t = setup(false, theoAt(90), { ...OUR_BOT, village: villageOffering(true) });
+  t.chat.reply(PROPOSE);
+  const walkLogs: string[] = [];
+  const result = await t.run({ clock: ticking(t), log: (line) => walkLogs.push(line) });
+  assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk, no follow");
+  assert.deepEqual(walkLogs, [], "neither the walk nor the call is announced");
+  assert.deepEqual(t.spoken, [{ text: PROPOSE.say, shout: false }]);
+  assert.equal(t.chat.requests.length, 1, "the opening only: no own turn, no gist");
+  assert.deepEqual([result, t.ended], [NO_ANSWER, [{ reason: "silence", lines: 1 }]]);
+});
+
 test("an invitation the village votes on first is a step done, though no talk opened", async () => {
   const village: ControllerDeps["village"] = { ...villageOffering(true)!, speaking: () => ({ say: "", whisper: false, asking: Promise.resolve() }) };
   const t = setup(true, theoAt(3), { village });

@@ -10,11 +10,14 @@ import { Vec3 } from "vec3";
 import { z } from "zod";
 import { BodyAbort } from "../../session/abort.js";
 import { actionResultSchema, defineAction } from "../../actions/action.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
 import { advanceUntil, buriedBody, type BuriedBody, type BuriedBodyOptions, HEAD, reflexRun } from "../../test-support/buried-body.js";
+import { claimsHeldBy } from "../../test-support/chest-grant-scene.js";
 import { sendCellStates } from "../../test-support/fake-bot/fake-server-digging.js";
 import { listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
 import { setAir } from "../../test-support/water.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { attachBreathReflex } from "./breath.js";
 
@@ -157,6 +160,19 @@ for (const { name, cells, arrange, premise = LAVA_PREMISE } of REFUSED_SIDES) {
     assert.match(body.decisions.at(-1) ?? "", premise);
   });
 }
+
+// What the code does now, no spec decides it: the side way out asks `foreignRegionAt` only, never `guardedBreak` (which
+// the roof dig of `breath.ts` and the shaft of `shelter-cells.ts` ask). Theo's room (x 0..2, y 63..66, z 0..2) is a sign
+// claim, in no protected region.
+test("a side way out through another owner's guarded chest in no protected region is not refused: the chest is dug and the bot steps there (the join of main's side way out and the collaboration track's guardedBreak)", async (t) => {
+  using body = lavaBody(t, { ...ONLY_EAST, "1,64,0": "chest", "1,65,0": "dirt", "0,66,0": "lava" });
+  await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo");
+  assert.match(guardedBreak(body.bot, { x: 1, y: 64, z: 0 }) ?? "", /^it is "Theo"'s chest: leave it$/u);
+  await reflexRun(body, 20_000);
+  assert.equal(body.outcomes[0]?.kind, "freed");
+  assert.deepEqual(body.dug, ["1,65,0", "1,64,0"]);
+  assert.equal(column(body), "1,0");
+});
 
 // The health budget holds the digs' own time, not the answer margin a dig's wait carries (about 20 ticks a dig).
 test("a side whose two digs take a few ticks is taken with three hearts left", async (t) => {

@@ -1,16 +1,19 @@
 // Tests of level_area over a zone bigger than one leveling tile: the tiles, one tile a step, the zone held while it works.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../../src/world/plots.ts";
 import { stepSchema } from "../actions.ts";
 import { BodyDown } from "../body-down.ts";
 import { levelTiles, type Zone } from "../building/terrain.ts";
 import { ownGroundWay } from "../land/own-ground-way.ts";
+import { landOutOfReach } from "../land/plots.ts";
 import type { KnownFarm, KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace, StepRecord } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { loopVerdict, type LoopState } from "../step-loop-rules.ts";
 import { FakeRuntime } from "../testing.ts";
+import { villageLand } from "../village/land.ts";
 import { levelBlockers, levelZone, type LevelCounts } from "./level-zone.ts";
 import { applyBuilds, builds, contextFor, levelingWorld, refusedBuild } from "./skill-fixtures.test.ts";
 
@@ -541,6 +544,24 @@ test("level_area's refusal keeps another owner's overlap free of words", async (
   others.seedLand({ home: DOOR, owner: OWN });
   others.areas.push({ regionId: 900, label: "Steve's garden", owner: "Steve", min: { x: 12, y: 60, z: 12 }, max: { x: 16, y: 72, z: 16 } });
   assert.deepEqual(await runStep(AROUND_TOM, ownContext(others, { areas: [] })), { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #900 'Steve's garden' (owned by Steve): choose another zone clear of it" });
+});
+
+// What the code does now, no spec decides it: the refusal's words read the bot's own plots (`ownPlots`), the pen step the
+// village land (`villageLand`). Theo's village pen plot (x 59..73) is on the land of the bot's home, 49 blocks from its
+// own home plot (x -10..10): one more than the 48 a land is worked from.
+test("level_area's refusal, standing on a member's village pen plot on the bot's land: the village land is in reach, the own plots are not, and no pen is named; a zone over that plot is refused as the member's with no words of own ground (the join of main's own-ground words and the collaboration track's village land)", async () => {
+  const runtime = ownGround();
+  const home = runtime.areas.find((area) => area.plot?.kind === "home")!;
+  const centre: Position = { x: 66, y: 64, z: 0 };
+  runtime.areas.push({ regionId: 950, label: "Theo's pen", owner: "Theo", ...plotBox("pen", centre), plot: { kind: "pen", centre }, landId: home.regionId, dimension: "overworld", village: true });
+  const overPen = stepSchema.parse({ skill: "level_area", x1: 62, z1: -2, x2: 70, z2: 2, y: 64 });
+  assert.deepEqual(await runStep(overPen, ownContext(runtime, { areas: [] })), { status: "failed", detail: `9x5 (x 62..70, z -2..2) at y 64 overlaps protected area #950 "Theo's pen" (owned by "Theo"): choose another zone clear of it` });
+  // The control: from beside its own home plot both kinds are named.
+  assert.ok(detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] })))?.endsWith(BOTH_WORDS));
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 66.5, y: 64, z: 0.5 } };
+  assert.equal(landOutOfReach(villageLand(runtime.areas, OWN, "overworld", DOOR), runtime.snapshot, ""), null, "the land the pen step reads is in reach");
+  const detail = detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] }))) ?? "";
+  assert.ok(detail.endsWith(`'your house' (yours: leveling would dig it up): choose another zone clear of it${FARM_WORDS}`), detail);
 });
 
 test("a one-tile zone over an own house names the kinds too", async () => {
