@@ -91,21 +91,22 @@ async function offerAfter(why: "stranger" | "limit" | "none-known" | "none-free"
   return { lines, hint: chestOfferText(offer), asks: offersAskChest({ chestLines: lines }) };
 }
 
-test("after an owner lends me nothing as a stranger, their offer says they lend only to village and friends and offers no ask for 30 minutes", async () => {
+test("the offer after a no: a stranger's says the owner lends only to village and friends and offers no ask for 30 minutes; any other still offers one, and says an owner who knew of none did not refuse", async () => {
   const said = `"Ayla" lends only to their village and friends: you can trade with them`;
-  const early = await offerAfter("stranger", 5 * MINUTE_MS);
-  assert.deepEqual(early.lines, { states: [said, `"Ayla" lends from their chests only to their village and friends: you can trade with them for 3 bread`] });
-  assert.deepEqual([early.hint, early.asks], [said, false]);
-  const last = await offerAfter("stranger", 30 * MINUTE_MS - 1);
-  assert.deepEqual([last.lines, last.hint, last.asks], [{ states: [said] }, said, false]);
-  const after = await offerAfter("stranger", 30 * MINUTE_MS);
-  assert.deepEqual([after.lines.offer, after.asks], [OFFER, true]);
-});
-
-test("after any other no the offer still offers an ask, and says an owner who knew of none did not refuse", async () => {
-  for (const [why, note] of [["limit", "they refused"], ["none-free", "they refused"], ["none-known", "they knew of none"]] as const) {
-    const after = await offerAfter(why, 2 * MINUTE_MS);
-    assert.deepEqual([after.lines.offer, after.asks], [`${OFFER} (you asked 2 min ago: ${note})`, true], why);
+  const asked = `"Ayla" lends from their chests only to their village and friends: you can trade with them for 3 bread`;
+  // Each row: the no, how long after the ask the work call is, the offer and state lines it reads (the goal hint is the first).
+  const rows = [
+    ["stranger", 5 * MINUTE_MS, undefined, [said, asked]],
+    ["stranger", 30 * MINUTE_MS - 1, undefined, [said]],
+    ["stranger", 30 * MINUTE_MS, OFFER, []],
+    ["limit", 2 * MINUTE_MS, `${OFFER} (you asked 2 min ago: they refused)`, [`"Ayla" may lend you none of 3 bread for now: you can trade with them for it`]],
+    ["none-free", 2 * MINUTE_MS, `${OFFER} (you asked 2 min ago: they refused)`, [`"Ayla" refused to lend you 3 bread: none of it is free any more: it is owed in a trade, lent or already taken`]],
+    ["none-known", 2 * MINUTE_MS, `${OFFER} (you asked 2 min ago: they knew of none)`, [`you asked "Ayla" for 3 bread: they know of none in their chests`]],
+  ] as const;
+  for (const [why, after, offer, states] of rows) {
+    const read = await offerAfter(why, after);
+    assert.deepEqual(read.lines, { ...(offer !== undefined && { offer }), states }, `${why} ${after}`);
+    assert.deepEqual([read.hint, read.asks], [offer ?? said, offer !== undefined], `${why} ${after}`);
   }
 });
 
