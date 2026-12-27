@@ -362,8 +362,8 @@ const countOf = (items: readonly ItemCount[], item: string): number => items.fil
 
 const transfersSchema = z.object({ container: z.object({ transfers: z.array(z.object({ item: z.string(), transferred: z.number() })) }) });
 
-/** What a finished withdrawal says the chest lost; null for one that says nothing (it was cut, or found no way). */
-function transfersOf({ result }: ActOutcome): readonly ItemCount[] | null {
+/** What a finished withdrawal or deposit says it moved; null for one that says nothing (it was cut, or found no way). */
+export function transfersOf({ result }: ActOutcome): readonly ItemCount[] | null {
   const answer = transfersSchema.safeParse(result);
   return answer.success ? answer.data.container.transfers.map(({ item, transferred }) => ({ item, count: transferred })) : null;
 }

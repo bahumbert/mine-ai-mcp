@@ -2,13 +2,13 @@ import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { openGrants, recordContainerObservation, recordPlacedContainer, setGrant } from "../../bot-data/index.js";
+import { openGrants, recordContainerObservation, recordPlacedContainer } from "../../bot-data/index.js";
 import { recordContainerOp } from "../../bot-data/operations/places.js";
 import { SignMemory } from "../../bot-data/sign-claims.js";
 import { recordOwnSign } from "../../bot-data/sign-observations.js";
 import type { Goal } from "../../navigation/index.js";
 import { holdBotDataRuns } from "../../test-support/bot-data.js";
-import { BREAD, GRANT_NOW, SEEN, THEO_SIGN, WITHDRAW_BREAD, atEachRate, claimsHeldBy, errorOf, notYours, takeGrant } from "../../test-support/chest-grant-scene.js";
+import { BREAD, GRANT_NOW, NOT_PUT, SEEN, THEO_SIGN, WITHDRAW_BREAD, atEachRate, claimsHeldBy, errorOf, notYours, takeGrant } from "../../test-support/chest-grant-scene.js";
 import { type ContainerStack, type FakeCell, stackText } from "../../test-support/fake-bot/index.js";
 import { observation } from "../../test-support/navigation.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
@@ -613,21 +613,6 @@ test("another owner's chest: withdraw, deposit and organize are refused before t
     assert.equal(container.opened, false, `${request.operation}: the window never opens`);
     assert.equal(container.moves, 0, `${request.operation}: no click is sent`);
   }
-});
-
-const NOT_PUT ='the chest at 1 64 1 is "Theo"\'s, not yours: nothing is put in it or sorted; use a chest of your own, or give them the items';
-const DEPOSIT = (count: number) => ({ operation: "deposit" as const, x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count }] });
-
-test("Theo's put grant lets this bot leave exactly those items in Theo's chest: not more, not another kind, and nothing comes out on it", async (t) => {
-  const { data, bot, use } = scene(t, { contents: [{ slot: 0, name: "cobblestone", count: 4 }], carried: { cobblestone: 5, stone: 1 } });
-  await claimsHeldBy(data, bot, "Theo");
-  await setGrant(data, bot.username, "Theo", "put", [{ itemName: "cobblestone", count: 2 }], GRANT_NOW + 60_000);
-
-  assert.equal(errorOf(await use(DEPOSIT(3))), NOT_PUT, "one more than granted");
-  assert.equal(errorOf(await use({ operation: "deposit", x: 1, y: 64, z: 1, items: [{ itemName: "stone", count: 1 }] })), NOT_PUT, "a kind it does not name");
-  assert.equal(errorOf(await use({ operation: "withdraw", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 1 }] })), notYours("Theo"), "a put grant takes nothing out");
-  assert.equal(errorOf(await use({ operation: "organize", x: 1, y: 64, z: 1, itemOrder: ["cobblestone"] })), NOT_PUT, "nor sorts it");
-  assert.equal((await use(DEPOSIT(2))).status, "succeeded");
 });
 
 /** Theo's village warehouse around the scene's chest at CELL (x 1, y 64, z 1): its members may use the chest (collaboration S3). */

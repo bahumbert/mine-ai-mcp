@@ -33,12 +33,16 @@ export function answered(outcome: ActOutcome): boolean {
 /** What a walk refused while a mob in sight holds the bot in cover carries (`src/survival/state/cover-obligation.ts`); it ends `failed`, inside `[NAVIGATION_STOPPED]`. */
 const COVER_ROUTE_REFUSED = "[COVER_ROUTE_REFUSED]";
 
+/** What a resumed deposit under a put grant carries after a reflex cut it (`src/actions/use-container/contract.ts` `putCut`). */
+export const PUT_CUT = "[CONTAINER_PUT_CUT]";
+
 /**
- * The survival reflex had the body: the action was refused, or cancelled, or its route out of cover was refused. The action
- * did not fail by its own fault. A caller reads its own stop first: that cancel is the agent's.
+ * The survival reflex had the body: the action was refused, or cancelled, or its route out of cover was refused, or its
+ * deposit was cut and the resumed attempt refused. The action did not fail by its own fault. A caller reads its own stop
+ * first: that cancel is the agent's.
  */
 export function bodyTaken(outcome: ActOutcome): boolean {
-  return outcome.status === "refused" || outcome.status === "cancelled" || outcome.error?.includes(COVER_ROUTE_REFUSED) === true;
+  return outcome.status === "refused" || outcome.status === "cancelled" || [COVER_ROUTE_REFUSED, PUT_CUT].some((code) => outcome.error?.includes(code) === true);
 }
 
 /**

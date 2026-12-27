@@ -10,10 +10,14 @@ import { ClickAnswerTimeout, type ClickWaitTiming, resyncInventory, watchClickAn
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
 export type ContainerBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 type ContainerStack = ReturnType<ContainerWindow["containerItems"]>[number];
-/** `clicked`: whether any click of the attempt was sent before it failed (a refusal before the first click moved nothing). */
-export type ContainerOperationAttempt =
+/**
+ * `clicked`: whether any click of the attempt was sent before it failed (a refusal before the first click moved nothing).
+ * `seenInChest`, a deposit's: how many of the items it placed the chest was seen to hold (`VariantTransferOptions.onSeenInChest`).
+ */
+export type ContainerOperationAttempt = { readonly seenInChest?: number } & (
   | { readonly kind: "completed" }
-  | { readonly kind: "failed"; readonly cause: unknown; readonly clicked: boolean };
+  | { readonly kind: "failed"; readonly cause: unknown; readonly clicked: boolean }
+);
 
 export type ContainerLayoutAttempt =
   | { readonly kind: "completed"; readonly movedStacks: number }
@@ -175,17 +179,22 @@ export class OpenedContainer implements Disposable {
     const onClick = (): void => {
       clicked = true;
     };
+    let seenInChest = 0;
+    const onSeenInChest = (seen: number): void => {
+      seenInChest += seen;
+    };
     try {
       await transferByVariant(this.bot, this.window, operation, itemType, count, {
         ...(signal && { signal }),
         ...(this.timing && { timing: this.timing }),
         onClick,
+        onSeenInChest,
         confirmPickUp,
       });
-      return { kind: "completed" };
+      return { kind: "completed", ...(operation === "deposit" && { seenInChest }) };
     } catch (cause) {
       this.noteUnanswered(cause);
-      return { kind: "failed", cause, clicked };
+      return { kind: "failed", cause, clicked, ...(operation === "deposit" && { seenInChest }) };
     }
   }
 

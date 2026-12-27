@@ -704,7 +704,7 @@ test("in a hand-off, a withdraw the reflex cut at a lent chest it holds no conte
 });
 
 test("a withdraw that gave nothing (the chest is out, or the count is unknown) hands no report and counts nothing", async () => {
-  for (const error of [emptyBatch("bread", 3), useContainerOutcomes.countUnknown(true)]) {
+  for (const error of [emptyBatch("bread", 3), useContainerOutcomes.countUnknown(true, "withdraw")]) {
     const { runtime, board, step, left } = borrower();
     runtime.failNext.use_container = { error };
     await step(8);

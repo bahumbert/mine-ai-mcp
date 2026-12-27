@@ -287,17 +287,30 @@ export const useContainerOutcomes = {
     noRoomToPutBack: "the chest had no room to take the rest back, so it went to your inventory when the window closed",
     inventoryGain: "that is what your inventory gained during the withdraw",
   },
+  /** A deposit that left the bag with more than the put grant allowed (the chest's slot changed under a click). */
+  overPut: (put: number, item: string, allowed: number, owner: string) =>
+    `[CONTAINER_OVER_GRANT] you put ${put} ${item} in, more than the ${allowed} ${JSON.stringify(owner.slice(0, SIGN_LINE_MAX))} let you put: that is what your inventory gave up during the deposit. That grant is used up.`,
   /** No resend of the inventory after a close: the server's, or the bot's own with a stack in hand. */
-  countUnknown: (closedByServer: boolean) =>
+  countUnknown: (closedByServer: boolean, operation: "deposit" | "withdraw") =>
     `[CONTAINER_COUNT_UNCONFIRMED] ${
       closedByServer
-        ? "the server closed the chest window during the withdraw and did not resend your inventory"
+        ? `the server closed the chest window during the ${operation} and did not resend your inventory`
         : "the chest window was closed with a stack in your hand and the server did not resend your inventory"
-    }: how much you got is unknown. Check what you carry before taking more.`,
+    }: ${
+      operation === "deposit"
+        ? "how much you put in is unknown. Check what you carry before putting more."
+        : "how much you got is unknown. Check what you carry before taking more."
+    }`,
   unansweredClick:
-    "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what you got may differ from these counts: check what you carry before taking more.",
-  /** Added to a later attempt's refusal: what the attempts before it got. */
-  alreadyGot: (got: string) => `Before this stop the withdraw had already got you ${got}.`,
+    "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what moved may differ from these counts: check what you carry before moving more.",
+  /** Added to a later attempt's refusal: what the attempts before it got or put in (`moved` lists the items). */
+  alreadyMoved: (operation: "deposit" | "withdraw", moved: string) =>
+    operation === "deposit" ? `Before this stop the deposit had already put in ${moved}.` : `Before this stop the withdraw had already got you ${moved}.`,
+  /**
+   * A resumed deposit the put grant refuses because the attempt a reflex cut keeps its reserve spent. The brain reads the
+   * code as the body being taken (`brain/src/skills/step-outcome.ts`).
+   */
+  putCut: (refusal: string) => `[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: ${refusal}`,
   /** Each item's count; an item that did not move everything carries its own error in brackets. */
   batchIncomplete: (items: readonly ContainerTransferResult[]) =>
     `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(batchItemText).join(", ")}.`,

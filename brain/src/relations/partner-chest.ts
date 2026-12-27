@@ -1,17 +1,20 @@
 // A trade's side left in the partner's own chest while the partner is out of sight (private ticket #27): the partner, a
 // character of this brain, names the chest itself (nobody reads its files), counts what was left, and fetches it.
+import type { ActOutcome } from "../body.ts";
 import { privateContainers } from "../chest-facts.ts";
-import { chestKey, takeFromChests } from "../gathering/chest-stock.ts";
+import { chestKey, takeFromChests, transfersOf } from "../gathering/chest-stock.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { openHomeDoorway } from "../shelter/doorway.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { findPlayer, isInView } from "../skills/positions.ts";
-import { bodyTaken } from "../skills/step-outcome.ts";
+import { bodyTaken, PUT_CUT } from "../skills/step-outcome.ts";
 import { RETAKE_AFTER_MS } from "./gives.ts";
 import type { Handoff, TakenCredit } from "./handoff.ts";
 import { carriedOf, sideText } from "./items.ts";
 import { TRADE_CHEST_REACH } from "./own-chests.ts";
 import type { ItemCount } from "./types.ts";
+
+type Bag = Parameters<typeof carriedOf>[0];
 
 /** How often a fetch of what a partner left is taken before the items stay in the chest. */
 const FETCH_TRIES = 3;
@@ -83,9 +86,21 @@ export interface DepositBounds {
 }
 
 /**
+ * How much of each item of my side a deposit put in: the runtime's own count where it answered one, since my bag also loses
+ * what I eat and gains what I pick up. A cut deposit refused before any click (`PUT_CUT`, no count) put nothing in; with no
+ * answer otherwise (cancelled, or a count unknown), the bag's drop.
+ */
+function wentIn(outcome: ActOutcome, items: readonly ItemCount[], before: Bag, after: Bag): readonly ItemCount[] {
+  const counted = transfersOf(outcome) ?? (outcome.error?.includes(PUT_CUT) === true ? [] : null);
+  const putOf = (item: string): number =>
+    counted === null ? carriedOf(before, item) - carriedOf(after, item) : counted.filter((entry) => entry.item === item).reduce((sum, entry) => sum + entry.count, 0);
+  return items.map(({ item, count }) => ({ item, count: Math.min(count, putOf(item)) })).filter(({ count }) => count > 0);
+}
+
+/**
  * Puts my side into the chest a partner out of sight names; null when it names none. The way there ends once the partner is
- * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in is read from the bag
- * and credited; a rest leaves the give failed and due.
+ * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in (`wentIn`) is
+ * credited; a rest leaves the give failed and due.
  */
 export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed, log }: DepositBounds): Promise<ChestResult | "in_view" | null> {
   const before = await context.runtime.status();
@@ -99,7 +114,7 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
   const outcome = await underPutGrant(context.runtime, partner, items, log, () => context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) }));
   const { inventory } = await context.runtime.status();
-  const left = items.map(({ item, count }) => ({ item, count: Math.min(count, carriedOf(before.inventory, item) - carriedOf(inventory, item)) })).filter(({ count }) => count > 0);
+  const left = wentIn(outcome, items, before.inventory, inventory);
   // Counted even when the step was stopped after the deposit: the items are in their chest.
   if (left.length > 0) {
     for (const entry of left) credit?.(entry);
