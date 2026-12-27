@@ -8,14 +8,12 @@ import { cut } from "./prompt-budget.ts";
 import { distanceBetween } from "./skills/positions.ts";
 import { deathPlaces } from "./death-places.ts";
 import { belowSurfaceText, newestDeathAt } from "./death-danger.ts";
+import { oneLine } from "./said-text.ts";
+
+export { oneLine };
 
 /** The stance's configured fields, or null when the view has none (an older runtime). */
 type StanceConfigured = Readonly<Record<string, StanceValue>> | null | undefined;
-
-/** Server messages and stored names cannot create a second prompt line. */
-export function oneLine(text: string): string {
-  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/gu, " ").trim();
-}
 
 /** A prompt fact as one bounded line: no ";" or "|" (the separators of the prompt's lines), cut at `maxChars`. */
 export function promptFact(text: string, maxChars = Infinity): string {

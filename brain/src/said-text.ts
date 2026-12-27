@@ -1,6 +1,12 @@
 // How a text a model or a player wrote is printed in a prompt: one line, cut, and quoted, so it cannot start a line
 // or end the quote we put around it.
-import { oneLine } from "./condition.ts";
+// No import: `actions.ts` and the area names import this module, and a cycle through `condition.ts` reaches `persona.ts`
+// before `actions.ts` has set its skill names (`oneLine` lives here so the chain stops).
+
+/** Server messages and stored names cannot create a second prompt line. */
+export function oneLine(text: string): string {
+  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/gu, " ").trim();
+}
 
 /** A player's name as the game spells it: printed bare. */
 const PLAYER_NAME = /^[A-Za-z0-9_]{1,16}$/u;
