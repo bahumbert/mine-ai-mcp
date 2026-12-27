@@ -98,6 +98,8 @@ export interface ChestLoan {
   readonly items: readonly ItemCount[];
   /** What the asker's takes gave of it (to a put: what its deposits put in), per item. */
   readonly taken: Map<string, number>;
+  /** How many times a trade of the asker's has ended with its own put grant of this owner over ({@link ChestBoard.holdPut}): the asker writes a put leave again when it moves. */
+  putEnds: number;
 }
 
 /** What `loan` has not given yet: the lent counts less what its takes gave; an item all taken is left out. */
@@ -148,6 +150,8 @@ export class ChestBoard {
   private readonly takings = new Map<string, LentTaking[]>();
   /** Per owner: the loans whose takes gave something, handed to the owner once they are over ({@link takeLent}). */
   private readonly lentTakes = new Map<string, ChestLoan[]>();
+  /** Per pair: the asker's trade deposits that hold the owner's put grant now. */
+  private readonly putHolds = new Map<string, number>();
   private nextLoanId = 1;
 
   constructor(private readonly settings: { readonly requestAnswerMinutes: number }) {}
@@ -225,8 +229,29 @@ export class ChestBoard {
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(loanKeyOf(ask), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
+    if (answer.lend === "yes") this.loans.set(loanKeyOf(ask), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map(), putEnds: 0 });
     return true;
+  }
+
+  /**
+   * A trade of `asker`'s takes the put grant of `owner` for its own deposit: the runtime keeps one row for the pair, so
+   * the leave of an ask is neither written nor revoked until the returned release, after the trade's revoke.
+   */
+  holdPut(owner: string, asker: string): () => void {
+    const at = key(owner, asker);
+    this.putHolds.set(at, (this.putHolds.get(at) ?? 0) + 1);
+    return () => {
+      const rest = (this.putHolds.get(at) ?? 1) - 1;
+      if (rest === 0) this.putHolds.delete(at);
+      else this.putHolds.set(at, rest);
+      const leave = this.loans.get(loanKey(owner, asker, "put"));
+      if (leave !== undefined) leave.putEnds += 1;
+    };
+  }
+
+  /** Whether a trade's deposit holds the put grant of `owner` to `asker` now. */
+  putHeld(owner: string, asker: string): boolean {
+    return this.putHolds.has(key(owner, asker));
   }
 
   /** What the asker reads of its ask at `now`; null when no ask of it is open. */
