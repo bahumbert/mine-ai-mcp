@@ -17,7 +17,7 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { runStep, type UnfinishedHouse } from "../skills.ts";
 import { abortAtBuild, BUILD, builder, detailOf, fresh } from "../skills/unfinished-note-fixtures.test.ts";
 import { claim, DIM, HOST, homePlotsOf, mover, moveState, PARTNER, scene, villageRow } from "./move-fixtures.test.ts";
-import { moveHouseLeft, moveOfHouse, moveSite, moveUsage, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
+import { moveBuildSite, moveHouseLeft, moveOfHouse, moveSite, moveUsage, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
 import { haulNoteSchema, type HaulNote } from "./notes.ts";
 import { plotRow } from "./village-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -236,6 +236,22 @@ test("a claim visit to an older house beside the partner's land ends no move; bu
   assert.notDeepEqual(home.door, OLD_DOOR);
   assert.ok([plotBox("home", HOST), AYLA_FARM].some((land) => sharedSide(plotBox("home", home.door), land) >= PLOT_CONTACT), JSON.stringify(home.door));
   assert.deepEqual(world.move.done, [home.door]);
+});
+
+// Join review B5: main writes no claim on a small home before its door hangs, so "carry a sign and walk back" did nothing.
+test("the move's small home with no door: the refusal names the door and the build step at its door first, the sign after", async () => {
+  const door = { x: 39, y: 64, z: 0 };
+  const small =(hung: boolean): KnownPlace => ({ name: "your small home", detail: "", own: true, house: { template: "small-home-europe", family: "europe", door, facing: "north", materials: {}, dimension: DIM, starter: true, forMove: true, ...(hung && { hung: true }) } });
+  for (const hung of [false, true]) {
+    const world = scene({ extra: { ownHouses: () => [small(hung)] } });
+    const result = await moveBuildSite(world.context, { skill: "build", own: true }, { plan: PLAN, homed: true, at: null, other: false });
+    assert.ok(result !== null && "status" in result && result.status === "failed", JSON.stringify(result));
+    const step = `{"skill":"build","template":"small-home-europe","x":39,"y":64,"z":0,"own":true}`;
+    const sign = "carry a sign and walk back to it from farther off: it is claimed when you arrive if the sign's spot is free";
+    assert.equal(result.detail, hung
+      ? `your house beside Ayla already stands, its door at ${placeText(door)}: it still needs its claim sign; ${sign}`
+      : `your house beside Ayla already stands, its door at ${placeText(door)}: it has no door yet: get a door, then send ${step}; its claim sign comes after that: ${sign}`);
+  }
 });
 
 test("set_home back to the older house before the sign: build names the move's house, and only its claim ends the move", async () => {

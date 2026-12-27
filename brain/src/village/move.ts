@@ -7,6 +7,7 @@ import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { groundedDoor, siteBox } from "../building/house-site.ts";
 import type { HousePlan } from "../building/plan.ts";
+import { resumeStep, TEMPLATES } from "../building/templates.ts";
 import { lineOrder, namesPlot, placesLine, plotName, plotPlaces, ROOM_PLACES, unreadWork } from "../land/places.ts";
 import { FREE_PLOT_LABEL, horizontal, landOutOfReach, nearestPlot, plotOf, sameCentre, sameDimension, spotKey, type Plot, type PlotPlace, type PlotSide } from "../land/plots.ts";
 import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, overlapsOf, type Box } from "../protected-areas.ts";
@@ -343,6 +344,15 @@ export function moveHouse(move: PendingVillageMove, known: MoveFacts, houses: re
 }
 
 /**
+ * The `build` that hangs the door of the move's small home while none hangs, else null: no claim is written on a small
+ * home before its door hangs, so that step comes before its sign.
+ */
+export function moveDoorStep(house: NonNullable<KnownPlace["house"]>): string | null {
+  if (house.starter !== true || house.hung === true) return null;
+  return resumeStep({ kind: "house", template: house.template, site: { door: house.door } }, TEMPLATES, { own: true });
+}
+
+/**
  * The pending move this house is built for, else null: a house of the bot's own whose door puts its home plot beside the
  * partner's land. A partner away changes nothing: the house begun is still the move's.
  */
@@ -391,7 +401,10 @@ export async function moveBuildSite(
   const claims = claimsToKeepOff(context, step.ignore_claims);
   const standing = moveHouse(move, { areas, claims, self: context.self ?? "", dimension: status.dimension }, context.ownHouses?.() ?? []);
   if (standing !== null) {
-    return refused(`your house beside ${move.partner} already stands, its door at ${placeText(standing.door)}: it still needs its claim sign; carry a sign and walk back to it from farther off: it is claimed when you arrive if the sign's spot is free`);
+    const step = moveDoorStep(standing);
+    const sign = "carry a sign and walk back to it from farther off: it is claimed when you arrive if the sign's spot is free";
+    const left = step === null ? `it still needs its claim sign; ${sign}` : `it has no door yet: get a door, then send ${step}; its claim sign comes after that: ${sign}`;
+    return refused(`your house beside ${move.partner} already stands, its door at ${placeText(standing.door)}: ${left}`);
   }
   const site = await moveSite(context, step, house.plan, areas, claims);
   if (context.signal.aborted) return { status: "stopped" };

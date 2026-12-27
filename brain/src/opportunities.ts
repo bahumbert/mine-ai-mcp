@@ -90,7 +90,7 @@ export interface OpportunityFacts {
    */
   readonly village?: {
     readonly offered?: { readonly partner: string };
-    readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true };
+    readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true; /** The `build` that hangs its door, while none hangs. */ readonly doorStep?: string };
     readonly warehouse?: true;
     readonly buildFree?: { readonly standing: number };
     readonly invite?: { readonly partner: string };
@@ -120,9 +120,14 @@ export function villageMoveHint(partner: string): string {
   return `move beside "${partner}" as you agreed: build your own house, to live in, next to their land. You are the one who moves and "${partner}" stays: what you agreed is not done until your house stands there`;
 }
 
-/** The pressing hint once the mover's house stands unsigned: the move is done when its claim is written (spec D4, D5). */
-export function villageSignHint(partner: string): string {
-  return `your house beside "${partner}" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`;
+/**
+ * The pressing hint once the mover's house stands unsigned: the move is done when its claim is written (spec D4, D5).
+ * `doorStep`: the house is a small home with no door, which is hung before any claim.
+ */
+export function villageSignHint(partner: string, doorStep?: string): string {
+  const walk = "carry a sign and walk back to it from farther off, if the sign's spot is free";
+  if (doorStep !== undefined) return `your house beside "${partner}" has no door yet: get a door, then ${doorStep}; after that it needs its claim sign: ${walk}`;
+  return `your house beside "${partner}" still needs its claim sign: ${walk}`;
 }
 
 /** The claim of a free house for a pending mover (S3 D6): it takes the place of building beside the partner. */
@@ -137,8 +142,8 @@ export function villageClaimMoveHint(partner: string, door: Position): string {
 function villageHints(facts: OpportunityFacts): Opportunity[] {
   const village = facts.village;
   if (village?.pending?.role === "mover") {
-    const { partner, built } = village.pending;
-    if (built === true) return [{ activities: ["building"], text: villageSignHint(partner), agreed: true }];
+    const { partner, built, doorStep } = village.pending;
+    if (built === true) return [{ activities: ["building"], text: villageSignHint(partner, doorStep), agreed: true }];
     if (village.claim === undefined) return [{ activities: ["building"], text: villageMoveHint(partner), agreed: true }];
     return [{ activities: ["building"], text: villageClaimMoveHint(partner, village.claim), agreed: true }];
   }

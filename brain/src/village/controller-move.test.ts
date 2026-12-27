@@ -209,6 +209,16 @@ for (const { when, arrange } of STANDING) {
   });
 }
 
+test("the move's small home with no door: the goal tier is given the build step that hangs it", async () => {
+  const { world, ayla, dirk } = friends();
+  await agreed(world, ayla, dirk);
+  const house = { template: "small-home-europe", family: "europe", door: BESIDE_AYLA, facing: "south" as const, materials: {}, dimension: DIM, starter: true, forMove: true as const };
+  dirk.memory.places.push({ name: "your small home", detail: "", own: true, house });
+  assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover", built: true, doorStep: `{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":21,"own":true}` } });
+  dirk.memory.places.push({ name: "your small home", detail: "", own: true, house: { ...house, hung: true } });
+  assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover", built: true } }, "its door hangs");
+});
+
 test("agreedWork is building for the mover while its move is pending and the partner is in the game; nothing for the host, before an agreement, with the partner away, once the move is done (plan 2026-12-23-collab-s1-move-in-ref Task 9l, step 2)", async () => {
   const { world, ayla, dirk } = friends();
   assert.equal(dirk.controller.agreedWork(dirk.snapshot()), null, "no agreement");

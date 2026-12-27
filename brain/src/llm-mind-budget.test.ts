@@ -394,7 +394,8 @@ test("the goal worst with the longest of the three agreed lines of a pending mov
   const worst = goalWorst();
   const partner = "Bartholomew_Zedd";
   const door = { x: -29999984, y: 320, z: -29999984 };
-  const lines = [villageMoveHint(partner), villageClaimMoveHint(partner, door), villageSignHint(partner)];
+  const doorStep = JSON.stringify({ skill: "build", template: "small-home-east-asia", own: true, ...door });
+  const lines = [villageMoveHint(partner), villageClaimMoveHint(partner, door), villageSignHint(partner), villageSignHint(partner, doorStep)];
   const text = lines.reduce((longest, line) => (line.length > longest.length ? line : longest));
   const input = { ...worst, opportunities: [{ activities: ["building"] as const, pressing: true, agreed: true, text }, ...worst.opportunities] };
   const system = goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES, true, true);

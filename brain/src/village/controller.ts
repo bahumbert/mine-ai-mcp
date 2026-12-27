@@ -29,7 +29,7 @@ import { toldChange, toldNeeds, type NeedTold } from "./needs-told.ts";
 import type { NeedEnd, Need } from "./need.ts";
 import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
-import { moveHouse } from "./move.ts";
+import { moveDoorStep, moveHouse } from "./move.ts";
 import { MoveTalk } from "./move-talk.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { VillageRows } from "./rows.ts";
@@ -169,18 +169,23 @@ export class VillageController implements VillagePeer {
   /** The agreed move (hidden while the partner is offline), else the best friend to talk to, or for a member to invite. */
   private moveFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
     const pending = this.state.pending;
-    if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role, ...(this.builtForMove(snapshot.dimension) && { built: true }) } } : undefined;
+    if (pending !== null) {
+      if (!this.online.has(pending.partner.toLowerCase())) return undefined;
+      const house = this.houseForMove(snapshot.dimension);
+      const doorStep = house === null ? null : moveDoorStep(house);
+      return { pending: { partner: pending.partner, role: pending.role, ...(house !== null && { built: true }), ...(doorStep !== null && { doorStep }) } };
+    }
     const partner = this.knows.offerPartner();
     // An offer already made, or an invitation under vote (one at a time), leaves nothing to hint.
     if (partner === null || this.invites.openOn() !== undefined || this.deps.board.offerBetween(this.deps.self, partner) !== null) return undefined;
     return villageMembers(this.deps.memory.areas, this.deps.self).length > 0 ? { invite: { partner } } : { offered: { partner } };
   }
 
-  /** Whether the mover's house for the move stands: it only needs its claim sign. False for the host. */
-  private builtForMove(dimension: string): boolean {
+  /** The mover's house for the move when it stands: only its door, if none hangs, and its claim sign are left. Null for the host. */
+  private houseForMove(dimension: string): ReturnType<typeof moveHouse> {
     const move = this.pendingMove();
     const { areas, claims, places, home } = this.deps.memory;
-    return move !== null && moveHouse(move, { areas, claims, self: this.deps.self, dimension }, ownHousesOf(places, home)) !== null;
+    return move === null ? null : moveHouse(move, { areas, claims, self: this.deps.self, dimension }, ownHousesOf(places, home));
   }
 
   // --- the board's calls (VillagePeer) ---

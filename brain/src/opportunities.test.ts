@@ -87,6 +87,13 @@ test("a mover with no house reads two lines that each name a house to build: the
   ]);
 });
 
+test("while the move's small home has no door the mover's hint names the door and its build step, the sign after", () => {
+  const doorStep = `{"skill":"build","template":"small-home-europe","own":true,"x":0,"y":64,"z":21}`;
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover", built: true, doorStep } } }).map((found) => found.text), [
+    `your house beside "Ayla" has no door yet: get a door, then ${doorStep}; after that it needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`,
+  ]);
+});
+
 test("while the move's house stands the mover's hint says to sign it, not to build one", () => {
   assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover", built: true } } }), [{
     activities: ["building"],
