@@ -1,9 +1,10 @@
-// What a withdraw got, and what a granted deposit put, counted from the bot's own inventory across its attempts, and what each transfer of a batch moved.
+// What a withdraw got and what a deposit put, counted from the bot's own side across its attempts, and what each transfer of a batch moved.
 import type { Bot } from "mineflayer";
 import type { ContainerContent } from "../../bot-data/index.js";
 import { useContainerOutcomes, type ContainerTransferResult, type RequestedContainerItem } from "./contract.js";
 import type { ContainerOperationAttempt, OpenedContainer, WindowClose } from "./opened-container.js";
-import { carriedOf, itemCount, settleGrant, type AttemptGrant, type GrantReservation, type SettledBatch } from "./grant-use.js";
+import { carriedOf, itemCount, settleGrant, type AttemptGrant, type GrantReservation, type OverGrant, type SettledBatch } from "./grant-use.js";
+import type { PutTally } from "./put-tally.js";
 
 /** One item of a batch as an attempt ran it. */
 export interface TransferExecution extends RequestedContainerItem {
@@ -13,18 +14,23 @@ export interface TransferExecution extends RequestedContainerItem {
 
 /** What a request's ended attempts moved; a later attempt's result carries it. */
 export interface AttemptCounts {
-  /** What a withdraw got by item (inventory gain), each attempt counted from its own start to its own end. */
+  /** Which way the request moves items: the sentences say "got" or "put in". */
+  readonly operation: "deposit" | "withdraw";
+  /**
+   * By item, each attempt counted from its own start to its own end: what a withdraw got (inventory gain), what a deposit
+   * took out of the bag (`put-tally.ts`).
+   */
   readonly moved: Map<string, number>;
-  /** One sentence per item an attempt got beyond its grant. */
+  /** One sentence per item an attempt moved beyond its grant. */
   readonly overGrant: string[];
   closedByServer: boolean;
   unanswered: boolean;
-  /** Set once the server did not resend the inventory after a close: no count is stated and no later attempt takes anything. */
+  /** Set once the server did not resend the inventory after a close: no count is stated and no later attempt moves anything. */
   unknown: string | null;
 }
 
-export function newAttemptCounts(): AttemptCounts {
-  return { moved: new Map(), overGrant: [], closedByServer: false, unanswered: false, unknown: null };
+export function newAttemptCounts(operation: AttemptCounts["operation"]): AttemptCounts {
+  return { operation, moved: new Map(), overGrant: [], closedByServer: false, unanswered: false, unknown: null };
 }
 
 /** How many of each item the bot carries now, read from the open window's player slots when one is open. */
@@ -40,6 +46,8 @@ export interface AttemptEnd {
   readonly container: OpenedContainer;
   readonly items: readonly RequestedContainerItem[];
   readonly carriedAtStart: ReadonlyMap<string, number>;
+  /** A deposit's count from the attempt's start; null for a withdraw, which counts its gain since `carriedAtStart`. */
+  readonly putTally: PutTally | null;
   readonly grant: AttemptGrant | null;
   readonly reservation: GrantReservation | null;
   readonly before: readonly ContainerContent[];
@@ -55,59 +63,49 @@ function gainsSince(bot: Bot, carriedAtStart: ReadonlyMap<string, number>, items
   return new Map([...names].map((name) => [name, Math.max(0, carriedOf(bot, name) - (carriedAtStart.get(name) ?? 0))]));
 }
 
-/** The loss of each requested item since the attempt's start: what a deposit took out of the bot's inventory. */
-function lossesSince(bot: Bot, carriedAtStart: ReadonlyMap<string, number>, items: readonly RequestedContainerItem[]) {
-  return new Map(items.map(({ itemName }) => [itemName, Math.max(0, (carriedAtStart.get(itemName) ?? 0) - carriedOf(bot, itemName))]));
-}
-
-/** Why the bot holds more than its grant, by how its window ended. */
+/** Why the bot holds more than its take grant, by how its window ended. */
 function overGrantReason({ closedByServer, heldAtClose }: WindowClose): string {
   const reasons = useContainerOutcomes.overGrantBecause;
   if (heldAtClose === null) return reasons.inventoryGain;
   return closedByServer ? reasons.serverClosedWithStack : reasons.noRoomToPutBack;
 }
 
+/** The sentence for each item the attempt moved beyond its grant: taken (a withdraw) or put in (a deposit). */
+function overGrantSentences(counts: AttemptCounts, grant: AttemptGrant, over: readonly OverGrant[], closing: WindowClose): string[] {
+  return over.map(({ itemName, taken, allowed }) =>
+    counts.operation === "deposit"
+      ? useContainerOutcomes.overPut(taken, itemName, allowed, grant.owner)
+      : useContainerOutcomes.overGrant(taken, itemName, allowed, grant.owner, overGrantReason(closing)),
+  );
+}
+
 /**
- * Close and resync the window when it needs it, count what the attempt moved from or into the inventory, settle its
- * grant on that count and keep both in `counts`. A put's grant is settled on the inventory loss, and that loss is returned:
- * a put adds nothing to `counts` (its result is read from the window, `depositedCounts`), but an unknown count or an
- * unanswered click still reaches `counts`, as a failed result or the unconfirmed sentence. Returns each item's gain (a put's loss).
+ * Close and resync the window when it needs it, count what the attempt moved on the bot's side, settle its grant on that
+ * count and keep it in `counts`.
  */
-export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: AttemptEnd): Promise<ReadonlyMap<string, number>> {
+export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: AttemptEnd): Promise<void> {
   const closing = await end.container.syncAfterClose();
   const open = end.container.isCurrent();
   // A window still open holds the client's own count; a closed one not resent holds none.
   const unknown = !closing.synced && !open;
-  const put = end.grant?.kind === "put";
   const moved = unknown
     ? new Map<string, number>()
-    : put
-      ? lossesSince(bot, end.carriedAtStart, end.items)
+    : end.putTally
+      ? end.putTally.moved()
       : gainsSince(bot, end.carriedAtStart, end.items, open ? null : closing.heldAtClose);
   const over =
     end.grant !== null && end.reservation !== null
-      ? await settleGrant(bot, end.grant, end.reservation, {
-          ...end,
-          moved,
-          afterClose: !open,
-          unconfirmed: !closing.synced,
-          unanswered: end.container.clickUnanswered,
-        })
+      ? await settleGrant(bot, end.grant, end.reservation, { ...end, moved, afterClose: !open, unconfirmed: !closing.synced })
       : [];
   if (unknown) {
-    counts.unknown = useContainerOutcomes.countUnknown(closing.closedByServer);
-    return moved;
+    counts.unknown = useContainerOutcomes.countUnknown(closing.closedByServer, counts.operation);
+    return;
   }
-  if (put) {
-    counts.unanswered ||= !closing.synced || end.container.clickUnanswered;
-    return moved;
-  }
-  for (const [name, gain] of moved) counts.moved.set(name, (counts.moved.get(name) ?? 0) + gain);
-  counts.closedByServer ||= closing.closedByServer;
+  for (const [name, count] of moved) counts.moved.set(name, (counts.moved.get(name) ?? 0) + count);
+  // Only a withdraw says the window closed: its sentence is about what the bot got.
+  counts.closedByServer ||= counts.operation === "withdraw" && closing.closedByServer;
   counts.unanswered ||= !closing.synced;
-  const why = overGrantReason(closing);
-  counts.overGrant.push(...over.map(({ itemName, taken, allowed }) => useContainerOutcomes.overGrant(taken, itemName, allowed, end.grant!.owner, why)));
-  return moved;
+  if (end.grant !== null) counts.overGrant.push(...overGrantSentences(counts, end.grant, over, closing));
 }
 
 /** Whether the attempts moved anything at all. */
@@ -122,7 +120,7 @@ function movedList(counts: AttemptCounts): string {
 }
 
 /**
- * What the result says about how the attempts ended; empty for a withdraw that ended as asked. `listsOpening`: the
+ * What the result says about how the attempts ended; empty for a request that ended as asked. `listsOpening`: the
  * result's contents are the ones read before the window closed.
  */
 export function attemptSentences(counts: AttemptCounts, listsOpening: boolean): string[] {
@@ -139,50 +137,45 @@ export function refusalThen(refusal: string, sentences: readonly string[]): stri
   return [/[.!?]$/.test(refusal) ? refusal : `${refusal}.`, ...sentences].join(" ");
 }
 
-/** A later attempt's refusal, with what the attempts before it got. */
+/** A later attempt's refusal, with what the attempts before it moved. */
 export function withEarlierMoves(counts: AttemptCounts, refusal: string): string {
-  const already = movedSomething(counts) ? [useContainerOutcomes.alreadyGot(movedList(counts))] : [];
+  const already = movedSomething(counts) ? [useContainerOutcomes.alreadyMoved(counts.operation, movedList(counts))] : [];
   return refusalThen(refusal, [...already, ...attemptSentences(counts, false)]);
 }
 
 /**
- * How much of each requested item earlier attempts already moved: the smaller of what the inventory changed and what
- * the container changed since the request first opened it. Eaten food (inventory down, chest unchanged) and picked-up
- * items (inventory up, chest unchanged) credit nothing; another bot using the chest at the same time is capped by the
- * inventory change (review 2026-10-19). Two entries naming one item share the moved amount in order.
+ * How much of each requested item earlier attempts already moved, at most the count asked. A deposit: its own count of
+ * each attempt. A withdraw: the smaller of what the inventory changed and what the container changed since the request
+ * first opened it, so picked-up items (inventory up, chest unchanged) credit nothing and another bot using the chest at
+ * the same time is capped by the inventory change (review 2026-10-19); entries naming one item share it in order.
  */
 export function movedByEarlierAttempts(
   bot: Bot,
-  progress: { readonly carriedBefore: ReadonlyMap<string, number>; readonly contentsAtFirstOpening: readonly ContainerContent[] | null },
-  operation: "deposit" | "withdraw",
+  progress: {
+    readonly carriedBefore: ReadonlyMap<string, number>;
+    readonly contentsAtFirstOpening: readonly ContainerContent[] | null;
+    readonly counts: AttemptCounts;
+  },
   items: readonly RequestedContainerItem[],
   containerNow: readonly ContainerContent[],
 ): number[] {
+  if (progress.counts.operation === "deposit") {
+    return countsByTransfer(items, progress.counts.moved).map((moved, index) => Math.min(items[index]!.count, moved));
+  }
   const credited = new Map<string, number>();
   const containerAtFirstOpening = progress.contentsAtFirstOpening ?? containerNow;
   return items.map(({ itemName, count }) => {
     const inventoryChange = carriedOf(bot, itemName) - (progress.carriedBefore.get(itemName) ?? 0);
     const containerChange = itemCount(containerNow, itemName) - itemCount(containerAtFirstOpening, itemName);
-    const moved =
-      operation === "deposit" ? Math.min(-inventoryChange, containerChange) : Math.min(inventoryChange, -containerChange);
+    const moved = Math.min(inventoryChange, -containerChange);
     const mine = Math.min(count, Math.max(0, moved - (credited.get(itemName) ?? 0)));
     credited.set(itemName, (credited.get(itemName) ?? 0) + mine);
     return mine;
   });
 }
 
-/** What each deposit moved in all: earlier attempts' share plus what this attempt's window shows the chest gained. */
-export function depositedCounts(
-  executions: readonly TransferExecution[],
-  before: readonly ContainerContent[],
-  after: readonly ContainerContent[],
-  alreadyMoved: readonly number[],
-): number[] {
-  return executions.map(({ itemName }, index) => alreadyMoved[index]! + Math.max(0, itemCount(after, itemName) - itemCount(before, itemName)));
-}
-
 /** What each transfer moved in all: the count by item, shared in order between entries naming one item, the last taking the rest. */
-export function countsByTransfer(executions: readonly TransferExecution[], moved: ReadonlyMap<string, number>): number[] {
+export function countsByTransfer(executions: readonly RequestedContainerItem[], moved: ReadonlyMap<string, number>): number[] {
   const left = new Map(moved);
   return executions.map(({ itemName, count }, index) => {
     const rest = left.get(itemName) ?? 0;

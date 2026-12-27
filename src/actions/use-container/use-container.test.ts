@@ -720,11 +720,14 @@ atEachRate("another player adds 5 to the chest while the bot puts 3: the 5 are n
   const result = await built.use(DEPOSIT(3));
 
   assert.equal(result.status, "succeeded");
+  if (result.status !== "succeeded" || result.container.operation !== "deposit") assert.fail("expected deposit evidence");
+  assert.equal(result.container.transfers[0]?.transferred, 3);
+  assert.equal(built.container.contents.find((stack) => stack.name === "cobblestone")?.count, 13, "the other player's 10 and the bot's 3");
   assert.equal(built.carried("cobblestone"), 7);
   assert.deepEqual(await openGrants(built.data, built.bot.username, GRANT_NOW).then((grants) => grants.map((grant) => grant.remaining)), [7]);
 });
 
-atEachRate("a server stopped on the deposit's first click: the result says the count is unconfirmed, and the grant stays spent",async (t, ticksPerSecond) => {
+atEachRate("a server stopped on the deposit's first click: the result says the count is unconfirmed, and the grant stays spent", async (t, ticksPerSecond) => {
   const { harness, use, remaining } = await putGranted(t, ticksPerSecond, [COBBLE(5)]);
   harness.windows.onClickReceived(() => harness.server.stop());
 
@@ -747,7 +750,7 @@ atEachRate("a put of 3 into a chest with room for 1, and a stopped server: the a
 });
 
 atEachRate("a deposit a reflex cuts in two: the cut attempt keeps its reserve spent, and the resumed attempt is refused without moving more", async (t, ticksPerSecond) => {
-  const { data, bot, harness, dependencies, settled, carried, container, remaining } = await putGranted(t, ticksPerSecond);
+  const { data, bot, harness, dependencies, settled, carried, container, inChest, remaining } = await putGranted(t, ticksPerSecond);
   const owner = new AbortController();
   let received = 0;
   harness.windows.onClickReceived(() => void (++received === 2 && owner.abort(new Error("hunger reflex"))));
@@ -760,7 +763,12 @@ atEachRate("a deposit a reflex cuts in two: the cut attempt keeps its reserve sp
   const resumed = await settled(run({ signal: new AbortController().signal }));
 
   assert.equal(resumed.status, "partial");
-  assert.equal(errorOf(resumed), NOT_PUT);
+  // Changed (master's decision, task review of Task 17 item 3): the refusal says a reflex cut the deposit, so a caller
+  // reads it as the body being taken.
+  assert.equal(errorOf(resumed), `[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: ${NOT_PUT}`);
+  if (resumed.status !== "partial" || resumed.container.operation !== "deposit") assert.fail("expected deposit evidence");
+  assert.equal(resumed.container.transfers[0]?.transferred, 1, "the cut attempt's one item is counted");
+  assert.equal(inChest(), 1);
   assert.equal(container.moves, movesBefore, "the resumed attempt sends no click");
   assert.equal(carried("cobblestone"), 9, "the one item the cut attempt put in is the only one that left");
   assert.deepEqual(await remaining(), []);

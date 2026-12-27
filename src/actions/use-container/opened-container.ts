@@ -55,11 +55,6 @@ export class OpenedContainer implements Disposable {
   /** A click the server did not answer: nothing more is waited for while the window is open. */
   private unanswered = false;
 
-  /** Whether a click this window sent went unanswered: what it moved is then in doubt. */
-  get clickUnanswered(): boolean {
-    return this.unanswered;
-  }
-
   /** Bounded by `WINDOW_OPEN_TICKS` server ticks; a cancel by `signal` rejects with the signal's reason, unwrapped. */
   static async open(bot: Bot, block: ContainerBlock, timing?: ClickWaitTiming, signal?: AbortSignal): Promise<OpenedContainer> {
     try {

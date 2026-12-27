@@ -11,7 +11,9 @@ description: >-
   contents: a withdraw of 8 from the room chest and of 5 from the outside one both succeed, so each held at least that
   much (a surplus is not excluded), and the actor ends with 16. Task 17 (L4, the put grant): Theo's grant of 3
   cobblestone to leave in the outside chest: a deposit of 5 is refused naming the 3, a deposit of 3 goes in, and one
-  more is refused as not Theo's to put in. The Task 16 steps are measured at 20 and 10 tps; the Task 17 steps have not been run yet.
+  more is refused as not Theo's to put in. Then a take grant of 4 cobblestone proves the chest holds exactly the 3: a
+  withdraw of 3 succeeds, and one more, still granted, finds none. The Task 16 steps are measured at 20 and 10 tps; the
+  Task 17 steps have not been run yet.
 
 reset:
   - "fill -16 -60 -16 20 -40 16 air"
@@ -105,6 +107,15 @@ params:
       input: { operation: deposit, x: 3, y: -60, z: -7, items: [{ item_name: cobblestone, count: 1 }] }
       expect: failed
       errorContains: ["not yours"]
+    # What reached the chest, exactly: a grant of 4 to take; 3 come out, and the fourth, still granted, is not there.
+    - action: chest_access
+      input: { operation: grant, owner: Theo, kind: take, items: [{ item_name: cobblestone, count: 4 }], minutes: 10 }
+    - action: use_container
+      input: { operation: withdraw, x: 3, y: -60, z: -7, items: [{ item_name: cobblestone, count: 3 }] }
+    - action: use_container
+      input: { operation: withdraw, x: 3, y: -60, z: -7, items: [{ item_name: cobblestone, count: 1 }] }
+      expect: failed
+      errorContains: ["cobblestone x0"]
 
 goal:
   kind: all
@@ -112,6 +123,6 @@ goal:
   goals:
     - { kind: blocksAt, block: chest, positions: [[5, -60, 2], [3, -60, -7]] }
     - { kind: hasItem, who: Actor, item: bread, count: 16 }
-    # The actor put 3 of its 10 cobblestone in: 7 are left (a surplus is not excluded, as for the bread).
-    - { kind: hasItem, who: Actor, item: cobblestone, count: 7 }
+    # The actor put 3 of its 10 cobblestone in and took the 3 back out.
+    - { kind: hasItem, who: Actor, item: cobblestone, count: 10 }
     - { kind: completion, who: Actor }

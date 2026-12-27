@@ -177,6 +177,32 @@ test("a deposit a reflex cuts is a give not made: no try counted, nothing credit
   assert.deepEqual(ayla.trade().received, []);
 });
 
+/** The runtime's answer to a deposit under a put grant that a reflex cut and it resumed: refused, the leave set aside still used. */
+const PUT_CUT = `[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: the chest at 60 64 0 is "Ayla"'s, not yours: nothing is put in it or sorted`;
+
+for (const [when, status, moved] of [["after 1 of the 8 went in", "partial", 1], ["before its first click", "failed", 0]] as const) {
+  test(`a chest deposit a reflex cut ${when} counts no try: the retake gives the rest under a fresh grant, and the 8 are counted once`, async () => {
+    const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+    // Two cuts in a row: counted as tries they would end the trade.
+    for (let cut = 0; cut < 2; cut += 1) {
+      const gone = cut === 0 ? moved : 0;
+      finn.runtime.failNext.use_container = { error: PUT_CUT, status, effect: () => finn.runtime.addItem("bread", -gone) };
+      const end = await run();
+      assert.deepEqual([end.outcome, end.cut], ["dropped", true], end.detail);
+    }
+    assert.notEqual(finn.trade().state, "failed");
+
+    const end = await run();
+
+    assert.equal(end.outcome, "done", end.detail);
+    const rest = [{ item: "bread", count: 8 - moved }];
+    assert.deepEqual(finn.calls("use_container").at(-1), { operation: "deposit", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 - moved }] });
+    assert.deepEqual(finn.runtime.chestAccesses.filter((access) => access.operation === "grant").at(-1), { operation: "grant", kind: "put", owner: "Ayla", items: rest, minutes: 10 });
+    assert.deepEqual(ayla.trade().received, bread, "what went in is counted once");
+    assert.equal(finn.trade().state, "i_gave");
+  });
+}
+
 test("the way back works the same: the trade ends done with the two never meeting again", async () => {
   const { finn, ayla, run } = await walkedOff([chestAt(60)]);
   finn.runtime.containers = [chestAt(40)];

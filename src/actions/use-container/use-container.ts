@@ -19,6 +19,7 @@ import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-
 import { OpenedContainer, UseContainerActionError, type ContainerBlock } from "./opened-container.js";
 import { ownerGate, type OwnerGate } from "./container-owner.js";
 import { itemCount, reserveFromGrant, carriedOf, type AttemptGrant, type GrantReservation } from "./grant-use.js";
+import { tallyPuts } from "./put-tally.js";
 import type { ClickWaitTiming } from "./window-answer.js";
 import {
   carriedCounts,
@@ -126,6 +127,8 @@ interface ContainerProgress {
   contentsAtFirstOpening: readonly ContainerContent[] | null;
   /** What the ended attempts moved, and how they ended. */
   readonly counts: AttemptCounts;
+  /** Whether an attempt reserved from a put grant: a later refusal of that grant means a reflex cut the deposit. */
+  putReserved: boolean;
 }
 
 async function executeTransferBatch(
@@ -211,6 +214,24 @@ interface TransferAttempt {
   readonly forgetIfGone: () => void;
 }
 
+/**
+ * Reserve from the grant for this attempt, or its refusal. A resumed deposit refused because the cut attempt's reserve
+ * stays used says it was cut, so a caller reads the body being taken, not a refused put.
+ */
+async function reserveForAttempt(
+  bot: Bot,
+  progress: ContainerProgress,
+  grant: AttemptGrant,
+  request: TransferRequest,
+  alreadyMoved: readonly number[],
+  blockName: string,
+): ReturnType<typeof reserveFromGrant> {
+  const reserved = await reserveFromGrant(bot, grant, request.items, alreadyMoved, blockName, asVec3(request));
+  if ("refusal" in reserved) return progress.putReserved ? { refusal: useContainerOutcomes.putCut(reserved.refusal) } : reserved;
+  progress.putReserved ||= grant.kind === "put" && reserved.reservation !== null;
+  return reserved;
+}
+
 /** Deposit or withdraw what earlier attempts have not moved yet, and judge the whole request by what moved in all. */
 async function transferResult(
   bot: Bot,
@@ -223,14 +244,18 @@ async function transferResult(
   const { counts } = progress;
   const transferTarget = target(bot, request);
   const carriedAtStart = carriedCounts(bot);
+  using putTally =
+    request.operation === "deposit"
+      ? tallyPuts(bot, request.items.map(({ itemName }) => itemName), (item) => item.name, (name) => carriedOf(bot, name))
+      : null;
   progress.contentsAtFirstOpening ??= before.contents;
-  const alreadyMoved = movedByEarlierAttempts(bot, progress, request.operation, request.items, before.contents);
+  const alreadyMoved = movedByEarlierAttempts(bot, progress, request.items, before.contents);
 
   let reservation: GrantReservation | null = null;
   if (grant !== null) {
-    const reserved = await reserveFromGrant(bot, grant, request.items, alreadyMoved, before.blockName, asVec3(request));
+    const reserved = await reserveForAttempt(bot, progress, grant, request, alreadyMoved, before.blockName);
     if ("refusal" in reserved) {
-      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, transferTarget, request, counts, before, reserved.refusal, alreadyMoved);
+      if (alreadyMoved.some((moved) => moved > 0)) return refusedRemainder(bot, transferTarget, request, counts, before, reserved.refusal);
       return { status: "failed", error: withEarlierMoves(counts, reserved.refusal), target: transferTarget };
     }
     reservation = reserved.reservation;
@@ -238,7 +263,6 @@ async function transferResult(
 
   let execution: TransferBatchExecution | undefined;
   let after: ContainerObservation | undefined;
-  let attemptMoved: ReadonlyMap<string, number> = new Map();
   try {
     execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, context.signal);
     // A withdraw whose window the server closed is not read again: the window's slots are the client's prediction.
@@ -248,25 +272,24 @@ async function transferResult(
     // Also when a cut throws out of the compaction: the store says what the chest holds now, not before the withdrawal
     // (a window the server closed is not read, as above).
     if (execution === undefined && container.isCurrent()) observeAgain();
-    // A granted attempt (a withdraw's take, a deposit's put) settles its grant; a withdraw also counts what it got.
-    if (request.operation === "withdraw" || grant !== null) {
-      attemptMoved = await recordAttemptCounts(bot, counts, {
-        container,
-        items: request.items,
-        carriedAtStart,
-        grant,
-        reservation,
-        before: before.contents,
-        after: after?.contents,
-        execution,
-        aborted: context.signal?.aborted === true,
-      });
-    }
+    // Every attempt counts what it moved, and a granted one settles its grant on that count.
+    await recordAttemptCounts(bot, counts, {
+      container,
+      items: request.items,
+      carriedAtStart,
+      putTally,
+      grant,
+      reservation,
+      before: before.contents,
+      after: after?.contents,
+      execution,
+      aborted: context.signal?.aborted === true,
+    });
   }
   if (request.operation === "withdraw" && !container.isCurrent()) attempt.forgetIfGone();
   if (counts.unknown !== null) return { status: "failed", error: counts.unknown, target: transferTarget };
 
-  return finishedTransfer(bot, transferTarget, request, { execution, before, after, grant, counts, alreadyMoved, attemptMoved });
+  return finishedTransfer(bot, transferTarget, request, { execution, before, after, counts });
 }
 
 /** Lay the container out in the requested order; the plan is made again from what the container holds now. */
@@ -439,7 +462,8 @@ export function beginUseContainer(
   const progress: ContainerProgress = {
     carriedBefore: new Map(requestedItemNames(request).map((itemName) => [itemName, carriedOf(bot, itemName)])),
     contentsAtFirstOpening: null,
-    counts: newAttemptCounts(),
+    counts: newAttemptCounts(request.operation === "deposit" ? "deposit" : "withdraw"),
+    putReserved: false,
   };
   const inventoryBefore = observe ? inventoryCounts(bot) : null;
   observe?.(() => ({ baseline: { inventory: inventoryBefore },

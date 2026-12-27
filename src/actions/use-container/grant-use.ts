@@ -30,16 +30,14 @@ export interface OverGrant {
 /** What one granted attempt left, as `settleGrant` reads it. */
 export interface GrantOutcome {
   /**
-   * What the bot moved of each item from the attempt's start to its end: a take's inventory gain, a put's inventory loss;
-   * empty when unknown.
+   * What the bot moved of each item from the attempt's start to its end: a take's inventory gain, a put's count
+   * (`put-tally.ts`); empty when unknown.
    */
   readonly moved: ReadonlyMap<string, number>;
   /** Whether the window was closed when the gains were counted: then every gain came from the chest or its close. */
   readonly afterClose: boolean;
   /** Whether the server's answers are missing, so the gains may be wrong. */
   readonly unconfirmed: boolean;
-  /** Whether a click the attempt sent went unanswered (its window's read, `OpenedContainer.clickUnanswered`). */
-  readonly unanswered: boolean;
   readonly before: readonly ContainerContent[];
   readonly execution: SettledBatch | undefined;
   readonly after: readonly ContainerContent[] | undefined;
@@ -157,8 +155,8 @@ function takenOf(outcome: GrantOutcome, itemName: string): number {
 }
 
 /**
- * How much of an item the attempt moved against the grant: a take's `takenOf`; a put's what the inventory lost (`moved`
- * holds that loss for a put). The chest's gain is not the bot's move: another player's add to the chest counts for no one's grant.
+ * How much of an item the attempt moved against the grant: a take's `takenOf`; a put's own count. The chest's gain is not
+ * the bot's move: another player's add to the chest counts for no one's grant.
  */
 function movedOf(kind: ChestGrantOperation, outcome: GrantOutcome, itemName: string): number {
   if (kind === "take") return takenOf(outcome, itemName);
@@ -187,12 +185,12 @@ async function spendBeyondReserve(grant: AttemptGrant, reservation: GrantReserva
 }
 
 /**
- * Whether nothing casts doubt on the reserve: not aborted, the cursor empty, and every click answered. A put whose failure
- * came after its clicks were answered (a full chest) gives its share back; a take whose failed attempt sent a click keeps
- * it spent, its chest side unchecked. A click left unanswered keeps any share spent.
+ * Whether nothing casts doubt on the reserve: not aborted and the cursor empty (an unanswered click makes the whole count
+ * unconfirmed before this is asked). A put whose failure came after its clicks were answered (a full chest) gives its
+ * share back; a take whose failed attempt sent a click keeps it spent, its chest side unchecked.
  */
-function mayReturn(bot: Bot, kind: ChestGrantOperation, { execution, after, aborted, unanswered }: GrantOutcome): boolean {
-  if (execution === undefined || after === undefined || aborted || unanswered) return false;
+function mayReturn(bot: Bot, kind: ChestGrantOperation, { execution, after, aborted }: GrantOutcome): boolean {
+  if (execution === undefined || after === undefined || aborted) return false;
   // A failed attempt that sent no click moved nothing, so it gives its share back; a take that sent a click keeps it spent.
   if (kind === "take" && execution.items.some(({ attempt }) => attempt.kind === "failed" && attempt.clicked)) return false;
   return bot.currentWindow?.selectedItem === null;
@@ -200,8 +198,7 @@ function mayReturn(bot: Bot, kind: ChestGrantOperation, { execution, after, abor
 
 /**
  * Spec D3 and D11, settle: the grant first pays what the bot moved beyond the reserve (`spendBeyondReserve`); then the
- * reserved amount less what the chest moved or the inventory moved (the larger of the two: lost for a take, gained for a
- * put on the chest side) goes back to the same row, only when every click was answered, the cursor is empty and the
+ * reserve less what moved goes back to the same row, only when every click was answered, the cursor is empty and the
  * attempt was not aborted; any doubt keeps the reservation spent. Answers the items moved beyond their grant.
  */
 export async function settleGrant(bot: Bot, grant: AttemptGrant, reservation: GrantReservation, outcome: GrantOutcome): Promise<OverGrant[]> {
@@ -210,8 +207,8 @@ export async function settleGrant(bot: Bot, grant: AttemptGrant, reservation: Gr
   await spendBeyondReserve(grant, reservation, outcome, usedUp);
   if (usedUp || !mayReturn(bot, grant.kind, outcome)) return over;
   for (const [index, { itemName, count }] of reservation.items.entries()) {
-    // What moved is the larger of the chest's side and the inventory's (`moved`): for a take the chest's loss answers, for a put
-    // only the inventory's loss does, since the chest also gains what other players add.
+    // A take: the larger of what the chest lost and what the inventory gained. A put: the bot's own count (`put-tally.ts`)
+    // alone, since the chest also gains what other players add.
     const moved = grant.kind === "put" ? (outcome.moved.get(itemName) ?? 0) : Math.max(chestLost(outcome, itemName), outcome.moved.get(itemName) ?? 0);
     const back = count - moved;
     if (back > 0) await returnGrant(grant.data, reservation.ids[index]!, back);

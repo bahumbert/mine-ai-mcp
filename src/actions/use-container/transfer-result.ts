@@ -4,7 +4,6 @@ import { wornSlot } from "../worn-slot.js";
 import {
   attemptSentences,
   countsByTransfer,
-  depositedCounts,
   movedSomething,
   refusalThen,
   settleTransfers,
@@ -19,7 +18,7 @@ import {
   type UseContainerRequest,
   type UseContainerResult,
 } from "./contract.js";
-import { carriedOf, itemCount, type AttemptGrant } from "./grant-use.js";
+import { carriedOf, itemCount } from "./grant-use.js";
 import type { ContainerLayoutAttempt } from "./opened-container.js";
 
 export type TransferRequest = Extract<UseContainerRequest, { readonly operation: "deposit" | "withdraw" }>;
@@ -41,15 +40,13 @@ export function refusedRemainder(
   counts: AttemptCounts,
   before: ContainerObservation,
   refusal: string,
-  alreadyMoved: readonly number[],
 ): UseContainerResult {
   const notAttempted = request.items.map((item) => ({
     ...item,
     available: request.operation === "deposit" ? carriedOf(bot, item.itemName) : itemCount(before.contents, item.itemName),
     attempt: { kind: "not_attempted" as const },
   }));
-  const moved = request.operation === "withdraw" ? countsByTransfer(notAttempted, counts.moved) : alreadyMoved;
-  const transfers = settleTransfers(request.operation, notAttempted, moved, (item) => wornSlot(bot, item));
+  const transfers = settleTransfers(request.operation, notAttempted, countsByTransfer(notAttempted, counts.moved), (item) => wornSlot(bot, item));
   const error = refusalThen(refusal, attemptSentences(counts, true));
   return { status: "partial", error, container: { ...target, ...before, transfers } };
 }
@@ -83,22 +80,12 @@ export interface FinishedAttempt {
   readonly before: ContainerObservation;
   /** The opening's read (`before`) when the server closed this attempt's window. */
   readonly after: ContainerObservation;
-  readonly grant: AttemptGrant | null;
   readonly counts: AttemptCounts;
-  readonly alreadyMoved: readonly number[];
-  readonly attemptMoved: ReadonlyMap<string, number>;
 }
 
 /** The result of an attempt that ran to its end, judged by what the whole request moved. */
 export function finishedTransfer(bot: Bot, target: TransferTarget, request: TransferRequest, finished: FinishedAttempt): UseContainerResult {
-  const { execution, before, after, grant, counts, alreadyMoved, attemptMoved } = finished;
-  // A granted put counts what left the bag, as its grant does: the chest's gain would count another player's add too.
-  const moved =
-    request.operation === "withdraw"
-      ? countsByTransfer(execution.items, counts.moved)
-      : grant?.kind === "put"
-        ? countsByTransfer(execution.items, attemptMoved).map((share, index) => alreadyMoved[index]! + share)
-        : depositedCounts(execution.items, before.contents, after.contents, alreadyMoved);
-  const transfers = settleTransfers(request.operation, execution.items, moved, (item) => wornSlot(bot, item));
+  const { execution, before, after, counts } = finished;
+  const transfers = settleTransfers(request.operation, execution.items, countsByTransfer(execution.items, counts.moved), (item) => wornSlot(bot, item));
   return transferOutcome(target, { ...target, ...after, transfers }, transfers, execution.compaction, counts, after === before);
 }

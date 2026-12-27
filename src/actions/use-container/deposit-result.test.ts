@@ -1,0 +1,240 @@
+// What a deposit says it put in: counted from the bot's own side, whatever others do to the chest and the floor meanwhile.
+import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
+import { Vec3 } from "vec3";
+import { openGrants, setGrant } from "../../bot-data/index.js";
+import { holdBotDataRuns } from "../../test-support/bot-data.js";
+import { GRANT_NOW, atEachRate, claimsHeldBy, errorOf } from "../../test-support/chest-grant-scene.js";
+import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
+import { type ContainerStack, itemOf } from "../../test-support/fake-bot/index.js";
+import { scene } from "../../test-support/use-container-scene.js";
+import type { UseContainerResult } from "./contract.js";
+import { beginUseContainer } from "./use-container.js";
+
+const cobble = (count: number, slot = 0): ContainerStack => ({ slot, name: "cobblestone", count });
+const DEPOSIT = (count: number) => ({ operation: "deposit" as const, x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count }] });
+/** The two chests a deposit meets: one nobody claims (a plain deposit), and Theo's under a put grant of 3. */
+const CHESTS = [{ name: "into nobody's chest", grant: null }, { name: "into Theo's chest under a put grant of 3", grant: 3 }] as const;
+
+const UNANSWERED_CLICK =
+  "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what moved may differ from these counts: check what you carry before moving more.";
+const UNCONFIRMED_CLOSE =
+  "[CONTAINER_COUNT_UNCONFIRMED] the server closed the chest window during the deposit and did not resend your inventory: how much you put in is unknown. Check what you carry before putting more.";
+const UNCONFIRMED_OWN_CLOSE =
+  "[CONTAINER_COUNT_UNCONFIRMED] the chest window was closed with a stack in your hand and the server did not resend your inventory: how much you put in is unknown. Check what you carry before putting more.";
+const NOT_PUT = 'the chest at 1 64 1 is "Theo"\'s, not yours: nothing is put in it or sorted; use a chest of your own, or give them the items';
+const CUT = "[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: ";
+
+interface Arrangement {
+  readonly contents?: readonly ContainerStack[];
+  /** Theo's claim holds the chest and this much cobblestone may be put in; null: the chest is nobody's. */
+  readonly grant?: number | null;
+  readonly carried?: number;
+}
+
+/** The bot beside the chest with cobblestone to put in, and the means to act as the server during the deposit. */
+async function arranged(t: TestContext, ticksPerSecond: number, { contents = [], grant = null, carried = 10 }: Arrangement = {}) {
+  const built = scene(t, { ticksPerSecond, contents, carried: { cobblestone: carried } });
+  const { bot, data, harness, container } = built;
+  if (grant !== null) {
+    await claimsHeldBy(data, bot, "Theo");
+    await setGrant(data, bot.username, "Theo", "put", [{ itemName: "cobblestone", count: grant }], GRANT_NOW + 60_000);
+  }
+  /** Run `change` as the bot's `nth` click is written: before the server applies that click unless `change` queues an answer. */
+  const atClick = (nth: number, change: () => void) => {
+    let received = 0;
+    harness.windows.onClickReceived(() => void (++received === nth && change()));
+  };
+  const remaining = async () => (await openGrants(data, bot.username, GRANT_NOW)).map((row) => row.remaining);
+  const inChest = () => container.contents.reduce((total, stack) => (stack.name === "cobblestone" ? total + stack.count : total), 0);
+  /**
+   * The bot takes `count` cobblestone off the floor, into the empty slot 30, the window open: `collect`, the slot, the removal
+   * (contract check `item-pickup-after-delay`; an open window hears its own slots as `window-other-player` measured them
+   * for `/item replace`, unverified for a pick-up). `collector`: who the packet names.
+   */
+  const floorPickUp = (count: number, collector = harness.bot.entity) => {
+    const item = harness.entities.spawn({ name: "item", position: new Vec3(20, 64, 0), item: { name: "cobblestone", count }, pickupDelayTicks: 1_000_000 });
+    harness.entities.takenBy(collector, item, count);
+    if (collector === harness.bot.entity) harness.windows.setPlayerSlot(30, itemOf(bot.registry, "cobblestone", count));
+  };
+  return { ...built, atClick, remaining, inChest, floorPickUp };
+}
+
+/** The deposit's `[item, requested, transferred]`; fails when the result holds no transfers. */
+function transfersOf(result: UseContainerResult) {
+  if (result.status === "failed" && result.container === undefined) assert.fail(`no container evidence: ${result.error}`);
+  const evidence = result.container!;
+  if (evidence.operation !== "deposit") assert.fail("expected deposit evidence");
+  return evidence.transfers.map(({ item, requested, transferred }) => [item, requested, transferred]);
+}
+
+interface Meanwhile {
+  readonly what: string;
+  /** What happens as the bot picks its stack up, before the first item lands. */
+  readonly happens: (scene: Awaited<ReturnType<typeof arranged>>) => void;
+  /** What the chest and the bag hold after a deposit of 3 from 10 carried into a chest of 5. */
+  readonly chest: number;
+  readonly bag: number;
+}
+
+const MEANWHILE: readonly Meanwhile[] = [
+  { what: "the owner takes 2 out", happens: ({ container }) => (container.contents = [cobble(3)]), chest: 6, bag: 7 },
+  { what: "another player adds 5", happens: ({ container }) => (container.contents = [cobble(10)]), chest: 13, bag: 7 },
+  { what: "the bot picks 3 of it up off the floor", happens: ({ floorPickUp }) => floorPickUp(3), chest: 8, bag: 10 },
+  {
+    what: "the owner takes 2 out and the bot picks 2 up",
+    happens: ({ container, floorPickUp }) => {
+      container.contents = [cobble(3)];
+      floorPickUp(2);
+    },
+    chest: 6,
+    bag: 9,
+  },
+  { what: "a zombie picks 3 up off the floor", happens: ({ floorPickUp, harness }) => floorPickUp(3, harness.entities.spawn({ name: "zombie", position: new Vec3(8, 64, 0) })), chest: 8, bag: 7 },
+];
+
+for (const { name, grant } of CHESTS) {
+  for (const { what, happens, chest, bag } of MEANWHILE) {
+    atEachRate(`a deposit of 3 ${name} while ${what}: exactly 3 go in and the result says 3`, async (t, ticksPerSecond) => {
+      const built = await arranged(t, ticksPerSecond, { contents: [cobble(5)], grant });
+      const { use, carried, atClick, inChest, remaining, harness } = built;
+      const listening = listenersAddedSince(harness.bot);
+      atClick(1, () => happens(built));
+
+      const result = await use(DEPOSIT(3));
+
+      assert.equal(inChest(), chest, "the chest holds the 3 the bot put beside what others did");
+      assert.equal(carried("cobblestone"), bag);
+      assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+      assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+      assert.deepEqual(await remaining(), []);
+      assert.equal(listening("playerCollect"), 0);
+    });
+  }
+
+  atEachRate(`a deposit of 3 ${name}, the server stopped with its second click in the air: the result says all that left the bag, unconfirmed`, async (t, ticksPerSecond) => {
+    const { harness, use, carried, atClick, remaining } = await arranged(t, ticksPerSecond, { contents: [cobble(5)], grant });
+    atClick(2, () => harness.server.stop());
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(carried("cobblestone"), 7);
+    assert.equal(result.status, "partial");
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+    assert.equal(errorOf(result), UNANSWERED_CLICK);
+    assert.deepEqual(await remaining(), []);
+  });
+
+  atEachRate(`a deposit of 3 ${name}, the server closes the window and stops: how much went in is said unknown`, async (t, ticksPerSecond) => {
+    const { harness, use, atClick, remaining } = await arranged(t, ticksPerSecond, { grant });
+    atClick(1, () => harness.server.answer(() => {
+      harness.windows.closeOpenWindow();
+      harness.server.stop();
+    }));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(result.status, "failed");
+    assert.equal(errorOf(result), UNCONFIRMED_CLOSE);
+    assert.deepEqual(await remaining(), []);
+  });
+}
+
+atEachRate("a deposit whose put-back finds no room and the server stops: the bot's own close is not answered, and how much went in is said unknown", async (t, ticksPerSecond) => {
+  // 27 full stacks of dirt but one slot of cobblestone with room for 3; the bag's every other slot is filled as the stack is
+  // picked up, so what is left in hand has nowhere to go.
+  const chest = [...Array.from({ length: 26 }, (_, slot): ContainerStack => ({ slot, name: "dirt", count: 64 })), cobble(61, 26)];
+  const { harness, bot, use, atClick } = await arranged(t, ticksPerSecond, { contents: chest });
+  atClick(1, () => harness.server.answer(() => {
+    for (let slot = 9; slot <= 44; slot += 1) harness.windows.setPlayerSlot(slot, itemOf(bot.registry, "dirt", 64));
+  }));
+  // The clicks are answered; the server stops as the bot closes the window, so the inventory is never resent.
+  harness.server.onPacket("close_window", () => harness.server.stop());
+
+  const result = await use(DEPOSIT(3));
+
+  assert.equal(result.status, "failed");
+  assert.equal(errorOf(result), UNCONFIRMED_OWN_CLOSE);
+});
+
+atEachRate("a put of 3 whose destination is emptied under the click: the whole 64 go in, and the result says them and that they pass the grant", async (t, ticksPerSecond) => {
+  const { container, use, carried, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { contents: [cobble(61)], grant: 3, carried: 64 });
+  // The second click is written, not yet applied: the client planned 3 onto a stack of 61 that is gone.
+  atClick(2, () => (container.contents = []));
+
+  const result = await use(DEPOSIT(3));
+
+  assert.equal(inChest(), 64);
+  assert.equal(carried("cobblestone"), 0);
+  assert.equal(result.status, "partial");
+  assert.deepEqual(transfersOf(result), [["cobblestone", 3, 64]]);
+  assert.ok(
+    errorOf(result)!.endsWith(' [CONTAINER_OVER_GRANT] you put 64 cobblestone in, more than the 3 "Theo" let you put: that is what your inventory gave up during the deposit. That grant is used up.'),
+    errorOf(result)!,
+  );
+  assert.deepEqual(await remaining(), []);
+});
+
+/** A deposit of 3 a reflex cuts as the bot's second click (the first item) is written; `resume` runs the next attempt. */
+async function cutAtFirstItem(t: TestContext, ticksPerSecond: number, grant: number | null) {
+  const built = await arranged(t, ticksPerSecond, { grant });
+  const owner = new AbortController();
+  built.atClick(2, () => owner.abort(new Error("hunger reflex")));
+  const run = beginUseContainer(built.bot, built.data, DEPOSIT(3), undefined, built.dependencies);
+  await assert.rejects(built.settled(run({ signal: owner.signal })), /hunger reflex/);
+  return { ...built, resume: () => built.settled(run({ signal: new AbortController().signal })) };
+}
+
+atEachRate("a plain deposit a reflex cut, with 2 picked up before it resumes: the resumed attempt puts only the 2 still owed", async (t, ticksPerSecond) => {
+  const { addCarried, carried, inChest, resume } = await cutAtFirstItem(t, ticksPerSecond, null);
+  addCarried("cobblestone", 2);
+
+  const result = await resume();
+
+  assert.equal(inChest(), 3);
+  assert.equal(carried("cobblestone"), 9);
+  assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+  assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+});
+
+atEachRate("a plain deposit a reflex cut, its item taken out again before it resumes: the resumed attempt does not put it twice", async (t, ticksPerSecond) => {
+  const { container, carried, inChest, resume } = await cutAtFirstItem(t, ticksPerSecond, null);
+  container.contents = [];
+
+  const result = await resume();
+
+  assert.equal(inChest(), 2);
+  assert.equal(carried("cobblestone"), 7);
+  assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+});
+
+atEachRate("a put a reflex cuts before its first click: the resumed attempt says it was cut, and nothing went in", async (t, ticksPerSecond) => {
+  const { data, bot, harness, dependencies, settled, container, carried, remaining } = await arranged(t, ticksPerSecond, { grant: 3 });
+  // Hold the grant's reserve: the reflex cuts in between the reserve and the first click.
+  const reserve = holdBotDataRuns(data, { name: "chest-grant-reserve" } as Parameters<typeof holdBotDataRuns>[1]);
+  const owner = new AbortController();
+  const run = beginUseContainer(bot, data, DEPOSIT(3), undefined, dependencies);
+  const cut = run({ signal: owner.signal });
+  while (reserve.calls === 0) await harness.clock.advance(50);
+  owner.abort(new Error("hunger reflex"));
+  reserve.release();
+  await assert.rejects(settled(cut), /hunger reflex/);
+  assert.equal(container.moves, 0);
+  assert.deepEqual(await remaining(), []);
+
+  const resumed = await settled(run({ signal: new AbortController().signal }));
+
+  assert.equal(resumed.status, "failed");
+  assert.equal(errorOf(resumed), `${CUT}${NOT_PUT}`);
+  assert.equal(carried("cobblestone"), 10);
+});
+
+atEachRate("a put a reflex cut, its chest gone when it resumes: the refusal says what had already gone in", async (t, ticksPerSecond) => {
+  const { harness, resume } = await cutAtFirstItem(t, ticksPerSecond, 3);
+  harness.world.setCell(new Vec3(1, 64, 1), "stone");
+
+  const result = await resume();
+
+  assert.equal(result.status, "failed");
+  assert.match(errorOf(result)!, /CONTAINER_NOT_PRESENT.*\. Before this stop the deposit had already put in 1 cobblestone\.$/);
+});

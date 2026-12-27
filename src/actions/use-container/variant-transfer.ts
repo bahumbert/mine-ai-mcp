@@ -3,6 +3,7 @@
 // so a plain deposit lands on a renamed stack, the server swaps the two (contract check `variant-transfer-clicks`) and the cursor keeps a stack.
 import type { Bot } from "mineflayer";
 import { isPlainItem, itemVariantKey } from "../../world/item-variant.js";
+import { tallyPuts } from "./put-tally.js";
 import { type ClickAnswerWatch, type ClickWaitTiming, ClickAnswerTimeout, watchClickAnswer } from "./window-answer.js";
 
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
@@ -149,14 +150,14 @@ class VariantTransfer {
     return `Can't find ${name} in ${where} (slots ${this.sourceStart} - ${this.sourceEnd}, item id ${itemType})${moved > 0 ? ` after moving ${moved}` : ""}: read what it holds before asking for more.`;
   }
 
-  /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. Returns what the destination gained. */
+  /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. Returns what the bot's side moved. */
   private async moveFromSource(source: WindowStack, wanted: number): Promise<number> {
     const sourceSlot = source.slot;
     const key = itemVariantKey(source);
-    // The player's side of the move: a deposit's inventory loss, a withdraw's inventory gain. The chest's side can change under
-    // another player's hand (a take or an add meanwhile), so it is not counted here.
-    const [start, end] = this.operation === "deposit" ? [this.sourceStart, this.sourceEnd] : [this.destStart, this.destEnd];
-    const countBefore = this.countIn(start, end, key);
+    // The player's side of the move: what a deposit took out of the bag (`put-tally.ts`), what a withdraw put into it. The
+    // chest's side can change under another player's hand (a take or an add meanwhile), so it is not counted here.
+    using put = this.operation === "deposit" ? tallyPuts(this.bot, [key], itemVariantKey, () => this.countIn(this.sourceStart, this.sourceEnd, key)) : null;
+    const gainBefore = this.countIn(this.destStart, this.destEnd, key);
     const sentAtStart = this.clicksSent;
     let answer = watchClickAnswer(this.bot, this.window, this.options.timing);
     try {
@@ -182,7 +183,7 @@ class VariantTransfer {
       answer.stop();
     }
     await this.settleCursor(sourceSlot);
-    const moved = this.operation === "deposit" ? countBefore - this.countIn(start, end, key) : this.countIn(start, end, key) - countBefore;
+    const moved = put ? put.moved().get(key)! : this.countIn(this.destStart, this.destEnd, key) - gainBefore;
     if (moved <= 0) {
       throw new Error(`The server took none of the ${source.name} taken from slot ${sourceSlot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
     }
