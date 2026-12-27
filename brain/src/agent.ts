@@ -126,7 +126,7 @@ export class Agent {
   /** What the steps and hand-offs explain in the bag: their yields and own-work flag, for the relations tick and one more (relations/own-work.ts). */
   private readonly own = new OwnWork();
   /** What an own objective could not get and who refused to trade it, for ten minutes (relations/trading.ts). */
-  private readonly asks = new TradeAsks();
+  private readonly asks = new TradeAsks((partner) => this.talks?.silentByVote(partner) ?? null);
   private readonly tradePlaces: TradePlaces;
   /** When this agent started (wall clock): the window of trading's share of the time begins here, so a restart starts it again. */
   private readonly startedAt = Date.now();

@@ -9,6 +9,13 @@ export const sideText = (items: readonly ItemCount[]): string => items.map((i) =
 /** What a stack is counted by. */
 type Stacks = readonly { readonly name: string; readonly count: number }[];
 
+/** `items` as one entry an item, the entries of an item summed, in the order each was first named. */
+export function perItem(items: readonly ItemCount[]): ItemCount[] {
+  const sums = new Map<string, number>();
+  for (const { item, count } of items) sums.set(item, (sums.get(item) ?? 0) + count);
+  return [...sums].map(([item, count]) => ({ item, count }));
+}
+
 /** How many of an item the inventory holds, over all its stacks. */
 export const carriedOf = (inventory: Stacks, item: string): number => inventory.filter((s) => s.name === item).reduce((sum, s) => sum + s.count, 0);
 

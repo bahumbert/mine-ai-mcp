@@ -329,7 +329,7 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
   }
   // The walks of a hand-off are no skill steps: my small home's closed doorway opens here, as `runStep` would open it.
   if (await openHomeDoorway(context, { skill: "go_to_player", player: partner }) === "stopped") return { status: "stopped" };
-  const byChest = async (due: readonly ItemCount[], known: Position | null = null): Promise<ChestResult | "in_view" | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, { known, ...(credit !== undefined && { credit }), ...(back?.closed !== undefined && { closed: back.closed }) });
+  const byChest = async (due: readonly ItemCount[], known: Position | null = null): Promise<ChestResult | "in_view" | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, { known, ...(credit !== undefined && { credit }), ...(back?.closed !== undefined && { closed: back.closed }), ...(witness.log !== undefined && { log: witness.log }) });
   const before = await walkOrChest(context, partner, witness, (known) => byChest(left, known), back?.closed);
   if (before !== null) return before;
   const unconfirmed: ItemCount[] = [];

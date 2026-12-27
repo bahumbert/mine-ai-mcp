@@ -41,10 +41,11 @@ test("knownContainers on the real store: the reach bounds it, nearest first, eac
   openChest(data, 30, [{ slot: 0, item: "oak_log", count: 3 }]);
   openChest(data, 64, [{ slot: 0, item: "dirt", count: 3 }]);
   const runtime = runtimeOver(data, "Ayla");
+  const observedAt = "2026-12-12T00:00:00.000Z";
   assert.deepEqual(await runtime.knownContainers("Tester", NEAR, 64, "overworld"), [
-    { x: 10, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 2, items: [{ item: "cobblestone", count: 64 }, { item: "dirt", count: 5 }] },
-    { x: 30, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "oak_log", count: 3 }] },
-    { x: 64, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "dirt", count: 3 }] },
+    { x: 10, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 2, items: [{ item: "cobblestone", count: 64 }, { item: "dirt", count: 5 }], observedAt },
+    { x: 30, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "oak_log", count: 3 }], observedAt },
+    { x: 64, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "dirt", count: 3 }], observedAt },
   ], "within 64: x 65 is beyond the reach");
   assert.deepEqual((await runtime.knownContainers("Tester", NEAR, 63, "overworld")).map(({ x }) => x), [10, 30], "within 63: x 64 is beyond it too");
 });

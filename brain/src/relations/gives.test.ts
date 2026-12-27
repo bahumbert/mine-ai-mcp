@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GiveBook, RETAKE_AFTER_MS } from "./gives.ts";
+import type { Trade } from "./types.ts";
 
 // The two clocks (monotonic-clock.ts header): the retake wait is a duration (`now`), the moment a give was taken is
 // compared with the trade's stored wall times (`wallNow`).
@@ -21,6 +22,17 @@ test("a dropped give waits RETAKE_AFTER_MS of monotonic time, whatever the wall 
   assert.equal(gives.waitingToRetake("t1"), true);
   clock.now += 1;
   assert.equal(gives.waitingToRetake("t1"), false, "30 s of monotonic time later it is retaken");
+});
+
+test("a side that names one item twice is one count: what was taken of it is capped by both entries, and what is left is one entry", () => {
+  const { gives } = book();
+  const iron = (count: number) => ({ item: "iron_ingot", count });
+  const trade: Trade = { id: "t1", partner: "Theo", give: [iron(4), { item: "coal", count: 2 }, iron(6)], get: [], first: "me", state: "agreed", createdAt: WALL, agreedAt: WALL, receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [] };
+  assert.deepEqual(gives.leftOf(trade), [iron(10), { item: "coal", count: 2 }]);
+  gives.credit(trade, "iron_ingot", 6);
+  assert.deepEqual(gives.leftOf(trade), [iron(4), { item: "coal", count: 2 }]);
+  gives.credit(trade, "iron_ingot", 6);
+  assert.deepEqual(gives.leftOf(trade), [{ item: "coal", count: 2 }], "never more than the side");
 });
 
 test("the moment a give was taken is a wall time, the one the trade's own times are compared with", () => {

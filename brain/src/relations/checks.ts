@@ -44,14 +44,20 @@ export interface CheckInput {
   readonly offered?: readonly OwedItem[];
   /** What my own near chests hold (`readOwnStock`): it can be promised, I fetch it before I hand over. */
   readonly stored?: readonly HeldStock[];
-  /** What my open loans still let their borrowers take from those chests, per borrower: no deal counts it. */
+  /** What of those chests my loans hold back, per borrower: what they may still take, and what they took that no record shows yet. */
   readonly lent?: readonly LentItem[];
+  /** What of my side of a trade is still to give (`GiveBook.leftOf`); absent: the whole side. */
+  readonly leftOf?: (trade: Trade) => readonly ItemCount[] | null;
 }
 
-/** What other trades I already promised and have not handed over, per item. */
-function promisedOf(trades: readonly Trade[], item: string, except: string | undefined): number {
-  return trades.filter((t) => t.id !== except && (t.state === "agreed" || t.state === "they_gave") && t.gaveAt === null)
-    .flatMap((t) => t.give).filter((g) => g.item === item).reduce((sum, g) => sum + g.count, 0);
+/**
+ * What other trades I already promised and have not handed over, per item: what is still to give of each. Of the
+ * speaker's own trade it is the whole side, since what they took of it counts as carried (`givenOutside`).
+ */
+function promisedOf(i: HoldsInput, item: string, except: string | undefined): number {
+  return i.trades.filter((t) => t.id !== except && (t.state === "agreed" || t.state === "they_gave") && t.gaveAt === null)
+    .flatMap((t) => (t.partner.toLowerCase() === i.speaker.toLowerCase() ? t.give : i.leftOf?.(t) ?? t.give))
+    .filter((g) => g.item === item).reduce((sum, g) => sum + g.count, 0);
 }
 
 /** Of the entries of an item, those of every partner but the speaker: a count and whose they are. */
@@ -61,7 +67,7 @@ function othersOf(entries: readonly LentItem[], item: string, speaker: string): 
 }
 
 /** The inputs that say what I hold of an item for a deal with the speaker: the check's own, and the offer line's. */
-export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered" | "stored" | "lent"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
+export type HoldsInput = Pick<CheckInput, "speaker" | "trades" | "givenOutside" | "held" | "offered" | "stored" | "lent" | "leftOf"> & { readonly snapshot: Pick<BotSnapshot, "inventory"> };
 
 /** My open trade with the speaker when it is a proposal I made that they have not answered: an accept or a propose replaces it. */
 export function answeredWith(trades: readonly Trade[], speaker: string): Trade | undefined {
@@ -80,7 +86,7 @@ export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined
   const given = i.givenOutside?.get(item) ?? 0;
   const carried = carriedOf(i.snapshot.inventory, item) + given;
   const stored = storedOf(i.stored ?? [], item);
-  const promised = promisedOf(i.trades, item, answered?.id);
+  const promised = promisedOf(i, item, answered?.id);
   const held = othersOf(i.held ?? [], item, i.speaker);
   const offered = othersOf(i.offered ?? [], item, i.speaker);
   const lent = othersOf(i.lent ?? [], item, "");

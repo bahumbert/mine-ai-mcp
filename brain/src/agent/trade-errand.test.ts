@@ -4,9 +4,11 @@ import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
 import type { ConversationController } from "../conversation/controller.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
+import type { TradeAsks } from "../relations/trading.ts";
 import { testPersona } from "../testing.ts";
 import { agentFor, clockUntil, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
 import { takeMessage } from "./chat-routing.ts";
@@ -257,6 +259,22 @@ test("Theo leaving the talk without a yes ends the order failed, a minute later"
   const event = ended();
   assert.equal(event?.kind === "objective" && event.outcome, "failed");
   assert.match(String(event?.kind === "objective" && event.detail), /Theo did not answer/u);
+}));
+
+const HELD = "Theo has not answered yet";
+
+test("an ordered swap a village vote leaves unanswered ends the order failed with that fact, never done, and nothing is noted against Theo", onClock(async (clock, t) => {
+  const { agent, chat, ended, talks } = sentToTheo(t);
+  talks.silentByVote = (partner) => (partner === "Theo" ? HELD : null);
+  chat.reply(ORDER, ASKED, OPENING, { gist: "He said nothing." });
+  await agent.handle(say("Steve", LINE));
+  await clockUntil(clock, () => ended() !== undefined, 10 * MIN);
+  const event = ended();
+  assert.deepEqual(event?.kind === "objective" && [event.outcome, event.detail], ["failed", HELD]);
+  const { asks } = agent as unknown as { asks: TradeAsks };
+  // A miss kept by this order would make this one a refusal.
+  asks.refused.missed("Theo", ["iron_ingot"], monotonicNow());
+  assert.equal(asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), false);
 }));
 
 /** Theo's own offer, on the board before the order: 1 iron_ingot for 2 bread. */

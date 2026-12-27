@@ -12,7 +12,7 @@ export const CHEST_ACCESS = "chest_access" as const;
 export const CHEST_GRANTS_CAPABILITY = "mine-ai/chest-grants" as const;
 export const CHEST_ACCESS_DESCRIPTION =
   "Chest access between this bot and another owner. operation grant: record that owner lets this bot, for minutes (1-60), " +
-  "take the named items from the owner's chests (kind take: 1-2 items) or leave them there (kind put: 1-4 items), 1-64 each. " +
+  "take the named items from the owner's chests (kind take: 1-2 items, 1-64 each) or leave them there (kind put: 1-4 items, 1-256 each). " +
   "operation revoke: end the grants this bot holds from owner, of kind only when given. operation report: store what a chest " +
   "of this bot holds, as another bot (by) saw it; refused on another owner's chest, and unless this bot's claim holds the " +
   "chest or this bot placed it. Runs beside the foreground action.";
@@ -23,6 +23,9 @@ const KINDS = ["take", "put"] as const;
 
 /** How many items a grant names at most: a loan is 1-2, a put is one side of a trade (4 entries). */
 const MAX_ITEMS: Readonly<Record<(typeof KINDS)[number], number>> = { take: 2, put: 4 };
+
+/** How many of an item a grant allows at most: a put row holds a whole side of one item, its 4 entries of 64 summed. */
+const MAX_COUNT: Readonly<Record<(typeof KINDS)[number], number>> = { take: 64, put: 256 };
 
 /** Fields each operation needs: any field it neither needs nor allows is refused, so a grant cannot carry a report's fields. */
 const FIELDS: Readonly<Record<Operation, readonly string[]>> = {
@@ -41,7 +44,7 @@ export const chestAccessInputSchema = z
     items: z
       .array(z.strictObject({
         item_name: registryNameSchema.describe("A registry item name, e.g. cobblestone."),
-        count: z.number().int().min(1).max(64).describe("Whole items, 1 to 64."),
+        count: z.number().int().min(1).max(MAX_COUNT.put).describe("Whole items: 1 to 64 for take, 1 to 256 for put."),
       }))
       .min(1)
       .max(MAX_ITEMS.put)
@@ -77,6 +80,8 @@ export const chestAccessInputSchema = z
       if (new Set(names).size !== names.length) context.addIssue({ code: "custom", path: ["items"], message: "items: each item is named once" });
       const max = MAX_ITEMS[input.kind ?? "take"];
       if (names.length > max) context.addIssue({ code: "custom", path: ["items"], message: `items: at most ${max} for ${input.kind}` });
+      const most = MAX_COUNT[input.kind ?? "take"];
+      if (input.items.some((item) => item.count > most)) context.addIssue({ code: "custom", path: ["items"], message: `items: at most ${most} each for ${input.kind}` });
     }
   });
 
