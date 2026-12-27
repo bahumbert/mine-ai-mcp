@@ -33,7 +33,7 @@ const UNCONFIRMED_CLOSE =
 const UNCONFIRMED_OWN_CLOSE =
   "[CONTAINER_COUNT_UNCONFIRMED] the chest window was closed with a stack in your hand and the server did not resend your inventory: how much you got is unknown. Check what you carry before taking more.";
 const UNANSWERED_CLICK =
-  "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what you got may differ from these counts: check what you carry before taking more.";
+  "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what moved may differ from these counts: check what you carry before moving more.";
 
 interface Arrangement {
   readonly contents?: readonly ContainerStack[];

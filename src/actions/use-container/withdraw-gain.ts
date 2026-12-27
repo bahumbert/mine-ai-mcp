@@ -1,4 +1,4 @@
-// What a withdraw got, counted from the bot's own inventory across its attempts, and what each transfer of a batch moved.
+// What a withdraw got, and what a granted deposit put, counted from the bot's own inventory across its attempts, and what each transfer of a batch moved.
 import type { Bot } from "mineflayer";
 import type { ContainerContent } from "../../bot-data/index.js";
 import { useContainerOutcomes, type ContainerTransferResult, type RequestedContainerItem } from "./contract.js";
@@ -69,10 +69,11 @@ function overGrantReason({ closedByServer, heldAtClose }: WindowClose): string {
 
 /**
  * Close and resync the window when it needs it, count what the attempt moved from or into the inventory, settle its
- * grant on that count and keep both in `got`. A put's grant is settled on the inventory loss; a put adds nothing to
- * `got`, its result is read from the window (`depositedCounts`).
+ * grant on that count and keep both in `got`. A put's grant is settled on the inventory loss, and that loss is returned:
+ * a put adds nothing to `got` (its result is read from the window, `depositedCounts`), but an unknown count or an
+ * unanswered click still reaches `got`, as a failed result or the unconfirmed sentence. Returns each item's gain (a put's loss).
  */
-export async function recordWithdrawAttempt(bot: Bot, got: WithdrawGot, end: WithdrawAttemptEnd): Promise<void> {
+export async function recordWithdrawAttempt(bot: Bot, got: WithdrawGot, end: WithdrawAttemptEnd): Promise<ReadonlyMap<string, number>> {
   const closing = await end.container.syncAfterClose();
   const open = end.container.isCurrent();
   // A window still open holds the client's own count; a closed one not resent holds none.
@@ -85,18 +86,28 @@ export async function recordWithdrawAttempt(bot: Bot, got: WithdrawGot, end: Wit
       : gainsSince(bot, end.carriedAtStart, end.items, open ? null : closing.heldAtClose);
   const over =
     end.take !== null && end.reservation !== null
-      ? await settleTake(bot, end.take, end.reservation, { ...end, gains, afterClose: !open, unconfirmed: !closing.synced })
+      ? await settleTake(bot, end.take, end.reservation, {
+          ...end,
+          gains,
+          afterClose: !open,
+          unconfirmed: !closing.synced,
+          unanswered: end.container.clickUnanswered,
+        })
       : [];
-  if (put) return;
   if (unknown) {
     got.unknown = useContainerOutcomes.countUnknown(closing.closedByServer);
-    return;
+    return gains;
+  }
+  if (put) {
+    got.unanswered ||= !closing.synced || end.container.clickUnanswered;
+    return gains;
   }
   for (const [name, gain] of gains) got.gained.set(name, (got.gained.get(name) ?? 0) + gain);
   got.closedByServer ||= closing.closedByServer;
   got.unanswered ||= !closing.synced;
   const why = overGrantReason(closing);
   got.overGrant.push(...over.map(({ itemName, taken, allowed }) => useContainerOutcomes.overGrant(taken, itemName, allowed, end.take!.owner, why)));
+  return gains;
 }
 
 /** Whether the attempts got anything at all. */

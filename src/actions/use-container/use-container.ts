@@ -214,7 +214,7 @@ function observeContainer(
   return { blockName: block.name, slotCount: container.slotCount, contents, observedAt };
 }
 
-/** What one deposit or withdraw attempt runs on: the open container, its observations and its take grant, if any. */
+/** What one deposit or withdraw attempt runs on: the open container, its observations and its grant (take or put), if any. */
 interface TransferAttempt {
   readonly container: OpenedContainer;
   readonly itemTypes: ReadonlyMap<string, number>;
@@ -225,10 +225,7 @@ interface TransferAttempt {
   readonly forgetIfGone: () => void;
 }
 
-/**
- * A reflex split an earlier attempt that did move items, and the grant now refuses the rest: report what moved. A
- * withdraw counts what the attempts got; a deposit what they put (`alreadyMoved`).
- */
+/** A reflex split an earlier attempt that did move items, and the grant now refuses the rest: report what moved. */
 function refusedRemainder(
   bot: Bot,
   request: TransferRequest,
@@ -242,10 +239,8 @@ function refusedRemainder(
     available: request.operation === "deposit" ? carriedOf(bot, item.itemName) : itemCount(before.contents, item.itemName),
     attempt: { kind: "not_attempted" as const },
   }));
-  const transfers =
-    request.operation === "withdraw"
-      ? settleTransfers("withdraw", notAttempted, withdrawnCounts(notAttempted, got.gained), (item) => wornSlot(bot, item))
-      : settleTransfers("deposit", notAttempted, alreadyMoved, (item) => wornSlot(bot, item));
+  const moved = request.operation === "withdraw" ? withdrawnCounts(notAttempted, got.gained) : alreadyMoved;
+  const transfers = settleTransfers(request.operation, notAttempted, moved, (item) => wornSlot(bot, item));
   const error = refusalThen(refusal, withdrawSentences(got, true));
   return { status: "partial", error, container: { ...target(bot, request), ...before, transfers } };
 }
@@ -300,6 +295,7 @@ async function transferResult(
 
   let execution: TransferBatchExecution | undefined;
   let after: ContainerObservation | undefined;
+  let attemptGains: ReadonlyMap<string, number> = new Map();
   try {
     execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, context.signal);
     // A withdraw whose window the server closed is not read again: the window's slots are the client's prediction.
@@ -311,7 +307,7 @@ async function transferResult(
     if (execution === undefined && container.isCurrent()) observeAgain();
     // A granted attempt (a withdraw's take, a deposit's put) settles its grant; a withdraw also counts what it got.
     if (request.operation === "withdraw" || take !== null) {
-      await recordWithdrawAttempt(bot, got, {
+      attemptGains = await recordWithdrawAttempt(bot, got, {
         container,
         items: request.items,
         carriedAtStart,
@@ -327,10 +323,13 @@ async function transferResult(
   if (request.operation === "withdraw" && !container.isCurrent()) attempt.forgetIfGone();
   if (got.unknown !== null) return { status: "failed", error: got.unknown, target: transferTarget };
 
+  // A granted put counts what left the bag, as its grant does: the chest's gain would count another player's add too.
   const moved =
     request.operation === "withdraw"
       ? withdrawnCounts(execution.items, got.gained)
-      : depositedCounts(execution.items, before.contents, after.contents, alreadyMoved);
+      : take?.kind === "put"
+        ? withdrawnCounts(execution.items, attemptGains).map((share, index) => alreadyMoved[index]! + share)
+        : depositedCounts(execution.items, before.contents, after.contents, alreadyMoved);
   const transfers = settleTransfers(request.operation, execution.items, moved, (item) => wornSlot(bot, item));
   // `after` is the opening's read when the server closed this attempt's window.
   return transferOutcome(transferTarget, { ...transferTarget, ...after, transfers }, transfers, execution.compaction, got, after === before);

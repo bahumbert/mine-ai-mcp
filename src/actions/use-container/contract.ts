@@ -295,7 +295,7 @@ export const useContainerOutcomes = {
         : "the chest window was closed with a stack in your hand and the server did not resend your inventory"
     }: how much you got is unknown. Check what you carry before taking more.`,
   unansweredClick:
-    "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what you got may differ from these counts: check what you carry before taking more.",
+    "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what moved may differ from these counts: check what you carry before moving more.",
   /** Added to a later attempt's refusal: what the attempts before it got. */
   alreadyGot: (got: string) => `Before this stop the withdraw had already got you ${got}.`,
   /** Each item's count; an item that did not move everything carries its own error in brackets. */

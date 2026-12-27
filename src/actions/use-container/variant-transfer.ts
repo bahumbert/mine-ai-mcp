@@ -69,6 +69,8 @@ class VariantTransfer {
   private deadline: number;
   private readonly wallMs: number;
   private held: Held | null = null;
+  /** Clicks written to the window since the transfer began: a failure after one waits for its answer (`moveFromSource`). */
+  private clicksSent = 0;
   private readonly sourceStart: number;
   private readonly sourceEnd: number;
   private readonly destStart: number;
@@ -126,6 +128,7 @@ class VariantTransfer {
     const stop = this.stopReason(rescue);
     if (stop) throw stop;
     this.options.onClick?.();
+    this.clicksSent += 1;
     await this.bot.clickWindow(slot, mouseButton, 0);
   }
 
@@ -150,7 +153,11 @@ class VariantTransfer {
   private async moveFromSource(source: WindowStack, wanted: number): Promise<number> {
     const sourceSlot = source.slot;
     const key = itemVariantKey(source);
-    const destinationBefore = this.destinationCount(key);
+    // The player's side of the move: a deposit's inventory loss, a withdraw's inventory gain. The chest's side can change under
+    // another player's hand (a take or an add meanwhile), so it is not counted here.
+    const [start, end] = this.operation === "deposit" ? [this.sourceStart, this.sourceEnd] : [this.destStart, this.destEnd];
+    const countBefore = this.countIn(start, end, key);
+    const sentAtStart = this.clicksSent;
     let answer = watchClickAnswer(this.bot, this.window, this.options.timing);
     try {
       this.held = { key, name: source.name, stackSize: source.stackSize, count: 0 };
@@ -161,13 +168,21 @@ class VariantTransfer {
         // A settled watch hears no more: the clicks to come get their own.
         answer = watchClickAnswer(this.bot, this.window, this.options.timing);
       }
-      await this.placeAndReturn(sourceSlot, wanted);
+      try {
+        await this.placeAndReturn(sourceSlot, wanted);
+      } catch (cause) {
+        // A deposit's click already written is answered before its failure leaves: an answer that never comes is the timeout,
+        // which then reaches the caller in place of the failure, so a put's grant stays spent. A withdraw keeps its failure
+        // (its own close is then the unanswered step, `withdraw-result.test.ts`), and an abort waits for nothing.
+        if (this.operation === "deposit" && this.clicksSent > sentAtStart && !this.options.signal?.aborted) await this.settleAnswer(answer, sourceSlot);
+        throw cause;
+      }
       await this.settleAnswer(answer, sourceSlot);
     } finally {
       answer.stop();
     }
     await this.settleCursor(sourceSlot);
-    const moved = this.destinationCount(key) - destinationBefore;
+    const moved = this.operation === "deposit" ? countBefore - this.countIn(start, end, key) : this.countIn(start, end, key) - countBefore;
     if (moved <= 0) {
       throw new Error(`The server took none of the ${source.name} taken from slot ${sourceSlot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
     }
@@ -268,10 +283,10 @@ class VariantTransfer {
     return best;
   }
 
-  /** How many of the variant the destination range holds. */
-  private destinationCount(key: string): number {
+  /** How many of the variant the slots from `start` to `end` hold. */
+  private countIn(start: number, end: number, key: string): number {
     let total = 0;
-    for (let slot = this.destStart; slot < this.destEnd; slot += 1) {
+    for (let slot = start; slot < end; slot += 1) {
       const item = this.window.slots[slot];
       if (item && itemVariantKey(item) === key) total += item.count;
     }

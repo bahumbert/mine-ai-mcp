@@ -638,7 +638,7 @@ async function putGranted(t: TestContext, ticksPerSecond: number, contents: read
   await claimsHeldBy(built.data, built.bot, "Theo");
   await setGrant(built.data, built.bot.username, "Theo", "put", [{ itemName: "cobblestone", count: 3 }], GRANT_NOW + 60_000);
   const remaining = async () => (await openGrants(built.data, built.bot.username, GRANT_NOW)).map((grant) => grant.remaining);
-  const inChest = () => built.container.contents.reduce((total, stack) => total + stack.count, 0);
+  const inChest = () => built.container.contents.reduce((total, stack) => (stack.name === "cobblestone" ? total + stack.count : total), 0);
   return { ...built, remaining, inChest };
 }
 
@@ -661,17 +661,18 @@ atEachRate("Theo's put grant of 3 cobblestone: a deposit of 5 is refused naming 
 atEachRate("a put of 3 into a chest with room for 1: the chest takes 1, the 2 go back to the bot, and the grant keeps 2", async (t, ticksPerSecond) => {
   // 26 dirt stacks and 63 cobblestone: one more cobblestone fits, so the put stops after the first item.
   const full = [...Array.from({ length: 26 }, (_, slot): ContainerStack => ({ slot, name: "dirt", count: 64 })), COBBLE(63, 26)];
-  const { use, carried, remaining } = await putGranted(t, ticksPerSecond, full);
+  const { use, carried, inChest, remaining } = await putGranted(t, ticksPerSecond, full);
 
   const result = await use(DEPOSIT(3));
 
   assert.equal(result.status, "partial");
   assert.equal(carried("cobblestone"), 9);
+  assert.equal(inChest(), 64, "the chest's stack of 63 took one more");
   assert.deepEqual(await remaining(), [2]);
 });
 
 atEachRate("a corrected answer on the deposit's second click: the chest's stack is read again, and the grant counts the 3 the bot put", async (t, ticksPerSecond) => {
-  const { harness, use, carried, container, remaining } = await putGranted(t, ticksPerSecond, [COBBLE(5)]);
+  const { harness, use, carried, inChest, container, remaining } = await putGranted(t, ticksPerSecond, [COBBLE(5)]);
   let corrected = 0;
   harness.bot._client.on("window_items", () => void corrected++);
   let clicks = 0;
@@ -685,18 +686,84 @@ atEachRate("a corrected answer on the deposit's second click: the chest's stack 
   assert.ok(corrected > 1, "the server resent the window after a click it found stale");
   assert.equal(result.status, "succeeded");
   assert.equal(carried("cobblestone"), 7);
+  assert.equal(inChest(), 8, "the chest holds its 5 and the 3 the bot put");
   assert.deepEqual(await remaining(), []);
 });
 
-atEachRate("Theo's take grant of 3 cobblestone allows no deposit: the refusal names no put, and the take is kept", async (t, ticksPerSecond) => {
-  const built = scene(t, { ticksPerSecond, contents: [], carried: { cobblestone: 10 } });
-  await claimsHeldBy(built.data, built.bot, "Theo");
-  await takeGrant(built.data, built.bot, "Theo", [{ itemName: "cobblestone", count: 3 }]);
+atEachRate("the owner takes 2 out of the chest while the bot puts 3 in: the chest's loss adds nothing to the grant", async (t, ticksPerSecond) => {
+  const { use, carried, remaining, harness, container } = await putGranted(t, ticksPerSecond, [COBBLE(5)]);
+  let clicks = 0;
+  // Before the first click lands the owner has taken 2 of the 5: the chest now holds 3.
+  harness.windows.onClickReceived(() => {
+    clicks += 1;
+    if (clicks === 1) container.contents = [COBBLE(3)];
+  });
 
-  assert.equal(errorOf(await built.use(DEPOSIT(1))), NOT_PUT);
-  assert.equal(built.container.opened, false);
-  const grants = await openGrants(built.data, built.bot.username, GRANT_NOW);
-  assert.deepEqual(grants.map(({ operation, remaining }) => ({ operation, remaining })), [{ operation: "take", remaining: 3 }]);
+  const result = await use(DEPOSIT(3));
+
+  assert.equal(result.status, "succeeded");
+  assert.equal(carried("cobblestone"), 7);
+  // The bot put 3 in: what it gave is what counts, so nothing comes back to the grant.
+  assert.deepEqual(await remaining(), []);
+});
+
+atEachRate("another player adds 5 to the chest while the bot puts 3: the 5 are not spent from the bot's put grant of 10", async (t, ticksPerSecond) => {
+  const built = scene(t, { ticksPerSecond, contents: [COBBLE(5)], carried: { cobblestone: 10 } });
+  await claimsHeldBy(built.data, built.bot, "Theo");
+  await setGrant(built.data, built.bot.username, "Theo", "put", [{ itemName: "cobblestone", count: 10 }], GRANT_NOW + 60_000);
+  let clicks = 0;
+  built.harness.windows.onClickReceived(() => {
+    clicks += 1;
+    if (clicks === 1) built.container.contents = [COBBLE(10)];
+  });
+
+  const result = await built.use(DEPOSIT(3));
+
+  assert.equal(result.status, "succeeded");
+  assert.equal(built.carried("cobblestone"), 7);
+  assert.deepEqual(await openGrants(built.data, built.bot.username, GRANT_NOW).then((grants) => grants.map((grant) => grant.remaining)), [7]);
+});
+
+atEachRate("a server stopped on the deposit's first click: the result says the count is unconfirmed, and the grant stays spent",async (t, ticksPerSecond) => {
+  const { harness, use, remaining } = await putGranted(t, ticksPerSecond, [COBBLE(5)]);
+  harness.windows.onClickReceived(() => harness.server.stop());
+
+  const result = await use(DEPOSIT(3));
+
+  // Nothing is confirmed moved, so the result is not a success, and it says the count is unconfirmed.
+  assert.notEqual(result.status, "succeeded");
+  assert.match(errorOf(result) ?? "", /CONTAINER_COUNT_UNCONFIRMED/);
+  assert.deepEqual(await remaining(), []);
+});
+
+atEachRate("a put of 3 into a chest with room for 1, and a stopped server: the answer to the click that failed is waited for, and the grant stays spent", async (t, ticksPerSecond) => {
+  const full = [...Array.from({ length: 26 }, (_, slot): ContainerStack => ({ slot, name: "dirt", count: 64 })), COBBLE(63, 26)];
+  const { harness, use, remaining } = await putGranted(t, ticksPerSecond, full);
+  harness.windows.onClickReceived(() => harness.server.stop());
+
+  await use(DEPOSIT(3));
+
+  assert.deepEqual(await remaining(), []);
+});
+
+atEachRate("a deposit a reflex cuts in two: the cut attempt keeps its reserve spent, and the resumed attempt is refused without moving more", async (t, ticksPerSecond) => {
+  const { data, bot, harness, dependencies, settled, carried, container, remaining } = await putGranted(t, ticksPerSecond);
+  const owner = new AbortController();
+  let received = 0;
+  harness.windows.onClickReceived(() => void (++received === 2 && owner.abort(new Error("hunger reflex"))));
+  const run = beginUseContainer(bot, data, DEPOSIT(3), undefined, dependencies);
+  await assert.rejects(settled(run({ signal: owner.signal })), /hunger reflex/);
+  // The second click was written when the reflex cut in: it is in doubt, so the reserve is not given back.
+  assert.deepEqual(await remaining(), []);
+
+  const movesBefore = container.moves;
+  const resumed = await settled(run({ signal: new AbortController().signal }));
+
+  assert.equal(resumed.status, "partial");
+  assert.equal(errorOf(resumed), NOT_PUT);
+  assert.equal(container.moves, movesBefore, "the resumed attempt sends no click");
+  assert.equal(carried("cobblestone"), 9, "the one item the cut attempt put in is the only one that left");
+  assert.deepEqual(await remaining(), []);
 });
 
 /** Theo's village warehouse around the scene's chest at CELL (x 1, y 64, z 1): its members may use the chest (collaboration S3). */

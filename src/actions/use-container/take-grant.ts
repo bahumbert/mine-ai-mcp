@@ -38,6 +38,8 @@ export interface TakeOutcome {
   readonly afterClose: boolean;
   /** Whether the server's answers are missing, so the gains may be wrong. */
   readonly unconfirmed: boolean;
+  /** Whether a click the attempt sent went unanswered (its window's read, `OpenedContainer.clickUnanswered`). */
+  readonly unanswered: boolean;
   readonly before: readonly ContainerContent[];
   readonly execution: SettledBatch | undefined;
   readonly after: readonly ContainerContent[] | undefined;
@@ -145,11 +147,6 @@ function chestLost({ before, after }: TakeOutcome, itemName: string): number {
   return Math.max(0, itemCount(before, itemName) - itemCount(after ?? before, itemName));
 }
 
-/** How much of `itemName` the chest holds more than at the attempt's opening (a put's chest side). */
-function chestGained({ before, after }: TakeOutcome, itemName: string): number {
-  return Math.max(0, itemCount(after ?? before, itemName) - itemCount(before, itemName));
-}
-
 /**
  * How much of an item the attempt took from the owner's chest: all it gained once the window is closed; with the window
  * open no more than the chest lost, since bread picked up from the floor is not the owner's.
@@ -160,12 +157,12 @@ function takenOf(outcome: TakeOutcome, itemName: string): number {
 }
 
 /**
- * How much of an item the attempt moved against the grant: a take's `takenOf`; a put's the larger of what the chest
- * gained and what the inventory lost (`gains` holds that loss for a put), since either side can answer for the move.
+ * How much of an item the attempt moved against the grant: a take's `takenOf`; a put's what the inventory lost (`gains`
+ * holds that loss for a put). The chest's gain is not the bot's move: another player's add to the chest counts for no one's grant.
  */
 function movedOf(kind: ChestGrantOperation, outcome: TakeOutcome, itemName: string): number {
   if (kind === "take") return takenOf(outcome, itemName);
-  return Math.max(chestGained(outcome, itemName), outcome.gains.get(itemName) ?? 0);
+  return outcome.gains.get(itemName) ?? 0;
 }
 
 /** The items the attempt moved beyond what each row allowed (nothing for an item with no row). */
@@ -190,12 +187,13 @@ async function spendBeyondReserve(take: TakeGrant, reservation: TakeReservation,
 }
 
 /**
- * Whether nothing casts doubt on the reserve: not aborted, the cursor empty, and no click sent by a failed attempt. A put
- * that fails with a click sent is a definite answer (a full chest), so only a take keeps its share spent for that.
+ * Whether nothing casts doubt on the reserve: not aborted, the cursor empty, and every click answered. A put whose failure
+ * came after its clicks were answered (a full chest) gives its share back; a take whose failed attempt sent a click keeps
+ * it spent, its chest side unchecked. A click left unanswered keeps any share spent.
  */
-function mayReturn(bot: Bot, kind: ChestGrantOperation, { execution, after, aborted }: TakeOutcome): boolean {
-  if (execution === undefined || after === undefined || aborted) return false;
-  // A failed attempt that sent no click moved nothing, so it gives its share back; one that sent a click keeps it spent.
+function mayReturn(bot: Bot, kind: ChestGrantOperation, { execution, after, aborted, unanswered }: TakeOutcome): boolean {
+  if (execution === undefined || after === undefined || aborted || unanswered) return false;
+  // A failed attempt that sent no click moved nothing, so it gives its share back; a take that sent a click keeps it spent.
   if (kind === "take" && execution.items.some(({ attempt }) => attempt.kind === "failed" && attempt.clicked)) return false;
   return bot.currentWindow?.selectedItem === null;
 }
@@ -212,8 +210,10 @@ export async function settleTake(bot: Bot, take: TakeGrant, reservation: TakeRes
   await spendBeyondReserve(take, reservation, outcome, usedUp);
   if (usedUp || !mayReturn(bot, take.kind, outcome)) return over;
   for (const [index, { itemName, count }] of reservation.items.entries()) {
-    const chest = take.kind === "put" ? chestGained(outcome, itemName) : chestLost(outcome, itemName);
-    const back = count - Math.max(chest, outcome.gains.get(itemName) ?? 0);
+    // What moved is the larger of the chest's side and the inventory's (`gains`): for a take the chest's loss answers, for a put
+    // only the inventory's loss does, since the chest also gains what other players add.
+    const moved = take.kind === "put" ? (outcome.gains.get(itemName) ?? 0) : Math.max(chestLost(outcome, itemName), outcome.gains.get(itemName) ?? 0);
+    const back = count - moved;
     if (back > 0) await returnGrant(take.data, reservation.ids[index]!, back);
   }
   return over;
