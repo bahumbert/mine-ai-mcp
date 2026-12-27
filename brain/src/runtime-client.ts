@@ -17,7 +17,7 @@ import { foregroundState } from "./runtime-foreground.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
 import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
 import { callOffFightSchema, craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
-import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
+import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, readSignsSchema, regionResultSchema, sayResultSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
@@ -25,7 +25,7 @@ import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runt
 import { newToolClient } from "./runtime-tool-client.ts";
 import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds as CoreCraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool as CoreForegroundTool, ItemCount, PlayerMessage as CorePlayerMessage, PlotRequest, Position, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
-import { answeredDrops, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
+import { createFoodsReader, readBiomesSeen, readBlockDrops, readBlockSources, readMobSources, readMobWhereabouts, readNameFacts, readNearestBiome, readSmelting, type WorldReadsRuntime } from "./world-reads.ts";
 
 export { BodyDown, type BodyRestart } from "./body-down.ts";
 export type { KnownContainer } from "./bot-data-sql.ts";
@@ -298,33 +298,6 @@ export class McpBotRuntime implements BotRuntime {
     return { wasMarked: result.wasMarked, fightEnded: result.fightEnded };
   }
 
-  async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
-    const { result } = smeltingRecipesSchema.parse(await this.call("view_smelting_recipes", { items: [...items] }, "Work out what a furnace can make."));
-    const smelting = result.smelting;
-    const known = smelting !== undefined && (result.status === "succeeded" || smelting.items.length < items.length); // an item the server does not know is left out of a "failed" answer: no failed read
-    return {
-      status: known ? "known" : "unknown",
-      recipes: Object.fromEntries((smelting?.items ?? []).map(({ item, recipes }) => [item, recipes])),
-      fuels: Object.fromEntries((smelting?.fuels ?? []).map(({ item, itemsSmelted }) => [item, itemsSmelted])),
-    };
-  }
-
-  async blockSources(items: readonly string[]): Promise<Readonly<Record<string, readonly DropSource[]>>> {
-    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which blocks drop what I need."));
-    return Object.fromEntries(read.map(({ item, sources }) => [item, sources]));
-  }
-
-  async mobSources(items: readonly string[]): Promise<Readonly<Record<string, readonly MobSource[]>>> {
-    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which animals drop what I need."));
-    return Object.fromEntries(read.map(({ item, mobs }) => [item, mobs]));
-  }
-
-  async blockDrops(blocks: readonly string[]): Promise<Readonly<Record<string, readonly string[]>>> {
-    const { blocks: read } = answeredDrops(await this.call("view_block_drops", { blocks: [...blocks] }, "Work out what breaking a block gives."));
-    // A drop that needs a tool (silk touch, shears) is not what an ordinary break gives.
-    return Object.fromEntries(read.map(({ block, drops }) => [block, [...new Set(drops.filter((drop) => drop.tool === undefined).map((drop) => drop.item))]]));
-  }
-
   async blocksIn(min: Position, max: Position): Promise<BlockArea> {
     return readBlockBox((input) => this.call("view_blocks", input, "Look at the ground I am to work."), min, max);
   }
@@ -414,6 +387,10 @@ export class McpBotRuntime implements BotRuntime {
     return row === undefined ? null : { x: Number(row[0]), z: Number(row[1]) };
   }
   readonly foods = createFoodsReader((name, args, why) => this.call(name, args, why));
+  readonly smeltingRecipes = (items: readonly string[]) => readSmelting((name, args, why) => this.call(name, args, why), items);
+  readonly blockSources = (items: readonly string[]) => readBlockSources((name, args, why) => this.call(name, args, why), items);
+  readonly mobSources = (items: readonly string[]) => readMobSources((name, args, why) => this.call(name, args, why), items);
+  readonly blockDrops = (blocks: readonly string[]) => readBlockDrops((name, args, why) => this.call(name, args, why), blocks);
   readonly mobWhereabouts = (mobs: readonly string[]) => readMobWhereabouts((name, args, why) => this.call(name, args, why), mobs);
   readonly nameFacts = (names: readonly string[]) => readNameFacts((name, args, why) => this.call(name, args, why), names);
   readonly nearestBiome = async (biome: string, from: Position) => readNearestBiome((sql) => this.queryBotData(sql), biome, from, await this.dimensionNow());
