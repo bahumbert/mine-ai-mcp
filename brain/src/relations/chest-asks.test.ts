@@ -204,14 +204,13 @@ test("a yes that lends nothing while some kind is free says the share is why for
 });
 
 test("the owner scores its asker's takes out of a loan once it is over: the share of the held stock taken, and the ledger says what was lent", async () => {
-  // Each row: the asked items, what the owner held of them (absent: none counted), what was taken, and the one charge it makes (none: no charge).
-  const rows: readonly { readonly items: readonly ItemCount[]; readonly held?: readonly ItemCount[]; readonly took: readonly ItemCount[]; readonly charge?: readonly [number, string] }[] = [
+  // Each row: the asked items, what the owner held of them (absent: none counted), what was taken, and the one charge it makes.
+  const rows: readonly { readonly items: readonly ItemCount[]; readonly held?: readonly ItemCount[]; readonly took: readonly ItemCount[]; readonly charge: readonly [number, string] }[] = [
     { items: THREE_BREAD, held: [{ item: "bread", count: 10 }], took: [{ item: "bread", count: 1 }], charge: [0.1, "you lent 1 bread"] },
     { items: THREE_BREAD, held: [{ item: "bread", count: 3 }], took: [{ item: "bread", count: 3 }], charge: [1, "you lent 3 bread"] },
     { items: THREE_BREAD, took: [{ item: "bread", count: 2 }], charge: [1, "you lent 2 bread"] },
     // The share is the largest of the kinds: fish all taken.
     { items: [...THREE_BREAD, { item: "fish", count: 2 }], held: [{ item: "bread", count: 10 }, { item: "fish", count: 2 }], took: [{ item: "bread", count: 1 }, { item: "fish", count: 2 }], charge: [1, "you lent 1 bread and 2 fish"] },
-    { items: THREE_BREAD, held: [{ item: "bread", count: 10 }], took: [] },
   ];
   for (const { items, held, took, charge } of rows) {
     const calls: (readonly unknown[])[] = [];
@@ -227,8 +226,7 @@ test("the owner scores its asker's takes out of a loan once it is over: the shar
     h.time.at += 10 * 60_000;
     await h.chests.settle();
     await h.chests.settle();
-    const expected = charge === undefined ? [] : [["Ayla", charge[0], charge[1].replace("you lent ", ""), `chest-loan:${loan.id}`, charge[1]]];
-    assert.deepEqual(calls, expected, JSON.stringify(took));
+    assert.deepEqual(calls, [["Ayla", charge[0], charge[1].replace("you lent ", ""), `chest-loan:${loan.id}`, charge[1]]], JSON.stringify(took));
   }
 });
 

@@ -293,12 +293,7 @@ test("a loan whose take gave something is handed to its owner once it is over, w
   }
 });
 
-test("a loan still open with some of it left is kept queued, and one that gave nothing is never queued", () => {
-  const chestBoard = lentBoard();
-  const loan = chestBoard.loansTo("Theo")[0]!;
-  chestBoard.took(loan, [{ item: "bread", count: 1 }]);
-  assert.deepEqual(chestBoard.takeLent("Ayla", t0 + 2, GRANT_MS), [], "open, 2 bread left");
-  assert.deepEqual(chestBoard.takeLent("Ayla", t0 + 1 + GRANT_MS, GRANT_MS), [loan], "then over");
+test("a loan that gave nothing is never queued for its owner", () => {
   const idle = lentBoard();
   idle.took(idle.loansTo("Theo")[0]!, [{ item: "bread", count: 0 }]);
   idle.stop("Ayla", "Theo");

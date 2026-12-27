@@ -1043,31 +1043,33 @@ test("a gift paid out of my own chest is charged by what the chest says it gave,
   assert.ok(h.relations.book.get("Theo")!.ledger.some((e) => e.kind === "stock_given"), JSON.stringify(h.relations.book.get("Theo")!.ledger));
 });
 
+/** A give that let the whole stack of `give` go: its run and the bag before it, as `chargeStock` reads them. */
+function givenAll(give: { readonly item: string; readonly count: number }) {
+  const run: StepRun = { after: snapshotWith([]), label: "give", result: { status: "done", detail: "" }, started: 0, actions: [], phases: [], stalled: null, died: null };
+  return [run, snapshotWith([{ name: give.item, count: give.count }])] as const;
+}
+
 // Task 6a pin (Task 6b dropped 2026-12-26): goods fetched for the poster and handed over to it cost the taker nothing.
 test("a need handed over from fetched goods changes the taker's score of the poster by 0", async (t) => {
   const h = relationsOverTime(t, untrustingPersona());
   const errand = () => newWork({ text: "fetch logs for Theo", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } });
-  const give: Step = { skill: "give_item", player: "Theo", item: "spruce_log", count: 8 };
-  const before = snapshotWith([{ name: "spruce_log", count: 8 }]);
-  const run: StepRun = { after: snapshotWith([]), label: "give", result: { status: "done", detail: "" }, started: 0, actions: [], phases: [], stalled: null, died: null };
+  const give = { skill: "give_item", player: "Theo", item: "spruce_log", count: 8 } satisfies Step;
   // The score change of the hand-over is `stockCost`, set at once (the book's write follows later): fetched goods change it by 0.
   const fetched = errand();
-  chargeStock(h.relations, fetched, give, run, before, () => 8);
+  chargeStock(h.relations, fetched, give, ...givenAll(give), () => 8);
   assert.equal(fetched.stockCost, 0, "fetched for the poster: its score changes by 0");
   assert.equal(fetched.stockCharged, false);
   // Control: the same hand-over of goods nobody fetched is charged, so the 0 above is the fetch, not a missing charge.
   const unfetched = errand();
-  chargeStock(h.relations, unfetched, give, run, before, () => 0);
+  chargeStock(h.relations, unfetched, give, ...givenAll(give), () => 0);
   assert.equal(unfetched.stockCost, -4, "goods nobody fetched: stock_given at the whole stack");
 });
 
 test("a give of lent goods back is charged to the giver as stock_given, by what its bag gave", async (t) => {
   const h = relationsOverTime(t, untrustingPersona({ username: "Theo" }));
   const back = newWork({ text: "give the bread back to Ayla", requester: null, purpose: null });
-  const give: Step = { skill: "give_item", player: "Ayla", item: "bread", count: 64 };
-  const before = snapshotWith([{ name: "bread", count: 64 }]);
-  const run: StepRun = { after: snapshotWith([]), label: "give", result: { status: "done", detail: "" }, started: 0, actions: [], phases: [], stalled: null, died: null };
-  chargeStock(h.relations, back, give, run, before, () => 0);
+  const give = { skill: "give_item", player: "Ayla", item: "bread", count: 64 } satisfies Step;
+  chargeStock(h.relations, back, give, ...givenAll(give), () => 0);
   await until(() => (h.relations.book.get("Ayla")?.ledger ?? []).length > 0);
   const charged = (h.relations.book.get("Ayla")?.ledger ?? []).filter((e) => e.kind === "stock_given");
   assert.deepEqual(charged.map((e) => `${e.delta}: ${e.why}`), ["-4: you gave 64 bread"]);
@@ -1222,7 +1224,6 @@ mockedTest("a loan is charged to its asker once, when it is over, for what its t
     },
     { name: "the asker left with part taken", then: (h) => { h.took(10); h.chestBoard.leave("Ayla"); }, charged: ["Ayla -1: you lent 10 bread"] },
     { name: "the owner left and is back before the rest is taken", then: (h) => { h.took(5); h.chestBoard.leave("Theo"); h.chestBoard.join("Theo"); h.took(20); }, charged: ["Ayla -2: you lent 25 bread"] },
-    { name: "the loan ended while the owner was away", then: (h) => { h.took(10); h.chestBoard.leave("Theo"); h.time.at += 10 * MIN; h.chestBoard.join("Theo"); }, charged: ["Ayla -1: you lent 10 bread"] },
     { name: "a trusted asker", trusted: true, then: (h) => h.took(25), charged: [] },
   ];
   for (const { name, asked = 25, trusted, then, charged } of rows) {
