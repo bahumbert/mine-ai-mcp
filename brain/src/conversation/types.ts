@@ -99,6 +99,8 @@ export interface TalkEnd {
   readonly answered: boolean;
   /** Wall time, as {@link Talk.endedAt}. */
   readonly endedAt: number;
+  /** It was whispered: the lines reached the partner at any distance, with Localized Chat too. */
+  readonly whisper: boolean;
 }
 
 export interface CarriedIntent {

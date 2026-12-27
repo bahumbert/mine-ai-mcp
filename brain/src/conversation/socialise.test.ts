@@ -640,16 +640,20 @@ test("a whispered proposal to a partner out of earshot is not waited for: the ta
   assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk, no follow");
 });
 
-test("a whispered proposal nobody answers ends by the silence and reads done", async () => {
-  const t = setup(true, THEO_FAR, { village: villageOffering(true) });
-  t.chat.reply(PROPOSE, { gist: "Talked." });
-  const result = await t.run({ clock: ticking(t) });
-  assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /^talked with Theo/u);
-  assert.equal(t.talks.current, null, "the routine reports only once the talk is over");
-  assert.deepEqual(t.ended.map((e) => e.reason), ["silence"], "the talk ended by its silence");
-  assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk, no follow");
-});
+for (const [whose, village, expected] of [
+  ["a real silence fails as any talk", villageOffering(true), NO_ANSWER],
+  ["one a vote holds is done with that fact", villageVoting(HELD, { vote: true }), { status: "done", detail: HELD, voteWait: true }],
+] as const) {
+  test(`a whispered proposal nobody answers ends by the silence: ${whose}`, async () => {
+    const t = setup(true, THEO_FAR, { village });
+    t.chat.reply(PROPOSE, { gist: "Talked." });
+    const result = await t.run({ clock: ticking(t) });
+    assert.deepEqual(result, expected);
+    assert.equal(t.talks.current, null, "the routine reports only once the talk is over");
+    assert.deepEqual(t.ended.map((e) => e.reason), ["silence"], "the talk ended by its silence");
+    assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk, no follow");
+  });
+}
 
 test("a whispered talk the partner keeps alive is ended by the routine at its minutes cap", async () => {
   const t = setup(true, THEO_FAR, { village: villageOffering(true) });

@@ -368,7 +368,7 @@ export class ConversationController {
       this.openings.rest(key, now);
       const answered = this.spoke.has(key);
       // A bot only named in a talk was asked nothing: it has left nothing unanswered.
-      if (answered || this.openedTo.has(key)) this.ends.set(key, { reason, answered, endedAt: endedWall });
+      if (answered || this.openedTo.has(key)) this.ends.set(key, { reason, answered, endedAt: endedWall, whisper: c.whisper === true });
     }
     // Her lines alone, to bots that never said one: there is nothing to sum up, so no gist call.
     const unanswered = this.iSpoke && everyone.every((name) => same(name, self) || (!this.spoke.has(name.toLowerCase()) && this.wordsCarryTo(name)));

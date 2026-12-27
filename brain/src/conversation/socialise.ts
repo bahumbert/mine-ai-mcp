@@ -90,7 +90,7 @@ function beyondTalk(snapshot: BotSnapshot, at: Position | null, talkRange: numbe
  * and at its end, since a short vote closes before the talk does.
  */
 function voteWatch(talks: ConversationController, partner: string): () => string | null {
-  let seen: string | null = null;
+  let seen: string | null = talks.silentByVote(partner);
   return () => (seen = talks.silentByVote(partner) ?? seen);
 }
 
@@ -101,11 +101,13 @@ function voteWatch(talks: ConversationController, partner: string): () => string
  * A silence a village vote explains (`vote`) is no miss: the step is done with that fact (collaboration S4).
  */
 function unanswered(talks: ConversationController, partner: string, since: number, vote: () => string | null): SkillResult | null {
-  if (!talks.wordsCarryTo(partner) || talks.hasSpoken(partner)) return null;
+  if (talks.hasSpoken(partner)) return null;
   const end = talks.lastEnd(partner);
   const over = end !== null && end.endedAt >= since ? end : null;
   const stillOn = talks.isMember(partner);
-  if (over?.answered === true || (!stillOn && over === null)) return null;
+  // A whisper reaches them at any distance, with Localized Chat too.
+  const reached = talks.wordsCarryTo(partner) || (stillOn ? talks.current?.whisper : over?.whisper) === true;
+  if (!reached || over?.answered === true || (!stillOn && over === null)) return null;
   if (!stillOn && over?.reason === "taken_over") return { status: "stopped" };
   const held = vote();
   return held !== null ? { status: "done", detail: held, voteWait: true } : { status: "failed", detail: `${partner} did not answer`, reason: "did_not_come" };
@@ -152,7 +154,6 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const clock = deps.clock ?? monotonicClock;
   const stopped: SkillResult = { status: "stopped" };
   const vote = voteWatch(talks, partner);
-  vote();
   // Set aside while it talked and back with the conversation over: it talked, it opens nothing new.
   if (talks.current === null && deps.newTalk !== true) {
     const silent = unanswered(talks, partner, since, vote);
@@ -166,11 +167,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const facts = { ...openFacts, ...(deps.newTalk === true && { takesOver: true as const }) };
   // Their line may open the talk while the model thinks, and the bot's own is then not said: that is the talk it came for
   // (one with them, `holds`: a bot only named in another's talk has been told nothing). A trade errand (`newTalk`) needs its own line said.
-  const opened = async (): Promise<boolean> => {
-    const open = (await talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs)) || (deps.newTalk !== true && talks.holds(partner));
-    vote(); // the line just said may have opened one
-    return open;
-  };
+  const opened = (): Promise<boolean> => talks.openSocial(partner, position, { ...facts, snapshot }, signal, deps.openWaitMs).then((open) => open || (deps.newTalk !== true && talks.holds(partner))).finally(vote); // that line may have opened a vote
   const log = deps.log ?? (() => undefined);
   const fromHere = talks.heldFromHere(snapshot, partner, openFacts.intent !== undefined);
   // Out of earshot a call goes out, unless a move can be proposed to them: then they are walked to, so the proposal is
@@ -193,7 +190,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     } else if (walked.status !== "done") {
       return walked;
     }
-    if (!calls && !talkBefore && deps.newTalk !== true && (await ownTurnNear(deps, snapshot, false)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
+    if (!calls && !talkBefore && deps.newTalk !== true && (await ownTurnNear(deps, snapshot, false)) && talks.current === null) return reportedTalk(deps, clock, vote);
   }
   if (calls) {
     // A talk opened while they walked: no call was made, so no turn says one was.
@@ -201,7 +198,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     // Out of earshot: the opening line calls them over, then they are waited for.
     if (!(await opened())) return signal.aborted ? stopped : noOpening(talks, partner);
     // A proposal whispered to them carries any distance: they are not waited for at their position (plan 2026-12-23-collab-s1-move-in Task 5g).
-    if (talks.current?.whisper === true) return whisperedTalk(talks, partner, clock, signal, limits.maxMinutes);
+    if (talks.current?.whisper === true) return whisperedTalk(deps, clock, vote);
     const deadline = clock.now() + CALL_WAIT_MS;
     for (;;) {
       await clock.sleep(WAIT_POLL_MS, signal);
@@ -216,7 +213,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
         return { status: "failed", detail: `${partner} did not come`, reason: "did_not_come" };
       }
     }
-    if (!talkBefore && (await ownTurnNear(deps, snapshot, true)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
+    if (!talkBefore && (await ownTurnNear(deps, snapshot, true)) && talks.current === null) return reportedTalk(deps, clock, vote);
   }
   // A far partner hears only what is said to it: a talk with others is waited out by the opening, never stood in for one.
   // A trade errand's opening (`newTalk`) is said even with a talk on, unless it was the call above.
@@ -235,7 +232,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
 
 /** Stays until the conversation ends, at most its minutes cap: beside the partner, or where it stands (`fromHere`). */
 async function stayWith(deps: SocialiseDeps, clock: Clock, fromHere: boolean, vote: () => string | null): Promise<SkillResult> {
-  const { signal, partner, talks, limits, since } = deps;
+  const { signal, talks, limits } = deps;
   vote(); // an own turn beside them may have opened one
   const minutes = Math.max(1, Math.ceil(limits.maxMinutes));
   const deadline = clock.now() + minutes * 60_000;
@@ -246,9 +243,7 @@ async function stayWith(deps: SocialiseDeps, clock: Clock, fromHere: boolean, vo
   }
   await untilTalkOver(talks, clock, signal, deadline);
   if (signal.aborted) return { status: "stopped" };
-  const silent = unanswered(talks, partner, since, vote);
-  if (silent !== null) return silent;
-  return reportedTalk(talks, partner, clock, signal);
+  return reportedTalk(deps, clock, vote);
 }
 
 /**
@@ -266,10 +261,11 @@ async function ownTurnNear(deps: SocialiseDeps, snapshot: BotSnapshot, called: b
 
 /**
  * A whispered talk with a partner out of earshot: no walk and no follow. The talk ends by its silence, which the look at
- * the talks ends (`tick`), or by the cap, which this routine ends at its own minutes bound; then it reads as talked.
+ * the talks ends (`tick`), or by the cap, which this routine ends at its own minutes bound; then it is reported as any talk.
  */
-async function whisperedTalk(talks: ConversationController, partner: string, clock: Clock, signal: AbortSignal, maxMinutes: number): Promise<SkillResult> {
-  const deadline = clock.now() + Math.max(1, Math.ceil(maxMinutes)) * 60_000;
+async function whisperedTalk(deps: SocialiseDeps, clock: Clock, vote: () => string | null): Promise<SkillResult> {
+  const { talks, signal } = deps;
+  const deadline = clock.now() + Math.max(1, Math.ceil(deps.limits.maxMinutes)) * 60_000;
   while (talks.current !== null) {
     if (signal.aborted) return { status: "stopped" };
     if (clock.now() >= deadline) {
@@ -279,13 +275,17 @@ async function whisperedTalk(talks: ConversationController, partner: string, clo
     await clock.sleep(FOLLOW_POLL_MS, signal);
   }
   if (signal.aborted) return { status: "stopped" };
-  return reportedTalk(talks, partner, clock, signal);
+  return reportedTalk(deps, clock, vote);
 }
 
 /**
- * The gist may wait for a model slot for minutes: the routine reports with the topic after a few seconds (GIST_REPORT_MS).
+ * The end of a talk the routine waited for: a partner that said nothing first (`unanswered`), else the talk. The gist may
+ * wait for a model slot for minutes: the routine reports with the topic after a few seconds (GIST_REPORT_MS).
  */
-async function reportedTalk(talks: ConversationController, partner: string, clock: Clock, signal: AbortSignal): Promise<SkillResult> {
+async function reportedTalk(deps: SocialiseDeps, clock: Clock, vote: () => string | null): Promise<SkillResult> {
+  const { talks, partner, signal, since } = deps;
+  const silent = unanswered(talks, partner, since, vote);
+  if (silent !== null) return silent;
   const waiting = new AbortController();
   await Promise.race([talks.finished(), clock.sleep(GIST_REPORT_MS, AbortSignal.any([signal, waiting.signal]))]);
   waiting.abort();
