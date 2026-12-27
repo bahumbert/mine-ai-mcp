@@ -708,6 +708,34 @@ test("a search that finishes after the observation changed does not refuse a reo
   assert.equal(result.status, "complete");
 });
 
+test("a search for the same two cells in the other order is the same goal: its failure gives one cell up, and the next search names the other alone", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  let searches = 0;
+  const { bot, physics, calculationFailures } = structureWorld({
+    clock,
+    failCalculation: async () => {
+      searches += 1;
+      if (searches === 1) {
+        // The bot moves so the other cell is nearest: the same two cells, listed the other way round.
+        bot.entity.position = new Vec3(8.5, 64, 4.5);
+        await clock.advance(250);
+        return true;
+      }
+      return searches === 2;
+    },
+  });
+  await build(bot, {
+    ...physics,
+    cells: cells([[8, 64, 0], [8, 64, 2]]),
+    removeWrongBlocks: false,
+    routeObservation: () => "a",
+  });
+  assert.equal(calculationFailures.length, 2, `the failures: ${calculationFailures.join(" / ")}`);
+  const named = calculationFailures[1]!;
+  assert.notEqual(/8,64,0/.test(named), /8,64,2/.test(named), "the second failure names one cell, not the reordered pair");
+});
+
 test("route refusals hold for an unchanged observation and for the run by default", async () => {
   for (const stamped of [false, true]) {
     const { bot, physics, calculationFailures } = structureWorld({ failCalculation: () => true });

@@ -275,7 +275,8 @@ export function anyGoal(goals: readonly Goal[]): Goal {
         (candidate): candidate is Extract<ResolvedGoal, { kind: "active" }> => candidate.kind === "active",
       );
       if (invalid?.kind === "invalid" && active.length === 0) return invalid;
-      const revision = `any(${active.map((candidate) => candidate.revision).join("|")})`;
+      // Sorted: the same branches listed in another order are the same goal, so a reorder does not restart a route.
+      const revision = `any(${active.map((candidate) => candidate.revision).sort().join("|")})`;
       return {
         kind: "active",
         revision,

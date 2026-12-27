@@ -357,6 +357,15 @@ test("a resolved goal names the entities it can still see, and one that needs a 
   assert.equal(nearEntityGoal({ id: 7 }, 1.5).resolve(observation()).kind, "invalid");
 });
 
+test("an any-goal revision is the same whatever order its branches are listed in", () => {
+  const first = exactBlockGoal({ x: 5, y: 64, z: 5 });
+  const second = exactBlockGoal({ x: 1, y: 64, z: 1 });
+  const inListOrder = active(anyGoal([first, second]).resolve(observation()));
+  const reversed = active(anyGoal([second, first]).resolve(observation()));
+  assert.equal(inListOrder.revision, "any(block:1,64,1|block:5,64,5)");
+  assert.equal(reversed.revision, inListOrder.revision, "a reorder of the same branches is not a new goal");
+});
+
 /** A stance like a hand-over's: within 2 blocks in the plane, the target's feet at most half a block above the stander's, 2 below. */
 const handOverLike = { reach: 2, targetAbove: 0.5, targetBelow: 2 };
 
