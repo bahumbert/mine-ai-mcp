@@ -208,7 +208,7 @@ async function workRound(input: RoundInput): Promise<GatherResult | ReplaceFirst
   const ungated = [...plan.collect].filter(([, entry]) => !requiresTool(entry.block, inventory, knowledge));
   const gated = [...plan.collect].filter(([, entry]) => requiresTool(entry.block, inventory, knowledge));
   if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems, askedCollects);
-  if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge);
+  if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge, (drop) => askedCollects === null && !(plan.smelt.some((job) => job.input === drop) && carried(inventory, drop) > 0));
   if (plan.tableFirst) return craft(context, [TABLE], purpose, false, spent);
   // A harvest tool short of an input a carried furnace job makes (raw iron for the ingots) waits: the crafts and the
   // furnace job below make that input, and the gated collects need the tool (plan 2026-12-13-l6fix-armour T1).

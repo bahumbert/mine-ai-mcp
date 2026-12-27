@@ -8,16 +8,18 @@ import { describeMaterials } from "../building/blueprint.ts";
 import { notNear } from "../gathering/fetch-farther.ts";
 import { HUNT_CHANCE } from "../gathering/how-to-get.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
-import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
+import { act, lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
 import { arrivals } from "../stock-log.ts";
 import { assessHuntFailure, isHuntSourceFailure } from "../gathering/hunt-drops.ts";
+import { huntFarther, newHuntScope, type HuntAttempt, type HuntWalkContext } from "../gathering/hunt-walk.ts";
+import { errorCode } from "../runtime-client.ts";
 import type { ActOutcome } from "../body.ts";
 import { noSpareFact } from "../relations/items.ts";
 import type { BotSnapshot, ForegroundTool, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { failedStartNote, houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
+import { failedStartNote, houseReserve, houseScaffoldKeep, leftOpenWords, openedClauses } from "../walks.ts";
 import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 import { holeWalkField } from "../shelter/resume.ts";
@@ -390,10 +392,61 @@ type HuntStep = Extract<Step, { skill: "hunt" }>;
  */
 async function huntCall(context: SkillContext, mob: string, drop: string, count: number, why: string): Promise<SkillResult> {
   const { step, outcome } = await actOnce(context, "collect_mob_drop", { mob_name: mob, drop_name: drop, count }, why, `got ${count} ${drop} from ${mob}`);
+  if (step.status === "failed" && errorCode(step.detail) === NOT_LOADED) return await huntWalked(context, mob, drop, count, why, step.detail);
   if (step.status === "failed") return await assessHuntFailure(context, drop, mob, step);
   if (step.status !== "done" || step.partly !== true || outcome?.error == null || !isHuntSourceFailure(outcome.error)) return step;
   const assessed = await assessHuntFailure(context, drop, mob, { status: "failed", detail: outcome.error });
   return assessed.status === "failed" ? { status: "done", partly: true, detail: partDoneDetail(assessed.detail) } : step;
+}
+
+const NOT_LOADED = "HUNT_TARGET_NOT_LOADED";
+
+/**
+ * A hunt refused as not loaded walks to where its animal was last seen (`huntFarther`), each walk kept as a means fetch's walk is
+ * (`houseScaffoldKeep`); the answer is the last hunt's, with the walks named (plan 2026-12-27-fix-meat-hunts Task 2, spec "Way 1").
+ */
+async function huntWalked(context: SkillContext, mob: string, drop: string, count: number, why: string, refusal: string): Promise<SkillResult> {
+  const start = await context.runtime.status().catch(() => null);
+  // The house's keep is read at the first walk, not before a hunt that walks nowhere.
+  let keep: Promise<WalkKeep> | null = null;
+  const walk: HuntWalkContext = {
+    runtime: context.runtime,
+    signal: context.signal,
+    progress: context.progress,
+    heading: context.heading,
+    walk: async (place, rationale) => {
+      keep ??= houseScaffoldKeep(context);
+      return walkRelaxing(context, await keep, [], (kept) => act(context, "navigate", { x: place.x, z: place.z, near_y: Math.floor(place.y), range: 12, ...walkKeepInput(kept) }, rationale), (result) => result?.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
+    },
+  };
+  let got = `got ${count} ${drop} from ${mob}`;
+  const farther = await huntFarther(walk, { mob, drop, purpose: why, scope: newHuntScope(), refusal: { status: "failed", detail: refusal } }, () => attemptHunt(context, mob, drop, count, why, (detail) => { got = detail; }));
+  if (farther.result === null) return { status: "done", detail: got };
+  const raw = farther.result;
+  if (raw.status !== "failed") return { status: "stopped" };
+  // A part-done hunt stays done even when the stop came during its read of the alternatives (`huntCall`'s rule).
+  const assessed = await assessHuntFailure(context, drop, mob, raw);
+  const named = `${farther.walked}${assessed.status === "failed" ? assessed.detail : raw.detail}`;
+  if (farther.part) return { status: "done", partly: true, detail: partDoneDetail(named) };
+  if (assessed.status !== "failed") return { status: "stopped" };
+  const now = farther.moved && start !== null ? await context.runtime.status().catch(() => null) : null;
+  const note = start !== null && now !== null ? await failedStartNote(context.runtime, start, now, "walk") : "";
+  return { ...assessed, detail: `${named}${note}` };
+}
+
+/**
+ * One `collect_mob_drop` sent by the walks of a refused hunt: its result (null: the drop was got, and `onGot` takes the step's words,
+ * with what came after it) and whether some of it was got.
+ */
+async function attemptHunt(context: SkillContext, mob: string, drop: string, count: number, why: string, onGot: (detail: string) => void): Promise<HuntAttempt> {
+  const { step, outcome } = await actOnce(context, "collect_mob_drop", { mob_name: mob, drop_name: drop, count }, why, `got ${count} ${drop} from ${mob}`);
+  if (step.status === "stopped") return { result: { status: "stopped" }, part: false };
+  if (step.status === "done" && step.partly !== true) {
+    onGot(step.detail);
+    return { result: null, part: false };
+  }
+  const detail = outcome?.error ?? (step.status === "failed" ? step.detail : "");
+  return { result: { status: "failed", detail }, part: step.status === "done" };
 }
 
 /** The result of a hunt for an item the mob does not drop but its raw drop smelts into; null when the hunt goes as asked (item dropped, nothing read, no smelting known). */
