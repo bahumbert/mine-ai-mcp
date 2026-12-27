@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import { asVec3 } from "../../../utils/index.js";
 import { facingVector } from "../../../world/facing.js";
 import type { WorldBlock } from "../../../world/index.js";
-import { clickHalf, hingeClick, holdsCell, itemOfCell, singleOfDouble,takesTwoSlabs, withoutForeignHinge, withoutOpen, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { clickHalf, hingeClick, holdsCell, itemOfCell, singleOfDouble, takesTwoSlabs, withoutForeignHinge, withoutOpen, type BuildCell, type BuildCellState } from "./build-cell.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
 
 /**

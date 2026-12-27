@@ -3,18 +3,23 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { dirtDrops } from "../../test-support/dirt-drops.js";
 import { createFakeClock } from "../../test-support/fake-bot/index.js";
+import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
 import { structureWorld, type StructurePhysics, type StructureWorldOptions } from "../../test-support/structure-world.js";
 import { placeBlock } from "../../world/index.js";
-import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
+import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { beginBuildStructure, buildStructure, formatBuildStructureResult } from "./build-structure.js";
-import type { BuildStructureRequest } from "./contract.js";
-import { putBackFallen, recordFallenBlocks } from "./put-back-fallen.js";
+import { NAMED_CELLS_PER_REASON, type BuildStructureRequest } from "./contract.js";
+import { watchFallenBlocks } from "./fallen-blocks.js";
+import { describeFallen, putBackFallen, recordFallenBlocks, withRoutesOf } from "./put-back-fallen.js";
+import type { BuildResult } from "../../navigation/processes/building/build-process.js";
 
 /** The cell every test swaps: dirt at the bot's feet level, two blocks east of it. */
 const UNDER = new Vec3(2, 64, 0);
 const SWAP: BuildStructureRequest = { cells: [{ x: 2, y: 64, z: 0, blockName: "cobblestone" }], removeWrongBlocks: true };
 /** The longest a build of a few cells takes on the fake clock. */
 const BUILD_MS = 120_000;
+/** One server tick at 20 a second. */
+const MS_PER_TICK = 50;
 
 /**
  * The structure world with the fake's own dig and placement, so the server's answers (a block that rested on a dug cell
@@ -73,6 +78,120 @@ test("the wait for what a last dig took down ends within its bound when the serv
   record.watch.close();
 });
 
+// A full cube holds itself up: one that turns to air beside a dig was taken by someone, never put back.
+test("a stone or a bed someone else took beside the dug cell is left alone", async () => {
+  for (const [name, properties] of [["stone", {}], ["red_bed", { part: "foot", facing: "north" }]] as const) {
+    const beside = UNDER.offset(1, 0, 0);
+    const scene = swapScene({}, () => void scene.put(beside, "air"));
+    scene.put(beside, name, properties);
+    const result = await scene.build();
+    assert.equal(scene.at(beside).name, "air", name);
+    assert.equal(result.structure?.fallen, undefined, name);
+  }
+});
+
+test("two torches down with one carried are both back", async () => {
+  const scene = swapScene({ carried: { cobblestone: 8, torch: 1 } });
+  scene.put(UNDER.offset(0, 1, 0), "torch");
+  scene.put(UNDER.offset(0, 0, 1), "wall_torch", { facing: "south" });
+  const result = await scene.build();
+  assert.deepEqual(result.structure?.fallen, { restored: 2, left: [], leftCount: 0 });
+});
+
+test("a torch whose cell took another block is named, not counted put back", async () => {
+  const torch = UNDER.offset(0, 1, 0);
+  const scene = swapScene({}, () => void (scene.put(torch, "air"), scene.put(torch, "stone")));
+  scene.put(torch, "torch");
+  const result = await scene.build();
+  assert.equal(result.structure?.fallen?.restored, 0);
+  assert.deepEqual(result.structure?.fallen?.left.map((left) => [left.block, left.reason]), [["torch", "holds_another_block"]]);
+  assert.match(result.structure?.fallen?.left[0]?.step ?? "", /^clear that cell, then /u);
+});
+
+// Young wheat drops its seeds: no item its loot table gives places the crop block again.
+test("a crop whose drop does not place it is named, nothing placed for it", async () => {
+  const crop = UNDER.offset(0, 1, 0);
+  // The fake takes no crop down of itself.
+  const scene = swapScene({ carried: { cobblestone: 8, wheat_seeds: 4, wheat: 4 } }, () => void scene.put(crop, "air"));
+  scene.put(crop, "wheat", { age: "0" });
+  const result = await scene.build();
+  assert.equal(scene.at(UNDER.offset(0, 1, 0)).name, "air");
+  assert.deepEqual(result.structure?.fallen?.left.map((left) => [left.block, left.reason]), [["wheat", "no_item_places_it"]]);
+});
+
+test("a call cut after the door is hung again still says it put it back", async () => {
+  const scene = swapScene();
+  const cut = new AbortController();
+  const place = scene.physics.place!;
+  const physics = { ...scene.physics, place: async (placement: Parameters<typeof place>[0]) => {
+    const placed = await place(placement);
+    if (placement.item.name === "oak_door") cut.abort(new Error("reflex"));
+    return placed;
+  } };
+  hangDoor(scene);
+  using _timers = scene.harness.clock.install();
+  const attempt = beginBuildStructure(scene.bot, SWAP, physics);
+  await assert.rejects(scene.harness.clock.settle(attempt({ signal: cut.signal }), BUILD_MS));
+  const resumed = await scene.harness.clock.settle(attempt({ signal: new AbortController().signal }), BUILD_MS);
+  assert.deepEqual(resumed.structure?.fallen, { restored: 1, left: [], leftCount: 0 });
+});
+
+test("a cancel on the walk to a fallen drop leaves no listener, and the next build of the door sets it", async () => {
+  const scene = swapScene({ carried: { cobblestone: 8 } });
+  const cut = new AbortController();
+  const added = listenersAddedSince(scene.bot);
+  const physics = { ...scene.physics, route: async (options: Parameters<typeof scene.physics.route>[0]) => {
+    cut.abort(new Error("cancelled"));
+    return scene.physics.route(options);
+  } };
+  hangDoor(scene);
+  {
+    using _timers = scene.harness.clock.install();
+    await assert.rejects(scene.harness.clock.settle(buildStructure(scene.bot, SWAP, { signal: cut.signal }, physics), BUILD_MS));
+  }
+  assert.equal(added("blockUpdate"), 0);
+  assert.equal(added("diggingCompleted"), 0);
+  const again = await scene.build({ cells: [{ x: 2, y: 65, z: 0, blockName: "oak_door", facing: "west" }], removeWrongBlocks: false });
+  assert.equal(again.status, "succeeded");
+});
+
+test("only a block that can rest on one, gone within the server's answer time of a dig, has come down", async () => {
+  const scene = swapScene();
+  using _timers = scene.harness.clock.install();
+  const above = UNDER.offset(0, 1, 0);
+  const downAfter = async (name: string, ms: number) => {
+    scene.put(above, name);
+    const watch = watchFallenBlocks(scene.bot);
+    scene.bot.emit("diggingCompleted", scene.bot.blockAt(UNDER)!);
+    await scene.harness.clock.advance(ms);
+    scene.put(above, "air");
+    const down = watch.fallen().map((block) => block.name);
+    watch.close();
+    return down;
+  };
+  assert.deepEqual(await downAfter("torch", SERVER_ANSWER_TICKS * MS_PER_TICK), ["torch"]);
+  assert.deepEqual(await downAfter("torch", (SERVER_ANSWER_TICKS + 20) * MS_PER_TICK), []);
+  // Sand falls by its own weight, water flows away, short grass is what a placement replaces.
+  for (const name of ["sand", "water", "short_grass"]) assert.deepEqual(await downAfter(name, 0), [], name);
+});
+
+test("more blocks down than the answer names are counted after the last one named", () => {
+  const left = Array.from({ length: NAMED_CELLS_PER_REASON }, (_, x) => ({ x, y: 65, z: 0, block: "torch", reason: "block_not_carried" as const, step: "get one" }));
+  assert.match(describeFallen({ restored: 0, left, leftCount: NAMED_CELLS_PER_REASON + 2 })[0]!, /, and 2 more$/u);
+});
+
+test("what the routes of the second pass placed and dug is added to the build's own", () => {
+  const pass = (x: number): BuildResult => ({
+    status: "complete", reason: null, placed: 1, dug: 1, passes: 1, cells: [],
+    scaffold: { placed: 2, removed: 1, left: [{ x, y: 64, z: 0 }] },
+    holes: { dug: 1, filled: 0, left: [{ position: { x, y: 63, z: 0 }, reason: "not_loaded" }] },
+  });
+  const both = withRoutesOf(pass(0), pass(1));
+  assert.deepEqual(both.scaffold, { placed: 4, removed: 2, left: [{ x: 0, y: 64, z: 0 }, { x: 1, y: 64, z: 0 }] });
+  assert.deepEqual([both.holes.dug, both.holes.left.length], [2, 2]);
+  assert.equal(withRoutesOf(pass(0), null).scaffold.placed, 2);
+});
+
 /** A door hung on the swapped cell, facing west, hinge left. */
 function hangDoor(scene: ReturnType<typeof swapScene>): void {
   scene.put(UNDER.offset(0, 1, 0), "oak_door", { facing: "west", half: "lower", hinge: "left" });
@@ -116,8 +235,12 @@ test("a torch whose support the request digs clear is named with the step that p
   scene.put(UNDER.offset(0, 1, 0), "torch");
   const result = await scene.build({ cells: [{ x: 2, y: 64, z: 0, blockName: "air" }], removeWrongBlocks: true });
   assert.equal(result.status, "succeeded");
-  assert.deepEqual(result.structure?.fallen, { restored: 0, left: [{ x: 2, y: 65, z: 0, block: "torch", reason: "nothing_to_place_against", step: 'put it back with place_block {"block_name":"torch","x":2,"y":65,"z":0}' }], leftCount: 1 });
-  assert.match(formatBuildStructureResult(result), /Came down and not back: torch at 2,65,0 \(nothing_to_place_against\): put it back with place_block \{"block_name":"torch","x":2,"y":65,"z":0\}/u);
+  assert.deepEqual(result.structure?.fallen, { restored: 0, left: [{ x: 2, y: 65, z: 0, block: "torch", reason: "nothing_to_place_against", step: 'first place a block at 2 64 0 (it stood against it), then put it back with place_block {"block_name":"torch","x":2,"y":65,"z":0}' }], leftCount: 1 });
+  assert.match(formatBuildStructureResult(result), /Came down and not back: torch at 2,65,0 \(nothing_to_place_against\): first place a block at 2 64 0 /u);
+  // The step it names works from here: a block where it stood against, then the torch.
+  const named = await scene.build({ cells: [{ x: 2, y: 64, z: 0, blockName: "cobblestone" }, { x: 2, y: 65, z: 0, blockName: "torch" }], removeWrongBlocks: false });
+  assert.equal(named.status, "succeeded");
+  assert.equal(scene.at(UNDER.offset(0, 1, 0)).name, "torch");
 });
 
 test("a wall sign is not put back, its text being gone: the answer names it and place_sign", async () => {

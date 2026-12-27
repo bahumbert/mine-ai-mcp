@@ -42,7 +42,7 @@ import { describeProtectedRegion, protectedRegionAt, readProtectedRegions, readW
 import { scanSigns } from "../../world/claim-provider.js";
 import { ownKeepRegion, regionKeep } from "./keep-region.js";
 import { leftReason } from "./left-reason.js";
-import { describeFallen, putBackFallen, recordFallenBlocks, type FallenRecord } from "./put-back-fallen.js";
+import { describeFallen, putBackFallen, recordFallenBlocks, withRoutesOf, type FallenRecord } from "./put-back-fallen.js";
 import {
   buildStructureAnnotations,
   buildStructureOutcomes,
@@ -412,8 +412,8 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
     ...(toolLoss && request.onToolLoss !== "continue" && { stopSignal: toolLoss.signal }),
   };
   const result = await build(bot, work, false, progress);
-  const fallen = await putBackFallen(bot, work, run.requestKeys, run.fallen);
-  const structure = { ...audit(bot, result, request.refillRouteDigs === true), ...(fallen && { fallen }) };
+  const down = await putBackFallen(bot, work, run.requestKeys, run.fallen);
+  const structure = { ...audit(bot, withRoutesOf(result, down?.built ?? null), request.refillRouteDigs === true), ...(down && { fallen: down.audit }) };
   const lost = toolLoss?.loss();
   // The goal is read before the interruption: a complete structure answers succeeded, the tool loss after it is `afterGoal`.
   if (structure.complete) return { status: "succeeded", structure, ...(lost && request.onToolLoss !== "continue" && { afterGoal: lost.reason }) };

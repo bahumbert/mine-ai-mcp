@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
 import type { ContractCheck } from "../checks.ts";
 import { answerArrives, serverQuiet } from "../server-answer.ts";
-import { type ContractSubject, type LocalPoint, settleWithin } from "../subject.ts";
+import { type ContractSubject, holdsWhileMoving, type LocalPoint } from "../subject.ts";
 
 /** Each dug support, and the cells that rest on it. */
 const SUPPORTS: readonly { readonly support: LocalPoint; readonly held: readonly LocalPoint[] }[] = [
@@ -18,8 +18,16 @@ const SUPPORTS: readonly { readonly support: LocalPoint; readonly held: readonly
 /** The stone whose south face the carried torch is clicked on. */
 const WALL = [0, -60, -2] as const;
 const SOUTH = new Vec3(0, 0, 1);
-/** A dig, or a placement, that has not ended in this long never will (a dirt block by hand takes 0.75 s). */
-const ACTION_WALL_MS = 8_000;
+// wall bound: how long the world age may stand still while a dig or a placement has not ended; a server that runs, however slowly, moves it.
+const STALL_MS = 8_000;
+
+/** Wait for a dig or a placement the server paces, and fail on its error. */
+async function ends(subject: ContractSubject, action: Promise<unknown>, what: string): Promise<void> {
+  let outcome: { readonly error?: Error } | null = null;
+  void action.then(() => { outcome = {}; }, (error: Error) => { outcome = { error }; });
+  assert.ok(await holdsWhileMoving(subject, () => outcome !== null, () => subject.bot.time.age, STALL_MS), `${what} never ended`);
+  assert.equal((outcome as { error?: Error } | null)?.error?.message, undefined, what);
+}
 
 /** What the bot carries and what lies on the ground, by name. */
 function held(subject: ContractSubject, name: string): number {
@@ -36,8 +44,7 @@ async function placeOnSide(subject: ContractSubject): Promise<void> {
   const torch = bot.inventory.items().find((item) => item.name === "torch");
   assert.ok(torch, "the fixture carries one torch");
   await bot.equip(torch, "hand");
-  const settled = await settleWithin(subject, bot.placeBlock(bot.blockAt(subject.world(WALL))!, SOUTH), ACTION_WALL_MS);
-  assert.ok(settled !== null && settled.error === undefined, `placeBlock of the torch: ${settled?.error?.message ?? "never ended"}`);
+  await ends(subject, bot.placeBlock(bot.blockAt(subject.world(WALL))!, SOUTH), "placeBlock of the torch");
   const placed = bot.blockAt(subject.world(WALL).plus(SOUTH))!;
   assert.deepEqual({ name: placed.name, facing: placed.getProperties().facing }, { name: "wall_torch", facing: "south" });
 }
@@ -74,8 +81,7 @@ function supportLostAt(tickRate: 20 | 10): ContractCheck {
         const dug = subject.world(support);
         const names = () => cells.map((cell) => bot.blockAt(subject.world(cell))?.name);
         assert.ok(names().every((name) => name !== "air"), `before the dig at ${dug}: ${names().join(", ")}`);
-        const settled = await settleWithin(subject, bot.dig(bot.blockAt(dug)!, true), ACTION_WALL_MS);
-        assert.ok(settled !== null && settled.error === undefined, `dig at ${dug}: ${settled?.error?.message ?? "never ended"}`);
+        await ends(subject, bot.dig(bot.blockAt(dug)!, true), `dig at ${dug}`);
         await answerArrives(subject, () => names().every((name) => name === "air"), `the cells resting on ${dug} did not turn to air: ${names().join(", ")}`);
       }
       await serverQuiet(subject, "the items the digs dropped");

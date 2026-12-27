@@ -5,7 +5,7 @@ import { itemOf, type FakeHarness } from "./fake-bot/index.js";
 import { observation } from "./navigation.js";
 
 /**
- * `spawn`: one dirt entity in the broken cell, as the server drops it (`scaffold-drops.ts`, Mine Labs 2026-11-12).
+ * `spawn`: one dirt entity in the broken cell, as the server drops it (`dug-drops.ts`, Mine Labs 2026-11-12).
  * `walkTarget`: the entity a route's goal walks to, which the goal names when the route fake shows it nothing.
  * `collect`: the server's answer once the walk arrives (`fake-bot-entities.ts` `pickUp`): the collect, the entity gone,
  * the stack in the bag. It and `walkTarget` serve any lying item, one the fake server dropped itself too.

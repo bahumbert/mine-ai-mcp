@@ -280,7 +280,7 @@ export class StepRunner {
    */
   private async runWithHint(work: Work, step: Step, context: SkillContext, held: readonly string[]): Promise<SkillResult> {
     const { trade, facts, options } = this.host;
-    const result = await sayingWhatFell(context.body, options.runtime, () => withMaterialsKept(options.runtime, held, () => this.runClaimingStrike(step, context)));
+    const result = await sayingWhatFell(context.body, options.runtime, step.skill === "improve_house", () => withMaterialsKept(options.runtime, held, () => this.runClaimingStrike(step, context)));
     if (trade === undefined || result.status === "stopped" || (result.status === "done" && result.told === true) || context.signal.aborted) return result;
     if (fellShort(step, result)) {
       const now = await options.runtime.status().then((current) => current, () => null);

@@ -252,7 +252,7 @@ export const leftCellSchema = z.strictObject({
 });
 
 /** Why a block that came down is not back: why its cell was left, or why nothing can put it back. */
-const FALLEN_REASONS = [...LEFT_REASONS, "sign_text_lost", "drops_nothing"] as const;
+const FALLEN_REASONS = [...LEFT_REASONS, "sign_text_lost", "no_item_places_it"] as const;
 
 /** The blocks that came down when the build dug their support: how many it put back, and those that are not back. */
 export const fallenAuditSchema = z.strictObject({
