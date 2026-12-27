@@ -81,6 +81,13 @@ export interface ClickAnswerWatch {
   settle(slot: number, signal?: AbortSignal): Promise<void>;
   /** Stop listening (a settled watch has already). */
   stop(): void;
+  /**
+   * Whether the server, since the watch began, sent the hand (`set_cursor_item`: not what a click claimed) or a slot of the
+   * container itself (another player wrote it, or a click did not do to it what was claimed): then a click may not have
+   * moved what the client predicted. A pick-up writes only the player's slots, also when it makes a click stale
+   * (contract check `window-pickup-answers`).
+   */
+  corrected(): boolean;
 }
 
 /**
@@ -91,13 +98,21 @@ export interface ClickAnswerWatch {
  */
 export function watchClickAnswer(bot: Bot, window: ContainerWindow, timing?: ClickWaitTiming): ClickAnswerWatch {
   const sentAtAge = bot.time?.age;
+  let corrected = false;
   const onCursor = (packet: { contents: unknown }) => {
+    corrected = true;
     window.selectedItem = loadItem(bot.registry).fromNotch(packet.contents);
   };
+  const onSlot = (packet: { windowId: number; slot: number }) => void (corrected ||= packet.windowId === window.id && packet.slot < window.inventoryStart);
   bot._client.on("set_cursor_item", onCursor);
-  const stop = () => void bot._client.off("set_cursor_item", onCursor);
+  bot._client.on("set_slot", onSlot);
+  const stop = () => {
+    bot._client.off("set_cursor_item", onCursor);
+    bot._client.off("set_slot", onSlot);
+  };
   return {
     stop,
+    corrected: () => corrected,
     async settle(slot, signal) {
       try {
         const waited = await waitForServerAnswer(bot, sentAtAge, { wallMs: CLICK_WALL_MS, stallMs: CLICK_STALL_MS, ...(signal && { signal }), ...(timing && { now: timing.now, sleep: (ms: number) => timing.sleep(ms, signal) }) });

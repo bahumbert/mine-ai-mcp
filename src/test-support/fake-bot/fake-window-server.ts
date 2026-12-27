@@ -57,6 +57,8 @@ export interface FakeWindows {
    * server sends `set_slot` with its own state id, which the bot's inventory takes from the packet, as the game does.
    */
   setPlayerSlot(slot: number, item: Item | null): void;
+  /** While a container window is open, the server's player slots as it holds them, by the player window's numbers; else null. */
+  openPlayerSlots(): (Item | null)[] | null;
 }
 
 /** The client side asks the server to follow the client's inventory from now on, and to leave out its own prediction. */
@@ -311,6 +313,13 @@ class WindowServer implements FakeWindowServer {
       return this.sendSlot(this.open.window, inWindow);
     }
     this.sendSlot(player, slot);
+  }
+
+  openPlayerSlots(): (Item | null)[] | null {
+    if (this.open === null) return null;
+    const slots = this.playerWindow().slots.slice();
+    for (let index = 0; index < PLAYER_SLOT_COUNT; index += 1) slots[PLAYER_MAIN_START + index] = this.open.window.slots[this.open.window.inventoryStart + index] ?? null;
+    return slots;
   }
 
   /** The block's `open` state at `location`, when it has one (a barrel), set; a container without one is left as it is. */

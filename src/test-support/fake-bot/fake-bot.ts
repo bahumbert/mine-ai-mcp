@@ -270,7 +270,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   server.onPosition(({ x, y, z }) => client.emit("position", { x, y, z, yaw: 0, pitch: 0, flags: {}, teleportId: 0 }));
   attachFakePhysics(bot, clock, options.simulatePhysics);
   attachFakeDigging(bot, clock, world);
-  const serverEntities = attachFakeEntities(bot, { server, inventory, entities });
+  const serverEntities = attachFakeEntities(bot, { server, inventory, entities, windows: () => windows }); // the windows come below: a pickup asks then
   serverEntities.spawn = withAnimalDrops(bot, serverEntities.spawn);
   attachServerDigging(bot, server, world, serverEntities.spawn);
   attachFakeVehicle(bot, { server, seatPositionLeadTicks: options.server?.seatPositionLeadTicks ?? 0 });
