@@ -20,6 +20,10 @@ class ChestStock {
     for (const row of rows) this.left.set(stackKey(row, row.item), (this.left.get(stackKey(row, row.item)) ?? 0) + row.count);
   }
 
+  has(at: Position, item: string): boolean {
+    return (this.left.get(stackKey(at, item)) ?? 0) > 0;
+  }
+
   /** Takes up to `count` of the item out of the chest: what came out. */
   take(at: Position, item: string, count: number): number {
     const there = this.left.get(stackKey(at, item)) ?? 0;
@@ -42,21 +46,29 @@ function goneFrom(stock: ChestStock, rows: readonly HeldStock[], takings: readon
 /** The chests a loan's yes named. */
 const namedBy = ({ ask: { answer } }: ChestLoan): readonly ChestPlace[] => (answer?.lend === "yes" ? answer.places : []);
 
+/** What is counted out of `rows`, the takings first and then each loan in turn, and what that leaves in each chest. */
+function countedOut(loans: readonly ChestLoan[], rows: readonly HeldStock[], takings: readonly LentTaking[], replaced?: string): { readonly lent: readonly LentItem[]; readonly stock: ChestStock } {
+  const stock = new ChestStock(rows);
+  const gone = goneFrom(stock, rows, takings);
+  const wants = loans.flatMap((loan) => leftToTake(loan).map(({ item, count }) => ({ borrower: loan.ask.asker, item, count, places: namedBy(loan).filter((place) => stock.has(place, item)) })));
+  // A loan with few chests that still hold the item has few places to take from, so it is counted before one with many.
+  wants.sort((a, b) => Number(a.borrower === replaced) - Number(b.borrower === replaced) || a.places.length - b.places.length);
+  const lent = wants.map(({ borrower, item, count, places }) => ({ partner: borrower, item, count: places.reduce((sum, place) => sum + stock.take(place, item, count - sum), 0) }));
+  return { stock, lent: [...gone, ...lent.filter(({ count }) => count > 0)] };
+}
+
 /**
  * What of `rows` is out on my loans, per borrower and item: what `takings` took that the rows still show, then what each
  * loan of `loans` still lets its borrower take, out of the chests its yes named. No item of a chest is counted twice.
  * `replaced` is the asker a new yes would replace the loan of: it takes from what the others leave.
  */
-export function outOnLoan(loans: readonly ChestLoan[], rows: readonly HeldStock[], takings: readonly LentTaking[] = [], replaced?: string): readonly LentItem[] {
-  const stock = new ChestStock(rows);
-  const gone = goneFrom(stock, rows, takings);
-  // A loan of few chests has few places to take from, so it is counted before one of many.
-  const inTurn = [...loans].sort((a, b) => Number(a.ask.asker === replaced) - Number(b.ask.asker === replaced) || namedBy(a).length - namedBy(b).length);
-  const lent = inTurn.flatMap((loan) => leftToTake(loan).map(({ item, count }) => {
-    const found = namedBy(loan).reduce((sum, place) => sum + stock.take(place, item, count - sum), 0);
-    return { partner: loan.ask.asker, item, count: found };
-  }));
-  return [...gone, ...lent.filter(({ count }) => count > 0)];
+export const outOnLoan = (loans: readonly ChestLoan[], rows: readonly HeldStock[], takings: readonly LentTaking[] = [], replaced?: string): readonly LentItem[] =>
+  countedOut(loans, rows, takings, replaced).lent;
+
+/** `places` with only what a new yes to `asker` may name: what no taking and no loan to another holds of each chest. */
+export function namableFor(asker: string, places: readonly ChestPlace[], rows: readonly HeldStock[], loans: readonly ChestLoan[], takings: readonly LentTaking[]): readonly ChestPlace[] {
+  const { stock } = countedOut(loans.filter((loan) => loan.ask.asker !== asker), rows, takings);
+  return places.map((place) => ({ ...place, items: place.items.map(({ item, count }) => ({ item, count: stock.take(place, item, count) })).filter(({ count }) => count > 0) }));
 }
 
 /**
@@ -84,10 +96,10 @@ export interface Lendable {
 
 /**
  * What of `asked` can be lent from `places` (nearest first), `free` being what no deal keeps of an item. Where none of what
- * the chests hold is kept, they are shown whole and all that was asked is lent; else only what is left over, never more
- * than asked, named from the farthest chest first: the nearer ones are what a deal fetches.
+ * the chests hold is kept, all that was asked is lent; else only what is left over, never more than asked. The chests
+ * named are cut from `namable` (`places` without what is out of them), farthest first: the nearer ones are what a deal fetches.
  */
-export function lendable(asked: readonly ItemCount[], places: readonly ChestPlace[], free: (item: string) => number): Lendable {
+export function lendable(asked: readonly ItemCount[], places: readonly ChestPlace[], free: (item: string) => number, namable: readonly ChestPlace[] = places): Lendable {
   const counts = asked.map(({ item, count }) => {
     const stored = places.flatMap((place) => place.items).filter((stack) => stack.item === item).reduce((sum, stack) => sum + stack.count, 0);
     const open = Math.max(0, Math.min(stored, free(item)));
@@ -97,7 +109,7 @@ export function lendable(asked: readonly ItemCount[], places: readonly ChestPlac
   const lent = counts.map(({ item, lend }) => ({ item, count: lend })).filter(({ count }) => count > 0);
   const cuts = counts.some(({ cut }) => cut);
   const left = new Map(counts.map(({ item, held }) => [item, held]));
-  const cut = [...places].reverse().map((place) => ({
+  const cut = [...namable].reverse().map((place) => ({
     ...place,
     items: place.items.flatMap(({ item, count }) => {
       const shown = Math.min(count, left.get(item) ?? 0);

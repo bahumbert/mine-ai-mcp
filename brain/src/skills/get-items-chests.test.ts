@@ -733,14 +733,15 @@ test("a chest row that cannot be read, or is not there, leaves the take counted 
     const { runtime, board, step, left } = borrower();
     const query = runtime.queryBotData;
     runtime.queryBotData = async (sql) => sql.includes("FROM observed_containers WHERE") ? read() : query(sql);
-    const before = new Date().toISOString();
+    using _installed = createFakeClock({ mode: "mocked" }).install();
+    const now = new Date().toISOString();
     const result = await step(3);
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.deepEqual(board.takeReports("Ayla"), []);
     assert.deepEqual(left(), [{ item: "bread", count: 5 }]);
     // With no sight of the chest after, the taking is dated now: only a later look of the lender's counts it.
     const [taken] = board.takenFrom("Ayla");
-    assert.ok(taken !== undefined && taken.count === 3 && taken.at >= before, JSON.stringify(taken));
+    assert.deepEqual([taken?.count, taken?.at], [3, now], JSON.stringify(taken));
   }
 });
 

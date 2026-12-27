@@ -11,7 +11,7 @@ import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runti
 import { bodyAway } from "../runtime-errors.ts";
 import { leftToTake, refusalWhy, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport } from "./chest-board.ts";
 import { chestWorkLines, itemsText, loanRows, neverRead, type ChestWorkLines } from "./chest-lines.ts";
-import { freeToLend, lendable, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
+import { freeToLend, lendable, namableFor, outOnLoan, rowsOf, type Lendable, type LentItem } from "./lent-stock.ts";
 import type { OwnedBox } from "#src/world/chest-owner.js";
 
 const MINUTE_MS = 60_000;
@@ -210,7 +210,8 @@ export class ChestAsks {
     if (offer === undefined) return { lend: "yes", places: [] };
     const still = this.lendableNow(ask, offer.stored, snapshot);
     const items = ask.items.map((wanted) => ({ item: wanted.item, count: Math.min(lentOf(offer.lend, wanted), lentOf(still.lend, wanted)) })).filter(({ count }) => count > 0);
-    if (items.length === 0) return { lend: "no", why: NOTHING_FREE };
+    // Kept "all" as when shown: no yes is left, though a kind that lies in no chest is still counted as asked.
+    if (still.kept === "all" || items.length === 0) return { lend: "no", why: NOTHING_FREE };
     const whole = ask.items.every((wanted) => items.some(({ item, count }) => item === wanted.item && count === wanted.count));
     return { lend: "yes", places: still.places, ...(!whole && { items }) };
   }
@@ -220,13 +221,18 @@ export class ChestAsks {
     const rows = rowsOf(stored, snapshot.position);
     const free = this.deps.freeOf?.(ask.asker, snapshot, rows) ?? (() => ({ free: Infinity }));
     const loans = this.outOnLoan(rows, ask.asker);
-    return lendable(ask.items, stored, (item) => freeToLend(item, ask.asker, rows, loans, free(item).free));
+    const namable = namableFor(ask.asker, stored, rows, this.openLoans(), this.deps.board.takenFrom(this.deps.self));
+    return lendable(ask.items, stored, (item) => freeToLend(item, ask.asker, rows, loans, free(item).free), namable);
+  }
+
+  private openLoans(): readonly ChestLoan[] {
+    const { board, self, now, grantMinutes } = this.deps;
+    return board.loansBy(self, now(), grantMinutes * MINUTE_MS);
   }
 
   /** What of `rows` is out on my loans ({@link outOnLoan}): no deal counts it, nor another loan. */
   outOnLoan(rows: readonly HeldStock[], replaced?: string): readonly LentItem[] {
-    const { board, self, now, grantMinutes } = this.deps;
-    return outOnLoan(board.loansBy(self, now(), grantMinutes * MINUTE_MS), rows, board.takenFrom(self), replaced);
+    return outOnLoan(this.openLoans(), rows, this.deps.board.takenFrom(this.deps.self), replaced);
   }
 
   /**

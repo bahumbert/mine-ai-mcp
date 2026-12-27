@@ -48,6 +48,7 @@ test("each state of an ask says its own line: waiting, refused, no answer, its l
     ["never read", (h) => void (h.time.at += 2 * MINUTE_MS), [`"Ayla" had not read your ask for 3 bread in time`], false],
     ["waiting", () => {}, [`you asked "Ayla" for 3 bread: no answer yet`]],
     ["refused", (h) => void h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at), [`"Ayla" refused to lend you 3 bread`]],
+    ["refused with why", (h) => void h.board.answer("Ayla", "Theo", { lend: "no", why: "none of it is free any more" }, h.time.at), [`"Ayla" refused to lend you 3 bread: none of it is free any more`]],
     ["no answer", (h) => void (h.time.at += 2 * MINUTE_MS), [`"Ayla" did not answer your ask for 3 bread`]],
     ["a yes too late", (h) => {
       h.time.at += 2 * MINUTE_MS;

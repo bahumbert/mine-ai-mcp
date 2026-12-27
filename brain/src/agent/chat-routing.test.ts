@@ -1187,6 +1187,22 @@ test("the answer to an asker already in the talk is a line of it", onClock(async
   assert.equal(agent["talks"]?.isMember("Theo"), false, "its goodbye ends the talk");
 }));
 
+test("what left the bag while the yes was being made is counted: bread I promised a player is then not lent from the chest", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, agent, lines } = chestOwner(scope);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], players: [...runtime.snapshot.players, { username: "Steve", position: { x: 2, y: 64, z: 0 } }] };
+  // The bag covers what Ayla promises Steve, so the chest's 10 bread are free when Theo's ask is shown.
+  await agent["relations"]!.trades.onDecision({ action: "accept", give: [{ item: "bread", count: 10 }], get: [{ item: "coal", count: 1 }], first: "them" }, "Steve", runtime.snapshot);
+  assert.equal(agent["relations"]!.book.trades().at(-1)?.state, "agreed");
+  chat.reply(lendReply("yes"));
+  const release = chat.hold();
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chat.requests.length === 1);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  release();
+  await clockUntil(clock, () => lines.some((line) => line.startsWith("answered Theo's chest ask")));
+  assert.equal(chestBoard.ask("Ayla", "Theo")?.answer?.lend, "no");
+}));
+
 test("an ask replaced while the reply is being made is not answered by it", onClock(async (clock, scope) => {
   const { runtime, chestBoard, chat, lines } = chestOwner(scope);
   chat.reply(lendReply("yes"));

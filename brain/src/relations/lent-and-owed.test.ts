@@ -56,7 +56,7 @@ async function village(held: number, carried = 0) {
     await dirk.relations.trades.settled();
     return ayla.relations.book.trades().at(-1);
   };
-  return { ayla, asks, theoAsks, lent, swap, lines, loans, time, free, chestsHold };
+  return { ayla, dirk, asks, theoAsks, lent, swap, lines, loans, time, free, chestsHold };
 }
 
 test("what a trade is promised out of my chest is neither shown as free nor lent; the rest is, never more than asked", async () => {
@@ -149,6 +149,50 @@ test("a loan holds goods only in the chests its yes named", () => {
   assert.deepEqual(outOnLoan(board.loansBy("Ayla", 1, 60_000), rows), [{ partner: "Theo", ...iron(3) }]);
 });
 
+test("loans are counted out of one record the narrowest first, the asker's own last: no chest twice, none left unheld", () => {
+  const chest = (x: number) => ({ x, y: 64, z: 0, blockName: "chest", items: [iron(5)] });
+  const [c1, c2, emptied] = [chest(5), chest(20), chest(40)];
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  for (const [asker, places] of [["Theo", [c1, c2]], ["Dirk", [c1, emptied]]] as const) {
+    board.post({ owner: "Ayla", asker, items: [iron(5)], say: "Iron?", postedAt: 0, dimension: "overworld" });
+    board.answer("Ayla", asker, { lend: "yes", places }, 1);
+  }
+  const held = (chests: typeof c1[], replaced?: string) => outOnLoan(board.loansBy("Ayla", 1, 60_000), rowsOf(chests, { x: 0, y: 64, z: 0 }), [], replaced)
+    .map(({ partner, count }) => `${partner} ${count}`).sort();
+
+  // Dirk's other chest is empty, so his loan has one place to take from and is counted first.
+  assert.deepEqual(held([c1, c2]), ["Dirk 5", "Theo 5"]);
+  // One chest between them: the one who asks again takes from what the other leaves.
+  assert.deepEqual(held([c1], "Theo"), ["Dirk 5"]);
+  assert.deepEqual(held([c1], "Dirk"), ["Theo 5"]);
+});
+
+test("a later yes names a chest that still has it free, not one a borrower emptied or a loan holds whole", async () => {
+  for (const out of ["lent", "taken"] as const) {
+    const h = await village(10);
+    h.loans.join("Dirk");
+    await h.chestsHold([{ x: 5, count: 10 }, { x: 20, count: 10 }], "2026-12-25T09:00:00.000Z");
+    await h.swap(10);
+    (await h.theoAsks(10)).yes(); // names the farther chest
+    if (out === "taken") h.loans.took(h.loans.loansTo("Theo")[0]!, [iron(10)], { position: { x: 20, y: 64, z: 0 }, at: "2026-12-25T10:00:00.000Z" });
+    await h.ayla.relations.trades.onDecision({ action: "cancel", give: [], get: [], first: "them" }, "Dirk", h.ayla.runtime.snapshot);
+    (await h.asks("Dirk", 10)).yes();
+
+    const answer = h.loans.ask("Ayla", "Dirk")?.answer;
+    assert.deepEqual(answer?.lend === "yes" && answer.places.map(({ x }) => x), [5], out);
+  }
+});
+
+test("nothing left of what the chests hold is a no, also when another kind asked lies in no chest", async () => {
+  const h = await village(10);
+  const ask = await h.asks("Theo", 10, { item: "bread", count: 5 });
+  await h.swap(10);
+  ask.yes();
+
+  assert.equal(h.loans.ask("Ayla", "Theo")?.answer?.lend, "no");
+  assert.deepEqual(h.lent(), []);
+});
+
 test("what is promised or lent after the owner was shown the ask is not lent: the yes lends the smaller count", async () => {
   const h = await village(10);
   const ask = await h.theoAsks(10);
@@ -176,8 +220,11 @@ test("a yes with nothing left to lend is a no that says why, to the asker too", 
   first.yes();
   second.yes();
   assert.deepEqual(h.lent("Dirk"), []);
-  assert.deepEqual(h.loans.ask("Ayla", "Dirk")?.answer, { lend: "no", why: "none of it is free any more: it is owed in a trade, lent or already taken" });
+  const why = "none of it is free any more: it is owed in a trade, lent or already taken";
+  assert.deepEqual(h.loans.ask("Ayla", "Dirk")?.answer, { lend: "no", why });
   assert.ok(h.lines.some((line) => line.includes("answered Dirk's chest ask: no (none of it is free any more")), h.lines.join("\n"));
+  await h.dirk.relations.chests!.settle();
+  assert.deepEqual(h.dirk.relations.book.get("Ayla")?.ledger.map((event) => event.why), [`refused to lend you 10 iron_ingot: ${why}`]);
 });
 
 test("the loans of one chest together never hold more than it has: a chest its owner took from keeps no carried item back", async () => {

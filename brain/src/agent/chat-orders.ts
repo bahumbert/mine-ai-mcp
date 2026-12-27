@@ -6,6 +6,7 @@ import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import { isGiveTo } from "../relations/handoff.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import type { ChestAsk } from "../relations/chest-board.ts";
 import { withoutTrade } from "../relations/chat-trade.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
 import { orderVerdict, refuseAsks, turnedDown } from "../relations/order-refusal.ts";
@@ -132,7 +133,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
  * goes on from here: an accept the village code does not agree is said as nothing.
  */
 async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string): Promise<ChatDecision> {
-  const { decision: read, snapshot, checked, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const { decision: read, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
   const { log } = host.options;
   await host.relations?.answered(read, speaker);
   // The chat call was told the roll turned the speaker down, but a reply read some other way (held, left alone) was never sent back for its yes.
@@ -142,9 +143,25 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   if (errand !== null) takeErrand(host, errand);
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
   if (castShownVote(host.help, answered.vote, seenVoteId, speaker, log)) await host.village?.atStatus(snapshot);
-  // A yes is counted again on the world after the model call: a deal made meanwhile keeps its goods.
-  if (answered.lend !== undefined) host.relations?.chests?.answer(speaker, answered.lend, chestAsk, checked ?? snapshot);
+  if (answered.lend !== undefined) await answerChestAsk(host, speaker, answered.lend, chestAsk, snapshot);
   return answered;
+}
+
+/**
+ * My answer to a chest ask. A yes is counted again on the world as it is now: what was promised or left the bag during
+ * the model call is not lent. With no look around, the yes is not taken. `heard`: the world the chat call saw.
+ */
+async function answerChestAsk(host: HandleHost, speaker: string, lend: NonNullable<ChatDecision["lend"]>, ask: ChestAsk | undefined, heard: BotSnapshot): Promise<void> {
+  const { runtime, log } = host.options;
+  let now = heard;
+  if (lend === "yes") {
+    try {
+      now = await runtime.status();
+    } catch (error) {
+      return log(`could not look around before lending, so my yes to ${speaker}'s chest ask is not taken: ${String(error)}`);
+    }
+  }
+  host.relations?.chests?.answer(speaker, lend, ask, now);
 }
 
 /**
