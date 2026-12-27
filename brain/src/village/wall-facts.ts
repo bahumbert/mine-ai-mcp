@@ -228,23 +228,37 @@ const oldByDistance = (old: readonly OldStretch[], at: WallListHost["at"]): OldS
 /** Why an answer names no next part: others hold what is open, some of the wall was not read, or nothing is open. */
 function noNextPart(wall: WallFacts, open: readonly WallRun[], host: WallListHost, gateMissing: boolean, not: string | undefined): string {
   if (open.some((run) => run.id !== not && host.holderOf(run) !== undefined)) {
-    return `every ${gateMissing ? "missing gate" : "other open part of the wall"} is being built by another member: do something else`;
+    // A part set aside is being built by nobody: the sentence speaks of the others.
+    const gates = not === undefined ? "missing gate" : "other missing gate";
+    return `every ${gateMissing ? gates : "other open part of the wall"} is being built by another member: do something else`;
   }
   if (!wall.complete || wall.runs.some((run) => run.state === "unread")) return "part of the wall could not be read yet: do something else, or go closer to it";
   return "nothing else of the wall is open to you";
 }
 
 /**
- * The nearest part the `wall` step would take from this bot now, with its step, as the list writes it: gates alone while one
- * is missing; never the last open stretch of a wall no gate leads out of; then an old stretch that is due. With none, why.
- * Undefined when the wall is closed and nothing is due: the answer has said so. `not`: a part the answer has just set aside.
+ * The open parts of the line, nearest first (gates alone while one is missing); `trapped`: the one no other bot holds is the
+ * last open stretch of a wall no gate leads out of; `run`: the nearest the step would take, `not` set aside.
  */
-export function nextWallPart(wall: WallFacts, host: WallListHost, not?: string): string | undefined {
+function openParts(wall: WallFacts, host: WallListHost, not: string | undefined) {
   const { gates, stretches, partlyStanding, old, gateMissing } = workOf(wall);
   const open = byDistance(gateMissing ? gates : [...stretches, ...partlyStanding], host.at);
   const free = open.filter((run) => host.holderOf(run) === undefined);
   const trapped = !gateMissing && free.length === 1 && !wall.gates.some((gate) => gate.leadsOut);
   const run = trapped ? undefined : free.find((candidate) => candidate.id !== not);
+  return { old, open, run, trapped, gateMissing };
+}
+
+/** The gate or stretch {@link nextWallPart} would name, for the step to read it again first; undefined when it names none. */
+export const nextOpenRun = (wall: WallFacts, host: WallListHost, not?: string): WallRun | undefined => openParts(wall, host, not).run;
+
+/**
+ * The nearest part the `wall` step would take from this bot now, with its step, as the list writes it: a gate or stretch,
+ * else an old stretch that is due. With none, why. Undefined when the wall is closed and nothing is due: the answer has
+ * said so. `not`: a part the answer has just set aside.
+ */
+export function nextWallPart(wall: WallFacts, host: WallListHost, not?: string): string | undefined {
+  const { old, open, run, trapped, gateMissing } = openParts(wall, host, not);
   if (run !== undefined) return `nearest open part: ${written([entryOf(run, gateMissing, host)])[0]}`;
   const stretch = oldByDistance(old, host.at).find((candidate) => candidate.id !== not && host.holderOf(endsOf(candidate)) === undefined);
   if (stretch !== undefined) return `nearest open part: ${written([oldEntryOf(stretch, host)])[0]}`;

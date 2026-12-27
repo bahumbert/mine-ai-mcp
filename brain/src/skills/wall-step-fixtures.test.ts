@@ -132,7 +132,7 @@ export async function refused(w: World, step: Step): Promise<string> {
 }
 
 /** The next part an answer names, or why it names none: its words are held by wall-next-step.test.ts. */
-const NEXT_PART = /; (?:nearest open part: [^{]*\{[^}]*\}|(?:nothing else of the wall|every (?:other open part|missing gate)|part of the wall could not)[^;]*)/u;
+const NEXT_PART = /; (?:nearest open part: [^{]*\{[^}]*\}|(?:nothing else of the wall|every (?:other open part|(?:other )?missing gate)|part of the wall could not)[^;]*)/u;
 
 /** {@link run} without that clause: the outcome of the step alone. */
 export async function runOutcome(w: World, step: Step): Promise<SkillResult> {

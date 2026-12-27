@@ -10,7 +10,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "../village/board.ts";
 import type { BuiltCell } from "../village/notes.ts";
-import { carriedForWall, enoughFor, fitsWallPart, nextWallPart, otherHolder, readCarried, type WallCarried, wallListHost, type WallListHost, wallStepOf } from "../village/wall-facts.ts";
+import { carriedForWall, enoughFor, fitsWallPart, nextOpenRun, nextWallPart, otherHolder, readCarried, type WallCarried, wallListHost, type WallListHost, wallStepOf } from "../village/wall-facts.ts";
 import { columnKey, stretches } from "../village/wall-line.ts";
 import { takeGoneCells } from "../village/wall-old.ts";
 import { rereadForTakeDown, rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallRun, type WallSite, wallSite } from "../village/wall-read.ts";
@@ -115,10 +115,15 @@ function unknownRefusal(id: string, facts: WallFacts, parts: readonly Part[], at
   return `${head}; ${open}old: ${idList(facts.old)}, taken down with "take_down": true alone`;
 }
 
+/** The answer about an old stretch another member holds: their name and the nearest other part. */
+const oldHeld = (holder: string, id: string, facts: WallFacts, listed: WallListHost): string =>
+  andNext(`"${holder}" is working on it: pick another stretch, or do something else`, nextWallPart(facts, listed, id));
+
 /** The answer to a build of an old stretch: the step that takes it down once that is due, else what there is to build. */
-function oldSentRefusal(id: string, facts: WallFacts, listed: WallListHost): string {
-  if (facts.takeDownDue) return `"${id}" is an old stretch: send ${JSON.stringify({ skill: "wall", stretch: id, take_down: true })}`;
-  return andNext(`"${id}" is an old stretch: send it with "take_down": true alone once the new wall is built`, nextWallPart(facts, listed));
+function oldSentRefusal(id: string, facts: WallFacts, listed: WallListHost, holder: string | undefined): string {
+  if (!facts.takeDownDue) return andNext(`"${id}" is an old stretch: send it with "take_down": true alone once the new wall is built`, nextWallPart(facts, listed));
+  const says = holder === undefined ? `send ${JSON.stringify({ skill: "wall", stretch: id, take_down: true })}` : oldHeld(holder, id, facts, listed);
+  return `"${id}" is an old stretch: ${says}`;
 }
 
 /**
@@ -149,16 +154,23 @@ function materialRefusal(step: WallStep, run: WallRun, part: Part, kinds: Readon
   const [field, other, what] = part.gate ? ["gate", "block", "gate"] : ["block", "gate", "stretch"];
   const name = part.gate ? step.gate : step.block;
   const stepWith = (named?: string) => JSON.stringify(wallStepOf(run, part.gate, carries, named));
+  /** What an item carried short of its count is told, null when enough of it is carried. */
+  const short = (item: string, then: string): string | null => {
+    const has = carried(inventory, item);
+    if (has >= part.needs) return null;
+    const enough = enoughFor(run, part.gate, carries).map((kind) => `${kind.name} (${kind.count})`);
+    const others = enough.length === 0 ? "" : `; carried and enough for this ${what}: ${enough.join(", ")}, as in ${stepWith()}`;
+    return `needs ${part.needs} ${item}, you carry ${has}: fetch the rest with get_items, then ${then}${others}`;
+  };
   if (name === undefined) {
     const given = (part.gate ? step.block : step.gate)!;
-    return `a ${what} takes "${field}", not "${other}": send ${stepWith(fitsWallPart(part.gate, kinds[given]) ? given : undefined)}`;
+    const wrong = `a ${what} takes "${field}", not "${other}"`;
+    if (!fitsWallPart(part.gate, kinds[given])) return `${wrong}: send ${stepWith()}`;
+    const lacking = short(given, `send ${stepWith(given)}`);
+    return lacking === null ? `${wrong}: send ${stepWith(given)}` : `${wrong}; ${lacking}`;
   }
   if (!fitsWallPart(part.gate, kinds[name])) return `"${name}" is no ${part.gate ? "fence gate" : "full block"}: name a ${part.gate ? "fence gate" : "full block"} in "${field}", as in ${stepWith()}`;
-  const has = carried(inventory, name);
-  if (has >= part.needs) return null;
-  const enough = enoughFor(run, part.gate, carries).map((kind) => `${kind.name} (${kind.count})`);
-  const others = enough.length === 0 ? "" : `; carried and enough for this ${what}: ${enough.join(", ")}, as in ${stepWith()}`;
-  return `needs ${part.needs} ${name}, you carry ${has}: fetch the rest with get_items, then send it again${others}`;
+  return short(name, "send it again");
 }
 
 /** What an answer's next part is written for: the bot where it stands, who holds what, and what it carries. */
@@ -167,32 +179,69 @@ function listHost({ read, host }: Member, at: BotSnapshot["position"], carries: 
   return { ...list, ...(carries !== undefined && { carries }) };
 }
 
+const carriedNow = (context: SkillContext, inventory: BotSnapshot["inventory"]): Promise<WallCarried | undefined> =>
+  readCarried(inventory, async (names) => new Map(Object.entries(await context.runtime.blockKinds(names))));
+
 /** {@link listHost} of the bot as it is now: a step has walked and placed blocks since it began. */
 async function listHostNow(context: SkillContext, member: Member): Promise<WallListHost> {
   const { position, inventory } = await context.runtime.status();
-  const kindsOf = async (names: readonly string[]) => new Map(Object.entries(await context.runtime.blockKinds(names)));
-  return listHost(member, position, await readCarried(inventory, kindsOf));
+  return listHost(member, position, await carriedNow(context, inventory));
 }
+
+/** What `wants` takes read again now, the whole read then given to the prompt's list. */
+async function rereadKept({ read, site, host }: Member, memo: WallMemo, wants: (id: string) => boolean, signal: AbortSignal): Promise<WallFacts> {
+  const { facts } = await rereadUnits(read, { ...site, built: host.built() }, memo, wants, signal);
+  host.keepRead(facts);
+  return facts;
+}
+
+/** A gate is read as the unit of its column, a stretch as its own. */
+const unitOf = (gate: boolean, id: string, column: WallRun["from"]): string => (gate ? `gate ${columnKey(column)}` : id);
 
 /**
- * The next part after a build or a dig: the part is read again while the wall's last read still gives it blocks to place
- * (the close check has read a part that stands), and what was read goes to the prompt's list.
+ * The read after a build or a dig: the part is read again while the wall's last read still gives it blocks to place (the
+ * close check has read a part that stands).
  */
-async function nextAfter(context: SkillContext, member: Member, memo: WallMemo, part: Part, not?: string): Promise<string | undefined> {
-  if (context.signal.aborted) return undefined;
-  const { read, site, host } = member;
-  const reread = async (wants: (id: string) => boolean) => (await rereadUnits(read, { ...site, built: host.built() }, memo, wants, context.signal)).facts;
-  let facts = await reread(() => false);
-  if (facts.runs.some((run) => run.id === part.id && run.fill > 0)) {
-    const unit = part.gate ? `gate ${columnKey(part.columns[0]!)}` : part.id;
-    facts = await reread((id) => id === unit);
-  }
-  host.keepRead(facts);
-  return nextWallPart(facts, await listHostNow(context, member), not);
+async function keepAfter(context: SkillContext, member: Member, memo: WallMemo, part: Part): Promise<WallFacts> {
+  const facts = await rereadKept(member, memo, () => false, context.signal);
+  if (!facts.runs.some((run) => run.id === part.id && run.fill > 0)) return facts;
+  const unit = unitOf(part.gate, part.id, part.columns[0]!);
+  return rereadKept(member, memo, (id) => id === unit, context.signal);
 }
 
+/** The nearest open part read again before it is named, till the nearest is one read now: another member may have built it since. */
+async function freshened(context: SkillContext, member: Member, memo: WallMemo, facts: WallFacts, listed: WallListHost, not?: string): Promise<WallFacts> {
+  const seen = new Set<string>();
+  let now = facts;
+  for (let run = nextOpenRun(now, listed, not); run !== undefined && !seen.has(run.id); run = nextOpenRun(now, listed, not)) {
+    seen.add(run.id);
+    const unit = unitOf(run.id.startsWith("gate "), run.id, run.from);
+    now = await rereadKept(member, memo, (id) => id === unit, context.signal);
+  }
+  return now;
+}
+
+/** A read that only words the answer of work already done: one that fails leaves the answer as it is; an abort still stops. */
+async function forWords<T>(context: SkillContext, read: () => Promise<T>): Promise<T | undefined> {
+  if (context.signal.aborted) return undefined;
+  try {
+    return await read();
+  } catch (error) {
+    if (context.signal.aborted) throw error;
+    return undefined;
+  }
+}
+
+/** The next part after a build or a dig, what was read going to the prompt's list. */
+const nextAfter = (context: SkillContext, member: Member, memo: WallMemo, part: Part, not?: string): Promise<string | undefined> =>
+  forWords(context, async () => {
+    const facts = await keepAfter(context, member, memo, part);
+    const listed = await listHostNow(context, member);
+    return nextWallPart(await freshened(context, member, memo, facts, listed, not), listed, not);
+  });
+
 /** Who else holds a column of the part now; undefined when none does (the bot's own hold is none). */
-function holderOf(board: VillageBoard, { dimension, self }: WallContext, part: Part): string | undefined {
+function holderOf(board: VillageBoard, { dimension, self }: WallContext, part: Pick<Part, "columns">): string | undefined {
   return otherHolder(board.heldColumns(dimension), self, (claim) => part.columns.some((column) => columnKey(column) === columnKey(claim)));
 }
 
@@ -232,7 +281,10 @@ async function buildClaimed(member: Member, job: Omit<PartJob, "closingRefusal">
   const claim = host.board.claimColumns(read.dimension, part.columns, read.self);
   if ("holder" in claim) return failed(andNext(`"${claim.holder}" ${HELD}`, await job.next(part.id)));
   try {
-    return await buildPart({ ...job, closingRefusal: () => closingRefusal(job, member) });
+    const result = await buildPart({ ...job, closingRefusal: () => closingRefusal(job, member) });
+    // A step that ends short has moved blocks too: the prompt's list takes the read (a done one took it for its next part).
+    if (result.status === "failed") await forWords(job.context, () => keepAfter(job.context, member, job.memo, part));
+    return result;
   } finally {
     host.stale();
     host.board.releaseColumns(read.self);
@@ -264,16 +316,16 @@ async function takeDownOld(context: SkillContext, id: string, member: Member, st
   host.keepRead(facts);
   const tooFar = landOutOfReach(site.plots, status, WALL_WORKS);
   if (!facts.complete || [...missed].some((unit) => unit.startsWith("gate ") || unit.startsWith("inner "))) return failed(tooFar ?? UNREAD);
-  const kinds = await context.runtime.blockKinds(status.inventory.map((stack) => stack.name));
-  const listed = listHost(member, status.position, carriedForWall(status.inventory, new Map(Object.entries(kinds))));
+  // Before any answer that quotes a step: the skill takes none from there.
+  if (tooFar !== null) return failed(tooFar);
+  const listed = listHost(member, status.position, await carriedNow(context, status.inventory));
   const refusal = oldRefusal(id, facts, partsOf(site, facts, memo), status.position, listed);
   if (refusal !== null) return failed(refusal);
   const { columns, cells } = facts.old.find((stretch) => stretch.id === id)!;
   // An old stretch faces no side: it lies inside the land.
   const part: Part = { id, gate: false, side: "north", columns, needs: 0, takeDown: cells };
   const holder = holderOf(host.board, read, part);
-  if (holder !== undefined) return failed(andNext(`"${holder}" is working on it: pick another stretch, or do something else`, nextWallPart(facts, listed, id)));
-  if (tooFar !== null) return failed(tooFar);
+  if (holder !== undefined) return failed(oldHeld(holder, id, facts, listed));
   return buildClaimed(member, jobOf(context, member, memo, part, ""));
 }
 
@@ -293,18 +345,25 @@ export async function wall(context: SkillContext, step: WallStep): Promise<Skill
   const tooFar = landOutOfReach(site.plots, status, WALL_WORKS);
   const stale = [...missed].some((id) => id === step.stretch || id.startsWith("gate "));
   if (!facts.complete || stale) return failed(tooFar ?? UNREAD);
+  // Before any answer that quotes a step: the skill takes none from there.
+  if (tooFar !== null) return failed(tooFar);
   const parts = partsOf(site, facts, memo);
   const part = parts.find((candidate) => candidate.id === step.stretch);
   const carries = carriedForWall(status.inventory, new Map(Object.entries(kinds)));
   const listed = listHost(member, status.position, carries);
-  if (part === undefined && facts.old.some((stretch) => stretch.id === step.stretch)) return failed(oldSentRefusal(step.stretch, facts, listed));
-  if (part === undefined) return failed(unknownRefusal(step.stretch, facts, parts, status.position, listed));
+  const fresh = (not?: string) => freshened(context, member, memo, facts, listed, not);
+  if (part === undefined) {
+    const now = await fresh();
+    const old = now.old.find((stretch) => stretch.id === step.stretch);
+    if (old !== undefined) return failed(oldSentRefusal(old.id, now, listed, holderOf(host.board, read, old)));
+    return failed(unknownRefusal(step.stretch, now, partsOf(site, now, memo), status.position, listed));
+  }
   const holder = holderOf(host.board, read, part);
-  if (holder !== undefined) return failed(andNext(`"${holder}" ${HELD}`, nextWallPart(facts, listed, part.id)));
+  if (holder !== undefined) return failed(andNext(`"${holder}" ${HELD}`, nextWallPart(await fresh(part.id), listed, part.id)));
   const staysOpen = keepsOpen(host.board, read, missed);
   // Every part the line is cut into is a run of the read, gates included.
   const run = facts.runs.find((candidate) => candidate.id === part.id)!;
-  const refusal = (part.gate ? null : trapDetail({ facts, parts, part, staysOpen }, listed)) ?? materialRefusal(step, run, part, kinds, status.inventory, carries) ?? tooFar;
+  const refusal = (part.gate ? null : trapDetail({ facts, parts, part, staysOpen }, listed)) ?? materialRefusal(step, run, part, kinds, status.inventory, carries);
   if (refusal !== null) return failed(refusal);
   return buildClaimed(member, jobOf(context, member, memo, part, material));
 }

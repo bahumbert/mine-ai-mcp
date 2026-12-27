@@ -285,7 +285,7 @@ test("after the watch has read the wall, a step reads only the gates and its own
   assert.equal(atClaim, 2);
 });
 
-test("on an open wall a building step reads its part before and after, one open stretch for the trap and two for the close", async () => {
+test("on an open wall a building step reads its part before and after, one open stretch for the trap, two for the close and the one named next", async () => {
   const w = gated();
   await watched(w);
   const claim = w.board.claimColumns.bind(w.board);
@@ -295,7 +295,7 @@ test("on an open wall a building step reads its part before and after, one open 
     return claim(dimension, columns, by);
   };
   await passes(w, build(STRETCH));
-  assert.equal(w.runtime.viewReads.box - atClaim, 5);
+  assert.equal(w.runtime.viewReads.box - atClaim, 6);
 });
 
 test("a gate broken since the watch read it is seen: the gates go in first", async () => {
