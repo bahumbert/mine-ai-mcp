@@ -51,9 +51,14 @@ export interface FinishedHouse {
   readonly leaveUnfinished: (part: number) => void;
 }
 
-/** What a warehouse's result says when its plot holds no chest (`readNoChest`); nothing while one stands or the plot is not read whole. */
+/**
+ * What a warehouse's result says when its plot holds no chest (`readNoChest`); nothing while one stands, the plot is not
+ * read whole or the runtime does not answer: these words are read before the built house is remembered.
+ */
 async function noChestClause(context: SkillContext, door: Position): Promise<string> {
-  const { inventory, chestItem } = await context.runtime.status();
+  const status = await context.runtime.status().catch(() => null);
+  if (status === null) return "";
+  const { inventory, chestItem } = status;
   const noChest = await readNoChest(context.runtime, plotBox("warehouse", door), { inventory, chestItem, owed: context.owed?.() ?? [] });
   return noChest === null ? "" : `; the warehouse ${noChestWords(noChest)}`;
 }

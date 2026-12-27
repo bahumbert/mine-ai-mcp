@@ -43,6 +43,7 @@ function playTheGame(runtime: FakeRuntime): void {
   };
   runtime.succeedEffects.place_block = (input) => {
     runtime.addItem(String(input.block_name), -1);
+    runtime.world.set(`${String(input.x)},${String(input.y)},${String(input.z)}`, String(input.block_name));
     runtime.containers.push({ x: Number(input.x), y: Number(input.y), z: Number(input.z), blockName: String(input.block_name), slotCount: null, usedSlots: 0 });
   };
 }
@@ -666,13 +667,7 @@ const storedIn = (bot: ReturnType<typeof shared>) => bot.ayla.built.filter((even
 // The next action from "the warehouse holds no chest yet" (village run J1): the step the bot is told, run as quoted.
 test("the step told for a warehouse with no chest places the carried one there with the item named, and nothing is told after", async () => {
   const bot = shared([COBBLE(64), CHEST_STACK], []);
-  // A placed container reads back as that block, as in the game.
-  const place = bot.runtime.succeedEffects.place_block!;
-  bot.runtime.succeedEffects.place_block = (input) => {
-    place(input);
-    bot.runtime.world.set(`${String(input.x)},${String(input.y)},${String(input.z)}`, String(input.block_name));
-  };
-  const read = () =>readUsableNoChest(bot.runtime, bot.ayla.controller.warehouse, { areas: bot.ayla.memory.areas, dimension: "overworld", inventory: bot.runtime.snapshot.inventory, chestItem: "chest", owed: [] });
+  const read = () => readUsableNoChest(bot.runtime, bot.ayla.controller.warehouse, { areas: bot.ayla.memory.areas, dimension: "overworld", inventory: bot.runtime.snapshot.inventory, chestItem: "chest", owed: [] });
   const quoted = /\{.*"to":"warehouse"\}/u.exec((await read())?.step ?? "")?.[0] ?? "no step quoted";
   const step = JSON.parse(quoted.replace("<item id>", "cobblestone")) as { items: unknown[] };
   const result = await storeShared(bot, step.items);

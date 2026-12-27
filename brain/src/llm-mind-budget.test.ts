@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../src/world/plots.ts";
 import type { ModelCall } from "./brain-log.ts";
 import type { ChatInput, OpeningInput } from "./mind.ts";
 import { describeOpening, openingSystemPrompt } from "./conversation/prompts.ts";
@@ -20,7 +21,7 @@ import { askedAgainTriedWorst, situationTriedWorst } from "./prompt-fixtures-tri
 import { penWorst, pensWorst } from "./prompt-fixtures-worst.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { freeSignLine } from "./village/free-signs.ts";
-import { noChestWords } from "./village/warehouse.ts";
+import { noChestWords, readNoChest } from "./village/warehouse.ts";
 import { claimLostFact } from "./village/prompts.ts";
 import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
@@ -523,8 +524,13 @@ test("the worst ordinary work call with the free house's lines, the move_things 
   const putOffer = `your store found no room: "${"W".repeat(16)}" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there (you asked 9 min ago: they had not read it in time)`;
   const offered = { ...common, villageWarehouse: { room: `room for a warehouse: ${places}` } };
   const known = { ...common, sharedWarehouse: { fact } };
-  // A warehouse with no chest: its longest step, the one that fetches the chest first, in place of the stock.
-  const chestless = `shared warehouse (put in and take freely): it ${noChestWords({ step: `{"skill":"get_items","items":[{"item":"chest","count":1}]} gets one, then {"skill":"store_items","items":[{"item":"<item id>"}],"to":"warehouse"} with an item you carry places it there` })}; needs: ${needs}.`;
+  // A warehouse with no chest: its longest step, the one that fetches the chest first, in place of the stock. Read from a
+  // box with no container in it, so the words measured are the code's.
+  const bare = new FakeRuntime();
+  bare.itemFamilies = { storage: ["chest"] };
+  const noChest = await readNoChest(bare, plotBox("warehouse", OLD_DOOR), { inventory: [{ name: "cobblestone", count: 64 }], chestItem: "chest", owed: [] });
+  assert.ok(noChest?.step?.includes('"skill":"get_items"'), "the longest step");
+  const chestless = `shared warehouse (put in and take freely): it ${noChestWords(noChest!)}; needs: ${needs}.`;
   const sides = [
     { name: "offered", input: offered, usage: '"as":"warehouse"', told: "" },
     { name: "known", input: known, usage: 'Add "to":"warehouse"', told: fact },

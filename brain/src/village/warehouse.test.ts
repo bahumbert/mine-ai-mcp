@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { stepSchema } from "../actions.ts";
 import type { CarriedStack } from "../runtime-client.ts";
 import { vanillaItemFamilies } from "../testing.ts";
 import type { NeedDraft } from "./need.ts";
@@ -152,6 +153,17 @@ test("a warehouse with no chest in its box says so, with the step the bag allows
   // A store needs something besides the chest to put in: with nothing, the fact alone.
   assert.equal(await told(ayla, [CHEST]), NO_CHEST);
   assert.equal(await told(ayla, [...PICKAXE, CHEST]), NO_CHEST, "the last pickaxe is not stored");
+  const get = JSON.parse(FETCH_CHEST.slice(0, FETCH_CHEST.indexOf(" gets one"))) as unknown;
+  assert.equal(stepSchema.safeParse(get).success, true, "the fetching step is one the model may send");
+});
+
+// No reader shows anything to a bot with nothing to store, so the box's 13 view reads are not sent for it.
+test("a member with nothing to store sends no read of the box", async () => {
+  const { ayla } = warehouseMember();
+  const reads = ayla.runtime.viewReads.box;
+  assert.equal(await told(ayla, PICKAXE), null);
+  assert.equal(await told(ayla, []), null);
+  assert.equal(ayla.runtime.viewReads.box, reads);
 });
 
 test("nothing is said of a missing chest while one stands in the box, the box is not read whole, a stock was seen there, or the read fails", async () => {

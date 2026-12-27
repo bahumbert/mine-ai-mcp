@@ -1,5 +1,6 @@
 // The village's shared warehouse in use (collaboration S3 D3): whether the bot knows one it may use here, the stock it last
-// saw in its chests, and the work prompt's fact line with the village's open needs.
+// saw in its chests, whether it holds no chest and the step that puts one there, and the work prompt's fact line with the
+// village's open needs.
 import { sameDimension as sameDimensionName, sameDimensionSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { storageBlocks } from "../chest-facts.ts";
@@ -108,10 +109,18 @@ export async function readNoChest(runtime: BotRuntime, box: Pick<WarehouseNote, 
   return read === null || read.unloaded || read.containers.length > 0 ? null : { step: chestStep(bag) };
 }
 
-/** {@link readNoChest} of the warehouse the bot may use from `dimension`; null with none. */
+/**
+ * {@link readNoChest} of the warehouse the bot may use from `dimension`; null with none, and for a bag with nothing to
+ * store, which no prompt tells anything of the warehouse: the box is not read for it.
+ */
 export async function readUsableNoChest(runtime: BotRuntime, warehouse: VillageWarehouse | undefined, facts: ChestBag & { readonly areas: readonly ProtectedArea[]; readonly dimension: string }): Promise<NoChest | null> {
   const note = usableWarehouse(warehouse, facts.areas, facts.dimension);
-  return note === null ? null : readNoChest(runtime, note, facts);
+  return note === null || !hasStorable(facts.inventory) ? null : readNoChest(runtime, note, facts);
+}
+
+/** Whether `store_items` takes anything of the bag: the last tool of a class, bed and boat stay. */
+function hasStorable(inventory: readonly CarriedStack[]): boolean {
+  return keepLastOfKind(inventory.map(({ name }) => ({ item: name })), inventory).entries.length > 0;
 }
 
 /** After this bot opened the warehouse's chests: what they show it now is kept and told; `stored` is what it put in. */
@@ -135,6 +144,5 @@ function factLine(stock: readonly ItemCount[], needs: readonly Need[], noChest: 
 export function storeInput(warehouse: VillageWarehouse | undefined, facts: { readonly areas: readonly ProtectedArea[]; readonly dimension: string; readonly inventory: readonly CarriedStack[]; readonly noChest?: NoChest | null }): SharedWarehouse | undefined {
   const note = usableWarehouse(warehouse, facts.areas, facts.dimension);
   if (warehouse === undefined || note === null) return undefined;
-  const storable = keepLastOfKind(facts.inventory.map(({ name }) => ({ item: name })), facts.inventory).entries.length > 0;
-  return { fact: storable ? factLine(note.stock ?? [], warehouse.needs(), facts.noChest ?? null) : null };
+  return { fact: hasStorable(facts.inventory) ? factLine(note.stock ?? [], warehouse.needs(), facts.noChest ?? null) : null };
 }
