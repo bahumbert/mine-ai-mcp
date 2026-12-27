@@ -41,7 +41,7 @@ function plainFromNbt(node: unknown): unknown {
 }
 
 /** A kick reason as it came (JSON string, plain text or NBT compound) as readable text, and whether it is the duplicate-login kick. */
-function describeKick(reason: unknown): { reason: string; duplicate: boolean } {
+export function describeKick(reason: unknown): { reason: string; duplicate: boolean } {
   let component: unknown = reason;
   if (typeof reason === "string") {
     try {

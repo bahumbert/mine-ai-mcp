@@ -1,6 +1,6 @@
 // What the running stack is made of (state, outside dependencies, the snapshot the control server serves) and the wait they share.
 import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { chatAudience, type ChatAudience } from "./chat/audience.ts";
 import { monotonicNow, wallNow } from "./clocks.ts";
 import { appRoot } from "./paths.ts";
@@ -39,6 +39,8 @@ export interface StackDeps {
   applyPaperSettings(serverDir: string): Promise<void>;
   /** One line for the player: the console shows it and the launcher log keeps it. */
   say(line: string): void;
+  /** Watches a started bot's host for a lost connection (`stack-connection.ts`); absent: the real watch. A stack test supplies a no-op, since the real one polls for as long as the bot runs. */
+  watchBotConnection?(state: StackState, bot: RunningBot): void;
   /** Starts the chat command sources once the stack runs; absent: the real ones (`chat/sources.ts`). A stack test supplies a recording stand-in, since the real loops poll for as long as the stack runs. */
   startChatCommands?(state: StackState): ChatCommandsHandle;
 }
@@ -115,6 +117,34 @@ export const logFile = (state: StackState, name: string): string => join(state.r
 
 export function isStopRequested(state: StackState): boolean {
   return state.phase === "stopping" || state.phase === "stopped";
+}
+
+/** `<root>/run/other-agents.json`: the usernames the brains must not answer (`--other-agents-file`). */
+export const otherAgentsFile = (state: StackState): string => join(state.root, "run", "other-agents.json");
+
+/** Failed writes already said: a failed state is said once, and a write that works makes the next failure news again. */
+const writeFailureSaid = new WeakSet<StackState>();
+
+/**
+ * Writes `<root>/run/other-agents.json` `{ "usernames": [...] }` (temporary file, then rename) for the brains
+ * (`--other-agents-file`): the bots starting, running or stopping, plus the listener while it is joined. Called on every
+ * bot status change; a brain re-reads the file, so two bots never answer each other. A failed write is said to the
+ * player once, never thrown: running brains keep their last list, a brain started since has none.
+ */
+export function writeOtherAgents(state: StackState, listenerName: string | null = state.listenerJoined): void {
+  const usernames = [...state.bots.values()].filter((bot) => bot.status !== "ended").map((bot) => bot.username);
+  if (listenerName !== null) usernames.push(listenerName);
+  const file = otherAgentsFile(state);
+  try {
+    mkdirSync(join(state.root, "run"), { recursive: true });
+    writeFileSync(`${file}.tmp`, `${JSON.stringify({ usernames })}\n`);
+    renameSync(`${file}.tmp`, file);
+    writeFailureSaid.delete(state);
+  } catch (error) {
+    if (writeFailureSaid.has(state)) return;
+    writeFailureSaid.add(state);
+    state.deps.say(`Could not write ${file} (${(error as Error).message}). A bot started now does not know the other bots and may answer each other. Delete or fix ${join(state.root, "run")}, then stop and start the bots.`);
+  }
 }
 
 const WAIT_POLL_MS = 500;
