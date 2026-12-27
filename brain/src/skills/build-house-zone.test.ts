@@ -113,7 +113,7 @@ test("an own house whose site found has water or lava at its door is refused wit
     runtime.world.set("-51,56,2", liquid);
     if (held === "water") runtime.waterCells.add("-51,56,2");
     const detail = await detailOf(HOUSE, tom(runtime));
-    assert.match(detail, new RegExp(`too close to another's land; the nearest site clear of them and 60 free blocks from another's land, 51 blocks west, is under ${held}: walk away from "Ayla"'s land and build there$`, "u"));
+    assert.match(detail, new RegExp(`too close to another's land; the nearest site clear of them and 60 free blocks from another's land, 51 blocks west, is under a liquid: walk away from "Ayla"'s land and build there$`, "u"));
     assert.deepEqual(runtime.submitted.filter((call) => call.tool === "build_structure"), [], liquid);
   }
 });

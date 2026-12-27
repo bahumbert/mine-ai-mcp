@@ -92,11 +92,10 @@ function tooNearWords(land: NonNullable<ReturnType<typeof landByDoor>>, from: Po
     : `${land.owner}'s land lies ${describeWay(from, land.middle)}${spot}, and a house of yours keeps ${ZONE_KEEP_DISTANCE} free blocks from it`;
 }
 
-/** What fills the cell a door would stand in: water (a water plant or a waterlogged block too), lava, or null. */
-async function liquidAt(context: SkillContext, door: Position): Promise<"water" | "lava" | null> {
+/** Whether a liquid fills the cell a door would stand in: water (a water plant or a waterlogged block too) or lava. */
+async function underLiquid(context: SkillContext, door: Position): Promise<boolean> {
   const [cell] = await context.runtime.cellsAt([door]);
-  if (cell!.name === LAVA) return "lava";
-  return cell!.holdsWater ? "water" : null;
+  return cell!.holdsWater || cell!.name === LAVA;
 }
 
 /** The door of a new house taken instead of the one it was planned on, and what its results say of it. */
@@ -122,8 +121,7 @@ export async function doorAwayFromBases(context: SkillContext, site: NewSite & {
   if (found === null) return refused(noOwnSite(rule, planned, context.requester ? `${askerWay(context.requester)}, or ` : ""));
   const door = await standingDoor(context.runtime, found);
   if (door === null) return refused(await namedSite(context, found, site, { entry: "door", from: planned, of: "" }));
-  const liquid = await liquidAt(context, door);
-  if (liquid !== null) return refused(`the nearest site clear of them and ${ZONE_KEEP_DISTANCE} free blocks from another's land, ${describeWay(planned, door)}, is under ${liquid}: walk away from ${land.owner}'s land and build there`);
+  if (await underLiquid(context, door)) return refused(`the nearest site clear of them and ${ZONE_KEEP_DISTANCE} free blocks from another's land, ${describeWay(planned, door)}, is under a liquid: walk away from ${land.owner}'s land and build there`);
   return { door, why: `; not built where you stood: ${tooNearWords(land, planned, " of that spot")}` };
 }
 
