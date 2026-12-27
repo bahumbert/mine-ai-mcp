@@ -1,14 +1,17 @@
 // A house whose parts all stand: its claim sign, its record as a place and home (a wall: as a place), and the words the step ends with.
 import { placeText } from "#src/world/place-text.js";
+import { plotBox } from "../../../src/world/plots.ts";
 import { builtWith } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import { wallRun, type HousePlan } from "../building/plan.ts";
 import type { BuildAs } from "../building/templates.ts";
 import { remadeClause } from "../building/tool-loss.ts";
 import type { KnownPlace } from "../mind.ts";
+import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { warehouseWords } from "../village/build-as.ts";
 import { moveHome } from "../village/move.ts";
+import { noChestWords, readNoChest } from "../village/warehouse.ts";
 import { BUILD_COMPLETE, noteUnfinished } from "./build-house.ts";
 import { claimAtEnd, type ClaimResult } from "./claim-sign.ts";
 import { builtHouseEnd, smallHomeMarks } from "./small-home-build.ts";
@@ -48,6 +51,13 @@ export interface FinishedHouse {
   readonly leaveUnfinished: (part: number) => void;
 }
 
+/** What a warehouse's result says when its plot holds no chest (`readNoChest`); nothing while one stands or the plot is not read whole. */
+async function noChestClause(context: SkillContext, door: Position): Promise<string> {
+  const { inventory, chestItem } = await context.runtime.status();
+  const noChest = await readNoChest(context.runtime, plotBox("warehouse", door), { inventory, chestItem, owed: context.owed?.() ?? [] });
+  return noChest === null ? "" : `; the warehouse ${noChestWords(noChest)}`;
+}
+
 /** A house whose parts all stand: its sign written if it was not yet, remembered, and told as built (a wall: as finished). */
 export async function finishHouse(context: SkillContext, finished: FinishedHouse): Promise<SkillResult> {
   const { own, as, plan, identity, remadeNotes, noPlot, replacedWhenBuilt } = finished;
@@ -65,7 +75,7 @@ export async function finishHouse(context: SkillContext, finished: FinishedHouse
     }
   }
   const name = as === "warehouse" ? warehouseWords(context.areas ?? [], context.self ?? "") : as === "free" ? `the ${kind} you built, free for a newcomer` : `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`;
-  const clauses = `${claimClause(claim, identity.owner, as)}${replacedWhenBuilt}${remadeClause(remadeNotes)}`;
+  const clauses = `${claimClause(claim, identity.owner, as)}${replacedWhenBuilt}${remadeClause(remadeNotes)}${as === "warehouse" ? await noChestClause(context, plan.site.door) : ""}`;
   // The claim sign is no part of the bill: with it still to write, the build is not over, so the words wait for it.
   const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "");
   // The slot changes only once the build is remembered: a brain killed in between still has its note. It then holds the

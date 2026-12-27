@@ -9,6 +9,7 @@ import { freeInventory } from "../relations/items.ts";
 import type { BotSnapshot, ItemCount } from "../runtime-client.ts";
 import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts";
 import { houseClaims } from "../village/land.ts";
+import { readUsableNoChest } from "../village/warehouse.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { houseMaterials, houseTradeNeeds, type DrawPull } from "./house-trade-needs.ts";
 import { caringFor, opportunitiesFor, type OpportunitySource } from "./house-opportunities.ts";
@@ -91,5 +92,6 @@ export async function prepareGoalInput(source: OpportunitySource, snapshot: BotS
   const farmOffered = source.memory.farmOffered();
   const chances = own?.chances ?? activityChances(availableActivities(personaSkills(persona, farmOffered), snapshot, [], caring.needs.length), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   const drawn = own?.drawn ?? withAgreed(drawTwo(chances, random, source.village?.coveredWork(snapshot)), chances, source.village?.agreedWork(snapshot) ?? null);
-  return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, own?.trading, personaSkills(persona, farmOffered).includes("wall"), chestOffer), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered };
+  const warehouseNoChest = await readUsableNoChest(source.runtime, source.village?.warehouse, { areas: source.memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory, chestItem: snapshot.chestItem, owed: source.owed?.() ?? [] });
+  return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, { ...own?.trading, warehouseNoChest }, personaSkills(persona, farmOffered).includes("wall"), chestOffer), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered };
 }

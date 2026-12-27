@@ -14,7 +14,7 @@ import { freeSignLine } from "../village/free-signs.ts";
 import { readClaimFacts } from "../village/claim-facts.ts";
 import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
 import { claimNeedsVote, claimOffered } from "../village/offer.ts";
-import { storeInput } from "../village/warehouse.ts";
+import { readUsableNoChest, storeInput, type NoChest } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
@@ -61,7 +61,7 @@ export interface DecideStepHost {
  * while building each is offered, the warehouse it may store in, and whether the old house's land is left to empty; no
  * field with nothing to show.
  */
-export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "sharedWarehouse" | "oldHouseDoor"> {
+export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[], noChest: NoChest | null = null): Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "sharedWarehouse" | "oldHouseDoor"> {
   const { memory, options } = host;
   const self = options.persona.username;
   const villageMove = villageMoveLines(host.villageMove ?? undefined, {
@@ -74,9 +74,16 @@ export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims
   // One free house of its own at a time: the unfinished one is finished first.
   const freeOffered = (host.villageMove?.freeHouses?.offered() ?? null) !== null && memory.building.unfinished?.as !== "free";
   const villageFree = freeOffered ? { room: freeHouseRoom(room) } : undefined;
-  const sharedWarehouse = storeInput(host.villageMove?.warehouse, { areas: memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory });
+  const sharedWarehouse = storeInput(host.villageMove?.warehouse, { areas: memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory, noChest });
   const oldHouseDoor = oldHouseToEmpty(memory, self, snapshot.dimension, host.villageMove?.haulNote?.());
   return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(villageFree !== undefined && { villageFree }), ...(sharedWarehouse !== undefined && { sharedWarehouse }), ...(oldHouseDoor !== undefined && { oldHouseDoor }) };
+}
+
+/** Whether the warehouse the bot may use holds no chest (`readUsableNoChest`), with the step for its bag. */
+function warehouseNoChest(host: DecideStepHost, snapshot: BotSnapshot): Promise<NoChest | null> {
+  const { memory, options: { runtime } } = host;
+  const { dimension, inventory, chestItem } = snapshot;
+  return readUsableNoChest(runtime, host.villageMove?.warehouse, { areas: memory.areas, dimension, inventory, chestItem, owed: host.relations?.trades.owed() ?? [] });
 }
 
 /**
@@ -144,7 +151,7 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
     const tradeHint = work.hint === null ? undefined : { names: work.hint.names, next: work.hint.next };
-    const input = { persona, objective: work.objective, tradeHint, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), ...await chestInput(host, work, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) };
+    const input = { persona, objective: work.objective, tradeHint, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims, await warehouseNoChest(host, snapshot)), ...await claimInput(host, snapshot), ...await chestInput(host, work, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) };
     const decision = await mind.next(input, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;

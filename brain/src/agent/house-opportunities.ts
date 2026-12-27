@@ -25,6 +25,7 @@ import { findOpportunities, type Opportunity, type OpportunityFacts } from "../o
 import type { BlockCell, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import type { ChestAsks, ChestOffer } from "../relations/chest-asks.ts";
 import { hiddenByMove, unfinishedHiddenByMove, type MoveFacts, type PendingVillageMove } from "../village/move.ts";
+import type { VillageWarehouse } from "../village/build-as.ts";
 import type { HaulNote } from "../village/notes.ts";
 import { housesLeftBehind, oldLand, readOldChests } from "../village/old-land.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -65,8 +66,8 @@ export interface OpportunitySource {
   readonly chests?: ChestAsks | null;
   /** The item names this bot lacks by its trade needs list (`trade-work.ts`): the lacking the chest offer is made of. */
   readonly lacking?: (inventory: BotSnapshot["inventory"]) => readonly string[];
-  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), the move it has still to make, and the haul note; absent without one. */
-  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; pendingMove?(): PendingVillageMove | null; haulNote?(): HaulNote | null; memberNeeds?(): CaringFacts["memberNeeds"] } | null;
+  /** Its part in the village: the move's offer or agreement the goal tier is hinted of, the work a member covers for it (never drawn), the move it has still to make, the haul note and the shared warehouse; absent without one. */
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"]; coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; pendingMove?(): PendingVillageMove | null; haulNote?(): HaulNote | null; memberNeeds?(): CaringFacts["memberNeeds"]; readonly warehouse?: VillageWarehouse } | null;
 }
 
 /** The door of the old house while a moved home still leaves land of it in this dimension, so that `move_things` has something to do; else undefined. */
@@ -192,7 +193,7 @@ type HouseFacts = Pick<OpportunityFacts, "temporaryHouse"> & { readonly smallHom
  * Reuse the house and caring facts gathered before the activity draw, with what a trade could do (`trading`: what she would
  * trade for and whom she could ask, what partners said they need).
  */
-export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts; readonly carriedPen: CarriedPen }, trading: Pick<OpportunityFacts, "tradeNeeds" | "tradeHint" | "heardNeeds"> = {}, wallSkill = false, chestOffer?: ChestOffer): Opportunity[] {
+export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts; readonly carriedPen: CarriedPen }, told: Pick<OpportunityFacts, "tradeNeeds" | "tradeHint" | "heardNeeds" | "warehouseNoChest"> = {}, wallSkill = false, chestOffer?: ChestOffer): Opportunity[] {
   const { memory } = source;
   const pens = memory.pens;
   const village = source.village?.opportunityFacts(snapshot);
@@ -201,7 +202,7 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
   const pen = { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null, fences: caring.carriedPen.fences, gates: caring.carriedPen.gates };
   // The unfinished old home gives no line while a move hides it (`unfinishedHiddenByMove`).
   const unfinished = unfinishedHiddenByMove(source.village?.pendingMove?.(), moveFacts(source, snapshot.dimension), memory.building.unfinished) ? null : memory.building.unfinished;
-  return findOpportunities({ now: Date.now(), snapshot, chestOffer, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), villageFarms: villageFarms(memory.areas, memory.username, snapshot.dimension, memory.home), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen, penNotes: pens, ...(village !== undefined && { village }), wall: { member: memory.wall.member, skill: wallSkill, wall: memory.wall.facts }, ...caring.houseFacts, ...trading }, drawn, caring.needs);
+  return findOpportunities({ now: Date.now(), snapshot, chestOffer, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), villageFarms: villageFarms(memory.areas, memory.username, snapshot.dimension, memory.home), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen, penNotes: pens, ...(village !== undefined && { village }), wall: { member: memory.wall.member, skill: wallSkill, wall: memory.wall.facts }, ...caring.houseFacts, ...told }, drawn, caring.needs);
 }
 
 /**

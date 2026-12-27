@@ -3,7 +3,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentOptions } from "../agent.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
 import { memoryNote } from "../memory.ts";
+import { scriptedMind, testPersona } from "../testing.ts";
+import { warehouseMember } from "../village/village-fixtures.test.ts";
+import { AgentMemory } from "./agent-memory.ts";
+import { GameFacts } from "./game-facts.ts";
+import { prepareGoalInput } from "./goal-input.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Preferences } from "../persona.ts";
 import type { TradeAsks } from "../relations/trading.ts";
@@ -12,6 +18,29 @@ import { wild } from "../test-support/drop-fixtures.ts";
 import { VillageBoard } from "../village/board.ts";
 import { agentFor, noChanceTalkSettings, onClock, others, talkOptions, type Scope } from "./agent-fixtures.test.ts";
 import { acquaintanceNotes, ARMED, goalCall as goalInput, HOME_DOOR, smallHomeNote, tradingRuntime } from "./trade-fixtures.test.ts";
+
+/** The goal's hints of Ayla, a member of the village, with `inventory` and no chest to be seen in her warehouse. */
+async function warehouseHints(inventory: BotSnapshot["inventory"]): Promise<readonly string[]> {
+  const { ayla } = warehouseMember();
+  const persona = { ...testPersona(), username: "Ayla" };
+  const runtime = ayla.runtime;
+  runtime.itemFamilies = { storage: ["chest"] };
+  runtime.snapshot = { ...runtime.snapshot, inventory, chestItem: "chest" };
+  const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  memory.areas.push(...ayla.memory.areas);
+  memory.home = ayla.memory.home;
+  const source = { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "Ayla", village: ayla.controller };
+  const { opportunities } = await prepareGoalInput(source, { ...await runtime.status(), dimension: "minecraft:overworld" }, persona, () => 0.5);
+  return opportunities.map((found) => found.text).filter((text) => text.includes("shared warehouse"));
+}
+
+test("a member who carries something to store is hinted that its warehouse holds no chest yet, with the step (village run J1)", async () => {
+  const [hint, ...more] = await warehouseHints([{ name: "cobblestone", count: 64 }]);
+  assert.deepEqual(more, []);
+  assert.ok(hint?.startsWith(`your village's shared warehouse holds no chest yet; a chest placed inside it is open to every member: {"skill":"get_items","items":[{"item":"chest","count":1}]} gets one, then {"skill":"store_items",`), hint);
+  assert.deepEqual(await warehouseHints([]), [], "nothing to put in: no hint");
+});
 
 const HATES_WOOD: Preferences = { loves: [], likes: [], dislikes: [], hates: ["woodcutting"] };
 /** Hating care, a weapon or armour need is found and left out of the goal's lines. */

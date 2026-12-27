@@ -20,6 +20,7 @@ import { askedAgainTriedWorst, situationTriedWorst } from "./prompt-fixtures-tri
 import { penWorst, pensWorst } from "./prompt-fixtures-worst.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { freeSignLine } from "./village/free-signs.ts";
+import { noChestWords } from "./village/warehouse.ts";
 import { claimLostFact } from "./village/prompts.ts";
 import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
@@ -522,9 +523,12 @@ test("the worst ordinary work call with the free house's lines, the move_things 
   const putOffer = `your store found no room: "${"W".repeat(16)}" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there (you asked 9 min ago: they had not read it in time)`;
   const offered = { ...common, villageWarehouse: { room: `room for a warehouse: ${places}` } };
   const known = { ...common, sharedWarehouse: { fact } };
+  // A warehouse with no chest: its longest step, the one that fetches the chest first, in place of the stock.
+  const chestless = `shared warehouse (put in and take freely): it ${noChestWords({ step: `{"skill":"get_items","items":[{"item":"chest","count":1}]} gets one, then {"skill":"store_items","items":[{"item":"<item id>"}],"to":"warehouse"} with an item you carry places it there` })}; needs: ${needs}.`;
   const sides = [
     { name: "offered", input: offered, usage: '"as":"warehouse"', told: "" },
     { name: "known", input: known, usage: 'Add "to":"warehouse"', told: fact },
+    { name: "known with no chest, both chest offers and goods left", input: { ...common, sharedWarehouse: { fact: chestless }, chestLines: { ...chestLines, putOffer, left: LEFT_WORST } }, usage: 'Add "to":"warehouse"', told: chestless },
     { name: "offered, both chest offers", input: { ...offered, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
     { name: "known, both chest offers", input: { ...known, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
     // Task 33c: the longest line of goods to ask back, its own part, is shed before anything else makes room.

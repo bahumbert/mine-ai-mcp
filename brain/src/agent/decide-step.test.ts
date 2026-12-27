@@ -12,7 +12,7 @@ import type { HaulNote } from "../village/notes.ts";
 import { SKILL_NAMES } from "../actions.ts";
 import { agentFor, say, steveAt } from "./agent-fixtures.test.ts";
 import { situationView } from "./situation-options.ts";
-import { answers, AYLA_DOOR, homeAt, openVoteOf, plotRow, villager, World } from "../village/village-fixtures.test.ts";
+import { answers, AYLA_DOOR, homeAt, openVoteOf, plotRow, villager, warehouseMember, World } from "../village/village-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { decideStep, villageInput, type DecideStepHost } from "./decide-step.ts";
 import { FailedSteps } from "./failed-steps.ts";
@@ -376,6 +376,28 @@ test("the work input offers a free house, with its room, while building one is o
   assert.equal(villageInput(host, status, []).villageFree, undefined, "only a member in game: no player could take the house");
   memory.areas.length = ayla.memory.areas.length = 0;
   assert.equal(villageInput(host, status, []).villageFree, undefined, "in no village");
+});
+
+test("a member's work call says its warehouse holds no chest yet, with the step for its bag (village run J1)", async () => {
+  const { ayla } = warehouseMember();
+  const persona = { ...testPersona(), username: "Ayla" };
+  const { mind, action } = scriptedMind();
+  const runtime = ayla.runtime;
+  runtime.itemFamilies = { storage: ["chest"] };
+  runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:overworld", inventory: [{ name: "cobblestone", count: 64 }], chestItem: "chest" };
+  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  memory.areas.push(...ayla.memory.areas);
+  memory.home = ayla.memory.home;
+  const work = newWork({ text: "tidy up", requester: "Steve", purpose: null });
+  const host: DecideStepHost = {
+    options, stack: [work], memory, relations: null, failedSteps: new FailedSteps(), villageMove: ayla.controller,
+    settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => new AbortController().signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
+  };
+  action.reply({ step: { skill: "collect_block", block: "oak_log", count: 1 } });
+  await decideStep(host, work, await runtime.status());
+  const sent = (action.requests[0] ?? []).map((turn) => turn.content).join("\n");
+  assert.ok(sent.includes(`\nshared warehouse (put in and take freely): it holds no chest yet; a chest placed inside it is open to every member: {"skill":"get_items","items":[{"item":"chest","count":1}]} gets one, then `), sent);
 });
 
 test("the next decision's input holds her own areas and another bot's near her; memory.areas stays hers", async () => {

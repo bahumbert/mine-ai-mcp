@@ -20,6 +20,7 @@ import type { AskedBot, TradeHint } from "./relations/trade-hint.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
 import { wallHint, type WallHintFacts } from "./village/wall-facts.ts";
+import { noChestWords, type NoChest } from "./village/warehouse.ts";
 
 /**
  * The tasks a character looks for (spec 2026-10-03-specialisations-preferences, section 4): code perceives, the model
@@ -98,6 +99,8 @@ export interface OpportunityFacts {
   };
   /** Her village wall's facts and whether she is a member (spec D7): an open wall with something to build is a pressing building line (`village/wall-facts.ts`); absent: none. */
   readonly wall?: WallHintFacts;
+  /** The warehouse she may use holds no chest, with the step for her bag (`village/warehouse.ts`); null or absent: not known so. */
+  readonly warehouseNoChest?: NoChest | null;
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -171,8 +174,13 @@ export function freeHouseHints(facts: OpportunityFacts): Opportunity[] {
 /** The goal hint of a village that knows no warehouse (also the objective of the warehouse bench). */
 export const WAREHOUSE_HINT = "your village has no shared warehouse yet: you could build one, its chests open to every member";
 
-/** A village that knows no warehouse: a member that likes building may build one (S3 D1). */
+/**
+ * A village that knows no warehouse: a member that likes building may build one (S3 D1). One whose warehouse holds no
+ * chest: a member whose bag gives a step is told it.
+ */
 function warehouseHint(facts: OpportunityFacts): Opportunity[] {
+  const { warehouseNoChest } = facts;
+  if (warehouseNoChest !== undefined && warehouseNoChest !== null && warehouseNoChest.step !== null) return [{ activities: ["building"], text: `your village's shared warehouse ${noChestWords(warehouseNoChest)}` }];
   if (facts.village?.warehouse !== true) return [];
   return [{ activities: ["building"], text: WAREHOUSE_HINT }];
 }

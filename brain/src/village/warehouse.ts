@@ -3,7 +3,9 @@
 import { sameDimension as sameDimensionName, sameDimensionSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { storageBlocks } from "../chest-facts.ts";
+import { STORAGE_FAMILY } from "../inventory-room.ts";
 import { sameCentre } from "../land/plots.ts";
+import { freeInventory, type OwedItem } from "../relations/items.ts";
 import type { BotRuntime, CarriedStack, ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { keepLastOfKind } from "../skills/drop-items.ts";
@@ -63,23 +65,76 @@ export async function warehouseChests(runtime: BotRuntime, note: WarehouseNote):
   return containers.map(({ x, y, z }) => ({ x, y, z })).sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z || a.y - b.y);
 }
 
+/** A warehouse with no chest in its box; `step` puts one there, null when this bot's bag gives no step. */
+export interface NoChest {
+  readonly step: string | null;
+}
+
+/** What the step that puts a chest there is chosen from: the bag, the chest it can get, and what its open trades hold. */
+export interface ChestBag {
+  readonly inventory: readonly CarriedStack[];
+  readonly chestItem?: string | null | undefined;
+  readonly owed: readonly OwedItem[];
+}
+
+const STORE_STEP = `{"skill":"store_items","items":[{"item":"<item id>"}],"to":"warehouse"}`;
+
+/** The one wording of a warehouse with no chest, after "the warehouse" or "it": the fact, then the step. */
+export function noChestWords({ step }: NoChest): string {
+  return `holds no chest yet; a chest placed inside it is open to every member${step === null ? "" : `: ${step}`}`;
+}
+
+/**
+ * The step that puts a chest in the warehouse: `store_items` places a carried one only while it has something else to put
+ * in, so with nothing but containers to store there is none. Goods an open trade holds are not counted, as the store keeps them.
+ */
+function chestStep({ inventory, chestItem, owed }: ChestBag): string | null {
+  const free = freeInventory(inventory, owed);
+  const isContainer = (stack: CarriedStack) => stack.families?.includes(STORAGE_FAMILY) === true;
+  const storable = new Set(keepLastOfKind(free.map(({ name }) => ({ item: name })), free).entries.map(({ item }) => item));
+  if (!free.some((stack) => !isContainer(stack) && storable.has(stack.name))) return null;
+  if (free.some(isContainer)) return `${STORE_STEP} with an item you carry places your chest there and puts it in`;
+  return typeof chestItem === "string" ? `{"skill":"get_items","items":[{"item":"${chestItem}","count":1}]} gets one, then ${STORE_STEP} with an item you carry places it there` : null;
+}
+
+/**
+ * Whether the warehouse's box holds no container, and the step that puts one there (village run J1: none ever stood, and
+ * no text said so). Null while one stands there, while part of the box is not loaded or the read fails (there may be one),
+ * and once items were seen in it.
+ */
+export async function readNoChest(runtime: BotRuntime, box: Pick<WarehouseNote, "min" | "max" | "stock">, bag: ChestBag): Promise<NoChest | null> {
+  if ((box.stock?.length ?? 0) > 0) return null;
+  const read = await storageBlocks(runtime, box.min, box.max).catch(() => null);
+  return read === null || read.unloaded || read.containers.length > 0 ? null : { step: chestStep(bag) };
+}
+
+/** {@link readNoChest} of the warehouse the bot may use from `dimension`; null with none. */
+export async function readUsableNoChest(runtime: BotRuntime, warehouse: VillageWarehouse | undefined, facts: ChestBag & { readonly areas: readonly ProtectedArea[]; readonly dimension: string }): Promise<NoChest | null> {
+  const note = usableWarehouse(warehouse, facts.areas, facts.dimension);
+  return note === null ? null : readNoChest(runtime, note, facts);
+}
+
 /** After this bot opened the warehouse's chests: what they show it now is kept and told; `stored` is what it put in. */
 export async function tellStock({ runtime, self, villageMove }: Pick<SkillContext, "runtime" | "self" | "villageMove">, note: WarehouseNote, dimension: string, stored: readonly ItemCount[]): Promise<void> {
   const stock = await seenStock(runtime, note, dimension, self ?? "");
   villageMove?.warehouse?.stocked(stock ?? note.stock ?? [], stored);
 }
 
-/** The work prompt's line: the stock last seen and the members' open needs ({@link storeUsage} says how to store there). */
-function factLine(stock: readonly ItemCount[], needs: readonly Need[]): string {
+/**
+ * The work prompt's line: that no chest stands there, else the stock last seen, and the members' open needs
+ * ({@link storeUsage} says how to store there).
+ */
+function factLine(stock: readonly ItemCount[], needs: readonly Need[], noChest: NoChest | null): string {
   const seen = stock.length === 0 ? ": nothing seen in it yet" : `, as last seen: ${describeMaterials(stock)}`;
+  const holds = noChest === null ? seen : `: it ${noChestWords(noChest)}`;
   const wanted = needs.slice(0, FACT_NEEDS).flatMap(({ poster, items }) => (items[0] === undefined ? [] : [`${poster} ${describeMaterials([items[0]])}`]));
-  return `shared warehouse (put in and take freely)${seen}${wanted.length === 0 ? "" : `; needs: ${wanted.join(", ")}`}.`;
+  return `shared warehouse (put in and take freely)${holds}${wanted.length === 0 ? "" : `; needs: ${wanted.join(", ")}`}.`;
 }
 
 /** The work input's warehouse: undefined with none usable; its fact only while the bot carries something `store_items` takes. */
-export function storeInput(warehouse: VillageWarehouse | undefined, facts: { readonly areas: readonly ProtectedArea[]; readonly dimension: string; readonly inventory: readonly CarriedStack[] }): SharedWarehouse | undefined {
+export function storeInput(warehouse: VillageWarehouse | undefined, facts: { readonly areas: readonly ProtectedArea[]; readonly dimension: string; readonly inventory: readonly CarriedStack[]; readonly noChest?: NoChest | null }): SharedWarehouse | undefined {
   const note = usableWarehouse(warehouse, facts.areas, facts.dimension);
   if (warehouse === undefined || note === null) return undefined;
   const storable = keepLastOfKind(facts.inventory.map(({ name }) => ({ item: name })), facts.inventory).entries.length > 0;
-  return { fact: storable ? factLine(note.stock ?? [], warehouse.needs()) : null };
+  return { fact: storable ? factLine(note.stock ?? [], warehouse.needs(), facts.noChest ?? null) : null };
 }

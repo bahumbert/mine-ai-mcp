@@ -16,6 +16,7 @@ import { houseBox } from "../building/house-site.ts";
 import { granted } from "./claim-chest-fixtures.test.ts";
 import { contextFor, owing } from "./skill-fixtures.test.ts";
 import { warehouseMember } from "../village/village-fixtures.test.ts";
+import { readUsableNoChest } from "../village/warehouse.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
 
 const DOOR: Position = { x: 0, y: 64, z: 0 };
@@ -661,6 +662,25 @@ async function storeShared(bot: ReturnType<typeof shared>, items: unknown[], ext
 }
 
 const storedIn = (bot: ReturnType<typeof shared>) => bot.ayla.built.filter((event) => event.event === "stored_warehouse");
+
+// The next action from "the warehouse holds no chest yet" (village run J1): the step the bot is told, run as quoted.
+test("the step told for a warehouse with no chest places the carried one there with the item named, and nothing is told after", async () => {
+  const bot = shared([COBBLE(64), CHEST_STACK], []);
+  // A placed container reads back as that block, as in the game.
+  const place = bot.runtime.succeedEffects.place_block!;
+  bot.runtime.succeedEffects.place_block = (input) => {
+    place(input);
+    bot.runtime.world.set(`${String(input.x)},${String(input.y)},${String(input.z)}`, String(input.block_name));
+  };
+  const read = () =>readUsableNoChest(bot.runtime, bot.ayla.controller.warehouse, { areas: bot.ayla.memory.areas, dimension: "overworld", inventory: bot.runtime.snapshot.inventory, chestItem: "chest", owed: [] });
+  const quoted = /\{.*"to":"warehouse"\}/u.exec((await read())?.step ?? "")?.[0] ?? "no step quoted";
+  const step = JSON.parse(quoted.replace("<item id>", "cobblestone")) as { items: unknown[] };
+  const result = await storeShared(bot, step.items);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(tools(bot.runtime), ["navigate", "place_block", "use_container"]);
+  assert.match(detailOf(result), /^stored 64 cobblestone in the shared warehouse chest at .*; placed it there/u);
+  assert.equal(await read(), null);
+});
 
 test("a store to the warehouse puts what a yes allows in the owner's chest first, the rest there, with no home too", async () => {
   const bot = shared([COBBLE(64)]);

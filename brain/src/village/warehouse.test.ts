@@ -5,12 +5,18 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { CarriedStack } from "../runtime-client.ts";
+import { vanillaItemFamilies } from "../testing.ts";
 import type { NeedDraft } from "./need.ts";
-import { storeInput, seenStock, usableWarehouse } from "./warehouse.ts";
+import { noChestWords, readNoChest, readUsableNoChest, storeInput, seenStock, usableWarehouse } from "./warehouse.ts";
 import { DIM, plotRow, villager, warehouseMember, World, WAREHOUSE_DOOR } from "./village-fixtures.test.ts";
 
 const BAG: readonly CarriedStack[] = [{ name: "cobblestone", count: 64 }];
 const PICKAXE: readonly CarriedStack[] = [{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }];
+const CHEST: CarriedStack = { name: "chest", count: 1, families: vanillaItemFamilies("chest") };
+
+const STORE_STEP = `{"skill":"store_items","items":[{"item":"<item id>"}],"to":"warehouse"}`;
+const WITH_CHEST = `${STORE_STEP} with an item you carry places your chest there and puts it in`;
+const FETCH_CHEST = `{"skill":"get_items","items":[{"item":"chest","count":1}]} gets one, then ${STORE_STEP} with an item you carry places it there`;
 
 /** A need Theo posted for these items. */
 const needOf = (id: string, items: NeedDraft["items"], activity: NeedDraft["activity"] = "woodcutting"): NeedDraft =>
@@ -124,4 +130,50 @@ test("a member's store tells its stock: the builder takes it; a card that saw no
   theo.controller.tellMembers();
   await ayla.controller.atStatus(ayla.snapshot());
   assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_log", count: 3 }], "an older stock says nothing fresh");
+});
+
+/** What Ayla is told of her warehouse's missing chest with this bag. */
+async function told(bot: ReturnType<typeof warehouseMember>["ayla"], inventory: readonly CarriedStack[], extra: { readonly chestItem?: string | null; readonly owed?: readonly string[] } = {}) {
+  const owed = (extra.owed ?? []).map((item) => ({ partner: "Theo", tradeId: "trade-1", item, count: 1 }));
+  const read = await readUsableNoChest(bot.runtime, bot.controller.warehouse, { areas: bot.memory.areas, dimension: DIM, inventory, chestItem: extra.chestItem === undefined ? "chest" : extra.chestItem, owed });
+  return read === null ? null : noChestWords(read);
+}
+
+const NO_CHEST = "holds no chest yet; a chest placed inside it is open to every member";
+
+// Village run J1: the warehouse stood 18 minutes with no chest, and every member read "nothing seen in it yet".
+test("a warehouse with no chest in its box says so, with the step the bag allows", async () => {
+  const { ayla } = warehouseMember();
+  assert.equal(await told(ayla, [...BAG, CHEST]), `${NO_CHEST}: ${WITH_CHEST}`);
+  assert.equal(await told(ayla, BAG), `${NO_CHEST}: ${FETCH_CHEST}`);
+  // A chest a trade owes is not placed by a store (`freeStacks`), so it is not named as carried.
+  assert.equal(await told(ayla, [...BAG, CHEST], { owed: ["chest"] }), `${NO_CHEST}: ${FETCH_CHEST}`);
+  assert.equal(await told(ayla, BAG, { chestItem: null }), NO_CHEST, "no chest to be had: the fact alone");
+  // A store needs something besides the chest to put in: with nothing, the fact alone.
+  assert.equal(await told(ayla, [CHEST]), NO_CHEST);
+  assert.equal(await told(ayla, [...PICKAXE, CHEST]), NO_CHEST, "the last pickaxe is not stored");
+});
+
+test("nothing is said of a missing chest while one stands in the box, the box is not read whole, a stock was seen there, or the read fails", async () => {
+  const { ayla } = warehouseMember();
+  const inside = `${WAREHOUSE_DOOR.x},${WAREHOUSE_DOOR.y},${WAREHOUSE_DOOR.z - 3}`;
+  ayla.runtime.world.set(inside, "barrel");
+  assert.equal(await told(ayla, BAG), null, "a container of the storage family stands there");
+  ayla.runtime.world.set(inside, "unloaded");
+  assert.equal(await told(ayla, BAG), null, "part of the box is not loaded: there may be one");
+  ayla.runtime.world.delete(inside);
+  const note = ayla.memory.villagePlaces!;
+  ayla.memory.villagePlaces = { ...note, stock: [{ item: "oak_log", count: 12 }] };
+  assert.equal(await told(ayla, BAG), null, "items were seen in it");
+  ayla.memory.villagePlaces = note;
+  ayla.runtime.blocksIn = async () => { throw new Error("no view"); };
+  assert.equal(await readNoChest(ayla.runtime, note, { inventory: BAG, chestItem: "chest", owed: [] }), null);
+  const unready = warehouseMember({ ready: false }).ayla;
+  assert.equal(await told(unready, BAG), null, "no usable warehouse");
+});
+
+test("the work fact of a warehouse with no chest says that in place of its stock", () => {
+  const { ayla } = warehouseMember();
+  const fact = storeInput(ayla.controller.warehouse, { areas: ayla.memory.areas, dimension: DIM, inventory: BAG, noChest: { step: FETCH_CHEST } })?.fact;
+  assert.equal(fact, `shared warehouse (put in and take freely): it ${NO_CHEST}: ${FETCH_CHEST}.`);
 });
