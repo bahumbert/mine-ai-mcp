@@ -97,15 +97,21 @@ export function seenChest(row: readonly (string | number | null)[]): { readonly 
 }
 
 /**
- * The statement listing the take grant `botId` holds from `owner`, as rows `item, remaining, end` (ISO), ended or used up
- * ones included; `chest_grants` keeps owners in lower case. Null for a name that could break the SQL literals.
+ * The statement listing the `operation` grant `botId` holds from `owner`, as rows `item, remaining, end` (ISO), ended or used
+ * up ones included; `chest_grants` keeps owners in lower case. Null for a name that could break the SQL literals.
  */
-export function takeGrantSql(botId: string, owner: string): string | null {
+export function grantSql(botId: string, owner: string, operation: "take" | "put"): string | null {
   if (!/^\w{1,16}$/u.test(botId) || !/^\w{1,16}$/u.test(owner)) return null;
-  return `SELECT item_name, remaining, expires_at FROM chest_grants WHERE bot_id = '${botId}' AND owner = '${owner.toLowerCase()}' AND operation = 'take'`;
+  return `SELECT item_name, remaining, expires_at FROM chest_grants WHERE bot_id = '${botId}' AND owner = '${owner.toLowerCase()}' AND operation = '${operation}'`;
 }
 
-/** One row of `takeGrantSql`: what the grant still allows of an item, and when it ends; null for a row that is none. */
+/** {@link grantSql} of a loan out of the owner's chests. */
+export const takeGrantSql = (botId: string, owner: string): string | null => grantSql(botId, owner, "take");
+
+/** Whether a known chest has a free slot; one never opened (`slotCount` unknown) counts as free. */
+export const hasRoom = ({ slotCount, usedSlots }: Pick<KnownContainer, "slotCount" | "usedSlots">): boolean => slotCount === null || usedSlots < slotCount;
+
+/** One row of `grantSql`: what the grant still allows of an item, and when it ends; null for a row that is none. */
 export function grantRow(row: readonly (string | number | null)[]): { readonly item: string; readonly remaining: number; readonly expiresAt: string } | null {
   const [item, remaining, expiresAt] = row;
   if (typeof item !== "string" || typeof remaining !== "number" || typeof expiresAt !== "string") return null;

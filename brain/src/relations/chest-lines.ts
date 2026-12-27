@@ -1,13 +1,13 @@
 // The work prompt's chest lines (spec 2026-12-23-collab-s2a-chests D6): the offer of a house near, what is lent to this bot and
 // what became of each ask it made, one fact a line. They say what is so and what can be done, and rank nothing.
 import { quotedName } from "#src/actions/chest-access/contract.ts";
-import { grantRow, takeGrantSql } from "../bot-data-sql.ts";
+import { grantRow, grantSql } from "../bot-data-sql.ts";
 import type { WorkInput } from "../mind.ts";
 import { shownAt, type PromptPart } from "../prompt-budget.ts";
 import type { BotRuntime } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import type { ChestOffer } from "./chest-asks.ts";
-import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan, type LendNo } from "./chest-board.ts";
+import { leftToTake, opOf, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type LendNo } from "./chest-board.ts";
 import type { ItemCount } from "./types.ts";
 
 const MINUTE_MS = 60_000;
@@ -18,8 +18,14 @@ const MINUTE_MS = 60_000;
  */
 const WRITTEN_SLACK_MS = 5_000;
 
-/** How an ask works, after "their chest": `askChest` whispers and does not walk; `get_items` takes from the chests of a yes. */
-export const ASK_FACTS = "by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest";
+/** How an ask is made: `askChest` whispers and does not walk. */
+export const ASK_HOW = "by whisper, at any distance (no walk there)";
+
+/** How an ask to take works, after "their chest": `get_items` takes from the chests of a yes. */
+export const ASK_FACTS = `${ASK_HOW}; after their yes, get_items takes them from that chest`;
+
+/** How an ask to put works, after "their chest": `store_items` puts what a yes allows there. */
+export const PUT_FACTS = `${ASK_HOW}; after their yes, store_items puts them there`;
 
 /** Chest lines kept per shrink level, from the first: the offer is the first. */
 const CHEST_LINES_SHOWN = [Infinity, 4, 2];
@@ -77,15 +83,22 @@ export function refusalBecause(ask: ChestAsk): string {
   return why === undefined ? "" : `: ${LEND_NO[why].because}`;
 }
 
-/** The asker's line for a refused ask. */
+/** What `ask` asked for, after "your ask": goods out of their chest, or to keep the asker's in it. */
+export const askedFor = (ask: ChestAsk): string => (opOf(ask) === "put" ? `to keep ${itemsText(ask.items)} in their chest` : `for ${itemsText(ask.items)}`);
+
+/** The asker's line for a refused ask; a put has no code's reason to say (no share bounds it). */
 function refusedLine(ask: ChestAsk, owner: string, what: string): string {
+  if (opOf(ask) === "put") return `${owner} refused to keep ${what} for you`;
   const why = whyRefused(ask);
   return (why === undefined ? undefined : LEND_NO[why].line?.(owner, what)) ?? `${owner} refused to lend you ${what}${refusalBecause(ask)}`;
 }
 
-/** The work prompt's chest lines: the offer (with it, the `ask_chest` usage line), then what is lent and what became of the asks. */
+/** The work prompt's chest lines: the offers (with them, the `ask_chest` usage line), then what is lent and what became of the asks. */
 export interface ChestWorkLines {
+  /** The offer of goods out of a house near. */
   readonly offer?: string;
+  /** The offer of room in a house near, after a store that found none. */
+  readonly putOffer?: string;
   readonly states: readonly string[];
 }
 
@@ -120,20 +133,21 @@ const closedOffer = ({ owner, ended }: ChestOffer): string | undefined => (ended
 export function chestOfferText(offer: ChestOffer): string {
   const closed = closedOffer(offer);
   if (closed !== undefined) return closed;
-  const { owner, lacked, ended } = offer;
+  const { owner, lacked, ended, op } = offer;
   const named = lacked.slice(0, 3).join(", ");
   const more = lacked.length > 3 ? ` and ${lacked.length - 3} more` : "";
   const note = ended === undefined ? "" : ` (you asked ${ended.minutesAgo} min ago: ${(ended.why && LEND_NO[ended.why].ended) ?? ENDED_WORDS[ended.state]})`;
-  return `you lack ${named}${more}: ${quotedName(owner)} has a house near: you can ask them for items from their chest ${ASK_FACTS}${note}`;
+  const [why, ask] = op === "put" ? ["your store found no room", `to keep items in their chest ${PUT_FACTS}`] : [`you lack ${named}${more}`, `for items from their chest ${ASK_FACTS}`];
+  return `${why}: ${quotedName(owner)} has a house near: you can ask them ${ask}${note}`;
 }
 
 /**
- * The take rows the runtime holds from the loan's owner (null for a row that is none), each with whether its grant is this
- * loan's: one that ends before the loan does, less {@link WRITTEN_SLACK_MS}, is an earlier grant's. Empty for a name that
- * could break the SQL.
+ * The grant rows of the loan's op the runtime holds from its owner (null for a row that is none), each with whether its grant
+ * is this loan's: one that ends before the loan does, less {@link WRITTEN_SLACK_MS}, is an earlier grant's. Empty for a name
+ * that could break the SQL.
  */
 export async function loanRows({ self, runtime, now, grantMinutes, wallNow = Date.now }: ChestLinesDeps, loan: ChestLoan) {
-  const sql = takeGrantSql(self, loan.ask.owner);
+  const sql = grantSql(self, loan.ask.owner, opOf(loan.ask));
   if (sql === null) return [];
   const rows = (await runtime.queryBotData(sql)).map(grantRow);
   const end = wallNow() + loan.lentAt + grantMinutes * MINUTE_MS - now();
@@ -145,22 +159,28 @@ export async function loanRows({ self, runtime, now, grantMinutes, wallNow = Dat
  * be read give the items without counts (logged once a loan, in `unread`); a body that is away is thrown.
  */
 async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<ChestLoan>): Promise<string | undefined> {
-  const { items, ask: { owner, answer } } = loan;
+  const { items, ask: { owner } } = loan;
   const name = quotedName(owner);
+  const put = opOf(loan.ask) === "put";
   try {
     const rows = (await loanRows(deps, loan)).flatMap((row) => (row?.ofLoan === true ? [row] : []));
-    if (rows.length === 0) return `${name} said yes to ${itemsText(items)}: not recorded yet, you cannot take it`;
+    if (rows.length === 0) return `${name} said yes to ${put ? "keeping " : ""}${itemsText(items)}: not recorded yet, you cannot ${put ? "put it there" : "take it"}`;
     const left = items.flatMap(({ item }) => rows.filter((row) => row.item === item && row.remaining > 0).map((row) => ({ item, count: row.remaining })));
-    if (left.length === 0) return undefined;
-    const unknown = answer?.lend === "yes" && answer.places.length === 0 ? ", but you know no chest of theirs that holds it" : "";
-    return `${name} lends you ${itemsText(left)} from their chests${unknown}`;
+    return left.length === 0 ? undefined : openLine(name, loan, left);
   } catch (error) {
     if (bodyAway(error)) throw error;
     if (!unread.has(loan)) deps.log(`could not read what ${owner} lent me, so its line names no counts: ${String(error)}`);
     unread.add(loan);
     const stillLent = leftToTake(loan).map(({ item }) => item);
-    return stillLent.length === 0 ? undefined : `${name} said yes to ${stillLent.join(" and ")}`;
+    return stillLent.length === 0 ? undefined : `${name} said yes to ${put ? "keeping " : ""}${stillLent.join(" and ")}`;
   }
+}
+
+/** What `left` of an open loan says can be done; a yes that named no chest says so, since nothing can be taken or put yet. */
+function openLine(name: string, { ask }: ChestLoan, left: readonly ItemCount[]): string {
+  const none = ask.answer?.lend === "yes" && ask.answer.places.length === 0;
+  if (opOf(ask) === "put") return `${name} lets you put ${itemsText(left)} in their chests${none ? ", but you know no chest of theirs with room" : ": store_items puts them there"}`;
+  return `${name} lends you ${itemsText(left)} from their chests${none ? ", but you know no chest of theirs that holds it" : ""}`;
 }
 
 /**
@@ -170,41 +190,49 @@ async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<C
 function askLine({ self, board, now, grantMinutes, isOnline }: ChestLinesDeps, ask: ChestAsk): string | undefined {
   const state = board.state(ask.owner, self, now());
   const name = quotedName(ask.owner);
-  const what = itemsText(ask.items);
-  if (state === "waiting") return `you asked ${name} for ${what}: no answer yet`;
+  const asked = askedFor(ask);
+  if (state === "waiting") return `you asked ${name} ${asked}: no answer yet`;
   if (state === null || state === "lent" || now() - ask.postedAt >= grantMinutes * MINUTE_MS) return undefined;
-  if (state === "refused") return refusedLine(ask, name, what);
-  if (state === "left") return isOnline(ask.owner) ? undefined : `${name} left the game: your ask for ${what} is over`;
-  if (neverRead(ask)) return `${name} had not read your ask for ${what} in time`;
-  return `${name} did not answer your ask for ${what}${ask.late === "yes" ? "; their yes came too late: nothing is lent" : ""}`;
+  if (state === "refused") return refusedLine(ask, name, itemsText(ask.items));
+  if (state === "left") return isOnline(ask.owner) ? undefined : `${name} left the game: your ask ${asked} is over`;
+  if (neverRead(ask)) return `${name} had not read your ask ${asked} in time`;
+  const late = opOf(ask) === "put" ? "you may not put it there" : "nothing is lent";
+  return `${name} did not answer your ask ${asked}${ask.late === "yes" ? `; their yes came too late: ${late}` : ""}`;
 }
 
-/** The chest lines of one work call: `offer` in words, a line for each open loan, then one for each ask of mine. */
-export async function chestWorkLines(deps: ChestLinesDeps, offer: ChestOffer | undefined, unread: WeakSet<ChestLoan>): Promise<ChestWorkLines> {
+/** The chest lines of one work call: `offer` and `putOffer` in words, a line for each open loan, then one for each ask of mine. */
+export async function chestWorkLines(deps: ChestLinesDeps, offer: ChestOffer | undefined, unread: WeakSet<ChestLoan>, putOffer?: ChestOffer): Promise<ChestWorkLines> {
   const { board, self, now, grantMinutes } = deps;
   const lent: string[] = [];
   for (const loan of board.loansTo(self)) {
-    if (board.loan(loan.ask.owner, self, now(), grantMinutes * MINUTE_MS) !== loan) continue;
+    if (board.loan(loan.ask.owner, self, now(), grantMinutes * MINUTE_MS, opOf(loan.ask)) !== loan) continue;
     const line = await lentLine(deps, loan, unread);
     if (line !== undefined) lent.push(line);
   }
   const asked = board.asksBy(self).flatMap((ask) => askLine(deps, ask) ?? []);
   const states = [...lent, ...asked];
-  if (offer === undefined) return { states };
+  const put = putOffer === undefined ? {} : { putOffer: chestOfferText(putOffer) };
+  if (offer === undefined) return { ...put, states };
   // `ChestWorkLines.offer` is what brings the `ask_chest` usage line, so an owner that lends me nothing is said as a state.
   const closed = closedOffer(offer);
-  return closed !== undefined ? { states: [closed, ...states] } : { offer: chestOfferText(offer), states };
+  return closed !== undefined ? { ...put, states: [closed, ...states] } : { offer: chestOfferText(offer), ...put, states };
 }
 
-/** Whether the work prompt of this input offers the `ask_chest` step: it shows the offer, and no situation event decides. */
+/** The ops the work prompt of this input offers `ask_chest` for: those whose offer it shows, none while a situation event decides. */
+export function askedOps({ chestLines, situation }: Pick<WorkInput, "chestLines" | "situation">): readonly ChestOp[] {
+  if (situation !== undefined) return [];
+  return [...(chestLines?.offer === undefined ? [] : ["take" as const]), ...(chestLines?.putOffer === undefined ? [] : ["put" as const])];
+}
+
+/** Whether the work prompt of this input offers the `ask_chest` step: it shows an offer, and no situation event decides. */
 export function offersAskChest(input: Pick<WorkInput, "chestLines" | "situation">): boolean {
-  return input.situation === undefined && input.chestLines?.offer !== undefined;
+  return askedOps(input).length > 0;
 }
 
 /** The chest lines as a part of the work message: none while a situation event decides; the last lines are shed first. */
 export function chestPart({ chestLines, situation }: Pick<WorkInput, "chestLines" | "situation">): PromptPart {
-  const offer = chestLines?.offer;
-  const lines = chestLines === undefined || situation !== undefined ? [] : [...(offer === undefined ? [] : [offer]), ...chestLines.states];
+  const offers = [chestLines?.offer, chestLines?.putOffer].filter((offer) => offer !== undefined);
+  const lines = chestLines === undefined || situation !== undefined ? [] : [...offers, ...chestLines.states];
   const render = (level: number): string => {
     const shown = lines.slice(0, shownAt(CHEST_LINES_SHOWN, level));
     const left = lines.length - shown.length;

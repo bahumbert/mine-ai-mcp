@@ -46,10 +46,21 @@ export type ChestAnswer = {
   readonly why?: LendNo;
 };
 
-/** An ask of `asker` to `owner` for items out of the owner's chest, with what the asker said to the owner. */
+/** What an ask and its loan are for: goods out of the owner's chest, or room in it ({@link ChestAsk.op}). */
+export type ChestOp = "take" | "put";
+
+/** The op of an ask: absent is a take. */
+export const opOf = ({ op }: { readonly op?: "put" }): ChestOp => op ?? "take";
+
+/**
+ * An ask of `asker` to `owner` for items out of the owner's chest, or (`op` "put") to keep items of its own in it, with what
+ * the asker said to the owner.
+ */
 export interface ChestAsk {
   readonly owner: string;
   readonly asker: string;
+  /** Room is asked, not goods: the owner loses nothing, so nothing is counted as lent or charged. Absent: a take. */
+  readonly op?: "put";
   readonly items: readonly ItemCount[];
   readonly say: string;
   readonly postedAt: number;
@@ -66,7 +77,7 @@ export interface ChestAsk {
   noneToLend?: boolean;
 }
 
-/** What a yes lent: open from `lentAt` for the grant's minutes, unless the owner takes it back. */
+/** What a yes lent (or, to a put, the room it gave): open from `lentAt` for the grant's minutes, unless the owner takes it back. */
 export interface ChestLoan {
   /** The board's own number for the loan: its trade id in the owner's ledger, so a loan is charged once. */
   readonly id: number;
@@ -76,7 +87,7 @@ export interface ChestLoan {
   stopped: boolean;
   /** What is lent, per item: what was asked, or less ({@link ChestAnswer}). */
   readonly items: readonly ItemCount[];
-  /** What the asker's takes gave of it, per item. */
+  /** What the asker's takes gave of it (to a put: what its deposits put in), per item. */
   readonly taken: Map<string, number>;
 }
 
@@ -104,6 +115,11 @@ const MINUTE_MS = 60_000;
 const key = (owner: string, asker: string): string => `${owner.toLowerCase()}\u0000${asker.toLowerCase()}`;
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** The key of the pair's loan for one op: a loan and a put leave of one pair stay side by side. */
+const loanKey = (owner: string, asker: string, op: ChestOp): string => `${key(owner, asker)}\u0000${op}`;
+
+const loanKeyOf = (ask: ChestAsk): string => loanKey(ask.owner, ask.asker, opOf(ask));
 
 /** What `from` holds under `name`, which no longer holds it. */
 function drain<T>(from: Map<string, T[]>, name: string): readonly T[] {
@@ -200,7 +216,7 @@ export class ChestBoard {
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(key(owner, asker), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
+    if (answer.lend === "yes") this.loans.set(loanKeyOf(ask), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map() });
     return true;
   }
 
@@ -213,36 +229,38 @@ export class ChestBoard {
     return this.expired(ask, now) ? "no answer" : "waiting";
   }
 
-  /** The loan `owner` made to `asker` that is open at `now`, its grant lasting `grantMs`; undefined when none is. */
-  loan(owner: string, asker: string, now: number, grantMs: number): ChestLoan | undefined {
-    const loan = this.loans.get(key(owner, asker));
+  /** The loan `owner` made to `asker` that is open at `now`, its grant lasting `grantMs`; undefined when none is. `op` "put": the put leave instead. */
+  loan(owner: string, asker: string, now: number, grantMs: number, op: ChestOp = "take"): ChestLoan | undefined {
+    const loan = this.loans.get(loanKey(owner, asker, op));
     return loan === undefined || loan.stopped || now >= loan.lentAt + grantMs ? undefined : loan;
   }
 
-  /** The loans `owner` made that are open at `now`, their grants lasting `grantMs`. */
-  loansBy(owner: string, now: number, grantMs: number): readonly ChestLoan[] {
-    return [...this.loans.values()].filter((loan) => same(loan.ask.owner, owner) && !loan.stopped && now < loan.lentAt + grantMs);
+  /** The loans `owner` made that are open at `now`, their grants lasting `grantMs`: of goods, or (`op` "put") of room. */
+  loansBy(owner: string, now: number, grantMs: number, op: ChestOp = "take"): readonly ChestLoan[] {
+    return [...this.loans.values()].filter((loan) => same(loan.ask.owner, owner) && opOf(loan.ask) === op && !loan.stopped && now < loan.lentAt + grantMs);
   }
 
-  /** The loans made to `asker`, the stopped ones included: what it has to write, revoke or drop. */
+  /** The loans made to `asker` of goods and of room, the stopped ones included: what it has to write, revoke or drop. */
   loansTo(asker: string): readonly ChestLoan[] {
     return [...this.loans.values()].filter((loan) => same(loan.ask.asker, asker));
   }
 
-  /** The owner takes back what it lent `asker`; false when nothing was open. The yes it stopped is no longer read. */
+  /** The owner takes back what it lent `asker`, its put leave too; false when nothing was open. A yes it stopped is no longer read. */
   stop(owner: string, asker: string): boolean {
-    const loan = this.loans.get(key(owner, asker));
-    if (loan === undefined || loan.stopped) return false;
-    loan.stopped = true;
-    if (this.asks.get(key(owner, asker)) === loan.ask) this.asks.delete(key(owner, asker));
-    return true;
+    const open = (["take", "put"] as const).flatMap((op) => this.loans.get(loanKey(owner, asker, op)) ?? []).filter((loan) => !loan.stopped);
+    for (const loan of open) {
+      loan.stopped = true;
+      if (this.asks.get(key(owner, asker)) === loan.ask) this.asks.delete(key(owner, asker));
+    }
+    return open.length > 0;
   }
 
   /** The loan is over (revoked, or its minutes are up): it and its yes go, a newer loan or ask of the pair stays. */
   endLoan(loan: ChestLoan): void {
-    const at = key(loan.ask.owner, loan.ask.asker);
+    const at = loanKeyOf(loan.ask);
     if (this.loans.get(at) === loan) this.loans.delete(at);
-    if (this.asks.get(at) === loan.ask) this.asks.delete(at);
+    const asked = key(loan.ask.owner, loan.ask.asker);
+    if (this.asks.get(asked) === loan.ask) this.asks.delete(asked);
   }
 
   /** What borrowers took out of `owner`'s chests. */
@@ -251,16 +269,19 @@ export class ChestBoard {
   }
 
   /**
-   * A take of `loan` gave `gave`: counted on the loan, one stopped, ended or replaced meanwhile too. The loan's first gain
-   * queues it for its asker to score the help. `from`: the chest it came out of and when it was seen after.
+   * A take of `loan` gave `gave` (to a put leave: a deposit put it in): counted on the loan, one stopped, ended or replaced
+   * meanwhile too. The loan's first gain queues it for its asker to score the help. `from`: the chest it came out of and when
+   * it was seen after. A put leave is never charged to its asker and takes nothing out of the owner's chest.
    */
   took(loan: ChestLoan, gave: readonly ItemCount[], from?: { readonly position: Position; readonly at: string }): void {
     const first = loan.taken.size === 0;
     for (const { item, count } of gave) if (count > 0) loan.taken.set(item, (loan.taken.get(item) ?? 0) + count);
-    if (from !== undefined) this.noteTaking(loan.ask, gave, from);
+    const goods = opOf(loan.ask) === "take";
+    if (from !== undefined && goods) this.noteTaking(loan.ask, gave, from);
     if (!first || loan.taken.size === 0) return;
     const asker = loan.ask.asker.toLowerCase();
     this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
+    if (!goods) return;
     const owner = loan.ask.owner.toLowerCase();
     this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
   }
@@ -307,13 +328,13 @@ export class ChestBoard {
   /** Whether the ask's yes lends nothing any more: its loan was taken back, or ended. */
   private yesIsOver(ask: ChestAsk): boolean {
     if (ask.answer?.lend !== "yes") return false;
-    const loan = this.loans.get(key(ask.owner, ask.asker));
+    const loan = this.loans.get(loanKeyOf(ask));
     return loan?.ask !== ask || loan.stopped;
   }
 
   /** Whether a loan is over at `now`: stopped, past its grant, all taken, or no longer the pair's loan (ended or replaced). */
   private lentOver(loan: ChestLoan, now: number, grantMs: number): boolean {
-    return loan.stopped || now >= loan.lentAt + grantMs || leftToTake(loan).length === 0 || this.loans.get(key(loan.ask.owner, loan.ask.asker)) !== loan;
+    return loan.stopped || now >= loan.lentAt + grantMs || leftToTake(loan).length === 0 || this.loans.get(loanKeyOf(loan.ask)) !== loan;
   }
 
   private expired(ask: ChestAsk, now: number): boolean {

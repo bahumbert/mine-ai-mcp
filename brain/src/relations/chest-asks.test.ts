@@ -312,3 +312,72 @@ test("a report seen before the one still unsent, handed over after it, does not 
   await h.chests.settle();
   assert.deepEqual(h.runtime.chestAccesses, [written(newer), written(newer)]);
 });
+
+const THREE_COBBLE = [{ item: "cobblestone", count: 3 }];
+const PUT_GRANT_MS = 10 * 60_000;
+
+/** A chest of Theo's knowledge at x=`x` with `usedSlots` of its 27 slots taken. */
+const chestWith = (x: number, usedSlots: number) => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots, items: [{ item: "bread", count: 1 }] });
+
+/** Theo, who knows `chests`, with Ayla's ask to put 3 cobblestone posted and shown to his chat call; she is a stranger to him. */
+async function askedToPut(chests: readonly ReturnType<typeof chestWith>[] = [chestWith(5, 3)]) {
+  const h = lendingTheo(0, 0);
+  h.runtime.containers = [...chests];
+  h.chestBoard.post({ owner: "Theo", asker: "Ayla", op: "put", items: THREE_COBBLE, say: "Room?", postedAt: h.time.at, dimension: "overworld" });
+  return { ...h, shown: await h.chests.shown("Ayla", h.runtime.snapshot) };
+}
+
+const PUT_QUESTION = `"Ayla" asks to put 3 cobblestone in your chest; 1 of your chests that you know has room. Answer "lend": "yes" to let them put it there, "lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+
+test("an ask to put is shown with the chests that have room, barred for nobody: a yes names those chests only and lends nothing", async () => {
+  // A full chest (x=9) and the village warehouse's (x=-30) take nothing of the asker's.
+  const h = await askedToPut([chestWith(5, 3), chestWith(9, 27), chestWith(-30, 0)]);
+  h.runtime.areas.push(plotRow(60, "warehouse", { x: -30, y: 64, z: 0 }, "Theo", { village: true }));
+  const shown = await h.chests.shown("Ayla", h.runtime.snapshot);
+  assert.deepEqual(shown.facts, { asked: { list: THREE_COBBLE, held: [], rooms: 1 } });
+  assert.equal(chestLines("Ayla", shown.facts), PUT_QUESTION);
+  assert.equal(chestLines("Ayla", shown.facts, true), PUT_QUESTION.replace(`"lend": "yes" to let them put it there, `, ""), "a rolled no offers no yes");
+  h.chests.heard(shown.ask);
+  h.chests.answer("Ayla", "yes", shown.ask, h.runtime.snapshot);
+  const answer = h.answer();
+  assert.ok(answer?.lend === "yes");
+  assert.deepEqual(answer.places.map(({ x, y, z }) => [x, y, z]), [[5, 64, 0]]);
+  assert.deepEqual(h.chestBoard.loansBy("Theo", h.time.at, PUT_GRANT_MS), [], "no goods are lent");
+  assert.equal(h.chestBoard.loansBy("Theo", h.time.at, PUT_GRANT_MS, "put").length, 1);
+});
+
+test("an ask to put counts the chests with room in its question, and says so when it knows of none", async () => {
+  const two = await askedToPut([chestWith(5, 3), chestWith(6, 0)]);
+  assert.match(chestLines("Ayla", two.shown.facts), /; 2 of your chests that you know have room\. /u);
+  const none = await askedToPut([chestWith(9, 27)]);
+  assert.match(chestLines("Ayla", none.shown.facts), /; you know of no chest of yours with room\. Answer "lend": "yes" /u);
+});
+
+test("a yes to a put counts nothing lent, out of its chests or in the takings, and a stop takes it back", async () => {
+  const h = await askedToPut();
+  h.chests.answer("Ayla", "yes", h.shown.ask, h.runtime.snapshot);
+  const [loan] = h.chestBoard.loansTo("Ayla");
+  assert.ok(loan);
+  const row = { x: 5, y: 64, z: 0, blockName: "chest", item: "cobblestone", count: 8, distance: 5 };
+  assert.deepEqual(h.chests.outOnLoan([row]), []);
+  const OPEN = `You let "Ayla" put 3 cobblestone in your chests, not yet there: "lend": "stop" takes that back; leave "lend" out to keep it as it is.`;
+  assert.equal(chestLines("Ayla", (await h.chests.shown("Ayla", h.runtime.snapshot)).facts), OPEN);
+  h.chestBoard.took(loan, [{ item: "cobblestone", count: 1 }]);
+  assert.match(chestLines("Ayla", (await h.chests.shown("Ayla", h.runtime.snapshot)).facts), /put 2 cobblestone in your chests/u);
+  assert.deepEqual([h.chestBoard.takenFrom("Theo"), h.chestBoard.takeLent("Theo", h.time.at + PUT_GRANT_MS, PUT_GRANT_MS)], [[], []], "nothing is taken from Theo");
+  h.chests.answer("Ayla", "stop", undefined, h.runtime.snapshot);
+  assert.equal((await h.chests.shown("Ayla", h.runtime.snapshot)).facts, undefined);
+  assert.deepEqual(h.chestBoard.loansBy("Theo", h.time.at, PUT_GRANT_MS, "put"), []);
+});
+
+test("an open loan and an open put leave of one bot are both said, and one stop ends both", async () => {
+  const h = await askedToPut();
+  h.chests.answer("Ayla", "yes", h.shown.ask, h.runtime.snapshot);
+  h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+  h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at);
+  const facts = (await h.chests.shown("Ayla", h.runtime.snapshot)).facts;
+  assert.deepEqual([facts?.lentOpen?.list, facts?.putOpen?.list], [THREE_BREAD, THREE_COBBLE]);
+  assert.match(chestLines("Ayla", facts), /You lent "Ayla" 3 bread[^\n]*\n[^\n]*put 3 cobblestone in your chests, not yet there: that "stop" takes this back too\./u);
+  h.chests.answer("Ayla", "stop", undefined, h.runtime.snapshot);
+  assert.equal((await h.chests.shown("Ayla", h.runtime.snapshot)).facts, undefined);
+});

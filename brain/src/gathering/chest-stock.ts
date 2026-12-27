@@ -1,11 +1,11 @@
 // The chests the brain knows hold what a fetch asks for: the read of them, the chests a loan lends, the stops a fetch makes and the chest it only notes.
 import { z } from "zod";
 import type { ActOutcome } from "../body.ts";
-import { chestStockSql, grantRow, sameDimension, takeGrantSql } from "../bot-data-sql.ts";
+import { chestStockSql, grantRow, grantSql, sameDimension } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
-import type { ChestBoard, ChestLoan, ChestPlace } from "../relations/chest-board.ts";
+import { opOf, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace } from "../relations/chest-board.ts";
 import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { bodyTaken } from "../skills/step-outcome.ts";
@@ -72,9 +72,9 @@ export const grantKey = (owner: string, item: string): string => `${owner.toLowe
 /** The key of the chest at a position: one chest is one stop, whatever it holds. */
 export const chestKey = (at: Position): string => `${at.x} ${at.y} ${at.z}`;
 
-/** The loans `self` can take from in `dimension` (not stopped), by their lender. */
-export function loansIn(board: ChestBoard, self: string, dimension: string): ReadonlyMap<string, ChestLoan> {
-  const open = board.loansTo(self).filter((loan) => !loan.stopped && sameDimension(loan.ask.dimension, dimension));
+/** The loans `self` can take from (`op` "put": put items into) in `dimension`, not stopped, by their lender. */
+export function loansIn(board: ChestBoard, self: string, dimension: string, op: ChestOp = "take"): ReadonlyMap<string, ChestLoan> {
+  const open = board.loansTo(self).filter((loan) => opOf(loan.ask) === op && !loan.stopped && sameDimension(loan.ask.dimension, dimension));
   return new Map(open.map((loan) => [loan.ask.owner, loan]));
 }
 
@@ -98,12 +98,12 @@ export function lentStock(loans: ReadonlyMap<string, ChestLoan>, items: readonly
 
 /**
  * What the grant rows of `self` still allow each owner's item (one row per item), keyed by {@link grantKey}, for the owners
- * asked. A row that ended or is used up allows nothing; an owner whose read fails has no key, so its chests are no stop.
+ * asked, of `op`. A row that ended or is used up allows nothing; an owner whose read fails has no key, so its chests are no stop.
  */
-export async function grantsLeft(runtime: BotRuntime, self: string, owners: readonly string[], wallNow: () => number = Date.now): Promise<Map<string, number>> {
+export async function grantsLeft(runtime: BotRuntime, self: string, owners: readonly string[], wallNow: () => number = Date.now, op: ChestOp = "take"): Promise<Map<string, number>> {
   const left = new Map<string, number>();
   for (const owner of new Set(owners)) {
-    const sql = takeGrantSql(self, owner);
+    const sql = grantSql(self, owner, op);
     const rows = sql === null ? [] : await runtime.queryBotData(sql).then((read) => read.map((row) => grantRow(row)), () => []);
     for (const row of rows) {
       if (row === null || row.remaining <= 0 || Date.parse(row.expiresAt) <= wallNow()) continue;

@@ -9,9 +9,10 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { houseClaims } from "../village/land.ts";
 import { findPlayer } from "./positions.ts";
 
-/** The step as the schema reads it: the owner's name, the items asked for, and the whisper that asks. */
+/** The step as the schema reads it: the owner's name, what for ("take" goods, "put" items in their chest), the items, and the whisper that asks. */
 export interface AskChestStep {
   readonly owner: string;
+  readonly op: "take" | "put";
   readonly items: readonly ItemCount[];
   readonly say: string;
 }
@@ -40,7 +41,7 @@ async function claimsChest(context: SkillContext, owner: string, dimension: stri
   return houseClaims(facts?.boxes ?? [], areas, dimension).some((box) => !box.own && named(box.owner));
 }
 
-/** Asks `owner` for items out of its chest: refused before any whisper when the owner is no bot of this brain, claims no chest the bot knows, is already asked and still waiting, or is not in the game. */
+/** Asks `owner` for items out of its chest, or to keep items in it: refused before any whisper when the owner is no bot of this brain, claims no chest the bot knows, is already asked and still waiting, or is not in the game. */
 export async function askChest(context: SkillContext, step: AskChestStep): Promise<SkillResult> {
   const board = context.chestBoard;
   const { owner } = step;
@@ -52,7 +53,8 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
   if (findPlayer(snapshot, owner) === undefined) return { status: "failed", detail: `"${owner}" is not in the game` };
   const items = onceEach(step.items);
   // Posted before the whisper: the owner's chat may read the line before the send returns, and it must find the ask then.
-  const takeBack = board.post({ owner, asker, items, say: step.say, postedAt: monotonicNow(), dimension: snapshot.dimension });
+  const put = step.op === "put";
+  const takeBack = board.post({ owner, asker, ...(put && { op: "put" }), items, say: step.say, postedAt: monotonicNow(), dimension: snapshot.dimension });
   let sent = false;
   try {
     const said = await context.runtime.say(step.say, owner);
@@ -63,5 +65,6 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
   }
   context.recordOwnWhisper?.(step.say, owner);
   context.tellCard?.(owner);
-  return { status: "done", detail: `asked "${owner}" to take ${describeItemList(items)}: no answer yet` };
+  const asked = put ? `to keep ${describeItemList(items)} in their chest` : `to take ${describeItemList(items)}`;
+  return { status: "done", detail: `asked "${owner}" ${asked}: no answer yet` };
 }

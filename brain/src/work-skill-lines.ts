@@ -1,5 +1,5 @@
 // The skills the work prompt offers and their usage lines.
-import { moveThingsUsage, type SkillName, skillUsage, WALL_TAKE_DOWN_USAGE } from "./actions.ts";
+import { askChestUsage, moveThingsUsage, type SkillName, skillUsage, WALL_TAKE_DOWN_USAGE } from "./actions.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { TEMPLATES } from "./building/templates.ts";
@@ -30,6 +30,7 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
 }
 
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
+  if (skill === "ask_chest") return askChestUsage(lines.askOps);
   if (skill === "claim_house") return claimUsage(lines.claimHouse ?? [], lines.claimVote === true);
   if (skill === "move_things") return moveThingsUsage(lines.oldHouseDoor);
   const { family } = styleOrDefault(persona.style);

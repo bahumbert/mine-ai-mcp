@@ -20,7 +20,7 @@ import type { HaulNote } from "../village/notes.ts";
 import { atDoor, oldLand, readOldChests, releaseOrder } from "../village/old-land.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { releaseArea } from "./protect-area.ts";
-import { storeItems } from "./store-items.ts";
+import { storeHome } from "./store-items.ts";
 
 const WHY = "Carry my things from my old house to my new home.";
 const NO_OLD_HOUSE = "you have no old house to empty: move_things is only for a house you moved out of";
@@ -133,7 +133,7 @@ function depositable({ inventory, armour, offHand }: BotSnapshot, item: string):
 }
 
 /**
- * Stores the haul in the home (`store_items`' own function). What that keeps on purpose, or is no longer carried (put on
+ * Stores the haul in the home (`store_items`' home part). What that keeps on purpose, or is no longer carried (put on
  * counts), leaves the note; the rest stays in it, and no room or a failed walk fails the trip.
  */
 async function storeHaul(context: SkillContext, haul: Haul, tally: Counts): Promise<Stored> {
@@ -142,7 +142,8 @@ async function storeHaul(context: SkillContext, haul: Haul, tally: Counts): Prom
   const { entries, kept } = keepLastOfKind(held, before.inventory);
   haul.keep(countsOf(entries.map(({ item, count }) => ({ item, count: count ?? 0 }))));
   if (entries.length === 0) return { words: kept, stored: false };
-  const result = await storeItems(context, { skill: "store_items", items: entries }, WHY, "send move_things again");
+  // `storeHome`, never `storeItems`: the old house's things go home, not into a chest another lent room in.
+  const result = await storeHome(context, { skill: "store_items", items: entries }, WHY, "send move_things again");
   const after = await context.runtime.status();
   const went = countsOf(entries.map(({ item }) => ({ item, count: carried(before.inventory, item) - carried(after.inventory, item) })));
   for (const [item, count] of went) add(tally, item, count);

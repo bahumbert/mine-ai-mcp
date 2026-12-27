@@ -33,15 +33,21 @@ export function canUseChestOffer(persona: Pick<Persona, "skills">): boolean {
   return skills.includes("ask_chest") && skills.includes("get_items");
 }
 
+/** Whether the persona can use an offer of room: it names `ask_chest` and `store_items`. */
+export function canUsePutOffer(persona: Pick<Persona, "skills">): boolean {
+  const skills = personaSkills(persona);
+  return skills.includes("ask_chest") && skills.includes("store_items");
+}
+
 /**
- * The chest offer of this goal or work call (spec D6): the claims are read from the database at each call, never from memory
- * (the areas that tell a warehouse's sign from a house's are its memory's). None with nothing lacked, with the chest relation
- * off, or when the claims cannot be read.
+ * The chest offer of this goal or work call (spec D6, D11): the claims are read from the database at each call, never from
+ * memory (the areas that tell a warehouse's sign from a house's are its memory's). None of goods with nothing lacked, none
+ * with the chest relation off or when the claims cannot be read.
  */
-export async function chestOfferFor(source: Pick<OpportunitySource, "chests" | "runtime" | "self"> & { readonly memory: Pick<AgentMemory, "areas"> }, snapshot: BotSnapshot, lacked: readonly string[]): Promise<ChestOffer | undefined> {
-  if (!source.chests || lacked.length === 0) return undefined;
+export async function chestOfferFor(source: Pick<OpportunitySource, "chests" | "runtime" | "self"> & { readonly memory: Pick<AgentMemory, "areas"> }, snapshot: BotSnapshot, lacked: readonly string[], op: "take" | "put" = "take"): Promise<ChestOffer | undefined> {
+  if (!source.chests || (op === "take" && lacked.length === 0)) return undefined;
   const facts = await readChestFacts((sql) => source.runtime.queryBotData(sql), source.self, snapshot.dimension);
-  return facts === null ? undefined : source.chests.offer(houseClaims(facts.boxes, source.memory.areas, snapshot.dimension), snapshot, lacked);
+  return facts === null ? undefined : source.chests.offer(houseClaims(facts.boxes, source.memory.areas, snapshot.dimension), snapshot, lacked, op);
 }
 
 /**

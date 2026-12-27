@@ -517,9 +517,15 @@ test("the worst ordinary work call with the free house's lines, the move_things 
   const chestLines = await workChestOfferWorst();
   const common = { ...workWorst(), situation: undefined, villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const, chestLines };
   // One call never has both: building the warehouse is offered only while none is known.
+  // Task 18: the put offer of a store that found no room, beside the take offer: its line and the two-op usage line.
+  const putOffer = `your store found no room: "${"W".repeat(16)}" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there (you asked 9 min ago: they had not read it in time)`;
+  const offered = { ...common, villageWarehouse: { room: `room for a warehouse: ${places}` } };
+  const known = { ...common, sharedWarehouse: { fact } };
   const sides = [
-    { name: "offered", input: { ...common, villageWarehouse: { room: `room for a warehouse: ${places}` } }, usage: '"as":"warehouse"', told: "" },
-    { name: "known", input: { ...common, sharedWarehouse: { fact } }, usage: 'Add "to":"warehouse"', told: fact },
+    { name: "offered", input: offered, usage: '"as":"warehouse"', told: "" },
+    { name: "known", input: known, usage: 'Add "to":"warehouse"', told: fact },
+    { name: "offered, both chest offers", input: { ...offered, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
+    { name: "known, both chest offers", input: { ...known, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
   ];
   for (const { name, input, usage, told } of sides) {
     // Through the mind, so the lines are the ones it picks from the input, not a list this test hands the prompt.
@@ -773,6 +779,15 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
   assert.match(fitted.text, /You lent "Ayla_the_builder" 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from your chests, not yet taken/u, "the grant line's wording");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
   console.log(`chat worst with village, both chest lines and a need: ${fitted.estimated}/${room("chat")}, shrunk ${fitted.shrunk.join(", ") || "nothing"}`);
+  // Task 18: an ask to put beside an open loan and an open put leave, the three chest lines at once.
+  const put: ChatInput = { ...input, chest: { asked: { list: twoItems, held: [], rooms: 99 }, lentOpen: { list: twoItems }, putOpen: { list: twoItems } } };
+  const putFitted = fitPrompt(system, chatParts(put, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(putFitted.text.includes(chestLines(speaker, put.chest)), "all three chest lines are whole");
+  assert.match(putFitted.text, /asks to put 64 stripped_dark_oak_log, 64 stripped_dark_oak_log in your chest; 99 of your chests that you know have room\./u, "the put question's wording");
+  assert.match(putFitted.text, /You let "Ayla_the_builder" put 64 stripped_dark_oak_log, 64 stripped_dark_oak_log in your chests, not yet there: that "stop" takes this back too\./u, "the put leave's wording");
+  assert.ok(putFitted.text.includes(line) && putFitted.text.includes(facts), "the need and the village facts are whole");
+  assert.ok(putFitted.estimated <= room("chat"), `${putFitted.estimated} tokens against ${room("chat")}`);
+  console.log(`chat worst with village, a put ask, both open lines and a need: ${putFitted.estimated}/${room("chat")}`);
 });
 
 test("the worst opening with village facts, two relation lines and 16-character names fits the conversation budget with nothing shed (plan 2026-12-23-collab-s1-move-in Task 5e)", () => {

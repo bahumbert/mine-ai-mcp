@@ -175,6 +175,96 @@ test("a second ask refused beside an open loan gives both lines: what is lent, a
   assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread from their chests`, `"Ayla" refused to lend you 2 apple`]);
 });
 
+const THREE_COBBLE = [{ item: "cobblestone", count: 3 }];
+const SHELF: ChestAnswer = { lend: "yes", places: [{ x: 1, y: 64, z: 1, blockName: "chest", items: [] }] };
+
+/** Theo asks `owner` to keep 3 cobblestone in its chest; the owner has read the ask when `heard`. */
+function askToPut(h: ReturnType<typeof setup>, heard = true) {
+  h.board.post({ owner: "Ayla", asker: "Theo", op: "put", items: THREE_COBBLE, say: "Room?", postedAt: h.time.at, dimension: "overworld" });
+  if (heard) h.chests.heard(h.board.ask("Ayla", "Theo"));
+}
+
+test("each state of an ask to put says its own line", async () => {
+  const table: readonly [string, (h: ReturnType<typeof setup>) => void, string, boolean?][] = [
+    ["waiting", () => {}, `you asked "Ayla" to keep 3 cobblestone in their chest: no answer yet`],
+    ["refused", (h) => void h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at), `"Ayla" refused to keep 3 cobblestone for you`],
+    ["no answer", (h) => void (h.time.at += 2 * MINUTE_MS), `"Ayla" did not answer your ask to keep 3 cobblestone in their chest`],
+    ["a yes too late", (h) => {
+      h.time.at += 2 * MINUTE_MS;
+      h.board.answer("Ayla", "Theo", SHELF, h.time.at);
+    }, `"Ayla" did not answer your ask to keep 3 cobblestone in their chest; their yes came too late: you may not put it there`],
+    ["never read", (h) => void (h.time.at += 2 * MINUTE_MS), `"Ayla" had not read your ask to keep 3 cobblestone in their chest in time`, false],
+    ["left and not in the game", (h) => {
+      h.board.leave("Ayla", h.time.at);
+      h.away.add("Ayla");
+    }, `"Ayla" left the game: your ask to keep 3 cobblestone in their chest is over`],
+  ];
+  for (const [state, happens, line, read = true] of table) {
+    const h = setup();
+    askToPut(h, read);
+    happens(h);
+    assert.deepEqual(await h.states(), [line], state);
+  }
+});
+
+test("a yes to put writes a put grant and says what store_items may put; a stop ends that grant only", async () => {
+  const h = setup();
+  askToPut(h);
+  h.board.answer("Ayla", "Theo", SHELF, h.time.at);
+  await h.chests.settle();
+  assert.deepEqual(h.runtime.chestAccesses, [{ operation: "grant", kind: "put", owner: "Ayla", items: THREE_COBBLE, minutes: 10 }]);
+  assert.deepEqual(await h.states(), [`"Ayla" said yes to keeping 3 cobblestone: not recorded yet, you cannot put it there`]);
+  h.rows([["cobblestone", 3]]);
+  assert.deepEqual(await h.states(), [`"Ayla" lets you put 3 cobblestone in their chests: store_items puts them there`]);
+  assert.ok(h.runtime.queries.every((sql) => !sql.includes("FROM chest_grants") || sql.includes("operation = 'put'")), "the put rows are read, never the take rows");
+  h.board.stop("Ayla", "Theo");
+  await h.chests.settle();
+  assert.deepEqual(h.runtime.chestAccesses.at(-1), { operation: "revoke", kind: "put", owner: "Ayla" });
+});
+
+test("a yes to put that named no chest with room says so", async () => {
+  const h = setup();
+  askToPut(h);
+  h.board.answer("Ayla", "Theo", { lend: "yes", places: [] }, h.time.at);
+  h.rows([["cobblestone", 3]]);
+  assert.deepEqual(await h.states(), [`"Ayla" lets you put 3 cobblestone in their chests, but you know no chest of theirs with room`]);
+});
+
+test("the put offer says the store found no room, whose house is near and how the ask works; the take offer beside it is unchanged", async () => {
+  const h = setup();
+  const house = { owner: "Ayla", kind: "structure" as const, own: false, claimedAt: "2026-12-23T10:00:00.000Z", min: { x: 1, y: 63, z: -1 }, max: { x: 3, y: 66, z: 1 }, door: null };
+  const put = h.chests.offer([house], h.runtime.snapshot, [], "put");
+  assert.ok(put);
+  const said = `your store found no room: "Ayla" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there`;
+  assert.deepEqual(await h.chests.lines(undefined, put), { putOffer: said, states: [] });
+  assert.equal(offersAskChest({ chestLines: await h.chests.lines(undefined, put) }), true);
+  assert.equal((await h.chests.lines(h.chests.offer([house], h.runtime.snapshot, ["bread"]), put)).offer, OFFER);
+  assert.equal(h.chests.offer([], h.runtime.snapshot, [], "put"), undefined, "no house near: no offer");
+});
+
+test("the put offer after a refused put says so; a refused take says nothing on it", async () => {
+  const h = setup();
+  const house = { owner: "Ayla", kind: "structure" as const, own: false, claimedAt: "2026-12-23T10:00:00.000Z", min: { x: 1, y: 63, z: -1 }, max: { x: 3, y: 66, z: 1 }, door: null };
+  h.ask("Ayla");
+  h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at);
+  h.time.at += 2 * MINUTE_MS;
+  assert.doesNotMatch((await h.chests.lines(undefined, h.chests.offer([house], h.runtime.snapshot, [], "put"))).putOffer ?? "", /you asked/u);
+  askToPut(h);
+  h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at);
+  h.time.at += 2 * MINUTE_MS;
+  assert.match((await h.chests.lines(undefined, h.chests.offer([house], h.runtime.snapshot, [], "put"))).putOffer ?? "", /\(you asked 2 min ago: they refused\)$/u);
+  assert.equal(h.chests.offer([house], h.runtime.snapshot, ["bread"])?.ended, undefined);
+});
+
+test("an open put leave stops the offers as an open loan does", () => {
+  const h = setup();
+  const house = { owner: "Bo", kind: "structure" as const, own: false, claimedAt: "2026-12-23T10:00:00.000Z", min: { x: 1, y: 63, z: -1 }, max: { x: 3, y: 66, z: 1 }, door: null };
+  askToPut(h);
+  h.board.answer("Ayla", "Theo", SHELF, h.time.at);
+  assert.equal(h.chests.offer([house], h.runtime.snapshot, [], "put"), undefined);
+  assert.equal(h.chests.offer([house], h.runtime.snapshot, ["bread"]), undefined);
+});
+
 test("rows that cannot be read give the lent items without counts, logged once", async () => {
   const h = setup();
   h.ask("Ayla", BREAD_AND_APPLE);

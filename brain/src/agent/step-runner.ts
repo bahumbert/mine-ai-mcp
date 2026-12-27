@@ -427,6 +427,8 @@ export class StepRunner {
       },
       heading: gain.heading,
       alive: gain.alive,
+      // Kept on the objective: its next work call may offer to ask another to keep items (spec 2026-12-23-collab-s2a-chests D11).
+      foundRoom: (found) => { work.noRoom = !found; },
       ...(requester !== null && { heardFrom: () => this.host.lastHeard.get(requester.toLowerCase()) ?? started }),
       // Only an order is narrated (owner, 2026-10-02); its own goals show in the monitor.
       // `true`: a stop told at once; `{ now: true }`: a fact that asks something of a player (the narration words each).

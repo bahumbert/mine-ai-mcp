@@ -120,6 +120,8 @@ export interface SkillContext {
   readonly homeLightStale?: () => void;
   /** Whether a `store_items` found no free cell at the home lately, given the chests read at its door (`AgentMemory.noFreeCellKept`): a carried container is then no room for a refused drop's hint. */
   readonly noFreeCellKept?: (chests: readonly KnownContainer[]) => boolean;
+  /** Told by `store_items` when it knows: false when things stay carried for lack of room, true when all went in (spec 2026-12-23-collab-s2a-chests D11: the put offer). */
+  readonly foundRoom?: (found: boolean) => void;
   /** The protected areas the agent knows (ADR-012), updated in place when a skill protects or releases one. */
   readonly areas?: ProtectedArea[];
   /** The flattening work of the land's places, judged from the ground (`land/survey.ts`); absent: the places read as unread. */

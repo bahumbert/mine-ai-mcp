@@ -1,7 +1,7 @@
 // ask_chest: a bot of this brain is asked, through a whisper and the board, for items out of its chest; the refusals come before any whisper.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stepSchema } from "../actions.ts";
+import { describeStep, stepSchema } from "../actions.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { chatSystemPrompt, goalSystemPrompt, workSystemPrompt } from "../llm-mind.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
@@ -273,4 +273,24 @@ test("the ask keeps the asker's dimension, and an item named twice is asked for 
   assert.deepEqual(result, { status: "done", detail: 'asked "Ayla" to take 64 bread: no answer yet' });
   assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.items, [{ item: "bread", count: 64 }]);
   assert.equal(chestBoard.ask("Ayla", "Theo")?.dimension, "minecraft:the_nether");
+});
+
+const putStep = stepSchema.parse({ skill: "ask_chest", owner: "Ayla", op: "put", items: [{ item: "cobblestone", count: 3 }], say: "May I leave 3 cobblestone in your chest, Ayla?" });
+
+test("an ask to put whispers the owner, posts a put on the board and returns no answer yet", async () => {
+  const runtime = world();
+  const chestBoard = boardWith("Theo", "Ayla");
+  const result = await runStep(putStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
+  assert.deepEqual(result, { status: "done", detail: 'asked "Ayla" to keep 3 cobblestone in their chest: no answer yet' });
+  assert.deepEqual(runtime.submitted, [{ tool: "send_message", input: { message: "May I leave 3 cobblestone in your chest, Ayla?", to: "Ayla" } }]);
+  assert.equal(chestBoard.ask("Ayla", "Theo")?.op, "put");
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.items, [{ item: "cobblestone", count: 3 }]);
+  assert.equal(describeStep(putStep), "ask Ayla to keep 3 cobblestone in their chest");
+});
+
+test("an ask to take is posted as before, with no op", async () => {
+  const chestBoard = boardWith("Theo", "Ayla");
+  await runStep(askStep, contextFor(world(), { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
+  assert.equal(chestBoard.ask("Ayla", "Theo")?.op, undefined);
+  assert.equal(describeStep(askStep), "ask Ayla for 3 bread out of their chest");
 });

@@ -86,6 +86,24 @@ test("a goal of asking for materials partly carried still gets the offer and the
   assert.ok(work.includes(USAGE));
 });
 
+// Plan 2026-12-23-collab-s2a-chests Task 18, spec D11: the put offer goes with the ask_chest line, after a store that found no room.
+for (const { usedSlots, offered } of [{ usedSlots: 27, offered: true }, { usedSlots: 3, offered: false }]) {
+  test(`after a store_items that found ${offered ? "no room" : "room"}, the next work call ${offered ? "offers to ask Bo to keep items" : "has no ask_chest line"}`, async (t) => {
+    const h = nearBosHouse(t, GOAL);
+    h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "cobblestone", count: 8 }], chestItem: "chest" };
+    h.runtime.containers = [{ x: -40, y: 64, z: 2, blockName: "chest", slotCount: 27, usedSlots }];
+    h.runtime.succeedEffects.use_container = () => h.runtime.addItem("cobblestone", -8);
+    h.chat.reply({ say: "On it.", route: "act", request: "store your cobblestone" });
+    h.action.reply({ step: { skill: "store_items", items: [{ item: "cobblestone" }] } }, { give_up: "enough" });
+    await h.agent.handle(say("Steve", "Ayla store your cobblestone"));
+    await until(() => h.action.requests.length >= 2, 5_000);
+    const [first, next] = [h.sent(h.action.requests, 0), h.sent(h.action.requests, 1)];
+    assert.doesNotMatch(first, /ask_chest|found no room/u, "before the store, nothing is offered");
+    assert.equal(next.includes(`- your store found no room: "Bo" has a house near: you can ask them to keep items in their chest`), offered, next);
+    assert.equal(next.includes(`"skill":"ask_chest","owner":"<username>","op":"put"`), offered, next);
+  });
+}
+
 test("a goal of talking to the owner of the offered house still goes to the talk, with no work call", async (t) => {
   const h = nearBosHouse(t, GOAL);
   h.planner.reply({ objective: "Chat with Bo", for: "chatting with someone" });

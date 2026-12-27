@@ -9,7 +9,7 @@ import { FARM_SIZES } from "./farming/plot.ts";
 import { CHEST_FETCH_RANGE, FAR_TRIES, FETCH_RANGE } from "./gathering/limits.ts";
 import { PLOT_SIDES, type PlotSide } from "./land/plots.ts";
 import type { Position } from "./runtime-client.ts";
-import { ASK_FACTS } from "./relations/chest-lines.ts";
+import { ASK_FACTS, ASK_HOW, PUT_FACTS } from "./relations/chest-lines.ts";
 import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
 import { CHEST_REACH, INVENTORY_SLOTS } from "./inventory-room.ts";
 import { LEVEL_LIMITS } from "./building/terrain.ts";
@@ -128,11 +128,11 @@ export const stepSchema = z.discriminatedUnion("skill", [
   }),
   z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), caves: z.enum(["avoid", "accept"]).optional(), ignore_claims: ignoreClaims }),
   z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1), in_return: wantedBack }),
-  // Asks a bot of this brain for items out of its chest (spec 2026-12-23-collab-s2a-chests D3): the whisper `say` asks, the answer comes later.
+  // Asks a bot of this brain for items out of its chest, or ("put") to keep items in it (spec 2026-12-23-collab-s2a-chests D3, D11): the whisper `say` asks, the answer comes later.
   z.strictObject({
     skill: z.literal("ask_chest"),
     owner: playerName,
-    op: z.literal("take"),
+    op: z.enum(["take", "put"]),
     items: askedItems,
     say: askingWords,
   }),
@@ -392,6 +392,14 @@ export function moveThingsUsage(oldDoor?: Position): string {
   return `{"skill":"move_things"}  get your things from your old house${door}: no need to walk there first, it walks to your chests there by itself, takes a load, walks home and stores it; once they are empty, a trip gives the old land up`;
 }
 
+/** The `ask_chest` line for the ops its offers call for: "take" (goods), "put" (room in their chest), or both. */
+export function askChestUsage(ops: readonly ("take" | "put")[] = ["take"]): string {
+  const op = ops.map((entry) => `"${entry}"`).join("|");
+  const does = ops.length > 1 ? `ask them for items from their chest ("take"), or to keep items of yours in it ("put"), ${ASK_HOW}; after their yes, get_items takes them from that chest and store_items puts them there`
+    : ops[0] === "put" ? `ask them to keep items in their chest ${PUT_FACTS}` : `ask them for items from their chest ${ASK_FACTS}`;
+  return `{"skill":"ask_chest","owner":"<username>","op":${op},"items":[{"item":"<item id>","count":<n>}],"say":"<your words, at most ${ASKING_WORDS_MAX} characters>"}  ${does}`;
+}
+
 /**
  * One line per skill for the prompts: exact JSON shape, then what it does. `family` is the character's own family of
  * houses: the `build` line lists the ids of its houses, and names the families of `templates` besides it. `asHouse` is a
@@ -406,7 +414,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<id>"}  ("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore) walk that way past the edge of the land you know (4 chunks of 16 blocks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; get_items itself goes to a block you know of; sheep need only be in sight and get_items hunts their drops (zombie: a hunt step); for a biome such as plains, it stops once one is in reach); it does not set off toward water you have seen unless you carry a boat (it then crosses by boat); you stay where it ends, so fetch or build there, or go back`;
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>,"in_return":"<what you want for it, or nothing>"}  walk to the player and hand over items you carry`;
-    case "ask_chest": return `{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<your words, at most ${ASKING_WORDS_MAX} characters>"}  ask them for items from their chest ${ASK_FACTS}`;
+    case "ask_chest": return askChestUsage();
     // No usage line: no prompt offers ask_help; the result that offers it gives its form (spec 2026-12-23-collab-s2b-needs D3).
     case "ask_help": return "";
     // Shown only while a moved home leaves old land and no situation event decides (spec 2026-12-23-collab-s2b-needs D8).
@@ -509,7 +517,7 @@ export function describeStep(step: Step): string {
     case "explore": return `explore ${step.chunks} chunks ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`;
     case "collect_block": return `collect ${step.count} ${step.block}`;
     case "give_item": return `give ${step.count} ${step.item} to ${step.player}`;
-    case "ask_chest": return `ask ${step.owner} for ${describeItemList(step.items)} out of their chest`;
+    case "ask_chest": return step.op === "put" ? `ask ${step.owner} to keep ${describeItemList(step.items)} in their chest` : `ask ${step.owner} for ${describeItemList(step.items)} out of their chest`;
     case "ask_help": return step.items === undefined ? "stop asking the village for help" : `ask the village for ${describeItemList(step.items)}`;
     case "move_things": return "carry my things from my old house home";
     case "drop_item": return `drop ${dropEntries(step).map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")}`;

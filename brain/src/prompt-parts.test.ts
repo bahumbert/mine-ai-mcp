@@ -1129,6 +1129,22 @@ test("the chest lines go into the work message, and the ask_chest line into the 
   assert.doesNotMatch(workSystem(stated), /ask_chest/u);
 });
 
+const PUT_OFFER = `your store found no room: "Ayla" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there`;
+
+test("the put offer goes first after the take offer, and the ask_chest line names the ops offered (plan 2026-12-23-collab-s2a-chests Task 18)", () => {
+  const usage = (chestLines: NonNullable<WorkInput["chestLines"]>) => workSystem({ ...workP50(), chestLines }).split("\n").find((line) => line.includes('"skill":"ask_chest"'));
+  const put = { putOffer: PUT_OFFER, states: CHEST_STATES };
+  assert.ok(unlimited(workParts({ ...workP50(), chestLines: put }), "work").text.includes(`\n- ${PUT_OFFER}.`));
+  assert.match(usage(put) ?? "", /"op":"put",.* ask them to keep items in their chest by whisper, at any distance \(no walk there\); after their yes, store_items puts them there$/u);
+  assert.match(usage({ offer: CHEST_OFFER, states: [] }) ?? "", /"op":"take",/u);
+  const both = { offer: CHEST_OFFER, putOffer: PUT_OFFER, states: [] };
+  const text = unlimited(workParts({ ...workP50(), chestLines: both }), "work").text;
+  assert.ok(text.includes(`\n- ${CHEST_OFFER}.\n- ${PUT_OFFER}.`), text);
+  assert.match(usage(both) ?? "", /"op":"take"\|"put",.*get_items takes them from that chest.*store_items puts them there/u);
+  const event = workHitWorst();
+  assert.equal(workSystem({ ...event, chestLines: put }), workSystem(event), "a situation event: no offer");
+});
+
 test("no chest line, or a situation event, leaves the work prompt byte-equal and without ask_chest (plan 2026-12-23-collab-s2a-chests Task 12b)", () => {
   const plain = workP50();
   const none = { ...plain, chestLines: { states: [] } };

@@ -8,7 +8,7 @@ import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
 import { INVENTORY_SLOTS } from "./inventory-room.ts";
 import { stayPart } from "./stay-part.ts";
-import { chestPart, offersAskChest } from "./relations/chest-lines.ts";
+import { askedOps, chestPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -368,12 +368,12 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
 export interface OfferedLines {
   readonly useOn?: boolean;
   readonly pen?: boolean; readonly moveThings?: boolean; // moveThings: the old house's land is left to empty and no situation event decides
-  readonly breed?: boolean; readonly askChest?: boolean; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: a chest offer in the chest lines
+  readonly breed?: boolean; readonly askChest?: boolean; readonly askOps?: readonly ("take" | "put")[]; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: a chest offer in the chest lines, for askOps
 }
 
 /** The fact-called skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`, `offersAskChest`, the wall list, the old land). */
 export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "chestLines" | "wall" | "oldHouseDoor">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), askChest: offersAskChest(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined };
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), askChest: offersAskChest(input), askOps: askedOps(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined };
 }
 
 /**

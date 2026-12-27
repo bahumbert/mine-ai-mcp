@@ -392,30 +392,44 @@ function heldText(held: readonly ItemCount[]): string {
   return held.length === 0 ? "none of it" : sideText(held);
 }
 
-/**
- * The owner's chest lines for the speaker (spec 2026-12-23-collab-s2a-chests D4): the ask pending from it, what this bot's
- * chests hold of it, and the "lend" answer, or why this bot may not lend for it, with no answer to give; and a grant open to
- * it, with its "stop". "" when none is open, so a prompt without chest facts is unchanged. `refuses`: the roll turned the
- * speaker down, so only "no" is offered.
- */
-export function chestLines(speaker: string, chest: ChatInput["chest"], refuses = false): string {
-  const barred = chest?.barred === undefined ? "" : barredLine(quotedSignText(speaker), chest.barred.list, chest.barred.why);
-  const kept = chest?.asked?.kept;
-  const most = chest?.asked?.most;
-  const yes = refuses || kept === "all" ? "" : `"lend": "yes" to lend it out of your chests, `;
-  const holding = kept === "all" ? "your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it"
-    : kept === "part" ? `${heldText(chest?.asked?.held ?? [])} free to lend; the rest in your chests is owed in a trade or already lent`
-    : `your chests hold ${heldText(chest?.asked?.held ?? [])}`;
-  const limit = most === undefined ? "" : ` You may lend at most ${sideText(most)}.`;
-  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; ${holding}.${limit} Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
-  const lent = chest?.lentOpen === undefined ? "" : `You lent ${quotedSignText(speaker)} ${sideText(chest.lentOpen.list)} from your chests, not yet taken: "lend": "stop" takes the grant back; leave "lend" out to keep it as it is.`;
-  return [barred, asked, lent].filter((line) => line !== "").join("\n");
+/** An ask of `name` to put items in this bot's chest, with how many of its chests have room; `refuses`: only "no" is offered. */
+function putAskLine(name: string, { list, rooms = 0 }: NonNullable<NonNullable<ChatInput["chest"]>["asked"]>, refuses: boolean): string {
+  const room = rooms === 0 ? "you know of no chest of yours with room" : `${rooms} of your chests that you know ${rooms === 1 ? "has" : "have"} room`;
+  const yes = refuses ? "" : `"lend": "yes" to let them put it there, `;
+  return `${name} asks to put ${sideText(list)} in your chest; ${room}. Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
 }
 
-/** Reads the reply's `lend`: "yes" or "no" only when an ask is shown, "stop" only when a grant is open; anything else is dropped. */
+/** An ask of `name` for items out of this bot's chests, with what they hold of it; no "yes" for a speaker the roll turned down or with nothing free. */
+function takeAskLine(name: string, { list, held, kept, most }: NonNullable<NonNullable<ChatInput["chest"]>["asked"]>, refuses: boolean): string {
+  const yes = refuses || kept === "all" ? "" : `"lend": "yes" to lend it out of your chests, `;
+  const holding = kept === "all" ? "your chests hold some, but all of it is owed in a trade or already lent, so you cannot lend it"
+    : kept === "part" ? `${heldText(held)} free to lend; the rest in your chests is owed in a trade or already lent`
+    : `your chests hold ${heldText(held)}`;
+  const limit = most === undefined ? "" : ` You may lend at most ${sideText(most)}.`;
+  return `${name} asks you for ${sideText(list)}; ${holding}.${limit} Answer ${yes}"lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+}
+
+/**
+ * The owner's chest lines for the speaker (spec 2026-12-23-collab-s2a-chests D4, D11): the ask pending from it, what this
+ * bot's chests hold of it (or how many have room), and the "lend" answer, or why this bot may not lend for it, with no answer
+ * to give; and a grant or a leave to put open to it, with its "stop". "" when none is open, so a prompt without chest facts
+ * is unchanged. `refuses`: the roll turned the speaker down, so only "no" is offered.
+ */
+export function chestLines(speaker: string, chest: ChatInput["chest"], refuses = false): string {
+  const name = quotedSignText(speaker);
+  const barred = chest?.barred === undefined ? "" : barredLine(name, chest.barred.list, chest.barred.why);
+  const asked = chest?.asked === undefined ? "" : (chest.asked.rooms === undefined ? takeAskLine : putAskLine)(name, chest.asked, refuses);
+  const lent = chest?.lentOpen === undefined ? "" : `You lent ${name} ${sideText(chest.lentOpen.list)} from your chests, not yet taken: "lend": "stop" takes the grant back; leave "lend" out to keep it as it is.`;
+  // One "stop" ends both, so beside a loan the put leave says so.
+  const stop = lent === "" ? `"lend": "stop" takes that back; leave "lend" out to keep it as it is` : `that "stop" takes this back too`;
+  const put = chest?.putOpen === undefined ? "" : `You let ${name} put ${sideText(chest.putOpen.list)} in your chests, not yet there: ${stop}.`;
+  return [barred, asked, lent, put].filter((line) => line !== "").join("\n");
+}
+
+/** Reads the reply's `lend`: "yes" or "no" only when an ask is shown, "stop" only when a grant or a leave to put is open; anything else is dropped. */
 export function chestReplyFields(input: Pick<ChatInput, "chest">, reply: { readonly lend?: unknown }): Pick<ChatDecision, "lend"> {
   const lend = LEND_ANSWERS.find((answer) => answer === reply.lend);
   if (lend === undefined || (lend === "yes" && input.chest?.asked?.kept === "all")) return {};
-  const shown = lend === "stop" ? input.chest?.lentOpen !== undefined : input.chest?.asked !== undefined;
+  const shown = lend === "stop" ? input.chest?.lentOpen !== undefined || input.chest?.putOpen !== undefined : input.chest?.asked !== undefined;
   return shown ? { lend } : {};
 }

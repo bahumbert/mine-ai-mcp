@@ -13,7 +13,7 @@ import { PLOT_SIDES, type Plot } from "./land/plots.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
 
-test("ask_chest's schema takes one or two kinds of item, a count of 1 to 64 each, a whisper of 1 to 100 characters, and take only", () => {
+test("ask_chest's schema takes one or two kinds of item, a count of 1 to 64 each, a whisper of 1 to 100 characters, and an op of take or put", () => {
   const accepts = (items: unknown, say: string = "hi", op: string = "take"): boolean => stepSchema.safeParse({ skill: "ask_chest", owner: "Ayla", op, items, say }).success;
   assert.equal(accepts([{ item: "bread", count: 3 }, { item: "oak_log", count: 2 }]), true, "two kinds");
   assert.equal(accepts([{ item: "bread", count: 3 }, { item: "oak_log", count: 2 }, { item: "dirt", count: 1 }]), false, "three kinds are refused");
@@ -25,7 +25,8 @@ test("ask_chest's schema takes one or two kinds of item, a count of 1 to 64 each
   assert.equal(accepts([{ item: "bread", count: 1 }], ""), false, "an empty whisper is refused");
   assert.equal(accepts([{ item: "bread", count: 1 }], "x".repeat(100)), true, "a whisper of 100 characters");
   assert.equal(accepts([{ item: "bread", count: 1 }], "x".repeat(101)), false, "a whisper of 101 characters is refused");
-  assert.equal(accepts([{ item: "bread", count: 1 }], "hi", "put"), false, "put is a later task's");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "hi", "put"), true, "an ask to put");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "hi", "give"), false, "no other op");
 });
 
 test("two asks of the same items that differ only in their whisper, or in count, are the same step for the failed-twice guard", () => {

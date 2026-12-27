@@ -1,6 +1,7 @@
 // A trade's side left in the partner's own chest while the partner is out of sight (private ticket #27): the partner, a
 // character of this brain, names the chest itself (nobody reads its files), counts what was left, and fetches it.
 import type { ActOutcome } from "../body.ts";
+import { hasRoom } from "../bot-data-sql.ts";
 import { privateContainers } from "../chest-facts.ts";
 import { chestKey, takeFromChests, transfersOf } from "../gathering/chest-stock.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
@@ -34,7 +35,7 @@ export async function ownChestFor(runtime: Pick<BotRuntime, "knownContainers" | 
   const known = await privateContainers(runtime, self, from.position, TRADE_CHEST_REACH, from.dimension);
   const away = (chest: Position, to: Position): number => Math.hypot(chest.x - to.x, chest.z - to.z);
   const [nearest] = known
-    .filter((chest) => (chest.slotCount === null || chest.usedSlots < chest.slotCount) && away(chest, from.position) <= TRADE_CHEST_REACH && away(chest, me.position) <= TRADE_CHEST_REACH)
+    .filter((chest) => hasRoom(chest) && away(chest, from.position) <= TRADE_CHEST_REACH && away(chest, me.position) <= TRADE_CHEST_REACH)
     .sort((a, b) => away(a, from.position) - away(b, from.position));
   return nearest === undefined ? null : { x: nearest.x, y: nearest.y, z: nearest.z };
 }
