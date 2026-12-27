@@ -82,6 +82,7 @@ import { doorHingeAndUse } from "./checks/door-hinge-and-use.ts";
 import { slabMerge } from "./checks/slab-merge.ts";
 import { signEdit } from "./checks/sign-edit.ts";
 import { placementBlockUpdate } from "./checks/placement-block-update.ts";
+import { supportLost, supportLost10 } from "./checks/support-lost.ts";
 import { refusedShaftCapA3 } from "./checks/refused-shaft-cap-a3.ts";
 import { rainAndThunderState } from "./checks/rain-and-thunder-state.ts";
 import { respawnAfterDeath } from "./checks/respawn-after-death.ts";
@@ -218,6 +219,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   tossCountAndEntity,
   tossCorrectedInventoryAnswer,
   placementBlockUpdate,
+  supportLost,
+  supportLost10,
   refusedShaftCapA3,
   digTimeAndUpdate,
   nativeDigClock,
