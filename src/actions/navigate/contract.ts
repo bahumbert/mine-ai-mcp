@@ -35,7 +35,7 @@ export const navigateInputSchema = z
       .boolean()
       .default(false)
       .describe(
-        "With y omitted: arrived on x and z, at any height; for a walk in a direction, not to a place. A bot that starts in a cave walks to the column's floor as without it.",
+        "With y omitted: arrived on x and z, at any height; for a walk in a direction, not to a place. With open_floor, a bot that starts in a cave walks to the column's floor as without it; without open_floor it may arrive in a cave.",
       ),
     range: z
       .number()

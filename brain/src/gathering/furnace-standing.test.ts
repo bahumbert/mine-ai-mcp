@@ -118,6 +118,28 @@ test("a refused furnace is not named once nothing is left to smelt", async () =>
   assert.doesNotMatch(result.detail, /furnace close by/u);
 });
 
+/** A home 20 blocks from the bot (which stands at 0,64,0): the walk back to it is needed (farther than 3 blocks). */
+const FAR_HOME = { x: 20, y: 64, z: 0 };
+
+test("the walk back to the site ends with no route, a standing furnace out of reach, one carried: the furnace is set down where the bot stands, and the smelt is done", async () => {
+  const runtime = smeltRuntime([{ name: "raw_iron", count: 3 }, { name: "coal", count: 2 }, { name: "furnace", count: 1 }], "3,64,0");
+  runtime.failures.navigate = NO_ROUTE;
+  const result = await gatherMaterials(gathering(runtime), IRON, "supplies", FAR_HOME);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(furnaceCalls(runtime), ["smelt_item"], calledTools(runtime).join(", "));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "smelt_item").at(-1)?.input.temporary_workstation, true);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate" && call.input.x === 3).length, 1, "the standing furnace is walked to once");
+});
+
+test("the walk back to the site ends with no route, a standing furnace out of reach, none carried: one is crafted and the smelt is done", async () => {
+  const runtime = smeltRuntime(KIT_AND_STONE, "3,64,0");
+  runtime.failures.navigate = NO_ROUTE;
+  const result = await gatherMaterials(gathering(runtime), IRON, "supplies", FAR_HOME);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(furnaceCalls(runtime), ["craft furnace", "smelt_item"], calledTools(runtime).join(", "));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate" && call.input.x === 3).length, 1, "the standing furnace is walked to once");
+});
+
 test("a standing furnace whose walk fails at first smelts on the retry, and no furnace is crafted", async () => {
   const runtime = smeltRuntime(KIT_AND_STONE, "3,64,0");
   runtime.failNext.navigate = { error: NO_ROUTE };

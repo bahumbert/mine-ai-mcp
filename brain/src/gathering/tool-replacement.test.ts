@@ -111,13 +111,13 @@ for (const stoneOnly of [false, true]) test(`a pickaxe lost at y 30 is remade th
   assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count, stoneOnly ? 5 : 2);
 });
 
-test("no cell without a gain: home x y z, craft, then collect", async () => {
+test("no cell without a gain: home x z, craft, then collect", async () => {
   const runtime = replacementRuntime(); loseTool(runtime);
   runtime.failNext.craft_item = { error: "[WORKSTATION_PLACEMENT_FAILED] crafting_table: no_cell (no dry, clear cell within 8 blocks)" };
   assert.equal((await gatherMaterials(gathering(runtime), STONE, "supplies", HOME)).status, "done");
   assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "craft wooden_pickaxe at table", "navigate", "craft wooden_pickaxe at table", "collect stone"]);
   // The walk home keeps the stone it is gathering from being laid on the way (`keep_items`).
-  assert.deepEqual(runtime.submitted[2]?.input, { ...HOME, range: 1, keep_items: ["cobblestone"] });
+  assert.deepEqual(runtime.submitted[2]?.input, { x: HOME.x, z: HOME.z, range: 1, any_height: true, keep_items: ["cobblestone"] });
 });
 
 test("an unconfirmed placement that left its table returns the original failure without home fallback", async () => {
