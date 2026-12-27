@@ -86,6 +86,8 @@ export function createVillage(
 /** The dimension before any status was read: the one a bot with no home is taken to be in. */
 const FIRST_DIMENSION = "minecraft:overworld";
 
+const MINUTE_MS = 60_000;
+
 /** One bot's village part: it joins the board as its peer (see the file's note). */
 export class VillageController implements VillagePeer {
   private state: VillageNote = { pending: null, refusedBy: null };
@@ -137,7 +139,7 @@ export class VillageController implements VillagePeer {
       agree: (offer) => this.agree(offer), endPending: (why) => this.endPending(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
-    this.gifts = new VillageGifts({ self: deps.self, windowMs: deps.settings.offersForgetMinutes * 60_000, now: deps.now ?? monotonicNow, free: () => deps.memory.villageFree, keepFree: (free) => this.rows.keepFree(free), gifted: (partner, why) => deps.gifted?.(partner, why) });
+    this.gifts = new VillageGifts({ self: deps.self, windowMs: deps.settings.offersForgetMinutes * MINUTE_MS, now: deps.now ?? monotonicNow, free: () => deps.memory.villageFree, keepFree: (free) => this.rows.keepFree(free), gifted: (partner, why) => deps.gifted?.(partner, why) });
     this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) { this.told([builder]); this.gifts.claimed(builder, door); } });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
