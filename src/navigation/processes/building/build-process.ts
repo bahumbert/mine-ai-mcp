@@ -51,8 +51,8 @@ import {
   type Navigate,
 } from "../../index.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import type { Position3 } from "../../world/world.js";
-import type { CellKeys } from "../../mineflayer/movement-policy.js";
+import type { Position3, WorldView } from "../../world/world.js";
+import { DEFAULT_MAXIMUM_DROP, type CellKeys } from "../../mineflayer/movement-policy.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
 import { IDLE_PASSES, workOrWalk } from "./build-route.js";
@@ -69,7 +69,9 @@ import { planStandColumns, type StandColumns } from "./stand-columns.js";
 import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal } from "./build-enclosure.js";
 
 import { liveBlockReader } from "../../mineflayer/world.js";
+import { anyRegionAt } from "../../../world/protected-regions.js";
 import { hangsOnClimbable, isClimbable } from "../../world/block-geometry.js";
+import { digDropsBodyBesideFloor } from "../../world/body-support.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { boundsOf, enclosesBot, feetOf, keyOf } from "./build-enclosure.js";
@@ -224,6 +226,8 @@ export class BuildTargeting {
    */
   #columns: { readonly owed: string; readonly plan: StandColumns } | null = null;
   #refreshedAtMs = Number.NEGATIVE_INFINITY;
+  /** The request's movement policy for this build's correct cells, made once: asked whether a cell may be dug. */
+  #policy: MovementPolicy | undefined;
 
   constructor(
     private readonly bot: Bot,
@@ -385,7 +389,22 @@ export class BuildTargeting {
     const kind = this.stateOf(cell).kind;
     // The server refuses a block placed into the body (live run 5: a door 0.02 into the bot's body, "still air").
     if (kind === "placeable") return !cellIntersectsPlayerBody(cell.position, standing);
-    return kind !== "diggable" || (!carriesHangingBody(this.bot, cell.position, standing) && this.request.canSeeDig(cell.position, standing));
+    if (kind !== "diggable") return true;
+    const read = liveBlockReader(this.bot);
+    // The scaffold's take-down is never refused: a refused dig there leaves the bot on a roof (plan 2026-12-27, Task 4 "Why").
+    const refusesDig = this.mode !== "scaffold" &&
+      digDropsBodyBesideFloor(standing, cell.position, DEFAULT_MAXIMUM_DROP, read, (at) => this.mayDig(at));
+    return !carriesHangingBody(this.bot, cell.position, standing) && !refusesDig &&
+      this.request.canSeeDig(cell.position, standing);
+  }
+
+  /** Whether the build may dig `cell`: no region of anyone's holds it, and the movement policy does not prohibit its break. */
+  private mayDig(cell: BlockPosition): boolean {
+    if (anyRegionAt(this.bot, cell) !== null) return false;
+    const read = liveBlockReader(this.bot);
+    const world: WorldView = { blockAt: read, revision: 0, subscribe: () => () => {} };
+    this.#policy ??= this.request.movements(this.protectedCells);
+    return this.#policy.evaluateBreak(read(cell.x, cell.y, cell.z), cell, world).decision.kind !== "prohibited";
   }
 
   wrong(): readonly BuildCell[] {
@@ -475,8 +494,9 @@ export class BuildTargeting {
     };
   }
 
+  /** The targets as one set: the same cells in any order, so a reorder as the bot moves is not a new build. */
   identity(): string {
-    return this.targets().map((target) => keyOf(target.position)).join("|");
+    return this.targets().map((target) => keyOf(target.position)).sort((a, b) => a - b).join("|");
   }
 
   result(status: BuildResult["status"], reason: string | null, routeStop = false): BuildResult {
