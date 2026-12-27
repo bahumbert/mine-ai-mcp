@@ -1,6 +1,9 @@
 // The block game data a `view_blocks` reply carries (BlockKind, the tool class, one exact cell) and the parse that reads it; runtime-client.ts re-exports the types.
 import { z } from "zod";
 
+/** The name `view_blocks` gives a cell in a chunk that is not loaded (`src/actions/view-blocks/view-blocks.ts`). */
+export const UNLOADED_CELL = "unloaded";
+
 /** The tool class a block is mined with (game data), null when no tool helps. */
 export type ToolClass = "pickaxe" | "shovel" | "axe" | "hoe";
 

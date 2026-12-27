@@ -5,6 +5,8 @@ import { QUERY_BOT_DATA_MAX_ROWS } from "#src/bot-data/query-result.js";
 import { chestOwnerOf, holds, NO_PLOTS, type OwnedBox, type PlotBoxes, type Position3 } from "#src/world/chest-owner.js";
 import { sameOwner } from "#src/world/plots.js";
 import { containerRow, type KnownContainer, sameDimension, sameDimensionSql } from "./bot-data-sql.ts";
+import { STORAGE_FAMILY } from "./inventory-room.ts";
+import { UNLOADED_CELL } from "./runtime-blocks.ts";
 import type { BotRuntime } from "./runtime-client.ts";
 import type { KnowledgeRead } from "./runtime-query.ts";
 import { plotBoxesFor, type ProtectedRegion } from "../../src/world/protected-regions.ts";
@@ -75,6 +77,25 @@ function boxOfRow(row: readonly (string | number | null)[], self: string): Owned
 export function ownChests<T extends { readonly x: number; readonly y: number; readonly z: number }>(rows: readonly T[], facts: ChestFacts | null, plots: PlotBoxes = NO_PLOTS): readonly T[] {
   if (facts === null || facts.boxes.length === 0) return rows;
   return rows.filter((row) => chestOwnerOf(facts.boxes, [row], [], facts.placed.has(`${row.x},${row.y},${row.z}`), plots) === null);
+}
+
+/** A storage container standing in the world. */
+export interface StorageBlock extends Position3 {
+  readonly blockName: string;
+}
+
+/**
+ * The storage containers (the game's family) standing in the box `min`..`max`, read from the world; `unloaded`: part of
+ * the box was not loaded, so there may be more.
+ */
+export async function storageBlocks(runtime: Pick<BotRuntime, "blocksIn" | "itemFamily">, min: Position3, max: Position3): Promise<{ readonly containers: readonly StorageBlock[]; readonly unloaded: boolean }> {
+  const [{ blocks }, family] = await Promise.all([runtime.blocksIn(min, max), runtime.itemFamily(STORAGE_FAMILY)]);
+  const storage = new Set(family);
+  const containers = [...blocks].filter(([, name]) => storage.has(name)).map(([key, blockName]) => {
+    const [x = 0, y = 0, z = 0] = key.split(",").map(Number);
+    return { x, y, z, blockName };
+  });
+  return { containers, unloaded: [...blocks.values()].includes(UNLOADED_CELL) };
 }
 
 /**

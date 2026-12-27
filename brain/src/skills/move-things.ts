@@ -2,15 +2,13 @@
 // trip carried is stored first, then the old chests give what the free slots take, and it walks home and stores that. The
 // haul note names what is carried from before each withdraw, so a cut trip loses no record of it. With every old chest read
 // and empty, the old land is given back (step 4) and the journal gets a `hauled` line and an `old_land_released` line.
-import { z } from "zod";
-import { containerContentSchema } from "#src/actions/use-container/contract.ts";
 import { placeText } from "#src/world/place-text.js";
 import { insideColumns } from "../../../src/world/plots.ts";
 import { sameDimension as inDimension } from "../land/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
-import { tellingTrades } from "../gathering/chest-stock.ts";
+import { seenContents, tellingTrades } from "../gathering/chest-stock.ts";
 import { carried } from "../gathering/stacks.ts";
 import { INVENTORY_SLOTS } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
@@ -26,9 +24,6 @@ const WHY = "Carry my things from my old house to my new home.";
 const NO_OLD_HOUSE = "you have no old house to empty: move_things is only for a house you moved out of";
 const POCKETS_FULL = "your pockets are full: store_items or drop_item first, then move_things again";
 const AGAIN = "then move_things again (what you carry from your old house is remembered)";
-
-/** What an inspect answers of a chest (`use_container`'s evidence). */
-const inspectSchema = z.object({ container: z.object({ contents: z.array(containerContentSchema) }) });
 
 type Counts = Map<string, number>;
 
@@ -210,12 +205,12 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
   if (taking.end !== undefined) return;
   // A gone chest is empty.
   if (opened.code === "CONTAINER_NOT_PRESENT") return;
-  const read = inspectSchema.safeParse(opened.result);
-  if (opened.status !== "succeeded" || !read.success) {
+  const contents = seenContents(opened);
+  if (opened.status !== "succeeded" || contents === null) {
     taking.problems.push(`could not open ${where}: ${opened.error ?? opened.status}`);
     return noteLeft(taking, knownHolding(chest));
   }
-  const holding = countsOf(read.data.container.contents);
+  const holding = countsOf(contents);
   const snapshot = await context.runtime.status();
   const before = snapshot.inventory;
   const takes = takesFor(snapshot, holding);

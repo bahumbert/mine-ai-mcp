@@ -9,7 +9,7 @@ import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./comb
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 import { untilHostStarts, type FirstContact } from "./first-contact.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
-import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
+import { UNLOADED_CELL, type BlockCell, type BlockKind } from "./runtime-blocks.ts";
 import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { foregroundState } from "./runtime-foreground.ts";
@@ -62,9 +62,6 @@ export interface CraftingNeeds extends CoreCraftingNeeds {
    */
   readonly carried?: readonly ItemCount[];
 }
-
-/** The name `view_blocks` gives a cell in a chunk that is not loaded (`src/actions/view-blocks/view-blocks.ts`). */
-const UNLOADED_CELL = "unloaded";
 
 /** What a brain needs from one bot. Implemented over MCP ({@link McpBotRuntime}) and by fakes in tests. */
 export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, SideCallsRuntime {

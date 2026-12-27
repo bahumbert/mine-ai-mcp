@@ -2,7 +2,7 @@
 // saw in its chests, and the work prompt's fact line with the village's open needs.
 import { sameDimension as sameDimensionName, sameDimensionSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
-import { STORAGE_FAMILY } from "../inventory-room.ts";
+import { storageBlocks } from "../chest-facts.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { BotRuntime, CarriedStack, ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -58,13 +58,9 @@ export async function seenStock(runtime: BotRuntime, note: WarehouseNote, dimens
 
 /** The containers standing in the warehouse's box, read from the world (the storage family), nearest the door first. */
 export async function warehouseChests(runtime: BotRuntime, note: WarehouseNote): Promise<Position[]> {
-  const [{ blocks }, family] = await Promise.all([runtime.blocksIn(note.min, note.max), runtime.itemFamily(STORAGE_FAMILY)]);
-  const storage = new Set(family);
+  const { containers } = await storageBlocks(runtime, note.min, note.max);
   const distance = (chest: Position) => (chest.x - note.door.x) ** 2 + (chest.z - note.door.z) ** 2;
-  return [...blocks].filter(([, name]) => storage.has(name)).map(([key]) => {
-    const [x = 0, y = 0, z = 0] = key.split(",").map(Number);
-    return { x, y, z };
-  }).sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z || a.y - b.y);
+  return containers.map(({ x, y, z }) => ({ x, y, z })).sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z || a.y - b.y);
 }
 
 /** After this bot opened the warehouse's chests: what they show it now is kept and told; `stored` is what it put in. */

@@ -1,5 +1,6 @@
 // The chests the brain knows hold what a fetch asks for: the read of them, the chests a loan lends, the stops a fetch makes and the chest it only notes.
 import { z } from "zod";
+import { containerContentSchema } from "#src/actions/use-container/contract.ts";
 import type { ActOutcome } from "../body.ts";
 import { chestStockSql, grantRow, grantSql, sameDimension } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
@@ -89,11 +90,16 @@ export const lentChestKeys = (loans: ReadonlyMap<string, ChestLoan>): ReadonlySe
  * capped at what the grant still allows (`grants`, read by {@link grantsLeft}); an item with no grant left is no row.
  */
 export function lentStock(loans: ReadonlyMap<string, ChestLoan>, items: readonly string[], near: Position, grants: ReadonlyMap<string, number>): HeldStock[] {
-  return [...loans].flatMap(([owner, loan]) => placesOf(loan).flatMap((place) => place.items.filter(({ item }) => items.includes(item)).flatMap(({ item, count }) => {
+  return [...loans].flatMap(([owner, loan]) => stockOfPlaces(owner, placesOf(loan), items, near, grants));
+}
+
+/** {@link lentStock} of one lender's chests `places`: those a yes named, or those found in a player's claim. */
+export function stockOfPlaces(owner: string, places: readonly Omit<ChestPlace, "observedAt">[], items: readonly string[], near: Position, grants: ReadonlyMap<string, number>): HeldStock[] {
+  return places.flatMap((place) => place.items.filter(({ item }) => items.includes(item)).flatMap(({ item, count }) => {
     const kept = Math.min(count, grants.get(grantKey(owner, item)) ?? 0);
     const distance = Math.hypot(place.x - near.x, place.z - near.z);
     return kept > 0 ? [{ x: place.x, y: place.y, z: place.z, blockName: place.blockName, item, count: kept, distance, owner }] : [];
-  })));
+  }));
 }
 
 /**
@@ -359,6 +365,14 @@ const given = ({ takes }: ChestStop, lost: (item: string) => number): readonly I
   takes.map(({ item, count }) => ({ item, count: Math.min(count, lost(item)) })).filter(({ count }) => count > 0);
 
 const countOf = (items: readonly ItemCount[], item: string): number => items.filter((entry) => entry.item === item).reduce((sum, { count }) => sum + count, 0);
+
+const contentsSchema = z.object({ container: z.object({ contents: z.array(containerContentSchema) }) });
+
+/** What a look into a chest says it holds, slot by slot; null for an answer that says nothing. */
+export function seenContents({ result }: ActOutcome): readonly ItemCount[] | null {
+  const answer = contentsSchema.safeParse(result);
+  return answer.success ? answer.data.container.contents : null;
+}
 
 const transfersSchema = z.object({ container: z.object({ transfers: z.array(z.object({ item: z.string(), transferred: z.number() })) }) });
 
