@@ -76,7 +76,8 @@ interface EntityParts {
 
 /**
  * Where the server's pickup goes: the bot's inventory, or with a container window open the slots that window shows, each
- * change told as that window's `set_slot` (contract check `window-pickup-answers`).
+ * change told as that window's `set_slot` (contract check `window-pickup-answers`). The off hand, which the window does
+ * not show, is told as the player window's slot **(unverified)**: no check measured it.
  */
 function pickupSlots(inventory: FakeInventory, windows: EntityParts["windows"]): PickupSlots {
   const open = windows().openPlayerSlots();

@@ -82,8 +82,10 @@ export interface ClickAnswerWatch {
   /** Stop listening (a settled watch has already). */
   stop(): void;
   /**
-   * Whether the server sent the hand (`set_cursor_item`: not what the click claimed) or the whole window (a click it
-   * found stale) since the watch began: then a click may not have moved what the client predicted.
+   * Whether the server, since the watch began, sent the hand (`set_cursor_item`: not what a click claimed) or a slot of the
+   * container itself (another player wrote it, or a click did not do to it what was claimed): then a click may not have
+   * moved what the client predicted. A pick-up writes only the player's slots, also when it makes a click stale
+   * (contract check `window-pickup-answers`).
    */
   corrected(): boolean;
 }
@@ -101,12 +103,12 @@ export function watchClickAnswer(bot: Bot, window: ContainerWindow, timing?: Cli
     corrected = true;
     window.selectedItem = loadItem(bot.registry).fromNotch(packet.contents);
   };
-  const onWindow = (packet: { windowId: number }) => void (corrected ||= packet.windowId === window.id);
+  const onSlot = (packet: { windowId: number; slot: number }) => void (corrected ||= packet.windowId === window.id && packet.slot < window.inventoryStart);
   bot._client.on("set_cursor_item", onCursor);
-  bot._client.on("window_items", onWindow);
+  bot._client.on("set_slot", onSlot);
   const stop = () => {
     bot._client.off("set_cursor_item", onCursor);
-    bot._client.off("window_items", onWindow);
+    bot._client.off("set_slot", onSlot);
   };
   return {
     stop,

@@ -47,10 +47,8 @@ async function arranged(t: TestContext, ticksPerSecond: number, { contents = [],
   const remaining = async () => (await openGrants(data, bot.username, GRANT_NOW)).map((row) => row.remaining);
   const inChest = () => container.contents.reduce((total, stack) => (stack.name === "cobblestone" ? total + stack.count : total), 0);
   /**
-   * The bot takes `count` cobblestone off the floor, into the empty slot 30, the window open: `collect`, the slot, the removal
-   * (contract check `item-pickup-after-delay`). `collector`: who the packet names. Stopgap: the open window hears its own
-   * slot as `window-other-player` measured it for `/item replace`; it waits for a contract check of a floor pick-up while a
-   * container window is open.
+   * The bot takes `count` cobblestone off the floor, into the empty slot 30, the window open: `collect`, the window's slot
+   * (contract check `window-pickup-answers`). `collector`: who the packet names. Written by hand, so it lands as the click does.
    */
   const floorPickUp = (count: number, collector = harness.bot.entity) => {
     const item = harness.entities.spawn({ name: "item", position: new Vec3(20, 64, 0), item: { name: "cobblestone", count }, pickupDelayTicks: 1_000_000 });
@@ -128,6 +126,50 @@ for (const { name, grant } of CHESTS) {
     assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
     assert.deepEqual(await remaining(), []);
   });
+
+  atEachRate(`a deposit of 3 ${name}, the server closing the window once every click landed: 3 are said put in`, async (t, ticksPerSecond) => {
+    const { harness, use, carried, atClick, inChest } = await arranged(t, ticksPerSecond, { grant });
+    // Take, three single items, then the put-back: the fifth click.
+    atClick(5, () => harness.server.answer(() => harness.windows.closeOpenWindow()));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(inChest(), 3);
+    assert.equal(carried("cobblestone"), 7);
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+  });
+
+  // The pick-up raises the state id, so the click in the air is stale: applied all the same, answered by the whole window.
+  atEachRate(`a deposit of 3 ${name} from a full bag while a pick-up fills another stack: 3 are said put in`, async (t, ticksPerSecond) => {
+    const { harness, bot, use, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { grant });
+    for (let slot = 9; slot <= 44; slot += 1) harness.windows.setPlayerSlot(slot, itemOf(bot.registry, slot === 9 || slot === 10 ? "cobblestone" : "dirt", slot === 9 ? 10 : slot === 10 ? 61 : 64));
+    atClick(1, () => harness.server.answer(() => harness.windows.setPlayerSlot(10, itemOf(bot.registry, "cobblestone", 64))));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(inChest(), 3);
+    assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+    assert.deepEqual(await remaining(), []);
+  });
+
+  // No answer in time, then the server runs again: the bag it resends after the close is the count, not the client's guess.
+  for (const { how, start, put } of [{ how: "takes the clicks", start: 5, put: 3 }, { how: "refuses them (the stack filled meanwhile)", start: 61, put: 0 }] as const) {
+    atEachRate(`a deposit of 3 ${name}, the server silent on its click then back and it ${how}: ${put} are said put in, confirmed`, async (t, ticksPerSecond) => {
+      const { harness, container, use, carried, atClick } = await arranged(t, ticksPerSecond, { contents: [cobble(start)], grant });
+      atClick(2, () => {
+        harness.server.stop();
+        if (put === 0) container.contents = [cobble(64), ...Array.from({ length: 26 }, (_, index) => ({ slot: index + 1, name: "dirt", count: 64 }))];
+      });
+      harness.server.onPacket("close_window", () => harness.server.resume());
+
+      const result = await use(DEPOSIT(3));
+
+      assert.equal(carried("cobblestone"), 10 - put);
+      assert.deepEqual(transfersOf(result), [["cobblestone", 3, put]]);
+      assert.doesNotMatch(errorOf(result) ?? "", /CONTAINER_COUNT_UNCONFIRMED/u);
+    });
+  }
 
   atEachRate(`a deposit of 3 ${name}, the server stopped with its second click in the air: the result says all that left the bag, unconfirmed`, async (t, ticksPerSecond) => {
     const { harness, use, carried, atClick, remaining } = await arranged(t, ticksPerSecond, { contents: [cobble(5)], grant });
@@ -242,6 +284,17 @@ for (const { name, grant } of CHESTS) {
     assert.deepEqual(await remaining(), []);
   });
 }
+
+atEachRate("a plain deposit of 100 from two stacks, the server closing the window once the second stack's click landed: 100 are said put in", async (t, ticksPerSecond) => {
+  const { harness, use, carried, atClick, inChest } = await arranged(t, ticksPerSecond, { carried: 100 });
+  atClick(4, () => harness.server.answer(() => harness.windows.closeOpenWindow()));
+
+  const result = await use(DEPOSIT(100));
+
+  assert.equal(inChest(), 100);
+  assert.equal(carried("cobblestone"), 0);
+  assert.deepEqual(transfersOf(result), [["cobblestone", 100, 100]]);
+});
 
 atEachRate("a plain deposit of 100 from two stacks: each stack counts its own items, 100 in all", async (t, ticksPerSecond) => {
   const { use, carried, inChest } = await arranged(t, ticksPerSecond, { carried: 100 });

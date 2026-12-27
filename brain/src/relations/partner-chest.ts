@@ -55,7 +55,12 @@ export interface UnansweredDeposit {
   /** What the runtime said had gone in; null when it gave no count. */
   readonly counted: readonly ItemCount[] | null;
   readonly before: Bag;
+  /** Looks at the chest since that failed by no cut. */
+  readonly looks: number;
 }
+
+/** The failed look at which an unanswered deposit is counted from my bag as it is: its chest may be gone for good. */
+const UNANSWERED_LOOKS = 3;
 
 /** What a deposit's or a later result says when the server's answer is missing (`src/actions/use-container/contract.ts`). */
 const COUNT_UNCONFIRMED = "[CONTAINER_COUNT_UNCONFIRMED]";
@@ -118,26 +123,28 @@ function tellLeft(chest: ChestOfPartner, at: Position, left: readonly ItemCount[
 /**
  * Counts the trade's unanswered deposit, once my bag can be read back: opening that chest again makes the server send it.
  * Per item no more than the runtime guessed (what I ate since is no payment) and no more than left the bag (it may all
- * still be there). What went in is credited and told to the partner; none waiting gives nothing. Null while the server
- * still gives no answer: nothing is counted, and nothing may be given before, or it could be paid twice.
+ * still be there). What went in is credited and told to the partner; none waiting gives nothing. While the chest does not
+ * answer, returns how the give ends instead (cut, so no try is counted): nothing is counted, and nothing may be given
+ * before, or it could be paid twice. A look a cut did not spoil fails at most `UNANSWERED_LOOKS` times.
  */
-export async function countUnanswered(context: SkillContext, partner: string, chest: ChestOfPartner, credit: TakenCredit | undefined): Promise<readonly ItemCount[] | null> {
+export async function countUnanswered(context: SkillContext, partner: string, chest: ChestOfPartner, credit: TakenCredit | undefined): Promise<readonly ItemCount[] | SkillResult> {
   const deposit = chest.unanswered.get();
   if (deposit === undefined) return [];
-  const { at, items, counted, before } = deposit;
+  const { at, items, counted, before, looks } = deposit;
   // No stop cuts it: as with a toss on its way, this is what keeps the items from being given twice.
   const seen = await context.body.act("use_container", { operation: "inspect", ...at }, `See what my deposit in ${partner}'s chest did.`);
-  if (!answered(seen)) return null;
+  const cut = bodyTaken(seen);
+  if (!answered(seen) && (cut || looks + 1 < UNANSWERED_LOOKS)) {
+    if (!cut) chest.unanswered.set({ ...deposit, looks: looks + 1 });
+    return { status: "failed", detail: `what my deposit in ${partner}'s chest did is not known yet, nothing counted: ${seen.error ?? "the look at it was cut"}`, reason: "body_taken" };
+  }
   const { inventory } = await context.runtime.status();
-  const went = wentIn(items, counted, before, inventory).map(({ item, count }) => ({ item, count: Math.min(count, carriedOf(before, item) - carriedOf(inventory, item)) })).filter(({ count }) => count > 0);
+  const left = (item: string): number => carriedOf(before, item) - carriedOf(inventory, item);
+  const went = wentIn(items, counted, before, inventory).map(({ item, count }) => ({ item, count: Math.min(count, left(item)) })).filter(({ count }) => count > 0);
   tellLeft(chest, at, went, credit);
   chest.unanswered.set(undefined);
   return went;
 }
-
-/** A give that waits for the server's answer about an earlier deposit: cut, so no try is counted. */
-export const stillUnanswered = (partner: string): SkillResult =>
-  ({ status: "failed", detail: `the server has not answered my deposit in ${partner}'s chest, so what went in is not known yet: nothing counted`, reason: "body_taken" });
 
 /**
  * Puts my side into the chest a partner out of sight names; null when it names none. The way there ends once the partner is
@@ -158,9 +165,9 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   // Counted even when the step was stopped after the deposit: the items are in their chest.
   let left: readonly ItemCount[];
   if (outcome.error?.includes(COUNT_UNCONFIRMED) === true) {
-    chest.unanswered.set({ at, items, counted: transfersOf(outcome), before: before.inventory });
+    chest.unanswered.set({ at, items, counted: transfersOf(outcome), before: before.inventory, looks: 0 });
     const counted = await countUnanswered(context, partner, chest, credit);
-    if (counted === null) return stillUnanswered(partner);
+    if ("status" in counted) return counted;
     left = counted;
   } else {
     left = wentIn(items, transfersOf(outcome), before.inventory, (await context.runtime.status()).inventory);

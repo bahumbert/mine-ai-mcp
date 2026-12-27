@@ -76,7 +76,7 @@ class VariantTransfer {
   private clicksSent = 0;
   /** Items the clicks written so far put on a destination, as the client predicted each. */
   private placed = 0;
-  /** Whether the server took every click of the current stack as sent: its answer came, the window stayed, nothing was corrected. */
+  /** Whether the server took the current stack's clicks as sent: its answer came, the window stayed, nothing was corrected. */
   private tookAsSent = false;
   private readonly sourceStart: number;
   private readonly sourceEnd: number;
@@ -164,7 +164,8 @@ class VariantTransfer {
       this.operation === "deposit"
         ? await this.putFromSource(source, key, wanted)
         : await this.clickStack(source, key, wanted).then(() => this.countIn(this.destStart, this.destEnd, key) - destBefore);
-    if (moved <= 0) {
+    // With the window gone nothing is judged here: `run` stops on it, and the count is read once the inventory is resent.
+    if (moved <= 0 && this.bot.currentWindow === this.window) {
       throw new Error(`The server took none of the ${source.name} taken from slot ${source.slot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
     }
     return moved;
@@ -172,9 +173,9 @@ class VariantTransfer {
 
   /**
    * Deposit up to `wanted` of one source stack and count what it put in, telling `onPut` however the stack ended. When the
-   * server took the clicks as sent, that is what they placed: no pick-up reaches the hand and no other player changes what a
-   * click took from it. Else (a refused or corrected click, a closed window, no answer) it is what left the bag: read now
-   * when the stack finished, and for one that failed (its item's last) once the window is done with.
+   * server took the clicks as sent, that is what they placed: no pick-up reaches the hand or the chest slots they act on. Else
+   * (a refused or corrected click, a closed window, no answer) it is what left the bag: read now when the stack finished with
+   * the window open, else (it is its item's last) once the window is done with and the inventory resent.
    */
   private async putFromSource(source: WindowStack, key: string, wanted: number): Promise<number> {
     using tally = tallyPuts(this.bot, source.name);
@@ -186,7 +187,7 @@ class VariantTransfer {
       await this.clickStack(source, key, wanted);
       finished = true;
     } finally {
-      const known = this.tookAsSent ? this.placed - placedBefore : finished ? tally.moved() : null;
+      const known = this.tookAsSent ? this.placed - placedBefore : finished && this.bot.currentWindow === this.window ? tally.moved() : null;
       if (known !== null) count = () => known;
       this.options.onPut?.({ itemName: source.name, count });
     }

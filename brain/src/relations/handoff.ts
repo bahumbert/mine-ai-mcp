@@ -15,7 +15,7 @@ import { armTimeout } from "../wall-timers.ts";
 import { RETAKE_AFTER_MS } from "./gives.ts";
 import { carriedOf, heldTotal, holdsBack, sideText } from "./items.ts";
 import { fetchFromOwnChests } from "./own-chest-fetch.ts";
-import { type ChestOfPartner, type ChestResult, countUnanswered, fetchKey, fetchLeft, leaveInChest, stillUnanswered } from "./partner-chest.ts";
+import { type ChestOfPartner, type ChestResult, countUnanswered, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
 
 /** How far around itself a collect looks for the partner's items. */
@@ -327,7 +327,7 @@ const unlessStopped = (context: SkillContext, result: HandoffResult): HandoffRes
  */
 async function dueNow(context: SkillContext, partner: string, items: readonly ItemCount[], witness: PartnerWitness | undefined, credit: TakenCredit | undefined): Promise<ItemCount[] | HandoffResult> {
   const earlier = witness?.chest === undefined ? [] : await countUnanswered(context, partner, witness.chest, credit);
-  if (earlier === null) return stillUnanswered(partner);
+  if ("status" in earlier) return earlier;
   const due = less(items, ({ item }) => earlier.find((entry) => entry.item === item)?.count ?? 0);
   if (due.length === 0) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest (the server confirms it now)` };
   const left = claimShown(due, witness, credit);

@@ -48,6 +48,8 @@ export interface WindowClose {
   readonly heldAtClose: string | null;
   /** False when the server's answer is missing: the inventory may not show what the bot got. */
   readonly synced: boolean;
+  /** The client's own counts stand all the same: a click went unanswered and so did the reread asked after it. */
+  readonly predicted: boolean;
 }
 
 export class OpenedContainer implements Disposable {
@@ -104,17 +106,19 @@ export class OpenedContainer implements Disposable {
   /**
    * Make the inventory readable after the window, before anything counts it: a window the server closed, or one with a
    * stack left in hand (closed here), has its player slots resent by the server. An open window with an empty hand, or
-   * one whose click went unanswered, is left as it is, with no wait. One close is waited for once.
+   * one whose click went unanswered, is left as it is, with no wait; `rereadUnanswered` (a deposit's count) closes the
+   * latter and asks for the slots too. One close is waited for once.
    */
-  syncAfterClose(): Promise<WindowClose> {
+  syncAfterClose({ rereadUnanswered = false } = {}): Promise<WindowClose> {
     if (this.closing !== null) return this.closing;
     const closedByServer = !this.isCurrent();
     const heldAtClose = this.window.selectedItem?.name ?? null;
-    if (!closedByServer && (this.unanswered || heldAtClose === null)) {
-      return Promise.resolve({ closedByServer, heldAtClose, synced: !this.unanswered });
+    if (!closedByServer && (this.unanswered ? !rereadUnanswered : heldAtClose === null)) {
+      return Promise.resolve({ closedByServer, heldAtClose, synced: !this.unanswered, predicted: false });
     }
+    const unansweredHere = !closedByServer && this.unanswered;
     if (!closedByServer) this.window.close();
-    this.closing = resyncInventory(this.bot, this.timing).then((synced) => ({ closedByServer, heldAtClose, synced }));
+    this.closing = resyncInventory(this.bot, this.timing).then((synced) => ({ closedByServer, heldAtClose, synced, predicted: unansweredHere && !synced }));
     return this.closing;
   }
 

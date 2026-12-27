@@ -91,10 +91,10 @@ function overGrantSentences(counts: AttemptCounts, grant: AttemptGrant, over: re
  * count and keep it in `counts`.
  */
 export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: AttemptEnd): Promise<void> {
-  const closing = await end.container.syncAfterClose();
+  const closing = await end.container.syncAfterClose({ rereadUnanswered: end.puts !== null });
   const open = end.container.isCurrent();
-  // A window still open holds the client's own count; a closed one not resent holds none.
-  const unknown = !closing.synced && !open;
+  // A window still open, or closed only to reread after a silent click, holds the client's own count; another closed one not resent holds none.
+  const unknown = !closing.synced && !open && !closing.predicted;
   const moved = unknown
     ? new Map<string, number>()
     : end.puts

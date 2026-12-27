@@ -276,6 +276,25 @@ for (const [really, deposits] of [[8, 0], [0, 1]] as const) {
   });
 }
 
+// Chest broken or claimed since: the give must not wait for it for good.
+test("an unanswered deposit whose chest cannot be looked into is counted from my bag at the third look, and the rest is given by hand", async () => {
+  const { finn, run } = await walkedOff([chestAt(60)]);
+  finn.runtime.failNext.use_container = { ...UNANSWERED, effect: () => finn.runtime.addItem("bread", -8) };
+  finn.runtime.failures.use_container = "[CONTAINER_NOT_PRESENT] The loaded target block is air";
+
+  const first = await run();
+  assert.deepEqual([first.outcome, first.cut], ["dropped", true], first.detail);
+  assert.match(first.detail, /CONTAINER_NOT_PRESENT/u);
+  finn.runtime.addItem("bread", 8); // none had gone in: the server's bag shows them again
+  finn.setPartner({ x: 2, y: 64, z: 0 });
+  const second = await run();
+  assert.deepEqual([second.outcome, second.cut], ["dropped", true], second.detail);
+  assert.equal(finn.calls("drop_item").length, 0, "nothing given before the third look");
+  await run();
+
+  assert.equal(finn.calls("drop_item").length, 1);
+});
+
 // A put can pass the grant (the chest's slot emptied under a click): my side is what I owe, and no more is told or counted.
 test("a deposit that put more than my side tells the partner of my side only", async () => {
   const { finn, ayla, run } = await walkedOff([chestAt(60)]);
