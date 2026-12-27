@@ -614,6 +614,15 @@ test("a missing weapon by day is said before the home, its door and its sign, an
   for (const [name, f, order] of rows) assert.deepEqual(said(f), order, name);
 });
 
+// What the code does now, no spec decides it: `old_home` is a home kind, so its words join the small home's line and take none of the two other slots.
+test("a small home with no door and things left in the old house: one house line carries the door's words and the old house's, and the weapon and tools lines keep both other slots (the join of main's one house line and the collaboration track's old_home need)", () => {
+  const moved: CaringFacts = { ...facts(), ownHome: true, smallHome: DOOR_NEEDED, oldLandLeft: true, oldThings: [IRON, COBBLE] };
+  assert.deepEqual(said(moved), ["weapon", "home_door", "bed", "old_home", "tools"]);
+  const text = (kind: string) => need(moved, kind)[0]!.text;
+  const house = `${text("home_door")}; ${text("bed")}; ${oldHomeText("64 cobblestone, 12 iron_ingot")}`;
+  assert.deepEqual(caringHints(caringNeeds(moved, 1)).map((hint) => hint.text), [text("weapon"), house, text("tools")]);
+});
+
 test("the weapon's new place takes no need's slot: what else was said still is, and at a low caring weight the home is not said without it", () => {
   const armour = { ...snapshotWith([]), food: 12, gearBetter: [{ item: "iron_chestplate", slot: "torso" as const, sourceSlot: null }] };
   assert.deepEqual(said(facts(armour)), ["armour_unworn", "weapon", "home", "bed"], "armour stays over the weapon, whose second slot was the weapon's before the hunger's too");

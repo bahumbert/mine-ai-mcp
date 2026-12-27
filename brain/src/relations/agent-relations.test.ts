@@ -619,6 +619,15 @@ mockedTest("an answer to an offer leaves the not-obeying line out and keeps the 
   assert.match(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, MOOD_LINE, "the line is back once no offer is shown");
 });
 
+// What the code does now, no spec decides it: `chatFields` reads the roll for the send-back note, whatever `answering` left out of the block.
+mockedTest("with a village offer or vote shown and the roll saying no, the block has no not-obeying line, and the order refusal note and the refuses mark are set all the same (the join of main's orderRefusal send-back and the collaboration track's answering call)", (timers) => {
+  const h = relationsRating(timers, -15, [0.99]);
+  const shown = h.relations.chatFields("Bruno", [], around({ Bruno: 2 }), undefined, true);
+  assert.doesNotMatch(shown.relations?.block ?? "", /don't feel like|say no in your own words/u);
+  assert.equal(shown.orderRefusal, `you do not follow Bruno's orders now, so "act" and "later" would start nothing: say so in your own way, or offer something else, with "route" "talk"`);
+  assert.equal(shown.relations?.refuses, true);
+});
+
 mockedTest("a turned-down roll marks the chat input and says what to answer; a yes or a listed name marks nothing", (timers) => {
   const no = relationsRating(timers, -15, [0.99]).relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
   assert.equal(no.refuses, true);

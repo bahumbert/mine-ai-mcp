@@ -526,6 +526,20 @@ test("a full warehouse chest is followed by the carried chest placed at a templa
   assert.match(detailOf(result), /; placed it there/u);
 });
 
+// What the code does now, no spec decides it: `placeShared` takes the first template spot, with no look at the room's last bed pair or at the hour.
+for (const [when, clock] of [["by day", undefined], ["at night", NIGHT]] as const) {
+  test(`${when}, a chest for the warehouse whose room has one bed pair left goes on that pair, the first template spot, though a cell beside the door would spare it (the join of main's last bed pair and night rules and the collaboration track's warehouse chest)`, async () => {
+    const bot = shared([COBBLE(64), CHEST_STACK], []);
+    if (clock !== undefined) bot.runtime.snapshot = { ...bot.runtime.snapshot, clock };
+    // The room of the home cases (`lastBedPairLeft`), 17 blocks south: the warehouse is the same house at door (0, 64, 17).
+    bot.runtime.world.set("-1,64,14", "crafting_table");
+    for (const x of [-1, 0, 1]) bot.runtime.world.set(`${x},64,15`, "stone");
+    const result = await storeShared(bot, [{ item: "cobblestone" }]);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.deepEqual(calls(bot.runtime, "place_block"), [{ block_name: "chest", x: 1, y: 64, z: 14 }]);
+  });
+}
+
 test("full chests with no chest carried, and no chest at all, say what to get; a refusal is reported", async () => {
   const full = shared([COBBLE(64)]);
   failInTurn(full.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);

@@ -168,6 +168,40 @@ for (const row of REFUSED_STARTS) {
   });
 }
 
+/** What a house built "as" is, by the step's word: where its door goes in the pair's village, the plot asked for it, the noun of its refusals, its journal event. */
+const BUILT_AS = [
+  { as: "warehouse", door: "x=0 y=64 z=17", z: 17, plot: { kind: "warehouse" }, noun: "village warehouse", event: "warehouse_built" },
+  { as: "free", door: "x=0 y=64 z=21", z: 21, plot: { kind: "home", small: true }, noun: "free house", event: "free_built" },
+] as const;
+
+// What the code does now, no spec decides it: no start check of a build "as" reads the starter mark, so a small home is built "as" like any house that fits.
+for (const row of BUILT_AS) {
+  test(`a small home template built as "${row.as}" is accepted: built of the carried dirt with no door and told to fetch one, on a ${row.plot.kind} plot${row.as === "free" ? " asked small" : ""}, kept with the starter mark as the ${row.as} house, never a home (the join of main's small home and the collaboration track's build "as")`, async () => {
+    const { ayla } = pair();
+    const { context, places, homes } = builder(ayla);
+    ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
+    const result = await runStep(stepSchema.parse({ skill: "build", template: "small-home-europe", as: row.as }), context);
+    assert.equal(detail(result), `built a small europe home, door at ${row.door} facing north; it has no door yet: fetch a door, then build again at ${row.door}`);
+    assert.deepEqual(ayla.runtime.plotRequests.map(({ kind, small }) => ({ kind, ...(small !== undefined && { small }) })), [row.plot]);
+    assert.deepEqual(places.map((place) => [place.house?.starter, place.house?.as]), [[true, row.as]]);
+    assert.deepEqual([homes.length, ayla.built.map((event) => event.event)], [0, [row.event]]);
+  });
+}
+
+// What the code does now, no spec decides it: the first cut keeps the step's `ignore_claims` in the step it names (`again`), and `unfinishedRefusal` names the step from the record alone.
+for (const row of BUILT_AS) {
+  test(`a ${row.noun} started with ignore_claims and cut: the cut names its step with "ignore_claims":true, and the refusal of a second one names the step that finishes it without (the join of main's ignore_claims on a first step and the collaboration track's resume of a house built "as")`, async () => {
+    const { ayla } = pair();
+    const { context } = builder(ayla);
+    ayla.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+    const step = `{"skill":"build","template":"medieval-small","x":0,"y":64,"z":${row.z},"as":"${row.as}"`;
+    const cut = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", as: row.as, ignore_claims: true }), context);
+    assert.ok(detail(cut).includes(`; ${step},"ignore_claims":true} resumes it; `), detail(cut));
+    const second = await runStep(stepSchema.parse({ skill: "build", structure: "house", template: "rustic-small", as: row.as }), context);
+    assert.equal(detail(second), `your ${row.noun} is unfinished: ${step}} finishes it, or abandon_house gives it up`);
+  });
+}
+
 test("a template too large for the 13 plot is refused before any dig, naming the templates that fit, and leaves the job free", async () => {
   const { world, ayla } = pair();
   const { context } = builder(ayla);
@@ -464,6 +498,18 @@ test("a warehouse named beside \"your home\", the room line's words, touches the
   const [plot] = warehousePlotsOf(ayla);
   const home = plotBox("home", AYLA_DOOR);
   assert.ok(sharedSide(plot!, home) >= 4 && plot!.min.z > home.max.z, `south of its own home: ${JSON.stringify(plot!.min)}`);
+});
+
+// What the code does now, no spec decides it: `readWish` reads a place in a `beside` only by its " of your ", which the room line never puts before a member's plot.
+test("a warehouse \"beside\" the room line's words for a member's plot, south of \"Theo\"'s home, is refused as no plot of this land and nothing is reserved, where \"south of your home\" is read as that side of its own home and built (the join of main's side wish in beside and the collaboration track's member plots in the room line)", async () => {
+  const member = pair().ayla;
+  const refused = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse", beside: `south of "Theo"'s home` }), builder(member).context);
+  assert.match(detail(refused), /^you have no "south of "Theo"'s home" on this land, only home, "Theo"'s home; room for a warehouse: /u);
+  assert.deepEqual([refused.status, warehousePlotsOf(member), buildCalls(member)], ["failed", [], 0]);
+  const own = pair().ayla;
+  const built = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse", beside: "south of your home" }), builder(own).context);
+  assert.equal(built.status, "done", detail(built));
+  assert.deepEqual(warehousePlotsOf(own).map((plot) => plot.plot?.centre), [{ x: 0, y: 64, z: 17 }]);
 });
 
 /** A far-off home of a member's: Ayla's one plot near the land is its own home, so a side has one plot to take. */

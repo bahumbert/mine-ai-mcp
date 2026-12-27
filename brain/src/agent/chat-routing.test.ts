@@ -2092,6 +2092,24 @@ for (const { question, line, reply, arrange } of QUESTIONS) {
   }));
 }
 
+// What the code does now, no spec decides it: each village question clears the closed-talk entry before its line is heard, so none of them is a last word, however many follow.
+test("a second need whispered right after the goodbye that closed the first need's talk is heard and answered too: a third chat call, a third talk opened, its errand taken (the join of main's one line per closed talk and the collaboration track's village questions)", onClock(async (clock) => {
+  const { board } = needBoard();
+  const bot = helperAgent(board);
+  bot.chat.reply(GOODBYE, helpReply("no", { close: true }), helpReply("yes"));
+  await handled(clock, bot, goodbyeLine);
+  await clock.advance(5_000);
+  post(board, "wood");
+  await handled(clock, bot, theoWhisper("Ayla, could you fetch me some spruce logs?"));
+  await clock.advance(5_000);
+  assert.deepEqual([bot.runtime.said, bot.agent["talks"]?.isMember("Theo")], [["Bye Theo.", "Alright."], false], "her no, a goodbye again, ends the talk the first need opened");
+  post(board, "ore", ["Ayla"], { activity: "mining", items: [{ item: "coal", count: 8 }] });
+  await handled(clock, bot, theoWhisper("Ayla, and some coal?"));
+  assert.equal(bot.chat.requests.length, 3, bot.logs.join("\n"));
+  assert.equal(bot.events.filter((event) => event.kind === "conversation" && event.event === "opened").length, 3);
+  assert.deepEqual(onStack(bot.stack), ["ore"]);
+}));
+
 // The roll also decides a "lend" and a "help" answer (plan 2026-12-26-collab-share-and-lend Task 4). A roll of 0.999 turns
 // Theo's requests down: at a score of 0 the chance to take them is 0.7.
 const ROLLED_NO = { obeyRandom: () => 0.999 };

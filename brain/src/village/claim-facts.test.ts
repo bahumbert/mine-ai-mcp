@@ -84,6 +84,17 @@ test("a real house on the village land ends the offer of free houses; a temporar
   assert.deepEqual(await offered(second), [], "an own house that is not the home counts too");
 });
 
+// What the code does now, no spec decides it: a house is real or temporary by its blocks against its template's, and the starter mark is not read.
+test("a small home of its own on the village land ends the offer of free houses when its walls are its template's oak planks, and does not when they are of dirt (the join of main's small home and the collaboration track's isTemporaryHouse)", async () => {
+  const areas = [...villageRows(), ownRow(OWN_DOOR)];
+  const smallHome = (wall: string) => {
+    const home = homeAt(OWN_DOOR, { wall });
+    return { ...home, house: { ...home.house, template: "small-home-europe", starter: true } };
+  };
+  assert.deepEqual(await offered(memoryOf({ areas, home: smallHome("oak_planks") })), []);
+  assert.deepEqual(await offered(memoryOf({ areas, home: smallHome("dirt") })), [FREE_DOOR]);
+});
+
 test("a real house with no home plot is on the village land when its plot's ground meets a village plot, as for a sign that names the bot", async () => {
   // Claimed where the store refused its home plot: the home stands, with no row of its own.
   assert.deepEqual(await offered(memoryOf({ home: homeAt(OWN_DOOR) })), []);

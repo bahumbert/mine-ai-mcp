@@ -126,15 +126,29 @@ test("a house whose sign Theo placed for Ayla gives Theo the offer, read from th
   assert.deepEqual(offer, { owner: "Ayla", lacked: BREAD });
 });
 
-/** One goal call of a bot that lacks bread, its chest board and claims read from `data` (no claim read before the call). */
-function goalCall(data: SqlBotData, persona: Persona, chests: ChestAsks | null) {
+/** One goal call of a bot that lacks bread (or `lacking`), its chest board and claims read from `data` (no claim read before the call). */
+function goalCall(data: SqlBotData, persona: Persona, chests: ChestAsks | null, lacking: readonly string[] = BREAD) {
   const runtime = runtimeOver(data);
   const log = () => {};
   const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: others(), log };
   const memory = new AgentMemory(options, new Body(runtime, log, INSTANT_TYPING));
-  const source = { memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username, chests, lacking: () => BREAD };
+  const source = { memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username, chests, lacking: () => lacking };
   return prepareGoalInput(source, new FakeRuntime().snapshot, persona, () => 0.5);
 }
+
+// What the code does now, no spec decides it: the offer is made of the needs list and of what a standing house lacks, and with no home standing the house gives nothing.
+test("a bot with no home beside another's house gets no chest offer while its needs list is empty, and with bread on the list the offer names bread alone, no part of a house (the join of main's house materials and the collaboration track's chest offer)", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  claimOn(data, "Ayla", { min: { x: 1, y: 63, z: -1 }, max: { x: 3, y: 66, z: 1 } }, { x: 2, y: 64, z: 0 });
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  board.join("Ayla");
+  board.join("Theo");
+  const chests = new ChestAsks({ self: "Theo", board, runtime: runtimeOver(data), grantMinutes: 10, now: () => NOW, isOnline: () => true, score: async () => {}, log: () => {} });
+  const theo = testPersona({ id: "Theo", username: "Theo", displayName: "Theo" });
+  const lacked = async (lacking?: readonly string[]) => (await goalCall(data, theo, chests, lacking)).opportunities.flatMap((hint) => (hint.text.startsWith("you lack") ? [hint.text.slice(0, hint.text.indexOf(":"))] : []));
+  assert.deepEqual(await lacked([]), []);
+  assert.deepEqual(await lacked(), ["you lack bread"]);
+});
 
 test("the goal call carries the offer of a house read from the database; a persona without ask_chest or get_items, or no chest relation, gets none",async (t: TestContext) => {
   const data = temporaryBotData({ botId: "Tester", closeAfter: t });

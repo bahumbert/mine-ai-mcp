@@ -185,6 +185,16 @@ test("after a restart the newer of two notes counts: of one door for a house, of
   assert.deepEqual(recalledPlaces({ ...field, detail: "south" }, field), [{ ...field, detail: "south" }]);
 });
 
+// What the code does now, no spec decides it: every house's note is told by its door, but only a house of the bot's own is kept past the newest places.
+test("two free houses of one name at two doors are two places after a restart, and once newer places fill the limit both are dropped where a house of its own stays (the join of main's own houses kept past the place limit and the collaboration track's free houses)", () => {
+  const free = (x: number): KnownPlace => ({ name: "the small medieval house you built, free for a newcomer", detail: "built", house: { ...HOME.house, door: { x, y: 64, z: 2 }, dimension: "overworld", as: "free", owner: "Dirk" } });
+  const [first, second, own] = [free(0), free(40), houseNote({ x: 80, y: 64, z: 2 })];
+  assert.deepEqual(recalledPlaces(second, first), [first, second]);
+  // The house of its own and 7 fields are the 8 places kept: both free houses are older than all of them.
+  const fields = Array.from({ length: LIMITS.places - 1 }, (_, index): KnownPlace => ({ name: `field ${index}`, detail: "" }));
+  assert.deepEqual(recalledPlaces(...fields.toReversed(), own, second, first), [own, ...fields]);
+});
+
 test("house claim metadata accepts absent or one-character owner/dimension and skips empty strings", () => {
   for (const field of ["owner", "dimension"]) for (const value of [undefined, "A", ""]) for (const kind of ["place", "unfinished_house"] as const) {
     const fields = value === undefined ? {} : { [field]: value };

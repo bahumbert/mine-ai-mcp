@@ -11,7 +11,8 @@ import { ConversationBudget } from "../conversation/controller.ts";
 import { memoryNote, recall } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { TradeBoard } from "../relations/board.ts";
-import { newRelation } from "../relations/record.ts";
+import { newRelation, withTrade } from "../relations/record.ts";
+import { agreeTrade } from "../relations/trade.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
@@ -287,6 +288,35 @@ for (const feels of [-40, 0]) {
     assert.doesNotMatch(prompt(dirk, 1), /You don't feel like doing what Ayla asks/u);
   });
 }
+
+// What the code does now, no spec decides it: a turned-down yes is handed to `village.talk.speaking` with empty words, and an empty line was told to nobody.
+test("a yes to an order the roll turned down that also proposes living together is left unsaid and proposes nothing: no line sent, no offer on the board, no village event (the join of main's turned-down yes left unsaid and the collaboration track's proposal made when its line is said)", async (t) => {
+  const { board, dirk } = await pair(t, 70, { options: { obeyRandom: () => 1 } });
+  const yes = { spoken_to: ["Dirk"], say: "Sure, and shall we live side by side?", route: "act", request: "chop some oak logs", starts_now: true, village: { action: "propose", mover: "me" } };
+  dirk.chat.reply(yes, yes);
+  dirk.runtime.inbox.push(say("Ayla", "Dirk, chop some oak logs for me"));
+  await until(() => dirk.logs.some((line) => line.startsWith("not taken: Ayla rated 70")));
+  const row = heardEvent(dirk, "Dirk, chop some oak logs for me");
+  assert.deepEqual([dirk.chat.requests.length, row?.unspoken, row?.say], [2, true, ""], "sent back once, then left unsaid");
+  assert.deepEqual([dirk.runtime.said, board.offerBetween("Dirk", "Ayla"), villageEvents(dirk)], [[], null, []]);
+});
+
+// What the code does now, no spec decides it: an overtaken line returns before `village.talk.speaking`, so the move it proposed is never offered.
+test("a plain reply to a bot that proposes living together, overtaken by a hand-over with that bot, is not said and proposes nothing: no line sent, no offer on the board, no village event (the join of main's line overtaken by a hand-over and the collaboration track's proposal made when its line is said)", async (t) => {
+  const { board, ayla } = await pair(t, 70);
+  const relations = ayla.agent["relations"]!;
+  await relations.book.update("Dirk", (relation) => withTrade(relation, agreeTrade(null, { self: "Ayla", partner: "Dirk", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "them", now: relation.lastDealt })));
+  const release = ayla.chat.hold();
+  ayla.chat.reply({ spoken_to: ["Ayla"], say: "Shall we live side by side?", route: "talk", request: "", village: { action: "propose", mover: "me" } });
+  ayla.runtime.inbox.push(say("Dirk", "Ayla, where are you?"));
+  await until(() => ayla.chat.requests.length === 1);
+  // Dirk paid meanwhile, as a tick of the trade controller would note it.
+  await relations.book.update("Dirk", (relation) => ({ ...relation, trades: relation.trades.map((trade) => ({ ...trade, receivedAt: 5 })) }));
+  release();
+  await until(() => heardEvent(ayla, "Ayla, where are you?") !== undefined);
+  assert.equal(heardEvent(ayla, "Ayla, where are you?")?.overtaken, true);
+  assert.deepEqual([ayla.runtime.said, board.offerBetween("Ayla", "Dirk"), villageEvents(ayla)], [[], null, []]);
+});
 
 // A yes the code refuses (plan 2026-12-23-collab-s1-move-in Task 5d): Dirk has no signed home, so it cannot host Ayla.
 test("a yes said twice to an offer the code refuses is never said, and the offer ends refused", async (t) => {
