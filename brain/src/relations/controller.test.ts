@@ -9,9 +9,10 @@ import { RelationBook } from "./book.ts";
 import { type BoardPeer, TradeBoard } from "./board.ts";
 import { TradeController } from "./controller.ts";
 import type { Handoff } from "./handoff.ts";
+import { HandoffRunner } from "./handoff-run.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
 import { agreeTrade, cancelTrade, newestTrade, proposeTrade, sameDealTerms } from "./trade.ts";
-import type { Body } from "../body.ts";
+import { Body } from "../body.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import type { ItemCount, RelationEvent, Trade, TradeEvent, TradeSettings } from "./types.ts";
 
@@ -53,12 +54,13 @@ function harness(over: { settings?: Partial<TradeSettings>; board?: TradeBoard; 
   return { c, book, handoffs, awaits, events, logs, chat, state };
 }
 
-const snapshot = (over: { inventory?: BotSnapshot["inventory"]; theo?: Position | null | "absent"; position?: Position } = {}): BotSnapshot => ({
+const snapshot = (over: { inventory?: BotSnapshot["inventory"]; theo?: Position | null | "absent"; position?: Position; dropped?: BotSnapshot["droppedItems"] } = {}): BotSnapshot => ({
   ...new FakeRuntime().snapshot,
   position: over.position ?? { x: 0, y: 64, z: 0 },
   inventory: over.inventory ?? [{ name: "bread", count: 10 }, { name: "oak_log", count: 10 }],
   // The other speakers of the tests stand next to the bot, so the reach check passes.
   players: over.theo === "absent" ? [] : [{ username: "Theo", position: over.theo === undefined ? { x: 2, y: 64, z: 0 } : over.theo }, ...["Bruno", "Ayla2", "Zed"].map((username) => ({ username, position: { x: 2, y: 64, z: 0 } }))],
+  ...(over.dropped !== undefined && { droppedItems: over.dropped }),
 });
 
 const decision = (over: Partial<TradeDecision> = {}): TradeDecision => ({ action: "accept", give: bread(5), get: ingots(5), first: "me", ...over });
@@ -1138,6 +1140,47 @@ async function collectEndsWithBag(h: Harness, iron: number, yields: ReadonlySet<
   h.state.now += 1_000;
   await h.c.tick(away(bagWith(iron)), yields, signal);
 }
+
+test("a partner's line starts no collect while none of their goods lie within reach; once they lie, one collect takes them and no second runs", async () => {
+  const h = harness();
+  await h.c.onDecision(decision({ first: "them", get: ingots(5) }), "Theo", away());
+  await h.c.tick(away(), new Set(), signal);
+  h.c.heardLine("Theo", h.state.now, 2);
+  h.state.now += 6_000;
+  await h.c.tick(snapshot({ dropped: [] }), new Set(), signal);
+  assert.deepEqual(kinds(h), [], "5 s after the line, nothing lies: no collect");
+  h.state.now += 1_000;
+  await h.c.tick(snapshot({ dropped: [{ name: "iron_ingot", count: 5, distance: 2 }] }), new Set(), signal);
+  h.state.now += 1_000;
+  await h.c.tick(snapshot({ dropped: [{ name: "iron_ingot", count: 5, distance: 2 }] }), new Set(), signal);
+  assert.deepEqual(kinds(h), ["collect"], "the goods lie: one collect, and none while it runs");
+});
+
+test("a collect queued for goods the partner paid since is ended done with nothing picked up: no pick-up is asked", async () => {
+  const h = harness();
+  await collecting(h);
+  await h.c.tick(withIron(snapshot(), 5), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, ingots(5), "the 5 iron came in by the walk-over");
+  const runtime = new FakeRuntime();
+  const runner = new HandoffRunner({ trades: h.c, persona: testPersona(), log: () => {}, stockGiven: () => {} });
+  const ended = await runner.run(h.handoffs[0]!, { runtime, body: new Body(runtime, () => undefined), signal });
+  assert.deepEqual(ended, { outcome: "done", detail: "already received" });
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "pick_up_items"), []);
+  h.state.now += 1_000;
+  await h.c.tick(withIron(snapshot(), 5), new Set(), signal);
+  assert.deepEqual(kinds(h), ["collect", "give"], "the skipped collect frees the trade: my give is queued");
+});
+
+test("a collect queued for iron and bread, with the bread paid since, asks to pick up the iron only", async () => {
+  const h = harness();
+  await collecting(h, [...ingots(5), ...bread(1)]);
+  await h.c.tick(snapshot({ inventory: [{ name: "bread", count: 11 }, { name: "oak_log", count: 10 }] }), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, bread(1), "the bread came in by the walk-over");
+  const runtime = new FakeRuntime();
+  const runner = new HandoffRunner({ trades: h.c, persona: testPersona(), log: () => {}, stockGiven: () => {} });
+  await runner.run(h.handoffs[0]!, { runtime, body: new Body(runtime, () => undefined), signal });
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "pick_up_items").map((call) => call.input), [{ item: "iron_ingot", radius: 6 }]);
+});
 
 test("items walked over after the agreement are received when the collect finds nothing; my give is queued", async () => {
   const h = harness();

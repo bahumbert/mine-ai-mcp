@@ -375,6 +375,9 @@ export class TradeController implements BoardPeer {
   /** What of my side is still to give for a trade: null when it is not open or my side was given (`views.ts`). */
   leftToGive(tradeId: string): ItemCount[] | null { return leftToGive(this.host, tradeId); }
 
+  /** What of a trade's goods is still owed me to pick up now (`owedItems`): null when there is no such trade. */
+  leftToCollect(tradeId: string): ItemCount[] | null { const trade = this.find(tradeId); return trade === undefined ? null : owedItems(trade); }
+
   /** My side not yet given of every agreed trade, a payment held for an ended trade too (`views.ts`). */
   owed(): OwedItem[] { return owedBy(this.host); }
 
@@ -387,13 +390,10 @@ export class TradeController implements BoardPeer {
   /** How long my give for the trade may still run before the pay-back clock ends the trade; 0 for a trade that is not open (`views.ts`). */
   payBackLeftMs(tradeId: string): number { return payBackLeftMs(this.host, tradeId); }
 
-  /**
-   * How a trade closed before my side was given (its state, or "gone" when the book has no such trade); null while it
-   * is open, or once my side was given (done, or a give made outside the hand-off).
-   */
+  /** How a trade closed before my side was given (its state, or "gone" when the book has no such trade); null while it is open, or once my side was given (done, or a give made outside the hand-off). */
   closedAs(tradeId: string): string | null { return closedBeforeGiven(this.find(tradeId)); }
 
-  /** A hand-off found nothing left to give: the agent ended it, so it is no longer pending (no retake clock). */
+  /** A hand-off found nothing left to give or to collect: the agent ended it, so it is no longer pending (no retake clock). */
   handoffSkipped(tradeId: string): void { this.queue.pending.delete(tradeId); }
 
   /** Whether their payment is still to come for a trade (the wait for their side ends otherwise; `views.ts`). */

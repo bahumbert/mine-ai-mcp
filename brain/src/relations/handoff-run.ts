@@ -51,7 +51,7 @@ export class HandoffRunner {
     const { trades } = this.deps;
     if (h.kind === "await") return awaitPayment(h.tradeId, h.partner, { ...context, ...this.ledgerFacts() }, this.meetingWith(h.partner));
     if (h.kind === "fetch") return this.fetchLeft(h, context, o);
-    const nothing = h.kind === "give" ? this.nothingToGive(h) : null;
+    const nothing = h.kind === "give" ? this.nothingToGive(h) : h.kind === "collect" ? this.nothingToCollect(h) : null;
     if (nothing !== null) return nothing;
     const end = await (h.kind === "give" ? this.give(h, context, o) : this.collect(h, context)).catch(thrownEnd);
     // A give set aside below a situation stays the agent's: it is not asked for again while it is kept.
@@ -78,6 +78,15 @@ export class HandoffRunner {
     if (over === null && (trades.leftToGive(tradeId) ?? []).length > 0) return null;
     trades.handoffSkipped(tradeId);
     return over === null ? { outcome: "done", detail: "already handed over" } : { outcome: "failed", detail: `the trade with ${partner} is over (${over}): nothing given` };
+  }
+
+  /** How a collect ends that has nothing left to pick up: its goods were paid since it was queued (a walk-over, a credit). Null: it runs, and an unknown trade runs as queued. */
+  private nothingToCollect({ tradeId }: Extract<Handoff, { kind: "collect" }>): HandoffEnd | null {
+    const { trades } = this.deps;
+    const left = trades.leftToCollect(tradeId);
+    if (left === null || left.length > 0) return null;
+    trades.handoffSkipped(tradeId);
+    return { outcome: "done", detail: "already received" };
   }
 
   /** The give of what is left of my side: one made outside this hand-off (another objective's `give_item`) counts. */
@@ -110,7 +119,8 @@ export class HandoffRunner {
     const { trades } = this.deps;
     trades.receiving(h.tradeId, true);
     try {
-      return handoffOutcome(await runHandoff(this.handingOver(context), h));
+      // What is still owed when it runs: a part paid since it was queued is not asked for again.
+      return handoffOutcome(await runHandoff(this.handingOver(context), { ...h, items: trades.leftToCollect(h.tradeId) ?? h.items }));
     } finally {
       // Also when a situation or a body kept down sets it aside: what I gain until it runs again is not theirs.
       trades.receiving(h.tradeId, false);
