@@ -81,7 +81,7 @@ export interface HandoffEnd {
   readonly detail: string;
   /** A walk to where the partner waits failed: what is true next is said with the detail. */
   readonly walk?: true;
-  /** A `dropped` the survival reflex made by taking the body: no failed try (`TradeController.handoffCut`). */
+  /** A `dropped` the survival reflex, or a restart under the body, made: no failed try (`TradeController.handoffCut`). */
   readonly cut?: true;
   /** A `busy` end of a partner that says why it can take no goods ("is sheltering until day"). */
   readonly cannotTake?: string;
@@ -105,10 +105,11 @@ export function handoffOutcome(result: HandoffResult): HandoffEnd {
   return { outcome: "failed", detail: result.detail };
 }
 
-/** How a hand-off that threw ended: failed. A body the supervisor keeps down is no end: it is thrown on, and the work loop retries when it is back. */
+/** How a hand-off that threw ended: a restart under it (lost connection) is a cut, no try counted; else failed. A body the supervisor keeps down is thrown on. */
 export function thrownEnd(error: unknown): HandoffEnd {
   if (error instanceof BodyDown) throw error;
-  return { outcome: "failed", detail: error instanceof Error ? error.message : String(error) };
+  const detail = error instanceof Error ? error.message : String(error);
+  return detail.includes("[BODY_RESTARTED]") ? { outcome: "dropped", detail, cut: true } : { outcome: "failed", detail };
 }
 
 /** Tells the caller how many of an item the partner took, so a retake gives only what is left. */

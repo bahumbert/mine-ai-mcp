@@ -316,6 +316,10 @@ for (const { how, ends, outcome, taken } of [
     ayla.runtime.failNext.use_container = { error: "cancelled by caller", status: "cancelled", effect: () => stop.abort() };
     return (await runFetch(ayla, { signal: stop.signal })).outcome;
   } },
+  { how: "the lost connection cuts", outcome: "dropped", taken: 5, ends: async (ayla: Ayla) => {
+    ayla.runtime.failNext.use_container = { error: "[MINECRAFT_DISCONNECTED] Minecraft connection ended: socketClosed" };
+    return (await runFetch(ayla)).outcome;
+  } },
   { how: "gone from the agent's stack before it ran", outcome: "dropped", taken: 5, ends: async (ayla: Ayla) => {
     ayla.relations.trades.reconcileHandoffs(new Set());
     return "dropped";

@@ -29,6 +29,8 @@ const holdsBody: Cut = (runtime) => {
 };
 /** The walk to a partner is refused by the runtime while a mob in sight holds the bot in cover. */
 const refusedUnderCover: Cut = (runtime) => { runtime.failNext.navigate = { error: COVER }; };
+/** The lost connection ends the toss: the body restarts under it, so the give is cut, not failed. */
+const lostConnection: Cut = (runtime) => { runtime.failNext.drop_item = { error: "[MINECRAFT_DISCONNECTED] Minecraft connection ended: socketClosed" }; };
 
 const give = (clock: FakeClock, w: Walker): Promise<HandoffEnd> => clock.settle(w.relations.runHandoff(handoffOf(w, "give"), contextOf(w)), MINUTE_MS);
 const gives = (w: Walker): number => w.handoffs.filter((h) => h.kind === "give").length;
@@ -84,6 +86,7 @@ for (const { name, start, at, cut, given } of [
   { name: "(c) the toss", start: agreed, at: 2, cut: cuts("drop_item"), given: "i_gave" },
   { name: "(d) a walk refused under cover ([COVER_ROUTE_REFUSED])", start: agreed, at: 30, cut: refusedUnderCover, given: "i_gave" },
   { name: "(h) the walk of a gift", start: giftAgreed, at: 30, cut: cuts("navigate"), given: "done" },
+  { name: "(i) a lost connection at the toss, restarted under the body", start: agreed, at: 2, cut: lostConnection, given: "i_gave" },
 ]) {
   test(`${name}, cut twice, counts no try: the third give goes through`, onMockedClock(async (clock) => {
     const t = await start();

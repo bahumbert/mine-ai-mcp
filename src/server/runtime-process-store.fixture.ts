@@ -24,8 +24,11 @@ SqlBotData.open = async (options: SqlBotDataOpenOptions) =>
     },
   }));
 
+let fakeBot: ReturnType<typeof createFakeBot>["bot"] | undefined;
+
 mineflayer.createBot = () => {
   const { bot } = createFakeBot({ loadedColumns: [] });
+  fakeBot = bot;
   queueMicrotask(() => {
     bot._client.emit("login", { worldState: { hashedSeed: 1n } });
     bot.emit("spawn");
@@ -42,6 +45,11 @@ async function silence(): Promise<void> {
 }
 
 process.on("message", (message: { kind?: string; how?: "deaths" | "silence" }) => {
+  if (message.kind === "lose-connection") {
+    // The server's end of the connection, as minecraft-protocol reports it: the bot's `end` with the socket's reason.
+    fakeBot!.emit("end", "socketClosed");
+    return;
+  }
   if (message.kind !== "stop-store") return;
   if (message.how === "silence") {
     void silence();

@@ -1,6 +1,7 @@
 import { processIpcChannel, serveLinkSessions } from "./ipc-transport.js";
 import { reportRuntimeLiveness } from "./runtime-liveness.js";
 import { handleStopSignals } from "./runtime-stop-signals.js";
+import { endLostRuntime } from "./end-lost-runtime.js";
 import { reportFaultToStderrAndParent, reportUnhandledRejections } from "./process-faults.js";
 import { startFreezeWatch } from "../diagnostics/freeze-watch.js";
 import type { RuntimeBootstrap } from "./host.js";
@@ -24,7 +25,19 @@ try {
   // with no markers at host start), and that is not a freeze of the running runtime.
   const freeze = startFreezeWatch({ dir: freezeDirectory, botName: configuration.instanceId, pipeFd: freezePipeFd });
   process.once("exit", () => freeze[Symbol.dispose]());
-  const host = await startRuntimeHost(source, { ...configuration, listenHost: "127.0.0.1", listenPort: 0 }, endOnStoppedStore);
+  const host = await startRuntimeHost(
+    source,
+    { ...configuration, listenHost: "127.0.0.1", listenPort: 0 },
+    endOnStoppedStore,
+    (reason) => {
+      process.stderr.write(`[mine-ai-mcp] the Minecraft connection was lost (${reason}): ending the runtime.\n`);
+      endLostRuntime(
+        () => host.closeRuntime(),
+        () => process.exit(1),
+        (line) => process.stderr.write(line),
+      );
+    },
+  );
   // Before `ready`: the parent opens its sessions only after it, and every one is answered by this server.
   const links = serveLinkSessions(
     parentChannel,

@@ -242,19 +242,66 @@ test("the host listens for the server's tags packet on the bot it creates", asyn
   assert.notEqual(serverTagsOf(bot), null);
 });
 
-test("a kicked bot ends nothing: the host keeps answering and the store callback is not called", async (t) => {
+test("a kicked bot reports its lost connection once: the host keeps answering and the store callback is not called", async (t) => {
   captureStderr(t);
   const options = await configuration(t);
   const { bot } = connectedBot(t);
   const stopped: string[] = [];
-  await using host = await startRuntimeHost(source, options, (cause) => stopped.push(cause));
+  const lost: string[] = [];
+  await using host = await startRuntimeHost(source, options, (cause) => stopped.push(cause), (reason) => lost.push(reason));
   const address = host.server.address();
   assert.ok(address && typeof address === "object");
   bot.emit("kicked", "Flying is not enabled", false);
+  // The bot's `end` follows the kick: the same loss, reported once.
+  bot.emit("end", "socketClosed");
   const health = await fetch(`http://127.0.0.1:${address.port}/health`);
   assert.equal(health.status, 503);
   assert.equal(host.server.listening, true);
+  assert.deepEqual(lost, ["Minecraft kicked MineAI: Flying is not enabled"]);
   assert.deepEqual(stopped, []);
+  // Closing the runtime leaves the host listening: only the host's own close stops it.
+  await host.closeRuntime();
+  assert.equal(host.server.listening, true);
+});
+
+test("a connection that ends before the spawn fails the start at once, without the connect timeout", async (t) => {
+  const options = await configuration(t);
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock, loadedColumns: [] });
+  t.mock.method(mineflayer, "createBot", () => {
+    queueMicrotask(() => bot.emit("end", "socketClosed"));
+    return bot;
+  });
+  await clock.settle(
+    assert.rejects(startRuntimeHost(source, options), (error) => error instanceof Error && error.message === "Minecraft connection ended: socketClosed"),
+    1_000,
+  );
+});
+
+test("a connection that ends while the runtime starts fails the start", async (t) => {
+  captureStderr(t);
+  const options = await configuration(t);
+  const { bot } = connectedBot(t);
+  // A macrotask after the spawn: the runtime's database and HTTP start are still ahead of it.
+  bot.once("spawn", () => {
+    setImmediate(() => bot.emit("end", "socketClosed"));
+  });
+  await assert.rejects(startRuntimeHost(source, options), (error) => error instanceof Error && error.message === "Minecraft connection ended: socketClosed");
+});
+
+test("closing the host ends its runtime without a lost-connection callback", async (t) => {
+  captureStderr(t);
+  const options = await configuration(t);
+  const { bot } = connectedBot(t);
+  const lost: string[] = [];
+  const host = await startRuntimeHost(source, options, undefined, (reason) => lost.push(reason));
+  t.mock.method(bot, "quit", () => {});
+  // The bot's `end` lands while the host is closing: the host's own close is not a loss.
+  const closing = host.close();
+  bot.emit("end", "socketClosed");
+  await closing;
+  assert.deepEqual(lost, []);
 });
 
 test("sign flags reach the runtime: a host with --claim-radius 2 claims a 5-wide area around a sign by a lone door", async (t) => {

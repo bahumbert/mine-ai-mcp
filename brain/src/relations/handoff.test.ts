@@ -11,7 +11,7 @@ import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import type { OwedItem } from "./items.ts";
 import type { ItemCount, RelationEvent, TradeEvent } from "./types.ts";
-import { awaitTheirSide, describeHandoff, handoffKey, handoffOutcome, PICK_BACK_RADIUS, runHandoff, UNCONFIRMED_WAIT_MS, type AwaitOptions, type Handoff, type PartnerWitness } from "./handoff.ts";
+import { awaitTheirSide, describeHandoff, handoffKey, handoffOutcome, PICK_BACK_RADIUS, runHandoff, thrownEnd, UNCONFIRMED_WAIT_MS, type AwaitOptions, type Handoff, type PartnerWitness } from "./handoff.ts";
 import type { Position } from "../runtime-client.ts";
 
 function contextFor(runtime: FakeRuntime): SkillContext {
@@ -133,6 +133,16 @@ test("a collect the reflex refuses through its whole wait is dropped as cut, no 
   assert.match(ended.detail, /^the pick-up of iron_ingot was cut: ACTION_BUSY/u);
 });
 
+test("a collect a lost connection cuts is dropped as cut, with no failure", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.pick_up_items = { error: "[MINECRAFT_DISCONNECTED] Minecraft connection ended: socketClosed" };
+  // The runner's own catch (`HandoffRunner.run`): a thrown restart is the end, not an error out of the hand-off.
+  const ended = await runHandoff(contextFor(runtime), { kind: "collect", tradeId: "t", items: [{ item: "iron_ingot", count: 5 }] }).then(handoffOutcome, thrownEnd);
+  assert.equal(ended.outcome, "dropped", ended.detail);
+  assert.equal(ended.cut, true);
+  assert.equal(ended.detail, "[BODY_RESTARTED] the body restarted: pick_up_items was not done");
+});
+
 test("a collect the reflex cuts after part of an item came in is done with what it picked", async () => {
   const runtime = new FakeRuntime();
   runtime.failNext.pick_up_items = { status: "cancelled", error: "[HOSTILE_CONTACT] fight response for skeleton#9487 at 1,64,0 (6 blocks).", effect: () => runtime.addItem("iron_ingot", 3) };
@@ -178,6 +188,16 @@ test("an await far from the partner walks to them once, then waits", async () =>
   const w = waiting(runtime, 3);
   assert.equal((await w.run()).status, "done");
   assert.equal(navigates(runtime), 1);
+});
+
+test("an await a lost connection cuts is dropped as cut, not failed", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 40, y: 64, z: 0 } }] };
+  runtime.failNext.navigate = { error: "[MINECRAFT_DISCONNECTED] Minecraft connection ended: socketClosed" };
+  // The wait's own catch (`awaitPayment`): a thrown restart is the end, not an error out of the hand-off.
+  const ended = await waiting(runtime, 3).run().then(handoffOutcome, thrownEnd);
+  assert.equal(ended.outcome, "dropped", ended.detail);
+  assert.equal(ended.cut, true);
 });
 
 test("an await with the payment already credited ends done at once and walks nowhere", async () => {

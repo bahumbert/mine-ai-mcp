@@ -187,21 +187,17 @@ async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {
     );
     listeners.defer(() => clearTimeout(timer));
     bot._client.once("login", loggedIn);
-    listeners.defer(() => {
-      bot._client.off("login", loggedIn);
-    });
+    listeners.defer(() => bot._client.off("login", loggedIn));
     bot.once("spawn", spawned);
-    listeners.defer(() => {
-      bot.off("spawn", spawned);
-    });
+    listeners.defer(() => bot.off("spawn", spawned));
     bot.once("error", failed);
-    listeners.defer(() => {
-      bot.off("error", failed);
-    });
+    listeners.defer(() => bot.off("error", failed));
     bot.once("kicked", kicked);
-    listeners.defer(() => {
-      bot.off("kicked", kicked);
-    });
+    listeners.defer(() => bot.off("kicked", kicked));
+    // A connection that ends before it spawns fails the start at once, not at the connect timeout.
+    const ended = (reason: string) => finish({ kind: "failed", error: new Error(`Minecraft connection ended: ${reason}`) });
+    bot.once("end", ended);
+    listeners.defer(() => bot.off("end", ended));
   });
 
   const identity = deriveMinecraftBotDataIdentity({
@@ -221,6 +217,8 @@ export interface RuntimeHost extends AsyncDisposable {
   /** A new MCP server over this runtime for one more session: what HTTP creates per client, handed to the link. */
   createMcpSession(): McpSessionServer;
   close(): Promise<void>;
+  /** Closes the runtime alone (its bot and store), the HTTP server left as it is: a lost connection ends the process with it. */
+  closeRuntime(): Promise<void>;
 }
 
 /** What the runtime's incident recorder keeps, and which source, instance and Minecraft server its incidents name. */
@@ -289,9 +287,15 @@ function serveRuntimeHttp(resources: AsyncDisposableStack, parts: RuntimeHttpPar
 
 /**
  * What the host knows of its Minecraft connection, on listeners `resources` removes: lost during the start it fails the
- * start (`assertConnected`), lost while serving it is one line and the host goes on answering.
+ * start (`assertConnected`), lost while serving it is one line and `lost`, and the host goes on answering until its owner ends it.
  */
-function watchHostConnection(bot: Bot, username: string, stopping: () => boolean, resources: AsyncDisposableStack) {
+function watchHostConnection(
+  bot: Bot,
+  username: string,
+  stopping: () => boolean,
+  lost: (reason: string) => void,
+  resources: AsyncDisposableStack,
+) {
   let connected = true;
   let running = false;
   let connectionFailure: Error | null = null;
@@ -304,8 +308,9 @@ function watchHostConnection(bot: Bot, username: string, stopping: () => boolean
     } else if (!stopping()) {
       // Leave HTTP available to deliver pending failures and report the lost
       // connection. Closing SSE first strands the caller in SDK reconnection.
-      // A new Minecraft connection requires an explicit service restart.
+      // The owner of the process decides what a lost connection ends (`lost`).
       process.stderr.write(`[mine-ai-mcp] ${failure.message}\n`);
+      lost(failure.message);
     }
   };
   const endedDuringStartup = (reason: string) => connectionEnded(new Error(`Minecraft connection ended: ${reason}`));
@@ -366,18 +371,26 @@ async function serveRuntime(
 }
 
 /**
- * Connects the bot and serves it. A lost Minecraft connection leaves the host answering; a bot-data store that stopped
- * for good is `onStoreStopped`'s, since only a new process can open it again.
+ * Connects the bot and serves it. A lost Minecraft connection leaves the host answering until `onConnectionLost` ends it
+ * (the process ends the runtime); a bot-data store that stopped for good is `onStoreStopped`'s, since only a new process
+ * can open it again.
  */
 export async function startRuntimeHost(
   source: SourceIdentity,
   configuration: HostOptions,
   onStoreStopped?: (cause: string) => void,
+  onConnectionLost: (reason: string) => void = () => {},
 ): Promise<RuntimeHost> {
   await using resources = new AsyncDisposableStack();
   const { bot, identity } = resources.use(await connectBot(configuration));
   let stopPromise: Promise<void> | null = null;
-  const connection = watchHostConnection(bot, configuration.username, () => stopPromise !== null, resources);
+  const connection = watchHostConnection(
+    bot,
+    configuration.username,
+    () => stopPromise !== null,
+    onConnectionLost,
+    resources,
+  );
 
   // Routes follow the bot from here on, and the highlighter owns the feed and
   // its audience. Every presentation decision stays at the highlight call.
@@ -418,5 +431,6 @@ export async function startRuntimeHost(
   );
   const lifetime = resources.move();
   const close = () => (stopPromise ??= lifetime.disposeAsync());
-  return { server: httpServer, links, createMcpSession, close, [Symbol.asyncDispose]: close };
+  const closeRuntime = () => activeRuntime.close();
+  return { server: httpServer, links, createMcpSession, close, closeRuntime, [Symbol.asyncDispose]: close };
 }
