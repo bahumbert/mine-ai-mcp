@@ -167,7 +167,7 @@ export type BrainEvent =
   /** A request not taken because its speaker already holds the most open requests (spec 2026-11-18-chat-flood-bounds D4). */
   | { readonly kind: "order_refused"; readonly speaker: string; readonly text: string; readonly reason: "open_orders"; readonly open: number; readonly max: number }
   /**
-   * An ask of a speaker that ends no: a feature asking to take from a chest (`lend`) or to fetch an item (`help`). `why`: the
+   * An ask of a speaker that ends in a no: to take from my chests (`lend`), or to fetch items (`help`). `why`: the
    * roll turned the speaker down, or the code's no (`LendNo`). `by`: `model` when the model said the no, `code` when the code
    * said it (the model said yes, or was not asked).
    */

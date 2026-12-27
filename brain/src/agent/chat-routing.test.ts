@@ -2226,31 +2226,47 @@ test("rolled no: a lend yes on a line held as for someone else is applied as a n
 // The journal's row of each ask that ends no for a reason of code, or of the model's no under the roll (plan 2026-12-26-collab-share-and-lend Task 7).
 const refusals = (events: readonly BrainEvent[]) => events.filter((event) => event.kind === "ask_refused");
 
-test("a lend yes the roll turns down is journaled as a rolled no by code", onClock(async (clock, scope) => {
-  const { runtime, chestBoard, chat, events } = chestOwner(scope, true, {}, ROLLED_NO);
+/**
+ * One row per cause a lend ask ends no for. `score` undefined: Ayla's default rating, with the roll (ROLLED_NO) on; else her
+ * rating is `score` and the no is the bar's. `held`: the bread in her chests (0: none, so the bar says "none-known").
+ * `reply`: what the chat call says for a roll; the bar's no needs no reply, the chat call is given two no's.
+ */
+const CAUSE_ROWS = [
+  { why: "stranger", by: "code", score: 0, held: 10, reply: "no" },
+  { why: "limit", by: "code", score: 60, held: 3, reply: "no" },
+  { why: "none-known", by: "code", score: 60, held: 0, reply: "no" },
+  { why: "rolled", by: "code", score: undefined, held: 10, reply: "yes" },
+  { why: "rolled", by: "model", score: undefined, held: 10, reply: "no" },
+] as const;
+
+for (const row of CAUSE_ROWS) {
+  test(`a lend ask that ends no for ${row.why} (${row.reply === "yes" ? "a yes the roll turns down" : "the chat call's no"}) is journaled with that cause, by ${row.by}, and nothing else`, onClock(async (clock, scope) => {
+    const made = row.score === undefined ? chestOwner(scope, true, {}, ROLLED_NO) : aylaRating(scope, row.score);
+    made.runtime.containers = row.held === 0 ? [chestAt(2, "dirt", 5)] : [chestAt(1, "bread", row.held), chestAt(2, "dirt", 5)];
+    const replies = row.reply === "yes" ? [lendReply("yes"), lendReply("yes")] : row.by === "code" ? [noAnswer, noAnswer] : [lendReply("no")];
+    made.chat.reply(...replies);
+    made.runtime.inbox.push(askWhisper);
+    await clockUntil(clock, () => made.chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
+    await clock.advance(5_000);
+    assert.deepEqual(refusals(made.events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: row.why, by: row.by }]);
+  }));
+}
+
+test("a lend ask that is gone when the whisper comes writes no row, even under a roll that would turn it down", onClock(async (clock, scope) => {
+  const { runtime, chat, events } = chestOwner(scope, false, {}, ROLLED_NO);
   chat.reply(lendReply("yes"), lendReply("yes"));
   runtime.inbox.push(askWhisper);
-  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
   await clock.advance(5_000);
-  assert.deepEqual(refusals(events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: "rolled", by: "code" }]);
+  assert.deepEqual(refusals(events), []);
 }));
 
-test("a lend no the roll turns Theo down for is journaled as a rolled no by the model", onClock(async (clock, scope) => {
-  const { runtime, chestBoard, chat, events } = chestOwner(scope, true, {}, ROLLED_NO);
-  chat.reply(lendReply("no"));
+test("a lend ask past its answer time writes no row, even under a roll that would turn it down", onClock(async (clock, scope) => {
+  const { runtime, chat, events } = chestOwner(scope, true, {}, ROLLED_NO);
+  await clock.advance(3 * 60_000);
+  chat.reply(lendReply("yes"), lendReply("yes"));
   runtime.inbox.push(askWhisper);
-  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused");
   await clock.advance(5_000);
-  assert.deepEqual(refusals(events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: "rolled", by: "model" }]);
-}));
-
-test("an ask barred for a stranger is journaled as a stranger no by code, and nothing else", onClock(async (clock, scope) => {
-  const { runtime, chestBoard, chat, events } = aylaRating(scope, 0);
-  chat.reply(noAnswer, noAnswer);
-  runtime.inbox.push(askWhisper);
-  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
-  await clock.advance(5_000);
-  assert.deepEqual(refusals(events), [{ kind: "ask_refused", speaker: "Theo", ask: "lend", why: "stranger", by: "code" }]);
+  assert.deepEqual(refusals(events), []);
 }));
 
 test("the owner's own no to an ask is not journaled as a refused ask: it has no code cause", onClock(async (clock, scope) => {
