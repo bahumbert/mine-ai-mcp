@@ -28,7 +28,7 @@ test("cooked food is eaten as before, and nothing is reported withheld when a me
   assert.equal(selection.withheld, null);
 });
 
-test("below the sprint floor or half health the raw drops become the meal", () => {
+test("below the sprint floor or under 18 health the raw drops become the meal", () => {
   assert.equal(selectPolicyFood(fed(20, 6, [{ name: "beef", count: 4 }]), DEFAULT_FOOD_POLICY).food?.name, "beef");
   assert.equal(selectPolicyFood(fed(8, 14, [{ name: "beef", count: 4 }]), DEFAULT_FOOD_POLICY).food?.name, "beef");
 });

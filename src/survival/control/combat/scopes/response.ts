@@ -5,7 +5,7 @@ import { recoveryHealth } from "../../../policy/combat/health.js";
 import { responsePermissions } from "../../../policy/combat/permissions.js";
 import type { AnsweredEntry, AnsweredScope, Facts } from "../../../state/answered.js";
 import type { SurvivalResources } from "../../../state/resources.js";
-import { recoveryScope } from "./recovery.js";
+import { protectiveHoldScope, recoveryScope } from "./recovery.js";
 
 export type CombatResponse = "fight" | "hide" | "evade" | "deflect";
 
@@ -142,5 +142,8 @@ export function answeredResponses(
   if (answeredFor(survival, secondFlightScope(bot, policy), contactIds)) blocked.add("evade_second");
   const recovery = recoveryScope(bot, policy, recoveryHealth(policy().combat));
   if (survival.answered.find(recovery.capability, recovery.scope)) blocked.add("recovery");
+  // A spent protective hold of this cell: no protective cover is chosen again here (plan 2026-12-27-fix-hurt-no-food task 2).
+  const hold = protectiveHoldScope(bot, policy);
+  if (survival.answered.find(hold.capability, hold.scope)) blocked.add("protective_hold");
   return blocked;
 }

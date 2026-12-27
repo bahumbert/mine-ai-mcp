@@ -1,7 +1,7 @@
 // What the hostile reflex senses each tick: the contacts, the combat decision, and the answered responses.
 import { observeCombatDecision } from "../control/combat/observation.js";
 import { answeredFor, evadeStartScope, responseScope, secondFlightScope, startThreatIds } from "../control/combat/scopes/response.js";
-import { recoveryScope } from "../control/combat/scopes/recovery.js";
+import { protectiveHoldScope, recoveryScope } from "../control/combat/scopes/recovery.js";
 import type { AnsweredScope, Facts } from "../state/answered.js";
 import { incomingFireball } from "../perception/combat/fireball.js";
 import { incomingShieldProjectiles } from "../perception/combat/shield-projectiles.js";
@@ -90,6 +90,9 @@ function answeredEntries(scene: HostileScene, facts: ReturnType<typeof observeCo
   const recovery = recoveryScope(bot, () => policy.effective, recoveryHealth(policy.combat));
   const exhaustedRecovery = driver.answered.find(recovery.capability, recovery.scope);
   if (exhaustedRecovery) entries.set("recovery", exhaustedRecovery.id);
+  const hold = protectiveHoldScope(bot, () => policy.effective);
+  const spentHold = driver.answered.find(hold.capability, hold.scope);
+  if (spentHold) entries.set("protective_hold", spentHold.id);
   if (facts.fireball) {
     const entry = answeredEntry(scene, "deflect", facts.fireball.id);
     if (entry) entries.set("deflect", entry.id);
