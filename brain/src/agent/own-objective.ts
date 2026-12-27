@@ -31,7 +31,7 @@ export interface OwnObjectiveHost {
   /** The item names the bot lacks by its trade needs list, at this inventory. */
   lacking(inventory: BotSnapshot["inventory"]): readonly string[];
   /** Its part in the village: the goal tier is hinted of an offer or an agreed move, the draw leaves out covered work, and its members are told the caring needs. */
-  readonly village?: (NonNullable<OpportunitySource["village"]> & Pick<VillageController, "needsChanged" | "pendingMove">) | null;
+  readonly village?: (Omit<NonNullable<OpportunitySource["village"]>, "pendingMove"> & Pick<VillageController, "needsChanged" | "pendingMove">) | null;
   readonly stack: Work[];
   readonly guards: StepGuards;
   readonly situations: SituationDecisions;
