@@ -54,7 +54,7 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], 
   });
   const clock: Clock = { now: () => now, sleep: async (ms) => { now += ms; } };
   const controller = new AbortController();
-  const run = (extra: { clock?: Clock; signal?: AbortSignal; openWaitMs?: number; since?: number; trade?: boolean; intent?: { kind: "trade"; want: string[]; offer: [] }; log?: (line: string) => void } = {}) => {
+  const run = (extra: { clock?: Clock; signal?: AbortSignal; openWaitMs?: number; since?: number; trade?: boolean; intent?: { kind: "trade"; want: string[]; offer: [] }; log?: (line: string) => void; newTalk?: true } = {}) => {
     // `trade`: as `tradeRoutine` does before its talk, the controller holds the ask until a line says it. `intent`: the opening is only told of one.
     const intent = extra.trade === true ? TRADE_INTENT : extra.intent;
     if (extra.trade === true) talks.carryIntent("Theo", TRADE_INTENT);
@@ -63,6 +63,7 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], 
       context: { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, self: "Ayla" },
       openFacts: { activity: "idle", lately: [], lastFailed: null, ...(intent !== undefined && { intent }) }, limits: { ...limits, talkRange }, since: extra.since ?? 0, ...(extra.openWaitMs !== undefined && { openWaitMs: extra.openWaitMs }), ...(extra.clock !== undefined && { clock: extra.clock }),
       ...(extra.log !== undefined && { log: extra.log }),
+      ...(extra.newTalk !== undefined && { newTalk: extra.newTalk }),
     });
   };
   return { runtime, chat, talks, spoken, ended, logs, clock, run, controller, budget, wall, now: time };
@@ -262,6 +263,21 @@ test("words carry: a bot partner beyond 32 blocks or out of sight, or one traded
     // The silence end is 60 s after the line; the agent's look (1 s) sees it, then the routine's own (1 s).
     assert.ok(t.now() - started >= 60_000 && t.now() - started <= 63_000, `waited ${t.now() - started} ms`);
   }
+});
+
+test("a trade errand to someone she already talks with says its own line", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(false, theoAt(3), { ...OUR_BOT, fake, free: () => true });
+  // The line she hears takes a chat call of its own, the errand's opening the next one.
+  t.chat.reply({ ...OPEN, say: "Theo, about those logs." }, { ...OPEN, say: "Theo, about those logs." });
+  t.talks.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+  assert.equal(t.talks.holds("Theo"), true, "a talk with them is on");
+  const errand = t.run({ newTalk: true });
+  await advanceUntil(fake, () => t.spoken.length === 1);
+  assert.equal(t.spoken[0]?.text, "Theo, about those logs.");
+  t.talks.end("out_of_range");
+  await fake.settle(errand, 70_000, 500);
 });
 
 test("a bot partner at 32 is walked to as before", async () => {

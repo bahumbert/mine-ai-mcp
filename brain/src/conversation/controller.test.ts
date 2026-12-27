@@ -405,6 +405,12 @@ function villageOffering(answer: "whisper" | "plain", offer: { proposable: boole
   return { village, speaking };
 }
 
+test("a proposal to a bot goes without a place the model copied into it, as any opening line to a bot does", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ bots: ["Dirk"], village, decision: { ...PROPOSE, say: "Dirk, shall we live together? (I am at 9 64 9)" } });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.equal(t.spoken[0]?.text, "Dirk, shall we live together?");});
+
 test("an opening that proposes a move to its partner posts it: one whisper to Dirk, a whisper record, no item asked", async () => {
   const { village, speaking } = villageOffering("whisper");
   const seen: OpeningInput[] = [];

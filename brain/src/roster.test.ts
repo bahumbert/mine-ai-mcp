@@ -5,7 +5,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { clockUntil, onClock, type Scope } from "./agent/agent-fixtures.test.ts";
+import { untilHostStarts } from "./first-contact.ts";
 import { savedRelations } from "./agent/trade-fixtures.test.ts";
 import { speakerBudgetLimits } from "./brain-args.ts";
 import { BrainLog } from "./brain-log.ts";
@@ -69,7 +71,8 @@ interface Harness {
 const slugOf = (url: string): string => url.replace(/\W+/gu, "_");
 
 /** `disk`: every bot gets a real brain log in the folder (else only the bots in `brokenLogs` do). */
-function harness(clock: FakeClock, scope: Scope, shared: Partial<RosterShared> = {}, options: { disk?: boolean } = {}): Harness {
+function harness(clock: FakeClock, scope: Scope, shared: Partial<RosterShared> = {}, options: { disk?: boolean; /** The first connect of each url is refused as a starting body's host refuses it. */ starting?: boolean } = {}): Harness {
+  const refused = new Set<string>();
   const lines: string[] = [];
   const runtimes = new Map<string, TestRuntime>();
   const tiers = new Map<string, Tiers>();
@@ -93,8 +96,15 @@ function harness(clock: FakeClock, scope: Scope, shared: Partial<RosterShared> =
       if (!brokenLogs.has(url)) return log;
       return Object.assign(log, { write: (): never => { throw new Error("disk full"); } });
     },
-    connect: async (url: string) => {
+    connect: async (url: string, _name: string, _username: string, contact) => {
       await gates.get(url);
+      if (options.starting === true) {
+        await untilHostStarts("the connection", async () => {
+          if (refused.has(url)) return;
+          refused.add(url);
+          throw new StreamableHTTPError(503, "Minecraft runtime is starting");
+        }, contact ?? {});
+      }
       if (connectFails.has(url)) throw new Error(`connection refused at ${url}`);
       const runtime = new TestRuntime();
       runtimes.set(url, runtime);
@@ -287,6 +297,13 @@ test("removing an id that is not in the roster answers false and closes nothing"
   await add(h, "Ayla");
   assert.equal(await clock.settle(h.roster.remove("nobody"), 1_000), false);
   assert.equal(h.runtimes.get(urlOf("Ayla"))!.closed, 0);
+}));
+
+test("a bot added while its body still starts is waited for, however long this brain has run", onClock(async (clock, scope) => {
+  const h = harness(clock, scope, {}, { starting: true });
+  await clock.advance(10 * 60_000);
+  const prepared = await clock.settle(h.roster.prepare(specFor(h, "Ayla")), 10_000);
+  assert.equal(prepared.username, "Ayla");
 }));
 
 test("a bot removed after its prepare and before its start is closed, and its start throws", onClock(async (clock, scope) => {
