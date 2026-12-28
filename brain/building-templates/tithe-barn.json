@@ -1,0 +1,113 @@
+{
+  "id": "tithe-barn",
+  "family": "europe",
+  "name": "village tithe barn",
+  "description": "Great barn of a village: stone footing and buttresses, oak posts and plank walls, a tall spruce roof and a gabled cart porch.",
+  "warehouse": true,
+  "palette": {
+    "foundation": "cobblestone",
+    "floor": "oak_planks",
+    "wall": "oak_planks",
+    "pillar": "oak_log",
+    "trim": "oak_log",
+    "roof": "spruce_planks",
+    "window": "glass_pane",
+    "door": "oak_door",
+    "accent": "torch"
+  },
+  "variants": {
+    "roof": {
+      "stairs": "spruce_stairs",
+      "slab": "spruce_slab"
+    }
+  },
+  "sign": { "x": 6, "y": 1, "z": 0, "facing": "north" },
+  "key": {
+    "f": { "role": "foundation" },
+    "_": { "role": "air" },
+    "p": { "role": "pillar", "axis": "y" },
+    "D": { "role": "door" },
+    "T": { "role": "accent" },
+    "w": { "role": "wall" },
+    "r": { "role": "roof", "shape": "stairs", "facing": "south", "half": "bottom" },
+    "t": { "role": "trim", "axis": "x" },
+    "a": { "role": "roof" },
+    "b": { "role": "roof", "shape": "stairs", "facing": "north", "half": "bottom" },
+    "c": { "role": "roof", "shape": "stairs", "facing": "east", "half": "bottom" },
+    "d": { "role": "roof", "shape": "stairs", "facing": "west", "half": "bottom" }
+  },
+  "layers": [
+    [
+      ".f.......f.",
+      ".fffffffff.",
+      "ff.......ff",
+      ".f.......f.",
+      ".f.......f.",
+      "ff.......ff",
+      ".fffffffff."
+    ],
+    [
+      ".f.f._.f.f.",
+      ".fffpDpfff.",
+      "ffT_____Tff",
+      ".f_______f.",
+      ".f_______f.",
+      "ff_______ff",
+      ".fffffffff."
+    ],
+    [
+      ".f.p._.p.f.",
+      ".pwwp.pwwp.",
+      "fw_______wf",
+      ".w_______w.",
+      ".w_______w.",
+      "fw_______wf",
+      ".pwwwwwwwp."
+    ],
+    [
+      ".rrtttttrr.",
+      ".pwwtttwwp.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".pwwwwwwwp."
+    ],
+    [
+      "...wwwww...",
+      ".aaaaaaaaa.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".bbbbbbbbb."
+    ],
+    [
+      "...cwpwd...",
+      ".rrcrrrdrr.",
+      ".w.c...d.w.",
+      ".p.......p.",
+      ".w.......w.",
+      ".bbbbbbbbb.",
+      "..........."
+    ],
+    [
+      "....cwd....",
+      "....c.d....",
+      ".rrrcrdrrr.",
+      ".w.......w.",
+      ".bbbbbbbbb.",
+      "...........",
+      "..........."
+    ],
+    [
+      ".....a.....",
+      ".....a.....",
+      ".....a.....",
+      ".aaaaaaaaa.",
+      "...........",
+      "...........",
+      "..........."
+    ]
+  ]
+}

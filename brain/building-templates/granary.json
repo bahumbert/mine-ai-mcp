@@ -1,0 +1,133 @@
+{
+  "id": "granary",
+  "family": "africa",
+  "name": "village granary",
+  "description": "Sahel granary: tall earth-coloured walls with buttresses and beam ends, two grain bins with pointed acacia caps raised on a flat roof.",
+  "warehouse": true,
+  "palette": {
+    "foundation": "sandstone",
+    "floor": "cut_sandstone",
+    "wall": "sandstone",
+    "pillar": "acacia_log",
+    "trim": "cut_sandstone",
+    "roof": "acacia_planks",
+    "window": "acacia_fence",
+    "door": "acacia_door",
+    "accent": "torch"
+  },
+  "variants": {
+    "roof": {
+      "stairs": "acacia_stairs",
+      "slab": "acacia_slab"
+    }
+  },
+  "sign": { "x": 6, "y": 1, "z": 0, "facing": "north" },
+  "key": {
+    "f": { "role": "foundation" },
+    "_": { "role": "air" },
+    "w": { "role": "wall" },
+    "D": { "role": "door" },
+    "T": { "role": "accent" },
+    "p": { "role": "pillar", "axis": "z" },
+    "t": { "role": "trim" },
+    "a": { "role": "pillar", "axis": "y" },
+    "r": { "role": "roof", "shape": "stairs", "facing": "south", "half": "bottom" },
+    "b": { "role": "roof", "shape": "stairs", "facing": "east", "half": "bottom" },
+    "c": { "role": "roof" },
+    "d": { "role": "roof", "shape": "stairs", "facing": "west", "half": "bottom" },
+    "g": { "role": "roof", "shape": "stairs", "facing": "north", "half": "bottom" },
+    "h": { "role": "roof", "shape": "slab", "half": "bottom" }
+  },
+  "layers": [
+    [
+      ".f.f...f.f.",
+      ".fffffffff.",
+      "ff.......ff",
+      ".f.......f.",
+      ".f.......f.",
+      "ff.......ff",
+      ".fffffffff."
+    ],
+    [
+      ".f.f._.f.f.",
+      ".wwwwDwwww.",
+      "fwT_____Twf",
+      ".w_______w.",
+      ".w_______w.",
+      "fw_______wf",
+      ".wwwwwwwww."
+    ],
+    [
+      ".fpf._.fpf.",
+      ".wwww.wwww.",
+      "fw_______wf",
+      ".w_______w.",
+      ".w_______w.",
+      ".w_______w.",
+      ".wwwwwwwww."
+    ],
+    [
+      ".fpf...fpf.",
+      ".wwwwwwwww.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".wwwwwwwww."
+    ],
+    [
+      ".f.f...f.f.",
+      ".ttttttttt.",
+      ".ttttttttt.",
+      ".ttttttttt.",
+      ".ttttttttt.",
+      ".ttttttttt.",
+      ".ttttttttt."
+    ],
+    [
+      "...........",
+      "...........",
+      ".waw...waw.",
+      ".www...www.",
+      ".www...www.",
+      "...........",
+      "..........."
+    ],
+    [
+      "...........",
+      "...........",
+      ".www...www.",
+      ".www...www.",
+      ".www...www.",
+      "...........",
+      "..........."
+    ],
+    [
+      "...........",
+      "...........",
+      ".rrr...rrr.",
+      ".bcd...bcd.",
+      ".ggg...ggg.",
+      "...........",
+      "..........."
+    ],
+    [
+      "...........",
+      "...........",
+      "..r.....r..",
+      ".bcd...bcd.",
+      "..g.....g..",
+      "...........",
+      "..........."
+    ],
+    [
+      "...........",
+      "...........",
+      "...........",
+      "..h.....h..",
+      "...........",
+      "...........",
+      "..........."
+    ]
+  ]
+}

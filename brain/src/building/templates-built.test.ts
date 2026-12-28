@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
-import { Body } from "../body.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
 import type { KnownPlace } from "../mind.ts";
-import type { SignReading } from "../runtime-client.ts";
+import type { ProtectedArea, SignReading } from "../runtime-client.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import { pair } from "../village/build-as-fixtures.test.ts";
 import { houseBox } from "./house-site.ts";
 import { type HousePlan, planTemplate } from "./plan.ts";
 import { nonStarters, TEMPLATES, type Template } from "./templates.ts";
@@ -18,8 +19,7 @@ type Cell = { x: number; y: number; z: number; block_name: string };
 type Hooks = { afterBuild?: (blocks: Cell[]) => void };
 
 /** A runtime that keeps what the game keeps: a block placed is in the world and off the inventory, a sign placed is read standing by the next call. */
-function gameLike(hooks: Hooks = {}): { runtime: FakeRuntime; placed: Cell[]; give: (items: readonly { item: string; count: number }[]) => void } {
-  const runtime = new FakeRuntime();
+function gameLike(hooks: Hooks = {}, runtime = new FakeRuntime()): { runtime: FakeRuntime; placed: Cell[]; give: (items: readonly { item: string; count: number }[]) => void } {
   runtime.walkOnNavigate = true;
   runtime.blockTags = { ...runtime.blockTags, air: ["air", "replaceable"], oak_sign: ["standing_signs"], oak_wall_sign: ["wall_signs"] };
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [], policy: { revision: "r1", digStraightDown: false, scaffoldBlocks: ["dirt"] } };
@@ -85,28 +85,45 @@ function afterCallProblems(
 }
 
 /**
+ * The builder of `template` and what its build keeps. A warehouse design is built as the game builds it: by a village
+ * member, `as` the village's warehouse (`whose`, the first step's owner part). `added`: the areas of the runtime that were
+ * not held before the build (a member holds its own and its neighbour's home rows), which are what is judged.
+ */
+function builderOf(template: Template) {
+  const hooks: Hooks = {};
+  const member = template.warehouse === true ? pair().ayla : null;
+  const { runtime, placed, give } = gameLike(hooks, member?.runtime);
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const places: KnownPlace[] = [];
+  const saved: (UnfinishedHouse | null)[] = [];
+  const village: Partial<SkillContext> = member === null ? {} : { areas: member.memory.areas, villageMove: member.controller, home: () => member.memory.home, signLines: async () => ["Stores"] };
+  const context: SkillContext = {
+    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal, style: "medieval", self: "Ayla", building,
+    saveUnfinished: () => saved.push(structuredClone(building.unfinished)), remember: (place) => places.push(place), ownHouses: () => places.filter((place) => place.house !== undefined),
+    ...village,
+  };
+  const before = new Set(runtime.areas.map((area) => area.regionId));
+  const added = () => runtime.areas.filter((area) => !before.has(area.regionId));
+  const whose = member === null ? { own: true } : { as: "warehouse" };
+  return { hooks, runtime, placed, give, building, places, saved, context, added, whose };
+}
+
+/**
  * Builds `template` call after call, each call's bill handed over before its step; the list of what went wrong, empty when
  * the build is right. `interrupt`: the call that runs an air-only finish is cut right after the part before that finish,
  * and the note it leaves is taken up again with nothing carried.
  */
 async function buildThrough(template: Template, interrupt = false): Promise<string[]> {
   const problems: string[] = [];
-  const hooks: Hooks = {};
-  const { runtime, placed, give } = gameLike(hooks);
-  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
-  const places: KnownPlace[] = [];
-  const saved: (UnfinishedHouse | null)[] = [];
-  let context: SkillContext = {
-    runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, style: "medieval", self: "Ayla", building,
-    saveUnfinished: () => saved.push(structuredClone(building.unfinished)), remember: (place) => places.push(place), ownHouses: () => places.filter((place) => place.house !== undefined),
-  };
+  const { hooks, runtime, placed, give, building, places, saved, added, whose, ...rig } = builderOf(template);
+  let context = rig.context;
   const house = template.structure === "house";
-  const first = stepSchema.parse(house ? { skill: "build", template: template.id, own: true } : { skill: "build", structure: template.structure, template: template.id, x: 10, y: 64, z: 3, facing: "east" });
+  const first = stepSchema.parse(house ? { skill: "build", template: template.id, ...whose } : { skill: "build", structure: template.structure, template: template.id, x: 10, y: 64, z: 3, facing: "east" });
   // The site the skill chooses is known from its first answer: the refusal of a build with nothing carried.
   const refused = await runStep(first, context);
   const site = refused.status === "stopped" ? undefined : refused.site;
   if (refused.status !== "failed" || site === undefined) return [`the first call with nothing carried: ${JSON.stringify(refused).slice(0, 300)}`];
-  if (building.unfinished !== null || runtime.areas.length > 0) problems.push("a refused first call left a note or an area");
+  if (building.unfinished !== null || added().length > 0) problems.push("a refused first call left a note or an area");
   const [x, y, z] = site.split(",").map(Number) as [number, number, number];
   const facing = house ? /facing (north|south|east|west)/u.exec(refused.detail)?.[1] ?? "north" : "east";
   let plan = planTemplate(template, { door: { x, y, z }, facing: facing as "north" });
@@ -160,15 +177,15 @@ async function buildThrough(template: Template, interrupt = false): Promise<stri
     if (again === undefined) problems.push(`stage ${last + 1} names no step to go on with`);
     else step = stepSchema.parse(JSON.parse(again));
   }
-  return [...problems, ...landProblems(template, plan, runtime, placed, places)];
+  return [...problems, ...landProblems(template, plan, runtime, added(), placed, places)];
 }
 
-/** What the build leaves standing: a house of her own in its home plot (on its door) with its box protected in it; a wall with its box alone. */
-function landProblems(template: Template, plan: HousePlan, runtime: FakeRuntime, placed: Cell[], places: KnownPlace[]): string[] {
+/** What the build leaves standing: a house of her own in its home plot (on its door) with its box protected in it, a warehouse in the warehouse plot; a wall with its box alone. */
+function landProblems(template: Template, plan: HousePlan, runtime: FakeRuntime, areas: ProtectedArea[], placed: Cell[], places: KnownPlace[]): string[] {
   const problems: string[] = [];
   const house = template.structure === "house";
-  const plots = runtime.areas.filter((area) => area.plot !== undefined);
-  const boxes = runtime.areas.filter((area) => area.plot === undefined);
+  const plots = areas.filter((area) => area.plot !== undefined);
+  const boxes = areas.filter((area) => area.plot === undefined);
   const box = houseBox(plan.batches.flat());
   if (boxes.length !== 1) problems.push(`${boxes.length} boxes protected`);
   const kept = boxes[0];
@@ -180,13 +197,17 @@ function landProblems(template: Template, plan: HousePlan, runtime: FakeRuntime,
   if (!house && plots.length !== 0) problems.push(`a ${template.structure} reserved ${plots.length} plot(s)`);
   if (house) {
     const plot = plots[0];
-    if (plots.length !== 1 || plot?.plot?.kind !== "home") problems.push(`${plots.length} plots, the first of kind ${plot?.plot?.kind}`);
+    const kind = template.warehouse === true ? "warehouse" : "home";
+    if (plots.length !== 1 || plot?.plot?.kind !== kind) problems.push(`${plots.length} plots, the first of kind ${plot?.plot?.kind}`);
     if (plot !== undefined && kept !== undefined) {
       if (JSON.stringify(plot.plot!.centre) !== JSON.stringify(plan.site.door)) problems.push(`the plot's centre ${JSON.stringify(plot.plot!.centre)} is not the door ${JSON.stringify(plan.site.door)}`);
-      if (kept.landId !== plot.regionId) problems.push(`the box's land is ${kept.landId}, the plot is ${plot.regionId}`);
-      if (kept.min.x < plot.min.x || kept.max.x > plot.max.x || kept.min.z < plot.min.z || kept.max.z > plot.max.z) problems.push("the house box leaves its home plot");
+      // A home plot begins its owner's land; a warehouse plot joins the land the member already holds.
+      const land = template.warehouse === true ? plot.landId : plot.regionId;
+      if (kept.landId !== land) problems.push(`the box's land is ${kept.landId}, the plot ${plot.regionId} is of land ${land}`);
+      if (kept.min.x < plot.min.x || kept.max.x > plot.max.x || kept.min.z < plot.min.z || kept.max.z > plot.max.z) problems.push("the house box leaves its plot");
     }
-    if (places.filter((place) => place.house !== undefined && place.own === true).length !== 1) problems.push(`${places.length} places remembered`);
+    // A warehouse is the village's, no house of the builder's own.
+    if (template.warehouse !== true && places.filter((place) => place.house !== undefined && place.own === true).length !== 1) problems.push(`${places.length} places remembered`);
     const signs = runtime.submitted.filter((call) => call.tool === "place_sign").length;
     if (signs !== 1) problems.push(`${signs} claim signs placed`);
   }
@@ -215,8 +236,8 @@ for (const template of shipped) {
   });
 }
 
-/** One such house of each stage kind, declared and derived: the cut is taken up by the skill the same way for every template of a kind. */
-const cutBeforeFinish = [true, false].flatMap((declared) => shipped.filter((template) => (template.stages !== undefined) === declared && airOnlyFinish(template)).slice(0, 1));
+/** One such template of each stage kind, declared and derived, house and warehouse design apart: the cut is taken up by the skill the same way for every template of a kind. */
+const cutBeforeFinish = [false, true].flatMap((warehouse) => [true, false].flatMap((declared) => shipped.filter((template) => (template.warehouse === true) === warehouse && (template.stages !== undefined) === declared && airOnlyFinish(template)).slice(0, 1)));
 
 test("a shipped template ends in an air-only stage, so the cut before it is tested", () => {
   assert.ok(cutBeforeFinish.length > 0);

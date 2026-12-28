@@ -1,0 +1,131 @@
+{
+  "id": "big-barn",
+  "family": "north-america",
+  "name": "village barn",
+  "description": "Big North American barn: cobblestone footing, spruce log frame and plank walls, a two-pitch gambrel roof, a hayloft and hoist beam.",
+  "warehouse": true,
+  "palette": {
+    "foundation": "cobblestone",
+    "floor": "spruce_planks",
+    "wall": "spruce_planks",
+    "pillar": "spruce_log",
+    "trim": "birch_planks",
+    "roof": "spruce_planks",
+    "window": "glass_pane",
+    "door": "spruce_door",
+    "accent": "torch"
+  },
+  "variants": {
+    "roof": {
+      "stairs": "spruce_stairs",
+      "slab": "spruce_slab"
+    }
+  },
+  "sign": { "x": 6, "y": 1, "z": 0, "facing": "north" },
+  "key": {
+    "f": { "role": "foundation" },
+    "_": { "role": "air" },
+    "p": { "role": "pillar", "axis": "y" },
+    "w": { "role": "wall" },
+    "t": { "role": "trim" },
+    "D": { "role": "door" },
+    "T": { "role": "accent" },
+    "r": { "role": "roof", "shape": "stairs", "facing": "east", "half": "bottom" },
+    "a": { "role": "roof", "shape": "stairs", "facing": "west", "half": "bottom" },
+    "b": { "role": "roof" },
+    "c": { "role": "pillar", "axis": "z" },
+    "d": { "role": "roof", "shape": "slab", "half": "bottom" }
+  },
+  "layers": [
+    [
+      "...........",
+      ".fffffffff.",
+      ".f.......f.",
+      ".f.......f.",
+      ".f.......f.",
+      ".f.......f.",
+      ".fffffffff."
+    ],
+    [
+      "....._.....",
+      ".pwtpDptwp.",
+      ".wT_____Tw.",
+      ".w_______w.",
+      ".w_______w.",
+      ".w_______w.",
+      ".pwwwwwwwp."
+    ],
+    [
+      "....._.....",
+      ".pwtp.ptwp.",
+      ".w_______w.",
+      ".w_______w.",
+      ".w_______w.",
+      ".w_______w.",
+      ".pwwwwwwwp."
+    ],
+    [
+      "...........",
+      "rtwtttttwta",
+      "r.........a",
+      "r.........a",
+      "r.........a",
+      "r.........a",
+      "rpwwwwwwwpa"
+    ],
+    [
+      "...........",
+      ".btwwpwwtb.",
+      ".b.......b.",
+      ".b.......b.",
+      ".b.......b.",
+      ".b.......b.",
+      ".bwwwwwwwb."
+    ],
+    [
+      "...........",
+      ".rtwwpwwta.",
+      ".r.......a.",
+      ".r.......a.",
+      ".r.......a.",
+      ".r.......a.",
+      ".rwwwwwwwa."
+    ],
+    [
+      "...........",
+      "..btwwwtb..",
+      "..b.....b..",
+      "..b.....b..",
+      "..b.....b..",
+      "..b.....b..",
+      "..bwwwwwb.."
+    ],
+    [
+      "...........",
+      "..rttttta..",
+      "..r.....a..",
+      "..r.....a..",
+      "..r.....a..",
+      "..r.....a..",
+      "..rwwwwwa.."
+    ],
+    [
+      ".....c.....",
+      "...dbbbd...",
+      "...dbbbd...",
+      "...dbbbd...",
+      "...dbbbd...",
+      "...dbbbd...",
+      "...dbbbd..."
+    ],
+    [
+      "...........",
+      ".....d.....",
+      ".....d.....",
+      ".....d.....",
+      ".....d.....",
+      ".....d.....",
+      ".....d....."
+    ]
+  ]
+}
