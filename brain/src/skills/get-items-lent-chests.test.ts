@@ -8,11 +8,12 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { leftToTake, type ChestBoard, type ChestPlace } from "../relations/chest-board.ts";
 import { runStep } from "../skills.ts";
 import type { FakeRuntime } from "../testing.ts";
+import { contentsOf } from "../testing-containers.ts";
 import { calls, carried, chestRuntime, detailOf, emptyBatch, GET_ITEM, GRANT, lentBy, place, type Row, shortBatch, spendGrant } from "./get-items-chest-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
-/** The report Tester hands Ayla of her chest at `x`. */
-const reportOf = (x: number) => ({ by: "Tester", dimension: "overworld", position: { x, y: 64, z: 0 }, blockName: "chest", slotCount: 27, contents: [{ slot: 0, item: "bread", count: 71 }], observedAt: "2026-12-25T10:00:00.000Z" });
+/** The report Tester hands Ayla of her chest at `x`, which holds `held` bread. */
+const reportOf = (x: number, held: number) => ({ by: "Tester", dimension: "overworld", position: { x, y: 64, z: 0 }, blockName: "chest", slotCount: 27, contents: contentsOf(new Map([["bread", held]])), observedAt: "2026-12-25T10:00:00.000Z" });
 
 // Chests Ayla lent Tester (a grant of bread, spec 2026-12-23-collab-s2a-chests D6): read from the loan's places, capped by the grant rows.
 
@@ -175,7 +176,7 @@ test("a granted withdraw hands the owner what the chest held and counts what it 
   const { runtime, board, step, left } = borrower();
   const result = await step(3);
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100)]);
+  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100, 71)]);
   assert.deepEqual(left(), [{ item: "bread", count: 5 }]);
   assert.deepEqual(board.takeHelped("Tester").map((ask) => ask.owner), ["Ayla"]);
   assert.ok(runtime.queries.includes(seenChestSql("Tester", { x: 100, y: 64, z: 0 }, runtime.snapshot.dimension)!), "the row read is this bot's own of that cell");
@@ -212,7 +213,7 @@ test("a step stopped after a granted withdraw keeps the take's count and its rep
   const result = await step(8, controller.signal);
   assert.equal(result.status, "stopped");
   assert.deepEqual(left(), [{ item: "bread", count: 5 }]);
-  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100)]);
+  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100, 71)]);
 });
 
 test("a withdraw whose window or last click the runtime could not confirm hands no report, and still counts what was gained", async () => {
@@ -259,7 +260,7 @@ test("a withdraw the chest gave nothing to (it was opened) hands its report and 
   const { runtime, board, step, left } = borrower();
   runtime.failNext.use_container = { error: emptyBatch("bread", 3) };
   await step(8);
-  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100)]);
+  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100, 74)]);
   // The chest still shows bread: nothing of the loan is lowered.
   assert.deepEqual(left(), [{ item: "bread", count: 8 }]);
 });
@@ -276,7 +277,7 @@ test("a lent take followed by a stop that throws is still counted and reported",
   await step(8).catch(() => undefined);
   assert.equal(sent, 2, "the second stop, the other lent chest, was tried");
   assert.deepEqual(left(), [{ item: "bread", count: 6 }]);
-  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100)]);
+  assert.deepEqual(board.takeReports("Ayla"), [reportOf(100, 0)]);
 });
 
 test("a chest row that cannot be read, or is not there, leaves the take counted and the step unchanged", async () => {

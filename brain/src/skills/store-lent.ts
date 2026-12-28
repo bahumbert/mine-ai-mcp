@@ -3,7 +3,7 @@ import type { Step } from "../actions.ts";
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { grantKey, loanGrantsLeft, loansIn, transfersOf } from "../gathering/chest-stock.ts";
 import { claimChests, closedLoan } from "../gathering/claim-chests.ts";
-import { recordLoanUse } from "../gathering/lent-takes.ts";
+import { useLentChest } from "../gathering/lent-takes.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
 import { leftToTake, type ChestLoan } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
@@ -79,7 +79,7 @@ interface Leave {
  * {@link putInLent} for one owner's leave: no more than it and its grant allow, nor than is `free` to give, into the chests
  * the yes named, or, for a player, whose yes names none, those found in their claim.
  */
-async function putIntoChests(context: SkillContext, lent: LentPuts, loan: ChestLoan, owner: string, { grants, free, from }: { grants: ReadonlyMap<string, number>; free: ReadonlyMap<string, number>; from: Position }, why: string): Promise<"stopped" | "went on" | "closed"> {
+async function putIntoChests(context: SkillContext, lent: LentPuts, loan: ChestLoan, owner: string, { grants, free, from }: { grants: ReadonlyMap<string, number>; free: ReadonlyMap<string, number>; from: Position }, why: string): Promise<"stopped" | "went on" | "closed" | "all shut"> {
   const { ledger } = lent;
   const allows = new Map(leftToTake(loan).map(({ item, count }) => [item, Math.min(count, grants.get(grantKey(owner, item)) ?? 0)]));
   const spare = (): ItemCount[] => [...remainingOf(ledger)]
@@ -95,7 +95,10 @@ async function putIntoChests(context: SkillContext, lent: LentPuts, loan: ChestL
   return putInClaim(context, lent, leave, why);
 }
 
-/** Puts into the chests of a player's claim, one claim at a time (`claimChests`): no walk for a leave that holds no more. */
+/**
+ * Puts into the chests of a player's claim, one claim at a time (`claimChests`): no walk for a leave that holds no more.
+ * A look through every claim of theirs that found no chest able to take more, each gone, full or none there, closes the leave.
+ */
 async function putInClaim(context: SkillContext, lent: LentPuts, leave: Leave, why: string): Promise<"stopped" | "went on"> {
   const { loan, wanted } = leave;
   if (wanted().length === 0) {
@@ -103,31 +106,43 @@ async function putInClaim(context: SkillContext, lent: LentPuts, leave: Leave, w
     if (closed !== null) lent.refused.push(closed);
     return "went on";
   }
+  let looked = false;
+  let mayTake = false;
   for await (const look of claimChests(context, loan.ask.owner, why)) {
     if ("cut" in look) {
       if (context.signal.aborted) return "stopped";
       noteFailure(lent.ledger, look.cut, "navigate");
-      break;
+      return "went on";
     }
     if ("note" in look) {
       lent.refused.push(look.note);
+      looked ||= look.bare === true;
+      mayTake ||= look.bare !== true;
       continue;
     }
     const end = await putAtPlaces(context, lent, leave, look.chests, why);
     if (end === "stopped") return "stopped";
-    if (end === "closed" || lent.ledger.interrupted || wanted().length === 0) break;
+    looked = true;
+    mayTake ||= end !== "all shut";
+    if (end === "closed" || lent.ledger.interrupted || wanted().length === 0) {
+      // A claim not walked to may still take: it keeps the leave.
+      mayTake ||= !look.last;
+      break;
+    }
   }
+  if (looked && !mayTake) context.chestBoard?.closeLeave(loan);
   return "went on";
 }
 
 /**
  * Puts what the leave wants into `places`, nearest first, none past {@link CHEST_FETCH_RANGE}. A yes that named its chests
  * has {@link MAX_CHEST_STOPS} a step at most; the chests of a player's claim stand together, and each is tried, the leave
- * read again before each ("closed" when it holds no more).
+ * read again before each ("closed" when it holds no more, "all shut" when each was tried and can take nothing more).
  */
-async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows, wanted, from }: Leave, places: readonly (Position & { readonly blockName: string })[], why: string): Promise<"stopped" | "went on" | "closed"> {
+async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows, wanted, from }: Leave, places: readonly (Position & { readonly blockName: string })[], why: string): Promise<"stopped" | "went on" | "closed" | "all shut"> {
   const { ledger, into, refused } = lent;
   const player = loan.ask.player === true;
+  let shutSeen = 0;
   for (const place of places.toSorted((a, b) => distanceBetween(a, from) - distanceBetween(b, from))) {
     if (!loan.stopped && wanted().length === 0) break;
     const closed = player ? await closedLoan(context, loan, leftToTake(loan)) : null;
@@ -142,9 +157,12 @@ async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows
       continue;
     }
     if (!player) lent.stops += 1;
-    const { outcome, gone, whole } = await reachAndPut(context, ledger, place, wanted, why);
+    const { outcome, gone, whole, shut } = await useLentChest(context, loan, async () => {
+      const put = await reachAndPut(context, ledger, place, wanted, why);
+      return { ...put, chest: place, moved: put.gone, error: put.outcome.error, counted: transfersOf(put.outcome) };
+    });
+    if (shut === true) shutSeen += 1;
     for (const { item, count } of gone) allows.set(item, (allows.get(item) ?? 0) - count);
-    await recordLoanUse(context, loan, place, gone, outcome.error, transfersOf(outcome));
     if (gone.length > 0) into.push(`put ${listItems(new Map(gone.map(({ item, count }) => [item, count])))} in ${chest}`);
     if (context.signal.aborted) return "stopped";
     if (outcome.status === "succeeded") continue;
@@ -152,5 +170,5 @@ async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows
     if (ledger.interrupted) break;
     refused.push(whole ? `${chest}: ${ledger.lastError}` : `could not put into ${chest}: ${ledger.lastError}`);
   }
-  return "went on";
+  return shutSeen > 0 && shutSeen === places.length ? "all shut" : "went on";
 }

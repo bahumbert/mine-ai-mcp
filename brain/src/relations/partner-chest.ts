@@ -2,7 +2,7 @@
 // character of this brain, names the chest itself (nobody reads its files), counts what was left, and fetches it.
 import { hasRoom } from "../bot-data-sql.ts";
 import { privateContainers } from "../chest-facts.ts";
-import { chestKey, takeFromChests, transfersOf } from "../gathering/chest-stock.ts";
+import { chestKey, justTake, takeFromChests, transfersOf } from "../gathering/chest-stock.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { openHomeDoorway } from "../shelter/doorway.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -208,7 +208,7 @@ export async function fetchLeft(context: SkillContext, h: Fetch): Promise<SkillR
   // The walk is no skill step: my small home's closed doorway opens here, as `runStep` would open it.
   if (await openHomeDoorway(context, { skill: "get_items", items: [...h.items] }) === "stopped") return { status: "stopped" };
   const stop = { ...h.chest, blockName: "container I own", takes: h.items };
-  const { clauses, stopped, cut, gaveAt } = await takeFromChests(context, h.items, async (_short, visited) => visited.has(chestKey(stop)) ? undefined : stop, async () => {});
+  const { clauses, stopped, cut, gaveAt } = await takeFromChests(context, h.items, async (_short, visited) => visited.has(chestKey(stop)) ? undefined : stop, justTake);
   // Done by what came out, never by a refusal's clause (`takeFromChests` says those too).
   if (gaveAt > 0) return { status: "done", detail: clauses.join("; ") };
   if (stopped) return { status: "stopped" };

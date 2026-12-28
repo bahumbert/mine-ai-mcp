@@ -1,5 +1,5 @@
 // The walk to the bot's own near chests for what a hand-over is short of (private ticket #27).
-import { chestKey, nextChestStop, takeFromChests, type NextStop } from "../gathering/chest-stock.ts";
+import { chestKey, justTake, nextChestStop, takeFromChests, type NextStop } from "../gathering/chest-stock.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { openHomeDoorway } from "../shelter/doorway.ts";
 import type { SkillContext } from "../skills.ts";
@@ -23,7 +23,7 @@ export async function fetchFromOwnChests(context: SkillContext, partner: string,
   // The walk is no skill step: my small home's closed doorway opens here, as `runStep` would open it.
   if (await openHomeDoorway(context, { skill: "get_items", items: [...short] }) === "stopped") return;
   await withMaterialsKept(context.runtime, short.map(({ item }) => item), async () => {
-    const { stopped } = await takeFromChests(context, short, nextStop, async () => {});
+    const { stopped } = await takeFromChests(context, short, nextStop, justTake);
     if (stopped || walksOn || (findPlayer(await context.runtime.status(), partner)?.position ?? null) !== null) return;
     await once(context, "navigate", navigateInput(before.position, GO_TO_RANGE), "Come back from my chest to the one I trade with.", "back");
   });

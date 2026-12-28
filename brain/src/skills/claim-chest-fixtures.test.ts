@@ -8,8 +8,9 @@ import { ChestBoard } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { BlockArea, CarriedStack, Position } from "../runtime-client.ts";
 import { UNKNOWN_BOX_KIND } from "../testing-block-facts.ts";
+import { contentsOf } from "../testing-containers.ts";
 import { FakeRuntime } from "../testing.ts";
-import { type Chest as PlayedChest, granted, grantRows, playChests } from "./chest-fixtures.test.ts";
+import { type Chest as PlayedChest, granted, grantRows, playChests, seenCell } from "./chest-fixtures.test.ts";
 import { HOUSE_RECIPES } from "./skill-fixtures.test.ts";
 
 /** Theo's claim: a house with its door at 40 64 -2; the home plot of that door reaches 10 blocks out on x and z. */
@@ -78,16 +79,13 @@ function answerData(world: ClaimWorld): void {
     if (sql.includes("FROM chest_grants")) return grantRows(runtime, sql.includes("operation = 'put'") ? "put" : "take", /owner = '([^']*)'/u.exec(sql)?.[1] ?? "");
     if (sql.includes("FROM observed_claims")) return world.claims;
     // What this bot saw in the chest it last opened: a bot lender is told it, a player is not.
-    if (sql.includes("FROM observed_containers WHERE")) return [["overworld", "chest", 27, JSON.stringify(contentsOf(world, seenCell(sql))), "2026-12-27T10:00:00.000Z"]];
+    if (sql.includes("FROM observed_containers WHERE")) return [seenRow(world, key(seenCell(sql)))];
     return [];
   };
 }
 
-/** The cell a `seenChestSql` statement asks of, as the world keys its chests. */
-const seenCell = (sql: string): string => ["x", "y", "z"].map((axis) => new RegExp(`block_${axis} = (-?\\d+)`, "u").exec(sql)?.[1]).join(",");
-
-/** What the chest at `cell` holds, as a container row lists it. */
-const contentsOf = ({ held }: ClaimWorld, cell: string) => [...(held.get(cell) ?? [])].filter(([, count]) => count > 0).map(([item, count], slot) => ({ slot, item, count }));
+/** The row of `observed_containers` of the chest at `cell` as it stands, one stack a slot. */
+const seenRow = ({ held, doubles }: ClaimWorld, cell: string) => ["overworld", "chest", doubles.has(cell) ? 54 : 27, JSON.stringify(contentsOf(held.get(cell) ?? new Map())), "2026-12-27T10:00:00.000Z"];
 
 function unloadFarCells(runtime: FakeRuntime): void {
   const loaded = runtime.blocksIn.bind(runtime);

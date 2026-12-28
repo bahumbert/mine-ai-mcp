@@ -182,6 +182,8 @@ export class ChestBoard {
   private readonly lentTakes = new Map<string, ChestLoan[]>();
   /** Per pair: the asker's trade deposits that hold the owner's put grant now. */
   private readonly putHolds = new Map<string, number>();
+  /** The loans a use of their asker runs on now. */
+  private readonly used = new WeakSet<ChestLoan>();
   /** What askers put in others' chests and have not taken back. Kept when a bot leaves: the goods stay there. */
   readonly left = new LeftGoods();
   private nextLoanId = 1;
@@ -392,15 +394,26 @@ export class ChestBoard {
     this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
   }
 
+  /** A use of `loan` begins: its grant is not written until the returned release, so what the use reserves stays seen. */
+  holdUse(loan: ChestLoan): () => void {
+    this.used.add(loan);
+    return () => void this.used.delete(loan);
+  }
+
+  /** Whether a use of `loan` runs now ({@link holdUse}). */
+  inUse(loan: ChestLoan): boolean {
+    return this.used.has(loan);
+  }
+
   /**
-   * After a use of `loan` that moved `moved` (not yet counted, {@link took}), its grant rows allow `remaining` of each item:
-   * the loan lends no more than what was taken, moved and is still allowed. An item with no row stands. No new write
-   * follows, the grant holds that already.
+   * A use of `loan` that moved `moved` (not yet counted, {@link took}) left `spent` of each item gone from its grant with
+   * nothing seen to move: the loan lends that much less, whatever moved it meanwhile, never under what was taken and moved.
+   * No new write is asked for, the grant holds that already.
    */
-  lowerToGrant(loan: ChestLoan, remaining: ReadonlyMap<string, number>, moved: readonly ItemCount[]): void {
+  keepSpent(loan: ChestLoan, spent: ReadonlyMap<string, number>, moved: readonly ItemCount[]): void {
     loan.items = loan.items.map(({ item, count }) => {
-      const allowed = remaining.get(item);
-      return { item, count: allowed === undefined ? count : Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(moved, item) + allowed) };
+      const known = Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(moved, item));
+      return { item, count: Math.max(known, count - Math.max(0, spent.get(item) ?? 0)) };
     }).filter(({ count }) => count > 0);
   }
 
@@ -408,25 +421,40 @@ export class ChestBoard {
    * What the asker's stop found at `chest`, a chest the yes of `loan` named: `contents`, what it held after the stop, or
    * null for a chest that is gone. The chest keeps no more of a lent item than it held and is dropped once it holds none
    * or is gone; the goods lent are then no more than what was taken and what the chests named still hold, so no fetch
-   * walks there again (review 2026-12-28). A put leave only drops a chest that is gone: what it holds says nothing of room.
+   * walks there again (review 2026-12-28). A put leave only drops a chest that is gone ({@link noRoom}): what it holds
+   * says nothing of room, its free slots do.
    */
   found(loan: ChestLoan, chest: Position, contents: readonly ItemCount[] | null): void {
     // A gone chest holds nothing of mine either, whether or not the yes named it (a player's names none).
     if (contents === null) this.left.gone(loan.ask, chest);
+    if (opOf(loan.ask) === "put") return contents === null ? this.noRoom(loan, chest) : undefined;
     const answer = loan.ask.answer;
-    const take = opOf(loan.ask) === "take";
-    if (answer?.lend !== "yes" || (contents !== null && !take) || !answer.places.some((place) => sameChest(place, chest))) return;
+    if (answer?.lend !== "yes" || !answer.places.some((place) => sameChest(place, chest))) return;
     const places = answer.places.flatMap((place) => {
       if (!sameChest(place, chest)) return [place];
       const held = place.items.map(({ item, count }) => ({ item, count: Math.min(count, heldOf(contents ?? [], item)) })).filter(({ count }) => count > 0);
       return held.length > 0 ? [{ ...place, items: held }] : [];
     });
     loan.ask.answer = { ...answer, places };
-    if (!take) return;
     const named = places.flatMap((place) => place.items);
     const items = loan.items.map(({ item, count }) => ({ item, count: Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(named, item)) })).filter(({ count }) => count > 0);
     if (items.length === loan.items.length && items.every(({ count }, at) => count === loan.items[at]!.count)) return;
     loan.items = items;
+    loan.changes += 1;
+  }
+
+  /** A put leave's `chest` can take nothing, gone or full: the yes names it no more, and a leave left with no chest is closed. */
+  noRoom(loan: ChestLoan, chest: Position): void {
+    const answer = loan.ask.answer;
+    if (answer?.lend !== "yes" || !answer.places.some((place) => sameChest(place, chest))) return;
+    const places = answer.places.filter((place) => !sameChest(place, chest));
+    loan.ask.answer = { ...answer, places };
+    if (places.length === 0) this.closeLeave(loan);
+  }
+
+  /** No chest is left to put into on this leave: it allows no more than was put, so the next settle revokes it. */
+  closeLeave(loan: ChestLoan): void {
+    loan.items = loan.items.map(({ item, count }) => ({ item, count: Math.min(count, loan.taken.get(item) ?? 0) })).filter(({ count }) => count > 0);
     loan.changes += 1;
   }
 

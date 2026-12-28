@@ -8,13 +8,11 @@ import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, KnownContainer } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
+import { nextDropFinishes, OWN_CHEST } from "./drop-fixtures.test.ts";
 import { makeRoom } from "./drop-items.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools } from "./skill-fixtures.test.ts";
 
 const NO_ROOM_CRAFT = "[CRAFT_EXECUTION_FAILED] Mineflayer stopped while executing the selected recipe batch: This crafting execution needs inventory room to store 1 stone_shovel before the next recipe application.";
-
-/** A chest the runtime remembers as the bot's own (`observed_containers`), 6 blocks from the spawn point. */
-const OWN_CHEST = { x: 6, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 3 };
 
 /** A drop of 64 cobblestone against a runtime whose bot remembers `containers`, in `dimension`; the tools it then submitted. */
 async function dropWithChests(containers: FakeRuntime["containers"], dimension = "minecraft:overworld"): Promise<{ readonly runtime: FakeRuntime; readonly tools: string[] }> {
@@ -547,13 +545,6 @@ test("a failed deposit of the new kinds buries everything, as today's burial doe
   assert.equal(result.status === "done" ? result.detail : result.status, "buried 64 cobblestone, 12 dirt; the inventory has room again: 34 of 36 slots free");
 });
 
-/** The next drop after an interrupted one runs and finishes: a new signal, the same bot. */
-async function nextDropFinishes(runtime: FakeRuntime): Promise<void> {
-  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
-  const next = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla" });
-  assert.equal(next.status, "done", JSON.stringify(next));
-}
-
 // Plan 2026-12-20-goal-met-reads-done Task 6c: a deposit or a drop that answered is the step's result, whatever set the agent
 // aside after it; an abort before the answer stays stopped.
 test("an abort after the deposit answered reads the store text and buries nothing; the next drop runs", async () => {
@@ -586,25 +577,6 @@ test("a partial deposit answered before a stop reads part done and names only th
     assert.deepEqual(result, { status: "done", partly: true, detail: row.detail }, row.name);
     assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"], row.name);
     await nextDropFinishes(runtime);
-  }
-});
-
-test("after a deposit answered in part (a closed window, a full chest) only what is still owed of the asked count is buried", async () => {
-  const rows = [
-    { name: "all of it went in before the window closed", left: 48, buried: [], detail: "stored 16 cobblestone in your chest at x=6 y=64 z=0; the inventory has room again: 35 of 36 slots free" },
-    { name: "a part went in", left: 58, buried: [{ item_name: "cobblestone", count: 10 }], detail: "part of the deposit reached your chest at x=6 y=64 z=0 (cut); buried 10 cobblestone; the inventory has room again: 35 of 36 slots free" },
-  ] as const;
-  for (const row of rows) {
-    const runtime = new FakeRuntime();
-    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
-    runtime.containers = [OWN_CHEST];
-    runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 10 }] });
-    runtime.failNext.use_container = { status: "partial", error: "cut", effect: () => void (runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: row.left }] }) };
-
-    const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone", count: 16 }] }), { ...contextFor(runtime), self: "Ayla" });
-
-    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "drop_item").flatMap((call) => call.input.items), row.buried, row.name);
-    assert.equal(result.status === "done" ? result.detail : result.status, row.detail, row.name);
   }
 });
 

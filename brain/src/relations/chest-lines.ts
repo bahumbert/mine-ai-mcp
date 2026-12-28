@@ -176,6 +176,8 @@ export async function loanRows({ self, runtime, now, grantMinutes, wallNow = Dat
  * be read give the items without counts (logged once a loan, in `unread`); a body that is away is thrown.
  */
 async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<ChestLoan>): Promise<string | undefined> {
+  // A loan with nothing left waits for its revoke: there is nothing to say of it.
+  if (leftToTake(loan).length === 0) return undefined;
   const { items, ask: { owner } } = loan;
   const name = quotedName(owner);
   const put = opOf(loan.ask) === "put";

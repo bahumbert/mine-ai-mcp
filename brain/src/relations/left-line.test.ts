@@ -7,7 +7,7 @@ import { temporaryBotData } from "../../../src/test-support/bot-data.js";
 import { stepSchema } from "../actions.ts";
 import { chestSightSql } from "../bot-data-sql.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import { recordLoanUse } from "../gathering/lent-takes.ts";
+import { useLentChest } from "../gathering/lent-takes.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { runStep } from "../skills.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
@@ -170,7 +170,7 @@ test("a put leave's deposit and a take back are each journaled; an ordinary take
   const use = async (op: "take" | "put", counted: readonly ItemCount[] | null = null) => {
     board.post({ owner: "Bo", asker: "Ayla", ...(op === "put" && { op }), items: cobble(3), say: "Please?", postedAt: NOW, dimension: "overworld" });
     board.answer("Bo", "Ayla", { lend: "yes", places: [] }, NOW);
-    await recordLoanUse(context, board.loan("Bo", "Ayla", NOW, 60_000, op)!, chest(5), cobble(2), null, counted);
+    await useLentChest(context, board.loan("Bo", "Ayla", NOW, 60_000, op)!, async () => ({ chest: chest(5), moved: cobble(2), error: null, counted }));
   };
   await use("take");
   assert.deepEqual(events, []);

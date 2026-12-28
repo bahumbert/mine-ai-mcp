@@ -50,13 +50,18 @@ export class LoanGrants {
     if (answer?.lend === "yes" && answer.places.length === 0 && loan.ask.player !== true) log(`${owner} said yes but named no chest ${kind === "put" ? "with room" : `that holds ${itemsText(items)}`}`);
   }
 
-  /** Whether a trade's deposit holds the runtime's put grant that `loan` would write or end. */
-  private heldByTrade({ ask }: ChestLoan): boolean {
-    return opOf(ask) === "put" && this.deps.board.putHeld(ask.owner, this.deps.self);
+  /**
+   * Whether `access` must wait: a grant written while a use of its loan runs would give back what the use reserved, and a
+   * trade's deposit holds the runtime's put grant that `loan` would write or end. A revoke does not wait for a use.
+   */
+  private mustWait({ operation }: LoanAccess, loan: ChestLoan): boolean {
+    const { board, self } = this.deps;
+    if (operation === "grant" && board.inUse(loan)) return true;
+    return opOf(loan.ask) === "put" && board.putHeld(loan.ask.owner, self);
   }
 
   /**
-   * Sends one grant or revoke; false when a trade holds the grant, or when the body could not take it, to be tried again
+   * Sends one grant or revoke; false when it must wait ({@link mustWait}), or when the body could not take it, to be tried again
    * (logged once a loan). A grant whose earlier try threw may be written already, so its rows are read first, unless the
    * loan was to be written again since: rows of an earlier write would read as the loan's. A refusal is logged and final.
    */
@@ -64,8 +69,8 @@ export class LoanGrants {
     const revision = grantRevision(loan);
     try {
       const written = access.operation === "grant" && this.retryAt.has(loan) && revision === 0 && (await this.alreadyWritten(loan));
-      // Read right before the send: a trade may have begun at any await above.
-      if (this.heldByTrade(loan)) return false;
+      // Read right before the send: a use or a trade may have begun at any await above.
+      if (this.mustWait(access, loan)) return false;
       if (written) {
         this.deps.log(`the chest grant for ${access.owner} is already written: not sent again`);
         return true;

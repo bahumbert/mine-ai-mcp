@@ -21,8 +21,10 @@ type Claim = ChestFacts["boxes"][number];
  * result), or the walk that was cut (an abort, or a reflex or an event took the body), after which nothing more is done.
  */
 export type ClaimLook =
-  | { readonly chests: readonly StorageBlock[] }
-  | { readonly note: string }
+  // `last`: no claim of theirs is left to walk to after this one.
+  | { readonly chests: readonly StorageBlock[]; readonly last: boolean }
+  // `bare`: the claim was loaded and looked through, and holds no chest of theirs.
+  | { readonly note: string; readonly bare?: true }
   | { readonly cut: ActOutcome };
 
 const gone = (name: string): string => `${name} is not in the game: their chests are left alone; try again when they are back`;
@@ -63,8 +65,17 @@ async function walkToClaim(context: SkillContext, claim: Claim, from: Position, 
   }
 }
 
+/** Why one claim, looked through, shows no chest of theirs: said only when no claim has one. */
+interface NoChest {
+  readonly note: string;
+  readonly bare: true;
+}
+
+/** What one claim the bot walked to shows. */
+type AtClaim = { readonly chests: readonly StorageBlock[] } | { readonly note: string } | { readonly none: NoChest };
+
 /** The containers of one claim's area that are `owner`'s, nearest first, judged by the claims as they are now that the bot is there. */
-async function chestsAt(context: SkillContext, owner: string, claim: Claim): Promise<ClaimLook | { readonly none: string }> {
+async function chestsAt(context: SkillContext, owner: string, claim: Claim): Promise<AtClaim> {
   const name = quotedName(owner);
   const at = placeOf(claim);
   const now = await context.runtime.status();
@@ -81,7 +92,9 @@ async function chestsAt(context: SkillContext, owner: string, claim: Claim): Pro
     return judged !== null && sameOwner(judged, owner);
   });
   if (theirs.length > 0) return { chests: theirs.toSorted((a, b) => flatDistance(a, now.position) - flatDistance(b, now.position)) };
-  return { none: unloaded ? `${where} is not loaded: go_to it, then try again` : `you found no chest of ${name}'s at their claim at ${placeText(at)}; ${WITHOUT}` };
+  // Not loaded is not "no chest": this claim was not looked through, so it is said whatever the others show.
+  if (unloaded) return { note: `${where} is not loaded: go_to it, then try again` };
+  return { none: { note: `you found no chest of ${name}'s at their claim at ${placeText(at)}; ${WITHOUT}`, bare: true } };
 }
 
 /** The player's claims to walk to from `start`, nearest first, or why there is none. */
@@ -102,7 +115,7 @@ export async function* claimChests(context: SkillContext, owner: string, why: st
   const start = await context.runtime.status();
   const claims = await claimsToVisit(context, owner, start);
   if (typeof claims === "string") return yield { note: claims };
-  const empty: string[] = [];
+  const empty: NoChest[] = [];
   let found = false;
   for (const claim of claims) {
     const where = `${quotedName(owner)}'s claim at ${placeText(placeOf(claim))}`;
@@ -118,12 +131,12 @@ export async function* claimChests(context: SkillContext, owner: string, why: st
     }
     const look = await chestsAt(context, owner, claim);
     if ("none" in look) empty.push(look.none);
-    else {
-      found ||= "chests" in look;
-      yield look;
-    }
+    else if ("chests" in look) {
+      found = true;
+      yield { chests: look.chests, last: claim === claims.at(-1) };
+    } else yield look;
   }
-  if (!found) for (const note of empty) yield { note };
+  if (!found) yield* empty;
 }
 
 /** What is said of a leave that no longer holds, by what it lets the bot do. */

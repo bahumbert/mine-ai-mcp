@@ -29,6 +29,12 @@ export const known = (world: Chest): KnownContainer => ({
   items: [...world.holds].map(([item, count]) => ({ item, count })),
 });
 
+/** The cell a `seenChestSql` statement asks of. */
+export const seenCell = (sql: string): Position => {
+  const at = (axis: string): number => Number(new RegExp(`block_${axis} = (-?\\d+)`, "u").exec(sql)?.[1]);
+  return { x: at("x"), y: at("y"), z: at("z") };
+};
+
 /** The items a transfer of `use_container` names. */
 export const itemsOf = (input: Readonly<Record<string, unknown>>) => input.items as { item_name: string; count: number }[];
 
