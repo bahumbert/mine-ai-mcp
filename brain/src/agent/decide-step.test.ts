@@ -441,7 +441,7 @@ for (const { inVillage, tables } of [
   // A member's call reads two more: the signs that name it and the signs that offer a house.
   { inVillage: true, tables: ["observed_claims", "observed_signs", "observed_claims", "placed_containers", "observed_containers"] },
 ]) {
-  test(`a work call ${inVillage ? "of a village member" : "outside a village"} with all three chest lines reads the chest facts once`, async () => {
+  test(`a work call ${inVillage ? "of a village member" : "outside a village"} with all three chest lines reads the chest facts once, and the next call reads them again`, async () => {
     const h = chestHost({ offerLacked: ["bread"] });
     const self = h.host.options.persona.username;
     h.work.noRoom = true;
@@ -468,5 +468,9 @@ for (const { inVillage, tables } of [
     for (const line of [`- you lack bread: ${OFFER}`, `- your store found no room: "Bo" has a house near`, `- you put 3 cobblestone in "Bo"'s chest`]) {
       assert.ok(h.sent(0).includes(`\n${line}`), `${line}\n${h.sent(0)}`);
     }
+    h.reply();
+    await h.decide();
+    // Only the chest facts read this table.
+    assert.equal(read.filter((table) => table === "placed_containers").length, 2);
   });
 }

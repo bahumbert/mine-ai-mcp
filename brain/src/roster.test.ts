@@ -349,6 +349,12 @@ test("a board that throws while a bot leaves is logged: the other boards are sti
   assert.equal(chestBoard.isLocal("Ayla"), false, "the board after the broken one was left");
   assert.equal(h.runtimes.get(urlOf("Ayla"))!.closed, 1);
   assert.ok(h.lines.includes("[Ayla] leaving the trade board failed: Error: a peer broke"), h.lines.join("\n"));
+  const logged = h.lines.length;
+  await clock.advance(10_000);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  assert.equal(h.lines.length, logged);
+  await add(h, "Ayla");
+  assert.equal(chestBoard.isLocal("Ayla"), true, "the same bot is added again");
 }));
 
 test("a removed bot's lines to everyone are forgotten, the others' are kept", onClock(async (clock, scope) => {

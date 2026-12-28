@@ -66,7 +66,7 @@ test("the goal tier lists its skills by name only, with no JSON forms, in the ch
   assert.ok(chatSystemPrompt(persona).includes(`\n\n${capabilities(persona)}\nFor each message`));
 });
 
-test("the chat and goal tiers name every skill but the ones marked as offered only, which only the work tier shows (review 2026-12-28 S3)", () => {
+test("the chat and goal tiers name every skill but the ones marked as offered only (review 2026-12-28 S3)", () => {
   const persona = testPersona({ skills: [...SKILL_NAMES] });
   assert.deepEqual(SKILL_NAMES.filter((skill) => SKILL_TRAITS[skill].offeredOnly), ["ask_chest", "ask_help", "move_things", "claim_house", "use_on", "pen", "breed", "wall"]);
   const named = SKILL_NAMES.filter((skill) => !SKILL_TRAITS[skill].offeredOnly).map((skill) => skill.replaceAll("_", " "));
