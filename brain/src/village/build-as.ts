@@ -97,13 +97,15 @@ export function unfinishedRefusal(noun: string, unfinished: UnfinishedHouse, dim
 
 /**
  * The refusal while the unfinished house "as" is kept behind the house begun after it (`unfinished`, in the slot): that
- * one is finished or given up first, which brings the kept note back.
+ * one is finished or given up first, which brings the kept note back. `replaced`: the one in the slot is not to be
+ * finished (another member's warehouse stands for the village), so only giving it up is told.
  */
-export function keptRefusal(noun: string, unfinished: UnfinishedHouse, kept: PreviousNote, dimension: string): string {
+export function keptRefusal(noun: string, unfinished: UnfinishedHouse, kept: PreviousNote, dimension: string, replaced = false): string {
   const [away, keptAway] = [awayIn(unfinished, dimension), awayIn(kept, dimension)];
-  const first = away === null ? `: ${resumeStep(unfinished)} finishes that one` : ` in ${away}: finish that one there`;
+  const finish = away === null ? `: ${resumeStep(unfinished)} finishes that one` : ` in ${away}: finish that one there`;
+  const first = replaced ? ": abandon_house gives that one up" : `${finish}, or abandon_house gives it up`;
   const then = keptAway === null ? `${resumeStep(kept)} goes on with your ${noun}` : `go on with your ${noun} in ${keptAway}`;
-  return `your ${noun} is unfinished, kept behind the ${unfinished.kind} you began after it${first}, or abandon_house gives it up; then ${then}`;
+  return `your ${noun} is unfinished, kept behind the ${unfinished.kind} you began after it${first}; then ${then}`;
 }
 
 /** The ids of the houses a refusal names: those of `context`'s templates that `fits` (a small home is none of them). */

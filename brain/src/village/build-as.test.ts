@@ -18,7 +18,9 @@ import type { HomeRecord, KnownPlace, SignLinesInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, refusedBuild } from "../skills/skill-fixtures.test.ts";
-import { SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
+import { SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
+import { GameFacts } from "../agent/game-facts.ts";
+import { caringFor, opportunitiesFor, type OpportunitySource } from "../agent/house-opportunities.ts";
 import { freeUsage } from "./free-house.ts";
 import { freeHouseRoom, warehouseRoom, warehouseSite } from "./village-site.ts";
 import { warehouseUsage, warehouseWords } from "./warehouse-build.ts";
@@ -473,6 +475,54 @@ test("a warehouse kept behind a later house is not gone on with either while ano
   const [plot] = warehousePlotsOf(ayla);
   const released = await runStep(stepSchema.parse({ skill: "release_area", area: plot!.regionId }), context);
   assert.match(detail(released), /finish that one or \{"skill":"abandon_house"\} gives it up, then \{"skill":"abandon_house"\} gives this one up$/u);
+});
+
+/** What the models are told of the unfinished build: its line among the known places, and its hints. */
+async function toldOfUnfinished(bot: Villager, unfinished: UnfinishedHouse) {
+  const persona = { ...testPersona(), username: "Ayla" };
+  const memory = new AgentMemory({ runtime: bot.runtime, log: () => undefined, persona }, new Body(bot.runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...bot.memory.areas);
+  memory.villagePlaces = bot.memory.villagePlaces;
+  memory.building.unfinished = unfinished;
+  const source: OpportunitySource = { memory, facts: new GameFacts(bot.runtime, () => undefined), runtime: bot.runtime, style: undefined, log: () => undefined, self: "Ayla" };
+  const snapshot = { ...bot.runtime.snapshot, players: [], inventory: [], mobs: [] };
+  const hints = opportunitiesFor(source, snapshot, [], await caringFor(source, snapshot, 1)).map((hint) => hint.text).filter((text) => text.startsWith("your unfinished"));
+  return { place: memory.knownPlaces().at(-1)!.detail, hints };
+}
+
+for (const begun of [true, false]) {
+  test(`a builder added back after another warehouse was ${begun ? "begun" : "built"} is told no step that goes on with its own`, async () => {
+    const { back, again } = await addedBackAfterAnother(begun);
+    const unfinished = again.building.unfinished!;
+    const { x, y, z } = unfinished.site.door;
+    const told = await toldOfUnfinished(back, unfinished);
+    assert.equal(told.place, `door ${x} ${y} ${z}; {"skill":"abandon_house"} gives it up`);
+    assert.deepEqual(told.hints, [`your unfinished ${unfinished.kind} (stage 1 of 4, floor), door at ${x} ${y} ${z}: {"skill":"abandon_house"} gives it up`]);
+    // A new house, on its site and away from it.
+    for (const at of [{ x, y, z }, { x: 300, y: 64, z: 300 }]) {
+      const result = await runStep(stepSchema.parse({ skill: "build", template: "rustic-small", ...at }), again.context);
+      assert.doesNotMatch(detail(result), /goes on with it/u);
+      again.building.unfinished = unfinished;
+    }
+    // A free house kept behind it.
+    again.building.unfinished = { ...unfinished, previous: { kind: "small medieval house", template: "medieval-small", as: "free", site: { door: { x: 0, y: 64, z: 40 }, facing: "south" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" } };
+    const free = await runStep(stepSchema.parse({ skill: "build", template: "rustic-small", as: "free" }), again.context);
+    assert.match(detail(free), /^your free house is unfinished, kept behind the small medieval house you began after it: abandon_house gives that one up; then /u);
+  });
+}
+
+test("release_area of a home's plot keeps the home buildable beside a replaced warehouse", async () => {
+  const { ayla, context, building } = await warehouseBehindAHome();
+  holdsAnotherWarehouse(ayla);
+  const mine = plotRow(70, "home", { x: 300, y: 64, z: 0 }, "Ayla");
+  ayla.memory.areas.push(mine);
+  ayla.runtime.areas.push(mine);
+  const release = async () => detail(await runStep(stepSchema.parse({ skill: "release_area", area: 70 }), context));
+  assert.match(await release(), /build it there with those coordinates to finish it$/u);
+  // The warehouse in the slot, the home kept behind it.
+  const { previous, ...home } = building.unfinished!;
+  building.unfinished = { ...previous!, previous: home };
+  assert.match(await release(), /its home plot stays with it; \{"skill":"abandon_house"\} gives it up, then go on with this one$/u);
 });
 
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */

@@ -222,3 +222,17 @@ test("a relayed end does not release a warehouse its builder told", async () => 
   assert.deepEqual(memory.villagePlaces?.door, door);
   assert.equal(memory.villageWarehouseEnded, null);
 });
+
+test("a drop asked of a warehouse no longer noted releases nothing and keeps the note", async () => {
+  const runtime = new FakeRuntime();
+  const door = { x: 60, y: 64, z: 0 };
+  const areas = [plotRow(1, "warehouse", door, "Theo", { village: true })];
+  runtime.areas.push(...areas);
+  const other: WarehouseNote = { ...toldOf("Mo", { x: 90, y: 64, z: 0 }), source: "told", dimension: DIM };
+  const memory = memoryOver(areas, other);
+  const rows = rowsOver(areas, runtime, undefined, memory);
+  rows.dropWarehouse({ ended: door, builder: "Theo" });
+  await rows.writeCards(DIM, () => ({ owners: [], moveTo: null }));
+  assert.deepEqual(areas.map((area) => area.regionId), [1]);
+  assert.equal(memory.villagePlaces, other);
+});

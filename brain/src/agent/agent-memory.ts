@@ -145,7 +145,7 @@ export class AgentMemory {
     if (house === null) return known;
     const move = this.pendingMove();
     const untold = unfinishedHiddenByMove(move, { areas: this.areas, claims: this.claims, self: this.username, dimension: move?.dimension ?? "" }, house);
-    return [...known, unfinishedPlace(house, this.username, untold)];
+    return [...known, unfinishedPlace(house, this, untold)];
   }
 
   /** The home record as a place the models read (its name, door and facing), or null when none is known. */

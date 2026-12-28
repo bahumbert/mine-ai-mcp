@@ -15,6 +15,7 @@ import { claimsOver,claimsToKeepOff, everyArea, newSiteNote, overlapsBox, overla
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { unfinishedHiddenFromSkill } from "../village/move-hides.ts";
+import { isReplacedFromSkill } from "../village/replaced-warehouse.ts";
 import { firstStageRefusal } from "./house-first-stage.ts";
 import { holdSite } from "./site-prep.ts";
 import { sameCell } from "./structure-audit.ts";
@@ -112,7 +113,7 @@ export async function checkNewHouseSite({ context, step, plan, what, snapshot, o
   // Others' sign claims are kept clear of too unless the step says otherwise.
   const { areas, stored, claims } = await siteReads(context, step, plan.site.door, snapshot.dimension);
   // What a new house or wall here would leave untracked, said before anything is replaced (the old structure's step is read first).
-  const untold = await unfinishedHiddenFromSkill(context, unfinished, snapshot.dimension);
+  const untold = isReplacedFromSkill(context, unfinished) || await unfinishedHiddenFromSkill(context, unfinished, snapshot.dimension);
   const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates, untold);
   // The home plot (21 x 21 around the door, 9 x 9 for a starter) of a house must not overlap another home plot of the same bot; a house built
   // for another player and a wall reserve none, so they clash with none. The plot rule runs on the rows of her own
@@ -142,7 +143,7 @@ interface SiteAround {
   readonly stored: readonly ProtectedArea[];
   readonly unfinished: UnfinishedHouse | null | undefined;
   readonly untracked: string;
-  /** Whether a pending move hides the unfinished house's step. */
+  /** Whether the unfinished house is named with no step: a pending move hides it, or its warehouse was replaced. */
   readonly untold: boolean;
   /** The stored row the site's home plot overlaps, when it reserves one. */
   readonly clashing: ProtectedArea | undefined;

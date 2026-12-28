@@ -3,7 +3,6 @@
 // is told while it stands or goes, and what the prompts offer.
 import { insideColumns, plotBox, sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
-import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { ACTIVITIES } from "../activities.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { houseBox } from "../building/house-site.ts";
@@ -20,6 +19,7 @@ import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import type { Need } from "./need.ts";
 import { warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { otherWarehouseFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
 /** What a build and the prompts need of the village's warehouse (`VillageController.warehouse`). */
@@ -170,25 +170,13 @@ export function startWarehouse(context: SkillContext, template: Template, { unfi
 }
 
 /**
- * Another member's warehouse this bot knows, by its note or by its village row (the older word of its own can stay in the
- * note); null with none.
- */
-function otherWarehouse(context: SkillContext): { readonly builder: string; readonly door: Position } | null {
-  const self = context.self ?? "";
-  const known = context.villageMove?.warehouse?.known() ?? null;
-  if (known !== null && !sameOwner(known.builder, self)) return known;
-  const row = context.areas?.find((area) => isVillageWarehouse(area) && !sameOwner(area.owner, self));
-  return row?.plot === undefined ? null : { builder: row.owner, door: row.plot.centre };
-}
-
-/**
  * Why this bot's own unfinished warehouse is not to be finished: another member's stands for the village, begun while
  * this bot was away. Null with no unfinished warehouse, or no other one.
  */
 export function replacedRefusal(context: SkillContext, unfinished: UnfinishedHouse | null | undefined): string | null {
   const kept = keptBehind(unfinished, "warehouse");
   if (unfinished?.as !== "warehouse" && kept === null) return null;
-  const other = otherWarehouse(context);
+  const other = otherWarehouseFromSkill(context);
   if (other === null) return null;
   const why = `you know ${ownerWords(other.builder)} village warehouse at ${placeText(other.door)}: one is enough, so yours is not to be finished`;
   const givesUp = `{"skill":"abandon_house"} gives`;

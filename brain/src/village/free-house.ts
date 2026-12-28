@@ -11,6 +11,7 @@ import { houseIds, keptRefusal, likesBuilding, memberRefusal, placeClause, unfin
 import type { HouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { addFreeHouse, endFreeHouse, type FreeHouseNote } from "./places-note.ts";
+import { isReplacedFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
 /** What a build and the claim visit need of this bot's free houses (`VillageController.freeHouses`). */
@@ -98,7 +99,7 @@ function freeRefusal(context: SkillContext, template: Template, unfinished: Unfi
   if (stranger !== null) return stranger;
   if (unfinished?.as === "free") return unfinishedRefusal("free house", unfinished, dimension);
   const kept = keptBehind(unfinished, "free");
-  if (kept !== null) return keptRefusal("free house", unfinished!, kept, dimension);
+  if (kept !== null) return keptRefusal("free house", unfinished!, kept, dimension, isReplacedFromSkill(context, unfinished));
   if (template.structure !== "house") return `a ${template.kind} is no house: build a free house from a house template`;
   return template.starter === true ? `a small home is your own shelter, no free house: build the free house with "template": ${houseIds(context, () => true)}` : null;
 }

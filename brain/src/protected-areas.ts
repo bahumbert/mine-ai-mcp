@@ -149,7 +149,7 @@ interface SiteHouses extends Owner {
   readonly places: readonly KnownPlace[];
   /** The houses she may build (default: the shipped registry): a finished house's kind is read from its template. */
   readonly templates?: ReadonlyMap<string, Template> | undefined;
-  /** A pending move hides the unfinished house: it is named with no step that builds there. */
+  /** A pending move hides the unfinished house, or its warehouse was replaced: it is named with no step that builds there. */
   readonly untold?: boolean;
 }
 
@@ -165,7 +165,7 @@ export const newStructureNote = (noun: string) => `this would be a new ${noun} h
  * `way` is where the unfinished house lies from the new door ("380 blocks north-west"). `structure` is the new site's
  * (its noun is the new one's: a house over an unfinished wall says "house"). Starting the new house stays the
  * model's choice: this only informs. Starts with "; " (it follows a sentence of the result). `self` names whose house it is
- * (an unfinished house of another player is named with him). `untold` (a pending move hides it) gives no step for it.
+ * (an unfinished house of another player is named with him). `untold` (see {@link SiteHouses}) gives no step for it.
  */
 export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, structure: StructureId, templates?: ReadonlyMap<string, Template>, untold = false): string {
   const { door } = unfinished.site;

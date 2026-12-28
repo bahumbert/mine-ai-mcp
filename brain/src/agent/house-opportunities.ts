@@ -29,6 +29,7 @@ import type { PendingVillageMove } from "../village/move.ts";
 import type { MoveFacts } from "../village/partner-land.ts";
 import type { VillageWarehouse } from "../village/warehouse-build.ts";
 import type { HaulNote } from "../village/notes.ts";
+import { isReplacedWarehouse } from "../village/replaced-warehouse.ts";
 import { housesLeftBehind, oldLand, readOldChests } from "../village/old-land.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -208,7 +209,8 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
   const pen = { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null, fences: caring.carriedPen.fences, gates: caring.carriedPen.gates };
   // The unfinished old home gives no line while a move hides it (`unfinishedHiddenByMove`).
   const unfinished = unfinishedHiddenByMove(source.village?.pendingMove?.(), moveFacts(source, snapshot.dimension), memory.building.unfinished) ? null : memory.building.unfinished;
-  return findOpportunities({ now: Date.now(), snapshot, chestOffer, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), villageFarms: villageFarms(memory.areas, memory.username, snapshot.dimension, memory.home), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen, penNotes: pens, ...(village !== undefined && { village }), wall: { member: memory.wall.member, skill: wallSkill, wall: memory.wall.facts }, ...caring.houseFacts, ...told }, drawn, caring.needs);
+  const unfinishedReplaced = isReplacedWarehouse(unfinished, memory.username, memory.villagePlaces, memory.areas);
+  return findOpportunities({ now: Date.now(), snapshot, chestOffer, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), villageFarms: villageFarms(memory.areas, memory.username, snapshot.dimension, memory.home), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished, unfinishedReplaced, self: memory.username, ownHome: memory.hasOwnHome(), pen, penNotes: pens, ...(village !== undefined && { village }), wall: { member: memory.wall.member, skill: wallSkill, wall: memory.wall.facts }, ...caring.houseFacts, ...told }, drawn, caring.needs);
 }
 
 /**
