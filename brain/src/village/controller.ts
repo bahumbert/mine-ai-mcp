@@ -287,7 +287,7 @@ export class VillageController implements VillagePeer {
   caredFor(carer: string, item: string): void { this.gifts.cared(carer, item); }
 
   /** A need line of a need this bot posted: it goes to the bot's journal. */
-  needJournal(event: NeedJournalEvent): void { this.deps.journal(event); }
+  needJournal(event: NeedJournalEvent): void { this.deps.journal(event); this.needs.journalled(event); }
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */
   endedWhy(id: string): NeedEnd | null {

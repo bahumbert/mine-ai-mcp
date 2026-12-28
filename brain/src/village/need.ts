@@ -3,12 +3,13 @@
 // pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { Activity } from "../activities.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { describeItemList } from "../actions.ts";
 import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 
-/** Why a need ended. */
-export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled";
+/** Why a need ended. `stalled`: the helper held the goods and took no errand step for {@link HELD_IDLE_MS}. */
+export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled" | "stalled";
 
 /** The three bounds of a need, in milliseconds (settings `requestAnswerMinutes`, `payBackMinutes`, `helpQuietMinutes`). */
 export interface NeedBounds {
@@ -48,6 +49,8 @@ export interface Need extends NeedDraft {
   readonly received: readonly ItemCount[];
   readonly holding: boolean;
   readonly heldSince: number | null;
+  /** When the errand last stepped; a holding need's bound counts from it ({@link clockEnd}). */
+  readonly steppedAt?: number;
   /** The item a hand-over of the taker's errand is giving right now (`errand.ts`); absent between gives. */
   readonly handing?: string;
   /**
@@ -71,8 +74,22 @@ export interface Need extends NeedDraft {
 /** A helper not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
 const HELPER_AWAY_MS = 2 * 60_000;
 
+/** A helper that holds the goods is waited for this long after its last errand step: past a night in a shelter (20 min at
+ *  10 tps) and an ordinary order of a player, so that a need cannot live for ever (spec D4). */
+export const HELD_IDLE_MS = 30 * 60_000;
+
+/**
+ * The need with its helper's absence noted (`listed`: whether the poster's status lists the taker, undefined with no
+ * taker), and how it ends at `now`, null while it stays open. `parted`: a side is off the board, or the poster no longer
+ * asks the taker.
+ */
+export function needEnd(need: Need, parted: boolean, listed: boolean | undefined, now: number): { readonly watched: Need; readonly end: "lapsed" | "stalled" | null } {
+  const watched = notedHelper(need, listed, now);
+  return { watched, end: parted || helperLeft(watched, now) ? "lapsed" : clockEnd(watched, now) };
+}
+
 /** The need with since when its helper has not been `listed` in the game; unchanged while the poster says nothing. */
-export function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
+function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
   if (listed === undefined || listed === (need.helperAwaySince === undefined)) return need;
   if (!listed) return { ...need, helperAwaySince: now };
   const { helperAwaySince: _back, ...rest } = need;
@@ -80,7 +97,7 @@ export function notedHelper(need: Need, listed: boolean | undefined, now: number
 }
 
 /** Whether the helper has left for good; what it left at the poster's feet is still awaited, until that despawns. */
-export function helperLeft(need: Need, now: number): boolean {
+function helperLeft(need: Need, now: number): boolean {
   return need.helperAwaySince !== undefined && now - need.helperAwaySince > HELPER_AWAY_MS && lyingAtFeet(need).length === 0;
 }
 
@@ -91,9 +108,23 @@ const DESPAWN_MS = 5 * 60_000;
 /** The backstop of a world age that no status moves on: the 6000 ticks at 5 tps. */
 const DESPAWN_BACKSTOP_MS = 4 * DESPAWN_MS;
 
-/** The newest of the world ages the need's two bots read, undefined when neither read one. */
-export function latestAge(...ages: readonly (number | undefined)[]): number | undefined {
-  const read = ages.filter((age) => age !== undefined);
+/** What the board reads of one of a need's two bots to tell the world's age: its age and where it stands. */
+interface AgeReader {
+  worldAge?(): number | undefined;
+  position?(): { readonly dimension?: string } | null;
+}
+
+/**
+ * The newest of the world ages the need's two bots read in `dimension`, the goods' own: undefined when neither read one.
+ * A bot in another dimension reads that world's age, which a server may count apart (CraftBukkit worlds keep their own
+ * level data, unverified here); one that does not say where it is counts.
+ */
+export function latestAge(dimension: string | undefined, ...bots: readonly (AgeReader | undefined)[]): number | undefined {
+  const read = bots.flatMap((bot) => {
+    const where = bot?.position?.()?.dimension;
+    if (dimension !== undefined && where !== undefined && !sameDimension(where, dimension)) return [];
+    return bot?.worldAge?.() ?? [];
+  });
   return read.length === 0 ? undefined : Math.max(...read);
 }
 
@@ -112,13 +143,18 @@ export function heldCount(needs: Iterable<Need>, name: string): number {
   return [...needs].filter((need) => need.taker !== null && sameOwner(need.taker, name) && !need.givenUp && stillToGive(need).length > 0).length;
 }
 
-/** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no
- *  new high within its quiet bound. An unwhispered need never lapses, and a need holding its items is not ended by the clock. */
-export function clockLapsed(need: Need, now: number): boolean {
+/** How the need's clocks end it at `now`, null while it stays open: `lapsed` with no yes within its answer bound, no first
+ *  step within its start bound, or no new high within its quiet bound; `stalled` for a need holding its items, whose only
+ *  clock is {@link HELD_IDLE_MS}. An unwhispered need never ends by a clock. */
+function clockEnd(need: Need, now: number): "lapsed" | "stalled" | null {
+  if (need.holding) return need.steppedAt !== undefined && now - need.steppedAt > HELD_IDLE_MS ? "stalled" : null;
+  return clockLapsed(need, now) ? "lapsed" : null;
+}
+
+function clockLapsed(need: Need, now: number): boolean {
   if (need.taker === null) return need.postedAt !== null && now - need.postedAt > need.bounds.answerMs;
   if (need.startedAt === null) return need.takenAt !== null && now - need.takenAt > need.bounds.startMs;
-  if (need.holding || need.progressAt === null) return false;
-  return now - need.progressAt > need.bounds.quietMs;
+  return need.progressAt !== null && now - need.progressAt > need.bounds.quietMs;
 }
 
 /**
@@ -134,7 +170,7 @@ export function reachStep(need: Need, carried: number, holding: boolean, now: nu
     const resumed = next.progressAt + now - Math.max(next.heldSince, next.progressAt);
     next = { ...next, progressAt: resumed, heldSince: null };
   }
-  return { ...next, holding };
+  return { ...next, holding, steppedAt: now };
 }
 
 /** The count of `item` in a list of counts, 0 when it is not there. */
@@ -265,7 +301,13 @@ export function askedNobody(need: Need, why: NeedEnd): boolean {
   return why === "failed" && need.postedAt === null && need.taker === null;
 }
 
-/** Whether the end left the poster's work undone: somebody was asked, and it was not delivered nor lapsed after a part. */
+/** Whether nothing more is to be handed over only because a deposit nobody counted may hold the rest. */
+export function maybeStored(need: Need): boolean {
+  return need.unsure !== undefined && stillToGive(need).length === 0;
+}
+
+/** Whether the end left the poster's work undone: somebody was asked, and it was not delivered, maybe stored in its
+ *  chest, nor ended by time after a part. */
 export function endedUndone(need: Need, why: NeedEnd): boolean {
-  return !askedNobody(need, why) && why !== "delivered" && !(why === "lapsed" && partGiven(need));
+  return !askedNobody(need, why) && why !== "delivered" && !maybeStored(need) && !((why === "lapsed" || why === "stalled") && partGiven(need));
 }
