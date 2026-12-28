@@ -885,6 +885,27 @@ async function aylaAsking(t: Context) {
   return { clock, board, ayla };
 }
 
+test("a helper back in the game while the poster's step lasts keeps its need: the relations poll keeps the poster's view fresh", async (t) => {
+  const { clock, board, ayla } = await aylaAsking(t);
+  board.takeNeed("n1", "Theo");
+  const back = ayla.runtime.snapshot;
+  ayla.runtime.snapshot = { ...back, players: [] }; // Theo reconnecting
+  ayla.chat.reply({ spoken_to: ["Ayla"], say: "ok", route: "act", request: "Ayla, rest" });
+  const release = ayla.action.hold(); // her step lasts
+  ayla.runtime.inbox.push(say("Steve", "Ayla, rest"));
+  await until(() => ayla.action.requests.length === 1); // the step's status, without Theo, was read
+  ayla.runtime.snapshot = back; // back seconds later
+  let reads = 0;
+  const status = ayla.runtime.status.bind(ayla.runtime);
+  ayla.runtime.status = () => { reads += 1; return status(); };
+  await until(() => reads > 2); // the poll has seen him
+  board.lapse();
+  await clock.advance(2 * 60_000 + 1);
+  const need = board.needOf("n1");
+  release();
+  assert.notEqual(need, null);
+});
+
 test("an open vote with one yes and the rest silent closes at its deadline through a character's relations poll", async (t) => {
   const { b, clock, hana } = joinBoard();
   await resident(t, b, "Zed", ["Zed"]); // on the board, asked nothing: only its poll reads it

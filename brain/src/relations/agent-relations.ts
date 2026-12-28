@@ -528,6 +528,7 @@ export class AgentRelations {
     let ticking = false;
     void (async () => {
       const snapshot = await this.deps.runtime.status();
+      this.deps.seen?.(snapshot);
       this.trades.reconcileHandoffs(onStack);
       // A standing offer of mine is judged on my chests (an accept comes by the board): they may have changed since I read them.
       if (this.book.trades().some((trade) => trade.state === "proposed")) await this.ownStock(snapshot);
