@@ -276,7 +276,13 @@ export function askedNobody(need: Need, why: NeedEnd): boolean {
   return why === "failed" && need.postedAt === null && need.taker === null;
 }
 
-/** Whether the end left the poster's work undone: somebody was asked, and it was not delivered nor ended by time after a part. */
+/** Whether nothing more is to be handed over only because a deposit nobody counted may hold the rest. */
+function maybeStored(need: Need): boolean {
+  return need.unsure !== undefined && stillToGive(need).length === 0;
+}
+
+/** Whether the end left the poster's work undone: somebody was asked, and it was not delivered, maybe stored in its
+ *  chest, nor ended by time after a part. */
 export function endedUndone(need: Need, why: NeedEnd): boolean {
-  return !askedNobody(need, why) && why !== "delivered" && !((why === "lapsed" || why === "stalled") && partGiven(need));
+  return !askedNobody(need, why) && why !== "delivered" && !maybeStored(need) && !((why === "lapsed" || why === "stalled") && partGiven(need));
 }

@@ -252,6 +252,7 @@ for (const { asker, near, tosses } of [{ asker: "who keeps walking", near: true,
     assert.deepEqual(cameSoFar(e.need()!), [], "uncounted, so not given");
     assert.equal(errandClose(e.help, e.work.objective, "done", "may be in their chest").outcome, "failed");
     assert.equal(e.need(), null);
+    assert.equal(e.board.endedLately("Ayla", "woodcutting", MIN), false, "no failure of the offer: her next ask is offered");
   });
 }
 

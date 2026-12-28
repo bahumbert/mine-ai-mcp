@@ -245,6 +245,22 @@ test("a need whose helper holds the goods and takes no step is over for both: th
   assert.equal(world.board.openNeed("Ayla", "woodcutting"), null, "the asker's next fetch of that work runs");
 });
 
+// The part never counted may lie in the asker's chest; only with nothing else owed is the need no failure of the offer.
+for (const { uncounted, undone } of [{ uncounted: 4, undone: false }, { uncounted: 2, undone: true }]) {
+  test(`an ended need with ${uncounted} of 4 in a deposit nobody counted tells the asker where they may lie, ${undone ? "and holds back the next offer for the rest" : "and holds back no offer"}`, () => {
+    const world = new World(["Ayla", "Dirk"]);
+    const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+    villager(world, "Dirk", { door: DIRK_DOOR });
+    world.board.postNeed(needOf("Ayla", ["Dirk"]));
+    world.board.whispered("need-1", ["Dirk"]);
+    world.board.takeNeed("need-1", "Dirk");
+    world.board.unsureNeed("need-1", { x: 2, y: 64, z: 2 }, "spruce_log", uncounted);
+    world.board.endNeed("need-1", "failed");
+    assert.deepEqual(ayla.told, [`"Dirk" may have put ${uncounted} spruce_log in your chest at 2 64 2: that deposit was not counted. Look in that chest before you get more.`]);
+    assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), undone);
+  });
+}
+
 test("the reasons of ended needs are kept for the last 64, so a long run does not keep one for every need", () => {
   const world = new World(["Ayla", "Dirk"]);
   villager(world, "Ayla", { door: AYLA_DOOR });

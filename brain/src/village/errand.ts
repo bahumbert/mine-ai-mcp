@@ -91,6 +91,7 @@ export class NeedPart {
     if (!sameOwner(need.poster, this.deps.self)) return;
     this.notes.noteCovered(need, why);
     if (why === "stalled") this.deps.memory.rememberOwnOutcome(stalledText(need));
+    if (why !== "delivered" && need.unsure !== undefined) this.deps.memory.rememberOwnOutcome(uncountedText(need.taker!, need.unsure));
     if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
     this.deps.helped?.(need.taker, helpedText(need));
     this.deps.paid?.(need.taker, cameSoFar(need).map(({ item }) => item));
@@ -173,6 +174,11 @@ const ENDED: Readonly<Record<NeedEnd, (poster: string) => string>> = {
   cancelled: (poster) => `${poster} stopped asking for it`,
   stalled: (poster) => `the ask of ${poster} is over: you took no step of it for ${HELD_IDLE_MS / MINUTE_MS} min while you held the goods; what you carry stays yours`,
 };
+
+/** What the poster reads, once its need is over, of a deposit of the helper's that nobody counted. */
+function uncountedText(taker: string, { at, items }: NonNullable<Need["unsure"]>): string {
+  return `${quoted([taker])} may have put ${describeItemList(items)} in your chest at ${at.x} ${at.y} ${at.z}: that deposit was not counted. Look in that chest before you get more.`;
+}
 
 /** What the poster reads of a need whose helper held the goods and never handed them over. */
 function stalledText(need: Need): string {
