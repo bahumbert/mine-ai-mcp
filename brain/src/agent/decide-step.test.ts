@@ -434,3 +434,39 @@ test("goods left in a house near get their own line and the ask_chest line with 
   assert.ok(asker!.sent(0).includes(USAGE), asker!.sent(0));
   assert.doesNotMatch(cannot!.sent(0), /you put 3 cobblestone|ask_chest/u);
 });
+
+// Review 2026-12-28, watch 1: the offer of goods, the offer of room and the goods to ask back are all judged on the chest facts.
+for (const { inVillage, tables } of [
+  { inVillage: false, tables: ["observed_claims", "placed_containers", "observed_containers"] },
+  // A member's call reads two more: the signs that name it and the signs that offer a house.
+  { inVillage: true, tables: ["observed_claims", "observed_signs", "observed_claims", "placed_containers", "observed_containers"] },
+]) {
+  test(`a work call ${inVillage ? "of a village member" : "outside a village"} with all three chest lines reads the chest facts once`, async () => {
+    const h = chestHost({ offerLacked: ["bread"] });
+    const self = h.host.options.persona.username;
+    h.work.noRoom = true;
+    h.board.left.put({ owner: "Bo", asker: self, dimension: "overworld" }, { x: 1, y: 64, z: 0, blockName: "chest" }, [{ item: "cobblestone", count: 3 }], "2026-12-23T11:00:00.000Z");
+    if (inVillage) {
+      const world = new World([self, "Bo"]);
+      villager(world, "Bo");
+      const bot = villager(world, self);
+      const rows = [plotRow(1, "home", { x: 19, y: 64, z: 9 }, "Bo", { village: true }), plotRow(2, "home", { x: -21, y: 64, z: 9 }, self, { village: true })];
+      bot.memory.areas.push(...rows);
+      bot.controller.saw(bot.snapshot());
+      h.runtime.areas = rows;
+      Object.assign(h.host, { villageMove: bot.controller });
+    }
+    const read: string[] = [];
+    const query = h.runtime.queryBotData.bind(h.runtime);
+    h.runtime.queryBotData = async (sql) => {
+      read.push(/FROM (\w+)/u.exec(sql)?.[1] ?? sql);
+      return sql.includes("observed_by_bot_id FROM observed_containers") ? [[1, 64, 0, "chest", 27, 0, "[]", "2026-12-23T11:00:00.000Z", "Bo"]] : query(sql);
+    };
+    h.reply();
+    await h.decide();
+    assert.deepEqual(read, tables);
+    for (const line of [`- you lack bread: ${OFFER}`, `- your store found no room: "Bo" has a house near`, `- you put 3 cobblestone in "Bo"'s chest`]) {
+      assert.ok(h.sent(0).includes(`\n${line}`), `${line}\n${h.sent(0)}`);
+    }
+  });
+}
