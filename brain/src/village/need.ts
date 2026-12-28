@@ -60,6 +60,24 @@ export interface Need extends NeedDraft {
   readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };
   /** The taker's errand is over with items still lying: the need ends once they are picked up or gone. */
   readonly givenUp?: true;
+  /** Since when the poster's status has not listed the taker; absent while it does ({@link notedHelper}). */
+  readonly helperAwaySince?: number;
+}
+
+/** A helper not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
+const HELPER_AWAY_MS = 2 * 60_000;
+
+/** The need with since when its helper has not been `listed` in the game; unchanged while the poster says nothing. */
+export function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
+  if (listed === undefined || listed === (need.helperAwaySince === undefined)) return need;
+  if (!listed) return { ...need, helperAwaySince: now };
+  const { helperAwaySince: _back, ...rest } = need;
+  return rest;
+}
+
+/** Whether the helper has left for good; what it left at the poster's feet is still awaited, until that despawns. */
+export function helperLeft(need: Need, now: number): boolean {
+  return need.helperAwaySince !== undefined && now - need.helperAwaySince > HELPER_AWAY_MS && lyingAtFeet(need).length === 0;
 }
 
 /** A dropped item lives 6000 ticks, 5 minutes at 20 tps. */
