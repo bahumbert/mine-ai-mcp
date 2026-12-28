@@ -3,6 +3,7 @@
 // pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { Activity } from "../activities.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { describeItemList } from "../actions.ts";
 import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
@@ -97,9 +98,23 @@ const DESPAWN_MS = 5 * 60_000;
 /** The backstop of a world age that no status moves on: the 6000 ticks at 5 tps. */
 const DESPAWN_BACKSTOP_MS = 4 * DESPAWN_MS;
 
-/** The newest of the world ages the need's two bots read, undefined when neither read one. */
-export function latestAge(...ages: readonly (number | undefined)[]): number | undefined {
-  const read = ages.filter((age) => age !== undefined);
+/** What the board reads of one of a need's two bots to tell the world's age: its age and where it stands. */
+interface AgeReader {
+  worldAge?(): number | undefined;
+  position?(): { readonly dimension?: string } | null;
+}
+
+/**
+ * The newest of the world ages the need's two bots read in `dimension`, the goods' own: undefined when neither read one.
+ * A bot in another dimension reads that world's age, which a server may count apart (CraftBukkit worlds keep their own
+ * level data, unverified here); one that does not say where it is counts.
+ */
+export function latestAge(dimension: string | undefined, ...bots: readonly (AgeReader | undefined)[]): number | undefined {
+  const read = bots.flatMap((bot) => {
+    const where = bot?.position?.()?.dimension;
+    if (dimension !== undefined && where !== undefined && !sameDimension(where, dimension)) return [];
+    return bot?.worldAge?.() ?? [];
+  });
   return read.length === 0 ? undefined : Math.max(...read);
 }
 

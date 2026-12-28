@@ -322,7 +322,7 @@ export class VillageBoard {
       this.notify([offer.proposer, offer.partner], offer, "lapsed");
     }
     for (let need of [...this.needs.values()]) {
-      const left = despawned(need, now, latestAge(this.peers.get(key(need.poster))?.worldAge?.(), this.peers.get(key(need.taker ?? ""))?.worldAge?.()));
+      const left = despawned(need, now, latestAge(need.atFeetAt?.dimension, this.peers.get(key(need.poster)), this.peers.get(key(need.taker ?? ""))));
       if (left !== need) {
         this.needs.set(need.id, left);
         if (left.givenUp) { this.endNeed(need.id, "lapsed", now); continue; }

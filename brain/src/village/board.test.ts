@@ -1148,6 +1148,26 @@ for (const { read, finn, theo } of [
   });
 }
 
+const at = (dimension: string): Position & { dimension: string } => ({ x: 0, y: 64, z: 0, dimension });
+
+// Goods in the overworld, left at age 1000: an age of 7000 read in the nether says nothing of them.
+for (const { read, finn, theo, gone } of [
+  { read: "not the poster's from the nether", finn: [at("minecraft:the_nether"), 7_000], theo: [at("overworld"), 1_000], gone: false },
+  { read: "not the taker's from the nether", finn: [at("overworld"), 1_000], theo: [at("the_nether"), 7_000], gone: false },
+  { read: "the one in the goods' dimension, however spelled", finn: [at("overworld"), 7_000], theo: [at("minecraft:the_nether"), 1_000], gone: true },
+] as const) {
+  test(`the life of what lies at the feet is counted on ${read}`, () => {
+    const { b } = needBoard();
+    b.join("Finn", { ...member(finn[0]), worldAge: () => finn[1] });
+    b.join("Theo", { ...member(theo[0]), worldAge: () => theo[1] });
+    b.postNeed(needDraft({ to: ["Theo"] }));
+    b.whispered("need-1", ["Theo"]);
+    b.takeNeed("need-1", "Theo");
+    b.leftNeed(b.needOf("need-1")!, "spruce_log", 4, { count: 4, at: at("minecraft:overworld"), age: 1_000 });
+    assert.equal(b.needOf("need-1")!.atFeetSince === undefined, gone);
+  });
+}
+
 test("an item wholly in the poster's chest is awaited in its bag no more, another of the need still is", () => {
   const { b } = takenByTheo();
   b.storedNeed(b.needOf("need-1")!, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", 4);
