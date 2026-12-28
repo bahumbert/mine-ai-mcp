@@ -588,6 +588,25 @@ test("a partial deposit answered before a stop reads part done and names only th
   }
 });
 
+test("after a deposit answered in part (a closed window, a full chest) only what is still owed of the asked count is buried", async () => {
+  const rows = [
+    { name: "all of it went in before the window closed", left: 48, buried: [], detail: "stored 16 cobblestone in your chest at x=6 y=64 z=0; the inventory has room again: 35 of 36 slots free" },
+    { name: "a part went in", left: 58, buried: [{ item_name: "cobblestone", count: 10 }], detail: "part of the deposit reached your chest at x=6 y=64 z=0 (cut); buried 10 cobblestone; the inventory has room again: 35 of 36 slots free" },
+  ] as const;
+  for (const row of rows) {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+    runtime.containers = [OWN_CHEST];
+    runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 10 }] });
+    runtime.failNext.use_container = { status: "partial", error: "cut", effect: () => void (runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: row.left }] }) };
+
+    const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone", count: 16 }] }), { ...contextFor(runtime), self: "Ayla" });
+
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "drop_item").flatMap((call) => call.input.items), row.buried, row.name);
+    assert.equal(result.status === "done" ? result.detail : result.status, row.detail, row.name);
+  }
+});
+
 test("an abort after the burial answered reads the deposit and the burial; an abort before either answer stays stopped; the next drop runs", async () => {
   const buried = carryingBoth([CHEST_OF_COBBLESTONE]);
   const controller = new AbortController();
