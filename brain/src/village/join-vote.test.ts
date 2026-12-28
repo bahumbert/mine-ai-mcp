@@ -138,11 +138,12 @@ test("a refused vote refuses the offer: the asker keeps the two numbers, is told
 test("a silent vote ends the offer as a lapse: nothing is kept and the newcomer may ask again", async () => {
   const { world, ayla } = land();
   await propose(ayla);
+  const { id } = voteOf(world, "Ayla");
   world.time += 3 * MINUTE + 1;
   assert.equal(offerBetween(world), null);
   assert.equal(ayla.note().refusedBy, null);
   assert.deepEqual(journaled(ayla), ["proposed", "lapsed"]);
-  assert.deepEqual(closedLine(ayla), { kind: "village", event: "vote_closed", id: "vote-1", result: "silent", yes: 0, no: 0, silent: 3 });
+  assert.deepEqual(closedLine(ayla), { kind: "village", event: "vote_closed", id, result: "silent", yes: 0, no: 0, silent: 3 });
   await propose(ayla);
   assert.notEqual(world.board.votes.openVoteOf("Ayla"), undefined);
 });
@@ -308,7 +309,7 @@ test("a second proposal while the newcomer's own vote is open posts nothing more
   const first = voteOf(world, "Ayla").id;
   const line = await propose(ayla);
   assert.equal(line.say, "");
-  assert.equal(ayla.told.at(-1), "a vote about you is already open: wait for it.");
+  assert.equal(ayla.told.at(-1), "a vote you asked for is already open: wait for it.");
   assert.equal(voteOf(world, "Ayla").id, first);
   assert.deepEqual(voteEvents(ayla), ["vote_opened"]);
 });

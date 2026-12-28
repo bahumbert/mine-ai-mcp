@@ -89,6 +89,8 @@ export interface VillageBoardOptions {
   readonly payBackMinutes?: number;
   /** Monotonic clock (`monotonicNow()` by default): durations only, never wall time. */
   readonly now?: () => number;
+  /** Wall clock (`Date.now`): read once, so the vote ids of a brain started later are others. */
+  readonly wallNow?: () => number;
   readonly log: (line: string) => void;
   /** Writes a need's journal line (kind `village`); none by default. */
   readonly journal?: (event: NeedJournalEvent) => void;
@@ -128,6 +130,7 @@ export class VillageBoard {
     this.votes = new VoteBook({
       startMs: this.startMs,
       forgetMs: options.offersForgetMinutes * MINUTE_MS,
+      startedAt: (options.wallNow ?? Date.now)(),
       board: {
         peerOf: (name) => this.peers.get(key(name)),
         telling: (name, what, action) => this.telling(name, what, action),
