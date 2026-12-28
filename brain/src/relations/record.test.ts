@@ -4,7 +4,7 @@ import { memoryNote } from "../memory.ts";
 import { testScoring } from "../testing.ts";
 import { openRequest } from "./requests.ts";
 import { withHit, withScoreEvent } from "./score.ts";
-import { acquaintance, describeRelation, forgetOldSaid, newRelation, parseRelationNote, relationNote, withEndedTrade, withSaid, withTrade } from "./record.ts";
+import { acquaintance, describeRelation, forgetOldSaid, newRelation, parseRelationNote, relationNote, saidList, withEndedTrade, withSaid, withTrade } from "./record.ts";
 import { agreeTrade, cancelTrade, creditTrade, failTrade, markGave, settleTrade } from "./trade.ts";
 import { type GiveProgress, type ItemCount, type Relation, SCORE_KINDS, type Trade, type TradeSettings } from "./types.ts";
 
@@ -248,9 +248,30 @@ test("stranger shows first impression", () => {
   assert.equal(describeRelation(null, "Theo", t0, friendly), "You have not dealt with Theo before; your first impression is that you like Theo.");
 });
 
-test("describe words an earlier event without a delta", () => {
-  const r: Relation = { ...fresh(), ledger: [{ kind: "earlier", delta: 0, why: "wary: he cheated", at: t0 }] };
-  assert.match(describeRelation(r, "Theo", t0 + MIN, scoring), /Lately: wary: he cheated \(1 min ago\)\./u);
+test("a model's score reason is quoted with its own quotes escaped; another reason stays bare, on one line", () => {
+  const nudged: Relation = { ...fresh(), ledger: [{ kind: "nudge", delta: 1, why: 'x" \ny', at: t0 }] };
+  assert.match(describeRelation(nudged, "Theo", t0 + MIN, scoring), /Lately: \+1 "x\\" y" \(1 min ago\)\./u);
+  const traded: Relation = { ...fresh(), ledger: [{ kind: "trade_done", delta: 1, why: 'x" y', at: t0 }] };
+  assert.match(describeRelation(traded, "Theo", t0 + MIN, scoring), /Lately: \+1 x" y \(1 min ago\)\./u);
+  const refused: Relation = { ...fresh(), ledger: [{ kind: "request_refused", delta: -1, why: "refused your request for a\nb", at: t0 }] };
+  assert.match(describeRelation(refused, "Theo", t0 + MIN, scoring), /Lately: -1 refused your request for a b \(1 min ago\)\./u);
+  const earlier: Relation = { ...fresh(), ledger: [{ kind: "earlier", delta: 0, why: "wary: he cheated", at: t0 }] };
+  assert.match(describeRelation(earlier, "Theo", t0 + MIN, scoring), /Lately: "wary: he cheated" \(1 min ago\)\./u);
+});
+
+test("a model's score reason is cut to 200 characters before it is quoted", () => {
+  const long: Relation = { ...fresh(), ledger: [{ kind: "nudge", delta: 1, why: "a".repeat(201), at: t0 }] };
+  const text = describeRelation(long, "Theo", t0 + MIN, scoring);
+  assert.ok(text.includes(`+1 "${"a".repeat(200)}" (`), text);
+  assert.ok(!text.includes("a".repeat(201)), "the 201st character is cut");
+});
+
+test("saidList: a known id bare (minecraft: dropped), else quoted and cut at 40; the newest eight show", () => {
+  const said = (item: string, count: number | null = null) => ({ item, count, at: t0 });
+  assert.equal(saidList([said("oak_log"), said("minecraft:bread", 3), said("deep-vein riches")]), 'oak_log, bread x3, "deep-vein riches"');
+  assert.equal(saidList([said("j".repeat(60))]), `"${"j".repeat(40)}"`);
+  const ten = Array.from({ length: 10 }, (_, i) => said(`z${i}`));
+  assert.equal(saidList(ten), Array.from({ length: 8 }, (_, i) => `"z${i + 2}"`).join(", "));
 });
 
 const v1Note = (over: object = {}) => JSON.stringify({

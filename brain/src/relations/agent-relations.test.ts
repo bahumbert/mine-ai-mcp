@@ -267,7 +267,7 @@ mockedTest("an ignored request scores after 2 min with no brain tick in between"
   await look();
   await clockUntil(timers,() => relations.book.get("Theo")!.ledger.length === 1);
   const theo = relations.book.get("Theo")!;
-  assert.deepEqual([theo.requests, theo.ledger[0]?.kind, theo.ledger[0]?.why], [[], "request_ignored", "did not answer when you asked for 5 oak_log"]);
+  assert.deepEqual([theo.requests, theo.ledger[0]?.kind, theo.ledger[0]?.why], [[], "request_ignored", 'did not answer when you asked for "5 oak_log"']);
   assert.deepEqual(rows.map((r) => r.scoreKind), ["request_ignored"]);
   time.at += 10 * MIN;
   await look();
@@ -413,7 +413,7 @@ mockedTest("the chat block shows the speaker's open requests, numbered", async (
   await clockUntil(timers,() => relations.book.get("Theo")?.requests.length === 1);
   time.at += 90_000;
   const block = relations.chatBlock("Theo", [], around({ Theo: 3 }));
-  assert.deepEqual(block.requests, ["1. You asked Theo for 5 oak_log 1 min ago."]);
+  assert.deepEqual(block.requests, ['1. You asked Theo for "5 oak_log" 1 min ago.']);
   assert.deepEqual(relations.chatBlock("Bruno", [], around({})).requests, []);
 });
 

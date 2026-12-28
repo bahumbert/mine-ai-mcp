@@ -4,6 +4,7 @@ import { PLOT_CONTACT, plotBox, plotHalf, plotHalfOf, sameOwner, sharedSide, typ
 import { claimsOver, describeClaimBlocker } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
+import { cutText, saidText } from "../said-text.ts";
 import type { SkillContext } from "../skills.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { isPosition, plotSaid } from "./plot-said.ts";
@@ -302,13 +303,13 @@ function spotsOf(
   const wanted = wishedPlaces(places, land, wish);
   const withLine = (head: string) => ({ refused: withRoomLine(head, kind, land, work) });
   if ("unknownName" in wanted) {
-    const told = withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
+    const told = withLine(`you have no ${saidText(wanted.unknownName, 96)} on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
     return style.unknownEnd === undefined ? told : { refused: `${told.refused}; ${style.unknownEnd}` };
   }
   if (wanted.length > 0) return { spots: order(wanted, wish.beside === undefined && wish.side !== undefined) };
-  if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of your ${wish.beside}`);
+  if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of your ${cutText(wish.beside, 96)}`);
   if (wish.side !== undefined) return withLine(`no room for a ${kind} on the ${wish.side} side of your land`);
-  if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside your ${wish.beside}`);
+  if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside your ${cutText(wish.beside, 96)}`);
   return { refused: style.short ? `no room for a ${kind} touching your land` : `no room for a ${kind} touching your land: ${NO_ROOM_STEP[kind]}` };
 }
 

@@ -10,6 +10,7 @@ import type { KnownFarm } from "../memory.ts";
 import type { WorkInput } from "../mind.ts";
 import { SendBack } from "../model-ask.ts";
 import { cellText } from "../skills/pen-note.ts";
+import { saidText } from "../said-text.ts";
 import { besideSaid, namesPlot, plotName, readWish } from "./places.ts";
 import { horizontal, landNear, landOutOfReach, ownPlots, sameCentre, sameDimension, type Plot } from "./plots.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
@@ -89,11 +90,11 @@ function besideUnknown(step: FarmStep, land: Land): SendBack | null {
   const has = land.plots.map((plot) => plotEntry(plot, land)).join(", ");
   const sent = JSON.stringify({ skill: "farm", crop: step.crop ?? "<item to plant>" });
   const key = `beside-unknown ${landKey(land.plots)}`;
-  if (noFarmYet(land)) return new SendBack(`"${beside}" names nothing on your land, which has: ${has}. You have no farm yet: send ${sent} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`, "beside-unknown-no-farm", key);
+  if (noFarmYet(land)) return new SendBack(`${saidText(beside, 96)} names nothing on your land, which has: ${has}. You have no farm yet: send ${sent} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`, "beside-unknown-no-farm", key);
   const bare = bareStep(land);
   const fresh = isFull(land) ? `You keep ${KNOWN_FARMS}, the most: ${noFifth}` : 'For a new farm, send "beside" and "side" of a place of the room line';
   const other = land.plots.some((plot) => plot.kind === "farm" && plot !== bare.plot) ? '; another farm is tended by its name as "beside"' : "";
-  return new SendBack(`"${beside}" names nothing on your land, which has: ${has}. From here, a bare ${sent}, with no "beside" and no "side", ${bare.does}. ${fresh}${other}`, "beside-unknown", key);
+  return new SendBack(`${saidText(beside, 96)} names nothing on your land, which has: ${has}. From here, a bare ${sent}, with no "beside" and no "side", ${bare.does}. ${fresh}${other}`, "beside-unknown", key);
 }
 
 /** Whether `step` tends no farm and takes up no plot: it asks for a new one. */

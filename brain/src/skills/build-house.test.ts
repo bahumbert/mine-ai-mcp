@@ -1202,7 +1202,7 @@ test("an unfinished house whose site another bot's area now overlaps is given up
   const restarted = { unfinished: { ...house, part: 0, prepared: false } };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: restarted, self: "Bruno" }));
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by Ayla, owner Ayla\)/u);
   assert.match(detail, /that unfinished house is given up/u);
   assert.equal(restarted.unfinished, null, "the next build picks a new site (new-site.test.ts: a site inside another bot's area names the nearest clear one)");
 });

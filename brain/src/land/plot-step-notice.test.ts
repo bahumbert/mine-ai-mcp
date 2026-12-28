@@ -155,6 +155,16 @@ test("a \"beside\" that names nothing on the land is told the names that exist, 
   const first = plotStepNotice(stepSchema.parse({ skill: "farm", beside: "this plot" }), turn({ plots: [], farms: undefined }))?.message;
   // No farm kept and no farm plot: the first farm's words, the step finds the place itself (plan 2026-12-27-fix-building-places Task 5).
   assert.equal(first, `"this plot" names nothing on your land, which has: home. You have no farm yet: send {"skill":"farm","crop":"<item to plant>"} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`);
+  // A model's own quotes stay inside one escaped quote: they cannot end ours.
+  const copied = plotStepNotice(stepSchema.parse({ skill: "farm", beside: '#1 "a" b' }), turn({ plots: [], farms: undefined }))?.message ?? "";
+  assert.ok(copied.startsWith(`"#1 \\"a\\" b" names nothing on your land, which has: home. `), copied);
+});
+
+test("a \"beside\" that names nothing is cut at 96 characters, the closing quote after the 96th", () => {
+  // The schema caps beside at 96 (placeName), so a 97-character step is built past it on purpose.
+  const over = { ...stepSchema.parse({ skill: "farm", beside: "x" }), beside: "a".repeat(97) };
+  const long = plotStepNotice(over, turn({ plots: [], farms: undefined }))?.message ?? "";
+  assert.ok(long.startsWith(`"${"a".repeat(96)}" names nothing on your land`), long);
 });
 
 test("with four farms kept, a \"beside\" that names nothing is told no fifth is made instead of how a new one is asked", () => {

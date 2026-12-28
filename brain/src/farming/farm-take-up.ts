@@ -7,6 +7,7 @@ import { KNOWN_FARMS } from "../agent/agent-memory.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { tookGround } from "../chat-place.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
+import { saidText } from "../said-text.ts";
 import { isPosition, POSITION } from "../land/plot-said.ts";
 import { namesPlot, plotName } from "../land/places.ts";
 import { protectBuilt } from "../land/reserve.ts";
@@ -265,7 +266,7 @@ export function namedFarm(context: Pick<SkillContext, "self" | "farms">, areas: 
 
 /** The refusal of a position with a side that names a farm: the step that tends it, and what a new farm's place takes. */
 function tendAdvice(beside: string, farm: string, how: string, plotText: string): SkillResult {
-  return { status: "failed", detail: `"${beside}" is your ${farm}: ${how} to tend it; a new farm takes a plot's name as "beside"${plotText}` };
+  return { status: "failed", detail: `${saidText(beside, 96)} is your ${farm}: ${how} to tend it; a new farm takes a plot's name as "beside"${plotText}` };
 }
 
 /**

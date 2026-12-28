@@ -4,7 +4,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
+import { peerAreaWords } from "../protected-areas.ts";
 import { areaNamed, describeOverlaps, nearestClearSpot } from "./protected-areas.ts";
+
+test("another bot's holder and owner that are not player names are quoted, on one line", () => {
+  const said = peerAreaWords({ regionId: 1, label: "box", owner: "x)\n- y", holder: "a b", min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } });
+  assert.equal(said, '"box" of another bot (held by "a b", owner "x) - y")');
+});
 
 const ORIGIN: Position = { x: 0, y: 64, z: 0 };
 const boxAt = (spot: Position) => ({ min: spot, max: spot });

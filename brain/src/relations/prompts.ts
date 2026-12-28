@@ -10,7 +10,7 @@ import type { BoardOffer } from "./board.ts";
 import { sideText } from "./items.ts";
 import { storedText, TRADE_CHEST_REACH } from "./own-chests.ts";
 import type { Giver } from "./places.ts";
-import { describeRelation } from "./record.ts";
+import { describeRelation, printedItem } from "./record.ts";
 import { giverFirst } from "./trade.ts";
 import type { ItemCount, Relation, Scoring } from "./types.ts";
 
@@ -93,7 +93,7 @@ export function readSwap(json: unknown): SwapJudgement {
 
 /** What the reply that took a bad swap is sent back with: the character's own judgement; what it does with it is its choice. */
 export function badSwapNote(terms: Pick<TradeDecision, "give" | "get">, judged: SwapJudgement): string {
-  return `Your last reply agreed to this swap: you give ${sideText(terms.give)} (${judged.handOver}), you get ${sideText(terms.get)} (${judged.receive}). Thinking it over, you judged it a bad deal for you. Nothing is agreed yet. Answer again: "decline" it, or "propose" terms where what you get is worth what you give, and say so in your line; take it as it is only if you mean to give them a present.`;
+  return `Your last reply agreed to this swap: you give ${sideText(terms.give)} (${JSON.stringify(judged.handOver)}), you get ${sideText(terms.get)} (${JSON.stringify(judged.receive)}). Thinking it over, you judged it a bad deal for you. Nothing is agreed yet. Answer again: "decline" it, or "propose" terms where what you get is worth what you give, and say so in your line; take it as it is only if you mean to give them a present.`;
 }
 
 /** The same for an order to go and make a swap with someone else than who gives it. */
@@ -375,7 +375,7 @@ export function relationReplyFields(input: Pick<ChatInput, "relations"> & SwapRe
 export function openingRelationLines(entries: readonly { readonly partner: string; readonly relation: Relation | null }[], lacks: readonly string[], now: number, scoring: Scoring): string[] {
   return entries.map(({ partner, relation }) => {
     const wanted = relation === null ? [] : relation.saidHas.map((s) => s.item).filter((item) => lacks.some((lack) => lack.includes(item)));
-    return `${describeRelation(relation, partner, now, scoring)}${wanted.length === 0 ? "" : ` You lack ${wanted.join(", ")}.`}`;
+    return `${describeRelation(relation, partner, now, scoring)}${wanted.length === 0 ? "" : ` You lack ${wanted.map(printedItem).join(", ")}.`}`;
   });
 }
 

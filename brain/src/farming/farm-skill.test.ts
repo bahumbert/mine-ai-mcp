@@ -969,7 +969,7 @@ test("a farm plot inside another bot's area is refused naming it, with nothing p
   runtime.peers = [area];
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /is clear of protected area "bruno's field" of another bot \(held by "Bruno", owner "Bruno"\)/u);
+  assert.match(detail, /is clear of protected area "bruno's field" of another bot \(held by Bruno, owner Bruno\)/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
 });

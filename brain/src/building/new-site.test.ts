@@ -217,7 +217,7 @@ test("a house site inside another bot's area and a claim is refused naming both,
   const runtime = botAtOrigin();
   runtime.peers = [peerArea(box)];
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno", claims: [claimOver(box, "Ayla")] })));
-  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by Ayla, owner Ayla\)/u);
   assert.match(detail, /a place claimed by a sign \("Ayla"/u);
   assert.doesNotMatch(detail, /ignore_claims/u, "ignore_claims cannot clear another bot's area");
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
@@ -245,7 +245,7 @@ test("another bot's area made for her is never hers", async () => {
   runtime.peers = [area];
   const context = contextFor(runtime, { style: "medieval", self: "Ayla", places: () => [{ name: "the house Bruno built for you", detail: "", own: true, house }] });
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 0 }, context));
-  assert.match(detail, /overlaps protected area "small medieval house" of another bot \(held by "Bruno", owner "Ayla"\)/u);
+  assert.match(detail, /overlaps protected area "small medieval house" of another bot \(held by Bruno, owner Ayla\)/u);
   assert.doesNotMatch(detail, /an area of yours/u);
   assert.deepEqual(earlierProtections(context, template.kind, plan.site.door, -1, [area]), []);
 });

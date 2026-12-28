@@ -117,7 +117,7 @@ test("a zone overlapping another bot's area is refused naming it, with no ignore
   runtime.peers = [aylasHouse];
   const result = await levelZone(contextFor(runtime, { self: "Bruno" }), { minX: 2, maxX: 6, minZ: 2, maxZ: 5 }, 64, "the zone", {}, [], [-1]);
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /^the zone overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\): choose another zone clear of it/u);
+  assert.match(detail, /^the zone overlaps protected area "small rustic house" of another bot \(held by Ayla, owner Ayla\): choose another zone clear of it/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted.map((call) => call.tool), [], "nothing set aside, nothing dug");
 });

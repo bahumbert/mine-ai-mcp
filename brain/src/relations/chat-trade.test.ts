@@ -146,7 +146,7 @@ test("a yes to a swap the character judges bad goes back once with its own judge
   const { decision } = await r.run();
   assert.deepEqual(r.judged, [{ give: SWAP.give, get: SWAP.get }]);
   assert.equal(r.asked.length, 1);
-  assert.match(r.asked[0]?.relations?.block ?? "", /6 diamond \(very hard to find\).*2 dirt \(lies everywhere\).*bad/su);
+  assert.match(r.asked[0]?.relations?.block ?? "", /6 diamond \("very hard to find"\).*2 dirt \("lies everywhere"\).*bad/su);
   assert.equal(decision.say, "No way.");
   assert.equal(decision.trade?.action, "decline");
 });
