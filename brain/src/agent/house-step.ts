@@ -1,8 +1,11 @@
 // The words of a homeless bot's step question: the small home it can build now, and the step that builds it (spec 2026-12-27-fix-first-house).
+import { groundText, type HomeSite } from "../building/site-survey.ts";
 import { styleOrDefault } from "../building/plan.ts";
+import { starterBlockCount } from "../building/small-home.ts";
+import { starterFor } from "../building/templates.ts";
 import { BodyDown } from "../body-down.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { starterStep, type StarterFacts } from "../caring-finders.ts";
+import { starterStep, type StarterFacts, type SiteDig } from "../caring-finders.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { Work } from "./work.ts";
 import { freeBag, starterFacts, surveyFor, type OpportunitySource } from "./house-opportunities.ts";
@@ -13,17 +16,41 @@ export const HOSTILE_NEAR_BLOCKS = 16;
 /** The dig and liquid words of a build where the bot stands: none with no dig; `, N blocks to dig first`, then liquid. */
 function digWords(dig: StarterFacts["dig"]): string {
   if (dig === undefined || dig === null || dig.blocks <= 0) return "";
-  return `, ${dig.blocks} ${dig.blocks === 1 ? "block" : "blocks"} to dig first${dig.liquid ? " and liquid there to fill" : ""}`;
+  return `, ${blocksText(dig.blocks)} to dig first${dig.liquid ? " and liquid there to fill" : ""}`;
 }
 
-/** The step words without the `no home: ` head: covered (with the step, its walk and its dig), or short (the count it carries). */
-export function houseStepWords(starter: StarterFacts, from: Position): string {
-  if (starter.carried < starter.blocks) return `a small home takes ${starter.blocks} full blocks of any kind, you carry ${starter.carried}`;
-  const step = starterStep(starter.template, starter.at);
-  const covered = `you carry the ${starter.blocks} full blocks a small home takes (${starter.carried} usable, any kind): ${step}`;
-  if (starter.at === null) return `${covered} builds it where you stand${digWords(starter.dig)}`;
-  const blocks = Math.round(Math.hypot(starter.at.x - from.x, starter.at.z - from.z));
-  return blocks === 0 ? `${covered} builds it` : `${covered} walks the ${blocks} blocks there and builds it`;
+/** `1 block` or `N blocks`. */
+function blocksText(count: number): string {
+  return `${count} ${count === 1 ? "block" : "blocks"}`;
+}
+
+/** The build where the bot stands: its step, then the dig it needs first (`digWords`). */
+function standWords(template: string, dig: SiteDig | null | undefined): string {
+  return `${starterStep(template, null)} builds it where you stand${digWords(dig)}`;
+}
+
+/**
+ * The step words without the `no home: ` head, or undefined: none for a short bot, none where the bot stands on ground
+ * that cannot take a house with no known site. With a known site its step carries the site's coordinates; the bot's
+ * own ground (`standWords`) is named beside it when it can take a house, and the site's distance and ground after it.
+ */
+export function houseStepWords(starter: StarterFacts, from: Position, site: HomeSite | null): string | undefined {
+  if (starter.carried < starter.blocks) return undefined;
+  const head = `you carry the ${starter.blocks} full blocks a small home takes (${starter.carried} usable, any kind): `;
+  if (site === null) return starter.dig === null ? undefined : `${head}${standWords(starter.template, starter.dig)}`;
+  const blocks = Math.round(Math.hypot(site.door.x - from.x, site.door.z - from.z));
+  const atSite = `${starterStep(starter.template, site.door)} builds it`;
+  if (blocks === 0) return `${head}${atSite}`;
+  const bestSpot = `${atSite} at the best known spot, ${blocksText(blocks)} away, ${groundText(site)}`;
+  return starter.dig === null ? `${head}${bestSpot}` : `${head}${standWords(starter.template, starter.dig)}, or ${bestSpot}`;
+}
+
+/** Whether the bag's items could cover the starter's blocks at all: a short bot makes no read, its words are dropped anyway. */
+function bagCouldHoldStarter(source: OpportunitySource, snapshot: BotSnapshot): boolean {
+  const template = starterFor(styleOrDefault(source.style).family);
+  if (template === undefined) return false;
+  const items = freeBag(source, snapshot.inventory).reduce((sum, stack) => sum + stack.count, 0);
+  return items >= starterBlockCount(template);
 }
 
 /** Whether the words can apply at all: a step of the bot's own, a homeless build-capable bot, in the overworld, by day, with no hostile close. */
@@ -36,11 +63,12 @@ function houseStepWanted(source: OpportunitySource, snapshot: BotSnapshot, work:
 
 /** The step words for the work question of a homeless bot, or undefined when they do not apply or a read fails (logged). */
 export async function workHouseWords(source: OpportunitySource, snapshot: BotSnapshot, work: Pick<Work, "objective" | "situation">, skills: readonly string[]): Promise<string | undefined> {
-  if (!houseStepWanted(source, snapshot, work, skills)) return undefined;
+  if (!houseStepWanted(source, snapshot, work, skills) || !bagCouldHoldStarter(source, snapshot)) return undefined;
   try {
     const { sites } = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
-    const starter = await starterFacts(source, { ...snapshot, inventory: freeBag(source, snapshot.inventory) }, sites[0]?.door ?? null);
-    return starter === null ? undefined : houseStepWords(starter, snapshot.position);
+    const site = sites[0] ?? null;
+    const starter = await starterFacts(source, { ...snapshot, inventory: freeBag(source, snapshot.inventory) }, site?.door ?? null);
+    return starter === null ? undefined : houseStepWords(starter, snapshot.position, site);
   } catch (error) {
     if (error instanceof BodyDown) throw error;
     source.log(`could not work out the house step: ${String(error)}`);

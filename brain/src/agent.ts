@@ -52,6 +52,7 @@ import { fetchTradeStep, readAsk } from "./agent/fetch-trade.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
 import { newWork, runningWords, type Work } from "./agent/work.ts";
+import { workHouseWords } from "./agent/house-step.ts";
 
 /** How often the agent checks for new chat. */
 const DEFAULT_POLL_MS = 500;
@@ -506,8 +507,7 @@ export class Agent {
     // A situation work turns the pen line off (offersPen), as the prompt's own rule does; its question (laterInput) is built last, after this call's reads.
     const farmOffered = this.memory.farmOffered();
     const skills = personaSkills(persona, farmOffered);
-    // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
-    // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
+    // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later). No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
     const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime, soil: this.soil, self: persona.username, farms: this.memory.farms }, this.memory.areas, snapshot).catch(() => null) : null;
     const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
       farm: skills.includes("farm") && farmsKept === null,
@@ -519,7 +519,7 @@ export class Agent {
       animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(),
       animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot),
       farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }),
-      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot),
+      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot), houseStep: await workHouseWords({ memory: this.memory, facts: this.facts, runtime, style: persona.style, self: persona.username, log: this.options.log, owed: () => this.relations?.trades.owed() ?? [] }, snapshot, work, skills),
     };
   }
 

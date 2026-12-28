@@ -98,8 +98,13 @@ export async function homeHere(runtime: BotRuntime, snapshot: BotSnapshot): Prom
  */
 export function sitesClause(sites: readonly HomeSite[], from: Position): string {
   if (sites.length === 0) return "";
-  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${placeText(site.door)} (flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}, ${site.trees} of 100 columns under trees, ${roomText(site)})`);
+  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${placeText(site.door)} (${groundText(site)}, ${site.trees} of 100 columns under trees, ${roomText(site)})`);
   return `; best known sites: ${parts.join("; ")}`;
+}
+
+/** A site's ground: `flat within 1, dry`, or `flat within 1, water in 4 of 100 columns`. */
+export function groundText(site: HomeSite): string {
+  return `flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}`;
 }
 
 /** `room to grow on R of 8 sides, U unexplored`: the room of a site, and its unexplored chunks (8 less the explored ones). */

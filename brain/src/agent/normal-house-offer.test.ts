@@ -650,3 +650,15 @@ test("with no dry spot beside the land the step carries no place; it runs as the
   const door = bot.memory.places.at(-1)!.house!.door;
   assert.ok(Math.hypot(door.x - 100, door.z - 100) <= 4, JSON.stringify(door));
 });
+
+test("a homeless bot's work question carries the house step words: 25 dirt gives them, 24 none, a requester none", async () => {
+  const runtime = new FakeRuntime();
+  const agent = new Agent({ persona: testPersona(), runtime, mind: scriptedMind().mind, otherAgents: others(), random: () => 0, log: () => {} });
+  const workWith = async (count: number, requester: string | null = null) => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -2.5 }, inventory: [{ name: "dirt", count }] };
+    return agent["workExtras"](newWork({ text: "build a house", requester, purpose: null }), await runtime.status());
+  };
+  assert.match(String((await workWith(25)).houseStep), /\{"skill":"build"/u);
+  assert.equal((await workWith(24)).houseStep, undefined, "short: no words");
+  assert.equal((await workWith(25, "Alex")).houseStep, undefined, "a requester: no words");
+});

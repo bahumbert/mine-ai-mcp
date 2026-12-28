@@ -316,7 +316,8 @@ test("the work question shows the house words in its condition line; a situation
   assert.ok(!text(workParts({ ...workP50(), places: [], houseStep: HOUSE_WORDS, situation: workWorst().situation })).includes(HOUSE_WORDS));
 });
 
-const LONGEST_HOUSE_WORDS = 'you carry the 999 full blocks a small home takes (2304 usable, any kind): {"skill":"build","template":"small-medieval-house","own":true} builds it where you stand, 999 blocks to dig first and liquid there to fill';
+// The longest two-step form: a three-digit dig with liquid, a wet site 256 blocks away with negative coordinates.
+const LONGEST_HOUSE_WORDS = 'you carry the 999 full blocks a small home takes (2304 usable, any kind): {"skill":"build","template":"small-medieval-house","own":true} builds it where you stand, 999 blocks to dig first and liquid there to fill, or {"skill":"build","template":"small-medieval-house","own":true,"x":-12345,"y":-64,"z":-12345} builds it at the best known spot, 256 blocks away, flat within 4, water in 99 of 100 columns';
 
 test("the worst work question with the longest house words, no situation, still fits the work budget", () => {
   const input = { ...workWorst(), situation: undefined, places: [], houseStep: LONGEST_HOUSE_WORDS };
