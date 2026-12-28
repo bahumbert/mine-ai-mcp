@@ -105,6 +105,13 @@ export const OWN_FOR_REFUSAL = `give "own":true when the house is yours (you wer
 const AS_OWNER_REFUSAL = `with "as" you are its builder: leave "own" and "for" out`;
 const AS_HOUSE_REFUSAL = `with "as" the structure is a house: leave "structure" out`;
 
+/** Why a build step may not name `template` as it does; null when it may. A warehouse design is no home, free house or ordered house. */
+export function warehouseStepIssue(template: Template, as: BuildAs | undefined): string | null {
+  if (template.warehouse !== true || as === "warehouse") return null;
+  // A non-member is refused `as`, so both ways out are named.
+  return `the template ${template.id} is a village warehouse: a village member builds it with "as":"warehouse"; for a house of your own name another "template"`;
+}
+
 /** The items a step asks another bot for: one or two kinds, each 1 to 64. */
 const askedItems = z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(64) })).min(1).max(2);
 /** The whisper that asks for them: the model's own words, no longer than {@link ASKING_WORDS_MAX}. */
@@ -225,6 +232,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
       if (step.structure !== "house" && step.template === undefined) context.addIssue({ code: "custom", message: `a ${step.structure} names its template: "template":"<id>"` });
       if (step.structure !== "house" && step.size !== undefined) context.addIssue({ code: "custom", message: `"size" is for a house: give "template"` });
       if (step.structure !== "house" && step.as !== undefined) context.addIssue({ code: "custom", message: AS_HOUSE_REFUSAL });
+      const designIssue = template === undefined ? null : warehouseStepIssue(template, step.as);
+      if (designIssue !== null) context.addIssue({ code: "custom", message: designIssue });
     }),
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),

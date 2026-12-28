@@ -213,8 +213,8 @@ function worldSpot(cell: Position, anchor: Position, at: Position, facing: Facin
   return { x: at.x + dx, y: at.y + cell.y - anchor.y, z: at.z + dz };
 }
 
-/** Whether the cell at `x,y,z` is read as air, with the cell above it too: a chest fits there. */
-function isOpenColumn(area: BlockArea, spot: Position): boolean {
+/** Whether the cell at `x,y,z` is read as air, with the cell above it too: a chest fits there, and a bot walks through. */
+export function isOpenColumn(area: BlockArea, spot: Position): boolean {
   return area.blocks.get(areaKey(spot.x, spot.y, spot.z)) === "air" && area.blocks.get(areaKey(spot.x, spot.y + 1, spot.z)) === "air";
 }
 
@@ -279,8 +279,8 @@ export function roomChestSpots(home: { readonly min: Position; readonly max: Pos
     .sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
 }
 
-/** The blueprint's `air` cells at the door's height, strictly inside its walls, in the world frame: the room of a home. */
-function roomCells(blueprint: Blueprint, door: Position, facing: Facing): Position[] {
+/** The blueprint's `air` cells at the door's height, strictly inside its walls, in the world frame: the room of a house. */
+export function roomCells(blueprint: Blueprint, door: Position, facing: Facing): Position[] {
   const anchor = anchorOf(blueprint);
   if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
   return blueprint.cells

@@ -1,7 +1,8 @@
 // The warehouse store of store_items (collaboration S3 D3): into the village's shared warehouse, a carried container placed there when none took all.
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { besideHouseSpots, chestSpots } from "../building/blueprint.ts";
+import { besideHouseSpots } from "../building/blueprint.ts";
+import { aisleSpots } from "../building/chest-aisle.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import type { Plot } from "../land/plots.ts";
 import type { CarriedStack, Position } from "../runtime-client.ts";
@@ -13,14 +14,14 @@ import { depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, pl
 const NO_WAREHOUSE = "you know no shared warehouse: leave \"to\" out to store at home";
 const NO_WAREHOUSE_NO_HOME = "you know no shared warehouse, and you have no home: build your own house or set_home first";
 
-/** The carried container in the warehouse: the template's spots, then the cells beside the house inside the plot; its own full text. */
+/** The carried container in the warehouse: a cell of its room that keeps the way open, else one beside the house inside the plot; its own full text. */
 async function placeShared(context: SkillContext, note: WarehouseNote, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
   const area = await context.runtime.blocksIn(note.min, note.max);
   const blueprint = templateOfHouse({ ...(note.template !== undefined && { template: note.template }) }, context.templates)?.blueprint;
   const plot: Plot = { regionId: 0, kind: "warehouse", centre: note.door, landId: 0, min: note.min, max: note.max };
   const { door, facing } = note;
   const spotOf = (): Position | undefined => blueprint === undefined || facing === undefined ? undefined
-    : chestSpots(blueprint, door, facing, taken, area)[0] ?? besideHouseSpots(blueprint, door, facing, plot, taken, area)[0];
+    : aisleSpots(blueprint, door, facing, taken, area)[0] ?? besideHouseSpots(blueprint, door, facing, plot, taken, area)[0];
   // What it can do next: its chests are offered only when one stands there, the home only when it has one here.
   const next = [taken.length > 0 ? "take something out of its chests" : "clear a floor cell there", ...(await hasHomeHere(context) ? ["store at home (leave \"to\" out)"] : [])];
   const full = `no free cell in the shared warehouse to put the chest on: ${next.join(", or ")}`;
