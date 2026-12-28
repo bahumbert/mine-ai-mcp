@@ -1482,7 +1482,7 @@ test("a give that cannot reach the poster is told where they are, and in another
   ] as const) {
     const e = errandOf(4, 4);
     e.ayla.position = { dimension: e.runtime.snapshot.dimension, ...at };
-    e.runtime.snapshot = { ...e.runtime.snapshot, players: [] };
+    e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
     const result = await e.send(give(4));
     assert.equal(result.status, "failed");
     assert.ok(result.status === "failed" && result.detail.endsWith(`; ${told}`), JSON.stringify(result));
@@ -1493,7 +1493,7 @@ test("where the poster is: not told within 6 blocks, told past them, and told wh
   for (const [x, told] of [[6, false], [7, true]] as const) {
     const e = errandOf(4, 4);
     e.ayla.position = { ...e.ayla.position, x };
-    e.runtime.snapshot = { ...e.runtime.snapshot, players: [] };
+    e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
     const result = await e.send(give(4));
     assert.equal(result.status === "failed" && result.detail.includes("then give_item again."), told, `${x} blocks: ${JSON.stringify(result)}`);
   }

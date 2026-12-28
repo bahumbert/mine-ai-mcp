@@ -23,7 +23,7 @@ import { countHandOver, handOver, told } from "./errand-hand-over.ts";
 import { askHelpForm, coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
-import { cameSoFar, endedUndone, givenOf, HELD_IDLE_MS, helpedText, lyingAtFeet, partGiven, stillOwed, stillToGive, type Need, type NeedEnd } from "./need.ts";
+import { cameSoFar, cameText, endedUndone, givenOf, HELD_IDLE_MS, helpedText, lyingAtFeet, partGiven, SIDE_AWAY_MS, stillOwed, stillToGive, type Need, type NeedEnd } from "./need.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 
 const MINUTE_MS = 60_000;
@@ -92,6 +92,7 @@ export class NeedPart {
     if (!sameOwner(need.poster, this.deps.self)) return;
     this.notes.noteCovered(need, why);
     if (why === "stalled") this.deps.memory.rememberOwnOutcome(stalledText(need));
+    if (why === "poster_left") this.deps.memory.rememberOwnOutcome(posterLeftText(need));
     if (why !== "delivered" && need.unsure !== undefined) this.tellUncounted(need.taker!, need.unsure.at, need.unsure.items);
     if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
     this.deps.helped?.(need.taker, helpedText(need));
@@ -187,16 +188,30 @@ const ENDED: Readonly<Record<NeedEnd, (poster: string) => string>> = {
   cancelled: (poster) => `${poster} stopped asking for it`,
   // It claims nothing of what is carried: a helper that died under a player's order carries none of the goods.
   stalled: (poster) => `the ask of ${poster} is over: you took no step of it for ${HELD_IDLE_MS / MINUTE_MS} min; anything you still carry for it is yours`,
+  poster_left: (poster) => `the ask of ${poster} is over: they were out of the game for more than ${SIDE_AWAY_MS / MINUTE_MS} min; anything you still carry for it is yours`,
 };
 
 /**
- * What the poster reads of a need whose helper held the goods and never handed them over. Asking again is named only
- * where the offer of that work is not held back, with the `ask_help` form, which no prompt carries.
+ * What the poster reads as the next step of a need that ended with items `missing`. Asking again is named only where the
+ * offer of that work is not held back, with the `ask_help` form, which no prompt carries; empty with nothing missing.
  */
+function getThem(need: Need, why: NeedEnd, missing: readonly ItemCount[]): string {
+  if (missing.length === 0) return "";
+  const again = endedUndone(need, why) ? "" : `, or ask again with ${askHelpForm(missing)}`;
+  return ` Get them yourself${again}.`;
+}
+
+/** What the poster reads of a need whose helper held the goods and never handed them over. */
 function stalledText(need: Need): string {
   const missing = stillOwed(need);
-  const again = endedUndone(need, "stalled") ? "" : `, or ask again with ${askHelpForm(missing)}`;
-  return `${quoted([need.taker!])} took no step for ${HELD_IDLE_MS / MINUTE_MS} min to hand you what they held for you: that ask is over, ${describeItemList(missing)} still missing. Get them yourself${again}.`;
+  return `${quoted([need.taker!])} took no step for ${HELD_IDLE_MS / MINUTE_MS} min to hand you what they held for you: that ask is over, ${describeItemList(missing)} still missing.${getThem(need, "stalled", missing)}`;
+}
+
+/** What the poster reads of a need that ended because it was not in the game: what came of it, then what is missing. */
+function posterLeftText(need: Need): string {
+  const missing = stillOwed(need);
+  const came = cameText(need) || (missing.length === 0 ? "" : `${describeItemList(missing)} still missing`);
+  return `You were out of the game for more than ${SIDE_AWAY_MS / MINUTE_MS} min, so ${quoted([need.taker!])} no longer fetches for you${came === "" ? "" : `: ${came}`}.${getThem(need, "poster_left", missing)}`;
 }
 
 /** At an errand's turn: when its need is over, ends it with why, before any model call. Whether it did. */

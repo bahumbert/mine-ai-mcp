@@ -152,11 +152,15 @@ function owedNext(need: Need): string {
   return owed.length === 0 ? "" : `; you still owe ${quoted([need.poster])} ${describeItemList(owed)}: give_item them too.`;
 }
 
-/** Where the poster's own peer says it stands, when that is elsewhere than beside the taker; null when it does not say. */
+/**
+ * Where the poster's own peer says it stands, when that is elsewhere than beside the taker; null when it does not say.
+ * For a poster my status does not list, that place is only where it last stood: what to do without it instead.
+ */
 function whereIs(help: HelpHost, poster: string, me: BotSnapshot, unreachable: boolean): string | null {
+  const name = quoted([poster]);
+  if (findPlayer(me, poster) === undefined) return `no give can reach ${name} now: say "done" to give this up, and keep what you carry.`;
   const at = help.board.positionOf(poster);
   if (at === null) return null;
-  const name = quoted([poster]);
   if (at.dimension !== undefined && !sameDimension(at.dimension, me.dimension)) return `${name} is in ${bareDimension(at.dimension)}, not in your dimension: go there, then give_item again.`;
   const far = Math.hypot(at.x - me.position.x, at.y - me.position.y, at.z - me.position.z) > BESIDE_RANGE;
   if (!far && !unreachable) return null;

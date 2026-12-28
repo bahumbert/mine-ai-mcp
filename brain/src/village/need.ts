@@ -8,8 +8,9 @@ import { describeItemList } from "../actions.ts";
 import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 
-/** Why a need ended. `stalled`: the helper held the goods and took no errand step for {@link HELD_IDLE_MS}. */
-export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled" | "stalled";
+/** Why a need ended. `stalled`: the helper held the goods and took no errand step for {@link HELD_IDLE_MS}. `poster_left`:
+ *  the taker has not seen the poster in the game for {@link SIDE_AWAY_MS}. */
+export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled" | "stalled" | "poster_left";
 
 /** The three bounds of a need, in milliseconds (settings `requestAnswerMinutes`, `payBackMinutes`, `helpQuietMinutes`). */
 export interface NeedBounds {
@@ -67,12 +68,20 @@ export interface Need extends NeedDraft {
   readonly unsure?: { readonly at: Position; readonly items: readonly ItemCount[] };
   /** The taker's errand is over with items still lying: the need ends once they are picked up or gone. */
   readonly givenUp?: true;
-  /** Since when the poster's status has not listed the taker; absent while it does ({@link notedHelper}). */
+  /** Since when the poster's status has not listed the taker; absent while it does ({@link notedAway}). */
   readonly helperAwaySince?: number;
+  /** Since when the taker's status has not listed the poster; absent while it does. */
+  readonly posterAwaySince?: number;
 }
 
-/** A helper not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
-const HELPER_AWAY_MS = 2 * 60_000;
+/** A side of a need the other has not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
+export const SIDE_AWAY_MS = 2 * 60_000;
+
+/** What each side's status says of the other: whether it lists it as in the game; undefined with no taker, or nothing said. */
+export interface ListedSides {
+  readonly helper?: boolean | undefined;
+  readonly poster?: boolean | undefined;
+}
 
 /** A helper that holds the goods is waited for this long after its own last errand step, whatever the poster receives:
  *  past a night in a shelter (20 min at 10 tps) and an ordinary order of a player, so that a need cannot live for ever
@@ -80,26 +89,26 @@ const HELPER_AWAY_MS = 2 * 60_000;
 export const HELD_IDLE_MS = 30 * 60_000;
 
 /**
- * The need with its helper's absence noted (`listed`: whether the poster's status lists the taker, undefined with no
- * taker), and how it ends at `now`, null while it stays open. `parted`: a side is off the board, or the poster no longer
- * asks the taker.
+ * The need with each side's absence noted (`listed`), and how it ends at `now`, null while it stays open. `parted`: a side
+ * is off the board, or the poster no longer asks the taker.
  */
-export function needEnd(need: Need, parted: boolean, listed: boolean | undefined, now: number): { readonly watched: Need; readonly end: "lapsed" | "stalled" | null } {
-  const watched = notedHelper(need, listed, now);
-  return { watched, end: parted || helperLeft(watched, now) ? "lapsed" : clockEnd(watched, now) };
+export function needEnd(need: Need, parted: boolean, listed: ListedSides, now: number): { readonly watched: Need; readonly end: "lapsed" | "stalled" | "poster_left" | null } {
+  const watched = notedAway(notedAway(need, "helperAwaySince", listed.helper, now), "posterAwaySince", listed.poster, now);
+  if (parted || leftForGood(watched, watched.helperAwaySince, now)) return { watched, end: "lapsed" };
+  return { watched, end: clockEnd(watched, now) ?? (leftForGood(watched, watched.posterAwaySince, now) ? "poster_left" : null) };
 }
 
-/** The need with since when its helper has not been `listed` in the game; unchanged while the poster says nothing. */
-function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
-  if (listed === undefined || listed === (need.helperAwaySince === undefined)) return need;
-  if (!listed) return { ...need, helperAwaySince: now };
-  const { helperAwaySince: _back, ...rest } = need;
+/** The need with since when a side has not been `listed` in the game; unchanged while the other side says nothing. */
+function notedAway(need: Need, since: "helperAwaySince" | "posterAwaySince", listed: boolean | undefined, now: number): Need {
+  if (listed === undefined || listed === (need[since] === undefined)) return need;
+  if (!listed) return { ...need, [since]: now };
+  const { [since]: _back, ...rest } = need;
   return rest;
 }
 
-/** Whether the helper has left for good; what it left at the poster's feet is still awaited, until that despawns. */
-function helperLeft(need: Need, now: number): boolean {
-  return need.helperAwaySince !== undefined && now - need.helperAwaySince > HELPER_AWAY_MS && lyingAtFeet(need).length === 0;
+/** Whether a side away `since` then has left for good; what lies at the poster's feet is still awaited, until that despawns. */
+function leftForGood(need: Need, since: number | undefined, now: number): boolean {
+  return since !== undefined && now - since > SIDE_AWAY_MS && lyingAtFeet(need).length === 0;
 }
 
 /** A dropped item lives this many server ticks (the vanilla despawn age, unverified here): 5 minutes at 20 tps, 10 at 10. */
@@ -231,19 +240,22 @@ export function withUnsure(need: Need, at: Position, item: string, count: number
   return { ...need, unsure: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
 }
 
-/**
- * What came (and how much of it is in the poster's chest) with what is still missing, then what a deposit nobody counted
- * may have put in that chest, to follow the items asked for; empty with nothing of either.
- */
-export function progressText(need: Need): string {
+/** What came (and how much of it is in the poster's chest) with what is still missing; empty when nothing came. */
+export function cameText(need: Need): string {
   const came = cameSoFar(need);
-  const { chest, unsure } = need;
+  if (came.length === 0) return "";
+  const { chest } = need;
   const stored = chest === undefined ? "" : ` (${describeItemList(chest.items)} of it put in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z})`;
   const owed = stillOwed(need);
   const missing = owed.length === 0 ? "" : `, ${describeItemList(owed)} still missing`;
-  const counted = came.length === 0 ? [] : [`${describeItemList(came)} came${stored}${missing}`];
-  const uncounted = unsure === undefined ? [] : [`${JSON.stringify(need.taker)} may have put ${describeItemList(unsure.items)} in your chest at ${unsure.at.x} ${unsure.at.y} ${unsure.at.z}: the deposit was not counted`];
-  return [...counted, ...uncounted].join("; ");
+  return `${describeItemList(came)} came${stored}${missing}`;
+}
+
+/** {@link cameText}, then what a deposit nobody counted may have put in the poster's chest, to follow the items asked for. */
+export function progressText(need: Need): string {
+  const { unsure } = need;
+  const uncounted = unsure === undefined ? "" : `${JSON.stringify(need.taker)} may have put ${describeItemList(unsure.items)} in your chest at ${unsure.at.x} ${unsure.at.y} ${unsure.at.z}: the deposit was not counted`;
+  return [cameText(need), uncounted].filter((text) => text !== "").join("; ");
 }
 
 /** Why the taker's help scores, as its score event records it. */
@@ -317,5 +329,6 @@ export function maybeStored(need: Need): boolean {
 /** Whether the end left the poster's work undone: somebody was asked, and it was not delivered, maybe stored in its
  *  chest, nor ended by time after a part. */
 export function endedUndone(need: Need, why: NeedEnd): boolean {
-  return !askedNobody(need, why) && why !== "delivered" && !maybeStored(need) && !((why === "lapsed" || why === "stalled") && partGiven(need));
+  const byTime = why === "lapsed" || why === "stalled" || why === "poster_left";
+  return !askedNobody(need, why) && why !== "delivered" && !maybeStored(need) && !(byTime && partGiven(need));
 }

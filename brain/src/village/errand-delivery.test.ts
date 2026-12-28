@@ -384,6 +384,19 @@ test("an asker answered as crowded at once is not tried again and again", async 
   assert.equal(e.runtime.submitted.filter((call) => call.tool === "drop_item").length, 1);
 });
 
+// Out of the game (kicked, its bot down) a player stands nowhere: its last place is no place to walk to.
+for (const { asker, players, said } of [
+  { asker: "not in the game", players: [], said: /is not in the world now.*; no give can reach "Ayla" now: say "done" to give this up, and keep what you carry\.$/u },
+  { asker: "in the game and out of sight", players: [{ username: "Ayla", position: null }], said: /; "Ayla" is at 100 64 0: go_to it, then give_item again\.$/u },
+]) {
+  test(`a give for an asker ${asker} names a next step that can work`, async () => {
+    const e = errandOf(4, 4, { peer: { sees: () => true } });
+    e.ayla.position = { ...e.ayla.position, x: 100 };
+    e.runtime.snapshot = { ...e.runtime.snapshot, players };
+    assert.match(detailOf(await e.send(give(4))), said);
+  });
+}
+
 test("a give of its own goal to a walking player is tried once: only an errand is tried again", async () => {
   const e = walking(1, 1);
   const step: Step = give(4);
