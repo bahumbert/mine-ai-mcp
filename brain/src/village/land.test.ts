@@ -109,6 +109,32 @@ test("writeHouses: a house whose home plot overlaps any row is written as its cl
   assert.deepEqual(stored?.max, house.max);
 });
 
+test("writeHouses: a claim box is written cut clear of the bot's own land, once, and not at all for a door on it (review 2026-12-28 B1)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR }); // the host's plot, x -10..10
+  const notes: string[] = [];
+  const writer = writerOf(runtime, notes);
+  const boxes = () => writer.areas.filter((area) => area.owner === "Dirk").map((area) => [area.min.x, area.max.x]);
+  // An unclosed house 14 east: its area claim reaches x 6..24, over the host's plot.
+  const house: HouseSeen = { owner: "Dirk", door: { x: 14, y: 64, z: 0 }, min: { x: 6, y: 55, z: -9 }, max: { x: 24, y: 73, z: 9 } };
+  // A box stored over the host's plot before is given back for the cut one.
+  await runtime.protectRegion({ min: house.min, max: house.max, owner: "Dirk", label: "house of Dirk", reason: "test", village: true });
+  writer.areas.push(runtime.areas.at(-1)!);
+
+  assert.deepEqual((await writeHouses(writer, [house])).map((entry) => entry.written), ["box"]);
+  assert.deepEqual(boxes(), [[11, 24]]);
+  const calls = runtime.submitted.length;
+  assert.deepEqual((await writeHouses(writer, [house])).map((entry) => entry.written), ["kept"]);
+  assert.equal(runtime.submitted.length, calls, "a second status writes nothing");
+
+  const onMine: HouseSeen = { owner: "Ayla", door: { x: 4, y: 64, z: 0 }, min: { x: -5, y: 55, z: -9 }, max: { x: 13, y: 73, z: 9 } };
+  await runtime.protectRegion({ min: onMine.min, max: onMine.max, owner: "Ayla", label: "house of Ayla", reason: "test", village: true });
+  writer.areas.push(runtime.areas.at(-1)!);
+  assert.deepEqual((await writeHouses(writer, [onMine])).map((entry) => entry.written), ["refused"]);
+  assert.equal(writer.areas.some((area) => area.owner === "Ayla"), false);
+  assert.match(notes.at(-1)!, /Ayla's house at .* is refused: its door is on your own land/);
+});
+
 test("writeHouses: the bot's own loose box in a house's home plot does not keep the house from its home plot", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });

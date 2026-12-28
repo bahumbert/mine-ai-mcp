@@ -5,6 +5,7 @@ import type { HomeRecord } from "../mind.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { BlockArea, Position, ProtectedArea } from "../runtime-types.ts";
 import { contactBox, type PlotBox, sameOwner } from "../../../src/world/plots.ts";
+import { claimedHouseBox } from "../../../src/world/protected-regions.ts";
 import { landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
 import type { BuiltCell } from "./notes.ts";
 import { type Column, wallLine } from "./wall-line.ts";
@@ -63,7 +64,8 @@ export function wallSite(context: WallContext): WallSite | undefined {
   const memberClaims = claims.filter((claim) => ownsLand(claim.owner));
   const foreignAreas = areas.filter((area) => sameDimension(area, dimension) && !sameOwner(area.owner, self) && !isLand(area));
   const foreignClaims = claims.filter((claim) => !ownsLand(claim.owner));
-  const houses = [...memberClaims.filter((claim) => claim.kind === "structure").map(boxOf), ...land.filter((box) => box.house), { min: home.min, max: home.max }];
+  // A member's open house (an `area` claim) is a house too: `build_structure` refuses a wall cell in the same box.
+  const houses = [...memberClaims.map((claim) => boxOf(claimedHouseBox(claim))), ...land.filter((box) => box.house), { min: home.min, max: home.max }];
   // A member's claim door counts only for a house of the village: a far farm-only member's house adds no gate (spec D2).
   const houseDoors = memberClaims.flatMap((claim) => (claim.door === undefined || !isHouseLand(claim) ? [] : [columnOf(claim.door)]));
   const doors = [...plots.filter((plot) => plot.kind === "home").map((plot) => columnOf(plot.centre)), ...houseDoors];

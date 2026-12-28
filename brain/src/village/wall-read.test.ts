@@ -85,12 +85,14 @@ test("a stretch to build counts the blocks it needs (fill) and is partly standin
   assert.ok(fresh.every((run) => run.fill > 0 && !run.partlyStanding), "every blank stretch needs blocks and none of it stands");
 });
 
-test("over a line column: a stranger's claim and a member's row with no village flag are a gap taken, the bot's own plain row is no gap", async () => {
+test("over a line column: a stranger's claim and a member's row with no village flag are a gap taken, a member's claim a gap house, the bot's own plain row is no gap", async () => {
   const over = { min: { x: AT.x, y: 63, z: AT.z }, max: { x: AT.x, y: 66, z: AT.z } };
   const row = (owner: string): ProtectedArea => ({ regionId: 9, label: `${owner} plain`, owner, ...over, dimension: DIM });
   const cases = [
     { name: "a stranger's claim", areas: VILLAGE, claims: [claimOf("eve", over.min, over.max)], whys: ["taken"] },
     { name: "a member's row with no village flag", areas: [...VILLAGE, row("ana")], claims: [], whys: ["taken"] },
+    // Private while unfinished too: `build_structure` refuses a wall cell there (review 2026-12-28 W3).
+    { name: "a member's open house, an area claim", areas: VILLAGE, claims: [claimOf("ana", over.min, over.max)], whys: ["house"] },
     { name: "the bot's own plain row", areas: [...VILLAGE, row(SELF)], claims: [], whys: [] },
   ];
   for (const { name, areas, claims, whys } of cases) {
@@ -98,6 +100,15 @@ test("over a line column: a stranger's claim and a member's row with no village 
     const gaps = facts!.runs.filter((run) => run.state === "gap" && run.from.x <= AT.x && run.to.x >= AT.x);
     assert.deepEqual(gaps.map((run) => run.why), whys, name);
   }
+});
+
+test("a member's open house with a door keeps its 9 x 9 plot private, not the whole reach of its sign", () => {
+  // The sign diagonal from the door: its 19 x 19 area reaches the member's plot edge at x 31 (review 2026-12-28 W3).
+  const door = { x: 21, y: 64, z: 0 };
+  const open = { ...claimOf("ana", { x: 13, y: 55, z: -8 }, { x: 31, y: 73, z: 10 }), door };
+  const { houses } = wallSite(contextOf(counting(world()).source, VILLAGE, { claims: [open] }))!;
+  const isHouse = (x: number, z: number) => houses.some(({ min, max }) => x >= min.x && x <= max.x && z >= min.z && z <= max.z);
+  assert.deepEqual([isHouse(25, 4), isHouse(26, 0), isHouse(31, 0)], [true, false, false]);
 });
 
 test("a wall torch on a line column is cleared before a fill, not a gap", async () => {
