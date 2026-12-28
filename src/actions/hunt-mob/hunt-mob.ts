@@ -66,7 +66,7 @@ const HUNT_FRUITLESS_LUCK = 0.01;
 
 /**
  * Kills after which getting nothing has under `HUNT_FRUITLESS_LUCK` chance for a drop given with `chance` per kill
- * (game data: `mobSourcesOf`): `ceil(ln 0.01 / ln(1 - p))`, 7 at 0.5. A sure drop (p >= 1) has no luck to wait out (a kill without it is a pickup failure) and, like no known chance, keeps `HUNT_FRUITLESS_KILLS`.
+ * (game data: `mobSourcesOf`): `ceil(ln 0.01 / ln(1 - p))`, 7 at 0.5. A sure drop (p >= 1) has no luck to wait out (a kill without it is a pickup failure, unless it is a variant drop: a colour or kind of the mob) and, like no known chance, keeps `HUNT_FRUITLESS_KILLS`.
  */
 export function fruitlessKillLimit(chance: number | null): number {
   if (chance === null || !(chance > 0) || chance >= 1) return HUNT_FRUITLESS_KILLS;
@@ -632,10 +632,10 @@ class HuntCollection {
     if (this.dead.has(targetId)) return { kind: "target_lost" };
     const refusal = bot.entities[targetId] ? checks.leg(bot.entities[targetId]!) : null;
     if (refusal) return { kind: "stopped", reason: refusal.reason };
-    const chance = mobSourcesOf(request.dropName, bot.version).find(source => source.mob === request.mobName)?.chance ?? null;
-    if (observation.targetDeathsObserved >= fruitlessKillLimit(chance) && observation.inventoryAfter <= this.inventoryBefore) {
+    const source = mobSourcesOf(request.dropName, bot.version).find(candidate => candidate.mob === request.mobName);
+    if (observation.targetDeathsObserved >= fruitlessKillLimit(source?.chance ?? null) && observation.inventoryAfter <= this.inventoryBefore) {
       observation.stopReason = "drop_not_given";
-      return { kind: "stopped", reason: huntMobOutcomes.dropNotGiven(request.mobName, request.dropName, observation.targetDeathsObserved, chance) };
+      return { kind: "stopped", reason: huntMobOutcomes.dropNotGiven(request.mobName, request.dropName, observation.targetDeathsObserved, source?.chance ?? null, source?.variant === true) };
     }
     const full = huntInventoryRefusal(bot, drop);
     if (full) observation.stopReason = "inventory_full";

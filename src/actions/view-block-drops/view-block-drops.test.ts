@@ -111,6 +111,11 @@ test("items also list the mobs that drop them, hostile ones marked", async () =>
   assert.match(formatViewBlockDropsResult(result), /white_wool: from white_wool; hunted from sheep/u);
 });
 
+test("the answer for a variant drop parses with the strict result schema: the runtime's variant mark stays inside", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["white_wool"] }), {});
+  assert.equal(viewBlockDropsResultSchema.safeParse(JSON.parse(JSON.stringify(result))).success, true);
+});
+
 test("a mobs lookup lists what the mob drops with each food's points; an items lookup's mob entries carry no drops", async () => {
   const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["beef"], mobs: ["sheep", "armor_stand"] }), {});
   const sheep = result.drops.mobs.find((source) => source.mob === "sheep")!;

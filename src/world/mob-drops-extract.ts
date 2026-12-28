@@ -11,8 +11,23 @@ import { tableDrops } from "./block-drops-extract.js";
 import type { MobDrop } from "./mob-drops.js";
 import { readZipEntries } from "./smelting-extract.js";
 
-/** `entities/sheep.json`, and a variant's own table such as `entities/sheep/white.json` (the sheep's wool). */
-const ENTITY_TABLES = /^data\/minecraft\/loot_table\/entities\/([^/]+)(?:\/[^/]+)?\.json$/u;
+/** `entities/sheep.json` (group 2 unset), and a variant's own table such as `entities/sheep/white.json` (group 2: `/white`). */
+const ENTITY_TABLES = /^data\/minecraft\/loot_table\/entities\/([^/]+)(\/[^/]+)?\.json$/u;
+
+/** One mob's loot tables: each item at its best chance over all of them, the base table's items, and each variant table's items. */
+interface MobLootTables {
+  readonly chances: Map<string, number>;
+  readonly base: Set<string>;
+  readonly variants: Set<string>[];
+}
+
+/**
+ * An item only some of a mob's variant tables give (a sheep's wool colour) is marked `variant`: the mob's kind alone does
+ * not decide it. An item the base table gives, or every variant table gives, is not marked.
+ */
+function isVariantDrop(item: string, tables: MobLootTables): boolean {
+  return tables.variants.length > 0 && !tables.base.has(item) && tables.variants.some((variant) => !variant.has(item));
+}
 
 /**
  * Every mob's drops, by entity id, sorted by id: each item once, at its best chance over the mob's tables. Conditions on
@@ -21,15 +36,26 @@ const ENTITY_TABLES = /^data\/minecraft\/loot_table\/entities\/([^/]+)(?:\/[^/]+
  */
 export function extractMobDrops(jar: Uint8Array): Record<string, MobDrop[]> {
   const entries = readZipEntries(jar);
-  const mobs: Record<string, MobDrop[]> = {};
+  const tablesByMob = new Map<string, MobLootTables>();
   for (const name of [...entries.keys()].sort()) {
-    const mob = ENTITY_TABLES.exec(name)?.[1];
-    if (mob === undefined) continue;
-    const drops = new Map((mobs[mob] ?? []).map((drop) => [drop.item, drop.chance]));
-    for (const drop of tableDrops(entries.get(name)!())) drops.set(drop.item, Math.max(drops.get(drop.item) ?? 0, drop.chance));
-    mobs[mob] = [...drops].map(([item, chance]) => ({ item, chance })).sort((a, b) => a.item.localeCompare(b.item));
+    const match = ENTITY_TABLES.exec(name);
+    if (match === null) continue;
+    const mob = match[1]!;
+    const tables = tablesByMob.get(mob) ?? { chances: new Map<string, number>(), base: new Set<string>(), variants: [] };
+    tablesByMob.set(mob, tables);
+    const drops = tableDrops(entries.get(name)!());
+    for (const drop of drops) tables.chances.set(drop.item, Math.max(tables.chances.get(drop.item) ?? 0, drop.chance));
+    if (match[2] === undefined) for (const drop of drops) tables.base.add(drop.item);
+    else tables.variants.push(new Set(drops.map((drop) => drop.item)));
   }
-  return Object.fromEntries(Object.entries(mobs).filter(([, drops]) => drops.length > 0));
+  const mobs: Record<string, MobDrop[]> = {};
+  for (const [mob, tables] of tablesByMob) {
+    const drops = [...tables.chances]
+      .map(([item, chance]): MobDrop => (isVariantDrop(item, tables) ? { item, chance, variant: true } : { item, chance }))
+      .sort((a, b) => a.item.localeCompare(b.item));
+    if (drops.length > 0) mobs[mob] = drops;
+  }
+  return mobs;
 }
 
 if (import.meta.main) {

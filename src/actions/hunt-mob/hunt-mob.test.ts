@@ -648,6 +648,28 @@ test("a hunt stops after the fruitless-kill limit and says the drop needs the mo
   assert.match(result.error, /cook/);
 });
 
+for (const dropName of ["gray_wool", "white_wool"]) {
+  test(`a hunt for ${dropName} that kills sheep of other colours stops with the colour-or-kind message, not "always"`, async () => {
+    const inventory = { count: 0 };
+    const registry = minecraftData("1.21.4");
+    const sheep = Array.from({ length: HUNT_FRUITLESS_KILLS + 3 }, (_, i) => mob(7 + i, registry.entitiesByName.sheep.id, "sheep", 3 + i));
+    const bot = huntBot(sheep, inventory);
+    const result = await huntMob(
+      bot,
+      { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName, count: 5 },
+      {},
+      {
+        ...dependencies(bot, inventory, sheep.map((s) => died(2, s.position.x))),
+        collectDropAfterDeath: async () => ({ kind: "item_gone" }),
+      },
+    );
+    if (result.status === "succeeded") throw new Error("expected the hunt to stop");
+    assert.equal(result.hunt.targetDeathsObserved, HUNT_FRUITLESS_KILLS);
+    assert.match(result.error, new RegExp(`${HUNT_FRUITLESS_KILLS} sheep killed and none gave ${dropName}: either these sheep were of another colour or kind`));
+    assert.doesNotMatch(result.error, /always/);
+  });
+}
+
 test("the fruitless-kill limit is the kills after which getting nothing has under 1 % chance, 8 when the chance is unknown", () => {
   assert.equal(fruitlessKillLimit(0.5), 7);
   assert.equal(fruitlessKillLimit(0.025), 182);
@@ -685,6 +707,16 @@ test("the fruitless-kill message of a sure drop calls it not picked up, not luck
   const text = huntMobOutcomes.dropNotGiven("cow", "leather", 8, 1);
   assert.doesNotMatch(text, /luck|chance|smelt/);
   assert.match(text, /not picked up/);
+});
+
+test("the fruitless-kill message of a variant drop says the colour or kind may be the cause, never that the mob always drops it", () => {
+  const text = huntMobOutcomes.dropNotGiven("sheep", "gray_wool", 8, 1, true);
+  assert.equal(text, "[HUNT_DROP_NOT_GIVEN] 8 sheep killed and none gave gray_wool: either these sheep were of another colour or kind (only some give gray_wool), or the drops were not picked up: look where they died, then for other sheep, or use another item.");
+  assert.doesNotMatch(text, /always/);
+});
+
+test("the fruitless-kill message of a drop every mob of its kind gives still says always", () => {
+  assert.match(huntMobOutcomes.dropNotGiven("cow", "beef", 8, 1), /a cow always drops it, so the drops were not picked up/);
 });
 
 test("the fruitless-kill message of an unknown chance does not state one", () => {
