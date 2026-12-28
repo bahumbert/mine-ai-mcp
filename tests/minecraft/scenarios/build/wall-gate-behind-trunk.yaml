@@ -1,0 +1,52 @@
+template: ../../templates/flat-single-action.yaml
+
+name: wall-gate-behind-trunk
+tags: [regression]
+description: >-
+  A gate is no way out where a tree trunk stands before it (review 2026-12-28 walls SF1). A 9 x 9 land (x 0 to 8, z 0 to 8)
+  has its home door at 4,2, so the gate goes on the north side, at x 4; an oak trunk stands right outside that column. The
+  brain's wall read picks the gate (x 3); the wall is built with it (62 cells), walked through out and back in with no dig,
+  and read again with that gate as a way out. Red without the repair: the read picks the gate at x 4, right before the
+  trunk.
+
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -8 -60 -10 16 -45 16 air"
+  - "fill -8 -63 -10 16 -62 16 dirt"
+  - "fill -8 -61 -10 16 -61 16 grass_block"
+
+setup:
+  - "fill 4 -60 -1 4 -57 -1 oak_log"
+
+players:
+  - name: Actor
+    pos: [4.5, -60, 4.5]
+    inventory:
+      - { item: cobblestone, count: 80 }
+      - { item: oak_fence_gate, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/wall-reads.ts]
+
+params:
+  gate:
+    boxes:
+      - { min: { x: 0, y: -60, z: 0 }, max: { x: 8, y: -57, z: 8 } }
+    door: { x: 4, y: -60, z: 2 }
+    trunk: { x: 4, y: -60, z: -1 }
+    inside: { x: 4, y: -60, z: 4 }
+    outside: { x: 4, y: -60, z: -3 }
+    # 32 line columns less the gate's, 2 cells each.
+    expectCells: 62
+
+goal:
+  kind: all
+  # Not measured on a server yet; wall-take-down places 134 cells within 318 s.
+  timeout: 240
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blockAt, block: oak_log, pos: [4, -60, -1] }
+    # The column before the trunk is wall, not gate.
+    - { kind: blocksAt, block: cobblestone, positions: [[4, -60, 0], [4, -59, 0]] }

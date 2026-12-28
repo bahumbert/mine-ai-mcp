@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+
+name: wall-grass-cell-take-down
+tags: [regression]
+description: >-
+  A dirt cell of the bot's own wall that turned to grass stays its own cell (review 2026-12-28 walls watch 1). Two plots side
+  by side (x 0 to 8 and 9 to 13): the column x 8 is an inner edge. The bot builds a dirt wall there (z 1 to 7, 2 high, 14
+  cells) and notes it; the server turns the upper cell at z 4 to grass_block by command. The brain's read lists the old
+  stretch and the `wall` step's take-down digs it: every column whole. Red without the repair: the read drops the grass
+  cell, the take-down digs the cell under it and leaves the grass block at head height.
+
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -8 -60 -8 20 -45 16 air"
+  - "fill -8 -63 -8 20 -62 16 dirt"
+  - "fill -8 -61 -8 20 -61 16 grass_block"
+
+players:
+  - name: Actor
+    op: true # the driver turns the cell by the server's /setblock sent as chat: a chat command needs op.
+    pos: [4.5, -60, 4.5]
+    inventory:
+      - { item: dirt, count: 20 }
+      - { item: stone_shovel, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/wall-reads.ts]
+
+params:
+  takeDown:
+    boxes:
+      - { min: { x: 0, y: -60, z: 0 }, max: { x: 8, y: -57, z: 8 } }
+      - { min: { x: 9, y: -60, z: 0 }, max: { x: 13, y: -57, z: 8 } }
+    door: { x: 4, y: -60, z: 2 }
+    from: { x: 8, y: -60, z: 1 }
+    to: { x: 8, y: -60, z: 7 }
+    height: 2
+    turned: { x: 8, y: -59, z: 4 }
+
+goal:
+  kind: all
+  # Not measured on a server yet: 14 cells built, one command, 14 cells dug.
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blocksAt, block: air, positions: [[8, -60, 1], [8, -60, 2], [8, -60, 3], [8, -60, 4], [8, -60, 5], [8, -60, 6], [8, -60, 7]] }
+    - { kind: blocksAt, block: air, positions: [[8, -59, 1], [8, -59, 2], [8, -59, 3], [8, -59, 4], [8, -59, 5], [8, -59, 6], [8, -59, 7]] }
