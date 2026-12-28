@@ -38,7 +38,7 @@ export class GoneForGood {
     const partner = this.bot.note().pending?.partner;
     const gone = this.look([partner, unfinished?.builder].flatMap((name) => name ?? []));
     if (partner !== undefined) this.endMoveWith(partner, gone.has(partner.toLowerCase()));
-    if (unfinished !== null && gone.has(unfinished.builder.toLowerCase())) this.bot.dropWarehouse({ ended: unfinished.door, builder: unfinished.builder });
+    if (unfinished !== null && gone.has(unfinished.builder.toLowerCase())) this.bot.dropWarehouse({ ended: unfinished.door, builder: unfinished.builder, ...(unfinished.begun !== undefined && { begun: unfinished.begun }) });
   }
 
   /** Keeps in the note since when each of `waitedOn` is missing; returns those (lower case) gone for good. */

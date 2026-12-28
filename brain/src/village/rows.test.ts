@@ -19,7 +19,7 @@ function memoryOver(areas: ProtectedArea[], villagePlaces: WarehouseNote | null 
 }
 
 function rowsOver(areas: ProtectedArea[], runtime: FakeRuntime, board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }), memory = memoryOver(areas)): VillageRows {
-  return new VillageRows({ self: "Dirk", board, runtime, memory, journal: () => undefined, log: () => undefined });
+  return new VillageRows({ self: "Dirk", board, runtime, memory, otherAgents: () => [], journal: () => undefined, log: () => undefined });
 }
 
 /** A warehouse of `builder` at `door`, as a card tells it. */
@@ -191,7 +191,7 @@ for (const row of PAIRS) {
         board.tell(owner, self, cardOf(owner, { warehouse: told(owner) }));
       }
       const memory = memoryOver(areas, self === "Dirk" ? null : { ...told(self), source: "built" });
-      const rows = new VillageRows({ self, board, runtime, memory, journal: () => undefined, log: () => undefined });
+      const rows = new VillageRows({ self, board, runtime, memory, otherAgents: () => [...owners], journal: () => undefined, log: () => undefined });
       for (let status = 0; status < 2; status++) await rows.writeCards(DIM, () => ({ owners: [...owners], moveTo: null }));
       assert.equal(memory.villagePlaces?.builder, row.stands);
       // An unfinished one left behind has no row: it would be noted again, and for good, once the standing one ended. A
@@ -229,27 +229,6 @@ for (const { when, refused } of [{ when: "once the standing one ends, none is no
     await status("Tom", { ended: THERE, builder: "Tom" });
     assert.deepEqual(warehouseRows(areas), []);
     assert.equal(memory.villagePlaces, null);
-  });
-}
-
-// A builder's word on its own warehouse, read by a member: it counts while the builder is on the board, or when noted already.
-for (const row of [
-  { when: "on the board and not noted: taken", isHere: true, noted: false, counts: true },
-  { when: "on the board and noted: taken", isHere: true, noted: true, counts: true },
-  { when: "gone and noted already: taken", isHere: false, noted: true, counts: true },
-  { when: "gone and not noted: neither noted nor written", isHere: false, noted: false, counts: false },
-] as const) {
-  test(`a builder's word on its own warehouse, the builder ${row.when}`, async () => {
-    const runtime = new FakeRuntime();
-    const areas = landBeside();
-    runtime.areas.push(...areas);
-    const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
-    if (row.isHere) board.join("Tom", {});
-    board.tell("Tom", "Dirk", cardOf("Tom", { warehouse: toldOf("Tom", HERE) }));
-    const memory = memoryOver(areas, row.noted ? { ...toldOf("Tom", HERE), ready: false, source: "told" } : null);
-    await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: ["Tom"], moveTo: null }));
-    assert.equal(memory.villagePlaces?.ready, row.counts ? true : undefined);
-    assert.equal(warehouseRows(areas).length, row.counts ? 1 : 0);
   });
 }
 
@@ -314,14 +293,14 @@ test("a relayed end does not drop a free house its builder told, and ends one on
   assert.deepEqual(areas, []);
 });
 
-test("a relayed end does not release a warehouse its builder told", async () => {
+test("an end of an earlier warehouse releases nothing of the one noted at that door", async () => {
   const runtime = new FakeRuntime();
   const door = { x: 20, y: 64, z: 0 };
   const areas = [plotRow(101, "warehouse", door, "Tom", { village: true })];
   runtime.areas.push(...areas);
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
-  const memory = memoryOver(areas, { ...toldOf("Tom", door), source: "told" });
-  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: door, builder: "Tom" }] }));
+  const memory = memoryOver(areas, { ...toldOf("Tom", door), begun: 2, source: "told" });
+  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: door, builder: "Tom", begun: 1 }] }));
   await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null }));
   assert.deepEqual(areas.map((area) => area.regionId), [101]);
   assert.deepEqual(memory.villagePlaces?.door, door);

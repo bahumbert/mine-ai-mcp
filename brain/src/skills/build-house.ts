@@ -22,7 +22,7 @@ import { startFree } from "../village/free-house.ts";
 import { moveBuildSite } from "../village/move-build.ts";
 import { moveHouseLeft, moveOfHouse } from "../village/move-house.ts";
 import { freeHouseSite, warehouseSite } from "../village/village-site.ts";
-import { announceWarehouse, startWarehouse, withWarehouseJob } from "../village/warehouse-build.ts";
+import { announceWarehouse, startWarehouse, turnedUpWarehouseRefusal, withWarehouseJob } from "../village/warehouse-build.ts";
 import { claimAsBuilt } from "./claim-sign.ts";
 import { houseDoorChoice, newHouseMaterials, repeatedMaterials, type DoorChoice, withDoorWords } from "./house-materials.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
@@ -378,6 +378,8 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   const { resumed, house: { plan }, own, again: { as } } = sitePlan;
   const { kind } = plan.template;
   const what = `a ${kind}`;
+  const taken = as === "warehouse" ? turnedUpWarehouseRefusal(context) : null;
+  if (taken !== null) return { status: "failed", detail: taken };
   const plotKind = as === "warehouse" ? "warehouse" : homed(own, plan.template, as) ? "home" : null;
   const reserved = plotKind === null ? undefined : await protectPlot(context, plotKind, plan.site.door, as === "free" ? FREE_PLOT_LABEL : kind, `Keep my ${plotKind} plot of the ${kind} I am building.`, context.self, { small: plotKind === "home" ? smallOf(plan.template) : undefined });
   if (reserved !== undefined && "refused" in reserved && (resumed === null || as !== undefined)) {
