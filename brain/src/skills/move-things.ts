@@ -1,26 +1,22 @@
 // move_things (collaboration S2b, spec D8 steps 1-4): one trip from the old house's chests to the new home. What an earlier
 // trip carried is stored first, then the old chests give what the free slots take, and it walks home and stores that. The
-// haul note names what is carried from before each withdraw, so a cut trip loses no record of it. With every old chest read
-// and empty, the old land is given back (step 4) and the journal gets a `hauled` line and an `old_land_released` line.
+// haul note (`haul-record.ts`) names what is carried from before each withdraw, so a cut trip loses no record of it. With
+// every old chest read and empty, the old land is given back (step 4, `give-back-old-land.ts`) and the journal gets a
+// `hauled` line and an `old_land_released` line.
 import { placeText } from "#src/world/place-text.js";
-import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
-import { unfinishedName } from "../building/house-facts.ts";
-import { sameDimension as inDimension } from "../land/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
-import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import { lookAnswer, tellingTrades } from "../gathering/chest-stock.ts";
 import { carried } from "../gathering/stacks.ts";
 import { INVENTORY_SLOTS } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 import type { BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import type { HaulNote } from "../village/notes.ts";
-import { atDoor, oldLand, readOldChests, releaseOrder, withoutReleasedHomes, type ReleasedPlaces } from "../village/old-land.ts";
-import { noteUnfinished } from "./build-house.ts";
+import { oldLand, readOldChests, type ReleasedPlaces } from "../village/old-land.ts";
 import { keepLastOfKind } from "./drop-items.ts";
-import { releaseArea } from "./protect-area.ts";
-import { CHEST_WAY_OUT, homeLack, storeHome } from "./store-items.ts";
+import { leaveReleasedHouses, releaseOrTell, type GiveBack, type OldLandRead } from "./give-back-old-land.ts";
+import { add, countsOf, entriesOf, haulOf, listed, type Counts, type Haul } from "./haul-record.ts";
+import { CHEST_WAY_OUT, homeLack, storeHome } from "./store-home.ts";
 
 const WHY = "Carry my things from my old house to my new home.";
 const NO_OLD_HOUSE = "you have no old house to empty: move_things is only for a house you moved out of";
@@ -28,75 +24,8 @@ const POCKETS_FULL = "your pockets are full: store_items or drop_item first, the
 const AGAIN = "then move_things again (what you carry from your old house is remembered)";
 const nowhereToPutIt = (lack: string): string => `${lack}, so nothing was taken from your old chests, which stay yours: ${CHEST_WAY_OUT}`;
 
-type Counts = Map<string, number>;
-
-const add = (counts: Counts, item: string, count: number): void => void (count > 0 && counts.set(item, (counts.get(item) ?? 0) + count));
-const countsOf = (entries: readonly { readonly item: string; readonly count: number }[]): Counts => {
-  const counts: Counts = new Map();
-  for (const { item, count } of entries) add(counts, item, count);
-  return counts;
-};
-const entriesOf = (counts: Counts): { item: string; count: number }[] => [...counts].map(([item, count]) => ({ item, count }));
-const listed = (counts: Counts): string => entriesOf(counts).map(({ item, count }) => `${count} ${item}`).join(", ");
 /** The free pockets: the inventory less what is worn and what is in the off-hand, which are not pockets. */
 const freeSlots = ({ inventory, armour, offHand }: BotSnapshot): number => Math.max(0, INVENTORY_SLOTS - (inventory.length - (armour?.worn.length ?? 0) - (offHand ? 1 : 0)));
-const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
-
-/** The haul note of this trip: what it says is carried, what was given back, and the saves that change them. */
-interface Haul {
-  carried(): Counts;
-  keep(carried: Counts): void;
-  /** Records a plot given back: its centre, and its door when the door's plot is the one (kept so recall drops what stood there). */
-  gaveBack(part: GivenBack): void;
-  /** The doors and centres given back so far, by this trip and the ones before. */
-  released(): ReleasedPlaces;
-  /** Removes a plot the store refused to give back (its centre, and its door): the note says only what was released. */
-  takeBack(part: GivenBack): void;
-  /** Whether the bot was already told of the animals in its old pens: the note keeps it, so a restart does not ask again. */
-  animalsTold(): boolean;
-  tellAnimals(): void;
-}
-
-interface GivenBack {
-  readonly centre: Position;
-  readonly door?: Position;
-}
-
-const samePosition = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
-
-/** The note's `keep` through the village (`saveHaul`); undefined when no village keeps a note or no old door is noted. */
-function haulOf(context: SkillContext): { readonly haul: Haul; readonly oldDoor: Position } | undefined {
-  const village = context.villageMove;
-  const first = village?.haulNote?.() ?? null;
-  if (village?.saveHaul === undefined || first === null || first.oldDoor === null) return undefined;
-  let note: HaulNote = first;
-  const haul: Haul = {
-    carried: () => countsOf(note.carried),
-    keep: (next) => {
-      const carried = entriesOf(next);
-      if (JSON.stringify(carried) === JSON.stringify(note.carried)) return;
-      note = { ...note, carried };
-      village.saveHaul!(note);
-    },
-    gaveBack: ({ centre, door }) => {
-      const released = { doors: [...note.released.doors, ...(door === undefined ? [] : [door])], centres: [...note.released.centres, centre] };
-      note = { ...note, released };
-      village.saveHaul!(note);
-    },
-    released: () => note.released,
-    takeBack: ({ centre, door }) => {
-      const doors = door === undefined ? note.released.doors : note.released.doors.filter((at) => !samePosition(at, door));
-      note = { ...note, released: { doors, centres: note.released.centres.filter((at) => !samePosition(at, centre)) } };
-      village.saveHaul!(note);
-    },
-    animalsTold: () => note.animalsTold === true,
-    tellAnimals: () => {
-      note = { ...note, animalsTold: true };
-      village.saveHaul!(note);
-    },
-  };
-  return { haul, oldDoor: first.oldDoor };
-}
 
 /** The old chests ({@link readOldChests}), nearest first. */
 async function oldChests(context: SkillContext, old: readonly ProtectedArea[], areas: readonly ProtectedArea[], self: string, from: Position, dimension: string): Promise<KnownContainer[]> {
@@ -104,8 +33,16 @@ async function oldChests(context: SkillContext, old: readonly ProtectedArea[], a
   return (await readOldChests(context.runtime, old, areas, self, dimension)).sort((a, b) => distance(a) - distance(b));
 }
 
-/** The reads of the trip, before anything is moved: the old chests, or the step's end. */
-async function readTrip(context: SkillContext, oldDoor: Position): Promise<{ readonly chests: KnownContainer[]; readonly old: ProtectedArea[] } | { readonly end: SkillResult }> {
+/** What the trip read before anything moved. */
+interface TripReads extends OldLandRead {
+  readonly chests: KnownContainer[];
+}
+
+/**
+ * The reads of the trip, before anything is moved: the old chests, or the step's end. With no old land left, a house an
+ * earlier give-back left noted on the land it released is given up here (its own read of the areas was cut or failed).
+ */
+async function readTrip(context: SkillContext, oldDoor: Position, released: ReleasedPlaces): Promise<TripReads | { readonly end: SkillResult }> {
   const home = context.home?.() ?? null;
   const { self } = context;
   if (home?.moved !== true || self === undefined) return { end: { status: "failed", detail: NO_OLD_HOUSE } };
@@ -116,8 +53,11 @@ async function readTrip(context: SkillContext, oldDoor: Position): Promise<{ rea
     if (!regions.complete) throw new Error("the protected areas could not be read in full");
     const areas = regions.values;
     const old = oldLand(areas, self, dimension, home, oldDoor);
-    if (old.length === 0) return { end: { status: "failed", detail: NO_OLD_HOUSE } };
-    return { chests: await oldChests(context, old, areas, self, position, dimension), old };
+    if (old.length === 0) {
+      const gaveUp = leaveReleasedHouses(context, released, areas, dimension);
+      return { end: gaveUp === null ? { status: "failed", detail: NO_OLD_HOUSE } : { status: "done", detail: gaveUp } };
+    }
+    return { chests: await oldChests(context, old, areas, self, position, dimension), old, areas, dimension };
   } catch (error) {
     if (context.signal.aborted) return { end: { status: "stopped" } };
     return { end: { status: "failed", detail: `could not read your land and chests (${error instanceof Error ? error.message : String(error)}): nothing was moved; send move_things again` } };
@@ -287,119 +227,11 @@ function leftWords(chests: number, taking: Taking, moved: boolean): string[] {
   return words;
 }
 
-/** What giving the old land back said: its words; `failed` when a release was refused or unconfirmed, `stopped` when cut by the agent. */
-interface GiveBack {
-  readonly words: readonly string[];
-  readonly failed?: true;
-  readonly stopped?: true;
-}
-
-/**
- * Gives up an unfinished home of the bot's own whose land this move has given back, as `abandon_house` does (its areas went
- * with the land), and says so; null when none stood there. A build told to go on there would walk it back to that land.
- */
-async function leaveReleasedHouse(context: SkillContext, released: ReleasedPlaces): Promise<string | null> {
-  const note = context.building?.unfinished;
-  const { self } = context;
-  if (note === null || note === undefined || self === undefined) return null;
-  const { dimension } = await context.runtime.status();
-  const standing = (await context.runtime.protectedRegions()).filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self));
-  const kept = withoutReleasedHomes(note, self, released, standing, dimension);
-  if (kept === note) return null;
-  noteUnfinished(context, kept);
-  const gone = kept?.site === note.site ? note.previous! : note;
-  return `gave up ${unfinishedName(gone, self)} at ${placeText(gone.site.door)}, on the land given back: it is no longer tracked, what stands there stays`;
-}
-
-/**
- * Gives the old land back ({@link releaseOldRows}); an unfinished home of its own on what was given goes with it, told
- * after the release's words.
- */
-async function giveBackOld(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
-  const given = await releaseOldRows(context, haul, oldDoor, old);
-  const left = await leaveReleasedHouse(context, haul.released());
-  return left === null ? given : { ...given, words: [...given.words, left] };
-}
-
-/**
- * Releases the old rows, once every old chest was read and is empty (spec D8 step 4): its built boxes, then its plots,
- * the door's plot last. A plot is noted before its release is asked; a refused one is taken back out of the note, one whose
- * answer was cut is kept (the store may have released it: the next trip finds it released or releases it again). A failure
- * or a stop leaves the rest for the next trip. The journal gets `old_land_released` once all of it is given back.
- */
-async function releaseOldRows(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
-  let plots = 0;
-  let boxes = 0;
-  for (const area of releaseOrder(old, oldDoor)) {
-    if (context.signal.aborted) return { words: [`stopped giving back your old land (${plural(plots, "plot")} so far): send move_things again`], stopped: true };
-    const part: GivenBack | undefined = area.plot === undefined ? undefined : { centre: area.plot.centre, ...(atDoor(area, oldDoor) && { door: oldDoor }) };
-    if (part !== undefined) haul.gaveBack(part);
-    let outcome: SkillResult;
-    try {
-      outcome = await releaseArea(context, area.regionId);
-    } catch (error) {
-      return { words: [`could not confirm giving back your old land (${plural(plots, "plot")} so far): ${error instanceof Error ? error.message : String(error)}; send move_things again`], failed: true };
-    }
-    if (outcome.status === "failed") {
-      if (part !== undefined) haul.takeBack(part);
-      return { words: [`could not give back your old land (${plural(plots, "plot")} so far): ${outcome.detail}; send move_things again`], failed: true };
-    }
-    if (part === undefined) boxes += 1;
-    else plots += 1;
-  }
-  const parts = [...(plots > 0 ? [plural(plots, "plot")] : []), ...(boxes > 0 ? [plural(boxes, "box")] : [])];
-  const words = `released your old land (${parts.join(", ")})`;
-  context.villageMove?.journalHaul?.({ kind: "village", event: "old_land_released", detail: words });
-  return { words: [words] };
-}
-
 /** Journals what the trip stored at home, once: `went` is cleared, so a later journal of the trip adds nothing twice. */
 function journalHauled(context: SkillContext, went: Counts): void {
   if (went.size === 0) return;
   context.villageMove?.journalHaul?.({ kind: "village", event: "hauled", detail: `carried ${listed(went)} from your old house to your home` });
   went.clear();
-}
-
-/** A pen on the old land with animals last counted in it: how many, and each kind's count at its gate. */
-interface Herd {
-  readonly animals: number;
-  readonly words: string;
-}
-
-/** The pens standing on the old land that hold animals: they are never carried, so the trip's result tells of them. */
-function herdsInOldPens(context: SkillContext, old: readonly ProtectedArea[]): Herd[] {
-  const pens = (context.pens?.() ?? []).filter((pen) => old.some((area) => inDimension(area, pen.dimension) && insideColumns(pen.box, area)));
-  return pens.flatMap((pen) => {
-    const kinds = (pen.census?.animals ?? []).map(({ name, adults, young }) => ({ name, count: adults + young })).filter(({ count }) => count > 0);
-    if (kinds.length === 0) return [];
-    const words = `${kinds.map(({ name, count }) => `${count} ${name}`).join(", ")} at gate ${placeText(pen.gate)}`;
-    return [{ animals: kinds.reduce((sum, { count }) => sum + count, 0), words }];
-  });
-}
-
-/**
- * Said in place of the first release while old pens hold animals (spec D8): where they are, the pen step that acts on them
- * from there (`cull`: no pen step takes animals out of a pen), and what the next trip does.
- */
-const heldForAnimals = (herds: readonly Herd[]): string =>
-  `your old pens hold ${herds.map(({ words }) => words).join(" and ")}, so your old land is not given up yet: {"skill":"pen","do":"cull","animal":"<id>","keep":<n>} kills the grown ones beyond keep for their drops (go_to that gate first: it acts on the pen within ${PEN_READ_RANGE} blocks of you that holds the most grown ones of that kind), or send move_things again: once your old chests are empty it gives the land up and the animals still there stay`;
-
-/**
- * The end of a trip that may give the old land back (`releasable`), with what it says of the old pens' animals: the first
- * such trip only tells of them; with none, or already told, the land is given back.
- */
-async function releaseOrTell(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[], releasable: boolean): Promise<GiveBack> {
-  const herds = herdsInOldPens(context, old);
-  const animals = herds.reduce((sum, herd) => sum + herd.animals, 0);
-  const stay = animals === 0 ? [] : [`${plural(animals, "animal")} in your old pens stay there`];
-  if (!releasable) return { words: stay };
-  if (context.signal.aborted) return { words: [], stopped: true };
-  if (animals > 0 && !haul.animalsTold()) {
-    haul.tellAnimals();
-    return { words: [heldForAnimals(herds)] };
-  }
-  const given = await giveBackOld(context, haul, oldDoor, old);
-  return { ...given, words: [...stay, ...given.words] };
 }
 
 /** What a full pack leaves in the old chests, from what was last seen of each: no chest is opened to say it. */
@@ -435,7 +267,7 @@ export async function moveThings(context: SkillContext): Promise<SkillResult> {
 }
 
 async function runTrip(context: SkillContext, haul: Haul, oldDoor: Position, went: Counts): Promise<SkillResult> {
-  const trip = await readTrip(context, oldDoor);
+  const trip = await readTrip(context, oldDoor, haul.released());
   if ("end" in trip) return trip.end;
   const earlier = await storeHaul(context, haul, went);
   if (earlier === "stopped") return { status: "stopped" };
@@ -458,7 +290,7 @@ async function runTrip(context: SkillContext, haul: Haul, oldDoor: Position, wen
   journalHauled(context, went);
   // Released only when every old chest was read this trip and is empty, and the haul is all in the home.
   const releasable = taking.problems.length === 0 && taking.unread === 0 && taking.left.size === 0 && home.failed !== true && haul.carried().size === 0;
-  const giveBack = await releaseOrTell(context, haul, oldDoor, trip.old, releasable);
-  if (giveBack.stopped === true) return { status: "stopped" };
+  const giveBack = await releaseOrTell(context, haul, oldDoor, trip, releasable);
+  if (giveBack.stopped === true) return { status: "stopped", ...(giveBack.words.length > 0 && { gaveUp: giveBack.words.join("; ") }) };
   return tripResult(trip.chests.length, earlier, taking, home, giveBack);
 }

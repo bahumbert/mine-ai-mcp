@@ -114,6 +114,8 @@ export interface CaringFacts {
   readonly oldLandLeft?: boolean;
   /** What the chests known on that land held when last opened, per item (absent or empty: nothing known to be there). */
   readonly oldThings?: readonly ItemCount[];
+  /** The home is a claimed house: one with no plan, which may have nowhere to put a load. */
+  readonly claimedHome?: boolean;
   /** The normal house offer of a small home with its door and sign (null or absent: no offer line; spec D4). */
   readonly normalHouse?: NormalHouseRead | null;
   /** The finished house of her own to move into (null or absent: no move-in line; spec D4). */
@@ -391,9 +393,12 @@ function oldHomeWords(things: readonly ItemCount[]): string {
   return `${named}${things.length > OLD_THINGS_NAMED ? " and more" : ""} of yours are still in the chests of your old house: move_things carries a load home`;
 }
 
+/** Added at a claimed home: whether it takes a load is read from the world, by `move_things` (`homeLack`), never here. */
+const CLAIMED_HOME_WORDS = "; move_things says what to do if your claimed house cannot take a load";
+
 /** A moved home whose old house's land is not given up yet. */
-const oldHome: CaringFinder = ({ oldLandLeft, oldThings = [] }) => (oldLandLeft === true
-  ? [{ kind: "old_home", urgency: URGENCY.oldHome, basic: false, text: oldHomeWords(oldThings) }]
+const oldHome: CaringFinder = ({ oldLandLeft, oldThings = [], claimedHome }) => (oldLandLeft === true
+  ? [{ kind: "old_home", urgency: URGENCY.oldHome, basic: false, text: `${oldHomeWords(oldThings)}${claimedHome === true ? CLAIMED_HOME_WORDS : ""}` }]
   : []);
 
 /** What the light line offers: the step with the carried light block, or the craft clause when none is carried. The model is never told a spacing. */
