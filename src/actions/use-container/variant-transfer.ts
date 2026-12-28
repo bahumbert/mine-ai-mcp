@@ -28,6 +28,11 @@ export interface VariantTransferOptions {
   readonly wallMs?: number;
   /** Called as each click is sent: a caller tells a refusal before any click (nothing moved) from one after clicks. */
   readonly onClick?: () => void;
+  /**
+   * Called when a stack's placing failed (a full destination) and the server then answered its clicks: what moved is
+   * known. For a deposit, and a take with `confirmPickUp`.
+   */
+  readonly onAnsweredFailure?: () => void;
   /** For a deposit: what each source stack put in, told once per stack, also when it failed. */
   readonly onPut?: (put: PutCount) => void;
   /**
@@ -211,10 +216,7 @@ class VariantTransfer {
       try {
         await this.placeAndReturn(sourceSlot, wanted);
       } catch (cause) {
-        // A deposit's click already written is answered before its failure leaves: an answer that never comes is the timeout,
-        // which then reaches the caller in place of the failure, so a put's grant stays spent. A withdraw keeps its failure
-        // (its own close is then the unanswered step, `withdraw-result.test.ts`), and an abort waits for nothing.
-        if (this.operation === "deposit" && this.clicksSent > sentAtStart && !this.options.signal?.aborted) await this.settlePlacing(answer, sourceSlot);
+        if (this.clicksSent > sentAtStart) await this.settleFailedPlacing(answer, sourceSlot);
         throw cause;
       }
       await this.settlePlacing(answer, sourceSlot);
@@ -222,6 +224,19 @@ class VariantTransfer {
       answer.stop();
     }
     await this.settleCursor(sourceSlot);
+  }
+
+  /**
+   * After a placing that failed, wait for the answer to the clicks already written, so a grant gets back what the answer
+   * shows was not moved. A deposit's answer that never comes is the timeout, which reaches the caller in place of the
+   * failure. A granted take keeps its failure then (its own close is the unanswered step, `withdraw-result.test.ts`) and
+   * stays in doubt. A plain withdraw and an abort wait for nothing.
+   */
+  private async settleFailedPlacing(answer: ClickAnswerWatch, slot: number): Promise<void> {
+    const deposit = this.operation === "deposit";
+    if ((!deposit && !this.options.confirmPickUp) || this.options.signal?.aborted) return;
+    const answered = this.settlePlacing(answer, slot).then(() => this.options.onAnsweredFailure?.());
+    await (deposit ? answered : answered.catch(() => {}));
   }
 
   /** Wait for the answer to a stack's placing clicks, and note whether the server took them as sent. */

@@ -105,7 +105,12 @@ export interface ChestLoan {
   readonly taken: Map<string, number>;
   /** How many times a trade of the asker's has ended with its own put grant of this owner over ({@link ChestBoard.holdPut}): the asker writes a put leave again when it moves. */
   putEnds: number;
+  /** The {@link grantRevision} of the grant last written to the asker's runtime; absent before the first write. */
+  written?: number;
 }
+
+/** How often the grant of `loan` has had to be written again: a trade's deposit ended, or the lender moved what it allows. */
+export const grantRevision = ({ putEnds, changes }: ChestLoan): number => putEnds + changes;
 
 /**
  * `asked` as `counts` allow it: of each kind what `counts` names, else `unnamed`'s count of it, never over the asked one;

@@ -1,7 +1,7 @@
 // What a take from a lent chest leaves for its lender (spec 2026-12-23-collab-s2a-chests D7, D8): the count on the loan and
 // the report of the chest, both on the chest board.
-import { seenChest, seenChestSql } from "../bot-data-sql.ts";
-import { opOf, type ChestLoan } from "../relations/chest-board.ts";
+import { grantRow, grantSql, seenChest, seenChestSql } from "../bot-data-sql.ts";
+import { grantRevision, opOf, type ChestBoard, type ChestLoan } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -24,8 +24,30 @@ export async function recordLentTake(context: SkillContext, loans: ReadonlyMap<s
  * the chest; none for a count it never confirmed, whatever left the bag.
  */
 export async function recordLoanUse(context: SkillContext, loan: ChestLoan, chest: Position & { readonly blockName: string }, moved: readonly ItemCount[], error: string | null, counted: readonly ItemCount[] | null = null): Promise<void> {
-  const { chestBoard: board, self, runtime } = context;
-  if (board === undefined || self === undefined || moved.length === 0) return;
+  const { chestBoard: board, self } = context;
+  if (board === undefined || self === undefined) return;
+  if (moved.length > 0) await countLoanMove(context, { board, self, loan }, { chest, moved, error, counted });
+  await endSpentLoan(context.runtime, board, self, loan);
+}
+
+/** The loan a use drew on, on the board it stands on, with the bot that holds it. */
+interface UsedLoan {
+  readonly board: ChestBoard;
+  readonly self: string;
+  readonly loan: ChestLoan;
+}
+
+/** What one use did at its chest, as {@link recordLoanUse} was told. */
+interface LoanMove {
+  readonly chest: Position & { readonly blockName: string };
+  readonly moved: readonly ItemCount[];
+  readonly error: string | null;
+  readonly counted: readonly ItemCount[] | null;
+}
+
+/** The count, the left record and the report of a use that moved something. */
+async function countLoanMove(context: SkillContext, { board, self, loan }: UsedLoan, { chest, moved, error, counted }: LoanMove): Promise<void> {
+  const { runtime } = context;
   const position = { x: chest.x, y: chest.y, z: chest.z };
   const guessed = error !== null && UNSEEN_CODES.test(error);
   const seen = loan.ask.player === true || guessed ? null : await seenByMe(runtime, self, position, loan.ask.dimension);
@@ -37,6 +59,19 @@ export async function recordLoanUse(context: SkillContext, loan: ChestLoan, ches
   if (put) board.left.put(loan.ask, chest, kept, at);
   if (kept.length > 0) context.journal?.({ kind: "chest_left", owner: loan.ask.owner, items: kept, back: !put });
   if (seen !== null) board.report(loan.ask.owner, { by: self, position, ...seen });
+}
+
+/**
+ * Ends a loan whose written grant has nothing left: a use a reflex cut, or one with no confirmed count, keeps the grant
+ * spent, so nothing more can be taken or put on it, and an open loan would keep any further ask of its owner from being
+ * offered. Read right after a use: while one runs, its reserve reads as spent. A grant still to be written is left alone.
+ */
+async function endSpentLoan(runtime: Pick<SkillContext["runtime"], "queryBotData">, board: ChestBoard, self: string, loan: ChestLoan): Promise<void> {
+  if (loan.written !== grantRevision(loan)) return;
+  const sql = grantSql(self, loan.ask.owner, opOf(loan.ask));
+  if (sql === null) return;
+  const left = await runtime.queryBotData(sql).then((rows) => rows.map((row) => grantRow(row)), () => []);
+  if (left.length > 0 && left.every((row) => row?.remaining === 0)) board.endLoan(loan);
 }
 
 /** The chest at `at` as `self`'s own data last saw it, for a report to its owner; null with no readable row. */

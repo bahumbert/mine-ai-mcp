@@ -2,7 +2,7 @@
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { ChestAsksDeps } from "./chest-asks.ts";
-import { leftToTake, opOf, type ChestLoan } from "./chest-board.ts";
+import { grantRevision, leftToTake, opOf, type ChestLoan } from "./chest-board.ts";
 import { itemsText, loanRows } from "./chest-lines.ts";
 
 /** A grant, a revoke or a report the body cannot take is tried again this long after. */
@@ -11,13 +11,8 @@ export const RETRY_MS = 5_000;
 /** What a loan writes: its grant or its revoke. */
 type LoanAccess = Exclude<ChestAccess, { readonly operation: "report" }>;
 
-/** How often the grant of `loan` has had to be written again: a trade's deposit ended, or the lender moved what it allows. */
-const revisionOf = ({ putEnds, changes }: ChestLoan): number => putEnds + changes;
-
 export class LoanGrants {
-  /** The loans whose grant is written, with their {@link revisionOf} as read before the send. */
-  private readonly written = new WeakMap<ChestLoan, number>();
-  /** The loans whose grant or revoke threw: when to try again, and their {@link revisionOf} then. */
+  /** The loans whose grant or revoke threw: when to try again, and their {@link grantRevision} then. */
   private readonly retryAt = new WeakMap<ChestLoan, { readonly at: number; readonly revision: number }>();
 
   constructor(private readonly deps: ChestAsksDeps) {}
@@ -36,18 +31,19 @@ export class LoanGrants {
     if (left <= 0 || (spent && loan.changes === 0)) return board.endLoan(loan);
     const over = loan.stopped || spent;
     const { ask: { owner }, changes } = loan;
-    const revision = revisionOf(loan);
-    if (!over && this.written.get(loan) === revision) return;
+    const revision = grantRevision(loan);
+    if (!over && loan.written === revision) return;
     const retry = this.retryAt.get(loan);
     if (retry?.revision === revision && at < retry.at) return;
     // The grant ends with the loan, so one written late gets only what is left of it (whole minutes, as the tool takes).
     const kind = opOf(loan.ask);
     const items = leftToTake(loan);
     const access: LoanAccess = over ? { operation: "revoke", kind, owner } :{ operation: "grant", ...(kind === "put" && { kind }), owner, items, minutes: Math.ceil(left / 60_000) };
-    const again = this.written.has(loan);
+    const again = loan.written !== undefined;
     if (!(await this.send(access, loan, at))) return;
     if (access.operation === "revoke") return board.endLoan(loan);
-    this.written.set(loan, revision);
+    // The revision read before the send: a change that came while it went is written next.
+    loan.written = revision;
     if (again) return log(`wrote ${quotedName(owner)}'s leave again ${changes === 0 ? "after my trade" : `for ${itemsText(items)}`}`);
     const { answer } = loan.ask;
     // A player's yes never names a chest.
@@ -65,7 +61,7 @@ export class LoanGrants {
    * loan was to be written again since: rows of an earlier write would read as the loan's. A refusal is logged and final.
    */
   private async send(access: LoanAccess, loan: ChestLoan, at: number): Promise<boolean> {
-    const revision = revisionOf(loan);
+    const revision = grantRevision(loan);
     try {
       const written = access.operation === "grant" && this.retryAt.has(loan) && revision === 0 && (await this.alreadyWritten(loan));
       // Read right before the send: a trade may have begun at any await above.
