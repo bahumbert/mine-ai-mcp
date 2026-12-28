@@ -30,7 +30,7 @@ export interface VillageMoveState {
   pendingMove(): PendingVillageMove | null;
   /** The claim of the house built for the move, on `door`, is written: the pending move ends. */
   moveDone(door: Position): void;
-  /** Its part in the village's warehouse; absent in a village with none to build (S3, `build-as.ts`). */
+  /** Its part in the village's warehouse; absent in a village with none to build (S3, `warehouse-build.ts`). */
   readonly warehouse?: VillageWarehouse;
   /** Its free houses (S3 D4); absent with no village. */
   readonly freeHouses?: VillageFreeHouses;
