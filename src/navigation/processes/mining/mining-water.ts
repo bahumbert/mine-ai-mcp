@@ -3,7 +3,9 @@ import { Vec3 } from "vec3";
 import { waitForServerTicks } from "../../../world/world-age.js";
 import type { useItemAt } from "../../../world/item-use.js";
 import { HORIZONTAL, sourceFeeding, sourceInSight } from "../../../world/liquid.js";
-import type { PlaceIntoCell } from "../../../world/placement.js";
+import { findPlacementSupport, type PlaceIntoCell } from "../../../world/placement.js";
+import { isReplaceableForPlacement } from "../../../world/block-classification.js";
+import { cellIntersectsBody } from "../../../utils/index.js";
 import { holdWaterPosition, stanceFloorAt } from "../../steering/hold-water-position.js";
 import type { BlockPosition } from "../../world/world.js";
 import { liveBlockReader } from "../../mineflayer/world.js";
@@ -21,6 +23,56 @@ export const touching = (cell: Vec3) => [
   cell.offset(0, -1, 0),
   ...HORIZONTAL.map((offset) => cell.plus(offset)),
 ];
+
+/** Blocks spent beside a hanging source so that it can be plugged: a source two cells up from a floor needs two. */
+const MAX_SOURCE_SUPPORTS = 2;
+
+/** Each chain one cell longer, through the replaceable cells outside the body that no shorter chain has reached. */
+function longerChains(bot: Bot, chains: readonly Vec3[][], seen: Set<string>): Vec3[][] {
+  return chains.flatMap((chain) => touching(chain[0]!).flatMap((cell) => {
+    if (seen.has(String(cell)) || cellIntersectsBody(cell, bot.entity) ||
+      !isReplaceableForPlacement(bot.blockAt(cell), bot.version)) return [];
+    seen.add(String(cell));
+    return [[cell, ...chain]];
+  }));
+}
+
+/**
+ * The cells to fill, in order, so that a source with no solid face beside it gets one: a shortest chain of replaceable
+ * cells, none in the body, from a solid face to a neighbour of the source. Among chains of one length, one that starts
+ * at a face of the target comes first: that cell is plugged anyway. Only from a wet stance, where only a drained source
+ * lets the dig start: a dry stance spends none, as plugging the target's faces serves it. Empty too when the source can
+ * be placed into as it is, or when no chain within `MAX_SOURCE_SUPPORTS` reaches it.
+ */
+function sourceSupports(bot: Bot, source: Vec3, targetFaces: readonly Vec3[]): readonly Vec3[] {
+  if (Reflect.get(bot.entity, "isInWater") !== true || findPlacementSupport(bot, source)) return [];
+  const faces = new Set(targetFaces.map(String));
+  const seen = new Set([String(source)]);
+  let chains: Vec3[][] = [[source]];
+  for (let length = 1; length <= MAX_SOURCE_SUPPORTS; length += 1) {
+    chains = longerChains(bot, chains, seen);
+    const supported = chains.filter((chain) => findPlacementSupport(bot, chain[0]!));
+    const chosen = supported.find((chain) => faces.has(String(chain[0]))) ?? supported[0];
+    if (chosen) return chosen.slice(0, -1);
+  }
+  return [];
+}
+
+/** Put a block into a source, its supports first. */
+async function plugSource(
+  bot: Bot,
+  source: Vec3,
+  supports: readonly Vec3[],
+  place: PlaceIntoCell,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  for (const cell of supports) {
+    signal?.throwIfAborted();
+    if ((await place(bot, cell, { ...(signal && { signal }) })).kind === "failed") break;
+  }
+  signal?.throwIfAborted();
+  return (await place(bot, source, { ...(signal && { signal }) })).kind !== "failed";
+}
 
 /** Remove feeding sources first; otherwise isolate the target's local water faces. */
 export async function clearMiningWater(
@@ -55,9 +107,12 @@ export async function clearMiningWater(
     let removedSource = false;
     for (const source of sources.values()) {
       signal?.throwIfAborted();
-      if (!sourceInSight(bot, bot.entity.position.offset(0, 1.62, 0), source)) continue;
+      const supports = sourceSupports(bot, source, wetFaces());
+      // Only a scoop needs to see the source: a hanging one is plugged over its supports from any stance in reach.
+      const inSight = sourceInSight(bot, bot.entity.position.offset(0, 1.62, 0), source);
+      if (!inSight && supports.length === 0) continue;
       const bucket = bot.inventory.items().find((item) => item.name === "bucket");
-      if (bucket && use) {
+      if (bucket && use && inSight) {
         const scooped = await use(bot, {
           item: bucket,
           lookAt: source.offset(0.5, 0.9, 0.5),
@@ -69,8 +124,7 @@ export async function clearMiningWater(
           continue;
         }
       }
-      const plugged = await place(bot, source, { ...(signal && { signal }) });
-      if (plugged.kind !== "failed") removedSource = true;
+      if (await plugSource(bot, source, supports, place, signal)) removedSource = true;
     }
     // Flow no source feeds (a scooped cast, a receding pool) decays by itself: a plug over it would hide the dig ray (D38).
     const faces = wetFaces();
