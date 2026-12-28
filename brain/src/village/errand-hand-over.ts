@@ -80,13 +80,14 @@ async function intoTheirChest({ context, help, need, give }: HandOver, result: S
   const unknown = put.unanswered?.at;
   if (unknown !== undefined && went.status === "failed") {
     // Nothing of this deposit was counted: an uncounted one books no part (`countUnanswered`).
-    help.board.unsureNeed(need.id, unknown, give.item, count);
+    help.board.unsureNeed(need, { ...unknown, dimension: snapshot.dimension }, give.item, count);
     return { status: "failed", reason: "deposit_uncounted", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of those` };
   }
   // Cut by a stop, a reflex or a death: no toss follows at once.
   if (put.at === null || put.count === 0) return went.status === "stopped" || (went.status === "failed" && "reason" in went && went.reason === "body_taken") ? went : null;
-  help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
+  // The chest first: this deposit may end the need, and the asker's next step then looks for the goods.
   await tellChest(context, need.poster, put.at, snapshot.dimension);
+  help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
   const whyNot = gone ? "is out of sight" : "kept moving";
   return { status: "done", taken: put.count, inChest: true, detail: `${quoted([need.poster])} ${whyNot}, so I left ${put.count} ${give.item} in their chest at ${put.at.x} ${put.at.y} ${put.at.z}` };
 }
@@ -128,7 +129,9 @@ export function countHandOver(relations: Pick<AgentRelations, "gaveOutside"> | n
 /** The hand-over's result, with where the poster is when it did not reach them, or what is still owed after a part. */
 export function told({ help, need, give }: Omit<HandOver, "context">, result: SkillResult, after: BotSnapshot | null): SkillResult {
   if (result.status === "failed" && result.reason === "deposit_uncounted") {
-    return { ...result, detail: `${result.detail}${owedNext(help.board.needOf(need.id) ?? need) || `, and say "done".`}` };
+    // A need that ended meanwhile owes nothing.
+    const open = help.board.needOf(need.id);
+    return { ...result, detail: `${result.detail}${(open !== null && owedNext(open)) || `, and say "done".`}` };
   }
   if (result.status === "failed" && result.reason !== "recipient_busy") {
     const where = after === null ? null : whereIs(help, need.poster, after, result.reason === "recipient_unreachable");

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import { GameFacts } from "../agent/game-facts.ts";
+import { newWork } from "../agent/work.ts";
 import type { CaringKind } from "../caring-finders.ts";
 import type { WeightedNeed } from "../caring.ts";
 import { memoryNote, recall } from "../memory.ts";
@@ -12,7 +13,7 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import type { LandCard } from "./card.ts";
 import { readClaimFacts } from "./claim-facts.ts";
-import { createHelpHost } from "./errand.ts";
+import { createHelpHost, errandOver } from "./errand.ts";
 import type { NeedDraft, NeedEnd } from "./need.ts";
 import { claimOffered } from "./offer.ts";
 import { AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
@@ -221,6 +222,52 @@ test("a poster that leaves gets its need_over once and is told no end, and the t
   assert.equal(ayla.controller.endedWhy("need-1"), null, "the leaver is not told its need ended");
   assert.equal(dirk.controller.endedWhy("need-1"), "lapsed");
 });
+
+test("a need whose helper holds the goods and takes no step is over for both: the asker reads why, and the helper's errand ends with it", () => {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
+  ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // still a partner of Ayla
+  ayla.controller.saw(ayla.snapshot()); // and in the game, as her last status lists him
+  world.board.postNeed(needOf("Ayla", ["Dirk"]));
+  world.board.whispered("need-1", ["Dirk"]);
+  world.board.takeNeed("need-1", "Dirk");
+  world.board.progressNeed("need-1", 4, true);
+  world.time += 30 * MINUTE + 1;
+  world.board.lapse();
+  assert.equal(ayla.told.at(-1), `"Dirk" took no step for 30 min to hand you what they held for you: that ask is over, 4 spruce_log still missing. Get them yourself or ask again.`);
+  assert.equal(dirk.told.length, 0, "the helper reads it from its errand");
+  const items = needOf("Ayla", ["Dirk"]).items;
+  const ends: [string, string][] = [];
+  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "need-1", poster: "Ayla", items } });
+  assert.equal(errandOver(dirk.controller, undefined, work, (outcome, detail) => ends.push([outcome, detail])), true);
+  assert.deepEqual(ends, [["failed", `the ask of "Ayla" is over: you took no step of it for 30 min after you had the goods for it; what you still carry stays yours`]]);
+  assert.equal(world.board.openNeed("Ayla", "woodcutting"), null, "the asker's next fetch of that work runs");
+});
+
+// The part never counted may lie in the asker's chest; only with nothing else owed is the need no failure of the offer.
+// The deposit's answer can come after the need ended (the asker stopped asking while the helper was at the chest).
+for (const { uncounted, late, undone } of [
+  { uncounted: 4, late: false, undone: false }, { uncounted: 2, late: false, undone: true },
+  { uncounted: 4, late: true, undone: false }, { uncounted: 2, late: true, undone: true },
+]) {
+  test(`${uncounted} of 4 in a deposit nobody counted, known ${late ? "after" : "before"} the need ends: the asker is told where they may lie, ${undone ? "and the next offer is held back for the rest" : "and no offer is held back"}`, () => {
+    const world = new World(["Ayla", "Dirk"]);
+    const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+    villager(world, "Dirk", { door: DIRK_DOOR });
+    ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // still a partner of Ayla
+    ayla.controller.saw(ayla.snapshot()); // and in the game
+    world.board.postNeed(needOf("Ayla", ["Dirk"]));
+    world.board.whispered("need-1", ["Dirk"]);
+    world.board.takeNeed("need-1", "Dirk");
+    const asked = world.board.needOf("need-1")!;
+    if (late) world.board.endNeed("need-1", "cancelled");
+    world.board.unsureNeed(asked, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", uncounted);
+    if (!late) world.board.endNeed("need-1", "failed");
+    assert.deepEqual(ayla.told, [`"Dirk" may have put ${uncounted} spruce_log in your chest at 2 64 2: that deposit was not counted, so nobody has seen whether they are there.`]);
+    assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), undone);
+  });
+}
 
 test("the reasons of ended needs are kept for the last 64, so a long run does not keep one for every need", () => {
   const world = new World(["Ayla", "Dirk"]);

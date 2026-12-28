@@ -11,7 +11,7 @@ import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { afterCount, askedNobody, clockLapsed, despawned, endedUndone, givenTotal, heldCount, helperLeft, latestAge, notedHelper, putInChest, raiseCount, reachStep, reportGiven, withUnsure, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { afterCount, askedNobody, despawned, endedUndone, givenTotal, heldCount, latestAge, maybeStored, needEnd, putInChest, raiseCount, reachStep, reportGiven, withUnsure, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -322,18 +322,17 @@ export class VillageBoard {
       this.notify([offer.proposer, offer.partner], offer, "lapsed");
     }
     for (let need of [...this.needs.values()]) {
-      const left = despawned(need, now, latestAge(this.peers.get(key(need.poster))?.worldAge?.(), this.peers.get(key(need.taker ?? ""))?.worldAge?.()));
+      const left = despawned(need, now, latestAge(need.atFeetAt?.dimension, this.peers.get(key(need.poster)), this.peers.get(key(need.taker ?? ""))));
       if (left !== need) {
         this.needs.set(need.id, left);
         if (left.givenUp) { this.endNeed(need.id, "lapsed", now); continue; }
         need = left;
       }
-      const gone = !this.isLocal(need.poster) || (need.taker !== null && !this.isLocal(need.taker));
       const poster = this.peers.get(key(need.poster));
-      const dropped = need.taker !== null && poster?.stillPartner?.(need.taker) === false;
-      const watched = need.taker === null ? need : notedHelper(need, poster?.sees?.(need.taker), now);
+      const parted = !this.isLocal(need.poster) || (need.taker !== null && (!this.isLocal(need.taker) || poster?.stillPartner?.(need.taker) === false));
+      const { watched, end } = needEnd(need, parted, need.taker === null ? undefined : poster?.sees?.(need.taker), now);
       if (watched !== need) this.needs.set(need.id, watched);
-      if (gone || dropped || helperLeft(watched, now) || clockLapsed(watched, now)) this.endNeed(need.id, "lapsed", now);
+      if (end !== null) this.endNeed(need.id, end, now);
     }
     this.receipts.expire(now);
   }
@@ -457,10 +456,12 @@ export class VillageBoard {
     this.counted(stored, givenTotal(stored) > givenTotal(need), this.now());
   }
 
-  /** A deposit of the taker nobody counted: not given, and not asked of it again (`stillToGive`). */
-  unsureNeed(id: string, at: Position, item: string, count: number): void {
-    const need = this.needs.get(id);
-    if (need !== undefined) this.needs.set(id, withUnsure(need, at, item, count));
+  /** A deposit of the taker nobody counted: not given, and not asked of it again (`stillToGive`). `asked` as for {@link leftNeed}. */
+  unsureNeed(asked: Need, at: Spot, item: string, count: number): void {
+    const need = this.needs.get(asked.id);
+    if (need !== undefined) return void this.needs.set(need.id, withUnsure(need, at, item, count));
+    this.journalGoods("need_uncounted", asked, item, count, at); // the need ended meanwhile: the poster reads it from this line
+    if (maybeStored(withUnsure(asked, at, item, count))) this.ends.delete(endKey(asked.poster, asked.activity));
   }
 
   /** The taker's errand is over with items still lying at the poster's feet: nothing more comes from it. */
@@ -555,7 +556,7 @@ export class VillageBoard {
   }
 
   /** Writes the need line of what happened to the goods of the need's taker. */
-  private journalGoods(event: "need_left" | "need_stored", need: Need, item: string, count: number, at: Spot): void {
+  private journalGoods(event: "need_left" | "need_stored" | "need_uncounted", need: Need, item: string, count: number, at: Spot): void {
     this.journalNeed(event, need, { items: [{ item, count }], spot: at, ...(need.taker !== null && { by: need.taker }) });
   }
 
