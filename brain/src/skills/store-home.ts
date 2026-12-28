@@ -20,7 +20,7 @@ import { depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, pl
 const NO_HOME = "you have no home: build your own house or set_home first (drop_item buries instead)";
 const NO_FREE_CELL = "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house";
 /** The refusal when the cells beside the house were looked at too (the bot's own plot, `besideHouseSpots`). */
-const NO_FREE_CELL_BESIDE = "no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it (the cell and the one above it empty; beside it, solid ground under the cell) or build a bigger house";
+const NO_FREE_CELL_BESIDE = "no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it, not in front of its door (the cell and the one above it empty; beside it, solid ground under the cell) or build a bigger house";
 /** A house with no plan takes a carried chest only on a floor cell of the closed room behind its door (2026-12-28 review S2). */
 const NO_ROOM_CELL = "no free floor cell in a closed room behind its door takes one";
 /** What gets such a home to take a load again: a player's hand, or another home. */

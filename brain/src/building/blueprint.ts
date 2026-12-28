@@ -328,7 +328,9 @@ function sameCell(a: Position, b: Position): boolean {
  * Where a chest may go beside the house (w3 Task 15), when the inside has none left: the cells at the door's height one
  * cell outside the walls (the ring round the footprint), inside the home `plot`, with air at the cell and above it and
  * ground below. Never the door's 3 x 3 columns (the three cells in front of the door, as the runtime's placing rule
- * refuses them), nor a cell beside a `taken` chest. Nearest the door first, then x, then z.
+ * refuses them), nor the lane those columns make in front of the door, however far out the ring is (a porch puts the
+ * ring past them, and a chest there shuts its way in), nor a cell beside a `taken` chest. Nearest the door first,
+ * then x, then z.
  */
 export function besideHouseSpots(blueprint: Blueprint, door: Position, facing: Facing, plot: Plot, taken: readonly Position[], area: BlockArea): Position[] {
   const anchor = blueprint.cells.find((cell) => cell.role === "door");
@@ -344,8 +346,11 @@ export function besideHouseSpots(blueprint: Blueprint, door: Position, facing: F
       if (onRing) ring.push(worldSpot({ x, y: anchor.y, z }, anchor, door, facing));
     }
   }
+  const [outX, outZ] = FACING_VECTOR[facing];
+  // Within a column of the door sideways, from one cell behind it outwards: the door's 3 x 3 columns and the lane before them.
+  const inDoorLane = (spot: Position) => Math.abs((spot.x - door.x) * outZ - (spot.z - door.z) * outX) <= 1 && (spot.x - door.x) * outX + (spot.z - door.z) * outZ >= -1;
   const spots = ring
-    .filter((spot) => Math.abs(spot.x - door.x) > 1 || Math.abs(spot.z - door.z) > 1)
+    .filter((spot) => !inDoorLane(spot))
     .filter((spot) => spot.x >= plot.min.x && spot.x <= plot.max.x && spot.z >= plot.min.z && spot.z <= plot.max.z)
     .filter((spot) => isOpenColumn(area, spot))
     .filter((spot) => solidAt(area, spot.x, spot.y - 1, spot.z))
