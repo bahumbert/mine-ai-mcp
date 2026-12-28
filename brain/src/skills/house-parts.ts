@@ -178,27 +178,47 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
         covered.set(partIndex, buried);
         continue;
       }
-      const lost = await recordingThrows(index, () => toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, plan, partIndex, options.reserved) }, means: true }) }));
-      if (lost.status === "remade" && lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
-      if (lost.status === "remade") {
-        index -= 1;
-        continue;
-      }
-      if (lost.status === "stopped" || context.signal.aborted) {
-        options.leave(Math.min(index, plan.batches.length - 1));
-        return { status: "stopped" };
-      }
-      const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
-      // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
-      // stopped it (the body is then no more than a cell in the audit).
-      const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
-      return endFailedPart(context, what, options, { outcome, part, resumeAt: Math.min(index, plan.batches.length - 1), why, blocked, climb: { plan, withheld, toPlace } });
+      const end = await partStopped(context, what, options, { toolLosses, outcome, part, partIndex, resumeAt: Math.min(index, plan.batches.length - 1), climb: { plan, withheld, toPlace } });
+      if (end !== "again") return end;
+      index -= 1;
+      continue;
     }
     // The final check of a part finds it whole: a later part's digs opened what it had left.
     covered.delete(partIndex);
     if (covered.size === 0) options.settled?.(Math.min(index + 1, plan.batches.length));
   }
   return covered.size === 0 ? null : endCovered(what, options, covered);
+}
+
+/** A part that did not succeed, as {@link partStopped} reads it: `resumeAt` is the part the record is left at, `climb` what the climb clause reads. */
+interface StoppedPart {
+  readonly toolLosses: ToolLosses;
+  readonly outcome: ActOutcome;
+  readonly part: string;
+  readonly partIndex: number;
+  readonly resumeAt: number;
+  readonly climb: { readonly plan: HousePlan; readonly withheld: string | undefined; readonly toPlace: ReadonlyMap<string, number> };
+}
+
+/** "again" once a tool the part lost is made again, so the part is sent once more; else the result that ends the step. */
+async function partStopped(context: SkillContext, what: string, options: PartsOptions, { toolLosses, outcome, part, partIndex, resumeAt, climb }: StoppedPart): Promise<SkillResult | "again"> {
+  const lost = await toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, climb.plan, partIndex, options.reserved) }, means: true }) }).catch((error: unknown) => {
+    options.leave(resumeAt);
+    throw error;
+  });
+  if (lost.status === "remade") {
+    if (lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
+    return "again";
+  }
+  if (lost.status === "stopped" || context.signal.aborted) {
+    options.leave(resumeAt);
+    return { status: "stopped" };
+  }
+  const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
+  // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
+  // stopped it (the body is then no more than a cell in the audit).
+  const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
+  return endFailedPart(context, what, options, { outcome, part, resumeAt, why, blocked, climb });
 }
 
 /** One part's `build_structure` input: its cells, and what its routes keep. */
