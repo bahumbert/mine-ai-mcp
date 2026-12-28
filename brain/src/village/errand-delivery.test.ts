@@ -11,6 +11,7 @@ import { errandOf, give, LOG, MIN, type ErrandSetup } from "./errand-fixtures.te
 import { handOver, type GiveStep } from "./errand-hand-over.ts";
 import { openNeedText } from "./help-notice.ts";
 import { cameSoFar } from "./need.ts";
+import { AYLA_DOOR, DIRK_DOOR, plotRow, villager, World } from "./village-fixtures.test.ts";
 
 const MOVING = "[DROP_RECIPIENT_MOVING] Ayla did not stand still within 2 blocks for 10 s; nothing was tossed. Hand over again once they stop.";
 const detailOf = (result: { readonly status: string; readonly detail?: string }): string => result.detail ?? "";
@@ -80,6 +81,17 @@ for (const tps of [20, 10]) {
     assert.equal(e.need(), null);
   });
 }
+
+// The asker left the dimension, so nobody reads its age: at 10 tps the goods have half their life left after 5 minutes.
+test("goods whose world's age can no longer be read are still the asker's to pick up after 5 minutes", async () => {
+  const e = await leftAtAge({ age: 1_000 });
+  e.ayla.position = { ...e.ayla.position, dimension: "minecraft:the_nether" };
+  await e.clock.advance(5 * MIN + 1_000);
+  assert.deepEqual(errandInput(e.help, e.work.objective), {}, "nothing owed again");
+  receives(e, 4);
+  assert.equal(e.need(), null);
+  assert.equal(e.board.endedLately("Ayla", "woodcutting", MIN), false, "delivered");
+});
 
 // The toss comes at the end of the walk up and the wait for the asker to stand still, seconds after the give began.
 for (const { read, age } of [{ read: "as read after the toss", age: 1_200 }, { read: "as read before it when that status fails", age: 1_000 }]) {
@@ -262,6 +274,43 @@ test("an open need with a part in a deposit nobody counted and a part still owed
   assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /ago; 1 spruce_log came, 2 spruce_log still missing; "Theo" may have put 1 spruce_log in your chest at 2 64 2: the deposit was not counted; "Theo" said yes and is fetching it\./u);
 });
 
+const FAR_CHEST = { x: 20, y: 64, z: 2 } as const;
+
+test("goods put in two of the asker's chests are each named where they lie", async () => {
+  const chests = [CHEST, FAR_CHEST];
+  const e = withChest(4, 2, { peer: { chestFor: async () => chests.shift() ?? null } });
+  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] }, { status: "failed", error: MOVING, dropped: [] });
+  await e.send(give(4));
+  e.runtime.succeedNext.use_container = { result: { container: { transfers: [{ item: LOG, transferred: 1 }] } }, effect: () => e.runtime.addItem(LOG, -1) };
+  await e.send(give(2));
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(2 spruce_log of it put in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2\), 1 spruce_log still missing/u);
+});
+
+test("two deposits in one chest are told as one sum, and never past what was asked", () => {
+  const e = errandOf(4, 4);
+  e.board.storedNeed(e.need()!, { ...CHEST, dimension: "minecraft:overworld" }, LOG, 1);
+  e.board.storedNeed(e.need()!, { ...CHEST, dimension: "overworld" }, LOG, 2);
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(3 spruce_log of it put in your chest at 2 64 2\)/u);
+  e.board.storedNeed(e.need()!, { ...FAR_CHEST, dimension: "overworld" }, LOG, 9);
+  assert.equal(e.helped(), "fetched 4 spruce_log for you, and put 3 spruce_log of that in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2");
+});
+
+test("goods that uncounted deposits may hold are named in each chest, while the need is open and when it ends", () => {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+  villager(world, "Dirk", { door: DIRK_DOOR });
+  ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // a partner of Ayla
+  world.board.postNeed({ id: "n1", poster: "Ayla", items: [{ item: LOG, count: 4 }], activity: "woodcutting", to: ["Dirk"], bounds: { answerMs: 2 * MIN, startMs: 10 * MIN, quietMs: 15 * MIN } });
+  world.board.whispered("n1", ["Dirk"]);
+  world.board.takeNeed("n1", "Dirk");
+  world.board.unsureNeed(world.board.needOf("n1")!, { ...CHEST, dimension: "overworld" }, LOG, 1);
+  world.board.unsureNeed(world.board.needOf("n1")!, { ...FAR_CHEST, dimension: "overworld" }, LOG, 2);
+  const where = "1 spruce_log in your chest at 2 64 2 and 2 spruce_log in your chest at 20 64 2";
+  assert.match(openNeedText(world.board.needOf("n1")!, world.time, "overworld"), new RegExp(`"Dirk" may have put ${where}: those deposits were not counted`, "u"));
+  world.board.endNeed("n1", "cancelled");
+  assert.equal(ayla.told.at(-1), `"Dirk" may have put ${where}: those deposits were not counted, so nobody has seen whether they are there.`);
+});
+
 /** The next deposit moves `count` logs out of the bag, and neither it nor any look at the chest gets an answer. */
 function uncounted(e: ReturnType<typeof withChest>, count: number): void {
   e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -count); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
@@ -383,6 +432,23 @@ test("an asker answered as crowded at once is not tried again and again", async 
   await e.send(give(4));
   assert.equal(e.runtime.submitted.filter((call) => call.tool === "drop_item").length, 1);
 });
+
+// Out of the game (kicked, its bot down) a player stands nowhere: its last place is no place to walk to.
+for (const { asker, players, said } of [
+  { asker: "not in the game", players: [], said: /is not in the world now.*; no give can reach "Ayla" now: say "done", and "done" again if you are told what you still owe, to give this up and keep what you carry\.$/u },
+  { asker: "in the game and out of sight", players: [{ username: "Ayla", position: null }], said: /; "Ayla" is at 100 64 0: go_to it, then give_item again\.$/u },
+]) {
+  test(`a give for an asker ${asker} names a next step that can work`, async () => {
+    const e = errandOf(4, 4, { peer: { sees: () => true } });
+    e.ayla.position = { ...e.ayla.position, x: 100 };
+    e.runtime.snapshot = { ...e.runtime.snapshot, players };
+    assert.match(detailOf(await e.send(give(4))), said);
+    // The named next step, as the work loop takes it: told what is owed at the first "done", the errand closes at the second.
+    assert.match(errandInput(e.help, e.work.objective).errandOwes ?? "", /say "done" again to give this up/u);
+    assert.equal(errandClose(e.help, e.work.objective, "done", "gave up").outcome, "failed");
+    assert.equal(e.need(), null);
+  });
+}
 
 test("a give of its own goal to a walking player is tried once: only an errand is tried again", async () => {
   const e = walking(1, 1);

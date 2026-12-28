@@ -44,12 +44,15 @@ export interface NeedReceipts {
   care(gains: readonly ItemCount[], near: ReadonlySet<string>, awaited: (carer: string, item: string) => number): ItemCount[];
   /** Whether a care is on its way to the bot. */
   careComing(): boolean;
+  /** Whether a member's need is the bot's to fetch: its status reads are what tell the board that member is still there. */
+  taking(): boolean;
 }
 
-export function needReceipts(village: Pick<VillageBoard, "awaitedBy" | "receive" | "care">, self: string): NeedReceipts {
+export function needReceipts(village: Pick<VillageBoard, "awaitedBy" | "receive" | "care" | "heldBy">, self: string): NeedReceipts {
   return {
     watch: () => village.awaitedBy(self), receive: (gains, watched, near, owed) => village.receive(self, gains, watched, near, owed),
     care: (gains, near, awaited) => village.care.receive(self, gains, near, awaited),
     careComing: () => village.care.comingTo(self),
+    taking: () => village.heldBy(self) > 0,
   };
 }

@@ -54,8 +54,14 @@ export class World {
   readonly board: VillageBoard;
   /** The names the player took off the bots playing: off the board and out of every bot's list of the others. */
   readonly removed = new Set<string>();
-  constructor(readonly names: readonly string[]) {
-    this.board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => this.time, wallNow: () => this.wall, log: (line) => this.lines.push(line) });
+  /** `clock`: a fake clock that moves the monotonic time of the board and the bots; without one, `time` is that time. */
+  constructor(readonly names: readonly string[], private readonly clock?: { now(): number }) {
+    this.board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => this.now(), wallNow: () => this.wall, log: (line) => this.lines.push(line) });
+  }
+
+  /** The monotonic time of the board and the bots. */
+  now(): number {
+    return this.clock?.now() ?? this.time;
   }
 
   /** A remove in the launcher, as the roster does it: the bot leaves the board and the others' lists. */
@@ -115,7 +121,7 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name && !world.removed.has(other)),
     journal: (event) => { if (event.event === "hauled" || event.event === "old_land_released") hauls.push(event); else if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse" || event.event === "free_built" || event.event === "claimed" || event.event === "warehouse_dropped") built.push(event); else if ("activity" in event) needs.push(event); else if ("id" in event) votes.push(event); },
-    log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
+    log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.now(),
     gifted: (partner, why) => gifted.push([partner, why]), paid: (partner, items) => paid.push([partner, items]),
   });
   const snapshot = (): BotSnapshot => runtime.snapshot;

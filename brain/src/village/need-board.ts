@@ -64,7 +64,8 @@ export class NeedBoard {
       }
       const poster = this.board.peerOf(need.poster);
       const parted = poster === undefined || (need.taker !== null && (this.board.peerOf(need.taker) === undefined || poster.stillPartner?.(need.taker) === false));
-      const { watched, end } = needEnd(need, parted, need.taker === null ? undefined : poster?.sees?.(need.taker), now);
+      const listed = need.taker === null ? {} : { helper: poster?.sees?.(need.taker), poster: this.board.peerOf(need.taker)?.sees?.(need.poster) };
+      const { watched, end } = needEnd(need, parted, listed, now);
       if (watched !== need) this.needs.set(need.id, watched);
       if (end !== null) this.endNeed(need.id, end, now);
     }
