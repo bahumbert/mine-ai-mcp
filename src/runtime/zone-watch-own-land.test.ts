@@ -105,22 +105,20 @@ async function leftMargin(z: Zone, minX: number, maxX: number): Promise<void> {
   await z.store.protect({ dimension: DIMENSION, min: p(minX, 56, -12), max: p(maxX, 70, 12), owner: BOT, label: "leveling 9x9", reason: "margin", createdBy: BOT });
 }
 
-test("a leveling margin over a neighbour's door neither cuts their house's box nor drops it", async (t) => {
+/** A margin over the door of the open house beside the home, left before the first pass or after the house was stored. */
+const OVER_THEIR_DOOR = [
+  { name: "cuts no part of their house's box", stored: false, rows: [HOME_ROW, "TestBot box 13 -12", "Ayla box 11 -9 seen village"] },
+  { name: "drops no box stored before it", stored: true, rows: [HOME_ROW, "Ayla box 11 -9 seen village", "TestBot box 13 -12"] },
+] as const;
+
+for (const { name, stored, rows } of OVER_THEIR_DOOR) test(`a leveling margin over a neighbour's door ${name}`, async (t) => {
   const z = await ownLand(t, BESIDE_HOME, p(8, 63, 0), false);
+  if (stored) await z.zones.passNow();
   await leftMargin(z, 13, 30);
-  const rows = [HOME_ROW, "TestBot box 13 -12", "Ayla box 11 -9 seen village"];
   await z.zones.passNow();
   assert.deepEqual(z.rows(), rows);
   await z.zones.passNow();
   assert.deepEqual(z.rows(), rows, "a second pass adds and drops nothing");
-});
-
-test("a neighbour's stored box is not dropped for a leveling margin over it", async (t) => {
-  const z = await ownLand(t, BESIDE_HOME, p(8, 63, 0), false);
-  await z.zones.passNow();
-  await leftMargin(z, 13, 30);
-  await z.zones.passNow();
-  assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -9 seen village", "TestBot box 13 -12"]);
 });
 
 test("a leveling margin takes no ground of a neighbour's home plot: it is stored whole, not as the claim's box", async (t) => {
@@ -152,8 +150,8 @@ test("a box of the bot's own stored after a member's plot opens nothing of that 
   const z = await zoneScene(t, { cells: {} });
   const told = await tellPlot(z.store, "Ayla", "home", p(0, 64, 0));
   assert.equal(told.kind, "created", JSON.stringify(told));
-  // A leveling's margin box runs past its zone, over a neighbour's plot.
-  await z.store.protect({ dimension: DIMENSION, min: p(7, 56, -8), max: p(23, 70, 8), owner: BOT, label: "leveling 9x9", reason: "margin", createdBy: BOT });
+  // A `protect_region` over a member's house: the store takes a box over any row.
+  await z.store.protect({ dimension: DIMENSION, min: p(7, 56, -8), max: p(23, 70, 8), owner: BOT, label: "stone wall", reason: "own build", createdBy: BOT });
   assert.match(z.refusal(p(8, 64, 0)) ?? "", /owner "Ayla"/);
 });
 

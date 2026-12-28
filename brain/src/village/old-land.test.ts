@@ -5,7 +5,9 @@ import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
-import { forgetReleased, forgetReleasedAt, oldLand, releaseOrder } from "./old-land.ts";
+import { chest, known } from "../skills/chest-fixtures.test.ts";
+import { FakeRuntime } from "../testing.ts";
+import { forgetReleased, forgetReleasedAt, oldLand, readOldChests, releaseOrder } from "./old-land.ts";
 
 const OLD: Position = { x: 0, y: 64, z: 0 };
 const NEW: Position = { x: 200, y: 64, z: 0 };
@@ -45,10 +47,24 @@ test("a village row of the bot's own, and a built box over the new land, are nev
   assert.deepEqual(ids(oldLand(rows, "Dirk", DIM, moved, OLD)), [1, 2, 3]);
 });
 
-test("a leveling margin left over an old plot is no old box: no chest in it is taken as the bot's own", () => {
-  // It runs past the old farm, over ground of a neighbour's the move never worked.
-  const margin: ProtectedArea = { regionId: 8, label: "leveling 9x9", owner: "Dirk", min: { x: 20, y: 56, z: -8 }, max: { x: 40, y: 72, z: 8 }, dimension: "overworld" };
-  assert.deepEqual(ids(oldLand([...ROWS, margin], "Dirk", DIM, moved, OLD)), [1, 2, 3]);
+/** A margin a killed leveling left: from the old farm (x 11..23) east, over ground the bot never built on. */
+const margin: ProtectedArea = { regionId: 8, label: "leveling 9x9", owner: "Dirk", min: { x: 20, y: 56, z: -8 }, max: { x: 40, y: 72, z: 8 }, dimension: "overworld" };
+
+test("a leveling margin left on the old land is given back with it, and no chest only it holds is read", async () => {
+  const runtime = new FakeRuntime();
+  // One chest on the old farm, one that only the margin holds: a neighbour's, for all the bot knows.
+  runtime.containers = [known(chest({ x: 17, y: 64, z: 0 })), known(chest({ x: 30, y: 64, z: 0 }))];
+  const rows = [...ROWS, margin];
+  const old = oldLand(rows, "Dirk", DIM, moved, OLD);
+  assert.deepEqual(ids(old), [1, 2, 3, 8]);
+  assert.deepEqual((await readOldChests(runtime, old, rows, "Dirk", DIM)).map((found) => found.x), [17]);
+});
+
+test("a margin is no land of the bot's own standing on a released spot: the home note there is dropped", async () => {
+  const over: ProtectedArea = { ...margin, min: { x: -8, y: 56, z: -8 } };
+  const recalled = recalledWith({ released: { doors: [OLD], centres: [] }, home: { door: OLD } });
+  const kept = await forgetReleasedAt(recalled, { readProtectedRegions: async () => ({ values: [over], complete: true }) }, "Dirk");
+  assert.equal(kept.home, null);
 });
 
 test("there is no old land for a home that did not move, with no noted door, or with the door back under the home (set_home)", () => {

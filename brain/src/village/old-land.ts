@@ -18,13 +18,16 @@ import type { HaulNote } from "./notes.ts";
  */
 export async function readOldChests(runtime: Pick<BotRuntime, "readKnownContainers" | "queryBotData">, old: readonly ProtectedArea[], areas: readonly ProtectedArea[], self: string, dimension: string): Promise<KnownContainer[]> {
   const found = new Map<string, KnownContainer>();
+  // A leveling margin is given back with the old land and holds nothing of its own: it runs past its zone, and a chest
+  // only it holds may be a neighbour's.
+  const boxes = old.filter((area) => !isLevelingMargin(area));
   for (const area of old) {
     if (area.plot === undefined) continue;
     const within = Math.ceil(Math.hypot(area.max.x - area.min.x, area.max.z - area.min.z));
     const read = await runtime.readKnownContainers(self, area.plot.centre, within, dimension);
     if (!read.complete) throw new Error("the chests on your land could not be read in full");
     for (const chest of read.values) {
-      if (old.some((box) => holds(box, chest))) found.set(`${chest.x},${chest.y},${chest.z}`, chest);
+      if (boxes.some((box) => holds(box, chest))) found.set(`${chest.x},${chest.y},${chest.z}`, chest);
     }
   }
   const facts = await readChestFacts((sql) => runtime.queryBotData(sql), self, dimension);
@@ -54,9 +57,7 @@ export function oldLand(
   if (start === undefined) return [];
   const old = joinedPlots(plots, start).filter((plot) => !worked.some((other) => other.regionId === plot.regionId));
   const oldIds = new Set(old.map((plot) => plot.regionId));
-  // A leveling margin is no built box: it runs past its zone, and a chest in it may be a neighbour's.
-  return own.filter((area) => oldIds.has(area.regionId)
-    || (area.plot === undefined && !isLevelingMargin(area) && old.some((plot) => plotGap(area, plot) === -1) && !worked.some((plot) => plotGap(area, plot) === -1)));
+  return own.filter((area) => oldIds.has(area.regionId) || (area.plot === undefined && old.some((plot) => plotGap(area, plot) === -1) && !worked.some((plot) => plotGap(area, plot) === -1)));
 }
 
 /**
@@ -130,7 +131,7 @@ function isHouseReleased(door: Position, released: ReleasedPlaces, standing: rea
 export function housesLeftBehind(areas: readonly ProtectedArea[], self: string, home: Pick<HomeRecord, "door" | "dimension" | "moved"> | null, haul: HaulNote | null): (door: Position) => boolean {
   if (haul === null) return () => false;
   const old = home === null ? [] : oldLand(areas, self, home.dimension, home, haul.oldDoor);
-  const own = areas.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self));
+  const own = ownStanding(areas, self);
   return (door) => (haul.oldDoor !== null && sameCentre(haul.oldDoor, door)) || old.some((area) => insideColumns({ min: door, max: door }, area)) || isHouseReleased(door, haul.released, own);
 }
 
@@ -197,5 +198,13 @@ export async function forgetReleasedAt<R extends Recallable>(recalled: R, runtim
   const released = recalled.haul?.released;
   if (released === undefined || (released.doors.length === 0 && released.centres.length === 0)) return recalled;
   const read = await runtime.readProtectedRegions().then((regions) => regions.values, () => []);
-  return forgetReleased(recalled, read.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self)), self);
+  return forgetReleased(recalled, ownStanding(read, self), self);
+}
+
+/**
+ * The rows that say the bot's own land still stands on a spot: its own plots and built boxes, not a village or seen row,
+ * and not a leveling margin, which is no ground.
+ */
+export function ownStanding(areas: readonly ProtectedArea[], self: string): ProtectedArea[] {
+  return areas.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self) && !isLevelingMargin(area));
 }
