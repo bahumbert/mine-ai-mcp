@@ -231,13 +231,15 @@ test("a lent chest found empty is told to its owner and taken off the loan: no f
 });
 
 test("a chest a put leave names is not dropped for what it holds: that says nothing of its room", async () => {
-  const { board, loan, context, shows } = await borrowed({ op: "put", places: [{ ...CHEST, items: [] }] });
-  shows(0);
+  for (const held of [0, 5]) {
+    const { board, loan, context, shows } = await borrowed({ op: "put", places: [{ ...CHEST, items: [] }] });
+    shows(held);
 
-  await recordLoanUse(context, loan, CHEST, [], EMPTY);
+    await recordLoanUse(context, loan, CHEST, [], EMPTY);
 
-  assert.deepEqual(loan.ask.answer?.lend === "yes" && loan.ask.answer.places.map(({ x }) => x), [100]);
-  assert.equal(board.takeReports("Ayla").length, 1);
+    assert.deepEqual(loan.ask.answer?.lend === "yes" && loan.ask.answer.places.map(({ x }) => x), [100], `${held} bread seen`);
+    assert.deepEqual(board.takeReports("Ayla").map(({ contents }) => contents.map(({ count }) => count)), [held > 0 ? [held] : []]);
+  }
 });
 
 test("goods left in a chest that is gone are no longer kept as left: no ask back walks to it", async () => {
@@ -272,6 +274,17 @@ test("a lent chest that is gone is dropped from the loan, and nothing is told of
     assert.deepEqual(leftToTake(loan), [{ item: "bread", count: op === "take" ? 1 : 3 }], op);
     assert.deepEqual(board.takeReports("Ayla"), [], op);
   }
+});
+
+test("a loan lowered to nothing, its one chest gone: the next settle revokes its grant and its owner is offered again", async () => {
+  const { runtime, chests, loan, context, open, offer } = await borrowed({ places: [place(100, 8)] });
+  const from = runtime.chestAccesses.length;
+
+  await recordLoanUse(context, loan, CHEST, [], useContainerOutcomes.unsupportedBlock("air"));
+  assert.equal(offer(), undefined, "the loan still stands until it is settled");
+  await chests.settle();
+
+  assert.deepEqual([runtime.chestAccesses.slice(from).map(({ operation }) => operation), open(), offer()?.owner], [["revoke"], 0, "Ayla"]);
 });
 
 test("a stop that never opened the chest leaves the loan and its chests as they were", async () => {
