@@ -1,7 +1,7 @@
 // What a poster's bag shows of the needs it posted (collaboration S2b, spec D5): which needs and items it still waits
 // for, and which of its new gains belong to them. The needs themselves are the village board's (`board.ts`).
 import type { ItemCount } from "../runtime-client.ts";
-import { countOf, lyingAtFeet, mostReceived, type Need } from "./need.ts";
+import { countOf, lyingAtFeet, mostReceived, storedOf, type Need } from "./need.ts";
 
 /** What a poster's bag may still show for its needs: the needs, and their items. */
 export interface AwaitedReceipts {
@@ -37,7 +37,7 @@ export class ReceiptBook {
     for (const need of this.needs.values()) {
       if (need.taker === null || !same(need.poster, poster)) continue;
       for (const wanted of need.items) {
-        if (countOf(need.received, wanted.item) >= wanted.count) continue;
+        if (countOf(need.received, wanted.item) >= wanted.count - storedOf(need, wanted.item)) continue;
         ids.add(need.id);
         items.add(wanted.item);
       }

@@ -10,6 +10,7 @@ import { errandClose, errandInput } from "./errand.ts";
 import { errandOf, give, LOG, MIN, type ErrandSetup } from "./errand-fixtures.test.ts";
 import { handOver, type GiveStep } from "./errand-hand-over.ts";
 import { openNeedText } from "./help-notice.ts";
+import { cameSoFar } from "./need.ts";
 
 const MOVING = "[DROP_RECIPIENT_MOVING] Ayla did not stand still within 2 blocks for 10 s; nothing was tossed. Hand over again once they stop.";
 const detailOf = (result: { readonly status: string; readonly detail?: string }): string => result.detail ?? "";
@@ -161,12 +162,36 @@ for (const { where, event, give: arrange } of [
   });
 }
 
+test("goods put in the asker's chest are not awaited in their bag: the same item gained next to the helper is left to the trades", async () => {
+  const e = withChest(4, 4);
+  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
+  const watched = e.board.awaitedBy("Ayla").ids;
+  await e.send(give(4));
+  assert.equal(e.need(), null, "delivered");
+  assert.deepEqual(e.board.receive("Ayla", [{ item: LOG, count: 4 }], watched, new Set(["theo"])), []);
+});
+
+for (const [helper, near] of [["near", ["theo"]], ["gone", []]] as const) {
+  test(`3 put in the chest and 1 left at the feet, picked up with the helper ${helper}: delivered, and no more than that 1 is the need's`, async () => {
+    const e = withChest(4, 3);
+    e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
+    await e.send(give(4));
+    e.toss(1, 0);
+    await e.send(give(1));
+    assert.notEqual(e.need(), null, "waits for the one at the feet");
+    assert.deepEqual(errandInput(e.help, e.work.objective), {}, "nothing owed again");
+    // A payment of 5 comes in with the log picked up: only the log is the need's.
+    assert.deepEqual(receives(e, 6, near), [{ item: LOG, count: 1 }]);
+    assert.equal(e.need(), null, "delivered");
+  });
+}
+
 test("a part put in the asker's chest is counted, and the rest is still owed", async () => {
   const e = withChest(4, 3);
   e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
   const result = await e.send(give(4));
   assert.match(detailOf(result), /left 3 spruce_log in their chest at 2 64 2.*you still owe "Ayla" 1 spruce_log/u);
-  assert.deepEqual(e.need()?.taken, [{ item: LOG, count: 3 }]);
+  assert.deepEqual(cameSoFar(e.need()!), [{ item: LOG, count: 3 }]);
   e.toss(1, 1);
   await e.send(give(1));
   assert.equal(e.helped(), "fetched 4 spruce_log for you, and put 3 spruce_log of that in your chest at 2 64 2");

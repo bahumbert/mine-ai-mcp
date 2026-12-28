@@ -320,6 +320,8 @@ export type SkillResult =
     readonly goesOn?: string;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
+    /** An errand's give that put `taken` in the asker's own chest, not in their hands; the village board has counted it. */
+    readonly inChest?: true;
     /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
     readonly unconfirmed?: true;
     /** For an unconfirmed give nobody else picked from: how many items lie at the player's feet, and where. */

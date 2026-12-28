@@ -33,7 +33,7 @@ export interface NeedDraft {
 /**
  * A posted need. Times are monotonic milliseconds. `postedAt` is the last whisper sent (null until one is sent: nothing
  * lapses before it); `taker` is the member that said yes; `high` is the most of the needed items the taker has carried
- * or given at once; `taken` and `received` are what each side reports given, per item, never past the item's count;
+ * or given at once; `taken` and `received` are what each side reports given hand to hand, per item, never past the item's count;
  * `heldSince` is when the current holding began (null when not holding), so the quiet clock can pause for it.
  */
 export interface Need extends NeedDraft {
@@ -102,9 +102,19 @@ export function countOf(list: readonly ItemCount[], item: string): number {
   return list.find((entry) => entry.item === item)?.count ?? 0;
 }
 
-/** What either side reports given of `item`, the higher of the two. */
-export function givenOf(need: Need, item: string): number {
+/** What of `item` the taker put in the poster's chest: it never shows in the poster's bag as something that came. */
+export function storedOf(need: Need, item: string): number {
+  return countOf(need.chest?.items ?? [], item);
+}
+
+/** What either side reports given of `item` hand to hand, the higher of the two (the poster's bag shows this much). */
+export function bagGivenOf(need: Need, item: string): number {
   return Math.max(countOf(need.taken, item), countOf(need.received, item));
+}
+
+/** What of `item` is given: what is in the poster's chest and what reached its bag, never past the need's count. */
+export function givenOf(need: Need, item: string): number {
+  return Math.min(countOf(need.items, item), storedOf(need, item) + bagGivenOf(need, item));
 }
 
 /** What of the need either side has reported given. */
@@ -118,24 +128,24 @@ export function stillOwed(need: Need): ItemCount[] {
 }
 
 /**
- * How much of `item` the poster's bag may show for this need: `wanted` with the taker near (0 with it away), and at least
- * what the taker left at the poster's feet. While a trade has the taker owe the item too (`owed`) and no hand-over of the
- * errand runs, only what was reported or left.
+ * How much of `item` the poster's bag may show for this need: `wanted` with the taker near (0 with it away), less what is
+ * in the poster's chest, and at least what the taker left at the poster's feet. While a trade has the taker owe the item
+ * too (`owed`) and no hand-over of the errand runs, only what was reported or left.
  */
 export function mostReceived(need: Need, item: string, wanted: number, owed?: (taker: string, item: string) => boolean): number {
   const due = countOf(need.dueAtFeet ?? [], item);
   if (wanted > 0 && need.handing !== item && owed?.(need.taker!, item) === true) return Math.max(countOf(need.taken, item), due);
-  return Math.max(wanted, due);
+  return Math.max(wanted - storedOf(need, item), due);
 }
 
 /** What the taker left at the poster's feet that neither side has reported given yet. */
 export function lyingAtFeet(need: Need): ItemCount[] {
-  return need.items.map(({ item }) => ({ item, count: countOf(need.dueAtFeet ?? [], item) - givenOf(need, item) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item }) => ({ item, count: countOf(need.dueAtFeet ?? [], item) - bagGivenOf(need, item) })).filter(({ count }) => count > 0);
 }
 
 /** What of the need the taker has still to hand over: neither given nor left at the poster's feet. */
 export function stillToGive(need: Need): ItemCount[] {
-  return need.items.map(({ item, count }) => ({ item, count: count - Math.max(givenOf(need, item), countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item, count }) => ({ item, count: count - Math.max(givenOf(need, item), storedOf(need, item) + countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
 }
 
 /** What came and what is still missing, to follow the items asked for; empty while nothing came. */
@@ -160,19 +170,46 @@ export function raiseCount(need: Need, list: readonly ItemCount[], item: string,
   return [...list.filter((entry) => entry.item !== item), { item, count: raised }];
 }
 
-/** The total of the needed items given so far: per item the higher of the two sides' counts (spec D5), never past its count. */
+/** The need with `count` more of `item` in the poster's chest at `at`, never past the need's count. */
+export function putInChest(need: Need, at: Position, item: string, count: number): Need {
+  const items = need.chest?.items ?? [];
+  return { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
+}
+
+/**
+ * The need with one side's running total of `item`; `isStep`: the report raised it and is a step of the errand (the
+ * poster's receipt counts as one from the first step on).
+ */
+export function reportGiven(need: Need, side: "taker" | "poster", item: string, count: number): { readonly need: Need; readonly isStep: boolean } {
+  const field = side === "taker" ? "taken" : "received";
+  const list = raiseCount(need, need[field], item, count);
+  const raised = countOf(list, item) > countOf(need[field], item);
+  return { need: { ...need, [field]: list }, isStep: raised && (side === "taker" || need.startedAt !== null) };
+}
+
+/**
+ * What a need with a count just reported comes to at `now`: delivered once all is given, lapsed once its errand is over
+ * with nothing left lying, else open, a step (`isStep`) read by its quiet clock.
+ */
+export function afterCount(reported: Need, isStep: boolean, now: number): { readonly need: Need; readonly end: "delivered" | "lapsed" | null } {
+  if (covered(reported)) return { need: reported, end: "delivered" };
+  if (reported.givenUp && lyingAtFeet(reported).length === 0) return { need: reported, end: "lapsed" };
+  return { need: isStep ? reachStep(reported, givenTotal(reported), reported.holding, now) : reported, end: null };
+}
+
+/** The total of the needed items given so far ({@link givenOf}). */
 export function givenTotal(need: Need): number {
-  return need.items.reduce((sum, wanted) => sum + Math.max(countOf(need.taken, wanted.item), countOf(need.received, wanted.item)), 0);
+  return need.items.reduce((sum, wanted) => sum + givenOf(need, wanted.item), 0);
 }
 
-/** Whether every needed item is covered by the higher of the two sides' counts. */
+/** Whether every needed item is given in full. */
 export function covered(need: Need): boolean {
-  return need.items.every((wanted) => Math.max(countOf(need.taken, wanted.item), countOf(need.received, wanted.item)) >= wanted.count);
+  return need.items.every((wanted) => givenOf(need, wanted.item) >= wanted.count);
 }
 
-/** Whether any item has been given (by either side): a lapse after a part is not counted as a failure of the offer. */
+/** Whether any item has been given: a lapse after a part is not counted as a failure of the offer. */
 export function partGiven(need: Need): boolean {
-  return need.taken.some((entry) => entry.count > 0) || need.received.some((entry) => entry.count > 0);
+  return cameSoFar(need).length > 0;
 }
 
 /** A need that failed before any whisper was sent asked nobody: its end says nothing of the members or of the offer. */

@@ -13,7 +13,7 @@ import { BESIDE_RANGE } from "../skills/give-item.ts";
 import { findPlayer } from "../skills/positions.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { quoted, type HelpHost } from "./help.ts";
-import { countOf, givenOf, lyingAtFeet, stillToGive, type Need } from "./need.ts";
+import { bagGivenOf, countOf, lyingAtFeet, stillToGive, type Need } from "./need.ts";
 
 export type GiveStep = Extract<Step, { skill: "give_item" }>;
 
@@ -84,7 +84,7 @@ async function intoTheirChest({ context, help, need, give }: HandOver, result: S
   help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
   await tellChest(context, need.poster, put.at, snapshot.dimension);
   const whyNot = gone ? "is out of sight" : "kept moving";
-  return { status: "done", taken: put.count, detail: `${quoted([need.poster])} ${whyNot}, so I left ${put.count} ${give.item} in their chest at ${put.at.x} ${put.at.y} ${put.at.z}` };
+  return { status: "done", taken: put.count, inChest: true, detail: `${quoted([need.poster])} ${whyNot}, so I left ${put.count} ${give.item} in their chest at ${put.at.x} ${put.at.y} ${put.at.z}` };
 }
 
 /** How many of the give go into the asker's chest: what is carried and not owed to another, up to what the need still asks. */
@@ -107,8 +107,9 @@ async function tellChest({ chestBoard, runtime, self }: SkillContext, owner: str
  * `need` is as the step found it: the poster may report the same items while the give runs.
  */
 export function countHandOver(relations: Pick<AgentRelations, "gaveOutside"> | null, { help, need, give }: Omit<HandOver, "context">, result: SkillResult): void {
-  if (result.status !== "done" || result.taken === undefined) return;
-  const had = givenOf(need, give.item);
+  // What went into the poster's chest is counted by `storedNeed`, and was never more than the need still asked.
+  if (result.status !== "done" || result.taken === undefined || result.inChest) return;
+  const had = bagGivenOf(need, give.item);
   const lying = countOf(lyingAtFeet(need), give.item);
   const owed = countOf(stillToGive(need), give.item);
   const counted = Math.min(result.taken, owed);

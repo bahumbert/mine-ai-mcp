@@ -11,7 +11,7 @@ import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { askedNobody, clockLapsed, countOf, covered, despawned, endedUndone, givenTotal, lyingAtFeet, raiseCount, reachStep, stillToGive, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { afterCount, askedNobody, clockLapsed, despawned, endedUndone, givenTotal, putInChest, raiseCount, reachStep, reportGiven, stillToGive, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -438,13 +438,17 @@ export class VillageBoard {
     this.needs.set(need.id, { ...need, dueAtFeet, ...(toss !== undefined && { atFeetAt: toss.at, atFeetSince: now }), startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
   }
 
-  /** The taker put `count` of `item` in the poster's chest at `at`, which the poster is told of when the need ends; `asked` as for {@link leftNeed}. */
+  /**
+   * The taker put `count` of `item` in the poster's chest at `at`: given, and kept apart from what either bag shows; the
+   * poster is told of the chest when the need ends. `asked` as for {@link leftNeed}.
+   */
   storedNeed(asked: Need, at: Spot, item: string, count: number): void {
     this.journalGoods("need_stored", asked, item, count, at);
     const need = this.needs.get(asked.id);
     if (need === undefined) return;
-    const items = need.chest?.items ?? [];
-    this.needs.set(need.id, { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } });
+    const stored = putInChest(need, at, item, count);
+    // No lapse first: the goods are in the chest, so they count even past a bound.
+    this.counted(stored, givenTotal(stored) > givenTotal(need), this.now());
   }
 
   /** The taker's errand is over with items still lying at the poster's feet: nothing more comes from it. */
@@ -480,23 +484,16 @@ export class VillageBoard {
     this.lapse(now);
     const need = this.needs.get(id);
     if (need === undefined || need.taker === null || !need.items.some((wanted) => wanted.item === item)) return "open";
-    const reported = side === "taker"
-      ? { ...need, taken: raiseCount(need, need.taken, item, count) }
-      : { ...need, received: raiseCount(need, need.received, item, count) };
-    if (covered(reported)) {
-      this.needs.set(id, reported); // the peers are told the final counts
-      this.endNeed(id, "delivered", now);
-      return "done";
-    }
-    if (reported.givenUp && lyingAtFeet(reported).length === 0) {
-      this.needs.set(id, reported);
-      this.endNeed(id, "lapsed", now);
-      return "open";
-    }
-    const raised = countOf(side === "taker" ? reported.taken : reported.received, item) > countOf(side === "taker" ? need.taken : need.received, item);
-    const isStep = raised && (side === "taker" || need.startedAt !== null);
-    this.needs.set(id, isStep ? reachStep(reported, givenTotal(reported), reported.holding, now) : reported);
-    return "open";
+    const reported = reportGiven(need, side, item, count);
+    return this.counted(reported.need, reported.isStep, now);
+  }
+
+  /** Keeps a need with a count just reported and ends it when that count ends it (`afterCount`). "done": it ended delivered. */
+  private counted(reported: Need, isStep: boolean, now: number): "open" | "done" {
+    const { need, end } = afterCount(reported, isStep, now);
+    this.needs.set(need.id, need); // the peers are told the final counts
+    if (end !== null) this.endNeed(need.id, end, now);
+    return end === "delivered" ? "done" : "open";
   }
 
   /**
