@@ -135,6 +135,28 @@ test("writeHouses: a claim box is written cut clear of the bot's own land, once,
   assert.match(notes.at(-1)!, /Ayla's house at .* is refused: its door is on your own land/);
 });
 
+test("writeHouses: a refused house is logged once per reason, however often the claims are refreshed", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const notes: string[] = [];
+  const onMine: HouseSeen = { owner: "Ayla", door: { x: 4, y: 64, z: 0 }, min: { x: -5, y: 55, z: -9 }, max: { x: 13, y: 73, z: 9 } };
+  // Each refresh of the claims writes with a writer of its own over the same runtime.
+  const refresh = async (): Promise<void> => {
+    assert.deepEqual((await writeHouses(writerOf(runtime, notes), [onMine])).map((entry) => entry.written), ["refused"]);
+  };
+  await refresh();
+  await refresh();
+  assert.equal(notes.length, 1, notes.join("\n"));
+
+  // Another reason for the same house is news: a row held at the door that the store does not release.
+  await runtime.protectRegion({ min: onMine.min, max: onMine.max, owner: "Ayla", label: "house of Ayla", reason: "test", village: true });
+  runtime.unprotectRegion = async () => ({ status: "failed", error: "the store is busy" });
+  await refresh();
+  await refresh();
+  assert.equal(notes.length, 2, notes.join("\n"));
+  assert.match(notes.at(-1)!, /Ayla's house at .* is refused: the store is busy/);
+});
+
 test("writeHouses: the bot's own loose box in a house's home plot does not keep the house from its home plot", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });

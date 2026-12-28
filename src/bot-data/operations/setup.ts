@@ -427,6 +427,7 @@ function landRows(database: DatabaseSync): LandRow[] {
     regionId: Number(row.region_id),
     dimension: String(row.dimension),
     owner: String(row.owner),
+    label: String(row.label),
     min: { x: Number(row.min_x), y: Number(row.min_y), z: Number(row.min_z) },
     max: { x: Number(row.max_x), y: Number(row.max_y), z: Number(row.max_z) },
     plot: row.plot_kind === null ? undefined : {

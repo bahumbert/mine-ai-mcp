@@ -5,7 +5,7 @@
  */
 import type { Bot } from "mineflayer";
 import { readSignClaims } from "./claim-provider.js";
-import { plotBox, sameOwner, type PlotKind } from "./plots.js";
+import { isLevelingMargin, plotBox, sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 import type { Box, PlotBoxes } from "./chest-owner.js";
 import { SIGN_LINE_MAX } from "../actions/place-sign/contract.js";
@@ -223,8 +223,9 @@ export function regionIndexSize(regions: readonly ProtectedRegion[]): number | n
 const exempt = (region: ProtectedRegion, exemptOwner: string | undefined) =>
   exemptOwner !== undefined && !region.peer && sameOwner(region.owner, exemptOwner);
 
-/** The rows the bot named `self` holds as its own, plots and boxes: its own ground. */
-export const ownRows = (regions: readonly ProtectedRegion[], self: string): ProtectedRegion[] => regions.filter((row) => exempt(row, self));
+/** The bot's own ground among the rows: the plots and boxes it holds as its own, a leveling margin left out. */
+export const ownGroundRows = (regions: readonly ProtectedRegion[], self: string): ProtectedRegion[] =>
+  regions.filter((row) => exempt(row, self) && !isLevelingMargin(row));
 
 /** Whether the region's box holds the cell (its dimension and owner not asked). */
 export const regionHolds = (region: ProtectedRegion, x: number, y: number, z: number): boolean => {
@@ -280,9 +281,22 @@ function opensToWall(region: ProtectedRegion, x: number, z: number, wallCell: Wa
 }
 
 /**
+ * Whether a village row gives way at the cell to ground of `self`'s own (review 2026-12-28 B1): a member's told plot is
+ * stored over the bot's own box (village run H5, both rows stay), so own ground stays own there and the village row keeps
+ * what lies outside it. A leveling margin is no ground (`isLevelingMargin`). Only a row stored before the village row
+ * counts: the store takes a box over any row, so a later one (a `protect_region` over a member's house) opens nothing.
+ */
+function givesWayToOwn(region: ProtectedRegion, regions: readonly ProtectedRegion[], self: string | undefined, cell: BlockCorner): boolean {
+  return region.village === true && self !== undefined && regionHolds(region, cell.x, cell.y, cell.z)
+    && firstRegionAt(regions, region.dimension, cell.x, cell.y, cell.z,
+      (row) => !exempt(row, self) || isLevelingMargin(row) || row.regionId >= region.regionId) !== null;
+}
+
+/**
  * The first region of this dimension holding the cell, in array order, skipping the regions of `exemptOwner` that this
- * bot stored itself and, for a `wallCell`, a village plot's outer columns. Above `REGION_INDEX_THRESHOLD` regions a
- * per-array chunk-column index answers it (the same region as the linear walk).
+ * bot stored itself, a village row where one of those holds the cell (`givesWayToOwn`) and, for a `wallCell`, a village
+ * plot's outer columns. Above `REGION_INDEX_THRESHOLD` regions a per-array chunk-column index answers it (the same region
+ * as the linear walk).
  */
 export function protectedRegionAt(
   regions: readonly ProtectedRegion[],
@@ -293,7 +307,17 @@ export function protectedRegionAt(
   exemptOwner?: string,
   wallCell?: WallCell,
 ): ProtectedRegion | null {
-  return firstRegionAt(regions, dimension, x, y, z, (region) => exempt(region, exemptOwner) || opensToWall(region, x, z, wallCell));
+  return firstRegionAt(regions, dimension, x, y, z, (region) =>
+    exempt(region, exemptOwner) || givesWayToOwn(region, regions, exemptOwner, { x, y, z }) || opensToWall(region, x, z, wallCell));
+}
+
+/**
+ * Every region that refuses `self` at one of the cells, each judged beside the other rows as `protectedRegionAt` judges
+ * it: its own rows never, nor a village row where its own ground holds the cell (`givesWayToOwn`).
+ */
+export function regionsRefusingAt(regions: readonly ProtectedRegion[], dimension: string, cells: readonly BlockCorner[], self: string): ProtectedRegion[] {
+  return regions.filter((region) => region.dimension === dimension && !exempt(region, self)
+    && cells.some((cell) => regionHolds(region, cell.x, cell.y, cell.z) && !givesWayToOwn(region, regions, self, cell)));
 }
 
 /** The first region of this dimension holding the cell that `skip` does not skip: the one walk behind every reader. */
@@ -385,8 +409,10 @@ export function describeProtectedRegion(region: DescribedRegion): string {
 export function foreignRegionAt(bot: Bot, cell: BlockCorner, options: RegionReadOptions = {}, wallCell?: WallCell): ProtectedRegion | null {
   const claimOpens = (region: ProtectedRegion) => options.claimFree === true && wallCell === undefined && isVillageHome(region);
   const storageOpens = (region: ProtectedRegion) => options.storage === true && wallCell === undefined && isVillageWarehouse(region);
-  return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => exempt(region, bot.username) || isCommunity(region) || claimOpens(region) || storageOpens(region) || opensToWall(region, cell.x, cell.z, wallCell));
+  const regions = readProtectedRegions(bot);
+  return firstRegionAt(regions, bot.game.dimension, cell.x, cell.y, cell.z,
+    (region) => exempt(region, bot.username) || givesWayToOwn(region, regions, bot.username, cell)
+      || isCommunity(region) || claimOpens(region) || storageOpens(region) || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */
@@ -429,7 +455,7 @@ export function routeRefusingRegion(
 ): ProtectedRegion | null {
   return firstRegionAt(regions, bot.game.dimension, cell.x, cell.y, cell.z, (region) =>
     (openOwnPlots && exemptOwner === undefined ? isOwnPlot(region, bot.username) : exempt(region, exemptOwner))
-    || opensToWall(region, cell.x, cell.z, wallCell));
+    || givesWayToOwn(region, regions, exemptOwner, cell) || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** The bot's own home plot holding the cell, or null. */

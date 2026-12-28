@@ -1,12 +1,12 @@
 // Giving the old land back (spec D8 step 4), the end of a move_things trip: the old pens' animals told first, the old rows released, the unfinished houses on them given up.
 import { placeText } from "#src/world/place-text.js";
-import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
+import { insideColumns } from "../../../src/world/plots.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import { unfinishedName } from "../building/house-facts.ts";
 import { sameDimension } from "../land/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { atDoor, releaseOrder, withoutReleasedHomes, type ReleasedPlaces } from "../village/old-land.ts";
+import { atDoor, ownStanding, releaseOrder, withoutReleasedHomes, type ReleasedPlaces } from "../village/old-land.ts";
 import { noteUnfinished } from "./build-house.ts";
 import type { GivenBack, Haul } from "./haul-record.ts";
 import { releaseArea } from "./protect-area.ts";
@@ -36,8 +36,7 @@ export function leaveReleasedHouses(context: SkillContext, released: ReleasedPla
   const note = context.building?.unfinished;
   const { self } = context;
   if (note === null || note === undefined || self === undefined) return null;
-  const standing = areas.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self));
-  const kept = withoutReleasedHomes(note, self, released, standing, dimension);
+  const kept = withoutReleasedHomes(note, self, released, ownStanding(areas, self), dimension);
   if (kept === note) return null;
   noteUnfinished(context, kept);
   const gone = [note, ...(note.previous === undefined ? [] : [note.previous])].filter((house) => house.site !== kept?.site);

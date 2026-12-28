@@ -11,7 +11,8 @@ import type { SignMemory } from "../bot-data/sign-claims.js";
 import { monotonicNow } from "../utils/index.js";
 import { sameOwner } from "../world/plots.js";
 import type { BlockCorner } from "../world/protected-regions.js";
-import { ZONE_REACH, zonePass, type ZonePassResult } from "../world/zone-plots.js";
+import { ZONE_REACH } from "../world/zone-plot.js";
+import { zonePass, type ZonePassResult } from "../world/zone-plots.js";
 import { onBodyTick } from "./body-ticks.js";
 import { errorText, oncePerMinute } from "./sign-watch.js";
 

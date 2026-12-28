@@ -3,6 +3,7 @@
  * decision for a new plot. Pure, imports only types: the store and the brain's fake both run `decidePlot`, so a
  * refusal cannot differ between them.
  */
+
 /** Every plot kind: the one list the protect_region input, the answers' schemas and the store's row enum are made from. The SQL CHECK in `bot-data.sql` repeats it by hand: keep the two in step (a migration widens the CHECK). */
 export const PLOT_KINDS = ["home", "farm", "pen", "warehouse"] as const;
 export type PlotKind = (typeof PLOT_KINDS)[number];
@@ -48,6 +49,8 @@ export interface LandRow {
   readonly village?: boolean;
   /** A seen row (collaboration S2, D7): the zone pass saw it, so it counts no land. Absent or false: an ordinary row. */
   readonly seen?: boolean;
+  /** The row's label: what tells a leveling margin, which blocks no plot and counts no land (`isLevelingMargin`). */
+  readonly label?: string;
 }
 
 export interface PlotAsk {
@@ -203,23 +206,38 @@ export function insideColumns(
   return box.min.x >= outer.min.x && box.min.z >= outer.min.z && box.max.x <= outer.max.x && box.max.z <= outer.max.z;
 }
 
+/**
+ * The label of the region a leveling job sets aside while it works, left behind if the job is killed. The label is the
+ * one fact of the row that tells it.
+ */
+export const LEVELING_LABEL = "leveling ";
+
+/**
+ * Whether a row is a leveling job's margin: its bot's own row and no ground, so no house, land or light counts it (whose
+ * it is, the caller knows). A row read with no label is none.
+ */
+export function isLevelingMargin(row: { readonly label?: string | undefined }): boolean {
+  return row.label?.startsWith(LEVELING_LABEL) === true;
+}
+
 /** Whether a row is a loose box of `name`: a row of that owner with no plot (a built box, a plain one). */
 export function isBoxOf(row: Pick<LandRow, "plot" | "owner">, name: string): boolean {
   return row.plot === undefined && sameOwner(row.owner, name);
 }
 
 /**
- * Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows.
- * `toldTo`: the bot storing a plot the village told it, a fact about another member's land, which its own non-plot rows do
- * not block either (they stay, with their digging protection): else two members hold different land (village run H5).
+ * Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows,
+ * nor any leveling margin (no ground: it refuses no house). `toldTo`: the bot storing a plot the village told it, a fact
+ * about another member's land, which its own non-plot rows do not block either (they stay, with their digging
+ * protection): else two members hold different land (village run H5).
  */
-export function blocksPlot(row: Pick<LandRow, "plot" | "owner">, owner: string, toldTo?: string): boolean {
-  return !isBoxOf(row, owner) && (toldTo === undefined || !isBoxOf(row, toldTo));
+export function blocksPlot(row: Pick<LandRow, "plot" | "owner" | "label">, owner: string, toldTo?: string): boolean {
+  return !isLevelingMargin(row) && !isBoxOf(row, owner) && (toldTo === undefined || !isBoxOf(row, toldTo));
 }
 
-/** The land count of the ordinary rows: distinct COALESCE(landId, regionId). A seen row counts no land. */
+/** The land count of the ordinary rows: distinct COALESCE(landId, regionId). A seen row or a leveling margin counts no land. */
 export function landCount(rows: readonly LandRow[]): number {
-  return new Set(rows.filter((row) => row.seen !== true).map((row) => row.landId ?? row.regionId)).size;
+  return new Set(rows.filter((row) => row.seen !== true && !isLevelingMargin(row)).map((row) => row.landId ?? row.regionId)).size;
 }
 
 function isSameCentre(left: PlotCentre, right: PlotCentre): boolean {

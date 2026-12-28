@@ -1,7 +1,7 @@
 // Protected areas as the skills read them: which ones a box overlaps, whose they are, and what they are called to the
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
 import { areaWords } from "../../src/world/protected-regions.ts";
-import { sameOwner } from "../../src/world/plots.ts";
+import { isLevelingMargin, LEVELING_LABEL, sameOwner } from "../../src/world/plots.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import { FREE_PLOT_LABEL, sameCentre } from "./land/plots.ts";
@@ -10,8 +10,7 @@ import type { KnownPlace } from "./mind.ts";
 import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
 
-/** The label of the region a leveling job sets aside while it works (left behind only if the job was killed). */
-export const LEVELING_LABEL = "leveling ";
+export { isLevelingMargin, LEVELING_LABEL };
 
 /** How far around a site the other bots' areas are read: a site's search (`SITE_SEARCH` 32) plus the largest box around it. */
 export const PEER_AREA_RADIUS = 96;
@@ -58,12 +57,12 @@ const samePosition = (a: Position, b: Position) => a.x === b.x && a.y === b.y &&
 
 /** Protected areas a box overlaps, leveling margins and `except` (her own regions of the work itself) left out. */
 export function overlapsOf(areas: readonly ProtectedArea[], box: Box, except: readonly number[] = []): ProtectedArea[] {
-  return areas.filter((area) => !(except.includes(area.regionId) && !isPeerArea(area)) && !area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+  return areas.filter((area) => !(except.includes(area.regionId) && !isPeerArea(area)) && !isLevelingMargin(area) && overlapsBox(area, box));
 }
 
 /** The boxes a new site keeps clear of: the areas {@link overlapsOf} weighs (her leveling margins left out). */
 export function areaBoxes(areas: readonly ProtectedArea[]): Box[] {
-  return areas.filter((area) => !area.label.startsWith(LEVELING_LABEL)).map(({ min, max }) => ({ min, max }));
+  return areas.filter((area) => !isLevelingMargin(area)).map(({ min, max }) => ({ min, max }));
 }
 
 /**
@@ -97,7 +96,7 @@ export function ignoreClaimsClause(doing: string): string {
 
 /** Her own leveling margins over a box: what a leveling job left behind when its release failed (a job that runs is not between steps). */
 export function ownLevelingOver(owner: Owner, areas: readonly ProtectedArea[], box: Box): ProtectedArea[] {
-  return areas.filter((area) => !isPeerArea(area) && ownedBy(area, owner) && area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+  return areas.filter((area) => !isPeerArea(area) && ownedBy(area, owner) && isLevelingMargin(area) && overlapsBox(area, box));
 }
 
 /** Another bot's area in words (`"small rustic house" of another bot (held by "Ayla", owner "Ayla")`); null for a row of her own store. */

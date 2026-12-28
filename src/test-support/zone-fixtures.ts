@@ -1,4 +1,4 @@
-/** Shared fixtures of the zone pass tests (zone-plots.test.ts, zone-plot-owner.test.ts): cells, claims, signs and rows. */
+/** Shared fixtures of the zone pass tests (zone-plots, zone-row-evidence and zone-plot-owner .test.ts): cells, claims, signs and rows. */
 import type { TestContext } from "node:test";
 import { Vec3 } from "vec3";
 import type { ProtectedRegion } from "../world/protected-regions.js";
@@ -55,6 +55,17 @@ export function stored(regionId: number, owner: string, centre: Point, extra: Pa
 export function storedBox(regionId: number, owner: string, min: Point, max: Point, extra: Partial<ProtectedRegion> = {}): ProtectedRegion {
   return { regionId, dimension: DIMENSION, min, max, owner, label: "stored", landId: null, ...extra };
 }
+
+/** A seen row as the pass stored it: a plot labelled by its kind. */
+export function seen(regionId: number, owner: string, centre: Point, kind: PlotKind = "home", extra: Partial<ProtectedRegion> = {}): ProtectedRegion {
+  return stored(regionId, owner, centre, { seen: true, label: kind, ...extra }, kind);
+}
+
+/** A seen free house. */
+export const seenHouse = (regionId: number, owner: string, centre: Point) => seen(regionId, owner, centre, "home", { label: "house" });
+/** A seen plain box: a claimed home that could not be a plot, with its sign's door. */
+export const seenBox = (regionId: number, owner: string, min: Point, max: Point, door: Point) =>
+  storedBox(regionId, owner, min, max, { seen: true, door, label: "home" });
 
 export const SEEN = { dimension: DIMENSION, reason: "a signed home seen here", createdBy: SELF, seen: true as const };
 export const VILLAGE = { village: true };

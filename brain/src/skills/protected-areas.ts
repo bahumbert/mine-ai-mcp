@@ -3,17 +3,12 @@
 import { areaWords } from "../../../src/world/protected-regions.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { SITE_SEARCH } from "../building/house-site.ts";
-import { describeOverlaps as describeAreas, LEVELING_LABEL, overlapsOf } from "../protected-areas.ts";
+import { describeOverlaps as describeAreas, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 
-export { LEVELING_LABEL, overlapsOf, SITE_SEARCH };
-export { overlapsBox as boxesOverlap } from "../protected-areas.ts";
-
-/** Whether a row is a leveling job's margin: no house, land or light counts it (whose it is, the caller knows). */
-export function isLevelingMargin(area: { readonly label: string }): boolean {
-  return area.label.startsWith(LEVELING_LABEL);
-}
+export { overlapsOf, SITE_SEARCH };
+export { isLevelingMargin, LEVELING_LABEL, overlapsBox as boxesOverlap } from "../protected-areas.ts";
 
 /**
  * "#2 'farm' (yours)", "#1 'home' (owned by Tom)": an area named by its id, its label and whose it is (`self` is the bot's
