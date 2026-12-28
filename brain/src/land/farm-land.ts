@@ -20,12 +20,21 @@ export function ownerWords(member: string | undefined): string {
 }
 
 /**
+ * Whether a moved home of this dimension stands on no plot, the store having refused it one (`claim-house.ts`): it has no
+ * worked land of its own, so nothing says which of the bot's farms the move left.
+ */
+export function homeUnplotted(areas: readonly ProtectedArea[], self: string, dimension: string, home: FarmHome): boolean {
+  return home?.moved === true && sameDimensionName(home.dimension, dimension) && workedPlots(areas, self, dimension, home).length === 0;
+}
+
+/**
  * The plots a farm is worked on: the worked land of the home (`workedPlots`: after a move, the village land of its new door;
- * else the bot's own and the village's), or, with no home of this dimension, the same rows of the dimension. A member's
- * plot carries its owner.
+ * else the bot's own and the village's), or, with no home of this dimension or a moved one on no plot
+ * ({@link homeUnplotted}), the same rows of the dimension. A member's plot carries its owner.
  */
 export function workedFarmPlots(areas: readonly ProtectedArea[], self: string, dimension: string, home: FarmHome): LandPlot[] {
-  const plots = home === null || !sameDimensionName(home.dimension, dimension) ? landRows(areas, self, dimension) : workedPlots(areas, self, dimension, home);
+  const everyRow = home === null || !sameDimensionName(home.dimension, dimension) || homeUnplotted(areas, self, dimension, home);
+  const plots = everyRow ? landRows(areas, self, dimension) : workedPlots(areas, self, dimension, home);
   return plots.map((plot) => {
     const owner = areas.find((area) => area.regionId === plot.regionId)?.owner;
     return owner === undefined || sameOwner(owner, self) ? plot : { ...plot, member: owner };
@@ -60,7 +69,7 @@ export function workedOwnPlots(areas: readonly ProtectedArea[], self: string, di
 export function leftByMove(farm: Pick<KnownFarm, "centre" | "dimension">, areas: readonly ProtectedArea[], self: string, home: FarmHome): boolean {
   if (home?.moved !== true || (farm.dimension !== undefined && !sameDimensionName(farm.dimension, home.dimension))) return false;
   const middle = { min: farm.centre, max: farm.centre };
-  return !workedPlots(areas, self, home.dimension, home).some((plot) => insideColumns(middle, plot));
+  return !workedFarmPlots(areas, self, home.dimension, home).some((plot) => insideColumns(middle, plot));
 }
 
 /** The member whose farm plot a noted farm stands on; undefined for the bot's own, and for a note on no plot. */

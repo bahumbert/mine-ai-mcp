@@ -191,6 +191,40 @@ test("a farm of the land a moved home left, on a plot or on none, is no farm of 
   }
 });
 
+/**
+ * A moved home the store refused a plot (`claim-house.ts`): a neighbour's plot lies over the one its door would take. The
+ * old land keeps a noted farm.
+ */
+function movedWithNoPlot(position: Position, neighbour: Partial<ProtectedArea>): FakeRuntime {
+  const runtime = runtimeAt(position, { home: DOOR, farms: [FARM] });
+  field(runtime, FARM);
+  runtime.tendHarvest = { harvested: 7, gained: { wheat: 7 } };
+  const box = plotBox("home", { x: NEW_DOOR.x + 15, y: 64, z: 0 });
+  runtime.areas.push({ regionId: 102, label: "home", owner: "Mia", ...box, plot: { kind: "home", centre: { x: NEW_DOOR.x + 15, y: 64, z: 0 } }, dimension: DIM, ...neighbour });
+  return runtime;
+}
+
+// Review S2: the bot was sent from each place to the other, and told "build a house first" with a house standing.
+for (const [name, neighbour] of [["a member's", { village: true }], ["a stranger's seen", { seen: true }]] as const) {
+  test(`a moved home with no plot, ${name} plot in its way: a farm step there says why no plot, and the old farm is still tended`, async () => {
+    const atHome = movedWithNoPlot({ x: 200.5, y: 64, z: 0.5 }, neighbour);
+    const refused = await farmStep(atHome, [note(FARM)], { home: () => MOVED });
+    assert.equal(refused.status, "failed", detail(refused));
+    assert.match(detail(refused), /^your home has no plot: .*PLOT_OVERLAP/u);
+    assert.deepEqual(writes(atHome, "build_structure"), []);
+
+    const atFarm = movedWithNoPlot({ x: 9.5, y: 64, z: 0.5 }, neighbour);
+    const tended = await farmStep(atFarm, [note(FARM)], { home: () => MOVED });
+    assert.equal(tended.status, "done", detail(tended));
+    assert.match(detail(tended), /^tended your wheat_seeds farm around 17 63 0/u);
+
+    // A new farm asked for there is made at home only, where the reason is said: never a walk to and fro.
+    const another = await farmAs(atFarm, { skill: "farm", crop: "wheat_seeds", side: "north" }, [note(FARM)], { home: () => MOVED });
+    assert.match(detail(another), /^your home is 191 blocks away \(.*\): a farm is made close to your home, never elsewhere; go there/u);
+    assert.deepEqual(writes(atFarm, "protect_region"), []);
+  });
+}
+
 /** `theoFarm` as a land of its own: joined to the home by contact only, never by its land id. */
 function theoLand(runtime: FakeRuntime, centre: Position = FARM): ProtectedArea {
   return { ...theoFarm(runtime, centre), landId: 101 };
