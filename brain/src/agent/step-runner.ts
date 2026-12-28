@@ -346,7 +346,7 @@ export class StepRunner {
     // The requester's rating: the relations' drifted score, or with relations off the first impression of a stranger.
     const rating = (requester === null ? undefined : relations?.rating(requester)) ?? options.persona.settings.relations.temperament.defaultOpinion;
     return {
-      persona: options.persona, otherAgents: options.otherAgents.names(), areas: memory.areas,
+      persona: options.persona, otherAgents: options.otherAgents.names(), areas: memory.areas, hasHome: memory.home !== null,
       houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
       // An order is judged without its own cost and the stock it already gave.
       score: rating - (work.objective.cost ?? 0) - work.stockCost,

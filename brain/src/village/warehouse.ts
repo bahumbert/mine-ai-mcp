@@ -42,9 +42,9 @@ export function defaultStorePlace(persona: Persona, { hasHome, hasWarehouse }: {
 }
 
 /**
- * The model's step as it is taken: a `store_items` with no place named, while the bot may use a warehouse, with its
- * character's default named, so the consent check, the journal and the repeat rules see where it goes. Any other step,
- * and every step with no usable warehouse, as sent.
+ * The model's step as it is taken: a `store_items` with no place named, on a call whose prompt offers a warehouse
+ * (`sharedWarehouse`), with its character's default named, so the consent check, the journal and the repeat rules see
+ * where it goes. Any other step, and every step of a call with no warehouse offered, as sent.
  */
 export function withStorePlace(step: unknown, { persona, hasHome, sharedWarehouse }: Pick<WorkInput, "persona" | "hasHome" | "sharedWarehouse">): unknown {
   if (sharedWarehouse === undefined || typeof step !== "object" || step === null || !("skill" in step) || step.skill !== "store_items" || "to" in step) return step;

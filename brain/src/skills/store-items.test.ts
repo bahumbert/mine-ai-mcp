@@ -798,7 +798,7 @@ test("with no spot left in the warehouse the refusal says so and never keeps noF
   const result = await storeShared(bot, [{ item: "cobblestone" }], { foundRoom: (found) => void room.push(found) });
   assert.equal(result.status, "failed");
   assert.deepEqual(room, [false], "no free cell is no room");
-  assert.match(detailOf(result), /^no free cell in the shared warehouse to put the chest on: clear a floor cell there, or store at home \(leave "to" out\)/u);
+  assert.match(detailOf(result), /^no free cell in the shared warehouse to put the chest on: clear a floor cell there, or store at home \(send "to":"home"\)/u);
   assert.equal("noFreeCell" in result, false);
   assert.deepEqual(tools(bot.runtime), ["navigate"]);
 });
@@ -843,7 +843,7 @@ test("the shared warehouse's full text offers to take from its chests only when 
   const bot = shared([COBBLE(64), CHEST_STACK], [{ x: 1, y: 64, z: 14 }]);
   for (let x = -6; x <= 6; x += 1) for (let z = 11; z <= 23; z += 1) if (x !== 1 || z !== 14) bot.runtime.world.set(`${x},64,${z}`, "white_bed");
   failInTurn(bot.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);
-  assert.match(detailOf(await storeShared(bot, [{ item: "cobblestone" }])), /^no free cell in the shared warehouse to put the chest on: take something out of its chests, or store at home \(leave "to" out\)/u);
+  assert.match(detailOf(await storeShared(bot, [{ item: "cobblestone" }])), /^no free cell in the shared warehouse to put the chest on: take something out of its chests, or store at home \(send "to":"home"\)/u);
 });
 
 // Goods an open trade owes stay out of the warehouse (plan 2026-12-26-collab-share-and-lend Task 3c): the warehouse keeps

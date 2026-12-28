@@ -20,7 +20,7 @@ type Bag = ReadonlyMap<string, number>;
 /** A step's run with how many of a give's items left as a care (`care-give.ts`). */
 type CaredRun = StepRun & { readonly careFree?: number };
 /** What the consent check reads beside the stock: who asks what of whom, and the rating it is judged on. */
-export type ConsentFacts = Pick<ConsentInput, "persona" | "otherAgents" | "areas" | "houseOwner" | "houseStructure" | "score" | "owed">;
+export type ConsentFacts = Pick<ConsentInput, "persona" | "otherAgents" | "areas" | "hasHome" | "houseOwner" | "houseStructure" | "score" | "owed">;
 
 /** What of one item was fetched for one requester and not handed to them, and when the last of it was fetched (monotonic). */
 interface Claim {

@@ -22,7 +22,7 @@ async function placeShared(context: SkillContext, note: WarehouseNote, container
   const spotOf = (): Position | undefined => blueprint === undefined || facing === undefined ? undefined
     : chestSpots(blueprint, door, facing, taken, area)[0] ?? besideHouseSpots(blueprint, door, facing, plot, taken, area)[0];
   // What it can do next: its chests are offered only when one stands there, the home only when it has one here.
-  const next = [taken.length > 0 ? "take something out of its chests" : "clear a floor cell there", ...(await hasHomeHere(context) ? ["store at home (leave \"to\" out)"] : [])];
+  const next = [taken.length > 0 ? "take something out of its chests" : "clear a floor cell there", ...(await hasHomeHere(context) ? ["store at home (send \"to\":\"home\")"] : [])];
   const full = `no free cell in the shared warehouse to put the chest on: ${next.join(", or ")}`;
   return placeOnSpot(context, spotOf, container, taken, ledger, why, { full, where: "the shared warehouse" });
 }

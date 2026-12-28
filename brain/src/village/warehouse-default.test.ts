@@ -18,6 +18,7 @@ import { consentRefusal, LetGoTally, NOT_TRUSTED } from "../order-consent.ts";
 import { personaSchema, type Persona } from "../persona.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { runStep } from "../skills.ts";
+import { situationWorst } from "../prompt-fixtures.ts";
 import { FakeRuntime, ScriptedModel, testPersona } from "../testing.ts";
 import { offeredSkillLines } from "../work-skill-lines.ts";
 import { DIM, homeAt, warehouseMember, AYLA_DOOR } from "./village-fixtures.test.ts";
@@ -108,6 +109,12 @@ test("a step that names no place is taken with the character's default named; a 
   assert.deepEqual((await taken(workInput(SHARING), JSON.stringify({ thought: "", step: drop }))).step, drop, "no other step is touched");
 });
 
+test("a situation's later call offers the home's store line, so its unnamed store is not sent to the warehouse", async () => {
+  const { step, requests } = await taken(workInput(SHARING, { situation: { ...situationWorst(), deciding: false } }), store());
+  assert.ok(requests[0]![0]!.content.includes(homeLine()), "the prompt says the home");
+  assert.deepEqual(step, { skill: "store_items", items: ITEMS });
+});
+
 test("a default store that failed lately is refused again though the model names no place", async () => {
   const key = stepKey(stepSchema.parse({ skill: "store_items", items: ITEMS, to: "warehouse" }));
   const failed = { step: "store all cobblestone in the shared warehouse", key, detail: "no room", objective: "put your things away", minutesAgo: 1, count: MAX_STEP_FAILURES, changed: false };
@@ -118,15 +125,18 @@ test("a default store that failed lately is refused again though the model names
 });
 
 test("the consent check judges a default that goes to the warehouse as a give; a default home store lets nothing go", async () => {
-  const refusal = async (persona: Persona) => {
-    const { step } = await taken(workInput(persona), store());
+  const refusal = async (persona: Persona, hasHome = true, to?: "home") => {
+    const { step } = await taken(workInput(persona), store(to));
     return consentRefusal({
       persona, otherAgents: [], objective: { text: "put your things away", requester: "Mia", purpose: null }, step: step as Step,
-      inventory: [{ name: "cobblestone", count: 64 }], gained: () => 0, areas: [], tally: new LetGoTally(), now: 0, score: 0,
+      inventory: [{ name: "cobblestone", count: 64 }], gained: () => 0, areas: [], tally: new LetGoTally(), now: 0, score: 0, hasHome,
     });
   };
   const refused = await refusal(SHARING);
   assert.ok(refused?.startsWith(`${NOT_TRUSTED} Mia may not take that much of your stock`), String(refused));
+  assert.ok(refused?.includes(' for now (ask Server, or keep them at home with "to":"home"). '), String(refused));
+  assert.ok(!(await refusal(SHARING, false))?.includes('"to":"home"'), "with no home there is none to name");
+  assert.equal(await refusal(SHARING, true, "home"), null, "the step the refusal names passes");
   assert.equal(await refusal(KEEPING), null);
 });
 

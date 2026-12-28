@@ -248,7 +248,7 @@ export class LlmMind implements Mind {
       const traded = tradeAnswer(replyStep, input.tradeHint);
       if (traded !== null) return { kind: "trade", ...traded, thought: reply.thought };
       if (replyStep !== undefined && replyStep !== null) {
-        const step = stepSchema.safeParse(withStorePlace(replyStep, input));
+        const step = stepSchema.safeParse(withStorePlace(replyStep, shown));
         if (!step.success) throw new Error(stepFault(input, replyStep, step.error, offeredUsage));
         if (!skills.includes(step.data.skill)) throw new Error(`you cannot use ${step.data.skill}: pick one of the listed skills`);
         // A sign dropped from a coordinate (live 2026-10-04: "go to 499 76 109" for a log at -499 76 109 walked Ayla
