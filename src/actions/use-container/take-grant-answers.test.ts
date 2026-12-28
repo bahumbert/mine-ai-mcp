@@ -111,6 +111,32 @@ for (const { name, read, landed } of cutPickUps) {
   });
 }
 
+// Review before the push, chests-runtime S1: the torches were picked up, found no slot and went back with every click
+// answered, yet their count stayed spent and the next withdraw was refused "not yours".
+atEachRate("a take of bread and torches with one free slot: the torches find no room and go back, their grant stands, and the next withdraw takes them", async (t, ticksPerSecond) => {
+  const contents = [bread(3), { slot: 1, name: "torch", count: 8 }];
+  const { data, bot, harness, carried, use } = scene(t, { ticksPerSecond, contents, carried: { dirt: 35 * 64 } });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }, { itemName: "torch", count: 3 }]);
+  const remaining = async () => (await openGrants(data, bot.username, GRANT_NOW)).map((grant) => [grant.itemName, grant.remaining]);
+  const at = { x: 1, y: 64, z: 1 } as const;
+
+  const result = await use({ operation: "withdraw", ...at, items: [{ itemName: "bread", count: 3 }, { itemName: "torch", count: 3 }] });
+
+  assert.equal(result.status, "partial", errorOf(result) ?? "");
+  assert.match(errorOf(result) ?? "", /destination full/);
+  assert.deepEqual([carried("bread"), carried("torch")], [3, 0]);
+  assert.deepEqual(await remaining(), [["torch", 3]]);
+
+  // The next action the result names: free a slot, then withdraw again.
+  harness.windows.setPlayerSlot(10, null);
+  const again = await use({ operation: "withdraw", ...at, items: [{ itemName: "torch", count: 3 }] });
+
+  assert.equal(again.status, "succeeded", errorOf(again) ?? "");
+  assert.equal(carried("torch"), 3);
+  assert.deepEqual(await remaining(), []);
+});
+
 atEachRate("a server stopped on the pick-up: the bot carries nothing, the call ends and the grant stays spent", async (t, ticksPerSecond) => {
   const { harness, carried, use, atClick, remaining, listening } = await granted(t, ticksPerSecond);
   atClick(1, () => harness.server.stop());

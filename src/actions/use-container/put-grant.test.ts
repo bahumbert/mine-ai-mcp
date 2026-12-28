@@ -101,15 +101,22 @@ atEachRate("another player adds 5 to the chest while the bot puts 3: the 5 are n
   assert.deepEqual(await openGrants(built.data, built.bot.username, GRANT_NOW).then((grants) => grants.map((grant) => grant.remaining)), [7]);
 });
 
-atEachRate("a put of 3 into a chest with room for 1, and a stopped server: the answer to the click that failed is waited for, and the grant stays spent", async (t, ticksPerSecond) => {
-  const full = [...Array.from({ length: 26 }, (_, slot): ContainerStack => ({ slot, name: "dirt", count: 64 })), COBBLE(63, 26)];
-  const { harness, use, remaining } = await putGranted(t, ticksPerSecond, full);
-  harness.windows.onClickReceived(() => harness.server.stop());
+// Under a grant the first click picks the stack up and is waited for; the second places the one item the chest has room for.
+for (const { click, at, put } of [{ click: 1, at: "picking the stack up", put: 0 }, { click: 2, at: "placing", put: 1 }]) {
+  atEachRate(`a put of 3 into a chest with room for 1, the server stopping on the click ${at}: that click is waited for, ${put} is said put in, and the grant stays spent`, async (t, ticksPerSecond) => {
+    const full = [...Array.from({ length: 26 }, (_, slot): ContainerStack => ({ slot, name: "dirt", count: 64 })), COBBLE(63, 26)];
+    const { harness, use, remaining } = await putGranted(t, ticksPerSecond, full);
+    let received = 0;
+    harness.windows.onClickReceived(() => void (++received === click && harness.server.stop()));
 
-  await use(DEPOSIT(3));
+    const result = await use(DEPOSIT(3));
 
-  assert.deepEqual(await remaining(), []);
-});
+    if (result.status === "succeeded" || result.container?.operation !== "deposit") assert.fail(`expected deposit evidence: ${JSON.stringify(result)}`);
+    assert.equal(result.container.transfers[0]?.transferred, put);
+    assert.match(errorOf(result)!, /did not answer the (?:last )?click/u);
+    assert.deepEqual(await remaining(), []);
+  });
+}
 
 atEachRate("a deposit a reflex cuts in two: the cut attempt keeps its reserve spent, and the resumed attempt is refused without moving more", async (t, ticksPerSecond) => {
   const { data, bot, harness, dependencies, settled, carried, container, inChest, remaining } = await putGranted(t, ticksPerSecond);

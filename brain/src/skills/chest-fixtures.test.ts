@@ -109,7 +109,7 @@ function moveOne(operation: "deposit" | "withdraw", holds: Map<string, number>, 
   const attempt: TransferExecution["attempt"] =
     attempted <= 0 ? { kind: "not_attempted" }
     : moved === attempted ? { kind: "completed" }
-    : { kind: "failed", clicked: moved > 0, cause: new Error(`destination full: the container has no free slot or partial ${item} stack left. Free a slot in the container or use another container, then deposit again.`) };
+    : { kind: "failed", inDoubt: false, cause: new Error(`destination full: the container has no free slot or partial ${item} stack left. Free a slot in the container or use another container, then deposit again.`) };
   return { execution: { itemName: item, count, available, attempt }, moved };
 }
 

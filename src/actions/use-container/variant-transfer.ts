@@ -28,12 +28,18 @@ export interface VariantTransferOptions {
   readonly wallMs?: number;
   /** Called as each click is sent: a caller tells a refusal before any click (nothing moved) from one after clicks. */
   readonly onClick?: () => void;
+  /**
+   * Called when a stack's placing failed (a full destination) and the server then answered its clicks: what moved is
+   * known. For a deposit, and a take with `confirmPickUp`.
+   */
+  readonly onAnsweredFailure?: () => void;
   /** For a deposit: what each source stack put in, told once per stack, also when it failed. */
   readonly onPut?: (put: PutCount) => void;
   /**
-   * For a take that must not pass its count (a grant's): each pick-up waits for the server's answer before anything is put
-   * down, so the placing counts what the hand holds, not what the client believed the slot held (another player may have
-   * filled or swapped the slot meanwhile). Costs one more answer wait per source stack.
+   * For a transfer that must not pass its count (a grant's, a take or a put): each pick-up waits for the server's answer
+   * before anything is put down, so the placing counts what the hand holds, not what the client believed the slot held
+   * (another player may have filled or swapped the slot, a floor pick-up may have joined it). Costs one more answer wait
+   * per source stack.
    */
   readonly confirmPickUp?: boolean;
 }
@@ -76,8 +82,11 @@ class VariantTransfer {
   private clicksSent = 0;
   /** Items the clicks written so far put on a destination, as the client predicted each. */
   private placed = 0;
-  /** Whether the server took the current stack's clicks as sent: its answer came, the window stayed, nothing was corrected. */
-  private tookAsSent = false;
+  /**
+   * What the server's answer said of the current stack's placing clicks: nothing against them, the whole window again (a
+   * stale click), or a correction, a closed window or no answer yet.
+   */
+  private heard: "as_sent" | "resent" | "doubted" = "doubted";
   private readonly sourceStart: number;
   private readonly sourceEnd: number;
   private readonly destStart: number;
@@ -171,27 +180,37 @@ class VariantTransfer {
     return moved;
   }
 
-  /**
-   * Deposit up to `wanted` of one source stack and count what it put in, telling `onPut` however the stack ended. When the
-   * server took the clicks as sent, that is what they placed: no pick-up reaches the hand or the chest slots they act on. Else
-   * (a refused or corrected click, a closed window, no answer) it is what left the bag: read now when the stack finished with
-   * the window open, else (it is its item's last) once the window is done with and the inventory resent.
-   */
+  /** Deposit up to `wanted` of one source stack and count what it put in ({@link putCount}), telling `onPut` however the stack ended. */
   private async putFromSource(source: WindowStack, key: string, wanted: number): Promise<number> {
     using tally = tallyPuts(this.bot, source.name);
     const placedBefore = this.placed;
-    this.tookAsSent = false;
+    this.heard = "doubted";
     let finished = false;
     let count = (): number => tally.moved();
     try {
       await this.clickStack(source, key, wanted);
       finished = true;
     } finally {
-      const known = this.tookAsSent ? this.placed - placedBefore : finished && this.bot.currentWindow === this.window ? tally.moved() : null;
-      if (known !== null) count = () => known;
+      count = this.putCount(count, this.placed - placedBefore, finished && this.bot.currentWindow === this.window);
       this.options.onPut?.({ itemName: source.name, count });
     }
     return count();
+  }
+
+  /**
+   * A stack's count as it ends. When the server took the clicks as sent, what they `placed`. Else (a refused or corrected
+   * click, a closed window, no answer) what left the bag (`left`): read now when `readable` (the stack finished, the window
+   * open), else (it is its item's last) once the window is done with and the inventory resent. A stale click is the larger
+   * of the two, however the stack ended: a pick-up that joined the stack puts more in than placed, and one the tally cannot
+   * see (a partial pick-up) must not lower the count.
+   */
+  private putCount(left: () => number, placed: number, readable: boolean): () => number {
+    if (this.heard === "as_sent") return () => placed;
+    const least = this.heard === "resent" ? placed : 0;
+    const count = (): number => Math.max(least, left());
+    if (!readable) return count;
+    const known = count();
+    return () => known;
   }
 
   /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. */
@@ -211,10 +230,7 @@ class VariantTransfer {
       try {
         await this.placeAndReturn(sourceSlot, wanted);
       } catch (cause) {
-        // A deposit's click already written is answered before its failure leaves: an answer that never comes is the timeout,
-        // which then reaches the caller in place of the failure, so a put's grant stays spent. A withdraw keeps its failure
-        // (its own close is then the unanswered step, `withdraw-result.test.ts`), and an abort waits for nothing.
-        if (this.operation === "deposit" && this.clicksSent > sentAtStart && !this.options.signal?.aborted) await this.settlePlacing(answer, sourceSlot);
+        if (this.clicksSent > sentAtStart) await this.settleFailedPlacing(answer, sourceSlot);
         throw cause;
       }
       await this.settlePlacing(answer, sourceSlot);
@@ -224,10 +240,24 @@ class VariantTransfer {
     await this.settleCursor(sourceSlot);
   }
 
-  /** Wait for the answer to a stack's placing clicks, and note whether the server took them as sent. */
+  /**
+   * After a placing that failed, wait for the answer to the clicks already written, so a grant gets back what the answer
+   * shows was not moved. A deposit's answer that never comes is the timeout, which reaches the caller in place of the
+   * failure. A granted take keeps its failure then (its own close is the unanswered step, `withdraw-result.test.ts`) and
+   * stays in doubt. A plain withdraw and an abort wait for nothing.
+   */
+  private async settleFailedPlacing(answer: ClickAnswerWatch, slot: number): Promise<void> {
+    const deposit = this.operation === "deposit";
+    if ((!deposit && !this.options.confirmPickUp) || this.options.signal?.aborted) return;
+    const answered = this.settlePlacing(answer, slot).then(() => this.options.onAnsweredFailure?.());
+    await (deposit ? answered : answered.catch(() => {}));
+  }
+
+  /** Wait for the answer to a stack's placing clicks, and note what it said of them. */
   private async settlePlacing(answer: ClickAnswerWatch, slot: number): Promise<void> {
     await this.settleAnswer(answer, slot);
-    this.tookAsSent = !answer.corrected() && this.bot.currentWindow === this.window;
+    if (answer.corrected() || this.bot.currentWindow !== this.window) this.heard = "doubted";
+    else this.heard = answer.resent() ? "resent" : "as_sent";
   }
 
   /**

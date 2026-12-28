@@ -127,6 +127,19 @@ for (const { name, grant } of CHESTS) {
     assert.deepEqual(await remaining(), []);
   });
 
+  // A part of a floor stack joins the bag with no `collect`: it makes a click stale, and the bot's own tally misses what left.
+  atEachRate(`a deposit of 3 ${name} with room for 1, a floor pick-up it cannot see making a click stale: the 1 that went in is said`, async (t, ticksPerSecond) => {
+    const full = [...Array.from({ length: 26 }, (_, slot) => ({ slot, name: "dirt", count: 64 })), cobble(63, 26)];
+    const { harness, bot, use, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { contents: full, grant });
+    atClick(2, () => harness.windows.setPlayerSlot(10, itemOf(bot.registry, "cobblestone", 5)));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(inChest(), 64);
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 1]], errorOf(result) ?? "");
+    assert.deepEqual(await remaining(), grant === null ? [] : [2]);
+  });
+
   atEachRate(`a deposit of 3 ${name}, the server closing the window once every click landed: 3 are said put in`, async (t, ticksPerSecond) => {
     const { harness, use, carried, atClick, inChest } = await arranged(t, ticksPerSecond, { grant });
     // Take, three single items, then the put-back: the fifth click.
@@ -137,6 +150,19 @@ for (const { name, grant } of CHESTS) {
     assert.equal(inChest(), 3);
     assert.equal(carried("cobblestone"), 7);
     assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+  });
+
+  atEachRate(`a deposit of 3 ${name}, the chest destroyed as it ends: it is said, the 3 are said put in, and the chest is forgotten`, async (t, ticksPerSecond) => {
+    const { data, harness, use, atClick } = await arranged(t, ticksPerSecond, { grant });
+    // Take, three single items, then the put-back: the fifth click.
+    atClick(5, () => harness.server.answer(() => harness.world.setCell(new Vec3(1, 64, 1), "air")));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(result.status, "partial", errorOf(result) ?? "");
+    assert.equal(errorOf(result), "[CONTAINER_WINDOW_CLOSED] the server closed the chest window during the deposit: you had put in 3 cobblestone. The contents listed are from when it opened: look at the chest again (it may be gone) before putting more.");
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+    assert.deepEqual(data.read("SELECT item_name, item_count FROM observed_container_items"), []);
   });
 
   // The pick-up raises the state id, so the click in the air is stale: applied all the same, answered by the whole window.
@@ -232,7 +258,7 @@ atEachRate("a put of 3 whose destination is emptied under the click: the whole 6
   assert.equal(result.status, "partial");
   assert.deepEqual(transfersOf(result), [["cobblestone", 3, 64]]);
   assert.ok(
-    errorOf(result)!.endsWith(' [CONTAINER_OVER_GRANT] you put 64 cobblestone in, more than the 3 "Theo" let you put: that is what your inventory gave up during the deposit. That grant is used up.'),
+    errorOf(result)!.endsWith('[CONTAINER_OVER_GRANT] you put 64 cobblestone in, more than the 3 "Theo" let you put: that is what your inventory gave up during the deposit. That grant is used up.'),
     errorOf(result)!,
   );
   assert.deepEqual(await remaining(), []);
@@ -282,6 +308,34 @@ for (const { name, grant } of CHESTS) {
     assert.equal(result.status, "failed", errorOf(result) ?? "");
     assert.deepEqual(transfersOf(result), [["cobblestone", 3, 0]]);
     // The clicks were never answered for: the reserve stays spent.
+    assert.deepEqual(await remaining(), []);
+  });
+}
+
+/** A deposit of the 10 cobblestone carried, as 3 more off the floor join that stack before the bot's pick-up click lands. */
+const JOINED = [
+  // Nothing bounds a plain deposit: the 13 the server took in hand go down with the one click.
+  { name: "into nobody's chest", grant: null, inChestAfter: 13, bagAfter: 0 },
+  // A granted put places only once the hand is known: the 3 more stay with the bot.
+  { name: "into Theo's chest under a put grant of 10", grant: 10, inChestAfter: 10, bagAfter: 3 },
+] as const;
+
+for (const { name, grant, inChestAfter, bagAfter } of JOINED) {
+  atEachRate(`a floor pick-up joins the stack a deposit of 10 ${name} picks up: the result counts what the chest got`, async (t, ticksPerSecond) => {
+    const { bot, harness, use, carried, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { grant });
+    const source = bot.inventory.slots.findIndex((stack) => stack?.name === "cobblestone");
+    atClick(1, () => {
+      const item = harness.entities.spawn({ name: "item", position: new Vec3(20, 64, 0), item: { name: "cobblestone", count: 3 }, pickupDelayTicks: 1_000_000 });
+      harness.entities.takenBy(harness.bot.entity, item, 3);
+      harness.windows.setPlayerSlot(source, itemOf(bot.registry, "cobblestone", 13));
+    });
+
+    const result = await use(DEPOSIT(10));
+
+    assert.equal(result.status, "succeeded", errorOf(result) ?? "");
+    assert.equal(inChest(), inChestAfter);
+    assert.equal(carried("cobblestone"), bagAfter);
+    assert.deepEqual(transfersOf(result), [["cobblestone", 10, inChestAfter]]);
     assert.deepEqual(await remaining(), []);
   });
 }

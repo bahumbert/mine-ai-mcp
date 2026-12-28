@@ -11,19 +11,20 @@ import type { VoteKind, VoteResult } from "./vote.ts";
 /**
  * A need's journal line (kind `village`): posted, taken, declined, or over (with `why`), each written once; and what
  * happened to the taker's goods: left at the poster's feet (`need_left`, one per toss left, with what of it the need
- * still asked for: a surplus is not written) or put in the poster's own chest (`need_stored`).
+ * still asked for: a surplus is not written) or put in the poster's own chest (`need_stored`). `need_uncounted`: a deposit
+ * nobody counted, known only after the need ended.
  */
 export interface NeedJournalEvent {
   readonly kind: "village";
-  readonly event: "need" | "need_taken" | "need_declined" | "need_left" | "need_stored" | "need_over";
+  readonly event: "need" | "need_taken" | "need_declined" | "need_left" | "need_stored" | "need_uncounted" | "need_over";
   readonly id: string;
   readonly poster: string;
   readonly activity: Activity;
-  /** What the need asks for (`need`); the goods left or put in the chest (`need_left`, `need_stored`). */
+  /** What the need asks for (`need`); the goods left or put in the chest (`need_left`, `need_stored`, `need_uncounted`). */
   readonly items?: readonly ItemCount[];
   /** The members the need is asked of (`need` only). */
   readonly to?: readonly string[];
-  /** Where the goods lie, or the chest that holds them (`need_left`, `need_stored`); not `at`, the line's own time. */
+  /** Where the goods lie, or the chest that holds or may hold them (the goods lines); not `at`, the line's own time. */
   readonly spot?: Spot;
   /** The member that took or declined the need (`need_taken`, `need_declined`), or whose goods these are. */
   readonly by?: string;

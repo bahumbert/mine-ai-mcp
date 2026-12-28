@@ -27,7 +27,7 @@ import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { wallHint } from "./village/wall-facts.ts";
-import type { WallFacts, WallGate, WallRun } from "./village/wall-read.ts";
+import type { WallFacts, WallGate, WallRun } from "./village/wall-runs.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {

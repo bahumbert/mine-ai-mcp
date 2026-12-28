@@ -15,7 +15,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { carriedOf } from "../relations/items.ts";
 import { band } from "../relations/score.ts";
 import type { Band } from "../relations/types.ts";
-import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
 import type { VillageController } from "./controller.ts";
@@ -23,7 +23,8 @@ import { countHandOver, handOver, told } from "./errand-hand-over.ts";
 import { coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
-import { cameSoFar, givenOf, helpedText, lyingAtFeet, partGiven, stillToGive, type Need, type NeedEnd } from "./need.ts";
+import { cameSoFar, givenOf, HELD_IDLE_MS, helpedText, lyingAtFeet, partGiven, stillOwed, stillToGive, type Need, type NeedEnd } from "./need.ts";
+import type { NeedJournalEvent } from "./notes.ts";
 
 const MINUTE_MS = 60_000;
 /** The ended needs whose reason is kept: far more than end while an errand on the stack waits for its turn. */
@@ -57,7 +58,7 @@ export function createHelpHost(
 export interface NeedPartDeps {
   readonly self: string;
   readonly board: Pick<VillageBoard, "isLocal" | "cardOf">;
-  readonly memory: Pick<AgentMemory, "areas" | "memorize">;
+  readonly memory: Pick<AgentMemory, "areas" | "memorize" | "rememberOwnOutcome">;
   /** Scores a member that fetched items of a need of this bot (its own relation record). */
   readonly helped?: (partner: string, why: string) => void;
   /** What a member fetched for a need of this bot pays its requests to that member. */
@@ -90,9 +91,20 @@ export class NeedPart {
     if (this.endings.size > ENDINGS_KEPT) this.endings.delete(this.endings.keys().next().value!);
     if (!sameOwner(need.poster, this.deps.self)) return;
     this.notes.noteCovered(need, why);
+    if (why === "stalled") this.deps.memory.rememberOwnOutcome(stalledText(need));
+    if (why !== "delivered" && need.unsure !== undefined) this.tellUncounted(need.taker!, need.unsure.at, need.unsure.items);
     if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
     this.deps.helped?.(need.taker, helpedText(need));
     this.deps.paid?.(need.taker, cameSoFar(need).map(({ item }) => item));
+  }
+
+  /** A journal line of a need of this bot: a deposit nobody counted, known only after the need ended, is told to it here. */
+  journalled({ event, by, spot, items }: NeedJournalEvent): void {
+    if (event === "need_uncounted") this.tellUncounted(by!, spot!, items!);
+  }
+
+  private tellUncounted(taker: string, at: Position, items: readonly ItemCount[]): void {
+    this.deps.memory.rememberOwnOutcome(`${quoted([taker])} may have put ${describeItemList(items)} in your chest at ${at.x} ${at.y} ${at.z}: that deposit was not counted, so nobody has seen whether they are there.`);
   }
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */
@@ -170,7 +182,13 @@ const ENDED: Readonly<Record<NeedEnd, (poster: string) => string>> = {
   declined: (poster) => `the ask of ${poster} is over`,
   failed: (poster) => `the ask of ${poster} was given up`,
   cancelled: (poster) => `${poster} stopped asking for it`,
+  stalled: (poster) => `the ask of ${poster} is over: you took no step of it for ${HELD_IDLE_MS / MINUTE_MS} min after you had the goods for it; what you still carry stays yours`,
 };
+
+/** What the poster reads of a need whose helper held the goods and never handed them over. */
+function stalledText(need: Need): string {
+  return `${quoted([need.taker!])} took no step for ${HELD_IDLE_MS / MINUTE_MS} min to hand you what they held for you: that ask is over, ${describeItemList(stillOwed(need))} still missing. Get them yourself or ask again.`;
+}
 
 /** At an errand's turn: when its need is over, ends it with why, before any model call. Whether it did. */
 export function errandOver(village: { endedWhy(id: string): NeedEnd | null } | null, help: HelpHost | undefined, work: Work, finish: Finish): boolean {
