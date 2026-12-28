@@ -690,6 +690,8 @@ export class FakeRuntime implements BotRuntime {
 
   /** Protected areas, oldest first; a test may seed them to stand for an earlier run. Own areas are owned by "self". */
   areas: ProtectedArea[] = [];
+  /** The storing bot's name, as the real store passes it to the plot rule (`setup.ts`): its own boxes block no told plot. */
+  botName = "self";
   /** Every `protectPlot` call, refused or not, oldest first: what the brain asked for. */
   plotRequests: PlotRequest[] = [];
   private nextRegionId = 1;
@@ -716,11 +718,11 @@ export class FakeRuntime implements BotRuntime {
    */
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
     this.submitted.push({ tool: "protect_region", input: { ...request } });
-    const owner = request.owner ?? "self";
+    const owner = request.owner ?? this.botName;
     const refused = villageOwnNameRefusal(request, owner);
     if (refused !== undefined) return refused;
     const dimension = bareDimension(this.snapshot.dimension);
-    const { answer, areas } = boxAnswer(this.areas, request, owner, dimension, this.nextRegionId, "self");
+    const { answer, areas } = boxAnswer(this.areas, request, owner, dimension, this.nextRegionId, this.botName);
     this.areas = [...areas];
     if (answer.status === "succeeded" && answer.created !== false) this.nextRegionId += 1;
     return answer;
@@ -736,7 +738,7 @@ export class FakeRuntime implements BotRuntime {
       this.refusePlot = null;
       return { status: "failed", error: refusalText(code, request.kind) };
     }
-    const { answer, areas } = plotAnswer(this.areas, request, request.owner ?? "self", bareDimension(this.snapshot.dimension), this.nextRegionId, "self");
+    const { answer, areas } = plotAnswer(this.areas, request, request.owner ?? this.botName, bareDimension(this.snapshot.dimension), this.nextRegionId, this.botName);
     this.areas = [...areas];
     if (answer.status === "succeeded" && answer.created === true) this.nextRegionId += 1;
     return answer;

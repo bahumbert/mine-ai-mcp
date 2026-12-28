@@ -80,6 +80,7 @@ interface Spec {
 /** One bot: a controller over its own fake runtime, the memory it keeps beside, and what it wrote. */
 export function villager(world: World, name: string, spec: Spec = {}) {
   const runtime = new FakeRuntime();
+  runtime.botName = name;
   runtime.snapshot = { ...runtime.snapshot, players: world.names.filter((other) => other !== name).map((username) => ({ username, position: { x: 3, y: 64, z: 3 } })) };
   const door = spec.door ?? spec.home?.door;
   if (door !== undefined) runtime.seedLand({ home: door, owner: name });
