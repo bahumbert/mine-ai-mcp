@@ -1,7 +1,6 @@
 // Tests of the drop_item, craft_item and give skills, and of the chest deposit a drop makes.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
 import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { neededItems } from "../inventory-room.ts";
@@ -9,13 +8,11 @@ import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, KnownContainer } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
+import { nextDropFinishes, OWN_CHEST } from "./drop-fixtures.test.ts";
 import { makeRoom } from "./drop-items.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools } from "./skill-fixtures.test.ts";
 
 const NO_ROOM_CRAFT = "[CRAFT_EXECUTION_FAILED] Mineflayer stopped while executing the selected recipe batch: This crafting execution needs inventory room to store 1 stone_shovel before the next recipe application.";
-
-/** A chest the runtime remembers as the bot's own (`observed_containers`), 6 blocks from the spawn point. */
-const OWN_CHEST = { x: 6, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 3 };
 
 /** A drop of 64 cobblestone against a runtime whose bot remembers `containers`, in `dimension`; the tools it then submitted. */
 async function dropWithChests(containers: FakeRuntime["containers"], dimension = "minecraft:overworld"): Promise<{ readonly runtime: FakeRuntime; readonly tools: string[] }> {
@@ -548,13 +545,6 @@ test("a failed deposit of the new kinds buries everything, as today's burial doe
   assert.equal(result.status === "done" ? result.detail : result.status, "buried 64 cobblestone, 12 dirt; the inventory has room again: 34 of 36 slots free");
 });
 
-/** The next drop after an interrupted one runs and finishes: a new signal, the same bot. */
-async function nextDropFinishes(runtime: FakeRuntime): Promise<void> {
-  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
-  const next = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla" });
-  assert.equal(next.status, "done", JSON.stringify(next));
-}
-
 // Plan 2026-12-20-goal-met-reads-done Task 6c: a deposit or a drop that answered is the step's result, whatever set the agent
 // aside after it; an abort before the answer stays stopped.
 test("an abort after the deposit answered reads the store text and buries nothing; the next drop runs", async () => {
@@ -588,85 +578,6 @@ test("a partial deposit answered before a stop reads part done and names only th
     assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"], row.name);
     await nextDropFinishes(runtime);
   }
-});
-
-const CLOSED_WINDOW = useContainerOutcomes.windowClosedOnDeposit("16 cobblestone", true);
-
-test("after a deposit answered in part (a closed window, a full chest) only what is still owed of the asked count is buried", async () => {
-  const rows = [
-    { name: "all of it went in before the window closed", error: CLOSED_WINDOW, left: 48, buried: [], detail: `stored 16 cobblestone in your chest at x=6 y=64 z=0; the chest at x=6 y=64 z=0: ${CLOSED_WINDOW}; the inventory has room again: 35 of 36 slots free` },
-    { name: "a part went in", error: "cut", left: 58, buried: [{ item_name: "cobblestone", count: 10 }], detail: "part of the deposit reached your chest at x=6 y=64 z=0 (cut); buried 10 cobblestone; the inventory has room again: 35 of 36 slots free" },
-  ] as const;
-  for (const row of rows) {
-    const runtime = new FakeRuntime();
-    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
-    runtime.containers = [OWN_CHEST];
-    runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 10 }] });
-    runtime.failNext.use_container = { status: "partial", error: row.error, effect: () => void (runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: row.left }] }) };
-
-    const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone", count: 16 }] }), { ...contextFor(runtime), self: "Ayla" });
-
-    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "drop_item").flatMap((call) => call.input.items), row.buried, row.name);
-    assert.equal(result.status === "done" ? result.detail : result.status, row.detail, row.name);
-  }
-});
-
-const UNCONFIRMED = useContainerOutcomes.countUnknown(true, "deposit");
-const CUT_BODY = "Cancelled: the survival reflex took the body.";
-const IN_CHEST = "stored 16 cobblestone in your chest at x=6 y=64 z=0";
-
-/** A deposit of 16 of 64 cobblestone that ends `status`, `left` then carried: the whole result, and the drops sent. */
-const CUT_DEPOSITS = [
-  { name: "cut with all of it in", status: "cancelled" as const, error: CUT_BODY, left: 48, ended: "done", detail: `${IN_CHEST}; the inventory has room again: 35 of 36 slots free` },
-  { name: "unconfirmed with all of it in", status: "failed" as const, error: UNCONFIRMED, left: 48, ended: "done", detail: `${IN_CHEST}; the inventory has room again: 35 of 36 slots free` },
-  { name: "cut with a part in", status: "cancelled" as const, error: CUT_BODY, left: 58, ended: "failed", detail: `${CUT_BODY} (the body was taken: a reflex or an event cut it short; send drop_item for the 10 cobblestone still to give up when it is over); stored 6 cobblestone in your chest at x=6 y=64 z=0` },
-  { name: "cut before any of it went in", status: "cancelled" as const, error: CUT_BODY, left: 64, ended: "failed", detail: `${CUT_BODY} (the body was taken: a reflex or an event cut it short; send drop_item for the 16 cobblestone still to give up when it is over)` },
-  { name: "unconfirmed with the bag not resent", status: "failed" as const, error: UNCONFIRMED, left: 64, ended: "failed", detail: `how much of the 16 cobblestone went into your chest at x=6 y=64 z=0 is not known (${UNCONFIRMED}); nothing was buried: check what you carry, then send drop_item for what you still mean to give up` },
-];
-
-/** A bot with 64 cobblestone and its own chest, whose next burial buries 16. */
-function carryingCobblestone(): FakeRuntime {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
-  runtime.containers = [OWN_CHEST];
-  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 16 }] });
-  return runtime;
-}
-
-const dropCobblestone = (runtime: FakeRuntime, ...counts: readonly number[]) =>
-  runStep(stepSchema.parse({ skill: "drop_item", items: counts.map((count) => ({ item: "cobblestone", count })) }), { ...contextFor(runtime), self: "Ayla" });
-
-/** What each burial sent. */
-const buriedBy = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "drop_item").flatMap((call) => call.input.items);
-
-test("a deposit that was cut or could not be confirmed buries no count that may be in the chest, and says what is there; the next drop runs", async () => {
-  for (const row of CUT_DEPOSITS) {
-    const runtime = carryingCobblestone();
-    runtime.failNext.use_container = { status: row.status, error: row.error, effect: () => void (runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: row.left }] }) };
-
-    const result = await dropCobblestone(runtime, 16);
-
-    assert.deepEqual([result.status, result.status === "stopped" ? "" : result.detail, buriedBy(runtime)], [row.ended, row.detail, []], row.name);
-    await nextDropFinishes(runtime);
-  }
-});
-
-test("two entries of one item are one count: what a deposit in part still owes of both together is buried", async () => {
-  const runtime = carryingCobblestone();
-  runtime.failNext.use_container = { status: "partial", error: "cut", effect: () => void (runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 48 }] }) };
-
-  await dropCobblestone(runtime, 16, 16);
-
-  assert.deepEqual(buriedBy(runtime), [{ item_name: "cobblestone", count: 16 }]);
-});
-
-test("two entries naming both of a kept tool still keep one of them", async () => {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "stone_pickaxe", count: 2, families: ["pickaxe"] }] };
-
-  await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "stone_pickaxe", count: 1 }, { item: "stone_pickaxe", count: 1 }] }), contextFor(runtime));
-
-  assert.deepEqual(buriedBy(runtime), [{ item_name: "stone_pickaxe", count: 1 }]);
 });
 
 test("an abort after the burial answered reads the deposit and the burial; an abort before either answer stays stopped; the next drop runs", async () => {
