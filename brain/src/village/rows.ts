@@ -20,7 +20,7 @@ export class VillageRows {
   private applying: Promise<unknown> = Promise.resolve();
 
   /** `changed`: the warehouse note changed, so the members are told again (they pass it on). */
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "journal" | "log">, private readonly changed: () => void = () => {}) {}
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "otherAgents" | "journal" | "log">, private readonly changed: () => void = () => {}) {}
 
   /** Forgets what was written, so the next cards are applied again (a dropped move changes what a card gives). */
   forget(): void {
@@ -178,17 +178,20 @@ export class VillageRows {
 
   /**
    * With no warehouse noted: a standing one of this bot's own is noted again; else a village warehouse row of `dimension`
-   * that no card wrote gives the note its door from the row's centre. A row tells no `ready`: with its builder off the
-   * board no card will, so it is taken as standing, or no member could use it nor build another.
+   * that no card wrote gives the note its door from the row's centre. A row tells no `ready`: with its builder in no list
+   * of the bots playing no card will (one listed may only not have joined yet), so it is taken as standing, or no member
+   * could use it nor build another.
    */
   private noteWarehouseRow(dimension: string): void {
-    const { board, memory, self } = this.deps;
+    const { memory, self, otherAgents } = this.deps;
     const noted = memory.villagePlaces;
     // One read from a row (no facing) and not ready is read again: its builder may have left since.
     if (noted !== null && (noted.facing !== undefined || noted.ready === true)) return;
     // A row whose release was refused is not noted again once its end was told.
     const found = ownStandingWarehouse(self, memory, dimension) ?? memory.areas.flatMap((row) => (sameDimension(row, dimension) ? warehouseNoteOfRow(row) ?? [] : [])).find((note) => !hasEnded(memory.villageWarehouseEnded, note));
-    if (found !== undefined) this.keep(board.isLocal(found.builder) ? found : { ...found, ready: true }, null);
+    if (found === undefined) return;
+    const isPlaying = sameOwner(found.builder, self) || otherAgents().some((other) => sameOwner(other, found.builder));
+    this.keep(isPlaying ? found : { ...found, ready: true }, null);
   }
 
   /**

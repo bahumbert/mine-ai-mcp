@@ -104,6 +104,45 @@ test("a builder's own word clears the end at its door though an older warehouse 
   assert.deepEqual(mo.memory.villageWarehouseEnded, [], "Theo builds there: the end is over");
 });
 
+// The same door, begun again: what was said of the first one says nothing of the second (look at the warehouse, finding 1).
+for (const read of ["that read the release", "that missed it"] as const) {
+  test(`a warehouse built anew on the same door is unfinished to a member ${read}, whatever a busy one still tells`, async () => {
+    const { world, ayla, theo, mo } = await threeWithAylas();
+    ayla.controller.warehouse.released(AYLAS);
+    if (read === "that read the release") await status(theo);
+    world.wall += 60_000;
+    ayla.controller.warehouse.reserved(toldOf("Ayla", AYLAS, { ready: false }), DIM);
+    await status(theo);
+    await status(theo, ayla);
+    assert.ok(world.board.cardOf("Theo", "Mo")?.warehouse?.ready, "the scene: Mo's card still tells the first one, ready");
+    assert.deepEqual([noted(theo)?.ready, noted(ayla)?.ready], [false, false]);
+    assert.equal(usableWarehouse(theo.controller.warehouse, theo.memory.areas, DIM), null, "no one is offered to store before it");
+    // The next action from there: finished, it is ready for the member, and Mo's stale card changes nothing.
+    ayla.controller.warehouse.built(AYLAS);
+    await status(theo, mo);
+    assert.deepEqual([noted(theo)?.ready, noted(mo)?.ready, noted(mo)?.begun], [true, true, noted(ayla)?.begun]);
+  });
+}
+
+test("a member's word that its own unfinished warehouse is ready is not taken", async () => {
+  const { board, memory, read } = reader([HERE], { ...toldOf("Dirk", HERE, { ready: false, begun: 1 }), source: "built", dimension: DIM });
+  board.join("Bo", {});
+  board.tell("Bo", "Dirk", cardOf("Bo", { warehouse: toldOf("Dirk", HERE, { begun: 1 }) }));
+  await read("Bo");
+  assert.equal(memory.villagePlaces?.ready, false);
+});
+
+test("a row's warehouse is not taken as standing while its builder is listed, though not yet on the board", async () => {
+  const { memory, read, areas, others } = reader([HERE]);
+  areas.push(plotRow(300, "warehouse", HERE, "Tom", { village: true }));
+  others.push("Tom");
+  await read();
+  assert.deepEqual([memory.villagePlaces?.builder, memory.villagePlaces?.ready], ["Tom", false]);
+  others.length = 0;
+  await read();
+  assert.equal(memory.villagePlaces?.ready, true, "removed: no card of it will come");
+});
+
 /** A member's home beside each door: the land a warehouse there touches. */
 const landBeside = (...doors: readonly { x: number; y: number; z: number }[]) => doors.map((door, index) => plotRow(201 + index, "home", { ...door, z: -17 }, "Mo", { village: true }));
 
@@ -113,9 +152,11 @@ function reader(doors: readonly { x: number; y: number; z: number }[], villagePl
   runtime.areas.push(...areas);
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
   const memory = { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: [], villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => undefined };
-  const rows = new VillageRows({ self: "Dirk", board, runtime, memory, journal: () => undefined, log: () => undefined });
+  /** The other bots listed in the game, whether on the board or not. */
+  const others: string[] = [];
+  const rows = new VillageRows({ self: "Dirk", board, runtime, memory, otherAgents: () => others, journal: () => undefined, log: () => undefined });
   const read = (...owners: string[]) => rows.writeCards(DIM, () => ({ owners, moveTo: null }));
-  return { board, memory, read, areas };
+  return { board, memory, read, areas, others };
 }
 
 const HERE = { x: 20, y: 64, z: 0 };
@@ -190,8 +231,9 @@ for (const order of [["Ann", "Tom"], ["Tom", "Ann"]]) {
 }
 
 // A row says nothing of `ready`: with its builder removed no card ever will, and it stands all the same.
-test("a superseded warehouse whose builder is off the board is noted as standing once the older one ends", async () => {
-  const { board, memory, read } = reader([HERE, OTHERS]);
+test("a superseded warehouse whose builder was removed is noted as standing once the older one ends", async () => {
+  const { board, memory, read, others } = reader([HERE, OTHERS]);
+  others.push("Ann", "Tom");
   for (const [teller, door, begun] of [["Ann", HERE, 1], ["Tom", OTHERS, 2]] as const) {
     board.join(teller, {});
     board.tell(teller, "Dirk", cardOf(teller, { warehouse: toldOf(teller, door, { begun }) }));
@@ -199,8 +241,9 @@ test("a superseded warehouse whose builder is off the board is noted as standing
   await read("Ann", "Tom");
   board.tell("Ann", "Dirk", cardOf("Ann", { warehouseEnded: [{ ended: HERE, builder: "Ann" }] }));
   await read("Ann");
-  assert.deepEqual([memory.villagePlaces?.builder, memory.villagePlaces?.ready], ["Tom", false], "its builder is on the board: its own word will say");
+  assert.deepEqual([memory.villagePlaces?.builder, memory.villagePlaces?.ready], ["Tom", false], "its builder is listed: its own word will say");
   board.leave("Tom");
+  others.splice(others.indexOf("Tom"), 1);
   await read("Ann");
   assert.deepEqual([memory.villagePlaces?.builder, memory.villagePlaces?.ready], ["Tom", true]);
 });

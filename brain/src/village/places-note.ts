@@ -203,9 +203,17 @@ export function warehouseNoteOfRow(area: ProtectedArea): WarehouseNote | null {
   return { builder: area.owner, door: area.plot.centre, min: area.min, max: area.max, ready: false, source: "relayed", ...(area.dimension !== undefined && { dimension: area.dimension }) };
 }
 
-/** Whether two words tell one warehouse: the same door and the same builder. */
-export function isSameWarehouse(a: Pick<WarehouseNote, "door" | "builder">, b: Pick<WarehouseNote, "door" | "builder">): boolean {
+/** What a warehouse is named by: its builder, its door and when it was begun (absent: not known, so any). */
+export type WarehouseName = Pick<WarehouseNote, "door" | "builder" | "begun">;
+
+/** Whether two words tell of one builder's door: the warehouse there now, or an earlier one. */
+function isSamePlace(a: WarehouseName, b: WarehouseName): boolean {
   return sameCentre(a.door, b.door) && sameOwner(a.builder, b.builder);
+}
+
+/** Whether two words tell one warehouse: the same door and builder, and begun at one time where both say when. */
+export function isSameWarehouse(a: WarehouseName, b: WarehouseName): boolean {
+  return isSamePlace(a, b) && (a.begun === undefined || b.begun === undefined || a.begun === b.begun);
 }
 
 /**
@@ -213,10 +221,11 @@ export function isSameWarehouse(a: Pick<WarehouseNote, "door" | "builder">, b: P
  * keeps one), so members that read the same two in either order keep the same one. Another builder's: the ready one; of two
  * ready (two villages that meet) the older; of two unfinished the one begun later, as the village began it once the older
  * was given up; with nothing to tell them apart the one noted stays. The same builder's other door: its own newest word,
- * never a relayed one over its own. One warehouse told again is always taken.
+ * never a relayed one over its own. At one door, its own word is always taken, and a member's unless it tells of one
+ * begun before the one noted.
  */
 export function takesPlaceOf(incoming: WarehouseNote, current: WarehouseNote): boolean {
-  if (isSameWarehouse(incoming, current)) return true;
+  if (isSamePlace(incoming, current)) return incoming.source !== "relayed" || (incoming.begun ?? Infinity) >= (current.begun ?? 0);
   const overRelayed = incoming.source !== "relayed" || current.source === "relayed";
   if (incoming.dimension !== undefined && current.dimension !== undefined && !sameDimension(incoming.dimension, current.dimension)) return overRelayed;
   const [begun, since] = [incoming.begun ?? 0, current.begun ?? 0];
@@ -226,9 +235,9 @@ export function takesPlaceOf(incoming: WarehouseNote, current: WarehouseNote): b
 }
 
 /**
- * The warehouse kept after `incoming` is told ({@link takesPlaceOf}). Of one warehouse the builder's own word (`built` or
- * `told`) is kept over a relayed one, but its stock is apart: the one seen later is kept, whoever says it, so an older word
- * never undoes it. So is `ready: true`, and when its plot was first reserved.
+ * The warehouse kept after `incoming` is told ({@link takesPlaceOf}); another one, even at the same door, replaces the
+ * note whole. Of one warehouse the builder's own word (`built` or `told`) is kept over a relayed one, but its stock is
+ * apart: the one seen later is kept, whoever says it, so an older word never undoes it.
  */
 export function mergeWarehouse(current: WarehouseNote | null, incoming: WarehouseNote): WarehouseNote {
   if (current === null) return incoming;
@@ -236,8 +245,10 @@ export function mergeWarehouse(current: WarehouseNote | null, incoming: Warehous
   if (!isSameWarehouse(current, incoming)) return incoming;
   const kept = current.source !== "relayed" && incoming.source === "relayed" ? current : incoming;
   const { stock, stockAt } = (incoming.stockAt ?? 0) > (current.stockAt ?? 0) ? incoming : current;
-  // A warehouse once ready stays so, whoever said it: the builder gone for good has only an unfinished one dropped.
-  const ready = current.ready === true || incoming.ready === true ? true : kept.ready;
+  // A warehouse once ready stays so, whoever said it: the builder gone for good has only an unfinished one dropped. But
+  // "ready" counts only when said of the one begun then, and no other's word makes this bot's own ready.
+  const other = kept === current ? incoming : current;
+  const ready = other.ready === true && other.begun === kept.begun && kept.source !== "built" ? true : kept.ready;
   const begun = kept.begun ?? current.begun ?? incoming.begun;
   if (stock === kept.stock && stockAt === kept.stockAt && ready === kept.ready && begun === kept.begun) return kept;
   return { ...kept, ...(ready !== undefined && { ready }), ...(stock !== undefined && { stock }), ...(stockAt !== undefined && { stockAt }), ...(begun !== undefined && { begun }) };

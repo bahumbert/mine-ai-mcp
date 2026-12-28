@@ -19,7 +19,7 @@ function memoryOver(areas: ProtectedArea[], villagePlaces: WarehouseNote | null 
 }
 
 function rowsOver(areas: ProtectedArea[], runtime: FakeRuntime, board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }), memory = memoryOver(areas)): VillageRows {
-  return new VillageRows({ self: "Dirk", board, runtime, memory, journal: () => undefined, log: () => undefined });
+  return new VillageRows({ self: "Dirk", board, runtime, memory, otherAgents: () => [], journal: () => undefined, log: () => undefined });
 }
 
 /** A warehouse of `builder` at `door`, as a card tells it. */
@@ -191,7 +191,7 @@ for (const row of PAIRS) {
         board.tell(owner, self, cardOf(owner, { warehouse: told(owner) }));
       }
       const memory = memoryOver(areas, self === "Dirk" ? null : { ...told(self), source: "built" });
-      const rows = new VillageRows({ self, board, runtime, memory, journal: () => undefined, log: () => undefined });
+      const rows = new VillageRows({ self, board, runtime, memory, otherAgents: () => [...owners], journal: () => undefined, log: () => undefined });
       for (let status = 0; status < 2; status++) await rows.writeCards(DIM, () => ({ owners: [...owners], moveTo: null }));
       assert.equal(memory.villagePlaces?.builder, row.stands);
       // An unfinished one left behind has no row: it would be noted again, and for good, once the standing one ended. A
