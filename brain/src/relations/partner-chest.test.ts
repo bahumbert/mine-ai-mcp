@@ -83,7 +83,7 @@ test("a put grant that cannot be written or taken back never keeps the deposit f
     if (fault === "refused grant") finn.runtime.chestAccessRefusal = "items: each item is named once";
     const end = await run().then((done) => done.outcome, () => "threw");
     assert.deepEqual(finn.runtime.chestAccesses.map((access) => access.operation), ["grant", "revoke"], fault);
-    // Ayla's chest is hers: with no grant written it refuses the put that is sent all the same.
+    // Ayla's chest is claimed as hers: with no grant written it refuses the put that is sent all the same.
     if (fault !== "deposit") assert.equal(end, fault === "revoke" ? "done" : "failed", fault);
     assert.equal(finn.calls("use_container").filter((call) => call.operation === "deposit").length, 1, fault);
     const why = fault === "grant" ? "the bot database is locked" : fault === "refused grant" ? "items: each item is named once" : undefined;
