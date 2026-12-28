@@ -99,6 +99,15 @@ test("over a line column: a stranger's claim and a member's row with no village 
   }
 });
 
+test("a member's open house with a door keeps its 9 x 9 plot private, not the whole reach of its sign", () => {
+  // The sign diagonal from the door: its 19 x 19 area reaches the member's plot edge at x 31 (review 2026-12-28 W3).
+  const door = { x: 21, y: 64, z: 0 };
+  const open = { ...claimOf("ana", { x: 13, y: 55, z: -8 }, { x: 31, y: 73, z: 10 }), door };
+  const { houses } = wallSite(contextOf(counting(world()).source, VILLAGE, { claims: [open] }))!;
+  const isHouse = (x: number, z: number) => houses.some(({ min, max }) => x >= min.x && x <= max.x && z >= min.z && z <= max.z);
+  assert.deepEqual([isHouse(25, 4), isHouse(26, 0), isHouse(31, 0)], [true, false, false]);
+});
+
 test("a wall torch on a line column is cleared before a fill, not a gap", async () => {
   const runtime = world();
   runtime.world.set(areaKey(AT.x, 64, AT.z), "wall_torch");

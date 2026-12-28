@@ -5,7 +5,7 @@
  */
 import type { Bot } from "mineflayer";
 import { readSignClaims } from "./claim-provider.js";
-import { sameOwner, type PlotKind } from "./plots.js";
+import { plotBox, sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 import type { Box, PlotBoxes } from "./chest-owner.js";
 import { SIGN_LINE_MAX } from "../actions/place-sign/contract.js";
@@ -240,13 +240,27 @@ export interface WallCell {
   readonly houses: readonly Pick<ProtectedRegion, "min" | "max">[];
 }
 
+/** A sign claim as a wall reads it (`SignClaim`; a claim of the brain has no door rather than a null one). */
+interface ClaimedRoom {
+  readonly kind: "structure" | "area";
+  readonly door?: BlockCorner | null;
+  readonly min: BlockCorner;
+  readonly max: BlockCorner;
+}
+
 /**
- * What a wall cell keeps out of as the bot knows it now: the boxes of others' sign claims in this dimension, a house
- * still open (an `area` claim) as private as a closed one (review 2026-12-28 W3).
+ * The box of a claimed house a wall keeps out of: a closed room's own box; for a house still open (an `area` claim,
+ * review 2026-12-28 W3) the 9 x 9 plot on its door, which every closed room's box holds too, since the area is only a
+ * reach round the sign, up to the edge of the owner's plot (owner 2026-12-23: the rest of a plot is village ground).
  */
+export function claimedHouseBox(claim: ClaimedRoom): Pick<ProtectedRegion, "min" | "max"> {
+  return claim.kind === "area" && claim.door ? plotBox("home", claim.door, true) : claim;
+}
+
+/** What a wall cell keeps out of as the bot knows it now: the houses others' sign claims give in this dimension. */
 export function readWallCell(bot: Bot): WallCell {
   const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
-  return { houses: claims.filter((claim) => !claim.own) };
+  return { houses: claims.filter((claim) => !claim.own).map(claimedHouseBox) };
 }
 
 /**
