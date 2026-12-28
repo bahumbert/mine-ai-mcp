@@ -394,6 +394,35 @@ for (const [name, ticksPerSecond, stopped, detail] of [
   assert.equal(world.bot.blockAt(new Vec3(0, -60, 0))?.name, "cobblestone");
 });
 
+// The server puts a block down with its own command, state and data included: a neighbour's sign that appears mid-run.
+for (const ticksPerSecond of [20, 10]) test(`set places the block by the server's command and waits for it at ${ticksPerSecond} TPS`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const world = createFakeBot({ clock, server: { ticksPerSecond }, cells: { "0,-60,0": "air" } });
+  const commands: string[] = [];
+  world.bot.chat = (command) => {
+    commands.push(command);
+    clock.after(2 * 1_000 / ticksPerSecond, () => world.world.setCell(new Vec3(0, -60, 0), "oak_sign"));
+  };
+  const block = `oak_sign[rotation=8]{front_text:{messages:['"Tom"','"house"','""','""']}}`;
+  const context = setup([{ set: { x: 0, y: -60, z: 0 }, block }], async (action) => answer(action, { status: "succeeded" }));
+  const outcome = await clock.settle(run({ ...context, bot: world.bot }), 20_000);
+  assert.equal(outcome.status, "succeeded", outcome.detail ?? "");
+  assert.deepEqual(commands, [`/setblock 0 -60 0 ${block}`]);
+  assert.equal(world.bot.blockAt(new Vec3(0, -60, 0))?.name, "oak_sign");
+});
+
+test("set fails when the server places nothing, naming the block", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const world = createFakeBot({ clock, cells: { "0,-60,0": "air" } });
+  world.bot.chat = () => {};
+  const context = setup([{ set: { x: 0, y: -60, z: 0 }, block: "oak_sign[rotation=8]" }], async (action) => answer(action, { status: "succeeded" }));
+  const outcome = await clock.settle(run({ ...context, bot: world.bot }), 40_000);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail ?? "", /did not set oak_sign at 0 -60 0/u);
+});
+
 test("remove refuses a cell that is already air, and sends nothing", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
