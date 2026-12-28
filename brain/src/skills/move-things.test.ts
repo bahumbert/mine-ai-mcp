@@ -347,6 +347,27 @@ test("no room at home fails the trip, keeps the haul in the note and says so", a
   assert.deepEqual(held(world.runtime), { cobblestone: 64 });
 });
 
+// Another bot or a player fills the home chest between the trip's read of it and its deposit.
+for (const [what, inside, went] of [["all of it", { dirt: 64 }, 0], ["all but one stack's room", { cobblestone: 40 }, 24]] as const) {
+  test(`a home chest that fills ${what} before the deposit: the trip fails, the note keeps what did not go in, and the next one stores it`, async () => {
+    const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST, {}, 1)];
+    const world = trip({ chests });
+    beforeChest(world, "deposit", () => { for (const [item, count] of Object.entries(inside)) chests[1]!.holds.set(item, count); });
+    const result = await run(world);
+    const rest = 64 - went;
+    assert.equal(result.status, "failed", detailOf(result));
+    assert.match(detailOf(result), /move_things again/u);
+    assert.deepEqual(world.note()?.carried, [{ item: "cobblestone", count: rest }]);
+    assert.deepEqual(held(world.runtime), { cobblestone: rest });
+    assert.deepEqual(world.journaled.map(({ detail }) => detail), went === 0 ? [] : [`carried ${went} cobblestone from your old house to your home`]);
+    chests[1]!.holds.clear();
+    const next = trip({ chests, note: world.note(), inventory: world.runtime.snapshot.inventory });
+    const after = await run(next);
+    assert.equal(after.status, "done", detailOf(after));
+    assert.deepEqual([chests[1]!.holds.get("cobblestone"), held(next.runtime), next.note()?.carried], [rest, {}, []]);
+  });
+}
+
 test("a stop after a withdraw keeps the haul, and the next trip stores the smaller of the note and the inventory", async () => {
   const controller = new AbortController();
   const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST)];
