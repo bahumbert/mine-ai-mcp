@@ -481,7 +481,7 @@ export class VillageBoard {
     this.lapse(now);
     const need = this.needs.get(id);
     if (need === undefined || need.taker === null) return;
-    this.needs.set(id, { ...reachStep(need, carried, holding, now), handing });
+    this.needs.set(id, { ...reachStep(need, carried, holding, now), steppedAt: now, handing });
   }
 
   /**

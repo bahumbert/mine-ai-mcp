@@ -1120,6 +1120,23 @@ test("a helper that holds the goods ends the need stalled 30 minutes after its l
   assert.deepEqual(finn.ended, [{ id: "need-1", why: "stalled" }]);
 });
 
+test("the asker's receipt of a part is no errand step of the helper: the 30 minutes run on from the helper's last one", async () => {
+  const { b, clock } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"] }));
+  b.whispered("need-1", ["Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.progressNeed("need-1", 64, true);
+  await clock.advance(20 * minute);
+  b.givenNeed("need-1", "poster", "spruce_log", 1);
+  await clock.advance(10 * minute + 1);
+  assert.deepEqual(finn.ended, [], "no step has read the board yet");
+  assert.equal(b.needOf("need-1"), null);
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "stalled" }]);
+});
+
 for (const { given, undone } of [{ given: 0, undone: true }, { given: 1, undone: false }]) {
   test(`a need ended stalled with ${given} of 4 given ${undone ? "holds back" : "does not hold back"} the next offer`, async () => {
     const { b, clock } = needBoard();

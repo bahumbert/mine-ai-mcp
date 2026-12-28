@@ -49,7 +49,7 @@ export interface Need extends NeedDraft {
   readonly received: readonly ItemCount[];
   readonly holding: boolean;
   readonly heldSince: number | null;
-  /** When the errand last stepped; a holding need's bound counts from it ({@link clockEnd}). */
+  /** When the taker's errand last stepped (the poster's receipt is no step of it); a holding need's bound counts from it ({@link clockEnd}). */
   readonly steppedAt?: number;
   /** The item a hand-over of the taker's errand is giving right now (`errand.ts`); absent between gives. */
   readonly handing?: string;
@@ -74,8 +74,9 @@ export interface Need extends NeedDraft {
 /** A helper not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
 const HELPER_AWAY_MS = 2 * 60_000;
 
-/** A helper that holds the goods is waited for this long after its last errand step: past a night in a shelter (20 min at
- *  10 tps) and an ordinary order of a player, so that a need cannot live for ever (spec D4). */
+/** A helper that holds the goods is waited for this long after its own last errand step, whatever the poster receives:
+ *  past a night in a shelter (20 min at 10 tps) and an ordinary order of a player, so that a need cannot live for ever
+ *  (spec D4). */
 export const HELD_IDLE_MS = 30 * 60_000;
 
 /**
@@ -170,7 +171,7 @@ export function reachStep(need: Need, carried: number, holding: boolean, now: nu
     const resumed = next.progressAt + now - Math.max(next.heldSince, next.progressAt);
     next = { ...next, progressAt: resumed, heldSince: null };
   }
-  return { ...next, holding, steppedAt: now };
+  return { ...next, holding };
 }
 
 /** The count of `item` in a list of counts, 0 when it is not there. */
