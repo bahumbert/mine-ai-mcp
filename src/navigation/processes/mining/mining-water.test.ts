@@ -317,11 +317,13 @@ for (const { name, water, beforeWait, afterWait } of [
  * it, a target at 1 65 1 on a support, water on the floor and on two of the target's faces. The placement answers as
  * `placeSolidBlockInto` does (a solid face or a refusal); a plugged source takes the flows with it (the server's decay).
  */
-function floatingSource({ feet, wet, source = 66, refused }: { feet: Vec3; wet: boolean; source?: number; refused?: () => boolean }) {
+function floatingSource({ feet, wet, source = 66, refused, rate = 20, drainsLater = false }:
+  { feet: Vec3; wet: boolean; source?: number; refused?: () => boolean; rate?: number; drainsLater?: boolean }) {
   const falling = Array.from({ length: source - 64 }, (_, up) => `0,${64 + up},0`);
   const flows = [...falling, "1,64,0", "2,64,0", "1,65,0", "0,65,1", "1,66,0", "0,66,1"];
   const scene = createFakeBot({
     clock: createFakeClock({ mode: "mocked" }),
+    server: { ticksPerSecond: rate },
     cells: { "1,64,1": "stone", "1,65,1": "oak_log", [`0,${source},0`]: "water",
       ...Object.fromEntries(flows.map((key) => [key, { name: "water", properties: { level: 1 } }])) },
   });
@@ -331,6 +333,13 @@ function floatingSource({ feet, wet, source = 66, refused }: { feet: Vec3; wet: 
   bot.physicsEnabled = false;
   const tried: string[] = [];
   const placed: string[] = [];
+  const drain = () => {
+    for (const key of flows) {
+      const flow = new Vec3(...(key.split(",").map(Number) as [number, number, number]));
+      if (bot.blockAt(flow)?.name === "water") world.setCell(flow, "air");
+    }
+    Reflect.set(bot.entity, "isInWater", false);
+  };
   const place: PlaceIntoCell = async (_bot, position) => {
     const cell = new Vec3(position.x, position.y, position.z);
     tried.push(cellKey(cell));
@@ -338,16 +347,12 @@ function floatingSource({ feet, wet, source = 66, refused }: { feet: Vec3; wet: 
     if (!findPlacementSupport(bot, cell)) return { kind: "failed", error: "Nothing solid beside the cell to place against." };
     placed.push(cellKey(cell));
     world.setCell(cell, "cobblestone");
-    if (cellKey(cell) === `0,${source},0`) {
-      for (const key of flows) {
-        const flow = new Vec3(...(key.split(",").map(Number) as [number, number, number]));
-        if (bot.blockAt(flow)?.name === "water") world.setCell(flow, "air");
-      }
-      Reflect.set(bot.entity, "isInWater", false);
-    }
+    if (cellKey(cell) === `0,${source},0` && !drainsLater) drain();
     return { kind: "placed", block: bot.blockAt(cell)! };
   };
-  return { ...scene, tried, placed, clear: (signal?: AbortSignal) => clearMiningWater(bot, new Vec3(1, 65, 1), place, null, signal) };
+  const clear = (signal?: AbortSignal, blocks?: number) =>
+    clearMiningWater(bot, new Vec3(1, 65, 1), place, null, signal, blocks === undefined ? undefined : () => blocks);
+  return { ...scene, tried, placed, drain, clear };
 }
 
 const COLUMN_FACES = ["1,65,0", "0,65,1"];
@@ -367,18 +372,52 @@ for (const { name, feet, first } of [
   assert.equal(waterStancesHeld(scene.bot), 0);
 });
 
-test("a dry stance beside a floating source plugs the target's faces only", async () => {
-  const scene = floatingSource({ feet: new Vec3(3, 65, 0), wet: false });
+// Where no support is spent: only the target's faces are filled, and `answer` is what the dig is told.
+for (const { name, feet, wet, source, blocks, tried, answer } of [
+  { name: "a dry stance beside a floating source plugs the target's faces only", feet: new Vec3(3, 65, 0), wet: false, tried: ["0,66,0"], answer: null },
+  { name: "a source three supports from any solid face gets none", feet: new Vec3(2, 64, 0), wet: true, source: 67, tried: ["0,67,0"], answer: STILL_IN_WATER },
+  { name: "a source past the arm's reach gets no support and no click", feet: new Vec3(5, 64, 0), wet: true, tried: [], answer: STILL_IN_WATER },
+  { name: "too few blocks for the supports and the source: no support is spent", feet: new Vec3(2, 64, 0), wet: true, blocks: 2, tried: ["0,66,0"], answer: STILL_IN_WATER },
+]) test(name, async () => {
+  const scene = floatingSource({ feet, wet, ...(source && { source }) });
   using _timers = scene.clock.install();
-  assert.equal(await scene.clock.settle(scene.clear(), 2_100), null);
-  assert.deepEqual(scene.placed.toSorted(), COLUMN_FACES.toSorted());
+  assert.equal(await scene.clock.settle(scene.clear(undefined, blocks), 2_100), answer);
+  assert.deepEqual(scene.tried.toSorted(), [...tried, ...COLUMN_FACES].toSorted());
 });
 
-test("a source further than two supports from any solid face gets none", async () => {
-  const scene = floatingSource({ feet: new Vec3(2, 64, 0), wet: true, source: 68 });
+test("blocks enough for two supports and the source spend them", async () => {
+  const scene = floatingSource({ feet: new Vec3(2, 64, 0), wet: true });
   using _timers = scene.clock.install();
-  assert.equal(await scene.clock.settle(scene.clear(), 2_100), STILL_IN_WATER);
-  assert.deepEqual(scene.tried.toSorted(), ["0,68,0", ...COLUMN_FACES].toSorted());
+  assert.equal(await scene.clock.settle(scene.clear(undefined, 3), 2_100), null);
+  assert.equal(scene.placed.length, 3);
+});
+
+test("no support goes past the arm's reach: a source in reach is supported from its near side", async () => {
+  const scene = floatingSource({ feet: new Vec3(-4, 64, 0), wet: true });
+  using _timers = scene.clock.install();
+  assert.equal(await scene.clock.settle(scene.clear(), 2_100), null);
+  assert.deepEqual([scene.placed[0], scene.placed.length, scene.placed[2]], ["0,65,1", 3, "0,66,0"]);
+});
+
+// The server's decay comes some ticks after the plug: the drain waits for it, and a stopped server ends the wait.
+for (const { rate, stopped, endMs, answer } of [
+  { rate: 20, stopped: false, endMs: 2_000, answer: null },
+  { rate: 10, stopped: false, endMs: 4_000, answer: null },
+  { rate: 20, stopped: true, endMs: 20_000, answer: STILL_IN_WATER },
+]) test(`a source plugged over its supports is waited out at ${rate} tps (stopped ${stopped})`, async () => {
+  const scene = floatingSource({ feet: new Vec3(2, 64, 0), wet: true, rate, drainsLater: true });
+  using _timers = scene.clock.install();
+  if (stopped) scene.server.stop();
+  let result: string | null | undefined;
+  const clearing = scene.clear().then((given) => (result = given));
+  await scene.clock.advance(endMs - 50);
+  assert.equal(result, undefined, "still waiting for the flow");
+  assert.equal(scene.placed.length, 3, "nothing is plugged over flow that may still decay");
+  if (!stopped) scene.drain();
+  await scene.clock.advance(50);
+  await clearing;
+  assert.equal(result, answer);
+  assert.equal(waterStancesHeld(scene.bot), 0);
 });
 
 test("a refused support ends the chain: no second support, and the faces answer as before", async () => {
@@ -390,14 +429,20 @@ test("a refused support ends the chain: no second support, and the faces answer 
   assert.equal(waterStancesHeld(scene.bot), 0);
 });
 
-test("an abort between two supports places nothing more and leaves no hold", async () => {
+// The next call finishes from what the aborted one left standing, also where the target hides the source (feet 2 64 1).
+for (const after of [1, 2]) test(`an abort after ${after} support(s) places nothing more, and the next call drains the source`, async () => {
   const abort = new AbortController();
-  const scene = floatingSource({ feet: new Vec3(2, 64, 0), wet: true,
-    refused: () => { abort.abort(new Error("reflex took the body")); return false; } });
+  let placements = 0;
+  const scene = floatingSource({ feet: new Vec3(2, 64, 1), wet: true, refused: () => {
+    if (++placements === after) abort.abort(new Error("reflex took the body"));
+    return false;
+  } });
   using _timers = scene.clock.install();
   await assert.rejects(scene.clear(abort.signal), /reflex took the body/);
-  assert.equal(scene.placed.length, 1);
+  assert.equal(scene.placed.length, after);
   assert.equal(waterStancesHeld(scene.bot), 0);
   assert.equal(scene.clock.pendingGlobalTimers(), 0);
+  assert.equal(await scene.clock.settle(scene.clear(), 2_100), null);
+  assert.equal(scene.placed.at(-1), "0,66,0");
 });
 

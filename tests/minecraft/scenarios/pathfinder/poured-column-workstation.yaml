@@ -6,9 +6,9 @@ tags: [regression]
 description: >-
   Measure C2, the workstation not recovered beside Tom's poured column. Floater starts on the column floor and is
   lifted by its source, with a table on a stone support beside the source and a furnace on the floor. Collecting the
-  table must recover its item. The zero-block predecessor was refused before routing, so three cobblestone fund
-  water preparation to expose C2's routing failure. Route scaffolding stays disabled; the block-free start fixture
-  independently proves the navigation failure without carried blocks.
+  table must recover its item. The source hangs with no solid face beside it and the floor is flooded, so the three
+  cobblestone build two supports from the table and plug the source; the flow drains and the table comes out. With no
+  blocks the request is refused before routing. Route scaffolding stays disabled.
 
 world:
   type: flat

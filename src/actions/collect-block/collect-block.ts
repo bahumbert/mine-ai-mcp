@@ -389,8 +389,8 @@ function mineRequest(
     ignoredDropIds: discarded.ignored(),
     route: (options) => navigation.navigate({ ...options, onToolSelected: toolLoss.select }),
     breakInPlace: (options) => navigation.breakBlockInPlace({ ...options, onToolSelected: toolLoss.select }),
-    placeInto: (placementBot, cell, options) =>
-      placeSolidBlockInto(placementBot, cell, live.buildingBlocks()[0] ?? null, options),
+    placeInto: (placementBot, cell, options) => placeSolidBlockInto(placementBot, cell, live.buildingBlocks()[0] ?? null, options),
+    placeableBlocks: () => live.buildingBlocks().reduce((count, item) => count + item.count, 0),
     // Obsidian is the one block the bot can make rather than find: water onto
     // a lava source. The process makes pools targets only when it has nothing
     // to mine and water in the bucket.

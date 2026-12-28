@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { waitForServerTicks } from "../../../world/world-age.js";
 import type { useItemAt } from "../../../world/item-use.js";
-import { HORIZONTAL, sourceFeeding, sourceInSight } from "../../../world/liquid.js";
+import { HORIZONTAL, sourceFeeding, sourceInSight, USE_RAY_REACH } from "../../../world/liquid.js";
 import { findPlacementSupport, type PlaceIntoCell } from "../../../world/placement.js";
 import { isReplaceableForPlacement } from "../../../world/block-classification.js";
 import { cellIntersectsBody } from "../../../utils/index.js";
@@ -27,10 +27,15 @@ export const touching = (cell: Vec3) => [
 /** Blocks spent beside a hanging source so that it can be plugged: a source two cells up from a floor needs two. */
 const MAX_SOURCE_SUPPORTS = 2;
 
-/** Each chain one cell longer, through the replaceable cells outside the body that no shorter chain has reached. */
+/** Whether a click on `cell` is within the arm's reach of the eye: the server drops one further off in silence. */
+function inArmReach(bot: Bot, cell: Vec3): boolean {
+  return bot.entity.position.offset(0, 1.62, 0).distanceTo(cell.offset(0.5, 0.5, 0.5)) <= USE_RAY_REACH;
+}
+
+/** Each chain one cell longer, through the replaceable cells in reach and outside the body that no shorter chain has. */
 function longerChains(bot: Bot, chains: readonly Vec3[][], seen: Set<string>): Vec3[][] {
   return chains.flatMap((chain) => touching(chain[0]!).flatMap((cell) => {
-    if (seen.has(String(cell)) || cellIntersectsBody(cell, bot.entity) ||
+    if (seen.has(String(cell)) || cellIntersectsBody(cell, bot.entity) || !inArmReach(bot, cell) ||
       !isReplaceableForPlacement(bot.blockAt(cell), bot.version)) return [];
     seen.add(String(cell));
     return [[cell, ...chain]];
@@ -40,12 +45,11 @@ function longerChains(bot: Bot, chains: readonly Vec3[][], seen: Set<string>): V
 /**
  * The cells to fill, in order, so that a source with no solid face beside it gets one: a shortest chain of replaceable
  * cells, none in the body, from a solid face to a neighbour of the source. Among chains of one length, one that starts
- * at a face of the target comes first: that cell is plugged anyway. Only from a wet stance, where only a drained source
- * lets the dig start: a dry stance spends none, as plugging the target's faces serves it. Empty too when the source can
- * be placed into as it is, or when no chain within `MAX_SOURCE_SUPPORTS` reaches it.
+ * at a face of the target comes first: that cell is plugged anyway. Empty when the source can be placed into as it is,
+ * or when no chain within `MAX_SOURCE_SUPPORTS` reaches it (plan 2026-12-28-collab-poured-column).
  */
 function sourceSupports(bot: Bot, source: Vec3, targetFaces: readonly Vec3[]): readonly Vec3[] {
-  if (Reflect.get(bot.entity, "isInWater") !== true || findPlacementSupport(bot, source)) return [];
+  if (findPlacementSupport(bot, source)) return [];
   const faces = new Set(targetFaces.map(String));
   const seen = new Set([String(source)]);
   let chains: Vec3[][] = [[source]];
@@ -74,20 +78,24 @@ async function plugSource(
   return (await place(bot, source, { ...(signal && { signal }) })).kind !== "failed";
 }
 
-/** Scoop the source into a carried bucket, else put a block into it; whether it is gone. */
+/**
+ * Scoop the source into a carried bucket, else put a block into it; whether it is gone. Only a scoop needs to see it:
+ * from a wet stance, where only a drained source lets the dig start, a source in reach the target hides is plugged all
+ * the same, and a hanging one gets its supports first. A dry stance spends none: plugging the target's faces serves it.
+ */
 async function removeSource(
   bot: Bot,
   source: Vec3,
   targetFaces: readonly Vec3[],
   place: PlaceIntoCell,
   use: typeof useItemAt | null,
+  blocks: () => number,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
   signal?.throwIfAborted();
-  const supports = sourceSupports(bot, source, targetFaces);
-  // Only a scoop needs to see the source: a hanging one is plugged over its supports from any stance in reach.
+  const fromWater = Reflect.get(bot.entity, "isInWater") === true && inArmReach(bot, source);
   const inSight = sourceInSight(bot, bot.entity.position.offset(0, 1.62, 0), source);
-  if (!inSight && supports.length === 0) return false;
+  if (!inSight && !fromWater) return false;
   const bucket = bot.inventory.items().find((item) => item.name === "bucket");
   if (bucket && use && inSight) {
     const scooped = await use(bot, {
@@ -98,16 +106,22 @@ async function removeSource(
     });
     if (scooped.kind !== "failed") return true;
   }
-  return plugSource(bot, source, supports, place, signal);
+  const supports = fromWater ? sourceSupports(bot, source, targetFaces) : [];
+  // A chain the carried blocks cannot finish, the source included, would only spend them.
+  return plugSource(bot, source, supports.length < blocks() ? supports : [], place, signal);
 }
 
-/** Remove feeding sources first; otherwise isolate the target's local water faces. */
+/**
+ * Remove feeding sources first; otherwise isolate the target's local water faces. `blocks` counts the carried blocks
+ * `place` may spend.
+ */
 export async function clearMiningWater(
   bot: Bot,
   position: BlockPosition,
   place: PlaceIntoCell,
   use: typeof useItemAt | null,
   signal?: AbortSignal,
+  blocks: () => number = () => Number.POSITIVE_INFINITY,
 ): Promise<string | null> {
   const target = new Vec3(position.x, position.y, position.z);
   const read = liveBlockReader(bot);
@@ -133,7 +147,7 @@ export async function clearMiningWater(
     }
     let removedSource = false;
     for (const source of sources.values()) {
-      if (await removeSource(bot, source, wetFaces(), place, use, signal)) removedSource = true;
+      if (await removeSource(bot, source, wetFaces(), place, use, blocks, signal)) removedSource = true;
     }
     // Flow no source feeds (a scooped cast, a receding pool) decays by itself: a plug over it would hide the dig ray (D38).
     const faces = wetFaces();
