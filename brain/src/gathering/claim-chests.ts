@@ -147,7 +147,7 @@ const CLOSED: Readonly<Record<ChestOp, { readonly stopped: (name: string) => str
   },
   put: {
     stopped: (name) => `${name} took back their leave: nothing more is put there; ask_chest asks again`,
-    ended: (name) => `what ${name} let you put in their chests has ended or is not recorded yet: nothing more is put there; send store_items again shortly, or ask_chest again`,
+    ended: (name) => `what ${name} let you put in their chests has ended or is not recorded yet: nothing more is put there; send the same store_items step again shortly, or ask_chest again`,
   },
 };
 

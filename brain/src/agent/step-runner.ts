@@ -42,6 +42,7 @@ import { helpNotice } from "../village/help-notice.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
 import type { VillageController } from "../village/controller.ts";
+import { usableWarehouse } from "../village/warehouse.ts";
 import { chestContext, helpContext, moveContext, wallContext } from "./village-context.ts";
 import { OrderStock, type ConsentFacts } from "./order-stock.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -345,7 +346,7 @@ export class StepRunner {
     // The requester's rating: the relations' drifted score, or with relations off the first impression of a stranger.
     const rating = (requester === null ? undefined : relations?.rating(requester)) ?? options.persona.settings.relations.temperament.defaultOpinion;
     return {
-      persona: options.persona, otherAgents: options.otherAgents.names(), areas: memory.areas,
+      persona: options.persona, otherAgents: options.otherAgents.names(), areas: memory.areas, hasHome: memory.home !== null,
       houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
       // An order is judged without its own cost and the stock it already gave.
       score: rating - (work.objective.cost ?? 0) - work.stockCost,
@@ -556,7 +557,8 @@ export class StepRunner {
     const facts = this.consentFacts(work);
     const mayDrop = (item: string) => this.orderStock.refusalOf(work, { skill: "drop_item", items: [{ item }] }, room.inventory, facts, { memberShare: false }) === null;
     const housemate = work.objective.requester !== null && isMemberBot(work.objective.requester, facts);
-    return junkHint(room, new Set([...this.neededFor(room, work), ...spared]), store, mayDrop, housemate);
+    const shared = usableWarehouse(this.host.villageMove?.warehouse, memory.areas, start.dimension) !== null;
+    return junkHint(room, new Set([...this.neededFor(room, work), ...spared]), store, mayDrop, housemate, shared);
   }
 
   /** What mining `block` gives is wanted too (game data): the fresh loot is not buried to make room (run 15 N5). */

@@ -11,9 +11,11 @@ import { storeShared } from "./store-warehouse.ts";
  * at home ({@link storeHome}).
  */
 export async function storeItems(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string, retry?: string): Promise<SkillResult> {
-  const storeRest = (left: Extract<Step, { skill: "store_items" }>): Promise<SkillResult> => left.to === "warehouse" ? storeShared(context, left, why) : storeHome(context, left, why, retry);
+  // A failed store that named its place is sent again with it: without one the character's default may be the other place.
+  const again = retry ?? (step.to === undefined ? undefined : `send store_items again with "to":"${step.to}"`);
+  const storeRest = (left: Extract<Step, { skill: "store_items" }>): Promise<SkillResult> => left.to === "warehouse" ? storeShared(context, left, why, again) : storeHome(context, left, why, again);
   const before = await context.runtime.status();
-  const lent = await putInLent(context, step, before, why, retry);
+  const lent = await putInLent(context, step, before, why, again);
   if (lent === "stopped") return { status: "stopped" };
   if (lent === null || (lent.into.length === 0 && lent.refused.length === 0 && !lent.ledger.interrupted)) return storeRest(step);
   const { notes } = itemsToStore(step.items, before.inventory);

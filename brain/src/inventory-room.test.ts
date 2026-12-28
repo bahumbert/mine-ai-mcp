@@ -88,6 +88,21 @@ test("junkHint names a drop only for the kinds that may be dropped, and storing 
   assert.equal(junkHint(carried, needed, chestsHoldBoth, graniteOnly), `${full}keep diorite at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"diorite"}]}) (your home is 9 blocks away); your home chests already hold granite, so drop it with one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"granite"}]})`, "a kind that may not be dropped is stored even when the chests hold a stack of it");
 });
 
+// Plan 2026-12-28-collab-store-default: with a shared warehouse usable a step that names no place may go there, so each text that says "at home" names it.
+test("junkHint with a shared warehouse usable names the home in every store_items it sends the bot to", () => {
+  const carried = snapshot([stack("granite", 64), stack("diorite", 32)]);
+  const needed = neededItems(carried);
+  const full = "your inventory is full: nothing you are doing needs 64 granite (1 slot), 32 diorite (1 slot): ";
+  const home = { distance: 9, room: true, chestItem: null, held: NONE };
+  const hint = (store: typeof home | null, mayDrop: (name: string) => boolean = () => true) => junkHint(carried, needed, store, mayDrop, false, true);
+  assert.equal(hint(home), `${full}keep them at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"granite"},{"item":"diorite"}],"to":"home"}) (your home is 9 blocks away); drop_item buries them only when you cannot store`);
+  assert.match(hint({ ...home, held: new Set(["granite"]) }), /keep diorite at home first with one store_items step, without counts \(\{"skill":"store_items","items":\[\{"item":"diorite"\}\],"to":"home"\}\)/u);
+  assert.match(hint({ ...home, room: false }), /; store_items with "to":"home" keeps them at home once a chest is there or carried$/u);
+  assert.match(hint(null, () => false), /you may not drop all your granite, diorite on this order: store_items with "to":"home" keeps them in a chest at your home \(build your house or set_home first if you have none\)$/u);
+  const needs = snapshot([stack("stone_axe", 1)]);
+  assert.match(junkHint(needs, neededItems(needs), { ...home, room: false }, () => true, false, true), /need least; store_items with "to":"home" keeps them at home/u);
+});
+
 test("storeHintFor: no home gives none; a carried container makes room; the chest item and the held kinds are the status's and the home's", () => {
   const withChest = { inventory: [stack("cobblestone", 64), stack("chest", 1)], chestItem: "chest" };
   const without = { inventory: [stack("cobblestone", 64)], chestItem: "barrel" };

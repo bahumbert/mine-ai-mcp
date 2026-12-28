@@ -123,7 +123,7 @@ for (const { title, arrange, said } of NOTHING) {
 test("a leave whose minutes end while the bot walks to the claim, or that is not written yet: said, nothing put", async () => {
   const { world, board } = letIn(3);
   world.runtime.succeedEffects.navigate = () => { world.runtime.chestGrantRows = []; };
-  assert.match(detailOf(await store(world, board)), /what "Theo" let you put in their chests has ended or is not recorded yet: nothing more is put there/u);
+  assert.match(detailOf(await store(world, board)), /what "Theo" let you put in their chests has ended or is not recorded yet: nothing more is put there; send the same store_items step again shortly/u);
   assert.deepEqual(deposits(world), []);
   const before = world.runtime.submitted.length;
   assert.match(detailOf(await store(world, board)), /has ended or is not recorded yet/u);

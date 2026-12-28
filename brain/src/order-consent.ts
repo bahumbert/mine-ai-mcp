@@ -107,6 +107,8 @@ export interface ConsentInput {
   readonly fromCrafts?: (item: string) => { readonly count: number; readonly of: readonly string[] };
   /** Its own protected areas. */
   readonly areas: readonly ProtectedArea[];
+  /** It has a home record: a refused store into the warehouse then names the home store, which lets nothing go. */
+  readonly hasHome?: boolean;
   /** Whom the unfinished house is built for (`UnfinishedHouse.owner`: the asker, or its own username); undefined: none, or an older record. */
   readonly houseOwner?: string | undefined;
   /** The unfinished record's structure (`UnfinishedHouse.structure`): its noun names it in a refusal; undefined: a house. */
@@ -239,6 +241,7 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
   const hints = [
     ...(trusted.length > 0 && over.some((kind) => kind.count <= kind.held) ? [`ask ${namesWords(trusted, "or")}`] : []),
     ...(over.some((kind) => kind.allowed > 0) ? [`${verb} fewer`] : []),
+    ...(step.skill === "store_items" && input.hasHome ? ['keep them at home with "to":"home"'] : []),
   ];
   const hintText = hints.length > 0 ? ` (${hints.join(", or ")})` : "";
   const fromChests = over.flatMap((kind) => ((input.fromChests?.(kind.item) ?? 0) > 0 ? [`${input.fromChests?.(kind.item) ?? 0} of your ${kind.item} came out of your chests or an old pile of yours`] : []));
