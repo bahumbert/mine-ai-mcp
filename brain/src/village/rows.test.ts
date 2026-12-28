@@ -409,8 +409,12 @@ test("the builder never drops its own warehouse on another's word that it ended"
   const door = { x: 0, y: 64, z: -17 };
   const own = { builder: "Ayla", door, ...plotBox("warehouse", door), facing: "south" as const, ready: true, source: "built" as const };
   ayla.memory.villagePlaces = own;
+  const row = plotRow(70, "warehouse", door, "Ayla");
+  ayla.memory.areas.push(row);
+  ayla.runtime.areas.push(row);
   world.board.tell("Theo", "Ayla", { owner: "Theo", dimension: "minecraft:overworld", door: null, temporary: false, houses: [], plots: [], warehouseEnded: [{ ended: door, builder: "Ayla" }] });
   await ayla.controller.atStatus(ayla.snapshot());
+  assert.ok(ayla.memory.areas.some((area) => area.regionId === row.regionId), "nor releases its plot");
   assert.deepEqual(ayla.memory.villagePlaces, own);
   assert.deepEqual(ayla.memory.villageWarehouseEnded, []);
 });

@@ -9,7 +9,7 @@ import { houseBox } from "../building/house-site.ts";
 import { planTemplate, type HousePlan } from "../building/plan.ts";
 import { housesOf, type Template } from "../building/templates.ts";
 import { ownerWords } from "../land/farm-land.ts";
-import { sameCentre, type Plot } from "../land/plots.ts";
+import type { Plot } from "../land/plots.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { keptBehind } from "../skills/unfinished-note.ts";
@@ -18,7 +18,7 @@ import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import type { Need } from "./need.ts";
-import { finishedWarehouses, isSameWarehouse, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { isSameWarehouse,warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 import { otherWarehouseFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
@@ -124,12 +124,9 @@ export class BuilderWarehouse implements VillageWarehouse {
   }
 
   released(door: Position): void {
-    const ended = { ended: door, builder: this.deps.self };
-    // A second plot of its own, at another door than the warehouse it knows, ends nothing the members were told; nor does
-    // its plot under another member's warehouse, built on the same door while it was away.
-    if (this.known() === null || this.ownAt(door) !== null) this.rows.keep(null, ended);
-    // One it finished and no longer notes (another stands for the village) ended all the same: members may still hold it.
-    else if (finishedWarehouses(this.deps.memory.places).some((house) => sameCentre(house.door, door))) this.rows.keep(this.known(), ended);
+    // Its own end touches only its own rows and note at that door, so it is told whatever warehouse it knows: members may
+    // hold one it no longer notes. Another's noted stays.
+    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self });
     this.endJob();
   }
 

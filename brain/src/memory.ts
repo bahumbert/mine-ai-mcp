@@ -6,7 +6,7 @@ import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
-import { keptPlaces, noteSelects, OWN_PLACE_SQL, placeNoteKey } from "./memory-places.ts";
+import { KEPT_PLACE_SQL, keptPlaces, noteSelects, placeNoteKey } from "./memory-places.ts";
 import type { HomeRecord, KnownPlace } from "./mind.ts";
 import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
@@ -440,8 +440,8 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
 
 /**
  * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind (`newestFirst` puts
- * them in order). Its home, the notes of its move, claim and village, the house it left unfinished, and each house of its
- * own are read past newer places, and are the last a cut answer leaves out.
+ * them in order). Its home, the notes of its move, claim and village, the house it left unfinished, and each house kept
+ * (its own, and the warehouse it built) are read past newer places, and are the last a cut answer leaves out.
  * `username` is a validated Minecraft username (letters, digits, underscore), so it is safe inside the literal.
  */
 export function recallQuery(username: string, limits: RecallLimits): string {
@@ -451,7 +451,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
   // The order is what a cut answer keeps (rows and bytes): the single notes a move, a claim and a village hang on, with the
   // home and the house left unfinished; then its own houses, then the newest (`newestFirst`).
   const singles = (["home", "village", "haul", "claim", "village_places", "unfinished_house"] as const).map(starts).join(" OR ");
-  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY (${singles}) DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
+  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY (${singles}) DESC, ${starts("place")} AND ${KEPT_PLACE_SQL} DESC, note_id DESC`;
 }
 
 /**
@@ -519,7 +519,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: warehouseEndsOf(placesNote),villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: warehouseEndsOf(placesNote), villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 /** The memory a note's context carries; null when it is not one of the brain's or does not parse. */

@@ -110,7 +110,7 @@ const freeHouseSchema = z.object({
 
 const endedFreeSchema = endedSchema.extend({ claimedBy: z.string().min(1).optional() });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), warehouseEnded: z.array(endedSchema).optional(), free:z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), warehouseEnded: z.array(endedSchema).optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
 
 /**
  * The claim of a free house begun and not finished (S3 D6, kind `claim`): the house as it was told, null once finished. The
@@ -137,7 +137,7 @@ export function freeHousesOf(note: PlacesNote | undefined): FreeHouses {
 
 /** The note of a warehouse as its card tells it, from `source`, in the card's dimension. */
 export function warehouseNoteOf(told: WarehouseTold, source: WarehouseSource, dimension?: string): WarehouseNote {
-  return { builder: told.builder, door: told.door, min: told.min, max: told.max, facing: told.facing, ready: told.ready, stock: told.stock, ...(told.stockAt !== undefined && { stockAt: told.stockAt }), ...(told.begun !== undefined && { begun: told.begun }), source,...(dimension !== undefined && { dimension }), ...(told.template !== undefined && { template: told.template }) };
+  return { builder: told.builder, door: told.door, min: told.min, max: told.max, facing: told.facing, ready: told.ready, stock: told.stock, ...(told.stockAt !== undefined && { stockAt: told.stockAt }), ...(told.begun !== undefined && { begun: told.begun }), source, ...(dimension !== undefined && { dimension }), ...(told.template !== undefined && { template: told.template }) };
 }
 
 /** The warehouses that ended, of a note as recall reads it; none for no note. */
@@ -161,7 +161,7 @@ export function withoutEndOf(ends: readonly EndedWarehouse[], place: { readonly 
 }
 
 /** The houses among `places` that this bot finished as the village's warehouse. */
-export function finishedWarehouses(places: readonly KnownPlace[]): NonNullable<KnownPlace["house"]>[] {
+function finishedWarehouses(places: readonly KnownPlace[]): NonNullable<KnownPlace["house"]>[] {
   return places.flatMap(({ house }) => (house?.as === "warehouse" ? [house] : []));
 }
 

@@ -393,7 +393,8 @@ test("releasing a second warehouse plot of its own keeps the older warehouse it 
   const released = await runStep({ skill: "release_area", area: 70 }, builder(ayla).context);
   assert.equal(released.status, "done", detail(released));
   assert.deepEqual(noted(ayla), older);
-  assert.deepEqual(ayla.memory.villageWarehouseEnded, []);
+  // Its own end at that door is told all the same: it touches nothing of another's.
+  assert.deepEqual(ayla.memory.villageWarehouseEnded, [{ ended: row.plot!.centre, builder: "Ayla" }]);
 });
 
 test("a finished warehouse is no home and no improve_house target, and a restart still tells it as the warehouse", async () => {

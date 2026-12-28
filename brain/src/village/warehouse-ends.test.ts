@@ -10,11 +10,11 @@ import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { VillageBoard } from "./board.ts";
 import type { LandCard, WarehouseTold } from "./card.ts";
-import { AS_WAREHOUSE, builder, holdsHome, noted, pair, THEO_DOOR, village, warehousePlotsOf } from "./build-as-fixtures.test.ts";
+import { AS_WAREHOUSE, builder, holdsHome, laterHome, noted,pair, THEO_DOOR, village, warehousePlotsOf } from "./build-as-fixtures.test.ts";
 import { houseClaims } from "./land.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { VillageRows } from "./rows.ts";
-import { AYLA_DOOR, cardOf, claimAt, DIM, plotRow, type Villager,type World } from "./village-fixtures.test.ts";
+import { AYLA_DOOR, cardOf, claimAt, DIM, plotRow, type Villager, type World } from "./village-fixtures.test.ts";
 
 const AYLAS = { x: 0, y: 64, z: -17 };
 const THEOS = { x: 21, y: 64, z: -17 };
@@ -103,17 +103,6 @@ test("a builder's own word clears the end at its door though an older warehouse 
   assert.deepEqual(mo.memory.villageWarehouseEnded, [], "Theo builds there: the end is over");
 });
 
-test("another's word that this bot's warehouse ended releases nothing of it", async () => {
-  const { world, ayla } = pair();
-  const own = plotRow(70, "warehouse", AYLAS, "Ayla");
-  ayla.memory.areas.push(own);
-  ayla.runtime.areas.push(own);
-  world.board.tell("Theo", "Ayla", cardOf("Theo", { warehouseEnded: [{ ended: AYLAS, builder: "Ayla" }] }));
-  await status(ayla);
-  assert.equal(warehousePlotsOf(ayla).length, 1);
-  assert.deepEqual(ayla.memory.villageWarehouseEnded, []);
-});
-
 /** A member's home beside each door: the land a warehouse there touches. */
 const landBeside = (...doors: readonly { x: number; y: number; z: number }[]) => doors.map((door, index) => plotRow(201 + index, "home", { ...door, z: -17 }, "Mo", { village: true }));
 
@@ -199,6 +188,35 @@ for (const order of [["Ann", "Tom"], ["Tom", "Ann"]]) {
   });
 }
 
+// A row says nothing of `ready`: with its builder removed no card ever will, and it stands all the same.
+test("a superseded warehouse whose builder is off the board is noted as standing once the older one ends", async () => {
+  const { board, memory, read } = reader([HERE, OTHERS]);
+  for (const [teller, door, begun] of [["Ann", HERE, 1], ["Tom", OTHERS, 2]] as const) {
+    board.join(teller, {});
+    board.tell(teller, "Dirk", cardOf(teller, { warehouse: toldOf(teller, door, { begun }) }));
+  }
+  await read("Ann", "Tom");
+  board.tell("Ann", "Dirk", cardOf("Ann", { warehouseEnded: [{ ended: HERE, builder: "Ann" }] }));
+  await read("Ann");
+  assert.deepEqual([memory.villagePlaces?.builder, memory.villagePlaces?.ready], ["Tom", false], "its builder is on the board: its own word will say");
+  board.leave("Tom");
+  await read("Ann");
+  assert.deepEqual([memory.villagePlaces?.builder, memory.villagePlaces?.ready], ["Tom", true]);
+});
+
+// Ann's first one ended, she built there again, and the older of another village is the one noted: a member that missed
+// the rebuild still tells the old end.
+test("an old end passed on by a member releases nothing of the warehouse its builder's own card tells at that door", async () => {
+  const { board, memory, read, areas } = reader([HERE, OTHERS], { ...toldOf("Tom", OTHERS, { begun: 1 }), source: "told", dimension: DIM });
+  for (const name of ["Ann", "Bo"]) board.join(name, {});
+  board.tell("Ann", "Dirk", cardOf("Ann", { warehouse: toldOf("Ann", HERE, { begun: 2 }) }));
+  await read("Ann");
+  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann" }] }));
+  await read("Ann", "Bo");
+  assert.deepEqual(areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.owner), ["Ann"]);
+  assert.deepEqual(memory.villageWarehouseEnded, []);
+});
+
 /** Theo builds its warehouse (remembered as the game build remembers it), then notes Ayla's older one instead. */
 async function theoSuperseded() {
   const { world, ayla, theo } = pair();
@@ -234,6 +252,7 @@ test("a bot that holds its own standing warehouse notes it again, ready and told
 for (const { when, arrange } of [
   { when: "it released its plot", arrange: (theo: Villager, plot: { regionId: number }) => { theo.memory.areas.splice(theo.memory.areas.findIndex((area) => area.regionId === plot.regionId), 1); } },
   { when: "it is building there anew", arrange: (theo: Villager, plot: { regionId: number; plot?: { centre: { x: number; y: number; z: number } } }) => { theo.memory.building.unfinished = { kind: "small medieval house", as: "warehouse", site: { door: plot.plot!.centre, facing: "south" }, part: 1 }; } },
+  { when: "a new one there waits behind a later home", arrange: (theo: Villager, plot: { regionId: number; plot?: { centre: { x: number; y: number; z: number } } }) => { theo.memory.building.unfinished = laterHome({ kind: "small medieval house", as: "warehouse", site: { door: plot.plot!.centre, facing: "south" }, part: 1 }); } },
 ]) {
   test(`a bot does not note its own warehouse again once ${when}`, async () => {
     const { ayla, theo, plot, older } = await theoSuperseded();
@@ -244,9 +263,10 @@ for (const { when, arrange } of [
   });
 }
 
-test("its own superseded warehouse, finished and then released, is told ended", async () => {
+test("its own superseded warehouse, released, is told ended, whatever places it still remembers", async () => {
   const { world, theo, own, plot } = await theoSuperseded();
   theo.memory.areas.splice(theo.memory.areas.findIndex((area) => area.regionId === plot.regionId), 1);
+  theo.memory.places.length = 0;
   theo.controller.warehouse.released(own.door);
   assert.equal(noted(theo)?.builder, "Ayla", "the note of the standing one stays");
   assert.deepEqual(world.board.cardOf("Ayla", "Theo")?.warehouseEnded, [{ ended: own.door, builder: "Theo" }]);
