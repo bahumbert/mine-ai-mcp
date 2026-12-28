@@ -244,10 +244,7 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
   if (held.length > 0 && held.every((area) => holdsHouse(area, house, box))) return "kept";
   for (const area of held) {
     const refused = await releaseRow(writer, area);
-    if (refused !== null) {
-      writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: ${refused}`);
-      return "refused";
-    }
+    if (refused !== null) return refuseHouse(writer, house, refused);
   }
   const home = plotBox("home", house.door);
   const ask = { kind: "home" as const, owner: house.owner, self: writer.self };
@@ -255,27 +252,34 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
     && sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
   if (!clash) return await writePlot(writer, house);
   if (box !== null) return await writeBox(writer, { ...house, min: box.min, max: box.max });
-  writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: its door is on your own land`);
+  return refuseHouse(writer, house, "its door is on your own land");
+}
+
+/** The house refusals already logged, by the runtime (one bot's) they were asked of. */
+const loggedRefusals = new WeakMap<BotRuntime, Set<string>>();
+
+/** Logs a house's refusal, once per house and reason since a refresh of the claims asks again; answers "refused". */
+function refuseHouse(writer: LandWriter, house: HouseSeen, reason: string): "refused" {
+  const line = `${house.owner}'s house at ${placeText(house.door)} is refused: ${reason}`;
+  const logged = loggedRefusals.get(writer.runtime) ?? new Set<string>();
+  loggedRefusals.set(writer.runtime, logged);
+  const key = `${writer.dimension} ${line}`;
+  if (!logged.has(key)) writer.log(line);
+  logged.add(key);
   return "refused";
 }
 
 /** The house as its owner's home plot, flagged village; a refusal is logged. */
 async function writePlot(writer: LandWriter, house: HouseSeen): Promise<HouseWritten> {
   const write = await protectPlot(writer, "home", house.door, `${house.owner}'s home`, "a house on the village land", house.owner, { village: true });
-  if ("refused" in write) {
-    writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: ${write.refused}`);
-    return "refused";
-  }
+  if ("refused" in write) return refuseHouse(writer, house, write.refused);
   return "plot";
 }
 
 /** The house as its claim's box, flagged village, for a house whose home plot another row blocks; a refusal is logged. */
 async function writeBox(writer: LandWriter, house: HouseSeen): Promise<HouseWritten> {
   const outcome = await writer.runtime.protectRegion({ min: house.min, max: house.max, owner: house.owner, label: `house of ${house.owner}`, reason: "a village member's house", village: true });
-  if (outcome.status === "failed") {
-    writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: ${outcome.error}`);
-    return "refused";
-  }
+  if (outcome.status === "failed") return refuseHouse(writer, house, outcome.error);
   noteArea(writer, outcome.area);
   return "box";
 }
