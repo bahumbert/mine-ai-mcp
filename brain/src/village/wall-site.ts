@@ -6,7 +6,8 @@ import type { SignClaimFact } from "../runtime-signs.ts";
 import type { BlockArea, Position, ProtectedArea } from "../runtime-types.ts";
 import { contactBox, type PlotBox, sameOwner } from "../../../src/world/plots.ts";
 import { claimedHouseBox } from "../../../src/world/protected-regions.ts";
-import { landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
+import { holds } from "../../../src/world/zone-plot.ts";
+import { isDoorRow, landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
 import type { BuiltCell } from "./notes.ts";
 import { type Column, wallLine } from "./wall-line.ts";
 
@@ -48,12 +49,27 @@ const boxOf = (area: { readonly min: Position; readonly max: Position }): PlotBo
 const columnOf = (p: Position): Column => ({ x: p.x, z: p.z });
 
 /**
+ * The rows as every member reads them for the wall: a village house kept as a box (no plot) takes its sign claim's box,
+ * since each member stores it cut clear of its own ground (second review F2). The row is that claim's when it holds the
+ * claim's door and lies in its box; with no such claim read, it stays as stored.
+ */
+function withClaimedBoxes({ areas, claims, dimension }: WallContext): ProtectedArea[] {
+  return areas.map((area) => {
+    if (area.village !== true || area.plot !== undefined || !sameDimension(area, dimension)) return area;
+    const claim = claims.find((found) => found.door !== undefined && sameOwner(found.owner, area.owner)
+      && isDoorRow(area, found.door) && holds(found, area.min) && holds(found, area.max));
+    return claim === undefined ? area : { ...area, min: claim.min, max: claim.max };
+  });
+}
+
+/**
  * The land of the wall, or undefined when this bot does not read a wall: no home, another dimension, or no member of a
  * village on its home's land (`onVillageLand`: a member's walls only).
  */
 export function wallSite(context: WallContext): WallSite | undefined {
-  const { home, areas, self, dimension, claims } = context;
+  const { home, self, dimension, claims } = context;
   if (home === null || home.dimension !== dimension) return undefined;
+  const areas = withClaimedBoxes(context);
   if (!onVillageLand(areas, self, dimension, home.door)) return undefined;
   const land = landBoxes(areas, self, dimension, home.door);
   const plots = villageLand(areas, self, dimension, home.door);

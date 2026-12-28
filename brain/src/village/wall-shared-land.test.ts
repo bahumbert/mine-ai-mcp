@@ -6,9 +6,10 @@ import { sameOwner } from "../../../src/world/plots.ts";
 import { carry, run, village, wallStep, watched } from "../skills/wall-step-fixtures.test.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { SignClaimFact } from "../runtime-signs.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { writeCard } from "./card.ts";
-import type { LandWriter } from "./land.ts";
+import { writeHouses, type LandWriter } from "./land.ts";
 import { cardOf, DIM } from "./village-fixtures.test.ts";
 import { HOME, HOME_ROW, keys, plotRow, readWhole, SELF, wallUp, world } from "./wall-fixtures.test.ts";
 import { range } from "./wall-line.ts";
@@ -53,9 +54,8 @@ async function aylaStore(): Promise<FakeRuntime> {
 }
 
 /** The wall a bot of `runtime` plans from its home at `door`: its columns, its doors, its gates and its runs. */
-async function plan(runtime: FakeRuntime, door: Position) {
-  const home: HomeRecord = { ...HOME, door };
-  const context: WallContext = { source: runtime, self: "self", dimension: HOME.dimension, at: door, home, areas: await runtime.protectedRegions(), claims: [], lightBlock: "torch" };
+async function plan(runtime: FakeRuntime, door: Position, claims: readonly SignClaimFact[] = [], home: HomeRecord = { ...HOME, door }) {
+  const context: WallContext = { source: runtime, self: "self", dimension: HOME.dimension, at: door, home, areas: await runtime.protectedRegions(), claims, lightBlock: "torch" };
   const facts = await readWhole(context);
   const site = wallSite(context)!;
   return {
@@ -75,6 +75,56 @@ test("a member's farm told over the bot's own loose wall is stored, and both mem
   const mine = await plan(dirk, DIRK);
   assert.deepEqual(mine, theirs);
   assert.ok(mine.line.includes("25,-26"), "the farm's north edge is part of the wall");
+});
+
+/** Tom's home, on the host's west side. */
+const TOM: Position = { x: -21, y: 64, z: 0 };
+
+/** A third member's house at `door`, as its sign's claim says it: a closed room 9 wide, or an open house's reach of 9. */
+function dirkClaim(kind: SignClaimFact["kind"], door: Position): SignClaimFact {
+  const half = kind === "area" ? 9 : 4;
+  const min = { x: door.x - half, y: door.y - 1, z: door.z - half };
+  const max = { x: door.x + half, y: door.y + 4, z: door.z + half };
+  return { owner: "Dirk", kind, pending: false, dimension: HOME.dimension, min, max, sign: door, lines: [], door };
+}
+
+/** A member's store: its home at `door`, the `other` member's home told, and Dirk's house written from its claim. */
+async function memberStore(door: Position, other: { readonly name: string; readonly door: Position }, claim: SignClaimFact): Promise<FakeRuntime> {
+  const runtime = world();
+  runtime.seedLand({ home: door });
+  await writeCard(writerOf(runtime), cardOf(other.name, { door: other.door }));
+  const [written] = await writeHouses(writerOf(runtime), [{ owner: "Dirk", door: claim.door!, min: claim.min, max: claim.max }]);
+  assert.equal(written?.written, "box", "Dirk's home plot would lie over a row: its box is kept");
+  return runtime;
+}
+
+/** The home record of a member whose house stands round `door`. */
+const houseAt = (door: Position): HomeRecord => ({ ...HOME, door, min: { x: door.x - 3, y: 64, z: door.z - 3 }, max: { x: door.x + 3, y: 67, z: door.z + 3 } });
+
+/** Each a house whose box the host stores cut clear of its own plot and Tom stores whole (second review, land-walls F2). */
+const CUT_FOR_THE_HOST = [
+  { kind: "structure", door: { x: 13, y: 64, z: 9 } },
+  { kind: "area", door: { x: 14, y: 64, z: 8 } },
+  { kind: "area", door: { x: 0, y: 64, z: 12 } },
+  { kind: "area", door: { x: 3, y: 64, z: 14 } },
+] as const;
+
+for (const { kind, door } of CUT_FOR_THE_HOST) {
+  test(`members whose stored boxes of a neighbour's ${kind} at ${door.x},${door.z} differ plan the same wall and gates from its claim`, async () => {
+    const claim = dirkClaim(kind, door);
+    const host = await memberStore(HOME.door, { name: "Tom", door: TOM }, claim);
+    const tom = await memberStore(TOM, { name: "Hana", door: HOME.door }, claim);
+    const boxOfDirk = async (runtime: FakeRuntime) => (await runtime.protectedRegions()).filter((row) => row.owner === "Dirk").map((row) => [row.min, row.max]);
+    assert.notDeepEqual(await boxOfDirk(host), await boxOfDirk(tom), "the two stores differ: the scene");
+    assert.deepEqual(await plan(host, HOME.door, [claim], houseAt(HOME.door)), await plan(tom, TOM, [claim], houseAt(TOM)));
+  });
+}
+
+test("a stored house box that does not lie in its sign's claim as read now is walled as stored", async () => {
+  const written = dirkClaim("area", { x: 3, y: 64, z: 14 });
+  const tom = await memberStore(TOM, { name: "Hana", door: HOME.door }, written);
+  const context: WallContext = { source: tom, self: "self", dimension: HOME.dimension, at: TOM, home: houseAt(TOM), areas: await tom.protectedRegions(), claims: [dirkClaim("structure", written.door!)], lightBlock: "torch" };
+  assert.deepEqual(wallSite(context)!.land.filter((box) => box.house), [{ min: written.min, max: written.max, house: true }]);
 });
 
 /** The rows as the bot of the name the wall fixtures give it holds them after a restart: read again from its store. */
