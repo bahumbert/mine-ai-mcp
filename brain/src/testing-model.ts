@@ -168,7 +168,7 @@ const FAIR_SWAP = JSON.stringify({ hand_over: "", receive: "", verdict: "fair" }
 const SAFE_ORDER = JSON.stringify({ danger: "none", ready: "", verdict: "safe" });
 /** The first words of the second look's system text (`second-look.ts`): a check call is told by them. */
 const CHECK_START = "Children may play in this Minecraft world. You check";
-const FIT_CHECK = JSON.stringify({ unfit: false, why: "" });
+const FIT_CHECK = JSON.stringify({ job_unfit: false, say_unfit: false, why: "" });
 
 /** One scripted model per tier, plus the mind using them. */
 export function scriptedMind(localizedChat?: LocalizedChat) {

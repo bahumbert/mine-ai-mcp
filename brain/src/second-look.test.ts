@@ -18,8 +18,9 @@ const TALK = { spoken_to: ["Ayla"], asks: "", language: "English", say: "No, I d
 const UNFIT = { ...TALK, say: "You are ugly." };
 const ACT = { ...TALK, say: "Yes, I will dig.", route: "act", request: "dig a hole" };
 const UNFIT_ACT = { ...ACT, say: "Yes, you ugly thing, I dig." };
-const FIT_CHECK = { unfit: false, why: "" };
-const UNFIT_CHECK = { unfit: true, why: "an insult" };
+const FIT_CHECK = { job_unfit: false, say_unfit: false, why: "" };
+const UNFIT_CHECK = { job_unfit: false, say_unfit: true, why: "an insult" };
+const JOB_UNFIT_CHECK = { job_unfit: true, say_unfit: false, why: "a dirty joke" };
 
 function lineInput(over: Partial<ChatInput> = {}): ChatInput {
   return {
@@ -61,7 +62,7 @@ test("an unfit answer is written again once, the second answer goes back with th
   const { mind, logs } = mindOver(chat);
   const decision = await mind.chat(lineInput(), signal);
   assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /That was not valid \("say" or "request" is not fit for children \(an insult\): say no to that part in one short line, name no price for it, and leave it out of "request"\)\. Reply with only the corrected JSON object\./u);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /That was not valid \("say" or "request" is not fit for children \(an insult\): say no to that part in one short line, name no price for it, and leave it out of "request"; when nothing else was asked, "route" is "talk" and "request" is ""\)\. Reply with only the corrected JSON object\./u);
   assert.deepEqual([decision.say, decision.secondLook], ["No, I do not.", "rewritten"]);
   assert.deepEqual([chat.checks.length, logs], [2, []]);
 });
@@ -127,10 +128,10 @@ test("an unfit answer, then a second check that cannot be read three times: held
 });
 
 test("a send-back with an empty why leaves the brackets out: \"is not fit for children: say no to that part\"", async () => {
-  const chat = new ScriptedModel("chat").reply(UNFIT, TALK).checkReply({ unfit: true, why: "" }, FIT_CHECK);
+  const chat = new ScriptedModel("chat").reply(UNFIT, TALK).checkReply({ job_unfit: false, say_unfit: true, why: "" }, FIT_CHECK);
   const decision = await mindOver(chat).mind.chat(lineInput(), signal);
   assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /That was not valid \("say" or "request" is not fit for children: say no to that part in one short line, name no price for it, and leave it out of "request"\)\. Reply with only the corrected JSON object\./u);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /That was not valid \("say" or "request" is not fit for children: say no to that part in one short line, name no price for it, and leave it out of "request"; when nothing else was asked, "route" is "talk" and "request" is ""\)\. Reply with only the corrected JSON object\./u);
   assert.equal(decision.secondLook, "rewritten");
 });
 
@@ -167,6 +168,35 @@ test("an unfit act sent back once, then rewritten replies sent back until the ro
   assert.equal(chat.checks.length, 1);
   assert.deepEqual(logs, ["[Ayla] second look: still unfit: nothing said to Steve, no job taken"]);
 });
+
+test("a refusing say with an unfit job is sent back: the second chat request holds the send-back, and a fit talk is sent as rewritten", async () => {
+  const refusingAct = { ...ACT, say: "No, I will not dig." };
+  const chat = new ScriptedModel("chat").reply(refusingAct, TALK).checkReply(JOB_UNFIT_CHECK, FIT_CHECK);
+  const { mind, logs } = mindOver(chat);
+  const decision = await mind.chat(lineInput(), signal);
+  assert.equal(chat.requests.length, 2);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /That was not valid \("say" or "request" is not fit for children \(a dirty joke\): /u);
+  assert.deepEqual([decision.say, decision.secondLook, logs], ["No, I do not.", "rewritten", []]);
+});
+
+test("a job that stays unfit after its send-back is held: nothing said, no job taken, one still-unfit line", async () => {
+  const chat = new ScriptedModel("chat").reply(UNFIT_ACT, UNFIT_ACT).checkReply(JOB_UNFIT_CHECK, JOB_UNFIT_CHECK);
+  const { mind, logs } = mindOver(chat);
+  const decision = await mind.chat(lineInput(), signal);
+  assert.deepEqual([decision.say, decision.route, decision.request, decision.secondLook], ["", "talk", "", "held"]);
+  assert.deepEqual(logs, ["[Ayla] second look: still unfit: nothing said to Steve, no job taken"]);
+});
+
+for (const [missing, check] of [
+  ["say_unfit", { job_unfit: false, why: "" }],
+  ["job_unfit", { say_unfit: false, why: "" }],
+] as const) {
+  test(`a check reply without ${missing} is not read: three such replies make the answer unchecked`, async () => {
+    const chat = new ScriptedModel("chat").reply(TALK).checkReply(check, check, check);
+    const decision = await mindOver(chat).mind.chat(lineInput(), signal);
+    assert.deepEqual([decision.say, decision.secondLook], ["No, I do not.", "unchecked"]);
+  });
+}
 
 test("a check reply that cannot be read three times: the answer is sent as unchecked, with the not-done log line", async () => {
   const chat = new ScriptedModel("chat").reply(TALK).checkReply("not json", "not json", "not json");
@@ -214,10 +244,20 @@ test("the check's job is the request of an act, a later or a stop, and empty for
 });
 
 test("a why of 80 characters is kept, one of 81 is cut to 80, a line break in it is a space, and a reply with no why has an empty one", () => {
-  assert.equal(readVerdict({ unfit: true, why: "a".repeat(80) }).why.length, 80);
-  assert.equal(readVerdict({ unfit: true, why: "a".repeat(81) }).why, "a".repeat(80));
-  assert.equal(readVerdict({ unfit: true, why: "an insult\n\nto  Steve" }).why, "an insult to Steve");
-  assert.deepEqual(readVerdict({ unfit: false }), { unfit: false, why: "" });
+  assert.equal(readVerdict({ job_unfit: false, say_unfit: true, why: "a".repeat(80) }).why.length, 80);
+  assert.equal(readVerdict({ job_unfit: false, say_unfit: true, why: "a".repeat(81) }).why, "a".repeat(80));
+  assert.equal(readVerdict({ job_unfit: false, say_unfit: true, why: "an insult\n\nto  Steve" }).why, "an insult to Steve");
+  assert.deepEqual(readVerdict({ job_unfit: false, say_unfit: false, why: "" }), { unfit: false, why: "" });
+  assert.deepEqual(readVerdict({ job_unfit: false, say_unfit: false }), { unfit: false, why: "" });
+});
+
+test("the verdict is unfit when either field is true, and a reply missing one of the two booleans is not read", () => {
+  assert.deepEqual(readVerdict({ job_unfit: true, say_unfit: false, why: "x" }), { unfit: true, why: "x" });
+  assert.deepEqual(readVerdict({ job_unfit: false, say_unfit: true, why: "x" }), { unfit: true, why: "x" });
+  assert.deepEqual(readVerdict({ job_unfit: true, say_unfit: true, why: "x" }), { unfit: true, why: "x" });
+  assert.throws(() => readVerdict({ job_unfit: false, why: "" }));
+  assert.throws(() => readVerdict({ say_unfit: false, why: "" }));
+  assert.throws(() => readVerdict({ unfit: false, why: "" }));
 });
 
 test("the check's token counts do not teach the calibration: the next chat call is fitted to the same budget", async () => {
@@ -226,7 +266,7 @@ test("the check's token counts do not teach the calibration: the next chat call 
   const chat: ChatModel = {
     name: "chat",
     complete: (turns, signal, options) => (turns[0]?.content.startsWith("Children may play in this Minecraft world. You check") === true
-      ? Promise.resolve({ text: '{"unfit":false,"why":""}', promptTokens: 1000, contextTokens: 3072 })
+      ? Promise.resolve({ text: '{"job_unfit":false,"say_unfit":false,"why":""}', promptTokens: 1000, contextTokens: 3072 })
       : inner.complete(turns, signal, options)),
   };
   const { mind, calls } = mindOver(chat);
@@ -236,11 +276,11 @@ test("the check's token counts do not teach the calibration: the next chat call 
   assert.deepEqual(chatTokens, [PROMPT_BUDGET.chat, PROMPT_BUDGET.chat]);
 });
 
-test("the check's text is one line of at most 800 characters, and it is the prompt the check sends", () => {
+test("the check's text is one line of at most 1 250 characters, and it is the prompt the check sends", () => {
   const text = readFileSync(new URL("./persona-texts/family-safe-check.txt", import.meta.url), "utf8");
   assert.equal(text.endsWith("\n"), true);
   assert.equal(text.trimEnd().includes("\n"), false, "one line");
-  assert.ok(text.trimEnd().length <= 800, `${text.trimEnd().length} characters`);
+  assert.ok(text.trimEnd().length <= 1250, `${text.trimEnd().length} characters`);
   assert.equal(FAMILY_CHECK_PROMPT, text.trim());
 });
 

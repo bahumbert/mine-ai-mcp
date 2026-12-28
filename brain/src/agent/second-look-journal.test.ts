@@ -9,8 +9,8 @@ import { journaledAgent, say, steveAt } from "./agent-fixtures.test.ts";
 
 const TALK = { spoken_to: ["Ayla"], asks: "", language: "English", say: "No, I do not.", route: "talk", request: "" };
 const UNFIT = { ...TALK, say: "You are ugly." };
-const FIT_CHECK = { unfit: false, why: "" };
-const UNFIT_CHECK = { unfit: true, why: "an insult" };
+const FIT_CHECK = { job_unfit: false, say_unfit: false, why: "" };
+const UNFIT_CHECK = { job_unfit: false, say_unfit: true, why: "an insult" };
 
 /** The journal's one chat row for a line Steve says to Ayla, with the chat and check replies queued before it. */
 async function chatRow(t: { after(fn: () => Promise<void>): void }, chatReplies: readonly object[], checkReplies: readonly (string | object)[]) {

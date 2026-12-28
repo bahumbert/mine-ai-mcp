@@ -19,12 +19,13 @@ export interface Verdict {
   readonly why: string;
 }
 
-const verdictSchema = z.object({ unfit: z.boolean(), why: z.string().default("") });
+// Both booleans are required: a reply without one is a repair round, never read as fit (the job and the line are judged apart).
+const verdictSchema = z.object({ job_unfit: z.boolean(), say_unfit: z.boolean(), why: z.string().default("") });
 
-/** Reads the check's JSON answer; its `why` is one line (its whitespace collapsed) of at most 80 characters. */
+/** Reads the check's JSON answer: unfit when the job or the `say` is; its `why` is one line (its whitespace collapsed) of at most 80 characters. */
 export function readVerdict(json: unknown): Verdict {
-  const { unfit, why } = verdictSchema.parse(json);
-  return { unfit, why: why.replace(/\s+/gu, " ").trim().slice(0, 80) };
+  const { job_unfit, say_unfit, why } = verdictSchema.parse(json);
+  return { unfit: job_unfit || say_unfit, why: why.replace(/\s+/gu, " ").trim().slice(0, 80) };
 }
 
 /** The check's one part: the player's line, the character's `say` and its job, as the check reads them. */
@@ -95,7 +96,7 @@ export function secondLook(
     if (!sentBack && decision.route !== "stop") {
       sentBack = true;
       const reason = verdict.why === "" ? "" : ` (${verdict.why})`;
-      throw new SendBack(`"say" or "request" is not fit for children${reason}: say no to that part in one short line, name no price for it, and leave it out of "request"`, "family-unfit");
+      throw new SendBack(`"say" or "request" is not fit for children${reason}: say no to that part in one short line, name no price for it, and leave it out of "request"; when nothing else was asked, "route" is "talk" and "request" is ""`, "family-unfit");
     }
     log(stillUnfit);
     return held(decision);

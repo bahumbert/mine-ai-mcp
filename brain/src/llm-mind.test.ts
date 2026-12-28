@@ -2423,7 +2423,7 @@ function thenModel(later: () => Promise<ChatReply>): ChatModel {
   return {
     name: "chat",
     complete: async (turns) => {
-      if (turns[0]?.content.startsWith("Children may play in this Minecraft world. You check") === true) return { text: '{"unfit":false}', promptTokens: null, contextTokens: null };
+      if (turns[0]?.content.startsWith("Children may play in this Minecraft world. You check") === true) return { text: '{"job_unfit":false,"say_unfit":false}', promptTokens: null, contextTokens: null };
       return (made += 1) === 1 ? { text: JSON.stringify(THANKS), promptTokens: null, contextTokens: null } : later();
     },
   };

@@ -258,7 +258,7 @@ test("a trade answered again whose answer is unfit twice says nothing and makes 
   const world = nearBoth(8);
   const different = accepting({ get: [{ item: "bread", count: 5 }] });
   const unfit = { spoken_to: ["Theo"], asks: "", language: "English", say: "You are ugly, Theo.", route: "talk", request: "", trade: { action: "accept", ...COBBLESTONE_FOR_BREAD } };
-  const chat = new ScriptedModel("chat").reply(unfit, unfit).checkReply({ unfit: true, why: "an insult" }, { unfit: true, why: "an insult" });
+  const chat = new ScriptedModel("chat").reply(unfit, unfit).checkReply({ job_unfit: false, say_unfit: true, why: "an insult" }, { job_unfit: false, say_unfit: true, why: "an insult" });
   const mind = new LlmMind({ chat, action: chat, planner: chat }, undefined, undefined, () => {});
   const message = { username: "Theo", channel: "chat", message: "Ayla, 5 bread for 8 cobblestone?", addressed: true };
   const input = { persona: testPersona(), message, history: [], snapshot: world, activity: "idle", places: [], areas: [], relations: { block: "b", tradeOn: true } } as unknown as ChatInput;
