@@ -117,7 +117,7 @@ test("recall drops the own house named at a released door, and keeps the one at 
 test("recall drops an unfinished home of the bot's own on a released door, and keeps one for another or on standing land", () => {
   const note = { kind: "small medieval house", site: { door: OLD, facing: "north" as const }, part: 1, owner: "Dirk" };
   assert.equal(forgetReleased(recalledWith({ unfinished: note }), [], "dirk").unfinished, null);
-  for (const [unfinished, standing] of [[{ ...note, owner: "Ayla" }, []], [{ ...note, as: "warehouse" as const }, []], [note, [plot(40, "home", OLD, "Dirk")]]] as const) {
+  for (const [unfinished, standing] of [[{ ...note, owner: "Ayla" }, []], [{ ...note, as: "warehouse" as const }, []], [{ ...note, structure: "wall" as const }, []], [note, [plot(40, "home", OLD, "Dirk")]]] as const) {
     assert.equal(forgetReleased(recalledWith({ unfinished }), standing, "dirk").unfinished, unfinished);
   }
 });

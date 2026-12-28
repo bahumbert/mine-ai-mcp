@@ -1,6 +1,6 @@
 // store_items: put what another owner let the bot leave into that owner's chests (collaboration S2a D11), then walk home (or to the village's shared warehouse) and put items into the chests there, placing a carried container when none has room (spec 2026-12-11-l6-storage-stock D1, collaboration S3 D3).
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
-import { insideHome } from "../agent/home-view.ts";
+import { isHomeChest, isRoomless } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
@@ -12,7 +12,8 @@ import { leftToTake, type ChestLoan } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
 import { besideHouseSpots, chestSpots, roomChestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
 import { templateOfHouse } from "../building/templates.ts";
-import { insideColumns } from "../../../src/world/plots.ts";
+import { plotBox } from "../../../src/world/plots.ts";
+import { storageBlocks } from "../chest-facts.ts";
 import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -34,8 +35,10 @@ const NO_HOME = "you have no home: build your own house or set_home first (drop_
 const NO_FREE_CELL = "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house";
 /** The refusal when the cells beside the house were looked at too (the bot's own plot, `besideHouseSpots`). */
 const NO_FREE_CELL_BESIDE = "no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it (the cell and the one above it empty; beside it, solid ground under the cell) or build a bigger house";
-/** A house claimed without a room takes nothing but into a chest already on its plot (2026-12-28 review S2). */
-export const NO_CHEST_CAN_BE_SET = "your home has no chest with room and none can be set in it (you claimed it without a room)";
+/** A house with no plan takes a carried chest only on a floor cell of the closed room behind its door (2026-12-28 review S2). */
+const NO_ROOM_CELL = "no free floor cell in a closed room behind its door takes one";
+/** What gets such a home to take a load again: a player's hand, or another home. */
+export const CHEST_WAY_OUT = "a player can set a chest on your home plot, or make another house of yours your home (set_home)";
 const NO_WAREHOUSE = "you know no shared warehouse: leave \"to\" out to store at home";
 const NO_WAREHOUSE_NO_HOME = "you know no shared warehouse, and you have no home: build your own house or set_home first";
 const NO_HOME_SHARED = "you have no home: add \"to\":\"warehouse\" to store in your village's shared warehouse, or build your own house or set_home first";
@@ -101,27 +104,85 @@ function remainingOf(ledger: Ledger): Map<string, number> {
   return new Map([...ledger.target].map(([item, count]) => [item, Math.min(count - (ledger.moved.get(item) ?? 0), carriedOf(ledger.inventory, item))]));
 }
 
-/** A home claimed from a player with no room read (`claim-house.ts`): no plan of it is known, and its box is the door cell. */
-const isRoomlessClaim = (context: SkillContext, home: HomeRecord): boolean => templateOfHouse(home.house, context.templates) === undefined && sameCell(home.min, home.max);
+/** A house with no plan of it: a player's claimed one, its box the claim's (`claim-house.ts`), or the door cell alone. */
+const hasNoPlan = (context: SkillContext, home: HomeRecord): boolean => templateOfHouse(home.house, context.templates) === undefined;
 
-/**
- * The home's chests the bot knows, those inside the home's box (a house claimed without a room: on its home plot), nearest
- * the door first; the ones with room (or never opened) are usable.
- */
-async function homeChests(context: SkillContext, home: HomeRecord): Promise<{ all: KnownContainer[]; usable: KnownContainer[] }> {
-  if (context.self === undefined) return { all: [], usable: [] };
-  const known = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => []);
-  const distance = (chest: Position) => (chest.x - home.door.x) ** 2 + (chest.z - home.door.z) ** 2;
-  const plot = isRoomlessClaim(context, home) ? await ownHomePlot(context, home) : undefined;
-  const atHome = (chest: Position) => plot === undefined ? insideHome(home, chest) : insideColumns({ min: chest, max: chest }, plot);
-  const all = known.filter(atHome).sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
-  return { all, usable: all.filter(hasRoom) };
+/** `unseen`: the world read of a house with no plan did not reach all of it, so there may be more. */
+type HomeChests = { readonly all: KnownContainer[]; readonly usable: KnownContainer[]; readonly unseen: boolean };
+
+/** The chests standing at a house with no plan, never opened: a player may have set one, which no row of the bot's knows. */
+async function standingAtHome(context: SkillContext, home: HomeRecord): Promise<{ readonly chests: KnownContainer[]; readonly unseen: boolean }> {
+  const box = isRoomless(home) ? plotBox("home", home.door, true) : home;
+  const { containers, unloaded } = await storageBlocks(context.runtime, box.min, box.max);
+  return { chests: containers.filter((chest) => isHomeChest(home, chest)).map((chest) => ({ ...chest, slotCount: null, usedSlots: 0 })), unseen: unloaded };
 }
 
-/** Whether a load can ever be stored at home: a house claimed without a room takes none but into a chest already there. */
-export async function homeCanTake(context: SkillContext): Promise<boolean> {
+/**
+ * The home's chests the bot knows (`isHomeChest`), and with no plan of the house those standing there too, nearest the
+ * door first; the ones with room (or never opened) are usable.
+ */
+async function homeChests(context: SkillContext, home: HomeRecord): Promise<HomeChests> {
+  if (context.self === undefined) return { all: [], usable: [], unseen: false };
+  const rows = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => []);
+  const known = rows.filter((chest) => isHomeChest(home, chest));
+  const stood = hasNoPlan(context, home) ? await standingAtHome(context, home) : { chests: [], unseen: false };
+  const distance = (chest: Position) => (chest.x - home.door.x) ** 2 + (chest.z - home.door.z) ** 2;
+  const all = [...known, ...stood.chests.filter((chest) => !known.some((other) => sameCell(other, chest)))].sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
+  return { all, usable: all.filter(hasRoom), unseen: stood.unseen };
+}
+
+/** The home's box with a 2-cell ring round it, as a chest spot is judged: with no plan, from the floor under the door too. */
+function readHomeArea(context: SkillContext, home: HomeRecord): Promise<BlockArea> {
+  const floor = hasNoPlan(context, home) ? Math.min(home.min.y, home.door.y - 1) : home.min.y;
+  return context.runtime.blocksIn({ x: home.min.x - 2, y: floor, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.max.y, z: home.max.z + 2 });
+}
+
+/** What keeps a house with no plan from taking a load: `words` end "your home has no chest with room and"; `noCell`: no chest can be set there. */
+type Lack = { readonly words: string; readonly noCell?: true };
+
+async function claimLack(context: SkillContext, home: HomeRecord, chests: HomeChests): Promise<Lack | null> {
+  if (chests.usable.length > 0) return null;
+  const area = await readHomeArea(context, home);
+  if (roomChestSpots(home, home.door, home.facing, chests.all, area).length === 0) return { words: NO_ROOM_CELL, noCell: true };
+  const { inventory, chestItem } = await context.runtime.status();
+  if (inventory.some((stack) => stack.families?.includes(STORAGE_FAMILY))) return null;
+  return { words: `you carry none${chestItem ? `: get_items ${chestItem} makes one` : ""}` };
+}
+
+/**
+ * Looks at a house with no plan before anything is sent for it: what keeps it from taking a load, or null. From where it
+ * is not loaded it is looked at from its door; `ended` is that walk stopped or refused.
+ */
+async function lookAtClaim(context: SkillContext, home: HomeRecord, why: string, retry?: string): Promise<{ readonly lack: Lack | null } | { readonly ended: SkillResult }> {
+  let chests = await homeChests(context, home);
+  if (chests.unseen && chests.usable.length === 0) {
+    const ended = await walkToDoor(context, home.door, "your home", why, retry);
+    if (ended !== null) return { ended };
+    chests = await homeChests(context, home);
+  }
+  return { lack: await claimLack(context, home, chests) };
+}
+
+/**
+ * For a step that must know before it takes goods out elsewhere: why nothing can go into the home as it is, null when a
+ * load can. Only a house with no plan is looked at (a house with one is taken to hold its chest).
+ */
+export async function homeLack(context: SkillContext, why: string, retry: string): Promise<{ readonly lack: string | null } | { readonly ended: SkillResult }> {
   const home = context.home?.() ?? null;
-  return home === null || !isRoomlessClaim(context, home) || (await homeChests(context, home)).usable.length > 0;
+  if (home === null || !hasNoPlan(context, home)) return { lack: null };
+  const looked = await lookAtClaim(context, home, why, retry);
+  if ("ended" in looked) return looked;
+  return { lack: looked.lack === null ? null : `your home has no chest with room and ${looked.lack.words}` };
+}
+
+/** `store_items`' look at a house with no plan: the step's result when it can take no load, else null. */
+async function refuseClaim(context: SkillContext, home: HomeRecord, why: string, retry?: string): Promise<SkillResult | null> {
+  const looked = await lookAtClaim(context, home, why, retry);
+  if ("ended" in looked) return looked.ended;
+  if (looked.lack === null) return null;
+  context.foundRoom?.(false);
+  const detail = `your home has no chest with room and ${looked.lack.words}; ${CHEST_WAY_OUT}, or drop_item what you need least`;
+  return { status: "failed", detail, ...(looked.lack.noCell === true && { noFreeCell: true as const }) };
 }
 
 /** Sends one deposit of `items` into the chest at `at`. */
@@ -191,15 +252,13 @@ function keepsToRoom({ clock, hostiles, position }: BotSnapshot): boolean {
  */
 async function placeContainer(context: SkillContext, home: HomeRecord, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
   const blueprint = templateOfHouse(home.house, context.templates)?.blueprint;
-  // The box's height, not one block: a bed's upper half in the room is read too (`takesLastBedPair`). With no plan known,
-  // the floor under the door's height too: a spot of the claimed room is judged by it (`roomChestSpots`).
-  const floor = blueprint === undefined ? Math.min(home.min.y, home.door.y - 1) : home.min.y;
-  const area = await context.runtime.blocksIn({ x: home.min.x - 2, y: floor, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.max.y, z: home.max.z + 2 });
+  // The box's height, not one block: a bed's upper half in the room is read too (`takesLastBedPair`).
+  const area = await readHomeArea(context, home);
   const plot = await ownHomePlot(context, home);
   const inRoomOnly = keepsToRoom(await context.runtime.status());
-  const spotOf = (): Position | undefined => blueprint === undefined ? roomChestSpots(home, home.door, taken, area)[0] : chooseChestSpot(blueprint, home, plot, taken, area, inRoomOnly);
+  const spotOf = (): Position | undefined => blueprint === undefined ? roomChestSpots(home, home.door, home.facing, taken, area)[0] : chooseChestSpot(blueprint, home, plot, taken, area, inRoomOnly);
   // The beside-house cells were looked at only when the plan is known and the bot has its own plot (else the inside text stays).
-  const inside = isRoomlessClaim(context, home) ? NO_CHEST_CAN_BE_SET : NO_FREE_CELL;
+  const inside = hasNoPlan(context, home) ? `your home has no chest with room and ${NO_ROOM_CELL}` : NO_FREE_CELL;
   return placeOnSpot(context, spotOf, container, taken, ledger, why, { full: blueprint === undefined || plot === undefined ? inside : NO_FREE_CELL_BESIDE, where: "your home" });
 }
 
@@ -514,14 +573,19 @@ export async function storeHome(context: SkillContext, step: Extract<Step, { ski
   }
   const { target, notes } = itemsToStore(step.items, before.inventory);
   if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
-  const chests = await homeChests(context, home);
   const container = before.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
-  if (chests.usable.length === 0 && container === undefined) {
+  // A house with a plan has its chests read once; one with none is read again at its door, from the world.
+  const planned = hasNoPlan(context, home) ? null : await homeChests(context, home);
+  if (planned === null) {
+    const refused = await refuseClaim(context, home, why, retry);
+    if (refused !== null) return refused;
+  } else if (planned.usable.length === 0 && container === undefined) {
     context.foundRoom?.(false);
     return { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
   }
   const unreached = await walkToDoor(context, home.door, "your home", why, retry);
   if (unreached !== null) return unreached;
+  const chests = planned ?? await homeChests(context, home);
   const ledger = await ledgerOf(context, target, retry);
   const taken = chests.all.map(({ x, y, z }) => ({ x, y, z }));
   const placement = await depositAndPlace(context, ledger, chests.usable, why, (container) => placeContainer(context, home, container, taken, ledger, why));

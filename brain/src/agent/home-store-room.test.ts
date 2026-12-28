@@ -8,6 +8,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { KnownContainer } from "../runtime-client.ts";
 import { FakeRuntime, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
+import { homeChestRoom } from "./home-view.ts";
 
 const DOOR = { x: 0, y: 64, z: 2 };
 const HOME: HomeRecord = { name: "the small medieval house you built", door: DOOR, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", facing: "north", door: DOOR, materials: {}, dimension: "overworld" } };
@@ -55,6 +56,15 @@ test("homeStoreRoom: the distance is horizontal from the door to the bot, rounde
     const memory = await readHome(containers, 40.4);
     assert.deepEqual(memory.homeStoreRoom(), { distance: 40, held: new Set<string>(), stored: new Map<string, number>(), ...expected }, name);
   }
+});
+
+test("a claim with no room read has the chests of the 9 x 9 plot on its door", () => {
+  const claimed: HomeRecord = { ...HOME, min: DOOR, max: DOOR };
+  const at = (x: number, z: number): KnownContainer => ({ ...chest(x, 27, 3), z: DOOR.z + z });
+  for (const [x, z, inside] of [[4, 4, 1], [-4, -4, 1], [5, 0, 0], [0, -5, 0]] as const) {
+    assert.equal(homeChestRoom(claimed, [at(DOOR.x + x, z)]).chests, inside, `${x},${z}`);
+  }
+  assert.equal(homeChestRoom(HOME, [at(HOME.max.x + 1, 0)]).chests, 0, "a house with a room keeps to its box");
 });
 
 test("homeStoreRoom carries the kinds the inside chests hold a full stack of (the held kinds of the home)", async () => {

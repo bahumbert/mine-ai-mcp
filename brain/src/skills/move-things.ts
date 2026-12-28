@@ -20,13 +20,13 @@ import { atDoor, oldLand, readOldChests, releaseOrder, withoutReleasedHomes, typ
 import { noteUnfinished } from "./build-house.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { releaseArea } from "./protect-area.ts";
-import { homeCanTake, NO_CHEST_CAN_BE_SET, storeHome } from "./store-items.ts";
+import { CHEST_WAY_OUT, homeLack, storeHome } from "./store-items.ts";
 
 const WHY = "Carry my things from my old house to my new home.";
 const NO_OLD_HOUSE = "you have no old house to empty: move_things is only for a house you moved out of";
 const POCKETS_FULL = "your pockets are full: store_items or drop_item first, then move_things again";
 const AGAIN = "then move_things again (what you carry from your old house is remembered)";
-const NOWHERE_TO_PUT_IT = `${NO_CHEST_CAN_BE_SET}, so nothing was taken from your old chests, which stay yours: a player can set a chest on your home plot for move_things, or make another house of yours your home (set_home)`;
+const nowhereToPutIt = (lack: string): string => `${lack}, so nothing was taken from your old chests, which stay yours: ${CHEST_WAY_OUT}`;
 
 type Counts = Map<string, number>;
 
@@ -181,7 +181,7 @@ interface Taking {
   /** The chests it did not look into and has no contents of. */
   unread: number;
   readonly problems: string[];
-  /** The home can never take a load (`homeCanTake`): the chests are read, so empty ones give the land back, and nothing is taken. */
+  /** The home cannot take a load as it is (`homeLack`): the chests are read, so empty ones give the land back, and nothing is taken. */
   readonly noRoomAtHome?: true;
   /** Set when the trip ends at once: stopped by the agent, or the body was taken (with why). */
   end?: "stopped" | { readonly taken: string };
@@ -256,10 +256,8 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
  * Opens every old chest, and takes into the free slots what they hold. A chest is opened even with no free slot when it is not
  * known to hold something (the release of the old land needs every chest read, and an empty chest needs no pocket).
  */
-async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly KnownContainer[]): Promise<Taking> {
-  // Asked before any withdraw: goods taken out of a chest with nowhere to go stay in the pockets, and a death drops them.
-  const noRoomAtHome = chests.length > 0 && !(await homeCanTake(context));
-  const taking: Taking = { took: new Map(), left: new Map(), leftIn: 0, unread: 0, problems: [], ...(noRoomAtHome && { noRoomAtHome }) };
+async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly KnownContainer[], lack: string | null): Promise<Taking> {
+  const taking: Taking = { took: new Map(), left: new Map(), leftIn: 0, unread: 0, problems: [], ...(lack !== null && { noRoomAtHome: true as const }) };
   for (const chest of chests) {
     // A full pack takes nothing: a chest known to hold something is not opened (no withdraw), and is counted as still holding it.
     const known = knownHolding(chest);
@@ -275,7 +273,7 @@ async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly K
     }
     if (taking.end !== undefined) break;
   }
-  if (noRoomAtHome && taking.left.size + taking.unread > 0) taking.problems.push(NOWHERE_TO_PUT_IT);
+  if (lack !== null && taking.left.size + taking.unread > 0) taking.problems.push(nowhereToPutIt(lack));
   return taking;
 }
 
@@ -446,7 +444,10 @@ async function runTrip(context: SkillContext, haul: Haul, oldDoor: Position, wen
   if (freeSlots(await context.runtime.status()) === 0 && trip.chests.some((chest) => (knownHolding(chest)?.size ?? 0) > 0)) {
     return { status: "failed", detail: [...earlier.words, ...heldWords(trip.chests), POCKETS_FULL].join("; ") };
   }
-  const taking = await takeFromOld(context, haul, trip.chests);
+  // Asked before any withdraw: goods taken out of a chest with nowhere to go stay in the pockets, and a death drops them.
+  const newHome = trip.chests.length > 0 ? await homeLack(context, WHY, "send move_things again") : { lack: null };
+  if ("ended" in newHome) return newHome.ended.status === "failed" ? { status: "failed", detail: [...earlier.words, newHome.ended.detail].join("; ") } : newHome.ended;
+  const taking = await takeFromOld(context, haul, trip.chests, newHome.lack);
   if (taking.end === "stopped") return { status: "stopped" };
   if (taking.end !== undefined) {
     const took = taking.took.size === 0 ? [] : [`took ${listed(taking.took)} from your old chests`];

@@ -29,12 +29,13 @@ export function homeUnplotted(areas: readonly ProtectedArea[], self: string, dim
 
 /**
  * The plots a farm is worked on: the worked land of the home (`workedPlots`: after a move, the village land of its new door;
- * else the bot's own and the village's), or, with no home of this dimension or a moved one on no plot
- * ({@link homeUnplotted}), the same rows of the dimension. A member's plot carries its owner.
+ * else the bot's own and the village's), or, with no home of this dimension, the same rows of the dimension. A moved home
+ * on no plot ({@link homeUnplotted}) works the bot's own plots only, so no place of a village is offered on the land it
+ * left. A member's plot carries its owner.
  */
 export function workedFarmPlots(areas: readonly ProtectedArea[], self: string, dimension: string, home: FarmHome): LandPlot[] {
-  const everyRow = home === null || !sameDimensionName(home.dimension, dimension) || homeUnplotted(areas, self, dimension, home);
-  const plots = everyRow ? landRows(areas, self, dimension) : workedPlots(areas, self, dimension, home);
+  const plots = home === null || !sameDimensionName(home.dimension, dimension) ? landRows(areas, self, dimension)
+    : homeUnplotted(areas, self, dimension, home) ? ownPlots(areas, self, dimension) : workedPlots(areas, self, dimension, home);
   return plots.map((plot) => {
     const owner = areas.find((area) => area.regionId === plot.regionId)?.owner;
     return owner === undefined || sameOwner(owner, self) ? plot : { ...plot, member: owner };

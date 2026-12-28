@@ -433,54 +433,145 @@ for (const cut of CUTS) {
   });
 }
 
-/** A home claimed from a player: no plan of it, its box the room read behind the door, or the door cell alone (an area claim). */
+/**
+ * A home claimed from a player: no plan of it. Its box is what the claim gives: the room's walls joined with the 9 x 9
+ * plot on the door (`claimOfSign`), or, with no room read, the door cell alone.
+ */
 function claimedHome(claim: "room" | "area"): HomeRecord {
   const { template: _template, size: _size, style: _style, ...house } = HOME.house;
-  const box = claim === "room" ? { min: { x: 197, y: 63, z: -6 }, max: { x: 203, y: 68, z: 0 } } : { min: NEW, max: NEW };
+  const box = claim === "room" ? { min: { x: NEW.x - 4, y: 60, z: -4 }, max: { x: NEW.x + 4, y: 74, z: 4 } } : { min: NEW, max: NEW };
   return { ...HOME, ...box, house };
 }
 
-// Review S2: the old chest was emptied into the pockets for good, and each later trip told a step that cannot work.
-test("a home claimed without a room and with no chest takes nothing from the old chests, and keeps the old land", async () => {
-  const chests = [chest(OLD_CHEST, { cobblestone: 64, diamond: 5 })];
-  const world = trip({ home: claimedHome("area"), chests, inventory: [stack("chest", 1)] });
-  for (let trips = 0; trips < 2; trips += 1) {
-    const result = await run(world);
-    assert.equal(result.status, "failed", detailOf(result));
-    assert.match(detailOf(result), /^your home has no chest with room and none can be set in it .*nothing was taken .*your old chests still hold 64 cobblestone, 5 diamond \(in 1 of them\)$/u);
-    assert.doesNotMatch(detailOf(result), /send move_things again for them|clear a floor cell/u);
+/** Walls two blocks high round the inside `from`..`to` (x, z) behind the door at {@link NEW}, which faces south. */
+function walls(runtime: FakeRuntime, from: readonly [number, number], to: readonly [number, number]): void {
+  for (let x = from[0] - 1; x <= to[0] + 1; x += 1) for (let z = from[1] - 1; z <= to[1] + 1; z += 1) {
+    if (x >= from[0] && x <= to[0] && z >= from[1] && z <= to[1]) continue;
+    for (const y of [64, 65]) runtime.world.set(`${x},${y},${z}`, "oak_planks");
   }
-  assert.deepEqual(withdraws(world.runtime), []);
-  assert.deepEqual(held(world.runtime), { chest: 1 });
-  assert.deepEqual(unprotected(world.runtime), []);
+  for (const y of [64, 65]) runtime.world.set(`${NEW.x},${y},${NEW.z}`, "oak_door");
+}
+
+const CARRIED_CHEST: CarriedStack = { name: "chest", count: 1, families: ["storage"] };
+
+/** A trip home to a claimed house: `claim` as above, `inner` the walled floor behind its door (absent: no walls). */
+function claimedTrip(claim: "room" | "area", setup: Setup, inner?: readonly [readonly [number, number], readonly [number, number]]): Trip {
+  const world = trip({ home: claimedHome(claim), ...setup });
+  world.runtime.itemFamilies = { storage: ["chest"] };
+  if (inner !== undefined) walls(world.runtime, ...inner);
+  return world;
+}
+
+const ROOM_INSIDE = [[199, -3], [201, -1]] as const;
+/** A hut of one floor cell, the one in front of the door: no chest may stand there. */
+const HUT_INSIDE = [[200, -1], [200, -1]] as const;
+const placedAt = (world: Trip) => world.runtime.submitted.filter((call) => call.tool === "place_block").map(({ input }) => [input.x, input.y, input.z]);
+
+// Review S2: the old chest was emptied into the pockets for good, and each later trip told a step that cannot work.
+test("a claimed house that can take no load has nothing taken from the old chests, and keeps the old land", async () => {
+  const cases = [
+    ["no room read", "area", [CARRIED_CHEST], undefined, /no free floor cell in a closed room behind its door/u],
+    ["no walls", "room", [CARRIED_CHEST], undefined, /no free floor cell in a closed room behind its door/u],
+    ["one floor cell, at the door", "room", [CARRIED_CHEST], HUT_INSIDE, /no free floor cell in a closed room behind its door/u],
+    ["no chest carried", "room", [], ROOM_INSIDE, /you carry none: get_items chest makes one/u],
+  ] as const;
+  for (const [name, claim, inventory, inner, why] of cases) {
+    const world = claimedTrip(claim, { chests: [chest(OLD_CHEST, { cobblestone: 64, diamond: 5 })], inventory }, inner);
+    for (let trips = 0; trips < 2; trips += 1) {
+      const result = await run(world);
+      assert.equal(result.status, "failed", `${name}: ${detailOf(result)}`);
+      assert.match(detailOf(result), why, name);
+      assert.match(detailOf(result), /nothing was taken .*your old chests still hold 64 cobblestone, 5 diamond \(in 1 of them\)$/u, name);
+      assert.doesNotMatch(detailOf(result), /send move_things again for them|clear a floor cell/u, name);
+    }
+    // A home that is loaded from here is judged without a walk.
+    assert.deepEqual([withdraws(world.runtime), placedAt(world), unprotected(world.runtime), actions(world.runtime).includes("navigate")], [[], [], [], false], name);
+  }
 });
 
-test("a home claimed without a room takes the load into a chest standing on its home plot", async () => {
+test("a claimed house takes the load into a chest a player set there, which no row knows", async () => {
+  for (const claim of ["area", "room"] as const) {
+    const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST)];
+    const world = claimedTrip(claim, { chests, containers: [known(chests[0]!)] });
+    world.runtime.world.set(`${NEW_CHEST.x},${NEW_CHEST.y},${NEW_CHEST.z}`, "chest");
+    const result = await run(world);
+    assert.equal(result.status, "done", `${claim}: ${detailOf(result)}`);
+    assert.deepEqual(Object.fromEntries(chests[1]!.holds), { cobblestone: 64 }, claim);
+    assert.match(detailOf(result), /released your old land/u, claim);
+  }
+});
+
+test("a claimed house with no room read and old chests that hold nothing gives its old land back", async () => {
+  const world = claimedTrip("area", { chests: [chest(OLD_CHEST)] });
+  const result = await run(world);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /released your old land/u);
+});
+
+const storeOwn = (world: Trip): Promise<SkillResult> => runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }] }), world.context);
+
+test("store_items at a claimed house takes a chest a player set there, else says the way out", async () => {
+  const load = stack("cobblestone", 8);
+  const set = claimedTrip("area", { chests: [chest(NEW_CHEST)], containers: [], inventory: [load] });
+  set.runtime.world.set(`${NEW_CHEST.x},${NEW_CHEST.y},${NEW_CHEST.z}`, "chest");
+  assert.equal((await storeOwn(set)).status, "done");
+
+  for (const [name, inventory, noFreeCell] of [["no chest carried", [load], true], ["a chest carried", [load, CARRIED_CHEST], true]] as const) {
+    const world = claimedTrip("area", { chests: [], containers: [], inventory });
+    const result = await storeOwn(world);
+    assert.equal(result.status, "failed", name);
+    assert.match(detailOf(result), /no free floor cell in a closed room behind its door takes one; a player can set a chest on your home plot, or make another house of yours your home \(set_home\), or drop_item what you need least$/u, name);
+    assert.equal(result.status === "failed" && result.noFreeCell === true, noFreeCell, name);
+    assert.deepEqual(placedAt(world), [], name);
+  }
+});
+
+test("store_items at a claimed room with no chest carried says how to get one, and keeps no no-free-cell", async () => {
+  const world = claimedTrip("room", { chests: [], containers: [], inventory: [stack("cobblestone", 8)] }, ROOM_INSIDE);
+  const result = await storeOwn(world);
+  assert.match(detailOf(result), /you carry none: get_items chest makes one/u);
+  assert.equal(result.status === "failed" && result.noFreeCell === true, false);
+});
+
+// From far off the home is not loaded: it is looked at from its door before anything is said or taken.
+test("a claimed home that is not loaded from the old house is looked at from its door first", async () => {
   const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST)];
-  const world = trip({ home: claimedHome("area"), chests });
+  const world = claimedTrip("area", { chests, containers: [known(chests[0]!)] });
+  const cell = `${NEW_CHEST.x},${NEW_CHEST.y},${NEW_CHEST.z}`;
+  world.runtime.world.set(cell, "unloaded");
+  const submit = world.runtime.submit;
+  world.runtime.submit = async (tool, input) => {
+    if (tool === "navigate" && world.runtime.world.get(cell) === "unloaded") world.runtime.world.set(cell, "chest");
+    return submit(tool, input);
+  };
   const result = await run(world);
   assert.equal(result.status, "done", detailOf(result));
+  assert.equal(actions(world.runtime)[0], "navigate");
   assert.deepEqual(Object.fromEntries(chests[1]!.holds), { cobblestone: 64 });
-  assert.match(detailOf(result), /released your old land/u);
 });
 
-test("a home claimed without a room and with old chests that hold nothing gives its old land back", async () => {
-  const world = trip({ home: claimedHome("area"), chests: [chest(OLD_CHEST)] });
+test("a claimed home that cannot be walked to for that look has nothing taken for it", async () => {
+  const chests = [chest(OLD_CHEST, { cobblestone: 64 })];
+  const world = claimedTrip("area", { chests });
+  world.runtime.world.set(`${NEW_CHEST.x},${NEW_CHEST.y},${NEW_CHEST.z}`, "unloaded");
+  world.runtime.failNext.navigate = { error: "[NO_PATH] no path" };
   const result = await run(world);
-  assert.equal(result.status, "done", detailOf(result));
-  assert.match(detailOf(result), /released your old land/u);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /could not walk to your home .*\[NO_PATH\] no path; go_to it, then send move_things again$/u);
+  assert.deepEqual(withdraws(world.runtime), []);
 });
 
-test("a house claimed with its room takes the load: a carried chest is set on a free floor cell of the room", async () => {
-  // The second chest is the one the store sets: no row knows it before.
-  const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest({ x: 198, y: 64, z: -5 })];
-  const world = trip({ home: claimedHome("room"), chests, containers: [known(chests[0]!)], inventory: [{ name: "chest", count: 1, families: ["storage"] }] });
-  const result = await run(world);
-  assert.equal(result.status, "done", detailOf(result));
-  const placed = world.runtime.submitted.find((call) => call.tool === "place_block")!.input;
-  // Inside the walls, on the floor's level, farthest from the door and not beside it.
-  assert.deepEqual([placed.x, placed.y, placed.z], [198, 64, -5]);
-  assert.match(detailOf(result), /stored 64 cobblestone in your home chest at x=198 y=64 z=-5; placed it there/u);
+test("a claimed house's carried chest is set inside its walls, on a solid floor, never beside the door", async () => {
+  // Farthest from the door first, then x; the second case takes the floor from under the first choice.
+  for (const [hole, at] of [[undefined, [199, 64, -3]], ["199,63,-3", [201, 64, -3]]] as const) {
+    const chests = [chest(OLD_CHEST, { cobblestone: 64 }), chest({ x: at[0], y: at[1], z: at[2] })];
+    const world = claimedTrip("room", { chests, containers: [known(chests[0]!)], inventory: [CARRIED_CHEST] }, ROOM_INSIDE);
+    if (hole !== undefined) world.runtime.world.set(hole, "air");
+    const result = await run(world);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.deepEqual(placedAt(world), [at]);
+    assert.match(detailOf(result), /stored 64 cobblestone in your home chest at .*; placed it there/u);
+  }
 });
 
 /** A second house of Dirk's begun on a plot joined to the old home's, east of its door. */

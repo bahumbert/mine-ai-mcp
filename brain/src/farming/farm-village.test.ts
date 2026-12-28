@@ -15,6 +15,7 @@ import type { HomeRecord, WorkInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
+import { freeHouseRoom, warehouseRoom } from "../village/build-as.ts";
 import { homeAt } from "../village/village-fixtures.test.ts";
 import { whenFull } from "./farm-growth.ts";
 import { keptFarmsText } from "./farm-take-up.ts";
@@ -218,6 +219,11 @@ for (const [name, neighbour] of [["a member's", { village: true }], ["a stranger
     assert.equal(tended.status, "done", detail(tended));
     assert.match(detail(tended), /^tended your wheat_seeds farm around 17 63 0/u);
 
+    // No place of the village is offered on the land the move left: a build there would be refused for the home's plot.
+    const areas = [...atFarm.areas, theoFarm(atFarm, { x: -17, y: 63, z: 0 })];
+    const facts = { areas, self: "self", dimension: DIM, position: atFarm.snapshot.position, home: MOVED };
+    assert.deepEqual([warehouseRoom(facts), freeHouseRoom(facts)], [null, null]);
+
     // A new farm asked for there is made at home only, where the reason is said: never a walk to and fro.
     const another = await farmAs(atFarm, { skill: "farm", crop: "wheat_seeds", side: "north" }, [note(FARM)], { home: () => MOVED });
     assert.match(detail(another), /^your home is 191 blocks away \(.*\): a farm is made close to your home, never elsewhere; go there/u);
@@ -343,8 +349,18 @@ test("a member's farm with its water gone names no step that pours water back (m
   const result = await farmStep(runtime, [note(FARM)]);
   assert.match(detail(result), /its middle at 17 63 0 has no water \(it is gone\): it is another member's, not yours to water/u);
   assert.doesNotMatch(detail(result), /pour it back/u);
-  // Review S4: a bare step comes back to this farm for ever, so the answer says how an own farm is made.
-  assert.match(detail(result), /; only "Theo" waters it; a farm of your own takes "beside" and "side" of a place of the room line$/u);
+  // Review S4: a bare step comes back to this farm for ever, so the answer says how an own farm is made, except with
+  // as many farms kept as it may, when no new one is made.
+  assert.match(detail(result), /not yours to water; a farm of your own takes "beside" and "side" of a place of the room line$/u);
+  const ownFarms = [...AROUND, { x: -17, y: 63, z: 17 }];
+  const fullRuntime = runtimeAt({ x: 9.5, y: 64, z: 0.5 }, { home: DOOR, farms: ownFarms });
+  fullRuntime.areas.push(theoFarm(fullRuntime, FARM));
+  for (const centre of [...ownFarms, FARM]) field(fullRuntime, centre);
+  fullRuntime.world.set(`${FARM.x},${FARM.y},${FARM.z}`, "air");
+  fullRuntime.tendSkipped = runtime.tendSkipped;
+  fullRuntime.tendSkippedStatus = "failed";
+  const kept = await farmStep(fullRuntime, [FARM, ...ownFarms].map(note));
+  assert.match(detail(kept), /not yours to water$/u);
   // The next action: that step makes the bot's own farm, and the member's gets no water.
   runtime.snapshot = { ...runtime.snapshot, inventory: CARRIED };
   runtime.tendSkipped = null;
