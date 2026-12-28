@@ -30,7 +30,7 @@ import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { NO_STOCK, ownChestsLines, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { ownChestFor } from "./partner-chest.ts";
 import { badErrandNote, notObeyingLine, offerGiver, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
-import { askedLater, expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, payRequests, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
+import { askedBefore, expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, payRequests, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
 import { LoanPayments } from "./loan-payments.ts";
 import { wordsCarryAnyDistance } from "../words-carry.ts";
 import { type DecisionSeen, reachedBy } from "./checks.ts";
@@ -385,10 +385,11 @@ export class AgentRelations {
     if (before === null || !modelAnswerCounts(before, mine.n, mine.answer, this.trades.codeClosedSince(speaker, this.now() - codeWindow))) {
       return void this.deps.log(`my_request ${mine.n} (${mine.answer}) from ${speaker} names no open request, or code answered it or closed another of my requests to them just before: ignored`);
     }
-    // A no answers my last ask of them, one out of their chest too: the board's times are monotonic, so its age is used.
+    // A chest ask has no number the model could name, so while a later one is open a no is taken for it. The board's times
+    // are monotonic, so its age is used.
     const chest = this.deps.chestBoard?.ask(speaker, this.deps.persona.username);
-    if (mine.answer === "refused" && askedLater(before, mine.n, chest && this.now() - (this.monotonicNow() - chest.postedAt))) {
-      return void this.deps.log(`my_request ${mine.n} (refused) from ${speaker}: I asked them for something else since, so their no is not taken for it`);
+    if (mine.answer === "refused" && chest && askedBefore(before, mine.n, this.now() - (this.monotonicNow() - chest.postedAt))) {
+      return void this.deps.log(`my_request ${mine.n} (refused) from ${speaker}: I asked for something out of their chest since, so their no is not taken for it`);
     }
     await scoredUpdate(this.book, speaker, (r) => answerRequest(r, mine.n, mine.answer, this.now(), this.book.scoring), this.deps.journal)
       .catch((error: unknown) => this.deps.log(`could not note ${speaker}'s answer to my request: ${String(error)}`));

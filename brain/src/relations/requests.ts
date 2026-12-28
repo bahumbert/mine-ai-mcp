@@ -196,14 +196,10 @@ export async function payRequests(book: Pick<RelationBook, "get" | "update">, pa
   await book.update(partner, (r) => closePaid(r, items));
 }
 
-/**
- * Whether I asked the partner for something after request `n`: in a later request (one its agreement opened is no later
- * ask), or otherwise at `otherAskAt` (wall time).
- */
-export function askedLater(r: Relation, n: number, otherAskAt?: number): boolean {
+/** Whether request `n` was asked before `at` (wall time); false for one that is not there. */
+export function askedBefore(r: Relation, n: number, at: number): boolean {
   const request = r.requests[n - 1];
-  if (request === undefined) return false;
-  return (otherAskAt !== undefined && otherAskAt > request.at) || r.requests.some((q) => q.byAnswer !== true && q.at > request.at);
+  return request !== undefined && request.at < at;
 }
 
 /** The requests that ran out: `ignored` are those in earshot nobody answered in time with any line; the rest are dropped without a score. */

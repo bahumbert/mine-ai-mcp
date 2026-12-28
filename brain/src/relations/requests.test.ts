@@ -5,7 +5,7 @@ import { Inbox } from "../inbox.ts";
 import { FakeRuntime, testScoring } from "../testing.ts";
 import { withoutAnyPlaceSaid } from "./places.ts";
 import { newRelation, parseRelationNote, relationNote } from "./record.ts";
-import { answerHeard, answerRequest, askedLater, closePaid, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
+import { answerHeard, answerRequest, askedBefore, closePaid, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { Relation } from "./types.ts";
 
 const MIN = 60_000;
@@ -404,11 +404,7 @@ test("a request the doer's code still has to report stays when its goods come in
   assert.equal(closePaid(byCode, ["cobblestone"]), byCode);
 });
 
-test("a request was asked later than another by its time; one an agreement opened is no later ask of mine", () => {
+test("a request was asked before a time by its own time; one that is not there was not", () => {
   const two = asked(asked(fresh(), "cobblestone"), "bread", t0 + MIN);
-  assert.deepEqual([askedLater(two, 1), askedLater(two, 2), askedLater(two, 3)], [true, false, false]);
-  const byAnswer = answerHeard(asked(fresh(), "cobblestone"), "come and help me", "agreed", t0 + MIN, scoring, "help with a wall");
-  assert.equal(byAnswer.requests.length, 2);
-  assert.equal(askedLater(byAnswer, 1), false);
-  assert.deepEqual([askedLater(two, 2, t0 + 2 * MIN), askedLater(two, 2, t0)], [true, false], "an ask made outside the requests counts by its time");
+  assert.deepEqual([askedBefore(two, 1, t0 + 1), askedBefore(two, 1, t0), askedBefore(two, 2, t0 + 1), askedBefore(two, 3, t0 + 2 * MIN)], [true, false, false, false]);
 });

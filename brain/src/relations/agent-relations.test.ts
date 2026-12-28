@@ -1795,13 +1795,11 @@ mockedTest("a no leaves a request asked before a chest ask of mine, answered or 
   assert.deepEqual(h.scored(), ["request_refused Theo: refused your request for help with my wall"]);
 });
 
-mockedTest("a no reaches only my last ask of them; a done still reaches the one it names", async (timers) => {
+mockedTest("a no reaches the request it names, though I asked them for something else since", async (timers) => {
   const h = relationsWithClock(timers);
   await askTheoAt(h, ["6 cobblestone", 60], ["bread", 10]);
   await h.relations.answered(refusal(1), "Theo");
-  assert.deepEqual([openAsks(h), h.rows.map((row) => row.scoreKind)], [["6 cobblestone", "bread"], []]);
-  await h.relations.answered({ ...refusal(1), myRequest: { n: 1, answer: "done" } }, "Theo");
-  assert.deepEqual(openAsks(h), ["bread"]);
+  assert.deepEqual([openAsks(h), h.rows.map((row) => row.scoreKind)], [["bread"], ["request_refused"]]);
 });
 
 mockedTest("a number read before a payment closed a request does not reach the one that moved into it", async (timers) => {
