@@ -79,9 +79,9 @@ async function intoTheirChest({ context, help, need, give }: HandOver, result: S
   // The server never counted the deposit: another toss could give the same items twice, so the board asks no more of them.
   const unknown = put.unanswered?.at;
   if (unknown !== undefined && went.status === "failed") {
-    if (put.count > 0) help.board.storedNeed(need, { ...unknown, dimension: snapshot.dimension }, give.item, put.count);
-    help.board.unsureNeed(need.id, give.item, count - put.count);
-    return { status: "failed", reason: "deposit_uncounted", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of them` };
+    // Nothing of this deposit was counted: an uncounted one books no part (`countUnanswered`).
+    help.board.unsureNeed(need.id, unknown, give.item, count);
+    return { status: "failed", reason: "deposit_uncounted", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of those` };
   }
   // Cut by a stop, a reflex or a death: no toss follows at once.
   if (put.at === null || put.count === 0) return went.status === "stopped" || (went.status === "failed" && "reason" in went && went.reason === "body_taken") ? went : null;
@@ -127,7 +127,10 @@ export function countHandOver(relations: Pick<AgentRelations, "gaveOutside"> | n
 
 /** The hand-over's result, with where the poster is when it did not reach them, or what is still owed after a part. */
 export function told({ help, need, give }: Omit<HandOver, "context">, result: SkillResult, after: BotSnapshot | null): SkillResult {
-  if (result.status === "failed" && result.reason !== "recipient_busy" && result.reason !== "deposit_uncounted") {
+  if (result.status === "failed" && result.reason === "deposit_uncounted") {
+    return { ...result, detail: `${result.detail}${owedNext(help.board.needOf(need.id) ?? need) || `, and say "done".`}` };
+  }
+  if (result.status === "failed" && result.reason !== "recipient_busy") {
     const where = after === null ? null : whereIs(help, need.poster, after, result.reason === "recipient_unreachable");
     return where === null ? result : { ...result, detail: `${result.detail}; ${where}` };
   }
@@ -135,11 +138,15 @@ export function told({ help, need, give }: Omit<HandOver, "context">, result: Sk
   if (result.status !== "done" || open === null) return result;
   const lying = result.atFeet !== undefined && lyingAtFeet(open).length > 0;
   if (!lying && (result.taken ?? 0) === 0) return result;
-  const name = quoted([open.poster]);
-  const owed = stillToGive(open);
-  const waits = lying ? `; it counts when ${name} picks it up: give no more of those ${countOf(lyingAtFeet(open), give.item)}` : "";
-  const more = owed.length > 0 ? `; you still owe ${name} ${describeItemList(owed)}: give_item them too.` : lying ? `, and say "done".` : "";
+  const waits = lying ? `; it counts when ${quoted([open.poster])} picks it up: give no more of those ${countOf(lyingAtFeet(open), give.item)}` : "";
+  const more = owedNext(open) || (lying ? `, and say "done".` : "");
   return { ...result, detail: `${result.detail}${waits}${more}` };
+}
+
+/** What the taker still has to give of the need, as a result's next step; empty when nothing is owed. */
+function owedNext(need: Need): string {
+  const owed = stillToGive(need);
+  return owed.length === 0 ? "" : `; you still owe ${quoted([need.poster])} ${describeItemList(owed)}: give_item them too.`;
 }
 
 /** Where the poster's own peer says it stands, when that is elsewhere than beside the taker; null when it does not say. */

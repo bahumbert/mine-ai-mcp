@@ -458,9 +458,9 @@ export class VillageBoard {
   }
 
   /** A deposit of the taker nobody counted: not given, and not asked of it again (`stillToGive`). */
-  unsureNeed(id: string, item: string, count: number): void {
+  unsureNeed(id: string, at: Position, item: string, count: number): void {
     const need = this.needs.get(id);
-    if (need !== undefined) this.needs.set(id, withUnsure(need, item, count));
+    if (need !== undefined) this.needs.set(id, withUnsure(need, at, item, count));
   }
 
   /** The taker's errand is over with items still lying at the poster's feet: nothing more comes from it. */

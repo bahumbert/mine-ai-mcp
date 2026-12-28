@@ -67,7 +67,7 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
     readonly minutesUntilChange: number | null;
     /** Game time of day in ticks (0-24000); unset when an older runtime does not send it. */
     readonly timeOfDay?: number;
-    /** The server's world age in ticks, which only moves forward; unset before a time packet and with an older runtime. */
+    /** The server's world age in ticks (`bot.time.age`, Mineflayer `lib/plugins/time.js`); unset before a time packet and with an older runtime. */
     readonly worldAge?: number;
     readonly sleeping?: boolean;
     /** True only while the bot's own bed take-back runs; unset otherwise and when an older runtime does not send it. */

@@ -225,7 +225,7 @@ test("an asker told that goods came is told how many of them are in its chest, a
   const e = withChest(4, 3);
   e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
   await e.send(give(4));
-  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(3 spruce_log of it in your chest at 2 64 2\), 1 spruce_log still missing/u);
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(3 spruce_log of it put in your chest at 2 64 2\), 1 spruce_log still missing/u);
 });
 
 test("a deposit the server did not count is not followed by another toss: the goods may be in the chest", async () => {
@@ -234,7 +234,7 @@ test("a deposit the server did not count is not followed by another toss: the go
   e.toss(4, 4);
   e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -4); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
   const result = await e.send(give(4));
-  assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of them/u);
+  assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of those/u);
   assert.deepEqual(e.tools().filter((tool) => tool === "drop_item"), ["drop_item"]);
 });
 
@@ -244,7 +244,8 @@ test("a deposit nobody counted, the asker out of sight and far, is not asked of 
   e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
   e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -4); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
   const result = await e.send(give(4));
-  assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of them$/u);
+  assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of those, and say "done"\.$/u);
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /"Theo" may have put 4 spruce_log in your chest at 2 64 2: the deposit was not counted\./u);
   assert.deepEqual([errandInput(e.help, e.work.objective), e.board.heldBy("Theo")], [{}, 0]);
   assert.deepEqual(cameSoFar(e.need()!), [], "uncounted, so not given");
   assert.equal(errandClose(e.help, e.work.objective, "done", "may be in their chest").outcome, "failed");
@@ -255,7 +256,8 @@ test("a deposit nobody counted of part of the need leaves the rest owed", async 
   const e = withChest(2, 2);
   e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
   e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -2); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
-  await e.send(give(2));
+  const result = await e.send(give(2));
+  assert.match(detailOf(result), /give no more of those; you still owe "Ayla" 2 spruce_log: give_item them too\.$/u);
   assert.match(errandInput(e.help, e.work.objective).errandOwes ?? "", /you still owe "Ayla" 2 spruce_log/u);
 });
 
