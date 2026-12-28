@@ -493,7 +493,7 @@ test("onVillageRing: the outer columns of a village plot row, and no other row's
 test("a village row gives way to the bot's own box where they overlap, and nothing else does (review 2026-12-28 B1)", () => {
   const box = (regionId: number, owner: string, extra: Partial<ProtectedRegion> = {}): ProtectedRegion =>
     ({ ...house, regionId, owner, label: "box", min: { x: 18, y: 60, z: -2 }, max: { x: 22, y: 68, z: 2 }, ...extra });
-  const mine = box(21, "Ayla");
+  const mine = box(19, "Ayla"); // stored before villageHome (id 20)
   const inBox = { x: 20, y: 64, z: 0 };
   const outside = { x: 24, y: 64, z: 0 };
   const readers = (regions: readonly ProtectedRegion[], cell: typeof inBox) => {
@@ -509,9 +509,9 @@ test("a village row gives way to the bot's own box where they overlap, and nothi
   assert.deepEqual(readers([mine, villageHome], outside), all(villageHome), "the plot keeps what lies outside the box");
   const toms = box(22, "Tom");
   assert.deepEqual(readers([mine, toms], inBox), all(toms), "a box that is no village row still refuses");
-  assert.deepEqual(readers([box(23, "Ayla", { peer: true }), villageHome], inBox).held?.peer, true, "a peer's row is no own ground");
-  const bot = botWith([mine, villageHome], { username: "Ayla" });
-  assert.equal(routeRefusingRegion(bot, [mine, villageHome], inBox, undefined, false), mine, "a route with the bot's regions shut");
+  assert.deepEqual(readers([villageHome, box(18, "Ayla", { peer: true })], inBox), all(villageHome), "a peer's row is no own ground");
+  const bot = botWith([villageHome, mine], { username: "Ayla" });
+  assert.equal(routeRefusingRegion(bot, [villageHome, mine], inBox, undefined, false), villageHome, "a route with the bot's regions shut");
 });
 
 test("with a wall cell, the three readers skip a village plot row on its outer columns only", () => {

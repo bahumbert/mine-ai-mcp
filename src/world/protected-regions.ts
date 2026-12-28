@@ -280,13 +280,14 @@ function opensToWall(region: ProtectedRegion, x: number, z: number, wallCell: Wa
 }
 
 /**
- * Whether a village row gives way at the cell to a row of `self`'s own (review 2026-12-28 B1): a member's told plot is
- * stored over the bot's own box (village run H5, both rows stay), so own ground stays own there and the village row keeps
- * what lies outside it.
+ * Whether a village row gives way at the cell to a row of `self`'s own stored before it (review 2026-12-28 B1): a member's
+ * told plot is stored over the bot's own box (village run H5, both rows stay), so own ground stays own there and the village
+ * row keeps what lies outside it. A box stored later (a leveling's margin) opens nothing: a new row's id is above every
+ * stored one.
  */
 function givesWayToOwn(region: ProtectedRegion, regions: readonly ProtectedRegion[], self: string | undefined, cell: BlockCorner): boolean {
   return region.village === true && self !== undefined && regionHolds(region, cell.x, cell.y, cell.z)
-    && firstRegionAt(regions, region.dimension, cell.x, cell.y, cell.z, (row) => !exempt(row, self)) !== null;
+    && firstRegionAt(regions, region.dimension, cell.x, cell.y, cell.z, (row) => !exempt(row, self) || row.regionId >= region.regionId) !== null;
 }
 
 /**

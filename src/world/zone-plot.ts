@@ -54,7 +54,8 @@ export const overlaps = (box: PlotBox, others: readonly PlotBox[]): boolean => o
 export const holds = ({ min, max }: PlotBox, { x, y, z }: BlockCorner): boolean =>
   x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z;
 
-export const isSameBox = (a: PlotBox, b: PlotBox): boolean => cellKey(a.min) === cellKey(b.min) && cellKey(a.max) === cellKey(b.max);
+/** Whether two boxes have the same corners. */
+export const isSameBox =(a: PlotBox, b: PlotBox): boolean => cellKey(a.min) === cellKey(b.min) && cellKey(a.max) === cellKey(b.max);
 
 /** A plot the world showed, not a sign claim: it gives way to an overlap of its own sort. */
 export const isFound = ({ write }: ZonePlot): boolean => write !== null && write.claim === undefined;

@@ -117,6 +117,15 @@ test("a member's told home plot written over the bot's own built box leaves the 
   assert.equal(z.harness.bot.blockAt(new Vec3(own.x, own.y, own.z))?.name, "air");
 });
 
+test("a box of the bot's own stored after a member's plot opens nothing of that plot", async (t) => {
+  const z = await zoneScene(t, { cells: {} });
+  const told = await tellPlot(z.store, "Ayla", "home", p(0, 64, 0));
+  assert.equal(told.kind, "created", JSON.stringify(told));
+  // A leveling's margin box runs past its zone, over a neighbour's plot.
+  await z.store.protect({ dimension: DIMENSION, min: p(7, 56, -8), max: p(23, 70, 8), owner: BOT, label: "leveling 9x9", reason: "margin", createdBy: BOT });
+  assert.match(z.refusal(p(8, 64, 0)) ?? "", /owner "Ayla"/);
+});
+
 test("a house handed over takes the newcomer's claim once the bot's own row at its door is gone", async (t) => {
   const z = await ownLand(t, ON_OWN_DOOR, p(4, 63, 0), false);
   await z.zones.passNow();
