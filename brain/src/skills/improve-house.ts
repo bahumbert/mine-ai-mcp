@@ -16,7 +16,7 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { billShortfall } from "../relations/items.ts";
 import { areaKey } from "../runtime-types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { moveHidingHouse } from "../village/move.ts";
+import { moveHidingHouse } from "../village/move-hides.ts";
 import { smallOf } from "../land/plots.ts";
 import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { walkKeeping } from "../walks.ts";

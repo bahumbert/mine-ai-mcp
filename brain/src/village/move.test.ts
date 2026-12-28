@@ -17,7 +17,11 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { runStep, type UnfinishedHouse } from "../skills.ts";
 import { abortAtBuild, BUILD, builder, detailOf, fresh } from "../skills/unfinished-note-fixtures.test.ts";
 import { claim, DIM, HOST, homePlotsOf, mover, moveState, PARTNER, scene, villageRow } from "./move-fixtures.test.ts";
-import { moveBuildSite, moveDoorStep, moveHouseLeft, moveOfHouse, moveSite, moveUsage, noteOldDoor, villageMoveLines, type VillageMoveState } from "./move.ts";
+import { moveBuildSite } from "./move-build.ts";
+import { moveDoorStep, moveHouseLeft, moveOfHouse } from "./move-house.ts";
+import { moveUsage, villageMoveLines } from "./move-lines.ts";
+import { moveSite } from "./move-site.ts";
+import { noteOldDoor, type VillageMoveState } from "./move.ts";
 import { haulNoteSchema, type HaulNote } from "./notes.ts";
 import { plotRow } from "./village-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";

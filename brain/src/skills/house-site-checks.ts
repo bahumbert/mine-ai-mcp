@@ -14,7 +14,7 @@ import { homePlotClash, sameDimension as areaIn, smallOf } from "../land/plots.t
 import { claimsOver,claimsToKeepOff, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
-import { unfinishedHiddenFromSkill } from "../village/move.ts";
+import { unfinishedHiddenFromSkill } from "../village/move-hides.ts";
 import { firstStageRefusal } from "./house-first-stage.ts";
 import { holdSite } from "./site-prep.ts";
 import { sameCell } from "./structure-audit.ts";

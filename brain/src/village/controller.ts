@@ -35,7 +35,7 @@ import { toldChange, toldNeeds, type NeedTold } from "./needs-told.ts";
 import type { NeedEnd, Need } from "./need.ts";
 import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
-import { moveDoorStep, moveHouse } from "./move.ts";
+import { moveDoorStep, moveHouse } from "./move-house.ts";
 import { MoveTalk } from "./move-talk.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { VillageRows } from "./rows.ts";

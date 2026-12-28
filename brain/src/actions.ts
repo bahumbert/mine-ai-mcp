@@ -56,7 +56,7 @@ const sideField = z.preprocess(noneIsNotGiven, z.enum(PLOT_SIDES).optional()).op
 const TAKE_DOWN_FORM = '{"skill":"wall","stretch":"<old id>","take_down":true}';
 /** What the work prompt's wall line adds while an old stretch is due. */
 export const WALL_TAKE_DOWN_USAGE = `${TAKE_DOWN_FORM} takes an old stretch down.`;
-/** A `build`'s `beside`: a partner's plot with its owner ("Ayla_the_builder's farm 2", `village/move.ts`): 1 to 40 characters (a farm's or a pen's place name takes up to 96). */
+/** A `build`'s `beside`: a partner's plot with its owner ("Ayla_the_builder's farm 2", `village/partner-land.ts`): 1 to 40 characters (a farm's or a pen's place name takes up to 96). */
 const partnerPlotField = z.preprocess(noneIsNotGiven, z.string().trim().min(1).max(40).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters").optional()).optional();
 
 /**
