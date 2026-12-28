@@ -222,6 +222,20 @@ test("a poster that leaves gets its need_over once and is told no end, and the t
   assert.equal(dirk.controller.endedWhy("need-1"), "lapsed");
 });
 
+test("the reasons of ended needs are kept for the last 64, so a long run does not keep one for every need", () => {
+  const world = new World(["Ayla", "Dirk"]);
+  villager(world, "Ayla", { door: AYLA_DOOR });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
+  for (let i = 1; i <= 65; i += 1) {
+    const id = `need-${i}`;
+    world.board.postNeed({ ...needOf("Ayla", ["Dirk"]), id });
+    world.board.whispered(id, ["Dirk"]);
+    world.board.takeNeed(id, "Dirk");
+    world.board.endNeed(id, "cancelled");
+  }
+  assert.deepEqual([1, 2, 65].map((i) => dirk.controller.endedWhy(`need-${i}`)), [null, "cancelled", "cancelled"]);
+});
+
 /** Ayla, a member of Dirk's village who was told Dirk's card: Dirk loves cutting wood. */
 function coveringPair(rates: Record<string, number> = {}) {
   const world = new World(["Ayla", "Dirk"]);

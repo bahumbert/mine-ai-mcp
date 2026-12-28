@@ -26,6 +26,8 @@ import { villageMembers } from "./land.ts";
 import { cameSoFar, givenOf, helpedText, lyingAtFeet, partGiven, stillToGive, type Need, type NeedEnd } from "./need.ts";
 
 const MINUTE_MS = 60_000;
+/** The ended needs whose reason is kept: far more than end while an errand on the stack waits for its turn. */
+const ENDINGS_KEPT = 64;
 
 /** What choosing who to ask reads of the bot's village (`help.ts`): its members and what each told on its card. */
 function villageReaders(board: Pick<VillageBoard, "cardOf">, memory: Pick<AgentMemory, "areas">, self: string): Pick<HelpHost, "members" | "tastesOf"> {
@@ -85,6 +87,7 @@ export class NeedPart {
    */
   ended(need: Need, why: NeedEnd): void {
     this.endings.set(need.id, why);
+    if (this.endings.size > ENDINGS_KEPT) this.endings.delete(this.endings.keys().next().value!);
     if (!sameOwner(need.poster, this.deps.self)) return;
     this.notes.noteCovered(need, why);
     if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
