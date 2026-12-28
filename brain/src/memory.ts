@@ -12,7 +12,7 @@ import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
 import { describePen, penSchema } from "./pen-memory.ts";
-import { facing, position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
+import { facing, position, villageMemorySchema, villageNoteOf, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
 import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
 import { claimNoteSchema, describeClaimNote, describePlacesNote, freeHousesOf, placesNoteSchema, type ClaimNote, type EndedWarehouse, type FreeHouseNote, type FreeHouses, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
@@ -486,7 +486,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "pen" && pens === undefined) pens = memory.pen === null ? [] : [memory.pen];
     if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "home" && home === undefined) home = memory.home;
-    if (memory.kind === "village" && village === undefined) village = { pending: memory.pending, refusedBy: memory.refusedBy };
+    if (memory.kind === "village" && village === undefined) village = villageNoteOf(memory);
     if (memory.kind === "village_places") placesNote ??= memory;
     if (memory.kind === "claim") claim ??= memory;
     if (memory.kind === "help") help ??= memory;

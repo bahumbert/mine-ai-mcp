@@ -122,7 +122,7 @@ test("an old stretch of a partly noted column holds only the noted cells that st
   const runtime = world();
   wallUp(runtime, EAST_WALL);
   lineUp(runtime, VILLAGE);
-  runtime.world.set(areaKey(10, 65, -9), "oak_planks");
+  runtime.world.set(areaKey(10, 65, -9), "poppy");
   const facts = await readWhole(contextOf(runtime, VILLAGE, cellsIn([{ x: 10, z: -9 }])));
   assert.deepEqual(facts.old, [{ id: "old 10,-9", columns: [{ x: 10, z: -9 }], cells: [{ x: 10, y: 64, z: -9, block: "cobblestone" }] }]);
 });

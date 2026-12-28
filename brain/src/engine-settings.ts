@@ -116,6 +116,8 @@ export const engineSettingsSchema = z.strictObject({
     handoffDistance: z.number().int().min(1).max(64).default(4),
     /** Minutes after which what a partner said it has or needs is forgotten. */
     offersForgetMinutes: z.number().positive().max(10_080).default(60),
+    /** Minutes a bot waited on (a move's partner, an unfinished warehouse's builder) may be out of the game before it is gone for good: a day, so a night off or a partner started again the next morning ends nothing. */
+    goneForGoodMinutes: z.number().positive().max(10_080).default(1_440),
     /** Trades open at once, one per partner. */
     maxOpenTrades: z.number().int().min(1).max(20).default(3),
     /** A trade partner counts only when seen and at most this many blocks away (Manhattan). */

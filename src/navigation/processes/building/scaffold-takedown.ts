@@ -54,7 +54,7 @@ async function digRound(bot: Bot, request: BuildRequest, before: readonly Placed
  * stands, or the same blocks stand as before it, ends it; each round is bounded by the build loop's own idle passes and the abort signal).
  * Scaffold already gone (taken down by an earlier attempt, a reflex or another bot) is skipped and counts as removed;
  * what cannot be reached stays and is reported. The items a round's digs dropped are walked to and picked up at the end of
- * that round (`pickUpDugDrops`:a block dug from a few blocks away drops its item there, and the next call needs it as
+ * that round (`pickUpDugDrops`: a block dug from a few blocks away drops its item there, and the next call needs it as
  * scaffold). What that walk places is scaffold too (Mine Labs 2026-11-17: a step block under an item still falling, 13 of 60
  * runs): it stands after the round's sweep, so the next round digs it; only a sweep of the last round leaves its block, reported. A failure here never fails the build, except an abort, which a resume
  * runs again: what a round placed is written into the request's own `scaffold` map at once, abort or not, so the resume
@@ -81,12 +81,7 @@ export async function takeScaffoldDown(
     const before = standing();
     if (before.length > 0) await digRound(bot, request, before, progress);
     // The sweep belongs to its round: what its walk places stands after it and is dug by the next round, not left behind.
-    try {
-      await pickUpDugDrops(bot, request, progress, temporary().filter((placed) => !standsStill(bot, placed)).map(({ position }) => position), progress.lyingBeforeTakedown, triedDrops, leaveDrop);
-    } catch (error) {
-      request.signal?.throwIfAborted();
-      void error;
-    }
+    await pickUpDugDrops(bot, request, progress, temporary().filter((placed) => !standsStill(bot, placed)).map(({ position }) => position), progress.lyingBeforeTakedown, triedDrops, leaveDrop);
     const after = standing();
     if (after.length === 0 || (after.length === before.length && after.every((placed, index) => keyOf(placed.position) === keyOf(before[index]!.position)))) break;
   }

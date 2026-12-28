@@ -46,6 +46,12 @@ export async function readChestFacts(query: BotDataQuery, self: string, dimensio
   }
 }
 
+/** The chest facts as one model call reads them: read at the first line that asks ({@link readChestFacts}), the same answer to the next. */
+export function chestFactsOnce(query: BotDataQuery, self: string, dimension: string): () => Promise<ChestFacts | null> {
+  let read: Promise<ChestFacts | null> | null = null;
+  return () => (read ??= readChestFacts(query, self, dimension));
+}
+
 /** Every row of a statement read in pages: `sqlAt(offset)` is asked until a page holds fewer than {@link QUERY_BOT_DATA_MAX_ROWS} rows. */
 async function readPages(query: BotDataQuery, sqlAt: (offset: number) => string): Promise<readonly (readonly (string | number | null)[])[]> {
   const rows: (readonly (string | number | null)[])[] = [];

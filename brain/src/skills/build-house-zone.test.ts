@@ -241,6 +241,26 @@ test("while a move to a partner is pending and they are away, the partner's land
   assert.doesNotMatch(detail, /not built where you stood/u);
 });
 
+// Review S1: the taken spot's search kept the partner's distance, and sent the mover 60 blocks from them.
+test("a taken spot beside the partner of a pending move who is away names a site next to their land, and that build is finished", async () => {
+  for (const centre of [19, 5]) {
+    const runtime = botAtOrigin(SMALL_MEDIEVAL_HOUSE);
+    runtime.seedLand({ home: { x: centre, y: 64, z: 0 }, owner: "Ayla", seen: true });
+    const context = tom(runtime, { villageMove: { pendingMove: () => ({ partner: "Ayla", partnerOnline: false }) } as never });
+    const detail = await detailOf(HOUSE, context);
+    // At 19 only the home plots clash; at 5 the spot is on their house's area.
+    assert.match(detail, /(its home plot would overlap|overlaps protected area) #1 'home' \(owned by "Ayla"\)/u, detail);
+    assert.doesNotMatch(detail, /60 free blocks/u, detail);
+    const at = /at x=(-?\d+) y=64 z=(-?\d+): build there/u.exec(detail);
+    assert.ok(at, detail);
+    // Beside them: clear of their 21 x 21 plot, and no further than one plot from it.
+    const apart = Math.max(Math.abs(Number(at[1]) - centre), Math.abs(Number(at[2])));
+    assert.ok(apart >= 21 && apart <= 42, detail);
+    const built = await runStep({ ...HOUSE, x: Number(at[1]), y: 64, z: Number(at[2]) }, context);
+    assert.equal(built.status, "done", JSON.stringify(built));
+  }
+});
+
 test("near another's land, a house for another player stays where the bot stands, and a taken spot keeps its own refusal", async () => {
   const theirs = await detailOf(HOUSE, tom(besideAyla(), { requester: "Bob" }));
   assert.match(theirs, /"x":0,"y":64,/u, theirs);

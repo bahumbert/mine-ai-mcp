@@ -14,7 +14,7 @@ test("the fixed values are the ones every character ran on", () => {
       groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
     },
     relations: {
-      enabled: true, payBackMinutes: 10, startMinutes: 3, helpQuietMinutes: 15, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3,
+      enabled: true, payBackMinutes: 10, startMinutes: 3, helpQuietMinutes: 15, handoffDistance: 4, offersForgetMinutes: 60, goneForGoodMinutes: 1_440, maxOpenTrades: 3,
       tradeReach: 32, seekReach: 64, chestGrantMinutes: 10,
       obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
       score: {

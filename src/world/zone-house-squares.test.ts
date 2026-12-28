@@ -105,7 +105,8 @@ test("a house under whose square a stored pen lies gets its full square, unless 
   const added = (row: ReturnType<typeof stored>) => pass(botIn(cells), { regions: [row], claims: [AYLA], signs: [signOf(AYLA)] }).add;
   assert.deepEqual(added(pen("Ayla", SEEN)), [AYLA_HOME], "seen pen, not asked again");
   assert.deepEqual(added(pen("Bo", VILLAGE)), [{ ...AYLA_HOME, ...VILLAGE }], "told pen");
-  assert.deepEqual(added(pen(SELF, {})), [box("Ayla", AYLA.min, AYLA.max, DOOR)], "own pen");
+  // The bot's own pen takes columns from z 1: her box is cut short of it, not laid over it (review 2026-12-28 B1).
+  assert.deepEqual(added(pen(SELF, {})), [box("Ayla", AYLA.min, p(AYLA.max.x, AYLA.max.y, 0), DOOR)], "own pen");
 });
 
 test("a free house is stored beside a told pen it shares columns with", () => {

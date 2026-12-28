@@ -4,7 +4,7 @@ import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import type { Step } from "../actions.ts";
 import type { HousePlan, Materials } from "../building/plan.ts";
-import type { Template } from "../building/templates.ts";
+import type { BuildAs, Template } from "../building/templates.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { overlapsBox } from "../protected-areas.ts";
 import type { SkillContext, UnfinishedHouse } from "../skills.ts";
@@ -25,6 +25,11 @@ export { houseBox };
 
 /** A note a house keeps of the one it replaced: one level, so without its own `previous`. */
 export type PreviousNote = NonNullable<UnfinishedHouse["previous"]>;
+
+/** The note of a house built `as` that is kept behind the house in the slot, begun after it; null with none. */
+export function keptBehind(unfinished: UnfinishedHouse | null | undefined, as: BuildAs): PreviousNote | null {
+  return unfinished?.as !== as && unfinished?.previous?.as === as ? unfinished.previous : null;
+}
 
 /**
  * The note a new house keeps of the one standing, without that note's own `previous`; `previous` of the note standing

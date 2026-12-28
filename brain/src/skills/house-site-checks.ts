@@ -43,13 +43,9 @@ export async function ownDoorAway(context: SkillContext, step: Extract<Step, { s
   return doorAwayFromBases(context, { template, plan, what: `a ${template.kind}`, areas, claims, toward, facing: step.facing, rule, as: step.as });
 }
 
-/**
- * The site rule of this moment for a new house of `self`'s own. A pending move's partner keeps no distance: with them
- * away the house is planned where the bot stands, and they are whom it lives beside.
- */
+/** The site rule of this moment for a new house of `self`'s own: a pending move's partner keeps no distance. */
 function siteRuleNow(context: SkillContext, self: string, stored: readonly ProtectedArea[], dimension: string, small: true | undefined): OwnSiteRule {
-  const move = context.villageMove?.pendingMove() ?? null;
-  return ownSiteRule(move === null ? stored : stored.filter((area) => !sameOwner(area.owner, move.partner)), self, dimension, small);
+  return ownSiteRule(stored, self, dimension, small, context.villageMove?.pendingMove()?.partner);
 }
 
 /** A new house whose results are about to name its door. */
@@ -123,7 +119,7 @@ export async function checkNewHouseSite({ context, step, plan, what, snapshot, o
   // store, as the store runs it when the plot is reserved: an area another bot holds is no row of it (the site check
   // above the plot's keeps the house clear of those).
   const homeClash = (door: Position): ProtectedArea | undefined => !homed || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door, small);
-  const rule = homed && context.self !== undefined ? ownSiteRule(stored, context.self, snapshot.dimension, small) : null;
+  const rule = homed && context.self !== undefined ? siteRuleNow(context, context.self, stored, snapshot.dimension, small) : null;
   const taken = await takenSite(context, { template, plan, what, areas, claims, toward, facing: step.facing, rule, as: step.as, unnamed: again.unnamed }, { own, stored, unfinished, untracked, untold, clashing: homeClash(plan.site.door), small, snapshot });
   if (taken !== null) {
     await holdSite(context, plan);

@@ -4,6 +4,7 @@ import { areaKey, type BlockArea } from "../runtime-client.ts";
 import type { PlotBox } from "../../../src/world/plots.ts";
 import type { BuiltCell } from "./notes.ts";
 import { type Column, columnKey } from "./wall-line.ts";
+import { holdsNoted } from "./wall-noted.ts";
 import { holds, type StretchState } from "./wall-survey.ts";
 
 /**
@@ -23,15 +24,30 @@ export const newOldKept = (): OldKept => ({ held: new Map(), gone: [] });
 
 const cellKey = (cell: BuiltCell): string => `${areaKey(cell.x, cell.y, cell.z)} ${cell.block}`;
 
-/** Keeps what a read saw of one inner column's noted cells: a cell it did not see loaded stays as it was. */
+/**
+ * Whether digging the held cells would leave a solid block of another's hanging right over one of them. Leaves hang by
+ * themselves and count for nothing.
+ */
+function leavesHanging(read: BlockArea, held: readonly BuiltCell[]): boolean {
+  const own = new Set(held.map((cell) => cell.y));
+  return held.some(({ x, y, z }) => {
+    const over = read.kinds[read.blocks.get(areaKey(x, y + 1, z)) ?? ""];
+    return !own.has(y + 1) && over?.solid === true && over.tags?.includes("leaves") !== true;
+  });
+}
+
+/**
+ * Keeps what a read saw of one inner column's noted cells: a cell it did not see loaded stays as it was. A column is
+ * offered to a take-down whole or not at all, so one with a block of another's over the bot's cells holds none.
+ */
 export function keepNotedCells(read: BlockArea, kept: OldKept, column: Column, noted: readonly BuiltCell[]): void {
   const held: BuiltCell[] = [];
   for (const cell of noted) {
     const name = read.blocks.get(areaKey(cell.x, cell.y, cell.z));
-    if (name === cell.block) held.push(cell);
+    if (holdsNoted(cell.block, name)) held.push(cell);
     else if (name !== undefined && name !== "unloaded") kept.gone.push(cell);
   }
-  kept.held.set(columnKey(column), held.sort((a, b) => a.y - b.y));
+  kept.held.set(columnKey(column), leavesHanging(read, held) ? [] : held.sort((a, b) => a.y - b.y));
 }
 
 /** The cells of the note `built` that a read saw as another block since the last call: the note drops them. */

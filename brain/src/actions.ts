@@ -348,13 +348,24 @@ export const FIGHT_SKILL_NAMES = ["fight_player", "call_off_fight"] as const sat
 /** The reason a situation stops a step with: a hand-off's drop goes on under it to its answer; every other reason cuts it. */
 export const SITUATION_STOP = new DOMException("stopped for a situation", "AbortError");
 
-/** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
-export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
-  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, ask_chest: { finishesInPlace: true }, ask_help: { finishesInPlace: true }, move_things: {}, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
-  eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
-  combat_stance: { finishesInPlace: true },
-  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, claim_house: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {}, wait: {},
-  fight_player: {}, call_off_fight: {}, wall: {},
+/** A skill the chat and goal tiers name among what the bot can do. */
+const NAMED = { offeredOnly: false } as const;
+/** A skill only the work tier shows, in the states that call for it: the chat and goal tiers never name it. */
+const OFFERED = { offeredOnly: true } as const;
+
+/**
+ * What each skill is: `offeredOnly` (required, so a new skill says it); how a situation's answer may treat a running step, spec
+ * 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep).
+ */
+export const SKILL_TRAITS: Record<SkillName, { readonly offeredOnly: boolean; readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
+  follow_player: NAMED, go_to_player: NAMED, go_to: NAMED, recover_items: NAMED, explore: NAMED, collect_block: NAMED, give_item: NAMED,
+  ask_chest: { ...OFFERED, finishesInPlace: true }, ask_help: { ...OFFERED, finishesInPlace: true }, move_things: OFFERED,
+  drop_item: NAMED, store_items: NAMED, craft_item: NAMED, get_items: NAMED,
+  eat: { ...NAMED, finishesInPlace: true }, equip: { ...NAMED, finishesInPlace: true }, sleep: { ...NAMED, finishesInPlace: true, endsForChoice: true }, dig_shelter: { ...NAMED, answersNight: true },
+  combat_stance: { ...NAMED, finishesInPlace: true },
+  hunt: NAMED, protect_area: NAMED, release_area: NAMED, level_area: NAMED, build: NAMED, improve_house: NAMED, abandon_house: NAMED, list_houses: NAMED, set_home: NAMED,
+  claim_house: OFFERED, light_zone: NAMED, farm: NAMED, use_on: OFFERED, pen: OFFERED, breed: OFFERED, wait: NAMED,
+  fight_player: NAMED, call_off_fight: NAMED, wall: OFFERED,
 };
 
 /** The gates a new pen takes: the plan's own count (plan 2026-12-19-l6-review-b-fixes Task 13), never typed here. */
