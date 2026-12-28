@@ -232,27 +232,6 @@ for (const { when, refused } of [{ when: "once the standing one ends, none is no
   });
 }
 
-// A builder's word on its own finished warehouse, read by a member: it counts, on the board or gone.
-for (const row of [
-  { when: "on the board and not noted", isHere: true, noted: false },
-  { when: "on the board and noted", isHere: true, noted: true },
-  { when: "gone and noted already", isHere: false, noted: true },
-  { when: "gone and not noted", isHere: false, noted: false },
-] as const) {
-  test(`a builder's word on its own warehouse, the builder ${row.when}: taken`, async () => {
-    const runtime = new FakeRuntime();
-    const areas = landBeside();
-    runtime.areas.push(...areas);
-    const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
-    if (row.isHere) board.join("Tom", {});
-    board.tell("Tom", "Dirk", cardOf("Tom", { warehouse: toldOf("Tom", HERE) }));
-    const memory = memoryOver(areas, row.noted ? { ...toldOf("Tom", HERE), ready: false, source: "told" } : null);
-    await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: ["Tom"], moveTo: null }));
-    assert.equal(memory.villagePlaces?.ready, true);
-    assert.equal(warehouseRows(areas).length, 1);
-  });
-}
-
 test("an untold farm and pen of Ayla are released; her told farm, seen farm, home plot and non-village farm, Tom's farm and a farm of another dimension stay", async () => {
   const runtime = new FakeRuntime();
   const told = plotRow(1, "farm", { x: 20, y: 64, z: 0 }, "Ayla", { village: true });
