@@ -115,7 +115,9 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   if (broke !== null) return broke;
   // Nothing went in: buried as ever.
   if (went.length === 0 && outcome.status !== "partial") return null;
-  const head = allSent && !partAbort ? whole : `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? `use_container ${outcome.status}`})`;
+  // All in, and the server closed the window: the chest may be gone.
+  const closed = outcome.error?.includes("[CONTAINER_WINDOW_CLOSED]") === true ? `; the chest at ${placeText(chest)}: ${outcome.error}` : "";
+  const head = allSent && !partAbort ? `${whole}${closed}` : `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? `use_container ${outcome.status}`})`;
   return { head, room, rest, ...(partAbort && { partly: true }) };
 }
 

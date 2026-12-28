@@ -109,6 +109,23 @@ for (const { to, at, bot } of OWN_STORES) {
   });
 }
 
+for (const { to, at, bot } of OWN_STORES) {
+  test(`a store to the ${to} that fails after a closed window still says to look at that chest`, async () => {
+    const { runtime, extra } = bot();
+    runtime.simulateInventory = true;
+    runtime.snapshot = { ...runtime.snapshot, inventory: [COBBLE(8), { name: "chest", count: 1, families: ["storage"] }], chestItem: "chest" };
+    runtime.containers = [{ ...at, blockName: "chest", slotCount: 27, usedSlots: 0 }];
+    runtime.world.set(`${at.x},${at.y},${at.z}`, "chest");
+    const error = closesWindow({ runtime }, 5);
+    runtime.failures.place_block = "[PLACE_FAILED] the block did not appear";
+
+    const result = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }], to }), contextFor(runtime, { self: "Ayla", ...extra }));
+
+    assert.equal(result.status, "failed", detailOf(result));
+    assert.equal(detailOf(result).split(`the chest at x=${at.x} y=${at.y} z=${at.z}: ${error}`).length, 2, detailOf(result));
+  });
+}
+
 /** Mia's house next door: the other owner an offer of room could name. */
 const MIAS_HOUSE = { owner: "Mia", kind: "structure" as const, own: false, claimedAt: "2026-12-23T10:00:00.000Z", min: { x: 1, y: 63, z: -1 }, max: { x: 3, y: 66, z: 1 }, door: null };
 /** Theo's chest with every slot taken by what the leave does not name. */

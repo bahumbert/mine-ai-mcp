@@ -23,7 +23,7 @@ export interface Ledger {
   inventory: readonly CarriedStack[];
   /** The error of the last deposit or placing that did not succeed. */
   lastError: string | null;
-  /** Each chest whose window the server closed, with what the runtime said: it may be gone, so a done store says it too. */
+  /** Each chest whose window the server closed, with what the runtime said: it may be gone, so the result says it too. */
   readonly closed: string[];
   /** An action ended `cancelled` with no abort of ours (a reflex or an event took the body): nothing more is sent. */
   interrupted: boolean;
@@ -169,7 +169,9 @@ export function describeOutcome(ledger: Ledger, placement: Placement, notes: rea
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
   if (stored === "" || placement.error !== null || ledger.interrupted) {
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
-    return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
+    // Not said twice where the closed window is itself the cause.
+    const closed = ledger.closed.filter((line) => !line.endsWith(cause));
+    return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...closed, ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
   }
   return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, roomWords(ledger.inventory), ...ledger.closed, ...empty, ...stillCarrying, ...notes].join("; ") };
 }

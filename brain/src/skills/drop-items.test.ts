@@ -590,17 +590,19 @@ test("a partial deposit answered before a stop reads part done and names only th
   }
 });
 
+const CLOSED_WINDOW = useContainerOutcomes.windowClosedOnDeposit("16 cobblestone", true);
+
 test("after a deposit answered in part (a closed window, a full chest) only what is still owed of the asked count is buried", async () => {
   const rows = [
-    { name: "all of it went in before the window closed", left: 48, buried: [], detail: "stored 16 cobblestone in your chest at x=6 y=64 z=0; the inventory has room again: 35 of 36 slots free" },
-    { name: "a part went in", left: 58, buried: [{ item_name: "cobblestone", count: 10 }], detail: "part of the deposit reached your chest at x=6 y=64 z=0 (cut); buried 10 cobblestone; the inventory has room again: 35 of 36 slots free" },
+    { name: "all of it went in before the window closed", error: CLOSED_WINDOW, left: 48, buried: [], detail: `stored 16 cobblestone in your chest at x=6 y=64 z=0; the chest at x=6 y=64 z=0: ${CLOSED_WINDOW}; the inventory has room again: 35 of 36 slots free` },
+    { name: "a part went in", error: "cut", left: 58, buried: [{ item_name: "cobblestone", count: 10 }], detail: "part of the deposit reached your chest at x=6 y=64 z=0 (cut); buried 10 cobblestone; the inventory has room again: 35 of 36 slots free" },
   ] as const;
   for (const row of rows) {
     const runtime = new FakeRuntime();
     runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
     runtime.containers = [OWN_CHEST];
     runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 10 }] });
-    runtime.failNext.use_container = { status: "partial", error: "cut", effect: () => void (runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: row.left }] }) };
+    runtime.failNext.use_container = { status: "partial", error: row.error, effect: () => void (runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: row.left }] }) };
 
     const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone", count: 16 }] }), { ...contextFor(runtime), self: "Ayla" });
 
