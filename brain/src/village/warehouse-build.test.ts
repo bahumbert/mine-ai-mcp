@@ -332,7 +332,7 @@ async function releasedThenBuildable(world: World, ayla: Villager, door: Positio
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");
   assert.equal(ayla.memory.villagePlaces, null, "the note is cleared");
   assert.equal(toldTo(world, "Theo"), undefined);
-  assert.deepEqual(world.board.cardOf("Theo", "Ayla")?.warehouseEnded, [{ ended: door, builder: "Ayla" }]);
+  assert.deepEqual(world.board.cardOf("Theo", "Ayla")?.warehouseEnded, [{ ended: door, builder: "Ayla", begun: world.wall }], "the one that ended: begun at the wall time the test has not moved");
   assert.equal(world.board.warehouseJobOf("Ayla"), null);
   const next = builder(ayla);
   const result = await runStep(AS_WAREHOUSE, next.context);
@@ -383,7 +383,7 @@ test("a finished warehouse's plot stays with its door; released once the house i
 });
 
 test("releasing a second warehouse plot of its own keeps the older warehouse it knows", async () => {
-  const { ayla } = pair();
+  const { world, ayla } = pair();
   const door = { x: 0, y: 64, z: 60 };
   const older = { builder: "Theo", door, ...plotBox("warehouse", door), facing: "south" as const, ready: true, source: "told" as const };
   ayla.memory.villagePlaces = older;
@@ -394,7 +394,7 @@ test("releasing a second warehouse plot of its own keeps the older warehouse it 
   assert.equal(released.status, "done", detail(released));
   assert.deepEqual(noted(ayla), older);
   // Its own end at that door is told all the same: it touches nothing of another's.
-  assert.deepEqual(ayla.memory.villageWarehouseEnded, [{ ended: row.plot!.centre, builder: "Ayla" }]);
+  assert.deepEqual(ayla.memory.villageWarehouseEnded, [{ ended: row.plot!.centre, builder: "Ayla", begun: world.wall }]);
 });
 
 test("a finished warehouse is no home and no improve_house target, and a restart still tells it as the warehouse", async () => {

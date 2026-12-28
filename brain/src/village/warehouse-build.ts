@@ -125,8 +125,10 @@ export class BuilderWarehouse implements VillageWarehouse {
 
   released(door: Position): void {
     // Its own end touches only its own rows and note at that door, so it is told whatever warehouse it knows: members may
-    // hold one it no longer notes. Another's noted stays.
-    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self });
+    // hold one it no longer notes. Another's noted stays. With no note of its own, when it was begun is not known: the end
+    // then covers every one it began there before now (wall time, as `begun` is).
+    const own = this.ownAt(door);
+    this.rows.keep(own === null ? this.known() : null, { ended: door, builder: this.deps.self, begun: own?.begun ?? (this.deps.wallNow ?? Date.now)() });
     this.endJob();
   }
 

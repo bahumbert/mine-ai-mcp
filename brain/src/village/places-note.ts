@@ -46,7 +46,11 @@ export interface EndedPlace {
   readonly claimedBy?: string;
 }
 
-export type EndedWarehouse = EndedPlace;
+/**
+ * A warehouse's end, with `begun` of the one that ended (the time of its release where its builder no longer knew it): it
+ * covers that one and every earlier one at the door, never one begun there since. One saved without it covers any.
+ */
+export type EndedWarehouse = EndedPlace & { readonly begun?: number };
 
 /**
  * A free house the bot knows: as told, with the dimension it stands in, and whether its builder's own card told it (a
@@ -92,6 +96,8 @@ const warehouseSchema = z.object({
 
 const endedSchema = z.object({ ended: position, builder: z.string().min(1) });
 
+const endedWarehouseSchema = endedSchema.extend({ begun: z.number().optional() });
+
 const freeHouseSchema = z.object({
   builder: z.string().min(1),
   door: position,
@@ -110,7 +116,7 @@ const freeHouseSchema = z.object({
 
 const endedFreeSchema = endedSchema.extend({ claimedBy: z.string().min(1).optional() });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), warehouseEnded: z.array(endedSchema).optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), warehouseEnded: z.array(endedWarehouseSchema).optional(),free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
 
 /**
  * The claim of a free house begun and not finished (S3 D6, kind `claim`): the house as it was told, null once finished. The
@@ -146,18 +152,28 @@ export function warehouseEndsOf(note: PlacesNote | undefined): readonly EndedWar
 }
 
 /** Whether `place`, a warehouse of its builder at its door, is one of those that ended. */
-export function hasEnded(ends: readonly EndedWarehouse[], place: { readonly door: Position; readonly builder: string }): boolean {
+export function hasEnded(ends: readonly EndedWarehouse[], place: WarehouseName): boolean {
   return ends.some((ended) => isEndedPlace(place, ended));
 }
 
-/** `ends` with `ended` among them; the same list when it is there already. */
+/** `ends` with `ended` in place of the earlier one of its builder at that door; the same list when one there covers it. */
 export function withEnd(ends: readonly EndedWarehouse[], ended: EndedWarehouse): readonly EndedWarehouse[] {
-  return hasEnded(ends, { door: ended.ended, builder: ended.builder }) ? ends : [...ends, ended];
+  const place = { door: ended.ended, builder: ended.builder };
+  if (hasEnded(ends, { ...place, begun: ended.begun })) return ends;
+  return [...ends.filter((kept) => !isSamePlace(place, { door: kept.ended, builder: kept.builder })), ended];
 }
 
-/** `ends` without the one of the warehouse at `place`, which stands there again; another builder's at that door stays. */
-export function withoutEndOf(ends: readonly EndedWarehouse[], place: { readonly door: Position; readonly builder: string }): readonly EndedWarehouse[] {
+/** `ends` without the one that covers the warehouse at `place`, which stands there; an earlier one's end there stays. */
+export function withoutEndOf(ends: readonly EndedWarehouse[], place: WarehouseName): readonly EndedWarehouse[] {
   return ends.filter((ended) => !isEndedPlace(place, ended));
+}
+
+/**
+ * `ends` without those of a warehouse begun before one `known` to stand at that door: a village row says no `begun`, so
+ * such an end would release the later one's.
+ */
+export function withoutOutdatedEnds(ends: readonly EndedWarehouse[], known: readonly WarehouseName[]): readonly EndedWarehouse[] {
+  return ends.filter((ended) => !known.some((place) => isSamePlace(place, { door: ended.ended, builder: ended.builder }) && !isEndedPlace(place, ended)));
 }
 
 /** The houses among `places` that this bot finished as the village's warehouse. */
@@ -254,9 +270,12 @@ export function mergeWarehouse(current: WarehouseNote | null, incoming: Warehous
   return { ...kept, ...(ready !== undefined && { ready }), ...(stock !== undefined && { stock }), ...(stockAt !== undefined && { stockAt }), ...(begun !== undefined && { begun }) };
 }
 
-/** Whether `ended` is of this place: the same door and the same builder (another may have built at that door since). */
-export function isEndedPlace(place: { readonly door: Position; readonly builder: string }, ended: EndedPlace): boolean {
-  return sameCentre(place.door, ended.ended) && sameOwner(place.builder, ended.builder);
+/**
+ * Whether `ended` is of this place: the same door and the same builder (another may have built at that door since), and,
+ * where both say when, a place begun no later than the warehouse that ended.
+ */
+export function isEndedPlace(place: WarehouseName, ended: EndedWarehouse): boolean {
+  return isSamePlace(place, { door: ended.ended, builder: ended.builder }) && (place.begun === undefined || ended.begun === undefined || place.begun <= ended.begun);
 }
 
 /** The note after `ended`: cleared when it is of the warehouse kept, else unchanged. */

@@ -10,7 +10,7 @@ import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { VillageBoard } from "./board.ts";
 import type { LandCard, WarehouseTold } from "./card.ts";
-import { AS_WAREHOUSE, builder, holdsHome, laterHome, noted,pair, THEO_DOOR, village, warehousePlotsOf } from "./build-as-fixtures.test.ts";
+import { AS_WAREHOUSE, builder, holdsHome, laterHome, noted,pair, recalledAfter, THEO_DOOR, village, warehousePlotsOf } from "./build-as-fixtures.test.ts";
 import { houseClaims } from "./land.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { VillageRows } from "./rows.ts";
@@ -78,20 +78,32 @@ for (const ready of [false, true]) {
 
 test("an end is passed on beside the next warehouse, and only its builder's word at that door clears it", async () => {
   const { world, ayla, theo, mo } = await threeWithAylas();
+  const end = { ended: AYLAS, builder: "Ayla", begun: noted(ayla)!.begun };
   ayla.controller.warehouse.released(AYLAS);
   await status(theo);
+  assert.deepEqual(recalledAfter(theo, null).villageWarehouseEnded, [end], "a restart reads back which one ended");
   startsNext(world, theo, false);
-  const end = { ended: AYLAS, builder: "Ayla" };
   assert.deepEqual(world.board.cardOf("Mo", "Theo")?.warehouseEnded, [end], "told beside Theo's own");
   assert.equal(world.board.cardOf("Mo", "Theo")?.warehouse?.builder, "Theo");
   // Ayla builds there again: her own word brings it back, on herself and on a reader.
+  const theos = { ended: THEOS, builder: "Theo", begun: noted(theo)!.begun };
   theo.controller.warehouse.released(THEOS);
   await status(ayla, mo);
+  world.wall += 60_000;
   ayla.controller.warehouse.reserved(toldOf("Ayla", AYLAS, { ready: false }), DIM);
   await status(mo);
-  assert.equal(noted(mo)?.builder, "Ayla");
-  assert.deepEqual(mo.memory.villageWarehouseEnded, [{ ended: THEOS, builder: "Theo" }], "the other builder's end stays");
-  assert.deepEqual(ayla.memory.villageWarehouseEnded, [{ ended: THEOS, builder: "Theo" }]);
+  assert.equal(noted(mo)?.builder, "Ayla", "the end of the first one says nothing of the one built there since");
+  assert.deepEqual(mo.memory.villageWarehouseEnded, [end, theos]);
+  assert.deepEqual(ayla.memory.villageWarehouseEnded, [end, theos]);
+});
+
+// A member's word of an end is as good as the builder's: it names the one that ended (look at the warehouse, finding 2).
+test("a member's end of the one noted is taken, its builder not in the game", async () => {
+  const { board, memory, read } = reader([HERE], { ...toldOf("Ann", HERE, { begun: 1 }), source: "told", dimension: DIM });
+  board.join("Bo", {});
+  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann", begun: 1 }] }));
+  await read("Bo");
+  assert.equal(memory.villagePlaces, null);
 });
 
 test("a builder's own word clears the end at its door though an older warehouse holds it back", async () => {
@@ -251,14 +263,13 @@ test("a superseded warehouse whose builder was removed is noted as standing once
 // Ann's first one ended, she built there again, and the older of another village is the one noted: a member that missed
 // the rebuild still tells the old end.
 test("an old end passed on by a member releases nothing of the warehouse its builder's own card tells at that door", async () => {
-  const { board, memory, read, areas } = reader([HERE, OTHERS], { ...toldOf("Tom", OTHERS, { begun: 1 }), source: "told", dimension: DIM });
+  const { board, read, areas } = reader([HERE, OTHERS], { ...toldOf("Tom", OTHERS, { begun: 1 }), source: "told", dimension: DIM });
   for (const name of ["Ann", "Bo"]) board.join(name, {});
   board.tell("Ann", "Dirk", cardOf("Ann", { warehouse: toldOf("Ann", HERE, { begun: 2 }) }));
   await read("Ann");
-  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann" }] }));
+  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann", begun: 1 }] }));
   await read("Ann", "Bo");
-  assert.deepEqual(areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.owner), ["Ann"]);
-  assert.deepEqual(memory.villageWarehouseEnded, []);
+  assert.deepEqual(areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.owner), ["Ann"], "a row says no begun: the builder's card does");
 });
 
 /** Theo builds its warehouse (remembered as the game build remembers it), then notes Ayla's older one instead. */
@@ -323,5 +334,6 @@ test("its own superseded warehouse, released, is told ended, whatever places it 
   theo.memory.places.length = 0;
   theo.controller.warehouse.released(own.door);
   assert.equal(noted(theo)?.builder, "Ayla", "the note of the standing one stays");
-  assert.deepEqual(world.board.cardOf("Ayla", "Theo")?.warehouseEnded, [{ ended: own.door, builder: "Theo" }]);
+  // Its note no longer says when that one was begun: the end covers whatever it began there before now.
+  assert.deepEqual(world.board.cardOf("Ayla", "Theo")?.warehouseEnded, [{ ended: own.door, builder: "Theo", begun: world.wall }]);
 });
