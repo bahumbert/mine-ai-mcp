@@ -109,8 +109,7 @@ export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: 
     return;
   }
   for (const [name, count] of moved) counts.moved.set(name, (counts.moved.get(name) ?? 0) + count);
-  // Only a withdraw says the window closed: its sentence is about what the bot got.
-  counts.closedByServer ||= counts.operation === "withdraw" && closing.closedByServer;
+  counts.closedByServer ||= closing.closedByServer;
   counts.unanswered ||= !closing.synced;
   if (end.grant !== null) counts.overGrant.push(...overGrantSentences(counts, end.grant, over, closing));
 }
@@ -131,8 +130,9 @@ function movedList(counts: AttemptCounts): string {
  * result's contents are the ones read before the window closed.
  */
 export function attemptSentences(counts: AttemptCounts, listsOpening: boolean): string[] {
+  const windowClosed = counts.operation === "deposit" ? useContainerOutcomes.windowClosedOnDeposit : useContainerOutcomes.windowClosed;
   return [
-    ...(counts.closedByServer ? [useContainerOutcomes.windowClosed(movedList(counts), listsOpening)] : []),
+    ...(counts.closedByServer ? [windowClosed(movedList(counts), listsOpening)] : []),
     ...counts.overGrant,
     ...(counts.unanswered ? [useContainerOutcomes.unansweredClick] : []),
   ];

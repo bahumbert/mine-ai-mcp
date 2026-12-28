@@ -279,8 +279,8 @@ async function transferResult(
   let after: ContainerObservation | undefined;
   try {
     execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, (put) => void puts.push(put), context.signal);
-    // A withdraw whose window the server closed is not read again: the window's slots are the client's prediction.
-    after = request.operation === "withdraw" && !container.isCurrent() ? before : observeAgain();
+    // A window the server closed is not read again: its slots are the client's prediction.
+    after = container.isCurrent() ? observeAgain() : before;
     context.signal?.throwIfAborted();
   } finally {
     // Also when a cut throws out of the compaction: the store says what the chest holds now, not before the withdrawal
@@ -300,7 +300,7 @@ async function transferResult(
       aborted: context.signal?.aborted === true,
     });
   }
-  if (request.operation === "withdraw" && !container.isCurrent()) attempt.forgetIfGone();
+  if (!container.isCurrent()) attempt.forgetIfGone();
   if (counts.unknown !== null) return { status: "failed", error: counts.unknown, target: transferTarget };
 
   return finishedTransfer(bot, transferTarget, request, { execution, before, after, counts });

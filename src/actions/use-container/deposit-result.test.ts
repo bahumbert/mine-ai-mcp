@@ -139,6 +139,19 @@ for (const { name, grant } of CHESTS) {
     assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
   });
 
+  atEachRate(`a deposit of 3 ${name}, the chest destroyed as it ends: it is said, the 3 are said put in, and the chest is forgotten`, async (t, ticksPerSecond) => {
+    const { data, harness, use, atClick } = await arranged(t, ticksPerSecond, { grant });
+    // Take, three single items, then the put-back: the fifth click.
+    atClick(5, () => harness.server.answer(() => harness.world.setCell(new Vec3(1, 64, 1), "air")));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(result.status, "partial", errorOf(result) ?? "");
+    assert.equal(errorOf(result), "[CONTAINER_WINDOW_CLOSED] the server closed the chest window during the deposit: you had put in 3 cobblestone. The contents listed are from when it opened: look at the chest again (it may be gone) before putting more.");
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 3]]);
+    assert.deepEqual(data.read("SELECT item_name, item_count FROM observed_container_items"), []);
+  });
+
   // The pick-up raises the state id, so the click in the air is stale: applied all the same, answered by the whole window.
   atEachRate(`a deposit of 3 ${name} from a full bag while a pick-up fills another stack: 3 are said put in`, async (t, ticksPerSecond) => {
     const { harness, bot, use, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { grant });
