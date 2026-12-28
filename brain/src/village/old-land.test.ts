@@ -45,6 +45,12 @@ test("a village row of the bot's own, and a built box over the new land, are nev
   assert.deepEqual(ids(oldLand(rows, "Dirk", DIM, moved, OLD)), [1, 2, 3]);
 });
 
+test("a leveling margin left over an old plot is no old box: no chest in it is taken as the bot's own", () => {
+  // It runs past the old farm, over ground of a neighbour's the move never worked.
+  const margin: ProtectedArea = { regionId: 8, label: "leveling 9x9", owner: "Dirk", min: { x: 20, y: 56, z: -8 }, max: { x: 40, y: 72, z: 8 }, dimension: "overworld" };
+  assert.deepEqual(ids(oldLand([...ROWS, margin], "Dirk", DIM, moved, OLD)), [1, 2, 3]);
+});
+
 test("there is no old land for a home that did not move, with no noted door, or with the door back under the home (set_home)", () => {
   assert.deepEqual(oldLand(ROWS, "Dirk", DIM, { door: NEW, dimension: DIM }, OLD), []);
   assert.deepEqual(oldLand(ROWS, "Dirk", DIM, moved, null), []);
