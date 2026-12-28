@@ -13,6 +13,7 @@ import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { VillageBoard, type VillagePeer } from "./board.ts";
 import type { HelpHost } from "./help.ts";
 import { helpedText, type Need } from "./need.ts";
+import type { NeedJournalEvent } from "./notes.ts";
 
 export const MIN = 60_000;
 export const LOG = "spruce_log";
@@ -36,7 +37,11 @@ export function errandOf(count: number, carried: number, { trades, peer, options
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
   const ayla = { position: { x: 3, y: 64, z: 0, dimension: runtime.snapshot.dimension } };
   let ended: Need | null = null;
-  board.join("Ayla", { position: () => ayla.position, needEnded: (need) => { ended = need; }, ...peer });
+  /** Ayla's own journal lines about her needs. */
+  const rows: NeedJournalEvent[] = [];
+  board.join("Ayla", { position: () => ayla.position, needEnded: (need) => { ended = need; }, needJournal: (row) => { rows.push(row); }, ...peer });
+  /** What Ayla's journal says happened to the goods: left at her feet or put in her chest. */
+  const goodsRows = () => rows.filter((row) => row.event === "need_left" || row.event === "need_stored");
   /** What the taker's help scored as, once the need has ended. */
   const helped = (): string | null => (ended === null ? null : helpedText(ended));
   board.join("Theo", {});
@@ -82,5 +87,5 @@ export function errandOf(count: number, carried: number, { trades, peer, options
     runtime.submit = async (tool, input) => { if (tool === "drop_item") await before(); return submit(tool, input); };
   };
   const need = () => board.needOf("n1");
-  return { clock, runtime, board, help, ayla, work, send, errand, toss, onGive, need, helped, stop, tradeGives, runner, relations };
+  return { clock, runtime, board, help, ayla, work, send, errand, toss, onGive, need, helped, stop, tradeGives, runner, relations, goodsRows };
 }

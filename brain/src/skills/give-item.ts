@@ -85,7 +85,9 @@ export async function giveTo(context: SkillContext, player: string, item: string
   const others = othersWhoTook(outcome.result);
   const left = others.length > 0 ? `tossed ${count} ${item} to ${player}, but ${others.join(" and ")} picked it up (${player} took ${taken ?? 0})` : `left ${count} ${item} at ${player}'s feet (not picked up yet)`;
   const step = stepOf("drop_item", outcome, unconfirmed ? left : `gave ${count} ${item} to ${player}`);
-  const atFeet = unconfirmed ? leftAtFeet(outcome.result, item) : null;
+  const lies = unconfirmed ? leftAtFeet(outcome.result, item) : null;
+  // A toss reaches only its own dimension: the one I tossed in.
+  const atFeet = lies === null ? null : { count: lies.count, at: { ...lies.at, dimension: before.dimension } };
   const given: SkillResult = step.status === "done" && unconfirmed ? { ...step, unconfirmed: true, ...(atFeet !== null && { atFeet }) } : step;
   return { result: given, taken, settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result), others };
 }

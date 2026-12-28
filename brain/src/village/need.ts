@@ -3,6 +3,7 @@
 // pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
 import type { Activity } from "../activities.ts";
 import { describeItemList } from "../actions.ts";
+import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 
 /** Why a need ended. */
@@ -53,7 +54,7 @@ export interface Need extends NeedDraft {
    * `atFeetAt` is where it lies, `atFeetSince` when the last toss was left there.
    */
   readonly dueAtFeet?: readonly ItemCount[];
-  readonly atFeetAt?: Position;
+  readonly atFeetAt?: Spot;
   readonly atFeetSince?: number;
   /** The poster's own chest the taker put items in, when the poster was not there to take them, and what it put there. */
   readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };

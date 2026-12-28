@@ -7,6 +7,7 @@
 import type { Activity } from "../activities.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Place } from "../relations/partner-chest.ts";
+import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
@@ -424,23 +425,26 @@ export class VillageBoard {
 
   /**
    * Items of the taker lie at the poster's feet: `due` of `item` are given once they are picked up, which the poster's
-   * receipt reports. `at`: where a toss was just left; absent when only the count of what is due changed.
+   * receipt reports. `toss`: what was just left and where; absent when only the count of what is due changed. `asked`:
+   * the need as the toss began; its journal line is written even when it ended meanwhile, the items lie there all the same.
    */
-  leftNeed(id: string, item: string, due: number, at?: Position): void {
+  leftNeed(asked: Need, item: string, due: number, toss?: { readonly count: number; readonly at: Spot }): void {
     const now = this.now();
     this.lapse(now);
-    const need = this.needs.get(id);
+    if (toss !== undefined) this.journalGoods("need_left", asked, item, toss.count, toss.at);
+    const need = this.needs.get(asked.id);
     if (need === undefined || need.taker === null) return;
     const dueAtFeet = raiseCount(need, need.dueAtFeet ?? [], item, due);
-    this.needs.set(id, { ...need, dueAtFeet, ...(at !== undefined && { atFeetAt: at, atFeetSince: now }), startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
+    this.needs.set(need.id, { ...need, dueAtFeet, ...(toss !== undefined && { atFeetAt: toss.at, atFeetSince: now }), startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
   }
 
-  /** The taker put `count` of `item` in the poster's chest at `at`, which the poster is told of when the need ends. */
-  storedNeed(id: string, at: Position, item: string, count: number): void {
-    const need = this.needs.get(id);
+  /** The taker put `count` of `item` in the poster's chest at `at`, which the poster is told of when the need ends; `asked` as for {@link leftNeed}. */
+  storedNeed(asked: Need, at: Spot, item: string, count: number): void {
+    this.journalGoods("need_stored", asked, item, count, at);
+    const need = this.needs.get(asked.id);
     if (need === undefined) return;
     const items = need.chest?.items ?? [];
-    this.needs.set(id, { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } });
+    this.needs.set(need.id, { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } });
   }
 
   /** The taker's errand is over with items still lying at the poster's feet: nothing more comes from it. */
@@ -545,6 +549,11 @@ export class VillageBoard {
     this.telling(need.poster, "journalling a need", (peer) => peer.needJournal?.(line));
   }
 
+  /** Writes the need line of what happened to the goods of the need's taker. */
+  private journalGoods(event: "need_left" | "need_stored", need: Need, item: string, count: number, at: Spot): void {
+    this.journalNeed(event, need, { items: [{ item, count }], spot: at, ...(need.taker !== null && { by: need.taker }) });
+  }
+
   /** Runs one peer's call; a call that throws is logged, never left to end the board's work. */
   private telling(name: string, what: string, action: (peer: VillagePeer) => void): void {
     const peer = this.peers.get(key(name));
@@ -564,7 +573,7 @@ export class VillageBoard {
 }
 
 /** The extra fields of a need's journal line: the items and whom it is asked of (`need`), the member and the end. */
-type NeedJournalDetail = Pick<NeedJournalEvent, "by" | "why" | "items" | "to">;
+type NeedJournalDetail = Pick<NeedJournalEvent, "by" | "why" | "items" | "to" | "spot">;
 
 /** Minecraft names are case-insensitive, and the board matches them the way the trade board does: one key per name. */
 function key(name: string): string {

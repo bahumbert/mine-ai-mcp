@@ -208,7 +208,7 @@ export type BrainEvent =
   | { readonly kind: "village"; readonly event: "hauled" | "old_land_released"; readonly detail: string }
   /** A vote on a newcomer, written by the bot that asks it (collaboration S4): opened, each answer, closed. */
   | VoteJournalEvent
-  /** A need's line (collaboration S2b): posted, taken, declined or over, with the poster and the need's id. */
+  /** A need's line (collaboration S2b): posted, taken, declined, its goods left or stored, or over, with the poster and the need's id. */
   | NeedJournalEvent
   /** What it is doing now: the stack (top last), the step running, if any. */
   | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null; readonly combatStance?: Pick<CombatStanceView, "name" | "inForce" | "refused"> }

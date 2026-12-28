@@ -867,7 +867,9 @@ test("the worst answer of a fetch that is not run, the ask_help offer and the op
     id: "n1", poster: "Player4", items: wanted.map(({ item }) => ({ item, count: 64 })), activity: "woodcutting", to: names, bounds: { answerMs: 1, startMs: 1, quietMs: 1 },
     postedAt: 0, taker: names[0]!, takenAt: 0, startedAt: null, progressAt: null, high: 0, taken: wanted.map(({ item }) => ({ item, count: 32 })), received: [], holding: false, heldSince: null,
   };
-  for (const detail of [offered, openNeedText(need, 999 * 60_000)]) {
+  // Goods left on the ground in another dimension are the longest open-need answer.
+  const lying: Need = { ...need, dueAtFeet: need.items, atFeetAt: { x: -30_000_000, y: -64, z: -30_000_000, dimension: "minecraft:the_nether" }, atFeetSince: 0 };
+  for (const detail of [offered, openNeedText(need, 999 * 60_000, "overworld"), openNeedText(lying, 999 * 60_000, "overworld")]) {
     assert.match(detail, /^not started: .*stripped_dark_oak_log/u);
     const worst = workWorst();
     const input = { ...worst, steps: [...worst.steps, { step: "get_items 1024 stripped_dark_oak_log, 1024 stripped_pale_oak_log", outcome: "done" as const, detail, told: true as const }] };

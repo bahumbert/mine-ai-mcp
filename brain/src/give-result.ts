@@ -1,6 +1,9 @@
 // Readers of a `drop_item` action result for a hand-over to a player (`drop.droppedAt`, `drop.recipient`).
 import type { Position } from "./runtime-client.ts";
 
+/** A cell and the dimension it is in: the same numbers name another place in another dimension. */
+export type Spot = Position & { readonly dimension: string };
+
 /** Where the giver stood when it tossed (the action's `drop.droppedAt`); null when the result names no such spot. */
 export function tossSpot(result: Readonly<Record<string, unknown>> | undefined): Position | null {
   const at = (result?.drop as { droppedAt?: { x?: unknown; y?: unknown; z?: unknown } } | undefined)?.droppedAt;
