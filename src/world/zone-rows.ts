@@ -3,10 +3,10 @@ import type { Bot } from "mineflayer";
 import type { PlotRegionRequest, RegionRequest } from "../bot-data/protected-regions.js";
 import { cellKey } from "../utils/index.js";
 import { sameOwner, type PlotBox } from "./plots.js";
-import { regionHolds, type BlockCorner, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
+import type { BlockCorner, ProtectedRegion, ReleasedSeen } from "./protected-regions.js";
 import { nearestSigner } from "./zone-chains.js";
 import { isAreaLoaded } from "./zone-ground.js";
-import { boxesOf, FREE_HOUSE_LABEL, holds, isSameBox, overlaps, takenBy, type PlotWrite, type TakenBoxes, type ZoneChain, type ZonePlot } from "./zone-plot.js";
+import { boxesOf, FREE_HOUSE_LABEL, holds, isSameBox, overlaps, seenBoxOfDoor, takenBy, type PlotWrite, type TakenBoxes, type ZoneChain, type ZonePlot } from "./zone-plot.js";
 
 const SEEN_REASON = "a signed home seen here";
 
@@ -29,9 +29,7 @@ function isStored(regions: readonly ProtectedRegion[], owner: string, box: PlotB
 
 /** Whether the store holds the box of this door: the claim's very box, or a seen one an earlier claim of the door left. */
 function isBoxStored(regions: readonly ProtectedRegion[], owner: string, claimBox: PlotBox, door: BlockCorner): boolean {
-  return isStored(regions, owner, claimBox) || regions.some(
-    (region) => region.seen === true && region.plot === undefined && sameOwner(region.owner, owner) && regionHolds(region, door.x, door.y, door.z),
-  );
+  return isStored(regions, owner, claimBox) || seenBoxOfDoor(regions, owner, door) !== undefined;
 }
 
 /**

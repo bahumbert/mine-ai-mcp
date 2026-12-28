@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { temporaryBotData } from "../../../src/test-support/bot-data.js";
+import { LEVELING_LABEL } from "../../../src/world/plots.js";
+import { protectedRegionAt, type ProtectedRegion } from "../../../src/world/protected-regions.js";
 import { houseBox } from "../building/house-site.ts";
 import { planTemplate } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
@@ -109,6 +111,53 @@ for (const { word, claimer, hear } of WORDS) {
     const asked = requests(dirk).length;
     await dirk.controller.atStatus(dirk.snapshot());
     assert.equal(requests(dirk).length, asked);
+  });
+}
+
+/**
+ * A second box of Dirk's own (a plan that changed), the house's rows and columns but for `minX`..`maxX` on x. Its row id
+ * is 2, after the fake's home plot, so it is older than the claimer's home written later.
+ */
+async function secondBox(dirk: Villager, minX: number, maxX: number): Promise<void> {
+  const stored = await dirk.runtime.protectRegion({ min: { ...HOUSE.min, x: minX }, max: { ...HOUSE.max, x: maxX }, owner: "Dirk", label: "house", reason: "test" });
+  assert.ok(stored.status === "succeeded");
+  dirk.memory.areas.push(stored.area);
+}
+
+/** The east edge of the home plot on the free house's door: a home plot reaches 10 each way. */
+const PLOT_EAST = FREE_DOOR.x + 10;
+
+/** The row ids the bot asked the store to release, in order. */
+const released = (bot: Villager) => bot.runtime.submitted.filter((call) => call.tool === "unprotect_region").map((call) => call.input.region_id);
+
+test("the builder releases a second box of its own on the house, which would open the house to the builder", async () => {
+  const { world, dirk } = builder();
+  // It shares the house's last column only, and ends on the plot's edge.
+  await secondBox(dirk, HOUSE.max.x, PLOT_EAST);
+  world.board.tell("Ayla", "Dirk", claimerCard());
+  await dirk.controller.atStatus(dirk.snapshot());
+  const onTheHouse = protectedRegionAt(dirk.runtime.areas as readonly ProtectedRegion[], "overworld", HOUSE.max.x, FREE_DOOR.y, HOUSE.min.z, "Dirk");
+  assert.equal(onTheHouse?.owner, "Ayla", "the claimer's home refuses the builder on the house");
+  assert.deepEqual(released(dirk), [53, 2, 52]);
+  assertHandedOver(dirk, "Ayla");
+});
+
+/** Each row of the builder's name that the hand-over leaves: releasing it would open ground the claimer's home does not keep. */
+const LEFT = [
+  { row: "a box beside the house, sharing no block", put: ({ dirk }: ReturnType<typeof builder>) => secondBox(dirk, HOUSE.max.x + 1, PLOT_EAST) },
+  { row: "a box on the house reaching one block past the home plot", put: ({ dirk }: ReturnType<typeof builder>) => secondBox(dirk, HOUSE.max.x, PLOT_EAST + 1) },
+  { row: "a leveling margin", put: async ({ dirk }: ReturnType<typeof builder>) => hold(dirk, { regionId: 90, label: `${LEVELING_LABEL}9x9`, owner: "Dirk", ...HOUSE, dimension: "overworld" }) },
+  { row: "a row another bot holds", put: async ({ dirk }: ReturnType<typeof builder>) => hold(dirk, { regionId: -1, holder: "Nia", label: "house", owner: "Dirk", ...HOUSE, dimension: "overworld" }) },
+] as const;
+
+for (const { row, put } of LEFT) {
+  test(`a hand-over leaves ${row}`, async () => {
+    const scene = builder();
+    const { world, dirk } = scene;
+    await put(scene);
+    world.board.tell("Ayla", "Dirk", claimerCard());
+    await dirk.controller.atStatus(dirk.snapshot());
+    assert.deepEqual([released(dirk), plotsAt(dirk), boxRows(dirk)], [[53, 52], [["Ayla", true]], ["Dirk"]], dirk.logs.join("\n"));
   });
 }
 

@@ -92,12 +92,93 @@ for (const { name, claim, farm, own, added, theirs } of CASES) {
   });
 }
 
+/**
+ * A closed house over or under the home plot's own columns (rows 60..74): only shared blocks cut it (review 2026-12-28
+ * F1). `theirs` stays refused, `open` is the bot's own block nearest the house.
+ */
+const OVER_AND_UNDER = [
+  { name: "on a hill over the home", door: p(6, 90, 0), min: p(2, 89, -4), max: p(10, 95, 4), rows: [89, 95], theirs: p(6, 91, 2), open: p(6, 74, 2) },
+  { name: "partly at the home's heights", door: p(6, 76, 0), min: p(2, 72, -4), max: p(10, 81, 4), rows: [75, 81], theirs: p(6, 75, 2), open: p(6, 74, 2) },
+  { name: "in a cellar under the home", door: p(6, 56, 0), min: p(2, 55, -4), max: p(10, 62, 4), rows: [55, 59], theirs: p(6, 59, 2), open: p(6, 60, 2) },
+] as const;
+
+for (const { name, door, min, max, rows, theirs, open } of OVER_AND_UNDER) {
+  test(`a neighbour's house ${name} keeps its box over the bot's own columns`, async (t) => {
+    const z = await ownLand(t, { door, sign: p(door.x + 1, door.y, door.z), kind: "structure", min, max }, p(8, 63, 0), false);
+    await z.zones.passNow();
+    assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 2 -4 seen village"]);
+    const box = z.store.list()[1]!;
+    assert.deepEqual([box.min.y, box.max.y], rows);
+    assert.match(z.refusal(theirs) ?? "", /owner "Ayla"/);
+    await assertOwnGroundFree(z, [open]);
+    await z.zones.passNow();
+    assert.deepEqual([z.rows(), z.store.list()[1]!.regionId], [[HOME_ROW, "Ayla box 2 -4 seen village"], box.regionId], "a second pass adds and drops nothing");
+  });
+}
+
+test("a neighbour's house partly beside the home and higher keeps its ground beside the home at every height", async (t) => {
+  // The home plot reaches x 10, rows 60..74; the room x 8..16, rows 72..81.
+  const claim: Claim = { door: p(14, 76, 0), sign: p(15, 76, 0), kind: "structure", min: p(8, 72, -4), max: p(16, 81, 4) };
+  const z = await ownLand(t, claim, p(8, 63, 0), false);
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -4 seen village"]);
+  assert.match(z.refusal(p(13, 73, 0)) ?? "", /owner "Ayla"/);
+});
+
 test("a claim's box stored over the bot's own ground before is dropped by the next pass", async (t) => {
   const z = await ownLand(t, BESIDE_HOME, p(8, 63, 0), false);
   const { min, max, door } = BESIDE_HOME;
   await z.store.protect({ dimension: DIMENSION, min, max, door, owner: "Ayla", label: "home", reason: "seen", createdBy: BOT, seen: true });
   await z.zones.passNow();
   assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -9 seen village"]);
+});
+
+/** Ayla's closed house 14 east of the home, over x 11..18: clear of the home plot (to x 10). */
+const CLOSED: Claim = { door: p(14, 64, 0), sign: p(15, 64, 0), kind: "structure", min: p(11, 63, -4), max: p(18, 68, 4) };
+
+/** A plain box of the bot's own from `minX` to `maxX` (`protect_region`), over part of that house. */
+const ownBox = (z: Zone, minX: number, maxX: number) =>
+  z.store.protect({ dimension: DIMENSION, min: p(minX, 60, -2), max: p(maxX, 66, 2), owner: BOT, label: "stone wall", reason: "own build", createdBy: BOT });
+
+/** Ayla's claim on the closed house again, its room now reaching to `maxX`. */
+async function claimGrownTo(z: Zone, maxX: number): Promise<void> {
+  const { door, sign, kind, min, max } = CLOSED;
+  z.signs.record(
+    { dimension: DIMENSION, position: sign, block: "oak_sign", front: ["Ayla", "", "", ""], back: ["", "", "", ""] },
+    { owner: "Ayla", kind, pending: false, min, max: p(maxX, max.y, max.z), door }, new Date("2026-12-28T11:00:00.000Z"),
+  );
+  await z.signs.settled();
+}
+
+/** Each stored row as `owner min.x max.x`. */
+const spans = (z: Zone) => z.store.list().map((row) => `${row.owner} ${row.min.x} ${row.max.x}`);
+
+test("a box of the bot's own stored after a neighbour's seen box neither drops nor cuts it, until the box is rewritten (review 2026-12-28 F3)", async (t) => {
+  const z = await ownLand(t, CLOSED, p(8, 63, 0), false);
+  await z.zones.passNow();
+  await ownBox(z, 16, 20);
+  const stored = z.store.list().map((row) => row.regionId);
+  for (const pass of ["first", "second"]) {
+    await z.zones.passNow();
+    assert.deepEqual(z.store.list().map((row) => row.regionId), stored, `${pass} pass`);
+    assert.match(z.refusal(p(17, 66, 2)) ?? "", /owner "Ayla"/, `${pass} pass`);
+  }
+  // A grown room's new box is cut by what was older than the row it replaces. Its row is younger than the bot's box, so
+  // the pass after cuts it (known limit, `land-plots.md`).
+  await claimGrownTo(z, 19);
+  await z.zones.passNow();
+  assert.deepEqual(spans(z), ["TestBot -10 10", "TestBot 16 20", "Ayla 11 19"]);
+  await z.zones.passNow();
+  assert.deepEqual(spans(z), ["TestBot -10 10", "TestBot 16 20", "Ayla 11 15"]);
+});
+
+test("a box of the bot's own stored before a neighbour's seen box drops it, and the claim is written cut clear", async (t) => {
+  const z = await ownLand(t, CLOSED, p(8, 63, 0), false);
+  await ownBox(z, 16, 20);
+  const { min, max, door } = CLOSED;
+  await z.store.protect({ dimension: DIMENSION, min, max, door, owner: "Ayla", label: "home", reason: "seen", createdBy: BOT, seen: true });
+  await z.zones.passNow();
+  assert.deepEqual(spans(z), ["TestBot -10 10", "TestBot 16 20", "Ayla 11 15"]);
 });
 
 /** A leveling margin of the bot's own, left behind by a killed job, clear of its home plot (to x 10). */

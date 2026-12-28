@@ -1,6 +1,6 @@
 /** What the zone pass works on: a plot, a chain of them, the boxes already taken, and the tests of one plot or box. */
 import { cellKey } from "../utils/index.js";
-import { isGroundPlot, isLevelingMargin, plotBox, plotGap, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
+import { isGroundPlot, isLevelingMargin, plotBox, plotGap, sameOwner, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
 import type { BlockCorner, ProtectedRegion } from "./protected-regions.js";
 
 /** How far from the feet a plot may be for the farms and pens beside it to be read, in blocks (spec D2). */
@@ -53,6 +53,10 @@ export const overlaps = (box: PlotBox, others: readonly PlotBox[]): boolean => o
 /** Whether the box holds the cell. */
 export const holds = ({ min, max }: PlotBox, { x, y, z }: BlockCorner): boolean =>
   x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z;
+
+/** The seen plain box stored for the house of that owner at this door: the claim's very box, or one an earlier claim left. */
+export const seenBoxOfDoor = (regions: readonly ProtectedRegion[], owner: string, door: BlockCorner): ProtectedRegion | undefined =>
+  regions.find((region) => region.seen === true && region.plot === undefined && sameOwner(region.owner, owner) && holds(region, door));
 
 /** Whether two boxes have the same corners. */
 export const isSameBox =(a: PlotBox, b: PlotBox): boolean => cellKey(a.min) === cellKey(b.min) && cellKey(a.max) === cellKey(b.max);

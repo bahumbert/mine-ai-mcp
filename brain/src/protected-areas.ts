@@ -1,7 +1,7 @@
 // Protected areas as the skills read them: which ones a box overlaps, whose they are, and what they are called to the
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
 import { areaWords } from "../../src/world/protected-regions.ts";
-import { isLevelingMargin, LEVELING_LABEL, sameOwner } from "../../src/world/plots.ts";
+import { isLevelingMargin, LEVELING_LABEL, sameOwner, sharesBlock } from "../../src/world/plots.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import { FREE_PLOT_LABEL, sameCentre } from "./land/plots.ts";
@@ -28,8 +28,8 @@ const ownedBy = (area: ProtectedArea, owner: Owner) => owner.self !== undefined 
 /** Another bot's area (read through `view_protected_regions`): never hers, whoever it was made for, and its id is not one of hers. */
 const isPeerArea = (area: ProtectedArea) => area.holder !== undefined;
 
-export function overlapsBox(area: Box, { min, max }: Box): boolean {
-  return area.min.x <= max.x && area.max.x >= min.x && area.min.y <= max.y && area.max.y >= min.y && area.min.z <= max.z && area.max.z >= min.z;
+export function overlapsBox(area: Box, other: Box): boolean {
+  return sharesBlock(area, other);
 }
 
 /**

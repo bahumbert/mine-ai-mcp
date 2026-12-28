@@ -1,6 +1,7 @@
 // The hand-over of a free house another has claimed (collaboration S3 D6): its builder, or a member that knows it, lets the
 // builder's rows at the door go and writes the claimer's village home. The claimer's own side is claim-house.ts.
-import { sameOwner } from "../../../src/world/plots.ts";
+import { isLevelingMargin, plotBox, sameOwner, sharesBlock } from "../../../src/world/plots.ts";
+import { holds } from "../../../src/world/zone-plot.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { templateOfHouse } from "../building/templates.ts";
@@ -79,9 +80,24 @@ async function handOver(writer: LandWriter, house: FreeHouseNote, claimer: strin
   }
 }
 
-/** The rows that keep the builder's free house, its boxes before its plot: the home plot on its door and the house's box. */
+/**
+ * The builder's rows that keep its free house, its boxes before its plot. Another bot's row (`holder`) is its holder's to
+ * release, and has no id here.
+ */
 function builderRows(writer: LandWriter, house: FreeHouseNote): ProtectedArea[] {
-  const rows = writer.areas.filter((area) => area.seen !== true && sameOwner(area.owner, house.builder) && sameDimension(area, writer.dimension)
-    && (area.plot === undefined ? sameCentre(area.min, house.min) && sameCentre(area.max, house.max) : isDoorRow(area, house.door)));
+  const rows = writer.areas.filter((area) => area.holder === undefined && area.seen !== true && sameOwner(area.owner, house.builder)
+    && sameDimension(area, writer.dimension) && keepsHouse(area, house));
   return rows.sort((a, b) => Number(a.plot !== undefined) - Number(b.plot !== undefined));
+}
+
+/**
+ * Whether a row of the builder's keeps the house: the home plot on its door, or, of its own boxes, each that lies on the
+ * house, whatever its corners, since one left opens the house to the builder (second review, watch 1). A box reaching
+ * past the door's home plot keeps more than this house: releasing it would open ground no row of the claimer's holds.
+ * A box held as a village row is the row of its door (`isDoorRow`); a leveling margin is its job's.
+ */
+function keepsHouse(area: ProtectedArea, house: FreeHouseNote): boolean {
+  if (area.plot !== undefined || area.village === true) return isDoorRow(area, house.door);
+  const plot = plotBox("home", house.door);
+  return !isLevelingMargin(area) && sharesBlock(area, house) && holds(plot, area.min) && holds(plot, area.max);
 }
