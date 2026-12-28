@@ -7,7 +7,7 @@ import { KNOWN_FARMS } from "../agent/agent-memory.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { tookGround } from "../chat-place.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
-import { farmLand, farmMember, leftByMove, ownerWords, workedFarmPlots, type LandPlot } from "../land/farm-land.ts";
+import { farmLand, farmMember, homeUnplotted, leftByMove, ownerWords, workedFarmPlots, type LandPlot } from "../land/farm-land.ts";
 import { plotName, plotsNamed } from "../land/places.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
@@ -109,7 +109,8 @@ export function positionClause(farms: readonly KnownFarm[]): string {
  */
 function reachRefusal(context: SkillContext, areas: readonly ProtectedArea[], snapshot: BotSnapshot): string | null {
   const home = context.home?.();
-  const land = farmLand(areas, context.self ?? "", snapshot.dimension, home ?? null, snapshot.position);
+  // A moved home on no plot has no land by it: a new farm is judged from its door, never from the land it left.
+  const land = homeUnplotted(areas, context.self ?? "", snapshot.dimension, home ?? null) ? [] : farmLand(areas, context.self ?? "", snapshot.dimension, home ?? null, snapshot.position);
   return land.length > 0 ? landOutOfReach(land, snapshot, FARM_LAND_WORKS) : home === undefined ? null : homeOutOfReach(home, snapshot, FARM_WORKS);
 }
 

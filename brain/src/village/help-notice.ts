@@ -17,7 +17,7 @@ import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { answersCarried } from "../skills/get-items-carried.ts";
 import { helpers, quoted, type HelpHost } from "./help.ts";
-import { lyingAtFeet, progressText, type Need } from "./need.ts";
+import { lyingAtFeet, progressText, stillToGive, type Need } from "./need.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
 /** What the offer reads of the bot's step runner. `help` is absent without a village. */
@@ -182,6 +182,8 @@ function takerDoes(need: Need, taker: string, here: string): string {
   const lying = lyingAtFeet(need);
   const at = need.atFeetAt;
   const name = JSON.stringify(taker);
+  const { unsure } = need;
+  if (lying.length === 0 && unsure !== undefined && stillToGive(need).length === 0) return `${name} may have put ${describeItemList(unsure.items)} in your chest at ${unsure.at.x} ${unsure.at.y} ${unsure.at.z}: the deposit was not counted`;
   if (lying.length === 0 || at === undefined) return `${name} said yes and is fetching it`;
   const place = `${at.x} ${at.y} ${at.z}`;
   const left = `${name} left ${describeItemList(lying)} for you on the ground at ${place}`;

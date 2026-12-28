@@ -207,6 +207,14 @@ export function knownBases(areas: readonly ProtectedArea[], self: string): reado
 }
 
 /**
+ * The bases a new house keeps its distance from: `bases` without the land of `partner`, a pending move's. The mover lives
+ * beside them, and with them away the house is planned where the bot stands (live finds Task 4).
+ */
+export function basesApartFrom(bases: readonly ProtectedArea[], partner: string | undefined): readonly ProtectedArea[] {
+  return partner === undefined ? bases : bases.filter((base) => !sameOwner(base.owner, partner));
+}
+
+/**
  * Whether `area` is joined by its sides (`plotsTouch`) to a village row or to the bot's own home plot row: a village home
  * on its full 21 x 21 box, a small one too.
  */

@@ -15,6 +15,7 @@ import type { HomeRecord, WorkInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
+import { freeHouseRoom, warehouseRoom } from "../village/build-as.ts";
 import { homeAt } from "../village/village-fixtures.test.ts";
 import { whenFull } from "./farm-growth.ts";
 import { keptFarmsText } from "./farm-take-up.ts";
@@ -191,6 +192,45 @@ test("a farm of the land a moved home left, on a plot or on none, is no farm of 
   }
 });
 
+/**
+ * A moved home the store refused a plot (`claim-house.ts`): a neighbour's plot lies over the one its door would take. The
+ * old land keeps a noted farm.
+ */
+function movedWithNoPlot(position: Position, neighbour: Partial<ProtectedArea>): FakeRuntime {
+  const runtime = runtimeAt(position, { home: DOOR, farms: [FARM] });
+  field(runtime, FARM);
+  runtime.tendHarvest = { harvested: 7, gained: { wheat: 7 } };
+  const box = plotBox("home", { x: NEW_DOOR.x + 15, y: 64, z: 0 });
+  runtime.areas.push({ regionId: 102, label: "home", owner: "Mia", ...box, plot: { kind: "home", centre: { x: NEW_DOOR.x + 15, y: 64, z: 0 } }, dimension: DIM, ...neighbour });
+  return runtime;
+}
+
+// Review S2: the bot was sent from each place to the other, and told "build a house first" with a house standing.
+for (const [name, neighbour] of [["a member's", { village: true }], ["a stranger's seen", { seen: true }]] as const) {
+  test(`a moved home with no plot, ${name} plot in its way: a farm step there says why no plot, and the old farm is still tended`, async () => {
+    const atHome = movedWithNoPlot({ x: 200.5, y: 64, z: 0.5 }, neighbour);
+    const refused = await farmStep(atHome, [note(FARM)], { home: () => MOVED });
+    assert.equal(refused.status, "failed", detail(refused));
+    assert.match(detail(refused), /^your home has no plot: .*PLOT_OVERLAP/u);
+    assert.deepEqual(writes(atHome, "build_structure"), []);
+
+    const atFarm = movedWithNoPlot({ x: 9.5, y: 64, z: 0.5 }, neighbour);
+    const tended = await farmStep(atFarm, [note(FARM)], { home: () => MOVED });
+    assert.equal(tended.status, "done", detail(tended));
+    assert.match(detail(tended), /^tended your wheat_seeds farm around 17 63 0/u);
+
+    // No place of the village is offered on the land the move left: a build there would be refused for the home's plot.
+    const areas = [...atFarm.areas, theoFarm(atFarm, { x: -17, y: 63, z: 0 })];
+    const facts = { areas, self: "self", dimension: DIM, position: atFarm.snapshot.position, home: MOVED };
+    assert.deepEqual([warehouseRoom(facts), freeHouseRoom(facts)], [null, null]);
+
+    // A new farm asked for there is made at home only, where the reason is said: never a walk to and fro.
+    const another = await farmAs(atFarm, { skill: "farm", crop: "wheat_seeds", side: "north" }, [note(FARM)], { home: () => MOVED });
+    assert.match(detail(another), /^your home is 191 blocks away \(.*\): a farm is made close to your home, never elsewhere; go there/u);
+    assert.deepEqual(writes(atFarm, "protect_region"), []);
+  });
+}
+
 /** `theoFarm` as a land of its own: joined to the home by contact only, never by its land id. */
 function theoLand(runtime: FakeRuntime, centre: Position = FARM): ProtectedArea {
   return { ...theoFarm(runtime, centre), landId: 101 };
@@ -309,6 +349,24 @@ test("a member's farm with its water gone names no step that pours water back (m
   const result = await farmStep(runtime, [note(FARM)]);
   assert.match(detail(result), /its middle at 17 63 0 has no water \(it is gone\): it is another member's, not yours to water/u);
   assert.doesNotMatch(detail(result), /pour it back/u);
+  // Review S4: a bare step comes back to this farm for ever, so the answer says how an own farm is made, except with
+  // as many farms kept as it may, when no new one is made.
+  assert.match(detail(result), /not yours to water; a farm of your own takes "beside" and "side" of a place of the room line$/u);
+  const ownFarms = [...AROUND, { x: -17, y: 63, z: 17 }];
+  const fullRuntime = runtimeAt({ x: 9.5, y: 64, z: 0.5 }, { home: DOOR, farms: ownFarms });
+  fullRuntime.areas.push(theoFarm(fullRuntime, FARM));
+  for (const centre of [...ownFarms, FARM]) field(fullRuntime, centre);
+  fullRuntime.world.set(`${FARM.x},${FARM.y},${FARM.z}`, "air");
+  fullRuntime.tendSkipped = runtime.tendSkipped;
+  fullRuntime.tendSkippedStatus = "failed";
+  const kept = await farmStep(fullRuntime, [FARM, ...ownFarms].map(note));
+  assert.match(detail(kept), /not yours to water$/u);
+  // The next action: that step makes the bot's own farm, and the member's gets no water.
+  runtime.snapshot = { ...runtime.snapshot, inventory: CARRIED };
+  runtime.tendSkipped = null;
+  const own = await farmAs(runtime, { skill: "farm", crop: "wheat_seeds", beside: "home", side: "west" }, [note(FARM)]);
+  assert.match(detail(own), /^made a \dx\d wheat_seeds farm/u);
+  assert.deepEqual(writes(runtime, "use_bucket").filter((call) => call.input.x === FARM.x && call.input.z === FARM.z), []);
 });
 
 test("a position with a side on a member's dry-middle farm names no tend step (move-in Task 7 review)", async () => {

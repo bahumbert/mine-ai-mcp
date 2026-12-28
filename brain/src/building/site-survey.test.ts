@@ -224,6 +224,20 @@ test("the cache re-reads when the bot changes dimension within 60 s", async (t) 
   assert.deepEqual((await survey.sites(runtime, nether, style, "self")).sites.map(doorOf), [[40, 64, 5]], "the Nether bot gets Nether sites, not the overworld's");
 });
 
+test("the cache re-reads when a move's partner is named or gone within 60 s", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 1, z: 0 });
+  const runtime = surveyRuntime(data);
+  runtime.areas.push(aylaHome({ x: 50, y: 64, z: 8 }));
+  const survey = new HomeSurvey(() => {});
+  const sites = async (partner?: string) => (await survey.sites(runtime, runtime.snapshot, style, "Tom", partner)).sites.map(doorOf);
+  assert.deepEqual(await sites(), [], "too near Ayla's land");
+  assert.deepEqual(await sites("Ayla"), [[24, 64, 5]], "beside the partner");
+  assert.deepEqual(await sites(), []);
+});
+
 // Room to grow: the dry explored neighbours whose ground lies within 4 blocks of the site's (a plains neighbour counts,
 // a slope's does not). Unexplored neighbours are unknown, not bad.
 const neighbours = (x: number, z: number): [number, number][] =>

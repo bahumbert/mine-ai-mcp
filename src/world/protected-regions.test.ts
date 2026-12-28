@@ -530,16 +530,18 @@ test("with a wall cell, a second row on the same edge cell still refuses it, pas
   assert.equal(protectedRegionAt([peerHome], "overworld", 14, 64, 0, "Ayla", noHouses), peerHome);
 });
 
-test("the houses a wall keeps out of are others' signed rooms of this dimension, not areas nor this bot's own", () => {
+test("the houses a wall keeps out of are others' claims of this dimension, an open house's area too, not this bot's own", () => {
   const bot = botWith([], { username: "Ayla" });
   assert.deepEqual(readWallCell(bot), { houses: [] }, "no sign memory, no house");
   const claim = (owner: string, kind: "structure" | "area", x: number, dimension = "overworld") =>
     ({ owner, kind, dimension, min: { x, y: 63, z: 0 }, max: { x: x + 2, y: 66, z: 2 } });
   const claims = [claim("Dirk", "structure", 0), claim("Dirk", "area", 10), claim("ayla", "structure", 20), claim("Dirk", "structure", 30, "the_nether")];
+  // An open house with its door: its area is only a reach round the sign, so its 9 x 9 plot on the door.
+  const open = { ...claim("Dirk", "area", 41), door: { x: 50, y: 64, z: 0 } };
   setSignClaimsProvider(bot, () => ({
-    all: (dimension: string) => claims.filter((held) => held.dimension === dimension).map((held) => ({ ...held, own: held.owner === "ayla" })),
+    all: (dimension: string) => [...claims, open].filter((held) => held.dimension === dimension).map((held) => ({ ...held, own: held.owner === "ayla" })),
   }) as unknown as SignClaimsReader);
-  assert.deepEqual(readWallCell(bot).houses.map((held) => held.min.x), [0]);
+  assert.deepEqual(readWallCell(bot).houses.map((held) => [held.min.x, held.max.x]), [[0, 2], [10, 12], [46, 54]]);
 });
 
 // Collaboration S3 (D4, D5): a village warehouse is a storage plot of another member. Its rows open to storage placements

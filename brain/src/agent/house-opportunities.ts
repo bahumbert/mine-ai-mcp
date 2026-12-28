@@ -120,6 +120,8 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   // A move beside a partner who is here: the build picks its site beside them, so no site or house of the old land is told
   const untold = untoldByMove(source, snapshot.dimension);
   const moving = untold(null);
+  // With them away the new house is planned where the bot stands, beside them or not: no site is kept from their land.
+  const partner = source.village?.pendingMove?.()?.partner;
   const halfBuilt = halfBuiltStep(source, snapshot.dimension, untold);
   let starter: StarterFacts | null = null;
   let smallHome: SmallHomeFacts | null = null;
@@ -133,7 +135,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
     // Read only while the no-house hint offers a new home: a house of her own (a small home or not) has none, a half-built
     // small home is finished instead, an unfinished normal house does.
     if (!ownHome && halfBuilt === null) {
-      if (!moving) homeRead = await surveyFor(source.runtime, source.log).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
+      if (!moving) homeRead = await surveyFor(source.runtime, source.log).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self, partner);
       starter = await starterFacts(source, free, homeRead.sites[0]?.door ?? null, moving);
     }
     smallHome = await smallHomeFacts(source, free, untold);
@@ -152,7 +154,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const chest = await chestFor(source, snapshot);
   const pen = await carriedPen(source, snapshot);
   // With no known site the hint's step builds where the bot stands, which may be too close to another's land.
-  const noHouseHere = !moving && homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
+  const noHouseHere = !moving && homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position, partner) : "";
   const oldHouse = movesThings ? await oldHomeFacts(source, snapshot.dimension) : {};
   return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, halfBuiltStep: halfBuilt, starter, smallHome, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight(), normalHouse, moveIn, oldBed, memberNeeds: source.village?.memberNeeds?.(), spareInventory: freeBag(source, snapshot.inventory), ...oldHouse }, weight), houseFacts, carriedPen: pen };
 }
