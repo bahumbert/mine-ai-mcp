@@ -223,6 +223,17 @@ function fillOf(view: View, column: Column, { gIn, gOut, g0 }: Heights, fluids: 
   return cellsToFill(view, column, g0 + 1, to, lightForms);
 }
 
+/**
+ * The outside height a mob reaches a column from: the outside ground, or a line column around it that is a stair, one step
+ * up from there and standing only by the drop to the inside (review 2026-12-28 walls SF3; one stair, not a flight).
+ */
+function reachedFrom(view: View, column: Column, site: Site, { gIn, gOut }: Heights): number {
+  const stair = AROUND.map((delta) => step(column, delta)).some((next) =>
+    site.lineKeys.has(columnKey(next)) && isRead(view, next) && gIn - (gOut + 1) >= BARRIER_STEP
+    && runTop(view, next, Math.min(gIn, gOut)) === gOut + 1 && fluidsOn(view, next, gOut + 1).length === 0);
+  return stair ? gOut + 1 : gOut;
+}
+
 /** One column of the line. A foreign row's column is never touched; a house's only stands or is left (owner 2026-12-23). */
 function surveyColumn(view: View, column: Column, site: Site, lightForms: ReadonlySet<string>): Verdict {
   if (holds(site.foreign, column)) return { kind: "gap", why: "taken" };
@@ -231,7 +242,7 @@ function surveyColumn(view: View, column: Column, site: Site, lightForms: Readon
   const house = holds(site.houses, column);
   if (heights === "steep") return { kind: "gap", why: house ? "house" : "steep" };
   const fluids = fluidsOn(view, column, heights.g0);
-  if (isStanding(heights, fluids)) {
+  if (isStanding({ ...heights, gOut: reachedFrom(view, column, site, heights) }, fluids)) {
     return { kind: "standing", bottom: Math.min(Math.min(heights.gIn, heights.gOut) + 1, heights.g0), top: heights.g0 };
   }
   return house ? { kind: "gap", why: "house" } : fillOf(view, column, heights, fluids, lightForms);
