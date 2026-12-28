@@ -164,7 +164,7 @@ export class Agent {
     ({ relations: this.relations, village: this.village, talks: this.talks, tradePlaces: this.tradePlaces } = createTalkParts(setup, (relations) => createVillage(options, this.memory, relations)));
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
     this.conversationLook = new ConversationLook({ options, talks: this.talks, state: this.state, memory: this.memory, stack: this.stack, lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal });
-    // Every field a host copies is set above; the getters are read only at each use.
+    // Every field `parts` holds is set above; what one host gives the next (`help`, `trade`, `landSurvey`) is passed once that host exists; the functions read their fields when called.
     const parts: AgentParts = {
       options, body: this.body, memory: this.memory, facts: this.facts, stack: this.stack, failedSteps: this.failedSteps, lastHeard: this.lastHeard, state: this.state, asks: this.asks,
       relations: this.relations, village: this.village, talks: this.talks, tradePlaces: this.tradePlaces, situations: this.situations,
