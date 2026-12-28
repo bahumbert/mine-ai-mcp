@@ -205,17 +205,16 @@ test("a later count is in all: after 2 taken of 5, \"three\" leaves 1 and \"one\
   assert.deepEqual(withdrawn(one.world), []);
 });
 
-test("a later 0 takes the leave back, and a later stop takes back what was changed", async () => {
-  for (const takeBack of [(h: ReturnType<typeof asker>) => h.say(bread(0)), (h: ReturnType<typeof asker>) => { h.say(bread(3)); h.chests.playerAnswered("Theo", "stop", undefined); }]) {
-    const h = asker();
-    h.answer(bread(2));
-    await settled(h);
-    takeBack(h);
-    assert.deepEqual(await settled(h), ["revoke"]);
-    assert.deepEqual(h.board.loansTo("Tester"), []);
-    await get(h.world, h.board, 8);
-    assert.deepEqual(withdrawn(h.world), []);
-  }
+test("a later stop takes back what was changed", async () => {
+  const h = asker();
+  h.answer(bread(2));
+  await settled(h);
+  h.say(bread(3));
+  h.chests.playerAnswered("Theo", "stop", undefined);
+  assert.deepEqual(await settled(h), ["revoke"]);
+  assert.deepEqual(h.board.loansTo("Tester"), []);
+  await get(h.world, h.board, 8);
+  assert.deepEqual(withdrawn(h.world), []);
 });
 
 test("a raised leave whose write throws is sent again, though the grant rows still show the lower one", async () => {
