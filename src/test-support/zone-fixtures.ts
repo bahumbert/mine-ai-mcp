@@ -71,7 +71,7 @@ export const pass = (bot: ReturnType<typeof botIn>, input: Partial<ZonePassInput
 /** The rows a store would hold after a pass's adds, each still seen. */
 export function asStored(rows: ZonePassResult["add"], first = 1): ProtectedRegion[] {
   return rows.map((row, index) => {
-    const extra = { seen: true as const, label: row.label };
+    const extra = { seen: true as const, label: row.label, ...(row.village === true && { village: true }) };
     return "kind" in row
       ? stored(first + index, row.owner, row.centre, extra, row.kind)
       : storedBox(first + index, row.owner, row.min, row.max, { ...extra, door: row.door! });

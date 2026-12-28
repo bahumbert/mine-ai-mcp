@@ -2,7 +2,7 @@
 // that keep a member's house. A house is its owner's home plot flagged `village` (the store's "another member's, on the
 // shared land"); when the rule refuses that plot because another row is in its way, the claim's box is kept instead.
 // Nothing here releases a row of a house that still stands: only the row of the same door, when its claim changes.
-import { contactBox, insideColumns, isBoxOf, meetsPlot, plotBox, plotGap, plotsTouch, sameOwner, type PlotBox } from "../../../src/world/plots.ts";
+import { contactBox, insideColumns, isBoxOf, meetsPlot, plotBox, plotGap, plotsTouch, sameOwner, standsBeside, type PlotBox } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { byRegionId, homeLand, ownPlots, plotOf, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
@@ -247,7 +247,9 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
     }
   }
   const home = plotBox("home", house.door);
-  const clash = writer.areas.some((area) => area.seen !== true && !isBoxOf(area, writer.self) && sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
+  const ask = { kind: "home" as const, owner: house.owner, self: writer.self };
+  const clash = writer.areas.some((area) => area.seen !== true && !isBoxOf(area, writer.self) && !standsBeside(area, ask)
+    && sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
   return clash ? await writeBox(writer, house) : await writePlot(writer, house);
 }
 

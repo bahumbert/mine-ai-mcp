@@ -91,16 +91,26 @@ test("a pen beside a sign-only home keeps its row from pass to pass", () => {
   passTwice(cells, { claims: [ayla, bo], signs: [signOf(ayla), signOf(bo), loose] });
 });
 
-test("a plot the bot was told or holds still keeps a found pen out, though it is a house", () => {
+test("the bot's own home keeps a found pen out; a home it was told does not", () => {
   const cells = ringAt(p(1, 64, 6), 5, 10);
   const claimed = claim("Ayla", p(-21, 64, 0));
-  for (const [name, row] of [["own home", stored(1, SELF, DOOR)], ["told home", stored(1, "Bo", DOOR, VILLAGE)]] as const) {
-    assert.deepEqual(fields(pass(botIn(cells), { regions: [row], claims: [claimed], signs: [signOf(claimed)] }).add), [], name);
-  }
+  const input = (row: ReturnType<typeof stored>) => ({ regions: [row], claims: [claimed], signs: [signOf(claimed)] });
+  assert.deepEqual(fields(pass(botIn(cells), input(stored(1, SELF, DOOR))).add), [], "own home");
+  assert.deepEqual(fields(passTwice(cells, input(stored(1, "Bo", DOOR, VILLAGE)))), [field("pen", "Ayla", p(3, 64, 8), VILLAGE)]);
 });
 
-test("a pen stored already is not asked again, and the house whose plot it is under gets the claim's box", () => {
-  const seen = stored(5, "Ayla", p(3, 64, 8), { ...SEEN, label: "pen" }, "pen");
-  assert.deepEqual(pass(botIn(ringAt(p(1, 64, 6), 5, 10)), { regions: [seen], claims: [AYLA], signs: [signOf(AYLA)] }).add,
-    [box("Ayla", AYLA.min, AYLA.max, DOOR)]);
+test("a house under whose square a stored pen lies gets its full square, unless the pen is the bot's own", () => {
+  const cells = ringAt(p(1, 64, 6), 5, 10);
+  const pen = (owner: string, extra: object) => stored(5, owner, p(3, 64, 8), { label: "pen", ...extra }, "pen");
+  const added = (row: ReturnType<typeof stored>) => pass(botIn(cells), { regions: [row], claims: [AYLA], signs: [signOf(AYLA)] }).add;
+  assert.deepEqual(added(pen("Ayla", SEEN)), [AYLA_HOME], "seen pen, not asked again");
+  assert.deepEqual(added(pen("Bo", VILLAGE)), [{ ...AYLA_HOME, ...VILLAGE }], "told pen");
+  assert.deepEqual(added(pen(SELF, {})), [box("Ayla", AYLA.min, AYLA.max, DOOR)], "own pen");
+});
+
+test("a free house is stored beside a told pen it shares columns with", () => {
+  const pen = stored(5, "Ayla", SOUTH_PEN, VILLAGE, "pen");
+  const cells = { ...doors(SOUTH), ...ringAt(p(9, 64, 21), 13, 25) };
+  const { add } = pass(botIn(cells), { regions: [pen], claims: [AYLA], signs: [signOf(AYLA), freeSign(SOUTH)] });
+  assert.deepEqual(add, [{ ...AYLA_HOME, ...VILLAGE }, house("Ayla", SOUTH, VILLAGE)]);
 });
