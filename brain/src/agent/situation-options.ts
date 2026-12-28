@@ -22,6 +22,7 @@ import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 import type { FoodSource } from "../gathering/food-source.ts";
 import { foodToEat, hungryOptions } from "./food-options.ts";
+import { asksFood } from "./hunger-watch.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -420,7 +421,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
   const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
   const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
-  if (info.kind === "hungry") result.push(...hungryOptions(input, has));
+  if (asksFood(info, snapshot)) result.push(...hungryOptions(input, has));
   let goHome: SituationOption | undefined;
   if (availableHome !== null) {
     if (nightEvent && !close && !playSafe) hide(goTo(goHomeCell(places, availableHome, snapshot)), "go home", drawReason);

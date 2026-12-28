@@ -418,7 +418,7 @@ test("a food read that never answers goes out without sources after the bound, a
   }
 });
 
-for (const second of ["low_health", "night"] as const) test(`a food read that never answers holds up no ${second} question: it is raised, and asked at once (the read gives way)`, async () => {
+for (const second of ["low_health", "night"] as const) test(`a food read that never answers gives way at once to a ${second} question: the hungry question is asked without sources, before the bound`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const { h, decisions, see, finished } = hungryHost(clock);
@@ -434,11 +434,104 @@ for (const second of ["low_health", "night"] as const) test(`a food read that ne
     await flush();
     const mine = h.situations().filter((event) => event.situation === second);
     assert.ok(mine.some((event) => event.event === "raised" || event.event === "skipped"), `${second} is raised while the read is open`);
-    if (second === "low_health") assert.ok(mine.some((event) => event.event === "requested"), "and asked before the bound is over");
     const hungry = h.situations().find((event) => event.event === "requested" && event.situation === "hungry");
     assert.ok(hungry !== undefined, "the hungry question goes out when the read gives way, without a chest");
     assert.equal(hungry.offeredForms?.includes(CHEST_FORM), false);
+    // The hurt bot has no food at food 4: its question reads the sources too, for the same bound.
+    await clock.advance(HUNGRY_READ_MS + 1_000);
+    await flush();
+    if (second === "low_health") assert.ok(h.situations().some((event) => event.event === "requested" && event.situation === "low_health"), "the hurt bot's question is asked once its own read's bound is over");
     await finished();
+  } finally {
+    decisions.stopFor(null);
+    await h.stop();
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  }
+});
+
+test("a hurt bot at food 14 whose food read never answers is asked after the bound, without the chest, with the explore option", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, decisions, see, finished } = hungryHost(clock);
+  h.runtime.queryBotData = () => new Promise<never>(() => {});
+  ordinary(h);
+  decisions.underCover = async () => false;
+  h.action.reply(CARRY);
+  try {
+    await see({ food: 14, health: 6 });
+    await flush();
+    assert.equal(h.situations().some((event) => event.event === "requested" && event.situation === "low_health"), false, "the read is still open");
+    await clock.advance(HUNGRY_READ_MS + 1_000);
+    await finished();
+    const requested = h.situations().find((event) => event.event === "requested" && event.situation === "low_health");
+    assert.ok(requested !== undefined, "the low-health question is asked once the read gives way");
+    assert.equal(requested.offeredForms?.includes(CHEST_FORM), false);
+    assert.equal(requested.offeredForms?.includes(EXPLORE_FORM), true);
+  } finally {
+    decisions.stopFor(null);
+    await h.stop();
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  }
+});
+
+test("a hurt bot at food 14 with food sources: the chosen get_items step runs and the low-health question ends", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, see } = hungryHost(clock);
+  const work = ordinary(h);
+  h.hold()();
+  h.action.reply(FETCH, GETS_BREAD, FETCH);
+  try {
+    await h.start();
+    await reaches(clock, () => work.running !== null);
+    await see({ food: 14, health: 20 });
+    await see({ health: 6 });
+    await reaches(clock, () => h.situations().some((event) => event.event === "requested" && event.situation === "low_health"));
+    h.runtime.durations.collect_block = 1;
+    await reaches(clock, () => h.runtime.submitted.filter((call) => call.tool === "collect_block").length >= 1);
+    await reaches(clock, () => h.situations().some((event) => event.event === "ended" && event.situation === "low_health"));
+  } finally { await h.stop(); }
+});
+
+test("a hurt bot at food 14 whose food read rejects is asked without the chest, with the explore option", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, decisions, see, finished } = hungryHost(clock);
+  h.runtime.queryBotData = () => Promise.reject(new Error("no food read"));
+  ordinary(h);
+  decisions.underCover = async () => false;
+  h.action.reply(CARRY);
+  try {
+    await see({ food: 14, health: 6 });
+    await flush();
+    await finished();
+    const requested = h.situations().find((event) => event.event === "requested" && event.situation === "low_health");
+    assert.ok(requested !== undefined, "the low-health question is asked at once when the read fails");
+    assert.equal(requested.offeredForms?.includes(CHEST_FORM), false);
+    assert.equal(requested.offeredForms?.includes(EXPLORE_FORM), true);
+  } finally {
+    decisions.stopFor(null);
+    await h.stop();
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  }
+});
+
+test("a hurt bot's open food read gives way at once to a night decision behind it: its question is asked without the chest, before the bound", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, decisions, see } = hungryHost(clock);
+  h.runtime.queryBotData = () => new Promise<never>(() => {});
+  ordinary(h);
+  decisions.underCover = async () => false;
+  h.action.reply(CARRY, CARRY);
+  try {
+    await see({ food: 14, health: 6 });
+    await flush();
+    const asked = () => h.situations().find((event) => event.event === "requested" && event.situation === "low_health");
+    assert.equal(asked(), undefined, "the read is still open");
+    await see({ clock: { phase: "night", timeOfDay: 14_000, minutesUntilChange: 1, sleeping: false } });
+    await flush();
+    assert.equal(asked()?.offeredForms?.includes(CHEST_FORM), false, "asked with no clock moved, without a chest");
   } finally {
     decisions.stopFor(null);
     await h.stop();
