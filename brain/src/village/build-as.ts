@@ -18,6 +18,7 @@ import { findPlot, placesLine, plotName, plotPlaces, unreadWork, type PlotWish }
 import { bareDimension, FREE_PLOT_LABEL, nearestPlot, PLOT_SIDES, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
 import { releasePlot } from "../land/reserve.ts";
 import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
+import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import type { ItemCount, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { keptBehind, type PreviousNote } from "../skills/unfinished-note.ts";
@@ -213,8 +214,9 @@ export class BuilderWarehouse implements VillageWarehouse {
 
   released(door: Position): void {
     const note = this.known();
-    // A second plot of its own, at another door than the warehouse it knows, ends nothing the members were told.
-    if (note === null || sameCentre(note.door, door)) this.rows.keep(null, { ended: door, builder: this.deps.self });
+    // A second plot of its own, at another door than the warehouse it knows, ends nothing the members were told; nor does
+    // its plot under another member's warehouse, built on the same door while it was away.
+    if (note === null || (sameCentre(note.door, door) && sameOwner(note.builder, this.deps.self))) this.rows.keep(null, { ended: door, builder: this.deps.self });
     this.endJob();
   }
 
@@ -261,10 +263,10 @@ export interface BuildStart {
 
 /**
  * Why this bot may not start the village's warehouse from `template`, else null with the job taken. A warehouse resumed
- * takes the job again (a restart lost it) and is refused nothing: its plot is older than any told since.
+ * takes the job again (a restart lost it); only another member's warehouse, begun after this one was dropped, refuses it.
  */
 export function startWarehouse(context: SkillContext, template: Template, { unfinished, resumed, dimension }: BuildStart): SkillResult | null {
-  const why = resumed === null ? startRefusal(context, template, unfinished, dimension) : null;
+  const why = replacedRefusal(context, unfinished) ?? (resumed === null ? startRefusal(context, template, unfinished, dimension) : null);
   if (why !== null) return { status: "failed", detail: why };
   const holder = context.villageMove?.warehouse?.takeJob() ?? null;
   return holder === null || resumed !== null ? null : { status: "failed", detail: `${holder} is building the village warehouse: one is enough; choose other work` };
@@ -373,6 +375,33 @@ function freeRefusal(context: SkillContext, template: Template, unfinished: Unfi
 
 /** The ids of the houses a refusal names: those of `context`'s templates that `fits` (a small home is none of them). */
 const houseIds = (context: SkillContext, fits: (template: Template) => boolean): string => housesOf(context.templates ?? TEMPLATES).filter(fits).map((house) => house.id).sort().join(", ");
+
+/**
+ * Another member's warehouse this bot knows, by its note or by its village row (the older word of its own can stay in the
+ * note); null with none.
+ */
+function otherWarehouse(context: SkillContext): { readonly builder: string; readonly door: Position } | null {
+  const self = context.self ?? "";
+  const known = context.villageMove?.warehouse?.known() ?? null;
+  if (known !== null && !sameOwner(known.builder, self)) return known;
+  const row = context.areas?.find((area) => isVillageWarehouse(area) && !sameOwner(area.owner, self));
+  return row?.plot === undefined ? null : { builder: row.owner, door: row.plot.centre };
+}
+
+/**
+ * Why this bot's own unfinished warehouse is not to be finished: another member's stands for the village, begun while
+ * this bot was away. Null with no unfinished warehouse, or no other one.
+ */
+export function replacedRefusal(context: SkillContext, unfinished: UnfinishedHouse | null | undefined): string | null {
+  const kept = keptBehind(unfinished, "warehouse");
+  if (unfinished?.as !== "warehouse" && kept === null) return null;
+  const other = otherWarehouse(context);
+  if (other === null) return null;
+  const why = `you know ${ownerWords(other.builder)} village warehouse at ${placeText(other.door)}: one is enough, so yours is not to be finished`;
+  const givesUp = `{"skill":"abandon_house"} gives`;
+  return kept === null ? `${why}; ${givesUp} it up with its plot (what stands stays)`
+    : `${why}; it is kept behind the ${unfinished!.kind} you began after it: once that house is finished or given up, ${givesUp} yours up with its plot (what stands stays)`;
+}
 
 /** The reason of {@link startWarehouse}'s refusal that no job decides, in the order a bot can act on; null when there is none. */
 function startRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined, dimension: string): string | null {

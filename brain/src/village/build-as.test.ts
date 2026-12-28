@@ -401,6 +401,75 @@ test("after the unfinished warehouse of a builder gone for good is dropped, a me
   assert.equal(ayla.controller.warehouse.known()?.builder, "Ayla");
 });
 
+/** Ayla's warehouse cut mid-build, Ayla removed until it is dropped, then Theo's `begun` (cut too) or built, then Ayla added back. */
+async function addedBackAfterAnother(begun: boolean) {
+  const { world, ayla, theo } = pair();
+  await theo.controller.startRun(theo.snapshot());
+  const made = builder(ayla);
+  ayla.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, made.context);
+  await theo.controller.atStatus(theo.snapshot());
+  assert.equal(theo.controller.warehouse.known()?.builder, "Ayla");
+  world.remove("Ayla");
+  for (const ms of [0, 2 * 1_440 * 60_000, 0]) {
+    world.time += ms;
+    world.wall += ms;
+    await theo.controller.atStatus(theo.snapshot());
+  }
+  if (begun) theo.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, builder(theo).context);
+  assert.equal(theo.controller.warehouse.known()?.builder, "Theo");
+  // Theo's store never held Ayla's own row: the same site again, the harder case.
+  assert.deepEqual(theo.controller.warehouse.known()?.door, warehousePlotsOf(ayla)[0]!.plot!.centre);
+
+  world.removed.delete("Ayla");
+  const back = villager(world, "Ayla", { door: AYLA_DOOR, tastes: BUILDER_TASTES });
+  holdsHome(back, 50, "Theo", THEO_DOOR);
+  const [plot] = warehousePlotsOf(ayla);
+  back.memory.areas.push(plot!);
+  back.runtime.areas.push(plot!);
+  const recalled = recalledAfter(ayla, made.building.unfinished!);
+  back.memory.villagePlaces = recalled.villagePlaces;
+  await back.controller.startRun(back.snapshot());
+  const again = builder(back);
+  again.building.unfinished = recalled.unfinished;
+  return { world, back, theo, again, plot: plot! };
+}
+
+for (const begun of [true, false]) {
+  test(`a builder added back after another warehouse was ${begun ? "begun" : "built"} goes on with no second one, and gives its own plot up`, async () => {
+    const { back, theo, again, plot } = await addedBackAfterAnother(begun);
+    const refused = await runStep(AS_WAREHOUSE, again.context);
+    assert.equal(refused.status, "failed", detail(refused));
+    assert.match(detail(refused), /^you know "Theo"'s village warehouse at x=-?\d+ y=64 z=-?\d+: one is enough, so yours is not to be finished; \{"skill":"abandon_house"\} gives it up with its plot \(what stands stays\)$/u);
+    assert.equal(buildCalls(back), 0, "nothing placed");
+    const released = await runStep(stepSchema.parse({ skill: "release_area", area: plot.regionId }), again.context);
+    assert.match(detail(released), /holds your unfinished .*its warehouse plot stays with it; \{"skill":"abandon_house"\} gives the house up$/u);
+    // The next action from there.
+    const given = await runStep(stepSchema.parse({ skill: "abandon_house" }), again.context);
+    assert.equal(given.status, "done", detail(given));
+    assert.deepEqual(warehousePlotsOf(back), [], "its own plot is released");
+    assert.equal(back.controller.warehouse.known()?.builder, "Theo");
+    assert.equal(theo.controller.warehouse.known()?.builder, "Theo");
+    const after = await runStep(AS_WAREHOUSE, again.context);
+    assert.match(detail(after), /^you know "Theo"'s village warehouse at /u);
+  });
+}
+
+/** Theo's warehouse known to Ayla only by its village row: its builder's card is not told. */
+function holdsAnotherWarehouse(ayla: Villager): void {
+  const row = plotRow(60, "warehouse", { x: 60, y: 64, z: 0 }, "Theo", { village: true });
+  ayla.memory.areas.push(row);
+  ayla.runtime.areas.push(row);
+}
+
+test("a warehouse kept behind a later house is not gone on with either while another's row stands, and says how it goes", async () => {
+  const { ayla, context } = await warehouseBehindAHome();
+  holdsAnotherWarehouse(ayla);
+  const result = await runStep(AS_WAREHOUSE, context);
+  assert.equal(detail(result), `you know "Theo"'s village warehouse at x=60 y=64 z=0: one is enough, so yours is not to be finished; it is kept behind the small medieval house you began after it: once that house is finished or given up, {"skill":"abandon_house"} gives yours up with its plot (what stands stays)`);
+});
+
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */
 async function releasedThenBuildable(world: World, ayla: Villager, door: Position): Promise<void> {
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");

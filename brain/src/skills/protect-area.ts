@@ -10,6 +10,7 @@ import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { errorCode } from "../runtime-errors.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
+import { replacedRefusal } from "../village/build-as.ts";
 import { unfinishedHiddenFromSkill } from "../village/move.ts";
 import { DOORS_TAG } from "./house-parts.ts";
 import { penForStep, type StepPlace } from "./pen-choice.ts";
@@ -81,8 +82,8 @@ async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centr
     if (unfinished === undefined) return kept(`holds your house (door at ${placeText(door)}): its ${area.plot?.kind} plot stays with it; a farm or a pen goes beside it`);
     const holds = `holds your unfinished ${unfinished.kind} (door at ${placeText(door)})`;
     if (behind !== undefined) return kept(`${holds}, kept behind the ${behind.kind} you began after it: its ${area.plot?.kind} plot stays with it; finish that one or {"skill":"abandon_house"} gives it up, then go on with this one`);
-    // While a move hides it, no step builds there.
-    if (await unfinishedHiddenFromSkill(context, unfinished, status.dimension)) return kept(`${holds}: its ${area.plot?.kind} plot stays with it; {"skill":"abandon_house"} gives the house up`);
+    // While a move hides it, or another member's warehouse stands for the village, no step builds there.
+    if (replacedRefusal(context, unfinished) !== null || await unfinishedHiddenFromSkill(context, unfinished, status.dimension)) return kept(`${holds}: its ${area.plot?.kind} plot stays with it; {"skill":"abandon_house"} gives the house up`);
     return kept(`${holds}: build it there with those coordinates${asClause(unfinished.as)} to finish it`);
   }
   const unchecked = (why: string) => kept(`cannot be checked from here: its middle (${placeText(centre)}) is ${why}; go there first, then release it`);

@@ -1,5 +1,5 @@
 // The warehouse jobs of the board (collaboration S3 D1: one warehouse a village): which bots build one now. A holder is of
-// an asker's village when either one's land holds the other, so villages apart build each their own.
+// an asker's village when their lands lead to a member of both, so villages apart build each their own.
 import { sameOwner } from "../../../src/world/plots.ts";
 
 export class WarehouseJobs {
@@ -23,9 +23,17 @@ export class WarehouseJobs {
 
   /** The bot that holds the job of `asker`'s village (itself before another), or null. */
   of(asker: string): string | null {
-    const holds = (land: readonly string[], name: string) => land.some((member) => sameOwner(member, name));
-    return this.holders.find((holder) => sameOwner(holder, asker))
-      ?? this.holders.find((holder) => holds(this.membersOf(asker), holder) || holds(this.membersOf(holder), asker))
-      ?? null;
+    const own = this.holders.find((holder) => sameOwner(holder, asker));
+    if (own !== undefined) return own;
+    const village = this.villageOf(asker);
+    return this.holders.find((holder) => [...this.villageOf(holder)].some((member) => village.has(member))) ?? null;
+  }
+
+  /** `name` and every member its land leads to, member by member (lower case): two bots whose sets meet are of one village. */
+  private villageOf(name: string): ReadonlySet<string> {
+    const found = new Set([name.toLowerCase()]);
+    // A set iterates what is added while it is walked, each name once.
+    for (const member of found) for (const next of this.membersOf(member)) found.add(next.toLowerCase());
+    return found;
   }
 }

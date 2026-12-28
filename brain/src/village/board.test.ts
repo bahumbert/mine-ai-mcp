@@ -79,6 +79,25 @@ test("a village's warehouse job is one member's at a time, the holder's own agai
   assert.equal(b.warehouseJobOf("Ayla"), "Theo", "the other way round too");
 });
 
+test("members linked only through others share one warehouse job", () => {
+  const { b } = board();
+  // Ayla - Bram - Finn - Theo: each holds its neighbour only.
+  b.join("Ayla", holding("Ayla", "Bram"));
+  b.join("Bram", holding("Bram", "Ayla", "Finn"));
+  b.join("Finn", holding("Finn", "Bram", "Theo"));
+  b.join("Theo", holding("Theo", "Finn"));
+  assert.equal(b.takeWarehouseJob("Ayla"), true);
+  assert.equal(b.takeWarehouseJob("Theo"), false, "a second builder three lands away is refused");
+  assert.equal(b.warehouseJobOf("Finn"), "Ayla");
+  b.endWarehouseJob("Ayla");
+  // Two that both hold Una, who holds neither and is not playing.
+  b.join("Mo", holding("Mo", "Una"));
+  b.join("Kit", holding("Kit", "una"));
+  assert.equal(b.takeWarehouseJob("Mo"), true);
+  assert.equal(b.takeWarehouseJob("Kit"), false);
+  assert.equal(b.takeWarehouseJob("Theo"), true, "another village keeps its own job");
+});
+
 test("an offer posted by one bot is found from either side", () => {
   const { b, offer } = board();
   b.join("Finn", peer());
