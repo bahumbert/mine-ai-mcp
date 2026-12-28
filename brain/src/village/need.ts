@@ -113,9 +113,9 @@ function leftForGood(need: Need, since: number | undefined, now: number): boolea
 
 /** A dropped item lives this many server ticks (the vanilla despawn age, unverified here): 5 minutes at 20 tps, 10 at 10. */
 const DESPAWN_TICKS = 6_000;
-/** With no world age read (an older runtime): the 5 minutes of 20 tps. */
+/** With no world age read at the toss (an older runtime): the 5 minutes of 20 tps. */
 const DESPAWN_MS = 5 * 60_000;
-/** The backstop of a world age that no status moves on: the 6000 ticks at 5 tps. */
+/** The backstop of a world age read at the toss that no status moves on, or reads any more: the 6000 ticks at 5 tps. */
 const DESPAWN_BACKSTOP_MS = 4 * DESPAWN_MS;
 
 /** What the board reads of one of a need's two bots to tell the world's age: its age and where it stands. */
@@ -138,12 +138,17 @@ export function latestAge(dimension: string | undefined, ...bots: readonly (AgeR
   return read.length === 0 ? undefined : Math.max(...read);
 }
 
+/** Whether an item left `lain` ms ago is gone: by the world's ticks since `leftAt` while `worldAge` is read, else by real time. */
+function despawnedAfter(lain: number, leftAt: number | undefined, worldAge: number | undefined): boolean {
+  if (leftAt === undefined) return lain > DESPAWN_MS;
+  return lain > DESPAWN_BACKSTOP_MS || (worldAge !== undefined && worldAge - leftAt >= DESPAWN_TICKS);
+}
+
 /** The need without its claim on what lies at the poster's feet, once that is gone (`worldAge`: now's); else the need itself. */
 export function despawned(need: Need, now: number, worldAge: number | undefined): Need {
   if (need.atFeetSince === undefined) return need;
   const lain = now - need.atFeetSince;
-  const gone = need.atFeetAge === undefined || worldAge === undefined ? lain > DESPAWN_MS : worldAge - need.atFeetAge >= DESPAWN_TICKS || lain > DESPAWN_BACKSTOP_MS;
-  if (!gone) return need;
+  if (!despawnedAfter(lain, need.atFeetAge, worldAge)) return need;
   const { dueAtFeet: _due, atFeetAt: _at, atFeetSince: _since, atFeetAge: _age, ...rest } = need;
   return rest;
 }

@@ -81,6 +81,17 @@ for (const tps of [20, 10]) {
   });
 }
 
+// The asker left the dimension, so nobody reads its age: at 10 tps the goods have half their life left after 5 minutes.
+test("goods whose world's age can no longer be read are still the asker's to pick up after 5 minutes", async () => {
+  const e = await leftAtAge({ age: 1_000 });
+  e.ayla.position = { ...e.ayla.position, dimension: "minecraft:the_nether" };
+  await e.clock.advance(5 * MIN + 1_000);
+  assert.deepEqual(errandInput(e.help, e.work.objective), {}, "nothing owed again");
+  receives(e, 4);
+  assert.equal(e.need(), null);
+  assert.equal(e.board.endedLately("Ayla", "woodcutting", MIN), false, "delivered");
+});
+
 // The toss comes at the end of the walk up and the wait for the asker to stand still, seconds after the give began.
 for (const { read, age } of [{ read: "as read after the toss", age: 1_200 }, { read: "as read before it when that status fails", age: 1_000 }]) {
   test(`the life of goods left at the feet counts from the world age ${read}`, async () => {
