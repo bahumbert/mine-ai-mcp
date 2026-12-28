@@ -133,6 +133,54 @@ test("with no chest inside, a carried container is placed at the first spot, wha
   assert.match(detailOf(result), /^stored 64 cobblestone in your home chest at x=-1 y=64 z=-3; placed it there/u);
 });
 
+const PUT_DOWN = "put your chest down at your home at x=-1 y=64 z=-3; it is empty (store_items puts things into it)";
+
+test("a chest placed for a chest step, with no chest in the home, is a done step: it is put down and empty", async () => {
+  const runtime = homeRuntime([CHEST_STACK], []);
+  const result = await store(runtime, [{ item: "chest", count: 1 }]);
+  assert.deepEqual(result, { status: "done", detail: PUT_DOWN });
+  assert.deepEqual(tools(runtime), ["navigate", "place_block"], "nothing is deposited: the chest stays empty");
+});
+
+test("a chest placed while a second asked item no chest takes stays in the bag: the deposit fails, the step is failed", async () => {
+  const runtime = homeRuntime([CHEST_STACK, COBBLE(64)], []);
+  failInTurn(runtime, "use_container", ["the chest refused the cobblestone"]);
+  const result = await store(runtime, [{ item: "chest", count: 1 }, { item: "cobblestone" }]);
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /^the chest refused the cobblestone; the chest you placed stands empty at x=-1 y=64 z=-3; still carrying 64 cobblestone/u);
+});
+
+test("a chest placed while a cobblestone that left the bag before the deposit was asked is not done", async () => {
+  const runtime = homeRuntime([CHEST_STACK, COBBLE(64)], []);
+  runtime.succeedEffects.navigate = () => runtime.addItem("cobblestone", -64);
+  const result = await store(runtime, [{ item: "chest", count: 1 }, { item: "cobblestone" }]);
+  assert.equal(result.status, "failed", "the target holds two items: a chest alone is not the whole step");
+  assert.doesNotMatch(detailOf(result), /put your chest down/u);
+});
+
+test("a chest the home's chest refuses, then placed, is failed with the refusal, not put down", async () => {
+  const runtime = homeRuntime([CHEST_STACK]);
+  failInTurn(runtime, "use_container", ["the chest refused the chest"]);
+  const result = await store(runtime, [{ item: "chest", count: 1 }]);
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /^the chest refused the chest; the chest you placed stands empty at x=-1 y=64 z=-3/u);
+});
+
+test("a chest placed while a second chest stays in the bag, its deposit refused, is failed: not put down", async () => {
+  const runtime = homeRuntime([{ ...CHEST_STACK, count: 2 }], []);
+  failInTurn(runtime, "use_container", ["the placed chest refused the chest"]);
+  const result = await store(runtime, [{ item: "chest", count: 1 }]);
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /^the placed chest refused the chest; the chest you placed stands empty at x=-1 y=64 z=-3; still carrying 1 chest/u);
+});
+
+test("a chest placing refused at every spot is failed with the refusal, not done", async () => {
+  const runtime = homeRuntime([CHEST_STACK], []);
+  failInTurn(runtime, "place_block", ["a body stands there", "a body stands there", "a body stands there"]);
+  const result = await store(runtime, [{ item: "chest", count: 1 }]);
+  assert.deepEqual(result, { status: "failed", detail: "could not place a chest in your home: a body stands there; still carrying 1 chest" });
+});
+
 test("a full house puts its chest beside the house, outside the walls and never in the door's 3 x 3 columns, and the next store takes that chest", async () => {
   const runtime = homeRuntime([COBBLE(64), CHEST_STACK], [chestAt(-1, -1, { slotCount: 27, usedSlots: 27 })]);
   runtime.areas = [HOME_PLOT];

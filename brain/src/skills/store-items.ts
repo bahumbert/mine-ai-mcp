@@ -42,6 +42,8 @@ interface Ledger {
 interface Placement {
   at: Position | null;
   error: string | null;
+  /** The name of the container placed (`at` is set): a step whose only item it is, left empty, is done. */
+  item?: string;
   /** The home has no free cell for the container (the world read shows none): kept by the agent for this home (`SkillResult.noFreeCell`). */
   noFreeCell?: true;
 }
@@ -150,7 +152,7 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
     if (context.signal.aborted) return "stopped";
     if (outcome.status === "succeeded") {
       ledger.inventory = (await context.runtime.status()).inventory;
-      return { at: spot, error: null };
+      return { at: spot, error: null, item: container.name };
     }
     if (outcome.status === "cancelled") {
       noteFailure(ledger, outcome, "place_block");
@@ -163,9 +165,19 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
   return refusal === null ? { at: null, error: plot === undefined ? NO_FREE_CELL : NO_FREE_CELL_BESIDE, noFreeCell: true } : { at: null, error: `could not place a chest in your home: ${refusal}` };
 }
 
+/** The done text of a step whose only item is the container it placed and whose placing succeeded: nothing went in, so the chest is empty; null otherwise. */
+function putDownText(ledger: Ledger, placement: Placement): string | null {
+  const item = placement.item;
+  if (item === undefined || placement.at === null || placement.error !== null || ledger.lastError !== null) return null;
+  const onlyItem = ledger.target.size === 1 && ledger.target.has(item);
+  return onlyItem && carriedOf(ledger.inventory, item) === 0 ? `put your ${item} down at your home at ${placeText(placement.at)}; it is empty (store_items puts things into it)` : null;
+}
+
 /** The result, counted from the inventory: what went in and where, the room it made, what is still carried; a failure leads with its cause. */
 function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[]): SkillResult {
   const stored = listItems(ledger.moved);
+  const down = stored === "" ? putDownText(ledger, placement) : null;
+  if (down !== null) return { status: "done", detail: [down, ...notes].join("; ") };
   const left = listItems(remainingOf(ledger));
   const chests = ledger.into.length === 1 ? `in your home chest at ${placeText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(placeText).join(", ")}`;
   const placed = placement.at !== null && ledger.into.some((cell) => sameCell(cell, placement.at!));
