@@ -163,7 +163,7 @@ async function report(host: ErrandHost, help: HelpHost, id: string, handing?: st
 /** How an errand's objective ends once its need is over, by why it ended. */
 const ENDED: Readonly<Record<NeedEnd, (poster: string) => string>> = {
   delivered: (poster) => `you gave ${poster} all they asked for`,
-  lapsed: (poster) => `the ask of ${poster} is over: nothing new reached it in time, or one of you left`,
+  lapsed: (poster) => `the ask of ${poster} is over: nothing new reached it in time, one of you left, or ${poster} no longer asks you`,
   declined: (poster) => `the ask of ${poster} is over`,
   failed: (poster) => `the ask of ${poster} was given up`,
   cancelled: (poster) => `${poster} stopped asking for it`,
