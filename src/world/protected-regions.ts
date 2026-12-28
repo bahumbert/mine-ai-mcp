@@ -312,6 +312,15 @@ export function protectedRegionAt(
     exempt(region, exemptOwner) || givesWayToOwn(region, regions, exemptOwner, { x, y, z }) || opensToWall(region, x, z, wallCell));
 }
 
+/**
+ * Every region that refuses `self` at one of the cells, each judged beside the other rows as `protectedRegionAt` judges
+ * it: its own rows never, nor a village row where its own ground holds the cell (`givesWayToOwn`).
+ */
+export function regionsRefusingAt(regions: readonly ProtectedRegion[], dimension: string, cells: readonly BlockCorner[], self: string): ProtectedRegion[] {
+  return regions.filter((region) => region.dimension === dimension && !exempt(region, self)
+    && cells.some((cell) => regionHolds(region, cell.x, cell.y, cell.z) && !givesWayToOwn(region, regions, self, cell)));
+}
+
 /** The first region of this dimension holding the cell that `skip` does not skip: the one walk behind every reader. */
 function firstRegionAt(
   regions: readonly ProtectedRegion[],

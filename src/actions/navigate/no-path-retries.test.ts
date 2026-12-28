@@ -70,6 +70,25 @@ test("own start, nothing foreign: a no-path ends the call with no leg out", asyn
   assert.deepEqual(calls.map(outside), [false]);
 });
 
+/** A village row of Tom's over the start, stored after a box of Ayla's own on the same cells. */
+const toldRoom: ProtectedRegion = { ...room, regionId: 4, owner: "Tom", label: "Tom's home", heldBy: "Ayla", peer: false, village: true };
+const ownBox: ProtectedRegion = { ...room, regionId: 2, owner: "Ayla", label: "stone wall", heldBy: "Ayla", peer: false };
+
+test("start on her own box under a village row: that row shuts her in nowhere and no leg out opens it", async () => {
+  const { calls, run } = shutIn([ownBox, toldRoom], () => NO_PATH);
+  const result = await run();
+  assert.equal(result.status, "failed");
+  assert.deepEqual(calls.map(outside), [false]);
+  assert.doesNotMatch(errorOf(result), /protected area/);
+});
+
+test("start under a village row on a leveling margin of hers: the margin is no ground, so the row shuts her in", async () => {
+  const { calls, run } = shutIn([{ ...ownBox, label: "leveling 9x9" }, toldRoom], () => NO_PATH);
+  await run();
+  assert.deepEqual(calls.map(outside), [false, true, true]);
+  assert.deepEqual([...calls[2]!.options!.openRegions!], ["Ayla:4"], "the village row only");
+});
+
 test("open room: the leg out with regions refused completes, the asked route runs again, nothing is opened", async () => {
   const { calls, run } = shutIn([room], (call, bot, index) => {
     if (index === 0) return NO_PATH;

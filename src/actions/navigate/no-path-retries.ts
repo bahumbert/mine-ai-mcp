@@ -11,7 +11,7 @@ import { outsideRegionsGoal, type Goal, type MovementPolicy, type Navigate, type
 import type { MineflayerMovementPolicyOptions } from "../../navigation/mineflayer/movement-policy.js";
 import { openRegionKey } from "../../navigation/mineflayer/movement-policy.js";
 import { navigationFeet } from "../../navigation/world/block-geometry.js";
-import { protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
+import { readProtectedRegions, regionsRefusingAt, type ProtectedRegion } from "../../world/protected-regions.js";
 import { describeOpenedRegion, navigateOutcomes, type NavigateRequest, type NavigateResult, type OpenedRegion } from "./contract.js";
 import type { ScaffoldFallback } from "../../navigation/mineflayer/movement-policy-options.js";
 import { keptScaffoldOption, logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
@@ -70,12 +70,10 @@ type StoppedRoute = Extract<NavigationResult, { status: "stopped" }>;
 const noPath = (route: NavigationResult): route is StoppedRoute => route.status === "stopped" && route.calculationFailed === true;
 const withElapsed = (route: NavigationResult, earlierMs: number): NavigationResult => ({ ...route, elapsedMs: route.elapsedMs + earlierMs });
 
-/** The regions holding the bot's feet or head cell that are not its own (own: stored by it, for itself, as `movement-policy.ts`). */
+/** The regions that refuse the bot at its feet or head cell (`regionsRefusingAt`): a leg out opens no other. */
 function foreignRegionsHolding(bot: Bot): ProtectedRegion[] {
   const feet = navigationFeet(bot.entity.position, bot.entity.onGround);
-  const cells = [feet, { x: feet.x, y: feet.y + 1, z: feet.z }];
-  return readProtectedRegions(bot).filter((region) =>
-    cells.some((cell) => protectedRegionAt([region], bot.game.dimension, cell.x, cell.y, cell.z, bot.username) !== null));
+  return regionsRefusingAt(readProtectedRegions(bot), bot.game.dimension, [feet, { x: feet.x, y: feet.y + 1, z: feet.z }], bot.username);
 }
 
 /**
