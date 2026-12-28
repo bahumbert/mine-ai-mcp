@@ -1,5 +1,5 @@
-// What a `wall` step on a claimed part answers (collaboration S5, spec D6): whether the wall is closed now, what to send
-// next, and the same step again.
+// The words a `wall` step answers with (collaboration S5, spec D6 and D9): whether the wall is closed now, what to send
+// next, the same step again, why a column is a gap and where the old wall stays standing.
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { columnKey, innerRuns } from "../village/wall-line.ts";

@@ -133,11 +133,17 @@ export async function buildCut(job: PartJob, cells: readonly BuiltCell[]): Promi
   return cutFailed(job, said);
 }
 
-/** How many old stretches are still to take down, as read now; "" when none. */
-async function oldLeft({ read, site, memo, built, context }: PartJob): Promise<string> {
-  const { facts } = await rereadUnits(read, { ...site, built: built() }, memo, () => false, context.signal);
+/**
+ * What a done take-down says of the old wall, as read now: where this stretch's run stays standing on purpose, and how many
+ * stretches are still to take down. With none, every column that stays is named: a run left whole is never offered.
+ */
+async function oldAfter({ read, site, memo, built, context, part }: PartJob): Promise<string> {
+  const now = { ...site, built: built() };
+  const { facts } = await rereadUnits(read, now, memo, () => false, context.signal);
   const left = facts.old.length;
-  return left === 0 ? "" : `; ${left} old ${left === 1 ? "stretch" : "stretches"} left to take down`;
+  const stays = staysClause(now, memo.old, left === 0 ? undefined : part.id);
+  const count = left === 0 ? "" : `; ${left} old ${left === 1 ? "stretch" : "stretches"} left to take down`;
+  return `${stays === undefined ? "" : `; ${stays}`}${count}`;
 }
 
 /** What the take-down answers from the read after it: done when no dug cell stands, else how many do and what next. */
@@ -145,10 +151,7 @@ async function takeDownAnswer(job: PartJob, { holding, said }: Cut, after: Block
   const { part } = job;
   if (!sawAll(after, holding)) return failed(couldNotRead(part.id));
   const standing = holding.filter((cell) => holdsNoted(cell.block, after.blocks.get(areaKey(cell.x, cell.y, cell.z)))).length;
-  if (standing === 0) {
-    const stays = staysClause({ ...job.site, built: job.built() }, job.memo.old, part.id);
-    return { status: "done", detail: await thenNext(job, `took down the old wall ${part.id}: ${holding.length} blocks dug${stays === undefined ? "" : `; ${stays}`}${await oldLeft(job)}`) };
-  }
+  if (standing === 0) return { status: "done", detail: await thenNext(job, `took down the old wall ${part.id}: ${holding.length} blocks dug${await oldAfter(job)}`) };
   const why = said.reasons.length > 0 ? ` (${said.reasons.join(", ")})` : "";
   const short = `could not take down all of ${part.id}: ${standing} of ${holding.length} blocks still stand${why}`;
   return failed(said.repeats ? await elsewhere(job, `${short}; ${PICK_ANOTHER}`) : `${short}; ${sameStep(job)}`);
