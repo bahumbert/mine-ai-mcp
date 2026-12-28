@@ -10,7 +10,7 @@ import type { Vec3 } from "vec3";
 import type { PlotRegionRequest, RegionRequest } from "../bot-data/protected-regions.js";
 import { isOwnClaim, type StoredClaim, type StoredSign } from "../bot-data/sign-claims.js";
 import { cellKey } from "../utils/index.js";
-import { isGroundPlot, PLOT_CONTACT, PLOT_SIDE, plotBox, plotGap, sameOwner, sharedSide, type PlotBox, type PlotKind } from "./plots.js";
+import { isGroundPlot, PLOT_CONTACT, PLOT_SIDE, plotBox, plotGap, sameOwner, sharedSide, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
 import { isOwnPlot, regionHolds, type BlockCorner, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
 import { doorBeside, isDoorSearchLoaded, signOwner, signStandsBeside } from "./sign-claim.js";
 import { farmWaters, holdsPenRing, holdsTilledSoil, isAreaLoaded, penMiddles } from "./zone-ground.js";
@@ -244,16 +244,16 @@ function groundReader(bot: Bot): () => readonly ZonePlot[] {
   return () => (plots ??= groundPlots(bot, bot.entity.position.floored()));
 }
 
-/** The boxes a plot of each sort gives way to (spec D3): those of its own sort, and every told, asked or own row. */
+/** The boxes a plot of each sort gives way to (spec D3): those of its own sort, and the bot's own rows. */
 interface TakenBoxes {
   readonly ground: PlotBox[];
   readonly house: PlotBox[];
 }
 
-/** What the stored rows take: a seen row only of its own sort, any other row of both. */
-function takenBy(regions: readonly ProtectedRegion[]): TakenBoxes {
-  const of = (ground: boolean): PlotBox[] => regions.filter((row) => row.seen !== true || isGroundPlot(row.plot?.kind) === ground);
-  return { ground: of(true), house: of(false) };
+/** What the stored rows take: every row but one a plot the pass read would stand beside (`standsBeside`). */
+function takenBy(regions: readonly ProtectedRegion[], self: string): TakenBoxes {
+  const of = (kind: PlotKind): PlotBox[] => regions.filter((row) => !standsBeside(row, { kind, self, seen: true }));
+  return { ground: of("farm"), house: of("home") };
 }
 
 const boxesOf = (taken: TakenBoxes, ground: boolean): PlotBox[] => (ground ? taken.ground : taken.house);
@@ -376,9 +376,7 @@ function plotRow(
   const { kind, label, claim } = write;
   const owner = claim?.owner ?? chainOwner;
   if (isReleased(known.released, owner, plot, write) || isStored(known.regions, owner, box)) return null;
-  // A claimed home has its claim's box to fall back on, so it gives way to both sorts; a found plot only to its own.
-  const inTheWay = claim === undefined ? boxesOf(taken, plot.ground) : [...taken.house, ...taken.ground];
-  if (!overlaps(box, inTheWay)) return { box, row: { kind, centre, owner, label } };
+  if (!overlaps(box, boxesOf(taken, plot.ground))) return { box, row: { kind, centre, owner, label } };
   if (claim === undefined || isBoxStored(known.regions, owner, claim.claimBox, centre)) return null;
   const { min, max } = claim.claimBox;
   return { box: claim.claimBox, row: { min, max, door: centre, owner, label } };
@@ -520,7 +518,7 @@ function zoneAdds(
 ): ZonePassResult["add"] {
   const { regions, self, dimension } = known;
   const add: ZonePassResult["add"] = [];
-  const taken = takenBy(regions);
+  const taken = takenBy(regions, self);
   const villagePlots = new Set(judged.filter(isVillage).flatMap(({ plots }) => plots));
   for (const chain of chains) {
     const village = chain.plots.some((plot) => villagePlots.has(plot)) ? { village: true } : {};
@@ -547,7 +545,8 @@ interface ZonePlotSources {
  * The rows to add for the zones of `plots`, with the chains that judge the stored rows and the rows those do not keep.
  * The loose sign homes are in the judging chains only: no row is written for them or under their name. A claim's box
  * written as a plain box takes its ground from free houses, as a stored row does on the next pass: the chains are built
- * again until no free house lies on one, so every pass links the same. A farm or pen gives way to no house square.
+ * again until no free house lies on one, so every pass links the same. A farm or pen and another's house keep each other
+ * out nowhere (`standsBeside`).
  */
 function zoneRows(
   bot: Bot,
@@ -559,7 +558,7 @@ function zoneRows(
   // A plot the world shows is signed for nobody: it gives way to what the stored rows take from its sort, a free house
   // also to every home signed at its door, by a claim or by a sign alone.
   const signedHomes = [...plots.signed, ...plots.stored.filter((plot) => plot.signer !== null)];
-  const taken = takenBy(known.regions);
+  const taken = takenBy(known.regions, known.self);
   taken.house.push(...signedHomes.map((plot) => plot.box));
   for (;;) {
     const houses = plots.houses.filter((plot) => !overlaps(plot.box, taken.house));

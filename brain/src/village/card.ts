@@ -3,7 +3,7 @@
 import type { BlockRole, Facing, Variants } from "../building/blueprint.ts";
 import type { Materials } from "../building/plan.ts";
 import type { ClassicSize } from "../building/templates.ts";
-import { blocksPlot, liesBeside, plotBox,plotGap, plotHalf, plotHalfOf, sameOwner } from "../../../src/world/plots.ts";
+import { blocksPlot, liesBeside, plotBox,plotGap, plotHalf, plotHalfOf, sameOwner, standsBeside } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -129,8 +129,8 @@ export async function writeCard(writer: LandWriter, card: LandCard): Promise<"ke
 /**
  * A village row held too large, of a home its card calls small, is released and written small, whoever reads the card: a
  * home first read from its sign is written full (a sign does not say its size), as its claim's box where the full plot
- * meets another row; neither changes its size, and both refuse the farm or pen that stands against the small home. No row
- * is made for a home not held. A refusal is logged, and the next status tries again while the row stands.
+ * meets another row; neither changes its size, and either keeps the farm or pen that stands against the small home
+ * unwritten. No row is made for a home not held. A refusal is logged, and the next status tries again while the row stands.
  */
 export async function shrinkHomes(writer: LandWriter, card: LandCard): Promise<void> {
   if (!sameDimensionName(card.dimension, writer.dimension)) return;
@@ -149,9 +149,10 @@ export async function shrinkHomes(writer: LandWriter, card: LandCard): Promise<v
 function isTooLargeForSmallHome(writer: LandWriter, row: ProtectedArea, door: Position): boolean {
   if (row.plot !== undefined) return row.plot.kind === "home" && sameCentre(row.plot.centre, door) && plotHalfOf(row) >= plotHalf("home");
   const small = plotBox("home", door, true);
-  // The store's own block rule; a seen row blocks nothing, as a told plot of another owner replaces it.
+  // The store's own block rule; a seen row blocks nothing: a told house replaces it or stands beside it.
+  const ask = { kind: "home" as const, owner: row.owner, self: writer.self };
   return isDoorRow(row, door) && !writer.areas.some((other) => other !== row && other.seen !== true && sameDimension(other, writer.dimension)
-    && blocksPlot(other, row.owner, writer.self) && plotGap(other, small) === -1);
+    && blocksPlot(other, row.owner, writer.self) && !standsBeside(other, ask) && plotGap(other, small) === -1);
 }
 
 /** Whether a row is a village row of `owner` in the bot's dimension, one the bot's store holds. */

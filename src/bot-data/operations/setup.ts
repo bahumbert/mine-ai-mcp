@@ -2,8 +2,8 @@
 // Registered by ./index.ts. Each body runs on the store's connection; its args are structured-clone data and its
 // rows are parsed by the caller (`protected-regions.ts`).
 import type { DatabaseSync } from "node:sqlite";
-import { decidePlot, insideColumns, landCount, MAX_LANDS, plotBox, plotGap, sameOwner } from "../../world/plots.js";
-import type { LandRow, PlotAsk, PlotDecision, PlotKind } from "../../world/plots.js";
+import { decidePlot, insideColumns, landCount, MAX_LANDS, plotBox, plotGap, sameOwner, standsBeside } from "../../world/plots.js";
+import type { LandRow, PlotAsk, PlotDecision, PlotKind, SideAsk } from "../../world/plots.js";
 import { defineBotDataOperation, rows } from "../bot-data-operations.js";
 import type { BlockCorner, ReleasedSeen } from "../../world/protected-regions.js";
 import type { PlotRegionRequest, RegionRequest } from "../protected-regions.js";
@@ -206,19 +206,20 @@ function refuseOwnSeen(request: { readonly owner: string; readonly createdBy: st
 
 /**
  * The seen rows an ask of this bot replaces (D7, told and asked win): the rows the zone pass saw and this bot stored,
- * that `overlaps` says the ask covers. Their ids, in row order.
+ * that `overlaps` says the ask covers, but no farm or pen for a house, nor the reverse (`standsBeside`). Their ids, in
+ * row order.
  */
 function seenRowsReplaced(
   database: DatabaseSync,
-  createdBy: string,
+  ask: SideAsk & { readonly self: string },
   all: readonly LandRow[],
   overlaps: (row: LandRow) => boolean,
 ): number[] {
   const seenIds = new Set(
-    rows(database, "SELECT region_id FROM protected_regions WHERE seen = 1 AND created_by_bot_id = ?", [createdBy])
+    rows(database, "SELECT region_id FROM protected_regions WHERE seen = 1 AND created_by_bot_id = ?", [ask.self])
       .map((row) => Number(row.region_id)),
   );
-  return all.filter((row) => seenIds.has(row.regionId) && overlaps(row)).map((row) => row.regionId);
+  return all.filter((row) => seenIds.has(row.regionId) && !standsBeside(row, ask) && overlaps(row)).map((row) => row.regionId);
 }
 
 /** Whether a stored row's box and a box request share a block (the same dimension, all three axes). */
@@ -300,7 +301,7 @@ function decideBox(database: DatabaseSync, args: ProtectRegionArgs): ProtectRegi
   // A told or asked box replaces the seen rows it overlaps (D7), except the plot it is built in (its land's plot is
   // not replaced); a seen box replaces none.
   const replaced = replacesSeen(request)
-    ? seenRowsReplaced(database, request.createdBy, all, (row) => row.regionId !== request.land && boxesOverlap(row, request))
+    ? seenRowsReplaced(database, { owner: request.owner, self: request.createdBy }, all, (row) => row.regionId !== request.land && boxesOverlap(row, request))
     : [];
   let place = placeBox(replaced.length === 0 ? all : all.filter((row) => !replaced.includes(row.regionId)), request, seen);
   if ("refusal" in place) return place.refusal;
@@ -344,7 +345,7 @@ function decidePlotRow(database: DatabaseSync, { request, createdAt }: ProtectPl
   // A told or asked plot replaces the seen rows it overlaps (D7); a seen plot or this bot's own plot replaces none.
   const askBox = plotBox(request.kind, request.centre, request.small);
   const replaced = replacesSeen(request)
-    ? seenRowsReplaced(database, request.createdBy, all, (row) => row.dimension === ask.dimension && plotGap(row, askBox) === -1)
+    ? seenRowsReplaced(database, { ...ask, self: request.createdBy }, all, (row) => row.dimension === ask.dimension && plotGap(row, askBox) === -1)
     : [];
   let decision = replaced.length === 0 ? first : decidePlot(all.filter((row) => !replaced.includes(row.regionId)), ask);
   if (decision.kind !== "create") return plotRefusal(decision, request.kind);

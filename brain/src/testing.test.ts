@@ -143,6 +143,17 @@ test("a told home one block off a seen home takes its place and joins the land o
   assert.equal(home?.landId, farm?.regionId, "the told home joins the farm's land");
 });
 
+test("a told home keeps the seen pen under its square, and a farm is told under another's home (plan 2026-12-27-collab-live-finds Task 9)", async () => {
+  const fake = new FakeRuntime();
+  fake.seedLand({ home: { x: 0, y: 64, z: 0 }, pens: [{ x: -3, y: 64, z: 8 }], owner: "Kev", seen: true });
+  const told = await fake.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 1 }, owner: "Bo", label: "Bo home", reason: "test", village: true });
+  assert.equal(told.status === "succeeded" && told.created, true, "the told home is created");
+  const rows = await fake.protectedRegions();
+  assert.deepEqual(rows.map((row) => [row.plot?.kind, row.owner, row.seen]), [["pen", "Kev", true], ["home", "Bo", undefined]]);
+  const farm = await fake.protectPlot({ kind: "farm", centre: { x: 4, y: 64, z: -4 }, owner: "Kev", label: "Kev farm", reason: "test", village: true });
+  assert.equal(farm.status === "succeeded" && farm.created, true, "Kev's farm under Bo's home");
+});
+
 test("an own plot one block off a seen plot is refused as an overlap, and the seen row stays (T1b step 2)", async () => {
   const fake = new FakeRuntime();
   fake.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }], owner: "Kev", seen: true });

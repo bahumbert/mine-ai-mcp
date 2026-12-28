@@ -7,6 +7,7 @@ import { SignMemory } from "../bot-data/sign-claims.js";
 import { recordOwnSign } from "../bot-data/sign-observations.js";
 import type { SqlBotData } from "../bot-data/sql-bot-data.js";
 import { attachZoneWatch, type ZoneWatch } from "../runtime/zone-watch.js";
+import type { PlotKind } from "../world/plots.js";
 import { regionChangeRefusal, setProtectedRegionsProvider } from "../world/protected-regions.js";
 import { temporaryBotData } from "./bot-data.js";
 import { createFakeBot, type FakeBotOptions, type FakeHarness } from "./fake-bot/index.js";
@@ -64,6 +65,13 @@ export interface ZoneOptions extends Partial<Pick<FakeBotOptions, "clock" | "sim
   readonly feet?: Vec3;
   readonly ticksPerSecond?: number;
   readonly signs?: (data: SqlBotData) => SignMemory;
+  /** An earlier scene's data: the bot started again over the rows and signs it kept. */
+  readonly data?: SqlBotData;
+}
+
+/** A village card's word of a member's plot, as the bot's own store is asked it. */
+export function tellPlot(store: ProtectedRegionStore, owner: string, kind: PlotKind, centre: Point) {
+  return store.protectPlot({ dimension: DIMENSION, kind, centre, owner, label: `${owner}'s ${kind}`, reason: "told by the village", createdBy: BOT, village: true });
 }
 
 /** A bot near the land (LAND unless given), its zone watch on the real store and sign memory, closed with the test. */
@@ -71,7 +79,7 @@ export async function zoneScene(t: TestContext, options: ZoneOptions = {}): Prom
   const { cells = LAND, feet = new Vec3(0.5, 64, -20.5), ticksPerSecond = 20, clock, simulatePhysics } = options;
   const entities = Object.fromEntries((options.entities ?? []).map((entity) => [entity.id, entity]));
   const harness = createFakeBot({ position: feet, groundY: 63, cells: { ...cells }, server: { ticksPerSecond }, clock, simulatePhysics, entities });
-  const data = temporaryBotData({ closeAfter: t });
+  const data = options.data ?? temporaryBotData({ closeAfter: t });
   const signs = options.signs?.(data) ?? new SignMemory(data, BOT);
   const store = await ProtectedRegionStore.open(data, BOT);
   await signs.settled();

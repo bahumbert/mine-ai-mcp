@@ -34,7 +34,7 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   if ("refused" in reserved) {
     // The row that blocks the plot, read from the stored rows (the store's refusal text is not parsed).
     // A seen row of the player's own is no protection (it is asked of the store), so it does not count as their plot.
-    const blocking = homePlotClash(areas.filter((area) => area.seen !== true || !sameOwner(area.owner, step.player)), step.player, snapshot.dimension, cell);
+    const blocking = homePlotClash(areas.filter((area) => area.seen !== true || !sameOwner(area.owner, step.player)), step.player, snapshot.dimension, cell, undefined, context.self);
     if (blocking === undefined) return { status: "failed", detail: reserved.refused };
     // Their own plot beside where they stand: their home is protected already; another owner's: they stand in it.
     if (sameOwner(blocking.owner, step.player)) return { status: "done", detail: `${step.player}'s home is already protected as #${blocking.regionId}` };

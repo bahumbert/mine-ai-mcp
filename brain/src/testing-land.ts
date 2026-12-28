@@ -2,7 +2,7 @@
 // functions of the fake's rows; moved out of testing.ts to keep it within its line budget. The plot rule is the store's
 // own (`src/world/plots.ts`, `decidePlot`).
 import { protectRegionOutcomes } from "../../src/actions/protect-region/contract.ts";
-import { decidePlot, plotBox, plotGap, type PlotKind } from "../../src/world/plots.ts";
+import { decidePlot, plotBox, plotGap, standsBeside, type PlotKind } from "../../src/world/plots.ts";
 import { describeProtectedRegion, ownerWords } from "../../src/world/protected-regions.ts";
 import { insideColumns, sameOwner } from "../../src/world/plots.ts";
 import { bareDimension, ruleRow, sameCentre, type Plot } from "./land/plots.ts";
@@ -81,12 +81,14 @@ function toldRow(row: ProtectedArea, village: boolean): ProtectedArea {
 
 /**
  * The seen rows a told plot replaces: this dimension's seen rows the plot's box overlaps (`plotGap` -1), as the store
- * finds them (`decidePlotRow`, Task 1b step 2). Only a plot of an owner other than the bot's own replaces any.
+ * finds them (`decidePlotRow`, Task 1b step 2), but no farm or pen for a house, nor the reverse (`standsBeside`). Only a
+ * plot of an owner other than the bot's own replaces any.
  */
 function seenReplaced(areas: readonly ProtectedArea[], dimension: string, owner: string, self: string, request: PlotRequest): readonly ProtectedArea[] {
   if (sameOwner(owner, self)) return [];
   const askBox = plotBox(request.kind, request.centre, request.small);
-  return areas.filter((area) => area.seen === true && inDimension(area, dimension) && plotGap(ruleRow(area, dimension), askBox) === -1);
+  return areas.filter((area) => area.seen === true && inDimension(area, dimension)
+    && !standsBeside(ruleRow(area, dimension), { kind: request.kind, owner, self }) && plotGap(ruleRow(area, dimension), askBox) === -1);
 }
 
 /**

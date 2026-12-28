@@ -221,12 +221,23 @@ function isTouchablePlot(row: LandRow, ask: PlotAsk): boolean {
   return ask.village === true && ask.self !== undefined && sameOwner(row.owner, ask.self);
 }
 
+/** What `standsBeside` reads of an ask: `kind` absent for a box, `owner` absent for a plot the pass found, not yet given one. */
+export interface SideAsk {
+  readonly kind?: PlotKind;
+  readonly owner?: string;
+  readonly self?: string;
+  readonly seen?: boolean;
+}
+
 /**
- * Whether a seen ask and this seen row are a farm or pen and a house: two readings of the zone pass that keep each other
- * out nowhere, since the house's square is a guess about land and a fence with animals is a fact (collaboration S1c D3).
+ * Whether a row and an ask are a farm or pen and a house that protect side by side: neither blocks or replaces the other,
+ * since the house's square is a guess about land and a fence with animals is a fact (collaboration S1c D3). Two readings
+ * of the zone pass always; a told or asked one unless the row or the ask is the storing bot's own, or no bot is named.
  */
-function isOtherSortSeen(row: LandRow, ask: PlotAsk): boolean {
-  return ask.seen === true && row.seen === true && isGroundPlot(row.plot?.kind) !== isGroundPlot(ask.kind);
+export function standsBeside(row: Pick<LandRow, "plot" | "owner" | "seen">, { kind, owner, self, seen }: SideAsk): boolean {
+  if (isGroundPlot(row.plot?.kind) === isGroundPlot(kind)) return false;
+  if (seen === true && row.seen === true) return true;
+  return self !== undefined && !sameOwner(row.owner, self) && (owner === undefined || !sameOwner(owner, self));
 }
 
 /** The store's rule, shared by the store and the brain's fake (one source): existing, overlap, contact, land, limit. */
@@ -234,11 +245,10 @@ export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision
   const existing = rows.find((row) => isSamePlot(row, ask));
   if (existing !== undefined) return { kind: "existing", row: existing };
   const askBox = plotBox(ask.kind, ask.centre, ask.small);
-  // A seen row is what the zone pass read, its owner a guess: it gives way to every stored row but a seen one of the
-  // other sort (`isOtherSortSeen`).
+  // A seen row is what the zone pass read, its owner a guess: it gives way to every stored row but one it stands beside.
   const toldTo = ask.village === true && ask.seen !== true ? ask.self : undefined;
   const blocking = rows.find(
-    (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner, toldTo) && !isOtherSortSeen(row, ask) && plotGap(row, askBox) === -1,
+    (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner, toldTo) && !standsBeside(row, ask) && plotGap(row, askBox) === -1,
   );
   if (blocking !== undefined) return { kind: "plot_overlap", row: blocking };
   const asked: ContactSide = { ...askBox, kind: ask.kind, centre: ask.centre, village: ask.village };

@@ -8,7 +8,8 @@ import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import { huntMob, type HuntMobDependencies } from "../actions/hunt-mob/hunt-mob.js";
 import { dependencies, huntOf, mob, outcome } from "../actions/hunt-mob/hunt-mob-fixtures.test.js";
-import { zoneScene, type Zone } from "../test-support/zone-watch-scene.js";
+import { doors, farmAt, p, tellPlot, zoneScene, type Zone } from "../test-support/zone-watch-scene.js";
+import { ringAt } from "../test-support/zone-fixtures.js";
 import { Z5 } from "../test-support/zone-z5.js";
 
 const COW = minecraftData("1.21.4").entitiesByName.cow!.id;
@@ -39,6 +40,45 @@ test("village run Z5: the pen is stored beside the free house and stays so, and 
   await zone.zones.passNow();
   assert.deepEqual(zone.rows(), stored, "the next pass");
   assert.match(zone.refusal(Z5.DUG_FENCE) ?? "", /pen/u);
+});
+
+/**
+ * Plan 2026-12-27-collab-live-finds Task 9: Ayla's pen touches Ayla's home and lies under Bo's square, 30 blocks east.
+ * Both homes are told by card; the farm and pen by the card too, or by the pass alone.
+ */
+const HOMES = [["Ayla", p(0, 64, 0)], ["Bo", p(30, 64, 12)]] as const;
+const AYLA_FARM = p(-17, 63, 0);
+const AYLA_PEN = p(18, 64, 0);
+const VILLAGE_CELLS = { ...doors(...HOMES.map(([, door]) => door)), ...farmAt(AYLA_FARM), ...ringAt(p(16, 64, -2), 20, 2) };
+
+/** One card of the village, homes first as the brain writes it. */
+async function card(zone: Zone, fields: boolean): Promise<void> {
+  for (const [owner, door] of HOMES) await tellPlot(zone.store, owner, "home", door);
+  if (!fields) return;
+  await tellPlot(zone.store, "Ayla", "farm", AYLA_FARM);
+  await tellPlot(zone.store, "Ayla", "pen", AYLA_PEN);
+}
+
+test("a card and a pass in either order, a restart between them, end with the same rows", async (t) => {
+  const EXPECTED = {
+    "homes": ["Ayla farm -17 0 seen village", "Ayla home 0 0 village", "Ayla pen 18 0 seen village", "Bo home 30 12 village"],
+    "homes, farm and pen": ["Ayla farm -17 0 village", "Ayla home 0 0 village", "Ayla pen 18 0 village", "Bo home 30 12 village"],
+  };
+  for (const [told, expected] of Object.entries(EXPECTED)) {
+    for (const order of [["card", "pass"], ["pass", "card"]] as const) {
+      let zone = await zoneScene(t, { cells: VILLAGE_CELLS });
+      for (const [owner, door] of HOMES) await zone.sign(owner, door);
+      for (const step of order) {
+        await (step === "pass" ? zone.zones.passNow() : card(zone, told !== "homes"));
+        zone = await zoneScene(t, { cells: VILLAGE_CELLS, data: zone.data });
+      }
+      await zone.zones.passNow();
+      const rows = zone.rows().sort();
+      assert.deepEqual(rows, expected, `${told}, ${order[0]} first`);
+      await zone.zones.passNow();
+      assert.deepEqual(zone.rows().sort(), rows, "the next pass");
+    }
+  }
 });
 
 /** A hunt for beef on the scene's bot, its fights answered by `engageTarget`. */

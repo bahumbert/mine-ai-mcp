@@ -609,6 +609,28 @@ test("a told home one block off a seen home takes its place, and joins the land 
   assert.deepEqual(shape(store), [[2, true, null], [3, undefined, 2]], "one land: the farm is the root and the told home joins it");
 });
 
+test("a told house, plot or claim's box, takes the seen home it overlaps and no seen farm or pen", async (t) => {
+  const pen = { ...homePlot, owner: "Sam", kind: "pen" as const, centre: { x: -3, y: 64, z: 8 }, label: "pen", seen: true };
+  const tom = { owner: "Tom", createdBy: "Ayla", village: true };
+  for (const [name, told] of [
+    ["plot", (store: ProtectedRegionStore) => store.protectPlot({ ...homePlot, ...tom, centre: { x: 0, y: 64, z: 1 } })],
+    ["box", (store: ProtectedRegionStore) => store.protect({ ...house, ...tom })],
+  ] as const) {
+    const { store } = await storeWithSeenZone(t, false);
+    assert.equal((await store.protectPlot(pen)).kind, "created", name);
+    assert.equal((await told(store)).kind, "created", name);
+    assert.deepEqual(store.list().map((region) => [region.owner, region.seen]), [["Sam", true], ["Tom", undefined]], name);
+  }
+});
+
+test("a told farm or pen takes no seen home it overlaps", async (t) => {
+  for (const [kind, centre] of [["pen", { x: -3, y: 64, z: 8 }], ["farm", { x: 4, y: 64, z: -4 }]] as const) {
+    const { store } = await storeWithSeenZone(t, false);
+    assert.equal((await store.protectPlot({ ...homePlot, owner: "Tom", kind, centre, village: true })).kind, "created", kind);
+    assert.ok(store.list().some((region) => region.plot?.kind === "home" && region.seen === true), kind);
+  }
+});
+
 test("an own home sharing a side with a seen row is created", async (t) => {
   const { store } = await storeWithSeenZone(t, false);
   const own = await store.protectPlot({ ...homePlot, centre: { x: 21, y: 64, z: 0 }, label: "Ayla's home" });

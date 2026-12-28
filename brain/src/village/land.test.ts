@@ -129,6 +129,29 @@ test("shrinkHomes: the bot's own loose box in a small home's plot does not keep 
   assert.deepEqual([home?.plot?.kind, home?.min.x, home?.max.x], ["home", 17, 25]);
 });
 
+/** A member's farm or pen east of the host's home, under the square of a house with its door at x 21. */
+const toldPen = (owner: string) => plotRow(9, "pen", { x: 30, y: 64, z: 0 }, owner, { village: true });
+
+test("writeHouses: a member's house beside another's told pen is a home plot with its full square; beside the bot's own pen it is the claim's box", async () => {
+  for (const [owner, written] of [["Ayla", "plot"], ["self", "box"]] as const) {
+    const runtime = new FakeRuntime();
+    runtime.seedLand({ home: HOST_DOOR });
+    runtime.areas.push(toldPen(owner));
+    const outcome = await writeHouses(writerOf(runtime), [{ owner: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }]);
+    assert.deepEqual(outcome.map((entry) => entry.written), [written], `${owner}'s pen`);
+  }
+});
+
+test("shrinkHomes: another member's pen in a small home's plot does not keep the member's house box large", async () => {
+  const runtime = new FakeRuntime();
+  const door = { x: 21, y: 64, z: 0 };
+  await runtime.protectRegion({ min: { x: 14, y: 64, z: -9 }, max: { x: 28, y: 68, z: 9 }, owner: "Dirk", label: "house of Dirk", reason: "test", village: true });
+  runtime.areas.push(toldPen("Ayla"));
+  await shrinkHomes(writerOf(runtime), cardOf("Dirk", { door, small: true }));
+  const home = runtime.areas.find((area) => area.owner === "Dirk");
+  assert.deepEqual([home?.plot?.kind, home?.min.x, home?.max.x], ["home", 17, 25]);
+});
+
 test("writeHouses: a second call writes nothing", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });
