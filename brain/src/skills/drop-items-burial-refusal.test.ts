@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { Activity } from "../activities.ts";
 import { stepSchema } from "../actions.ts";
-import { others } from "../agent/agent-fixtures.test.ts";
+import { others, stepRunnerFor } from "../agent/agent-fixtures.test.ts";
 import { newWork } from "../agent/work.ts";
 import { Agent } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
@@ -39,13 +39,16 @@ interface Setup {
   readonly home?: HomeRecord | null;
   readonly ready?: boolean;
   readonly member?: boolean;
+  /** Whether a chest stands in the warehouse. */
+  readonly chest?: boolean;
   readonly extra?: Partial<SkillContext>;
 }
 
 /** Ayla, a member of a village with a warehouse, at work for storing. */
-function storing({ inventory = [SAND, GRAVEL], containers = [], first = "warehouse", home = HOME, ready = true, member = true, extra = {} }: Setup = {}) {
+function storing({ inventory = [SAND, GRAVEL], containers = [], first = "warehouse", home = HOME, ready = true, member = true, chest = true, extra = {} }: Setup = {}) {
   const { ayla } = warehouseMember({ ready });
   const runtime = ayla.runtime;
+  if (chest) runtime.world.set("1,64,14", "chest");
   runtime.snapshot = { ...runtime.snapshot, inventory };
   runtime.containers = containers;
   if (!member) ayla.memory.areas.length = 0;
@@ -94,6 +97,24 @@ test("a default place that cannot take the things gives way to the other one", a
     ["no member", { first: "warehouse", member: false, containers: chest }, HOME_WORDS],
   ];
   for (const [name, setup, words] of cases) assert.equal(detail(await storing(setup).drop()), words, name);
+});
+
+test("a warehouse with no chest is named only while a free one is carried to place there", async () => {
+  const full = [homeChest({ full: ["sand", "gravel"] })];
+  const carrying = [SAND, GRAVEL, { name: "chest", count: 1, families: vanillaItemFamilies("chest") }];
+  assert.equal(detail(await storing({ chest: false, containers: full }).drop()), HOME_WORDS, "none there, none carried");
+  assert.equal(detail(await storing({ chest: false, containers: full, inventory: carrying }).drop()), WAREHOUSE_WORDS, "one carried");
+  const owed = () => [{ partner: "Theo", tradeId: "t1", item: "chest", count: 1 }];
+  assert.equal(detail(await storing({ chest: false, containers: full, inventory: carrying, extra: { owed } }).drop()), HOME_WORDS, "the carried one is owed");
+  const nowhere = storing({ chest: false, home: null });
+  assert.equal((await nowhere.drop()).status, "done");
+  assert.deepEqual(nowhere.sent(), [["drop_item", ["sand", "gravel"]]], "no other place: buried as ever");
+});
+
+test("a drop of a part names its count, so the store takes no more than the drop gave up", async () => {
+  const bot = storing();
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "sand", count: 10 }, { item: "gravel", count: 32 }] }), bot.context);
+  assert.match(detail(result), /"items":\[\{"item":"sand","count":10\},\{"item":"gravel"\}\],"to"/u);
 });
 
 test("with no place to store, the drop buries as ever", async () => {
@@ -153,7 +174,7 @@ test("the room made for a craft is never refused", async () => {
   assert.equal(bot.work.burialRefused, undefined);
 });
 
-test("a stop before the refusal is told uses it up for nothing: the next drop is refused", async () => {
+test("a stop before the refusal is told does not use it up: the next drop is refused", async () => {
   const bot = storing({ first: "home", containers: [homeChest({ full: ["sand", "gravel"] })] });
   const abort = new AbortController();
   const known = bot.runtime.knownContainers.bind(bot.runtime);
@@ -167,6 +188,33 @@ test("a stop before the refusal is told uses it up for nothing: the next drop is
   assert.equal(bot.work.burialRefused, undefined);
   assert.equal(detail(await bot.drop()), HOME_WORDS);
   assert.deepEqual(bot.sent(), []);
+});
+
+test("the refused drop of a step names the character's own default place, and the step it names stores there", async () => {
+  const cases = [["loves", "warehouse", "the shared warehouse"], ["hates", "home", "your home"]] as const;
+  for (const [caring, place, whose] of cases) {
+    const { ayla } = warehouseMember();
+    const runtime = ayla.runtime;
+    runtime.snapshot = { ...runtime.snapshot, inventory: [SAND, GRAVEL] };
+    runtime.containers = [homeChest({ full: ["sand", "gravel"] })];
+    runtime.world.set("1,64,14", "chest");
+    runtime.succeedEffects.use_container = (input) => {
+      for (const { item_name, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item_name, -count);
+    };
+    const { runner, memory } = stepRunnerFor(runtime, { preferences: { loves: [], likes: [], dislikes: [], hates: [], [caring]: ["caring"] } }, undefined, undefined, { villageMove: ayla.controller });
+    memory.home = HOME;
+    memory.areas.push(...ayla.memory.areas);
+    const work = newWork({ text: "put your spare sand and gravel away", requester: null, purpose: "storing" });
+    const run = async (step: unknown): Promise<SkillResult> =>
+      (await runner.runChosenStep(work, { kind: "step", step: stepSchema.parse(step), thought: "" }, await runtime.status())).result;
+    const refused = detail(await run({ skill: "drop_item", items: [{ item: "sand" }, { item: "gravel" }] }));
+    const named = /\{"skill":"store_items".*"to":"\w+"\}/u.exec(refused)?.[0] ?? "null";
+    assert.match(named, new RegExp(`"to":"${place}"`, "u"), refused);
+    // The next action from a refusal: the step as quoted.
+    const stored = await run(JSON.parse(named));
+    assert.equal(stored.status, "done", detail(stored));
+    assert.match(detail(stored), new RegExp(`^stored 64 sand, 32 gravel in ${whose} chest`, "u"));
+  }
 });
 
 test("through the work loop the drop sent twice is refused then buries, each storing objective is told, another purpose is not", async () => {

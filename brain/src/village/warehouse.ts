@@ -133,13 +133,14 @@ export function noChestWords({ step }: NoChest): string {
   return `holds no chest yet; a chest placed inside it is open to every member${step === null ? "" : `: ${step}`}`;
 }
 
+const isContainer = (stack: CarriedStack): boolean => stack.families?.includes(STORAGE_FAMILY) === true;
+
 /**
  * The step that puts a chest in the warehouse: `store_items` places a carried one only while it has something else to put
  * in, so with nothing but containers to store there is none. Goods an open trade holds are not counted, as the store keeps them.
  */
 function chestStep({ inventory, chestItem, owed }: ChestBag): string | null {
   const free = freeInventory(inventory, owed);
-  const isContainer = (stack: CarriedStack) => stack.families?.includes(STORAGE_FAMILY) === true;
   const storable = new Set(keepLastOfKind(free.map(({ name }) => ({ item: name })), free).entries.map(({ item }) => item));
   if (!free.some((stack) => !isContainer(stack) && storable.has(stack.name))) return null;
   if (free.some(isContainer)) return `${STORE_STEP} with an item you carry places your chest there and puts it in`;
@@ -155,6 +156,14 @@ export async function readNoChest(runtime: BotRuntime, box: Pick<WarehouseNote, 
   if ((box.stock?.length ?? 0) > 0) return null;
   const read = await storageBlocks(runtime, box.min, box.max).catch(() => null);
   return read === null || read.unloaded || read.containers.length > 0 ? null : { step: chestStep(bag) };
+}
+
+/**
+ * Whether the warehouse can take things now: a container the trades leave free is carried to place there, or one may stand
+ * in it ({@link readNoChest}).
+ */
+export async function warehouseTakesNow(runtime: BotRuntime, box: Pick<WarehouseNote, "min" | "max" | "stock">, bag: ChestBag): Promise<boolean> {
+  return freeInventory(bag.inventory, bag.owed).some(isContainer) || (await readNoChest(runtime, box, bag)) === null;
 }
 
 /**

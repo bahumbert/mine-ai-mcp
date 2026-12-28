@@ -5,12 +5,12 @@ import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom, noFreeCellOf } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
-import { bestTool, burialRefusalText, CHEST_REACH,heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
+import { bestTool, burialRefusalText, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import { carriedOf, heldKinds, spareEntry } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack, KnownContainer } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { ActOutcome } from "../body.ts";
-import { type StorePlace, usableWarehouse } from "../village/warehouse.ts";
+import { type StorePlace, usableWarehouse, warehouseTakesNow } from "../village/warehouse.ts";
 import { answered } from "./step-outcome.ts";
 
 /**
@@ -199,15 +199,19 @@ async function refusedDropHint(context: SkillContext, before: BotSnapshot, spare
   return junkHint(before, spared, await storeHintAtHome(context, before), undefined, false, shared);
 }
 
+/** Whether the warehouse the bot may use (never one of a village it is no member of) can take things now. */
+async function sharedStoreTakes(context: SkillContext, before: BotSnapshot): Promise<boolean> {
+  const note = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
+  return note !== null && warehouseTakesNow(context.runtime, note, { inventory: before.inventory, chestItem: before.chestItem, owed: context.owed?.() ?? [] });
+}
+
 /**
- * The place `store_items` can take things now, the character's `first` before the other: a warehouse she may use (never one
- * of a village she is no member of), or a home of her dimension whose store has room. Null with neither.
+ * The place `store_items` can take things now, the character's `first` before the other: the warehouse
+ * ({@link sharedStoreTakes}), or a home of the bot's dimension whose store has room. Null with neither.
  */
 async function storePlaceNow(context: SkillContext, before: BotSnapshot, first: StorePlace): Promise<StorePlace | null> {
   for (const place of first === "home" ? (["home", "warehouse"] as const) : (["warehouse", "home"] as const)) {
-    const takes = place === "warehouse"
-      ? usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension) !== null
-      : (await storeHintAtHome(context, before))?.room === true;
+    const takes = place === "warehouse" ? await sharedStoreTakes(context, before) : (await storeHintAtHome(context, before))?.room === true;
     if (takes) return place;
   }
   return null;
@@ -229,7 +233,9 @@ async function refuseBurialOnce(context: SkillContext, entries: readonly { item:
   if (context.signal.aborted) return { status: "stopped" };
   if (place === null) return null;
   refusal.work.burialRefused = true;
-  return { status: "failed", mend: true, detail: burialRefusalText(buried.map((entry) => entry.item), place) };
+  // A count is named only where the drop gave up less than is carried: without one the store takes all of the kind.
+  const named = buried.map(({ item, count }) => (count !== undefined && count < carriedOf(before.inventory, item) ? { item, count } : { item }));
+  return { status: "failed", mend: true, detail: burialRefusalText(named, place) };
 }
 
 /**
