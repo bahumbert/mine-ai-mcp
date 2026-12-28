@@ -25,6 +25,7 @@ import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts"
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
 import type { Answered } from "./relations/own-takings.ts";
+import type { Spot } from "./give-result.ts";
 import type { Stacks } from "./gathering/stacks.ts";
 import type { DeathAt } from "./stock-log.ts";
 import type { BotRuntime, BotSnapshot, ItemCount, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
@@ -322,7 +323,7 @@ export type SkillResult =
     /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
     readonly unconfirmed?: true;
     /** For an unconfirmed give nobody else picked from: how many items lie at the player's feet, and where. */
-    readonly atFeet?: { readonly count: number; readonly at: Position };
+    readonly atFeet?: { readonly count: number; readonly at: Spot };
     /** A talk the partner left unanswered because a village vote holds its answer: no miss and no refusal of theirs. */
     readonly voteWait?: true;
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */

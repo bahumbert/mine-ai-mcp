@@ -28,6 +28,7 @@ test("goods left at the asker's feet: the errand ends done with the need open, a
   receives(e, 4);
   assert.equal(e.need(), null);
   assert.equal(e.board.endedLately("Ayla", "woodcutting", MIN), false, "delivered, so the next ask is offered");
+  assert.deepEqual(e.goodsRows(), [{ kind: "village", event: "need_left", id: "n1", poster: "Ayla", activity: "woodcutting", items: [{ item: LOG, count: 4 }], spot: { x: 3, y: 64, z: 0, dimension: "minecraft:overworld" }, by: "Theo" }]);
 });
 
 test("with the helper away only what it left counts, not what else the asker gains; the rest is still owed", async () => {
@@ -46,7 +47,9 @@ test("the asker's blocked step is told where the goods lie, and the need ends wh
   errandClose(e.help, e.work.objective, "done", "gave them");
   const need = e.need();
   assert.ok(need !== null);
-  assert.match(openNeedText(need, e.clock.now()), /"Theo" left 4 spruce_log for you on the ground at 3 64 0: go_to 3 64 0 picks up what still lies there/u);
+  // The dimension is named only when it is not the asker's own, in either spelling.
+  assert.match(openNeedText(need, e.clock.now(), "overworld"), /"Theo" left 4 spruce_log for you on the ground at 3 64 0: go_to 3 64 0 picks up what still lies there/u);
+  assert.match(openNeedText(need, e.clock.now(), "minecraft:the_nether"), /on the ground at 3 64 0 in overworld, not in your dimension: go there, then go_to 3 64 0 picks up what still lies there/u);
   await e.clock.advance(5 * MIN);
   assert.notEqual(e.need(), null);
   await e.clock.advance(1_000);
@@ -78,6 +81,7 @@ test("a second toss left at the feet adds to the first: nothing is owed, and all
   assert.deepEqual(errandInput(e.help, e.work.objective), {});
   receives(e, 8);
   assert.equal(e.need(), null, "delivered");
+  assert.deepEqual(e.goodsRows().map((row) => row.items), [[{ item: LOG, count: 4 }], [{ item: LOG, count: 4 }]], "one row for each toss left, of what that toss left");
 });
 
 test("a toss taken after one left at the feet keeps the first one due: the errand's end does not fail the need", async () => {
@@ -90,6 +94,7 @@ test("a toss taken after one left at the feet keeps the first one due: the erran
   assert.equal(errandClose(e.help, e.work.objective, "done", "gave them").outcome, "done");
   receives(e, 8);
   assert.equal(e.need(), null, "delivered");
+  assert.equal(e.goodsRows().length, 1, "a toss that was taken leaves nothing to write down");
 });
 
 test("once what lay there is picked up, a need whose errand is over ends, though a part was never handed over", async () => {
@@ -139,6 +144,20 @@ for (const { asker, walking: moves, said } of [
     assert.equal(e.need(), null, "delivered");
     assert.deepEqual(e.runtime.chestAccesses.map((access) => [access.operation, "owner" in access ? access.owner : ""]), [["grant", "Ayla"], ["revoke", "Ayla"]]);
     assert.deepEqual(e.chestBoard.takeReports("Ayla").map((report) => [report.by, report.position]), [["Theo", CHEST]]);
+    assert.deepEqual(e.goodsRows(), [{ kind: "village", event: "need_stored", id: "n1", poster: "Ayla", activity: "woodcutting", items: [{ item: LOG, count: 4 }], spot: { ...CHEST, dimension: "minecraft:overworld" }, by: "Theo" }]);
+  });
+}
+
+for (const { where, event, give: arrange } of [
+  { where: "left at their feet", event: "need_left", give: () => { const e = errandOf(4, 4); e.toss(4, 0); return e; } },
+  { where: "put in their chest", event: "need_stored", give: () => { const e = withChest(4, 4); e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] }); return e; } },
+]) {
+  test(`goods ${where} after the asker stopped asking are still written down`, async () => {
+    const e = arrange();
+    e.onGive(() => e.board.endNeed("n1", "cancelled"));
+    await e.send(give(4));
+    assert.equal(e.need(), null);
+    assert.deepEqual(e.goodsRows().map((row) => [row.event, row.by, row.items]), [[event, "Theo", [{ item: LOG, count: 4 }]]]);
   });
 }
 
@@ -200,6 +219,16 @@ test("an asker with no chest who keeps walking is tried again by the same give, 
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.equal(e.drops(), 3);
   assert.equal(e.need(), null, "delivered");
+  assert.deepEqual(e.goodsRows(), [], "a hand-over they took is no row, and a try that tossed nothing is none");
+});
+
+test("tries that end with a toss left at the feet write one row, not one for each try", async () => {
+  const e = errandOf(4, 4);
+  for (let i = 0; i < 2; i += 1) e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
+  e.toss(4, 0);
+  e.onGive(() => e.clock.advance(10_000));
+  await e.send(give(4));
+  assert.deepEqual(e.goodsRows().map((row) => row.event), ["need_left"]);
 });
 
 test("the tries for a walking asker end after a minute, with the items kept and what to send next", async () => {

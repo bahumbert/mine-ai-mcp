@@ -81,7 +81,7 @@ async function intoTheirChest({ context, help, need, give }: HandOver, result: S
   if (unknown !== undefined && went.status === "failed") return { status: "failed", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of them` };
   // Cut by a stop, a reflex or a death: no toss follows at once.
   if (put.at === null || put.count === 0) return went.status === "stopped" || (went.status === "failed" && "reason" in went && went.reason === "body_taken") ? went : null;
-  help.board.storedNeed(need.id, put.at, give.item, put.count);
+  help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
   await tellChest(context, need.poster, put.at, snapshot.dimension);
   const whyNot = gone ? "is out of sight" : "kept moving";
   return { status: "done", taken: put.count, detail: `${quoted([need.poster])} ${whyNot}, so I left ${put.count} ${give.item} in their chest at ${put.at.x} ${put.at.y} ${put.at.z}` };
@@ -116,7 +116,8 @@ export function countHandOver(relations: Pick<AgentRelations, "gaveOutside"> | n
   if (result.taken > counted) relations?.gaveOutside(give.player, give.item, result.taken - counted);
   const left = Math.min(result.atFeet?.count ?? 0, owed - counted);
   // What is due once all that lies is picked up: a take after a toss left there raises it too.
-  if (left > 0 || (lying > 0 && counted > 0)) help.board.leftNeed(need.id, give.item, had + lying + counted + left, left > 0 ? result.atFeet?.at : undefined);
+  const toss = left > 0 && result.atFeet !== undefined ? { count: left, at: result.atFeet.at } : undefined;
+  if (toss !== undefined || (lying > 0 && counted > 0)) help.board.leftNeed(need, give.item, had + lying + counted + left, toss);
 }
 
 /** The hand-over's result, with where the poster is when it did not reach them, or what is still owed after a part. */

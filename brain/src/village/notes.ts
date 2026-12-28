@@ -2,23 +2,30 @@
 // memory.ts reads the two note schemas beside its other kinds; the journal line goes to the Mind tab.
 import { z } from "zod";
 import { ACTIVITIES, type Activity } from "../activities.ts";
+import type { Spot } from "../give-result.ts";
 import type { ItemCount } from "../runtime-client.ts";
 import type { NeedEnd } from "./need.ts";
 import { position } from "./memory-note.ts";
 import type { VoteKind, VoteResult } from "./vote.ts";
 
-/** A need's journal line (kind `village`): posted, taken, declined, or over (with `why`). Each is written once. */
+/**
+ * A need's journal line (kind `village`): posted, taken, declined, or over (with `why`), each written once; and what
+ * happened to the taker's goods: left at the poster's feet (`need_left`, one per toss left) or put in the poster's own
+ * chest (`need_stored`).
+ */
 export interface NeedJournalEvent {
   readonly kind: "village";
-  readonly event: "need" | "need_taken" | "need_declined" | "need_over";
+  readonly event: "need" | "need_taken" | "need_declined" | "need_left" | "need_stored" | "need_over";
   readonly id: string;
   readonly poster: string;
   readonly activity: Activity;
-  /** What the need asks for (`need` only). */
+  /** What the need asks for (`need`); the goods left or put in the chest (`need_left`, `need_stored`). */
   readonly items?: readonly ItemCount[];
   /** The members the need is asked of (`need` only). */
   readonly to?: readonly string[];
-  /** The member that took or declined the need (`need_taken`, `need_declined`). */
+  /** Where the goods lie, or the chest that holds them (`need_left`, `need_stored`); not `at`, the line's own time. */
+  readonly spot?: Spot;
+  /** The member that took or declined the need (`need_taken`, `need_declined`), or whose goods these are. */
   readonly by?: string;
   /** How the need ended (`need_over`). */
   readonly why?: NeedEnd;

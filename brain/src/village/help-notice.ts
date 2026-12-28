@@ -7,8 +7,10 @@ import { describeItemList, type Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { isOwnGoal, type Work } from "../agent/work.ts";
 import { takeableStock, chestKey, grantKey, grantsLeft, loansIn, nextChestStop, type HeldStock } from "../gathering/chest-stock.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { FOOD } from "../gathering/food-source.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
+import { bareDimension } from "../land/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChestLoan } from "../relations/chest-board.ts";
 import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
@@ -63,7 +65,7 @@ export async function helpNotice(host: NoticeHost, work: Work, step: Step, snaps
     if (signal.aborted) return null;
     for (const { activity } of disliked) {
       const need = help.board.openNeed(help.self, activity);
-      if (need !== null) return openNeedText(need, monotonicNow());
+      if (need !== null) return openNeedText(need, monotonicNow(), snapshot.dimension);
     }
     return offerOf(host, help, work, disliked, snapshot);
   } catch (error) {
@@ -172,21 +174,26 @@ export function offerText({ activity, feeling, helpers: to, wanted }: Offer): st
   return `not started: ${activity} is work you ${feeling === "hates" ? "hate" : "dislike"}, and ${quoted(to.map(({ name }) => name))} of your village ${verb} it. To ask them, send ${form}${capped.length === 0 ? "" : ` (${capped.join(", ")})`}. To do it yourself, send your step again.`;
 }
 
-/** What the one who said yes is at: fetching, or done with what it left on the ground for the asker to walk over. */
-function takerDoes(need: Need, taker: string): string {
+/**
+ * What the one who said yes is at: fetching, or done with what it left on the ground for the asker to walk over. The
+ * spot's dimension is named only when it is not the asker's `here`.
+ */
+function takerDoes(need: Need, taker: string, here: string): string {
   const lying = lyingAtFeet(need);
   const at = need.atFeetAt;
   const name = JSON.stringify(taker);
   if (lying.length === 0 || at === undefined) return `${name} said yes and is fetching it`;
   const place = `${at.x} ${at.y} ${at.z}`;
-  return `${name} left ${describeItemList(lying)} for you on the ground at ${place}: go_to ${place} picks up what still lies there`;
+  const left = `${name} left ${describeItemList(lying)} for you on the ground at ${place}`;
+  if (sameDimension(at.dimension, here)) return `${left}: go_to ${place} picks up what still lies there`;
+  return `${left} in ${bareDimension(at.dimension)}, not in your dimension: go there, then go_to ${place} picks up what still lies there`;
 }
 
-/** The answer while a need is open: who was asked or said yes, what, how long ago, and how to stop asking. */
-export function openNeedText(need: Need, now: number): string {
+/** The answer while a need is open: who was asked or said yes, what, how long ago, and how to stop asking. `here`: the asker's dimension. */
+export function openNeedText(need: Need, now: number, here: string): string {
   const minutes = Math.floor((now - (need.postedAt ?? now)) / MINUTE_MS);
   const asked = need.taker === null ? need.to : [need.taker];
-  const answer = need.taker === null ? "no answer yet" : takerDoes(need, need.taker);
+  const answer = need.taker === null ? "no answer yet" : takerDoes(need, need.taker, here);
   const came = progressText(need);
   return `not started: you asked ${quoted(asked)} for ${describeItemList(need.items)} ${minutes} min ago; ${came === "" ? "" : `${came}; `}${answer}. Do something else, or stop asking with {"skill":"ask_help","cancel":true}.`;
 }
