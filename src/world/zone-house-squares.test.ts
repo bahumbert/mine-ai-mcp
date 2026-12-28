@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
 import type { ZonePassInput, ZonePassResult } from "./zone-plots.js";
 import {
-  AYLA, AYLA_HOME, NOTHING, SEEN, SELF, VILLAGE, asStored, botIn, box, claim, farmAt, field, freeSign, house, p, pass, ringAt, signOf, stored,
+  AYLA, AYLA_HOME, DIMENSION, NOTHING, SEEN, SELF, VILLAGE, asStored, botIn, box, claim, doors, farmAt, field, freeSign, home, house, p, pass, ringAt, sign,
+  signOf, stored,
 } from "../test-support/zone-fixtures.js";
 import { Z5 } from "../test-support/zone-z5.js";
 
@@ -45,18 +46,49 @@ const SOUTH = p(0, 64, 21);
 const SOUTH_PEN = p(11, 64, 23);
 
 test("a free house and a pen under its square are both stored, whichever the chain reaches first", () => {
-  const doorsAt = (x: number, z: number) => ({
-    [`${x},64,${z}`]: { name: "oak_door", properties: { facing: "north", half: "lower", open: false, hinge: "left", powered: false } },
-    [`${x},65,${z}`]: { name: "oak_door", properties: { facing: "north", half: "upper", open: false, hinge: "left", powered: false } },
-  });
   // The pen shares no side with Ayla's home: the chain reaches it through the free house alone.
-  const late = { ...doorsAt(0, 21), ...ringAt(p(9, 64, 21), 13, 25) };
+  const late = { ...doors(SOUTH), ...ringAt(p(9, 64, 21), 13, 25) };
   assert.deepEqual(passTwice(late, { claims: [AYLA], signs: [signOf(AYLA), freeSign(SOUTH)] }),
     [AYLA_HOME, house("Ayla", SOUTH), field("pen", "Ayla", SOUTH_PEN)]);
   // The pen touches Ayla's home and is nearer to it than the free house: it is chained first.
-  const early = { ...doorsAt(21, 12), ...ringAt(p(16, 64, -2), 20, 2) };
+  const early = { ...doors(p(21, 64, 12)), ...ringAt(p(16, 64, -2), 20, 2) };
   assert.deepEqual(passTwice(early, { claims: [AYLA], signs: [signOf(AYLA), freeSign(p(21, 64, 12))] }),
     [AYLA_HOME, field("pen", "Ayla", p(18, 64, 0)), house("Ayla", p(21, 64, 12))]);
+});
+
+test("a pen found after the house square over it was stored is added all the same", () => {
+  const seen = stored(5, "Ayla", DOOR, { ...SEEN, label: "home" });
+  const result = pass(botIn(ringAt(p(1, 64, 6), 5, 10)), { regions: [seen], claims: [AYLA], signs: [signOf(AYLA)] });
+  assert.deepEqual(result.add, [field("pen", "Ayla", p(3, 64, 8))]);
+});
+
+test("a pen that touches no signed home takes the signer whose square it lies under, not the chain's", () => {
+  const bo = claim("Bo", p(21, 64, 0));
+  const added = passTwice(ringAt(p(26, 64, 6), 30, 10), { claims: [AYLA, bo], signs: [signOf(AYLA), signOf(bo)] });
+  assert.deepEqual(added, [AYLA_HOME, home("Bo", p(21, 64, 0)), field("pen", "Bo", p(28, 64, 8))]);
+});
+
+// Task review: a stored farm took its owner through an overlap that the same farm, written again, did not have.
+test("a farm beside a released pen keeps its row from pass to pass", () => {
+  const ayla = claim("Ayla", p(-19, 64, -9));
+  const cy = claim("Cy", p(10, 64, 19));
+  const cells = { ...doors(p(-19, 64, -9), p(10, 64, 19)), ...farmAt(p(1, 63, 12)), ...ringAt(p(-14, 64, 4), -4, 15) };
+  const regions = [
+    stored(1, "Ayla", p(-19, 64, -9), { ...SEEN, label: "home" }),
+    stored(3, "Cy", p(10, 64, 19), { ...SEEN, label: "home" }),
+    stored(8, "Cy", p(1, 63, 12), { ...SEEN, label: "farm" }, "farm"),
+  ];
+  const released = [{ dimension: DIMENSION, kind: "pen" as const, centre: p(-9, 64, 9), owner: "Ayla" }];
+  assert.deepEqual(pass(botIn(cells), { claims: [ayla, cy], signs: [signOf(ayla), signOf(cy)], released, regions }), NOTHING);
+});
+
+// Task review: the chains that judge the rows hold the loose sign homes, those that write them do not.
+test("a pen beside a sign-only home keeps its row from pass to pass", () => {
+  const ayla = claim("Ayla", p(-15, 64, 15));
+  const bo = claim("Bo", p(-8, 64, -19));
+  const cells = { ...doors(p(-15, 64, 15), p(-8, 64, -19)), ...ringAt(p(-16, 64, -24), -11, -16) };
+  const loose = { ...sign(p(-21, 64, -1), ["Dee", "", "", ""]), placedBy: SELF };
+  passTwice(cells, { claims: [ayla, bo], signs: [signOf(ayla), signOf(bo), loose] });
 });
 
 test("a plot the bot was told or holds still keeps a found pen out, though it is a house", () => {

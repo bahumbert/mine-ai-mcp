@@ -63,7 +63,7 @@ interface ZonePlot {
   readonly member: boolean;
   /** What to write for it; null where it only links: a stored row, a release, or a home the bot signed for another. */
   readonly write: PlotWrite | null;
-  /** A pen's roundings of one ring, the lower first: the first of them that links is the pen. */
+  /** A pen's roundings of one ring, the lower first: of those that link, the lowest touching the chain, else the lowest. */
   readonly roundings?: readonly ZonePlot[];
   /** The seen row stored for this plot: its village flag follows its chain (spec D7). */
   readonly seenRow?: ProtectedRegion;
@@ -221,18 +221,21 @@ function meetsContact({ box, contact }: ZonePlot, unsigned: ZonePlot): boolean {
 }
 
 /**
- * Whether two plots touch, as a farm or pen takes its owner (spec D4): a shared side; two signed or stored plots of one
- * sort also on an overlap; a plot nobody signs also by the normal plot of a small home of the bot's own or told as a
- * village row. The same for a farm or pen just found and for its stored row.
+ * Whether two plots touch, as a farm or pen takes its owner (spec D4): a shared side; two signed or stored houses also on
+ * an overlap; a plot nobody signs also by the normal plot of a small home of the bot's own or told as a village row. The
+ * same for a farm or pen just found and for its stored row, so no overlap of one counts here.
  */
 function touches(a: ZonePlot, b: ZonePlot): boolean {
   if (sharedSide(a.box, b.box) >= PLOT_CONTACT || meetsContact(a, b) || meetsContact(b, a)) return true;
-  return a.ground === b.ground && !isFound(a) && !isFound(b) && plotGap(a.box, b.box) === -1;
+  return !a.ground && !b.ground && !isFound(a) && !isFound(b) && plotGap(a.box, b.box) === -1;
 }
 
-/** Whether two plots are of one zone (spec D3): they touch, or a farm or pen lies under a house's square. */
+/** Whether they touch, or a farm or pen lies under a house's square. */
+const touchesOrLiesUnder = (a: ZonePlot, b: ZonePlot): boolean => touches(a, b) || (a.ground !== b.ground && plotGap(a.box, b.box) === -1);
+
+/** Whether two plots are of one zone (spec D3): the above, or two signed or stored plots that overlap. */
 function linked(a: ZonePlot, b: ZonePlot): boolean {
-  return touches(a, b) || (a.ground !== b.ground && plotGap(a.box, b.box) === -1);
+  return touchesOrLiesUnder(a, b) || (!isFound(a) && !isFound(b) && plotGap(a.box, b.box) === -1);
 }
 
 /** The farms and pens around the feet: the world is read at the first call and kept, not at all without one. */
@@ -390,9 +393,13 @@ const holdsByChain = ({ plot, label }: ProtectedRegion): boolean => plot !== und
 /**
  * The owner of a farm or pen of a chain (spec D4): the signed home it touches, through the chain; with none, one whose
  * square it lies under; with neither, the chain's owner. So a square read off a sign takes no farm from the home beside it.
+ * The loose sign homes are walked through only last: the chains that write rows do not hold them, so both read alike.
  */
-const nearestSigner = (plot: ZonePlot, chain: ZoneChain): string =>
-  signerThrough(touches, plot, chain) ?? signerThrough(linked, plot, chain) ?? chain.owner;
+function nearestSigner(plot: ZonePlot, chain: ZoneChain): string {
+  const written: ZoneChain = { ...chain, plots: chain.plots.filter((other) => other.loose !== true) };
+  return signerThrough(touches, plot, written) ?? signerThrough(touchesOrLiesUnder, plot, written)
+    ?? signerThrough(touchesOrLiesUnder, plot, chain) ?? chain.owner;
+}
 
 /** The signer of the signed home fewest steps of `joins` away from the plot, ties by place; a loose sign home gives none. */
 function signerThrough(joins: (a: ZonePlot, b: ZonePlot) => boolean, plot: ZonePlot, chain: ZoneChain): string | null {
@@ -551,7 +558,7 @@ function zoneRows(
   const feet = bot.entity.position.floored();
   // A plot the world shows is signed for nobody: it gives way to what the stored rows take from its sort, a free house
   // also to every home signed at its door, by a claim or by a sign alone.
-  const signedHomes = [...plots.signed, ...plots.stored.filter((plot) => plot.signer !== null && !plot.ground)];
+  const signedHomes = [...plots.signed, ...plots.stored.filter((plot) => plot.signer !== null)];
   const taken = takenBy(known.regions);
   taken.house.push(...signedHomes.map((plot) => plot.box));
   for (;;) {
