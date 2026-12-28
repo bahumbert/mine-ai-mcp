@@ -13,6 +13,7 @@ import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { unfinishedHiddenFromSkill } from "../village/move.ts";
 import { DOORS_TAG } from "./house-parts.ts";
 import { penForStep, type StepPlace } from "./pen-choice.ts";
+import type { PreviousNote } from "./unfinished-note.ts";
 import { cellText, penPlotOf, penStep, penWords, regionOf } from "./pen-note.ts";
 import { isSelf, unseenPlayer, whereIs } from "./positions.ts";
 import { areaNamed, boxesOverlap } from "./protected-areas.ts";
@@ -50,15 +51,20 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   };
 }
 
-/** A house the bot knows whose door lies in the columns of `plot`; `unfinished` when it is the one still to build. */
-export function houseInPlot(context: SkillContext, plot: { readonly min: Position; readonly max: Position }, dimension: string | undefined): { readonly door: Position; readonly unfinished?: UnfinishedHouse } | null {
+/**
+ * A house the bot knows whose door lies in the columns of `plot`; `unfinished` when it is one still to build, `behind`
+ * the house in the slot when its note is kept behind that one.
+ */
+export function houseInPlot(context: SkillContext, plot: { readonly min: Position; readonly max: Position }, dimension: string | undefined): { readonly door: Position; readonly unfinished?: PreviousNote; readonly behind?: UnfinishedHouse } | null {
   const inPlot = (door: Position, of: string | undefined) => insideColumns({ min: door, max: door }, plot) && (of === undefined || dimension === undefined || sameDimensionName(of, dimension));
   const home = context.home?.() ?? null;
   if (home !== null && inPlot(home.door, home.dimension)) return { door: home.door };
   const own = context.ownHouses?.().find(({ house }) => house !== undefined && inPlot(house.door, house.dimension))?.house;
   if (own !== undefined) return { door: own.door };
   const unfinished = context.building?.unfinished;
-  return unfinished && inPlot(unfinished.site.door, unfinished.dimension) ? { door: unfinished.site.door, unfinished } : null;
+  if (unfinished && inPlot(unfinished.site.door, unfinished.dimension)) return { door: unfinished.site.door, unfinished };
+  const kept = unfinished?.previous;
+  return unfinished && kept && inPlot(kept.site.door, kept.dimension) ? { door: kept.site.door, unfinished: kept, behind: unfinished } : null;
 }
 
 /**
@@ -71,9 +77,10 @@ async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centr
   const status = await context.runtime.status();
   const house = houseInPlot(context, area, area.dimension ?? status.dimension);
   if (house !== null) {
-    const { door, unfinished } = house;
+    const { door, unfinished, behind } = house;
     if (unfinished === undefined) return kept(`holds your house (door at ${placeText(door)}): its ${area.plot?.kind} plot stays with it; a farm or a pen goes beside it`);
     const holds = `holds your unfinished ${unfinished.kind} (door at ${placeText(door)})`;
+    if (behind !== undefined) return kept(`${holds}, kept behind the ${behind.kind} you began after it: its ${area.plot?.kind} plot stays with it; finish that one or {"skill":"abandon_house"} gives it up, then go on with this one`);
     // While a move hides it, no step builds there.
     if (await unfinishedHiddenFromSkill(context, unfinished, status.dimension)) return kept(`${holds}: its ${area.plot?.kind} plot stays with it; {"skill":"abandon_house"} gives the house up`);
     return kept(`${holds}: build it there with those coordinates${asClause(unfinished.as)} to finish it`);

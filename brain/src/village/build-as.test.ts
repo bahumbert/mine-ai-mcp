@@ -332,6 +332,57 @@ test("a warehouse left unfinished in another dimension is refused without naming
   assert.match(detail(result), /^your village warehouse is unfinished in the_nether: finish it there, or abandon_house gives it up$/u);
 });
 
+/** A home begun far off after a house built "as" stopped: it holds the one note slot, the other note kept in it. */
+const laterHome = (previous: UnfinishedHouse): UnfinishedHouse => {
+  const { previous: _, ...kept } = previous;
+  return { kind: "small medieval house", template: "medieval-small", site: { door: { x: 300, y: 64, z: 0 }, facing: "south" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld", previous: kept };
+};
+
+/** Ayla's warehouse stopped mid-build, then a home begun after it: the context whose next steps a test takes. */
+async function warehouseBehindAHome() {
+  const { world, ayla } = pair();
+  const made = builder(ayla);
+  ayla.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, made.context);
+  made.building.unfinished = laterHome(made.building.unfinished!);
+  world.board.endWarehouseJob("Ayla");
+  return { world, ayla, ...made };
+}
+
+test("a warehouse kept behind a later house is refused with the step that finishes that one, never with release_area", async () => {
+  const { ayla, context } = await warehouseBehindAHome();
+  const result = await runStep(AS_WAREHOUSE, context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /^your village warehouse is unfinished, kept behind the small medieval house you began after it: \{"skill":"build","template":"medieval-small","x":300,"y":64,"z":0\} finishes that one, or abandon_house gives it up; then /u);
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+});
+
+test("the warehouse plot of a warehouse kept behind a later house is not released, and abandon_house brings the warehouse back", async () => {
+  const { ayla, context, building } = await warehouseBehindAHome();
+  const [plot] = warehousePlotsOf(ayla);
+  const released = await runStep(stepSchema.parse({ skill: "release_area", area: plot!.regionId }), context);
+  assert.equal(released.status, "failed", detail(released));
+  assert.match(detail(released), /holds your unfinished small medieval house .*kept behind the small medieval house you began after it/u);
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+  const given = await runStep(stepSchema.parse({ skill: "abandon_house" }), context);
+  assert.equal(given.status, "done", detail(given));
+  assert.equal(building.unfinished?.as, "warehouse");
+  const done = await runStep(AS_WAREHOUSE, context);
+  assert.equal(done.status, "done", detail(done));
+  assert.match(detail(done), /resumed your unfinished/u);
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+});
+
+test("a free house kept behind a later house refuses another free house, and none is offered meanwhile", async () => {
+  const { ayla } = pair();
+  const made = builder(ayla);
+  made.building.unfinished = laterHome({ kind: "small medieval house", template: "medieval-small", as: "free", site: { door: { x: 0, y: 64, z: 40 }, facing: "south" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" });
+  const result = await runStep(stepSchema.parse({ skill: "build", template: "rustic-small", as: "free" }), made.context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /^your free house is unfinished, kept behind the small medieval house you began after it/u);
+  assert.equal(ayla.runtime.areas.filter((area) => area.label === "free house").length, 0);
+});
+
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */
 async function releasedThenBuildable(world: World, ayla: Villager, door: Position): Promise<void> {
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");

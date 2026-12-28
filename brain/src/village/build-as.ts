@@ -20,6 +20,7 @@ import { releasePlot } from "../land/reserve.ts";
 import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
 import type { ItemCount, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
+import { keptBehind, type PreviousNote } from "../skills/unfinished-note.ts";
 import { walkKeeping } from "../walks.ts";
 import type { HouseTold, WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
@@ -336,11 +337,27 @@ function memberRefusal(context: SkillContext, why: { readonly moving: string; re
   return village === undefined || !village.isMember() ? `you are in no village: ${why.none}; build without "as"` : null;
 }
 
+/** The dimension a house stands in when it is not `dimension`, else null: from here no step resumes it. */
+function awayIn(house: Pick<UnfinishedHouse, "dimension">, dimension: string): string | null {
+  return house.dimension !== undefined && !sameDimensionName(house.dimension, dimension) ? bareDimension(house.dimension) : null;
+}
+
 /** The refusal of a new house "as" while one is unfinished; from another dimension no step here would resume it. */
 function unfinishedRefusal(noun: string, unfinished: UnfinishedHouse, dimension: string): string {
-  const away = unfinished.dimension !== undefined && !sameDimensionName(unfinished.dimension, dimension) ? bareDimension(unfinished.dimension) : null;
+  const away = awayIn(unfinished, dimension);
   const finish = away === null ? `: ${resumeStep(unfinished)} finishes it` : ` in ${away}: finish it there`;
   return `your ${noun} is unfinished${finish}, or abandon_house gives it up`;
+}
+
+/**
+ * The refusal while the unfinished house "as" is kept behind the house begun after it (`unfinished`, in the slot): that
+ * one is finished or given up first, which brings the kept note back.
+ */
+function keptRefusal(noun: string, unfinished: UnfinishedHouse, kept: PreviousNote, dimension: string): string {
+  const [away, keptAway] = [awayIn(unfinished, dimension), awayIn(kept, dimension)];
+  const first = away === null ? `: ${resumeStep(unfinished)} finishes that one` : ` in ${away}: finish that one there`;
+  const then = keptAway === null ? `${resumeStep(kept)} goes on with your ${noun}` : `go on with your ${noun} in ${keptAway}`;
+  return `your ${noun} is unfinished, kept behind the ${unfinished.kind} you began after it${first}, or abandon_house gives it up; then ${then}`;
 }
 
 /** The reason of {@link startFree}'s refusal, in the order a bot can act on; null when there is none. */
@@ -348,6 +365,8 @@ function freeRefusal(context: SkillContext, template: Template, unfinished: Unfi
   const stranger = memberRefusal(context, { moving: "a free house is for your village's newcomer", none: "a free house is built for a village's newcomer" });
   if (stranger !== null) return stranger;
   if (unfinished?.as === "free") return unfinishedRefusal("free house", unfinished, dimension);
+  const kept = keptBehind(unfinished, "free");
+  if (kept !== null) return keptRefusal("free house", unfinished!, kept, dimension);
   if (template.structure !== "house") return `a ${template.kind} is no house: build a free house from a house template`;
   return template.starter === true ? `a small home is your own shelter, no free house: build the free house with "template": ${houseIds(context, () => true)}` : null;
 }
@@ -362,6 +381,8 @@ function startRefusal(context: SkillContext, template: Template, unfinished: Unf
   const warehouse = context.villageMove!.warehouse!;
   const areas = context.areas ?? [];
   if (unfinished?.as === "warehouse") return unfinishedRefusal("village warehouse", unfinished, dimension);
+  const kept = keptBehind(unfinished, "warehouse");
+  if (kept !== null) return keptRefusal("village warehouse", unfinished!, kept, dimension);
   const own = areas.find((area) => area.plot?.kind === "warehouse" && sameOwner(area.owner, context.self ?? ""));
   if (own !== undefined) return `you hold a warehouse plot #${own.regionId} already: release_area #${own.regionId} if no warehouse stands there`;
   const known = warehouse.known();
