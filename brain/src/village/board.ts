@@ -6,11 +6,13 @@
 // The village's votes are its `votes` member (`vote-board.ts`): this board gives them its bots' peers and lapses them.
 import type { Activity } from "../activities.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { Place } from "../relations/partner-chest.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { askedNobody, clockLapsed, countOf, covered, endedUndone, givenTotal, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { askedNobody, clockLapsed, countOf, covered, despawned, endedUndone, givenTotal, lyingAtFeet, raiseCount, reachStep, stillToGive, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
+import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 import type { Column } from "./wall-line.ts";
 import type { Vote } from "./vote.ts";
@@ -61,27 +63,15 @@ export interface VillagePeer {
   greet?(newcomer: string): void;
   /** Whether this peer still asks `name` for work (spec collab-s2b-needs D3): a taken need of its ends once it does not. */
   stillPartner?(name: string): boolean;
+  /** One of this bot's own chests with room near a giver at `from`, wherever this bot itself is; null when it has none. */
+  chestFor?(from: Place): Promise<Position | null>;
   /** `storer` told this bot what it put in the warehouse (collaboration S3 D9). */
   storedBy?(storer: string, items: readonly ItemCount[]): void;
   /** A care of `carer`'s reached this bot's bag: told once a care (S3 D9). */
   caredFor?(carer: string, item: string): void;
 }
 
-/** What a poster's bag may still show for its needs: the needs, and their items. */
-export interface AwaitedReceipts {
-  readonly ids: ReadonlySet<string>;
-  readonly items: ReadonlySet<string>;
-}
-
-/** What of an ended need the taker saw the poster take and the poster's bag has not shown yet. */
-interface Unseen {
-  readonly id: string;
-  readonly poster: string;
-  readonly taker: string;
-  readonly item: string;
-  count: number;
-  readonly at: number;
-}
+export type { AwaitedReceipts };
 
 /** A member's position on the board: its block, and the dimension it is in when it says. */
 export type MemberPosition = Position & { dimension?: string };
@@ -101,8 +91,6 @@ export interface VillageBoardOptions {
 }
 
 const MINUTE_MS = 60_000;
-/** How long an ended need's items the taker saw taken may take to show in the poster's bag (a slow tick, a lagging server). */
-const UNSEEN_MS = MINUTE_MS;
 
 export class VillageBoard {
   private readonly peers = new Map<string, VillagePeer>();
@@ -113,7 +101,7 @@ export class VillageBoard {
   private readonly claims: WallClaims = new Map();
   /** The latest end of each poster's need per activity: when, and whether it counts as lately ended (`endedLately`). */
   private readonly ends = new Map<string, { at: number; lately: boolean }>();
-  private unseen: Unseen[] = [];
+  private readonly receipts = new ReceiptBook(this.needs, (id, item, count) => { this.givenNeed(id, "poster", item, count); });
   /** The bot that builds the village warehouse now (collaboration S3 D1: one a village), null with none. */
   private warehouseBuilder: string | null = null;
   /** The village's votes (`vote-board.ts`): open them, answer them, and read what a closed one keeps. */
@@ -157,6 +145,11 @@ export class VillageBoard {
   /** Whether the bot is on this board (in this process, joined). */
   isLocal(name: string): boolean {
     return this.peers.has(key(name));
+  }
+
+  /** The board's monotonic clock, which its bounds run on. */
+  time(): number {
+    return this.now();
   }
 
   /** The facts a bot tells about a move with `partner`, or null when it is not on the board or tells none. */
@@ -259,7 +252,7 @@ export class VillageBoard {
     for (const need of [...this.needs.values()]) {
       if (same(need.poster, name) || (need.taker !== null && same(need.taker, name))) this.endNeed(need.id, "lapsed", this.now(), name);
     }
-    this.unseen = this.unseen.filter((row) => !same(row.poster, name));
+    this.receipts.forget(name);
     this.releaseColumns(name);
     this.endWarehouseJob(name);
     this.peers.delete(key(name));
@@ -325,12 +318,18 @@ export class VillageBoard {
       this.offers.delete(offer.id);
       this.notify([offer.proposer, offer.partner], offer, "lapsed");
     }
-    for (const need of [...this.needs.values()]) {
+    for (let need of [...this.needs.values()]) {
+      const left = despawned(need, now);
+      if (left !== need) {
+        this.needs.set(need.id, left);
+        if (left.givenUp) { this.endNeed(need.id, "lapsed", now); continue; }
+        need = left;
+      }
       const gone = !this.isLocal(need.poster) || (need.taker !== null && !this.isLocal(need.taker));
       const dropped = need.taker !== null && this.peers.get(key(need.poster))?.stillPartner?.(need.taker) === false;
       if (gone || dropped || clockLapsed(need, now)) this.endNeed(need.id, "lapsed", now);
     }
-    this.unseen = this.unseen.filter((row) => now - row.at <= UNSEEN_MS);
+    this.receipts.expire(now);
   }
 
   /** The open need of that id, or null when there is none. */
@@ -339,61 +338,16 @@ export class VillageBoard {
     return this.needs.get(id) ?? null;
   }
 
-  /** The poster's taken needs with items still to reach its bag, and the ended ones whose items it has not seen yet. */
+  /** The poster's needs with items still to reach its bag (`ReceiptBook.awaitedBy`). */
   awaitedBy(poster: string): AwaitedReceipts {
     // No lapse here: the relations poll's `lapse` is the board's reader (spec D4), and `receive` lapses before it counts.
-    const ids = new Set<string>();
-    const items = new Set<string>();
-    for (const need of this.needs.values()) {
-      if (need.taker === null || !same(need.poster, poster)) continue;
-      for (const wanted of need.items) {
-        if (countOf(need.received, wanted.item) >= wanted.count) continue;
-        ids.add(need.id);
-        items.add(wanted.item);
-      }
-    }
-    for (const row of this.unseen) {
-      if (!same(row.poster, poster)) continue;
-      ids.add(row.id);
-      items.add(row.item);
-    }
-    return { ids, items };
+    return this.receipts.awaitedBy(poster);
   }
 
-  /**
-   * What of `gains`, new in the poster's bag, belongs to its needs, reported to each and returned (spec D5: no trade pays
-   * with it). Only the needs of `watched` count, those awaited at the poster's previous look (what came before is no
-   * delivery), and only those whose taker is in `near` (lower case): with the taker away, the poster got it some other way.
-   * While a trade has the taker owe the item too (`owed`), a need takes only what its errand hands over right then or reported.
-   */
+  /** What of `gains`, new in the poster's bag, belongs to its needs, reported to each and returned (`ReceiptBook.receive`). */
   receive(poster: string, gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>, owed?: (taker: string, item: string) => boolean): ItemCount[] {
     this.lapse();
-    const left = new Map<string, number>();
-    for (const { item, count } of gains) left.set(item, (left.get(item) ?? 0) + count);
-    const taken = new Map<string, number>();
-    const take = (item: string, upTo: number): number => {
-      const got = Math.max(0, Math.min(upTo, left.get(item) ?? 0));
-      if (got === 0) return 0;
-      left.set(item, left.get(item)! - got);
-      taken.set(item, (taken.get(item) ?? 0) + got);
-      return got;
-    };
-    for (const { id, items } of [...this.needs.values()].filter((need) => need.taker !== null && near.has(need.taker.toLowerCase()) && same(need.poster, poster) && watched.has(need.id))) {
-      for (const { item, count } of items) {
-        // Read again: the report before this one may have ended the need.
-        const need = this.needs.get(id);
-        if (need === undefined) break;
-        const had = countOf(need.received, item);
-        const most = need.handing !== item && owed?.(need.taker!, item) === true ? countOf(need.taken, item) : count;
-        const got = take(item, most - had);
-        if (got > 0) this.givenNeed(id, "poster", item, had + got);
-      }
-    }
-    for (const row of this.unseen) {
-      if (same(row.poster, poster) && near.has(row.taker.toLowerCase()) && watched.has(row.id)) row.count -= take(row.item, row.count);
-    }
-    this.unseen = this.unseen.filter((row) => row.count > 0);
-    return [...taken].map(([item, count]) => ({ item, count }));
+    return this.receipts.receive(poster, gains, watched, near, owed);
   }
 
   /** Posts a need of its poster. Refused when the poster already has an open need of the same activity. Not whispered yet: its clock has not started. */
@@ -468,6 +422,38 @@ export class VillageBoard {
     else this.needs.set(id, { ...need, to });
   }
 
+  /**
+   * Items of the taker lie at the poster's feet: `due` of `item` are given once they are picked up, which the poster's
+   * receipt reports. `at`: where a toss was just left; absent when only the count of what is due changed.
+   */
+  leftNeed(id: string, item: string, due: number, at?: Position): void {
+    const now = this.now();
+    this.lapse(now);
+    const need = this.needs.get(id);
+    if (need === undefined || need.taker === null) return;
+    const dueAtFeet = raiseCount(need, need.dueAtFeet ?? [], item, due);
+    this.needs.set(id, { ...need, dueAtFeet, ...(at !== undefined && { atFeetAt: at, atFeetSince: now }), startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
+  }
+
+  /** The taker put `count` of `item` in the poster's chest at `at`, which the poster is told of when the need ends. */
+  storedNeed(id: string, at: Position, item: string, count: number): void {
+    const need = this.needs.get(id);
+    if (need === undefined) return;
+    const items = need.chest?.items ?? [];
+    this.needs.set(id, { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } });
+  }
+
+  /** The taker's errand is over with items still lying at the poster's feet: nothing more comes from it. */
+  errandEnded(id: string): void {
+    const need = this.needs.get(id);
+    if (need !== undefined) this.needs.set(id, { ...need, givenUp: true });
+  }
+
+  /** The chest of its own `owner` names for a giver at `from`, or null (not on the board, or no chest with room there). */
+  async chestOf(owner: string, from: Place): Promise<Position | null> {
+    return await this.peers.get(key(owner))?.chestFor?.(from) ?? null;
+  }
+
   /** The taker's step: `carried` is how many of the needed items it carries or has given, `holding` whether it holds them now, `handing` the item it hands over now. */
   progressNeed(id: string, carried: number, holding: boolean, handing?: string): void {
     const now = this.now();
@@ -498,6 +484,11 @@ export class VillageBoard {
       this.endNeed(id, "delivered", now);
       return "done";
     }
+    if (reported.givenUp && lyingAtFeet(reported).length === 0) {
+      this.needs.set(id, reported);
+      this.endNeed(id, "lapsed", now);
+      return "open";
+    }
     const raised = countOf(side === "taker" ? reported.taken : reported.received, item) > countOf(side === "taker" ? need.taken : need.received, item);
     const isStep = raised && (side === "taker" || need.startedAt !== null);
     this.needs.set(id, isStep ? reachStep(reported, givenTotal(reported), reported.holding, now) : reported);
@@ -514,10 +505,7 @@ export class VillageBoard {
     this.needs.delete(id);
     // A need that asked nobody holds back no later offer.
     if (!askedNobody(need, why)) this.ends.set(endKey(need.poster, need.activity), { at, lately: endedUndone(need, why) });
-    for (const { item } of need.items) {
-      const count = countOf(need.taken, item) - countOf(need.received, item);
-      if (need.taker !== null && count > 0) this.unseen.push({ id, poster: need.poster, taker: need.taker, item, count, at });
-    }
+    this.receipts.ended(need, at);
     this.journalNeed("need_over", need, { why });
     const names = need.taker === null || same(need.taker, need.poster) ? [need.poster] : [need.poster, need.taker];
     for (const name of names) {
@@ -528,12 +516,12 @@ export class VillageBoard {
   /** Whether a member posts an open need: its care is not offered meanwhile (`memberNeedsFor`, care.ts). */
   postedBy(name: string): boolean { this.lapse(); return [...this.needs.values()].some((need) => same(need.poster, name)); }
 
-  /** How many open needs a member holds as taker. */
+  /** How many open needs a member holds as taker; one it has nothing left to hand over for is not held. */
   heldBy(name: string): number {
     this.lapse();
     let held = 0;
     for (const need of this.needs.values()) {
-      if (need.taker !== null && same(need.taker, name)) held += 1;
+      if (need.taker !== null && same(need.taker, name) && !need.givenUp && stillToGive(need).length > 0) held += 1;
     }
     return held;
   }

@@ -814,6 +814,30 @@ test("an errand that hands all over ends done without asking the model again", a
   assert.equal(theo.action.requests.length, 1);
 });
 
+// Village run PL1, 28 Dec: the iron left at Dirk's feet, the helper's objective closed, the need was booked failed.
+test("an errand said done after a give left at the asker's feet ends done, and the need waits for the asker's bag", async (t) => {
+  const { board, ended, theo } = await theoOnErrand(t, 4, (bot) => {
+    bot.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "spruce_log", dropped: 4 }], recipient: { collected: false, collectedCount: 0 } });
+    bot.action.reply({ step: { skill: "give_item", player: "Ayla", item: "spruce_log", count: 4 } }, { done: "left them by Ayla" });
+  });
+  await until(() => finished(theo).length === 1);
+  assert.deepEqual(finished(theo).map((end) => end.outcome), ["done"]);
+  assert.equal(theo.action.requests.length, 2, "no send-back asks for the logs again");
+  assert.deepEqual(ended, []);
+  board.receive("Ayla", [{ item: "spruce_log", count: 4 }], board.awaitedBy("Ayla").ids, new Set());
+  assert.deepEqual(ended, ["delivered"]);
+});
+
+test("an agent names its own chest near a giver to the board, however far from it the agent is", async (t) => {
+  const board = newBoard();
+  const theo = await resident(t, board, "Theo", ["Ayla", "Theo"], { door: DIRK_DOOR });
+  theo.runtime.containers = [{ x: 20, y: 64, z: 20, blockName: "chest", slotCount: 27, usedSlots: 0 }];
+  theo.runtime.snapshot = { ...theo.runtime.snapshot, position: { x: 900, y: 64, z: 900 } };
+  const from = { position: { x: 22, y: 64, z: 20 }, dimension: theo.runtime.snapshot.dimension };
+  assert.deepEqual(await board.chestOf("Theo", from), { x: 20, y: 64, z: 20 });
+  assert.equal(await board.chestOf("Theo", { ...from, position: { x: 200, y: 64, z: 20 } }), null, "not near the giver");
+});
+
 for (const [why, told] of [["cancelled", '"Ayla" stopped asking for it'], ["lapsed", 'the ask of "Ayla" is over: nothing new reached it in time, or one of you left']] as const) {
   test(`a ${why} need lets the running step finish, then ends the errand with why at its next turn`, async (t) => {
     let release = () => {};

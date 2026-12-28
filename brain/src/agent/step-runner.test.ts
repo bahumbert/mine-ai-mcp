@@ -25,6 +25,7 @@ import { GameFacts } from "./game-facts.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
 import { StepRunner } from "./step-runner.ts";
 import { stepRunnerFor, TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
+import { errandOf, give, LOG, MIN } from "../village/errand-fixtures.test.ts";
 import type { ExploreOutcome, SkillContext } from "../skills.ts";
 import { VillageBoard } from "../village/board.ts";
 import type { HelpHost } from "../village/help.ts";
@@ -1292,64 +1293,6 @@ test("ask_help through the step runner posts a need for an own goal, and is refu
 
 // A member's errand (collaboration S2b, spec D4 and D5): what Theo's steps report of Ayla's need, and its give to her.
 
-const MIN = 60_000;
-const LOG = "spruce_log";
-
-/** Theo's errand for Ayla's need of `count` spruce_log, taken, on a real board on a manual clock; Theo carries `carried` of them. */
-function errandOf(count: number, carried: number, trades?: TradeBoard) {
-  const clock = createFakeClock({ mode: "manual", startMs: 1_000_000 });
-  const runtime = new FakeRuntime();
-  runtime.walkOnNavigate = true;
-  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }], inventory: carried > 0 ? [{ name: LOG, count: carried }] : [] };
-  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
-  const ayla = { position: { x: 3, y: 64, z: 0, dimension: runtime.snapshot.dimension } };
-  board.join("Ayla", { position: () => ayla.position });
-  board.join("Theo", {});
-  const items = [{ item: LOG, count }];
-  board.postNeed({ id: "n1", poster: "Ayla", items, activity: "woodcutting", to: ["Theo"], bounds: { answerMs: 2 * MIN, startMs: 10 * MIN, quietMs: 15 * MIN } });
-  board.whispered("n1", ["Theo"]);
-  board.takeNeed("n1", "Theo");
-  const help: HelpHost = {
-    board, self: "Theo", facts: new GameFacts(runtime, () => undefined), bounds: { answerMs: 2 * MIN, startMs: 10 * MIN, quietMs: 15 * MIN },
-    members: () => ["Ayla"], bandOf: () => "neutral", tastesOf: () => undefined,
-  };
-  const relations = new AgentRelations({
-    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
-    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, ...(trades !== undefined && { board: trades }),
-  });
-  const tradeGives: [string, string, number][] = [];
-  // Without a trade board the gives are only heard; with one they count in the book, as in the game.
-  const counted = relations.gaveOutside.bind(relations);
-  relations.gaveOutside = (...give) => { if (give[2] > 0) tradeGives.push([give[0], give[1], give[2]]); if (trades !== undefined) counted(...give); };
-  const stop = new AbortController();
-  const { runner } = stepRunnerFor(runtime, testPersona({ username: "Theo" }), undefined, undefined, { help, relations, runSignal: () => stop.signal });
-  // With a trade board the step is one of its own goal, not of the errand.
-  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", ...(trades === undefined && { needErrand: { needId: "n1", poster: "Ayla", items } }) });
-  const send = async (step: Step, of: Work = work) => {
-    const snapshot = await runtime.status();
-    const run = await runner.runChosenStep(of, decision(step), snapshot);
-    await runner.recordStep(of, decision(step), run, snapshot);
-    return run.result;
-  };
-  /** An errand's work for Ayla's need, beside `work` where that one is of its own goal. */
-  const errand = () => newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Ayla", items } });
-  /** The next drop_item tosses `dropped` of the carried logs, of which the recipient picks up `took`. */
-  const toss = (dropped: number, took: number) => {
-    runtime.dropOutcomes.push({
-      status: "succeeded", error: null, dropped: [{ item: LOG, dropped }], recipient: { collected: took > 0, collectedCount: took },
-      effect: () => { runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.map((stack) => stack.name === LOG ? { ...stack, count: stack.count - dropped } : stack).filter((stack) => stack.count > 0) }; },
-    });
-  };
-  /** Runs `before` as each drop_item is submitted. */
-  const onGive = (before: () => Promise<void> | void) => {
-    const submit = runtime.submit.bind(runtime);
-    runtime.submit = async (tool, input) => { if (tool === "drop_item") await before(); return submit(tool, input); };
-  };
-  const need = () => board.needOf("n1");
-  return { clock, runtime, board, ayla, work, send, errand, toss, onGive, need, stop, tradeGives, runner, relations };
-}
-
-const give = (count: number, player = "Ayla", item = LOG): Step => ({ skill: "give_item", player, item, count });
 const LOOK: Step = { skill: "list_houses", family: "nobody" };
 
 test("an errand's give counts what the poster took, not what was tossed, pays no trade, and says what is still owed", async () => {
@@ -1358,7 +1301,8 @@ test("an errand's give counts what the poster took, not what was tossed, pays no
   const result = await e.send(give(40));
   assert.deepEqual(e.need()?.taken, [{ item: LOG, count: 30 }]);
   assert.deepEqual(e.tradeGives, []);
-  assert.match(result.status === "done" ? result.detail : "", /you still owe "Ayla" 34 spruce_log: give_item them too\.$/u);
+  // The 10 she did not take lie at her feet (the runtime's `collected` means all of the toss), so they are not owed again.
+  assert.match(result.status === "done" ? result.detail : "", /you still owe "Ayla" 24 spruce_log: give_item them too\.$/u);
 });
 
 test("an errand's hand-over of the very item an agreed trade has me give its poster runs: the need takes it, the trade is owed still", async () => {
@@ -1377,7 +1321,7 @@ test("an errand's hand-over of the very item an agreed trade has me give its pos
 
 test("a yes to her need and to a trade for the same item: the errand's give ends the need, the trade's own give its side, and both deals end", async () => {
   const trades = new TradeBoard();
-  const e = errandOf(4, 6, trades);
+  const e = errandOf(4, 6, { trades });
   await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
     id: "Theo-Ayla-1", partner: "Ayla", give: [{ item: LOG, count: 2 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
     createdAt: new Date().getTime(), agreedAt: new Date().getTime(), receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
@@ -1405,7 +1349,7 @@ test("a yes to her need and to a trade for the same item: the errand's give ends
 /** A bot whose agreed trade owes Ayla 27 logs, on a board where `show` sets what her record says she received. */
 async function owingAyla() {
   const trades = new TradeBoard();
-  const e = errandOf(4, 30, trades);
+  const e = errandOf(4, 30, { trades });
   await e.relations.book.update("Ayla", (record) => ({ ...record, trades: [{
     id: "Theo-Ayla-1", partner: "Ayla", give: [{ item: LOG, count: 27 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
     createdAt: new Date().getTime(), agreedAt: new Date().getTime(), receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
@@ -1503,6 +1447,7 @@ test("a poster who keeps walking counts nothing: the errand goes on with no word
   const e = errandOf(4, 4);
   const error = "[DROP_RECIPIENT_MOVING] Ayla kept walking; nothing was tossed.";
   e.runtime.dropOutcomes.push({ status: "failed", error, dropped: [{ item: LOG, dropped: 0 }] });
+  e.onGive(() => e.clock.advance(MIN)); // the drop takes the whole time the give is tried for, so it is not tried again
   const result = await e.send(give(4));
   assert.deepEqual(result, { status: "failed", detail: error, reason: "recipient_busy" });
   assert.deepEqual(e.need()?.taken, []);

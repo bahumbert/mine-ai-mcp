@@ -26,15 +26,16 @@ const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
 
 /**
  * My own chest with room nearest to a giver at `from`, within {@link TRADE_CHEST_REACH} of the giver and of me, the village
- * warehouse's chests left out; null when I have none. A failed read counts as none.
+ * warehouse's chests left out; null when I have none. A failed read counts as none. `whereverIAm`: the chest is for goods
+ * I will take later (an errand's), so it need not be near me, nor in my dimension.
  */
-export async function ownChestFor(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions" | "status">, self: string, from: Place): Promise<Position | null> {
-  const me = await runtime.status().catch(() => null);
-  if (me === null || me.dimension !== from.dimension) return null;
+export async function ownChestFor(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions" | "status">, self: string, from: Place, { whereverIAm = false }: { readonly whereverIAm?: boolean } = {}): Promise<Position | null> {
+  const me = whereverIAm ? null : await runtime.status().catch(() => null);
+  if (!whereverIAm && (me === null || me.dimension !== from.dimension)) return null;
   const known = await privateContainers(runtime, self, from.position, TRADE_CHEST_REACH, from.dimension);
   const away = (chest: Position, to: Position): number => Math.hypot(chest.x - to.x, chest.z - to.z);
   const [nearest] = known
-    .filter((chest) => hasRoom(chest) && away(chest, from.position) <= TRADE_CHEST_REACH && away(chest, me.position) <= TRADE_CHEST_REACH)
+    .filter((chest) => hasRoom(chest) && away(chest, from.position) <= TRADE_CHEST_REACH && (me === null || away(chest, me.position) <= TRADE_CHEST_REACH))
     .sort((a, b) => away(a, from.position) - away(b, from.position));
   return nearest === undefined ? null : { x: nearest.x, y: nearest.y, z: nearest.z };
 }
@@ -105,6 +106,12 @@ export interface DepositBounds {
   /** Aborted when the trade ends, which cuts the deposit. */
   readonly closed?: AbortSignal;
   readonly log?: (line: string) => void;
+  /** The deposit runs with the partner in view too, and is not cut when it comes into view (goods for a walking asker). */
+  readonly partnerInView?: true;
+  /** Only the runtime's own count is booked, never the bag's drop: a death empties the bag with nothing put in. */
+  readonly ownCountOnly?: true;
+  /** The deposit action's reason line; a trade's by default. */
+  readonly why?: string;
 }
 
 /**
@@ -155,9 +162,9 @@ export async function countUnanswered(context: SkillContext, partner: string, ch
  * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in (`wentIn`, or
  * `countUnanswered` for a count the server never confirmed) is credited; a rest leaves the give failed and due.
  */
-export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed, log }: DepositBounds): Promise<ChestResult | "in_view" | null> {
+export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed, log, partnerInView, ownCountOnly, why: reason = `Leave ${partner} my side of our trade in their chest.` }: DepositBounds): Promise<ChestResult | "in_view" | null> {
   const before = await context.runtime.status();
-  if ((findPlayer(before, partner)?.position ?? null) !== null) return "in_view";
+  if (partnerInView !== true && (findPlayer(before, partner)?.position ?? null) !== null) return "in_view";
   const at = await chest.find(before) ?? known;
   if (context.signal.aborted) return { status: "stopped" };
   // Read at each look: the trade may end at any await.
@@ -165,16 +172,17 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   if (over()) return { status: "failed", detail: "the trade is over: nothing given" };
   if (at === null) return null;
   const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
-  const outcome = await underPutGrant(context, partner, items, log, () => context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) }));
+  const outcome = await underPutGrant(context, partner, items, log, () => context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, reason, { signal, ...(partnerInView !== true && { interruptWhen: () => isInView(context.runtime, partner) }) }));
   // Counted even when the step was stopped after the deposit: the items are in their chest.
   let left: readonly ItemCount[];
+  const own = transfersOf(outcome) ?? (ownCountOnly ? [] : null);
   if (outcome.error?.includes(COUNT_UNCONFIRMED) === true) {
-    chest.unanswered.set({ at, items, counted: transfersOf(outcome), before: before.inventory, looks: 0 });
+    chest.unanswered.set({ at, items, counted: own, before: before.inventory, looks: 0 });
     const counted = await countUnanswered(context, partner, chest, credit);
     if ("status" in counted) return counted;
     left = counted;
   } else {
-    left = wentIn(items, transfersOf(outcome), before.inventory, (await context.runtime.status()).inventory);
+    left = wentIn(items, own, before.inventory, (await context.runtime.status()).inventory);
     tellLeft(chest, at, left, credit);
   }
   const whole = items.every(({ item, count }) => left.some((entry) => entry.item === item && entry.count === count));

@@ -3,7 +3,7 @@
 // pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
 import type { Activity } from "../activities.ts";
 import { describeItemList } from "../actions.ts";
-import type { ItemCount } from "../runtime-client.ts";
+import type { ItemCount, Position } from "../runtime-client.ts";
 
 /** Why a need ended. */
 export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled";
@@ -48,6 +48,27 @@ export interface Need extends NeedDraft {
   readonly heldSince: number | null;
   /** The item a hand-over of the taker's errand is giving right now (`errand.ts`); absent between gives. */
   readonly handing?: string;
+  /**
+   * Set when a toss of the taker was left lying at the poster's feet: per item, how much is given once that is picked up.
+   * `atFeetAt` is where it lies, `atFeetSince` when the last toss was left there.
+   */
+  readonly dueAtFeet?: readonly ItemCount[];
+  readonly atFeetAt?: Position;
+  readonly atFeetSince?: number;
+  /** The poster's own chest the taker put items in, when the poster was not there to take them, and what it put there. */
+  readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };
+  /** The taker's errand is over with items still lying: the need ends once they are picked up or gone. */
+  readonly givenUp?: true;
+}
+
+/** A dropped item lives 6000 ticks, 5 minutes at 20 tps. */
+const DESPAWN_MS = 5 * 60_000;
+
+/** The need without its claim on what lies at the poster's feet, once that is gone at `now`; else the need itself. */
+export function despawned(need: Need, now: number): Need {
+  if (need.atFeetSince === undefined || now - need.atFeetSince <= DESPAWN_MS) return need;
+  const { dueAtFeet: _due, atFeetAt: _at, atFeetSince: _since, ...rest } = need;
+  return rest;
 }
 
 /** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no
@@ -95,6 +116,27 @@ export function stillOwed(need: Need): ItemCount[] {
   return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) })).filter(({ count }) => count > 0);
 }
 
+/**
+ * How much of `item` the poster's bag may show for this need: `wanted` with the taker near (0 with it away), and at least
+ * what the taker left at the poster's feet. While a trade has the taker owe the item too (`owed`) and no hand-over of the
+ * errand runs, only what was reported or left.
+ */
+export function mostReceived(need: Need, item: string, wanted: number, owed?: (taker: string, item: string) => boolean): number {
+  const due = countOf(need.dueAtFeet ?? [], item);
+  if (wanted > 0 && need.handing !== item && owed?.(need.taker!, item) === true) return Math.max(countOf(need.taken, item), due);
+  return Math.max(wanted, due);
+}
+
+/** What the taker left at the poster's feet that neither side has reported given yet. */
+export function lyingAtFeet(need: Need): ItemCount[] {
+  return need.items.map(({ item }) => ({ item, count: countOf(need.dueAtFeet ?? [], item) - givenOf(need, item) })).filter(({ count }) => count > 0);
+}
+
+/** What of the need the taker has still to hand over: neither given nor left at the poster's feet. */
+export function stillToGive(need: Need): ItemCount[] {
+  return need.items.map(({ item, count }) => ({ item, count: count - Math.max(givenOf(need, item), countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
+}
+
 /** What came and what is still missing, to follow the items asked for; empty while nothing came. */
 export function progressText(need: Need): string {
   const came = cameSoFar(need);
@@ -103,7 +145,9 @@ export function progressText(need: Need): string {
 
 /** Why the taker's help scores, as its score event records it. */
 export function helpedText(need: Need): string {
-  return `fetched ${describeItemList(cameSoFar(need))} for you`;
+  const { chest } = need;
+  const stored = chest === undefined ? "" : `, and put ${describeItemList(chest.items)} of that in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z}`;
+  return `fetched ${describeItemList(cameSoFar(need))} for you${stored}`;
 }
 
 /** The list with `item` raised to `count` when that is higher than it was, never past the need's count for the item. */

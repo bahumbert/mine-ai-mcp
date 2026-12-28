@@ -18,6 +18,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { ownChestFor, type Place } from "../relations/partner-chest.ts";
 import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
@@ -280,6 +281,7 @@ export class VillageController implements VillagePeer {
   needEnded(need: Need, why: NeedEnd): void { this.needs.ended(need, why); }
 
   stillPartner(name: string): boolean { return this.needs.stillPartner(name); }
+  chestFor(from: Place): Promise<Position | null> { return ownChestFor(this.deps.runtime, this.deps.self, from, { whereverIAm: true }); }
   storedBy(storer: string, items: readonly ItemCount[]): void { this.gifts.stored(storer, items); }
   caredFor(carer: string, item: string): void { this.gifts.cared(carer, item); }
 

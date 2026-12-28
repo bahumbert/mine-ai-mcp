@@ -1,6 +1,6 @@
 // Giving an item to a player (give_item): walk up to them, then drop it at them, keeping what an agreed trade owes to someone else.
 import type { ActOutcome } from "../body.ts";
-import { handedOver, othersWhoTook, recipientSettled, recipientTook, tossSpot } from "../give-result.ts";
+import { handedOver, leftAtFeet, othersWhoTook, recipientSettled, recipientTook, tossSpot } from "../give-result.ts";
 import { carriedOf, owedSentence, spareFor } from "../relations/items.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -85,6 +85,7 @@ export async function giveTo(context: SkillContext, player: string, item: string
   const others = othersWhoTook(outcome.result);
   const left = others.length > 0 ? `tossed ${count} ${item} to ${player}, but ${others.join(" and ")} picked it up (${player} took ${taken ?? 0})` : `left ${count} ${item} at ${player}'s feet (not picked up yet)`;
   const step = stepOf("drop_item", outcome, unconfirmed ? left : `gave ${count} ${item} to ${player}`);
-  const given: SkillResult = step.status === "done" && unconfirmed ? { ...step, unconfirmed: true } : step;
+  const atFeet = unconfirmed ? leftAtFeet(outcome.result, item) : null;
+  const given: SkillResult = step.status === "done" && unconfirmed ? { ...step, unconfirmed: true, ...(atFeet !== null && { atFeet }) } : step;
   return { result: given, taken, settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result), others };
 }

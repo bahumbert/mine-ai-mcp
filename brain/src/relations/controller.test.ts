@@ -12,6 +12,7 @@ import { needReceipts } from "./controller-deps.ts";
 import { VillageBoard } from "../village/board.ts";
 import { errandStep } from "../village/errand.ts";
 import type { HelpHost } from "../village/help.ts";
+import type { SkillContext } from "../skills.ts";
 import { newWork } from "../agent/work.ts";
 import type { Handoff } from "./handoff.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
@@ -2750,7 +2751,8 @@ async function errandGave(village: VillageBoard, count: number, during: () => Pr
   const help = { board: village, self: "Theo" } as unknown as HelpHost;
   const work = newWork({ text: "mine for Ayla", requester: null, purpose: "mining", needErrand: { needId: "n1", poster: "Ayla", items: ingots(2) } });
   const step = { skill: "give_item", player: "Ayla", item: "iron_ingot", count } as const;
-  await errandStep({ help, options: { runtime }, relations: null }, work, step, async () => {
+  // A give that goes through reads nothing of the step's context.
+  await errandStep({ help, options: { runtime }, relations: null }, work, step, {} as SkillContext, async () => {
     await during();
     return { status: "done", detail: "gave", taken: count };
   });
