@@ -43,7 +43,7 @@ async function breakTargetInPlace(
   targeting.attemptedWork = true;
   if (await castTouchingSources(bot, request, targeting, target.position, signal)) return;
   signal?.throwIfAborted();
-  const water = await clearMiningWater(bot, target.position, request.placeInto, request.cast, signal);
+  const water = await clearMiningWater(bot, target.position, request.placeInto, request.cast, signal, request.placeableBlocks);
   signal?.throwIfAborted();
   if (refreshDependentStance(bot, targeting, target.position)) return;
   if (water !== null) {
