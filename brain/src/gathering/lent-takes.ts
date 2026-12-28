@@ -1,7 +1,8 @@
 // What a take from a lent chest leaves for its lender (spec 2026-12-23-collab-s2a-chests D7, D8): the count on the loan and
 // the report of the chest, both on the chest board.
 import { grantRow, grantSql, seenChest, seenChestSql } from "../bot-data-sql.ts";
-import { opOf, type ChestBoard, type ChestLoan } from "../relations/chest-board.ts";
+import { leftToTake, opOf, type ChestBoard, type ChestLoan } from "../relations/chest-board.ts";
+import { DEFAULT_STACK, stackSizeOf } from "../relations/item-ids.ts";
 import { heldOf } from "../relations/left-goods.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { Position } from "../runtime-client.ts";
@@ -42,8 +43,9 @@ export interface LentUse {
  * something or opened the chest. No report after an unconfirmed count or a closed window, nor for a row that cannot be
  * read, nor to a player, who has no record to write (D10). A chest seen holding less than the yes named, or gone, is
  * lowered on the loan ({@link ChestBoard.found}). A taking is dated with that row, so the report counts it; with none, now.
+ * `shut`: a put leave's chest can take nothing more, being gone or with no room ({@link ChestBoard.noRoom}).
  */
-export async function useLentChest<Use extends LentUse>(context: SkillContext, loan: ChestLoan, use: () => Promise<Use>): Promise<Use> {
+export async function useLentChest<Use extends LentUse>(context: SkillContext, loan: ChestLoan, use: () => Promise<Use>): Promise<Use & { readonly shut?: boolean }> {
   const { chestBoard: board, self, runtime } = context;
   if (board === undefined || self === undefined) return use();
   const used = { board, self, loan };
@@ -57,18 +59,25 @@ export async function useLentChest<Use extends LentUse>(context: SkillContext, l
       // Before the count and the chest's lowering.
       await keepSpentOff(runtime, used, before, done?.moved ?? []);
     }
-    await countUse(context, used, done);
-    return done;
+    return { ...done, shut: await countUse(context, used, done) };
   } finally {
     release();
   }
 }
 
-/** The count and the chest's lowering of a use that ended. */
-async function countUse(context: SkillContext, used: UsedLoan, { chest, moved, error, counted = null }: LentUse): Promise<void> {
+/** The count and the chest's lowering of a use that ended; whether a put leave's chest can take nothing more. */
+async function countUse(context: SkillContext, used: UsedLoan, { chest, moved, error, counted = null }: LentUse): Promise<boolean> {
   const opened = error === null || (OPENED_CODES.test(error) && !UNSEEN_CODES.test(error));
-  if (moved.length > 0 || opened) await countLoanMove(context, used, { chest, moved, error, counted, opened });
-  if (error?.includes(GONE_CODE) === true) used.board.found(used.loan, chest, null);
+  const full = (moved.length > 0 || opened) && await countLoanMove(context, used, { chest, moved, error, counted, opened });
+  const gone = error?.includes(GONE_CODE) === true;
+  if (gone) used.board.found(used.loan, chest, null);
+  else if (full) used.board.noRoom(used.loan, chest);
+  return gone || full;
+}
+
+/** Whether a chest seen so takes more of any of `items`: a slot is free, or a stack of one of them is short of the game's stack size. */
+function takesMore({ slotCount, contents }: NonNullable<ReturnType<typeof seenChest>>, items: readonly ItemCount[]): boolean {
+  return contents.length < slotCount || contents.some((stack) => items.some(({ item }) => item === stack.item) && stack.count < (stackSizeOf(stack.item) ?? DEFAULT_STACK));
 }
 
 /** The loan a use drew on, on the board it stands on, with the bot that holds it. */
@@ -85,8 +94,11 @@ interface LoanMove extends LentUse {
   readonly opened: boolean;
 }
 
-/** The count, the left record, the chest's lowering and the report of a use that moved something or opened its chest. */
-async function countLoanMove(context: SkillContext, { board, self, loan }: UsedLoan, { chest, moved, error, counted, opened }: LoanMove): Promise<void> {
+/**
+ * The count, the left record, the chest's lowering and the report of a use that moved something or opened its chest; whether
+ * a put leave's chest was seen with no room for any of what is still to put.
+ */
+async function countLoanMove(context: SkillContext, { board, self, loan }: UsedLoan, { chest, moved, error, counted, opened }: LoanMove): Promise<boolean> {
   const { runtime } = context;
   const position = { x: chest.x, y: chest.y, z: chest.z };
   const guessed = error !== null && UNSEEN_CODES.test(error);
@@ -102,6 +114,7 @@ async function countLoanMove(context: SkillContext, { board, self, loan }: UsedL
   if (put) board.left.put(loan.ask, chest, kept, at, seen?.contents);
   if (kept.length > 0) context.journal?.({ kind: "chest_left", owner: loan.ask.owner, items: kept, back: !put });
   if (seen !== null && loan.ask.player !== true) board.report(loan.ask.owner, { by: self, position, ...seen });
+  return put && opened && seen !== null && !takesMore(seen, leftToTake(loan));
 }
 
 /** What the grant rows of the loan's op allow of each item now; empty when they cannot be read. */
