@@ -45,16 +45,20 @@ export async function putInLent(context: SkillContext, step: Extract<Step, { ski
 
 /**
  * Goes to the chest at `at` and deposits there what `wanted` still gives on arrival: the bag is read between the two, so
- * what the walk spent (blocks to bridge or pillar with) is not counted as put. `gone`: what the deposit moved.
+ * what the walk spent (blocks to bridge or pillar with) is not counted as put. `gone`: what the deposit moved; `whole`: all
+ * it was sent with left the bag, however it ended (a window the server closed after).
  */
-async function reachAndPut(context: SkillContext, ledger: Ledger, at: Position, wanted: () => readonly ItemCount[], why: string): Promise<{ outcome: ActOutcome; gone: readonly ItemCount[] }> {
+async function reachAndPut(context: SkillContext, ledger: Ledger, at: Position, wanted: () => readonly ItemCount[], why: string): Promise<{ outcome: ActOutcome; gone: readonly ItemCount[]; whole: boolean }> {
   context.heading?.({ x: at.x, z: at.z });
   try {
     const reached = await context.body.act("use_container", { operation: "inspect", x: at.x, y: at.y, z: at.z }, why, { signal: context.signal });
     ledger.inventory = (await context.runtime.status()).inventory;
     const items = wanted();
-    if (context.signal.aborted || reached.status !== "succeeded" || items.length === 0) return { outcome: reached, gone: [] };
-    return { outcome: await deposit(context, at, items, why), gone: await countGone(context, ledger) };
+    if (context.signal.aborted || reached.status !== "succeeded" || items.length === 0) return { outcome: reached, gone: [], whole: false };
+    const outcome = await deposit(context, at, items, why);
+    const gone = await countGone(context, ledger);
+    const whole = items.every(({ item, count }) => gone.some((left) => left.item === item && left.count >= count));
+    return { outcome, gone, whole };
   } finally {
     context.heading?.(null);
   }
@@ -138,7 +142,7 @@ async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows
       continue;
     }
     if (!player) lent.stops += 1;
-    const { outcome, gone } = await reachAndPut(context, ledger, place, wanted, why);
+    const { outcome, gone, whole } = await reachAndPut(context, ledger, place, wanted, why);
     for (const { item, count } of gone) allows.set(item, (allows.get(item) ?? 0) - count);
     await recordLoanUse(context, loan, place, gone, outcome.error, transfersOf(outcome));
     if (gone.length > 0) into.push(`put ${listItems(new Map(gone.map(({ item, count }) => [item, count])))} in ${chest}`);
@@ -146,7 +150,7 @@ async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows
     if (outcome.status === "succeeded") continue;
     noteFailure(ledger, outcome, "use_container");
     if (ledger.interrupted) break;
-    refused.push(`could not put into ${chest}: ${ledger.lastError}`);
+    refused.push(whole ? `${chest}: ${ledger.lastError}` : `could not put into ${chest}: ${ledger.lastError}`);
   }
   return "went on";
 }
