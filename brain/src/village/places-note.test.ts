@@ -4,7 +4,7 @@ import { plotBox } from "../../../src/world/plots.ts";
 import { memoryNote, recall } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
 import type { HouseTold } from "./card.ts";
-import { endWarehouse, freeTold, mergeFree, mergeWarehouse, warehouseNoteOf,warehouseNoteOfRow, warehouseTold, type FreeHouses, type WarehouseNote } from "./places-note.ts";
+import { endWarehouse, freeTold, mergeFree, mergeWarehouse, takesPlaceOf,warehouseNoteOf,warehouseNoteOfRow, warehouseTold, type FreeHouses, type WarehouseNote } from "./places-note.ts";
 import { plotRow } from "./village-fixtures.test.ts";
 
 const DOOR: Position = { x: 21, y: 64, z: 0 };
@@ -31,6 +31,27 @@ test("village_places: a warehouse keeps when its plot was first reserved through
   const recalled = recall([memoryNote({ kind: "village_places", warehouse: built }).context], { places: 1, lately: 1, farms: 1, times: 1 }).villagePlaces!;
   assert.equal(recalled.begun, 1_000);
   assert.equal(mergeWarehouse(recalled, noteOf("Dirk", "relayed")).begun, 1_000);
+});
+
+// The bounds of the one rule that two builders' words read in either order (rows.test.ts) do not reach.
+for (const { when, incoming, current, taken } of [
+  { when: "a builder's other door, relayed over relayed, reserved later", incoming: { ...noteOf("Dirk", "relayed", OTHER_DOOR), begun: 2 }, current: { ...noteOf("Dirk", "relayed"), begun: 1 }, taken: true },
+  { when: "a builder's other door, relayed over relayed, reserved at the same time", incoming: { ...noteOf("Dirk", "relayed", OTHER_DOOR), begun: 1 }, current: { ...noteOf("Dirk", "relayed"), begun: 1 }, taken: false },
+  { when: "a builder's other door, relayed over its own word, reserved later", incoming: { ...noteOf("Dirk", "relayed", OTHER_DOOR), begun: 2 }, current: { ...noteOf("Dirk", "told"), begun: 1 }, taken: false },
+  { when: "a builder's other door, its own word, reserved earlier", incoming: { ...noteOf("Dirk", "told", OTHER_DOOR), begun: 1 }, current: { ...noteOf("Dirk", "told"), begun: 2 }, taken: true },
+  { when: "another dimension, relayed over told", incoming: { ...noteOf("Ayla", "relayed", OTHER_DOOR), dimension: "overworld" }, current: { ...noteOf("Dirk", "told"), dimension: "the_nether" }, taken: false },
+  { when: "another dimension, told over told", incoming: { ...noteOf("Ayla", "told", OTHER_DOOR), dimension: "overworld" }, current: { ...noteOf("Dirk", "told"), dimension: "the_nether" }, taken: true },
+  { when: "two ready ones with no time to tell them apart", incoming: noteOf("Ayla", "told", OTHER_DOOR), current: noteOf("Dirk", "told"), taken: false },
+]) {
+  test(`village_places: ${when}: ${taken ? "taken over the one noted" : "the one noted stays"}`, () => {
+    assert.equal(takesPlaceOf(incoming, current), taken);
+  });
+}
+
+test("village_places: one warehouse told again keeps when it was reserved, whichever of the two words has it", () => {
+  const timed = (source: WarehouseNote["source"]): WarehouseNote => ({ ...noteOf("Dirk", source), begun: 1_000 });
+  assert.equal(mergeWarehouse(timed("relayed"), noteOf("Dirk", "told")).begun, 1_000, "the builder's word has none");
+  assert.equal(mergeWarehouse(noteOf("Dirk", "built"), timed("relayed")).begun, 1_000, "the builder's word noted has none");
 });
 
 test("village_places: a row with no card gives the warehouse's door from its centre", () => {

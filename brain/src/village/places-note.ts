@@ -170,7 +170,7 @@ export function takesPlaceOf(incoming: WarehouseNote, current: WarehouseNote): b
   const [begun, since] = [incoming.begun ?? 0, current.begun ?? 0];
   if (sameOwner(incoming.builder, current.builder)) return overRelayed && (incoming.source !== "relayed" || begun > since);
   if ((incoming.ready === true) !== (current.ready === true)) return incoming.ready === true;
-  return begun !== since && (incoming.ready === true ? begun < since : begun > since);
+  return incoming.ready === true ? begun < since : begun > since;
 }
 
 /**

@@ -312,6 +312,22 @@ test("a finished build marks only a warehouse of its own ready: another's noted 
 });
 
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */
+test("a plot reserved again keeps when it was first reserved, and once ready its state and stock", () => {
+  const { world, ayla } = pair();
+  const door = { x: 0, y: 64, z: -17 };
+  const told = { builder: "Ayla", door, facing: "south" as const, ...plotBox("warehouse", door), ready: false, stock: [] };
+  ayla.controller.warehouse.reserved(told);
+  const first = world.wall;
+  assert.equal(noted(ayla)?.begun, first);
+  world.wall += 60_000;
+  ayla.controller.warehouse.reserved(told);
+  assert.equal(noted(ayla)?.begun, first, "a resume does not restart it");
+  const stock = [{ item: "oak_planks", count: 3 }];
+  ayla.memory.villagePlaces = { ...noted(ayla)!, ready: true, stock, stockAt: 5 };
+  ayla.controller.warehouse.reserved(told);
+  assert.deepEqual([noted(ayla)?.ready, noted(ayla)?.stock, noted(ayla)?.stockAt], [true, stock, 5], "stopped at its sign and resumed");
+});
+
 async function releasedThenBuildable(world: World, ayla: Villager, door: Position): Promise<void> {
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");
   assert.equal(ayla.memory.villagePlaces, null, "the note is cleared");
