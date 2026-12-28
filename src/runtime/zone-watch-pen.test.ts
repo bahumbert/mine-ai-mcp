@@ -28,7 +28,7 @@ async function readSigns(zone: Zone): Promise<void> {
 }
 
 const scene = (t: TestContext, cows = [...PENNED, FREE]) =>
-  zoneScene(t, { cells: Z5.cells, feet: new Vec3(Z5.feet.x + 0.5, Z5.feet.y, Z5.feet.z + 0.5), entities: cows });
+  zoneScene(t, { cells: Z5.cells, feet: Z5.feet.offset(0.5, 0, 0.5), entities: cows });
 
 test("village run Z5: the pen is stored beside the free house and stays so, and its fence is not dug", async (t) => {
   const zone = await scene(t);

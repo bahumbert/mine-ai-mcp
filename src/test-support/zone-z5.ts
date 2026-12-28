@@ -3,6 +3,7 @@
  * Ayla's homes, Ayla's two farms and pen, and the free house Ayla built for a newcomer beside that pen. The sign of
  * that house is read as a claim of "newcomer", whose 9 x 9 square shares column 249 with the pen's plot.
  */
+import { Vec3 } from "vec3";
 import { claim, farmAt, p, ringAt, type Point } from "./zone-fixtures.js";
 
 /** A claim as the sign watch reads a small house: the 9 x 9 square on its door, the sign where the run saw it. */
@@ -27,5 +28,5 @@ export const Z5 = {
   /** The fence the run's hunt dug. */
   DUG_FENCE: p(261, 64, 404),
   cells: { ...RING, ...farmAt(FARM_EAST), ...farmAt(FARM_NORTH) },
-  feet: p(245, 64, 390),
+  feet: new Vec3(245, 64, 390),
 };
