@@ -80,18 +80,20 @@ export function oldHouseToEmpty(memory: AgentMemory, self: string, dimension: st
  * The old house's facts for its need: whether land is left, and what the old chests (`readOldChests`) held when last
  * opened, summed. Read from its store, never the world; a failed read names no things.
  */
-async function oldHomeFacts(source: OpportunitySource, dimension: string): Promise<Pick<CaringFacts, "oldLandLeft" | "oldThings">> {
-  const old = oldLand(source.memory.areas, source.self, dimension, source.memory.home, source.village?.haulNote?.()?.oldDoor ?? null);
-  if (old.length === 0) return {};
+async function oldHomeFacts(source: OpportunitySource, dimension: string): Promise<Pick<CaringFacts, "oldLandLeft" | "oldThings" | "claimedHome">> {
+  const home = source.memory.home;
+  const old = oldLand(source.memory.areas, source.self, dimension, home, source.village?.haulNote?.()?.oldDoor ?? null);
+  if (home === null || old.length === 0) return {};
+  const claimedHome = templateOfHouse(home.house) === undefined;
   try {
     const things = new Map<string, number>();
     for (const chest of await readOldChests(source.runtime, old, source.memory.areas, source.self, dimension)) {
       for (const { item, count } of chest.items ?? []) things.set(item, (things.get(item) ?? 0) + count);
     }
-    return { oldLandLeft: true, oldThings: [...things].map(([item, count]) => ({ item, count })) };
+    return { oldLandLeft: true, claimedHome, oldThings: [...things].map(([item, count]) => ({ item, count })) };
   } catch (error) {
     source.log(`could not read the chests of your old house: ${String(error)}`);
-    return { oldLandLeft: true };
+    return { oldLandLeft: true, claimedHome };
   }
 }
 

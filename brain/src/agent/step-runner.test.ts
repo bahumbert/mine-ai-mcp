@@ -23,7 +23,7 @@ import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
-import { StepRunner } from "./step-runner.ts";
+import { recordOf, StepRunner } from "./step-runner.ts";
 import { stepRunnerFor, TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
 import { errandOf, give, LOG, MIN } from "../village/errand-fixtures.test.ts";
 import type { ExploreOutcome, SkillContext } from "../skills.ts";
@@ -34,7 +34,7 @@ import { AgentRelations } from "../relations/agent-relations.ts";
 import { BodyDown } from "../body-down.ts";
 import { BodyStopped } from "../runtime-stopped.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { newWork, SET_ASIDE, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 const WALL = { kind: "step", thought: "", step: { skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" } } as const;
 const TESTER = { username: "Tester", position: { x: 6.46, y: 69, z: -13.49 } };
@@ -56,6 +56,12 @@ async function sendRefusedWall(players: FakeRuntime["snapshot"]["players"], send
   }
   return { work, earlier: failedSteps.earlier(await runtime.status()) };
 }
+
+test("a stopped step's record keeps what the step had already done, after the set-aside words", () => {
+  const record = (result: StepRun["result"]) => recordOf("move_things", { result, stalled: null, died: null } as StepRun).detail;
+  assert.equal(record({ status: "stopped" }), SET_ASIDE);
+  assert.equal(record({ status: "stopped", gaveUp: "released 1 plot" }), `${SET_ASIDE}; released 1 plot`);
+});
 
 test("a build refused only for a player in its cell stays out of the failed-step memory; the objective keeps its records", async () => {
   const { work, earlier } = await sendRefusedWall([TESTER], 3);

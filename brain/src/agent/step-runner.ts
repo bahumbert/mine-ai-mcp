@@ -105,7 +105,7 @@ export function recordOf(label: string, run: StepRun): StepRecord {
     : stalled !== null && (result.status !== "done" || result.partly === true)
       ? { step: label, outcome: "failed", detail: stalled }
       : result.status === "stopped"
-        ? { step: label, outcome: "interrupted", detail: SET_ASIDE }
+        ? { step: label, outcome: "interrupted", detail: result.gaveUp === undefined ? SET_ASIDE : `${SET_ASIDE}; ${result.gaveUp}` }
         : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
           ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
   return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };
