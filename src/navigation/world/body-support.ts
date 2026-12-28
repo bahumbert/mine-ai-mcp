@@ -37,10 +37,12 @@ function fallHurts(world: Pick<WorldView, "blockAt">, position: Position3, floor
 /**
  * Whether every cell that carries a body at `position` (the first level under its feet, within a harmless fall, where
  * any does) is one `isOwn` names, and the fall with all of them gone would hurt it. False when anything else carries it.
- * With no such cell over a drop it is true: a route that stands a body there lays its own block first.
+ * With no cell that carries it, a route lays its own block first: over a drop (true) when nothing lies below the lower of
+ * `position` and `feetY` (where the body stands now), else a pillar raised from that ground (false).
  */
 export function standsOverDropOnlyOn(
   world: Pick<WorldView, "blockAt">, position: Position3, isOwn: (cell: BlockPosition) => boolean, maximumDrop: number,
+  feetY = position.y,
 ): boolean {
   const columns = [...footprintColumns(position)];
   const top = Math.ceil(position.y) - 1;
@@ -49,7 +51,7 @@ export function standsOverDropOnlyOn(
     if (carrying.length === 0) continue;
     return carrying.every(({ x, z }) => isOwn({ x, y, z })) && fallHurts(world, position, y - 1, maximumDrop);
   }
-  return fallHurts(world, position, top, maximumDrop);
+  return fallHurts(world, position, Math.min(top, Math.ceil(feetY) - 1), maximumDrop);
 }
 
 /**

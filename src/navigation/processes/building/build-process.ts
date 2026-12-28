@@ -393,7 +393,8 @@ export class BuildTargeting {
   #cutsTheWayBack(world: Parameters<typeof standsOverDropOnlyOn>[0], cell: BuildCell, standing: Position3): boolean {
     const takingDown = this.request.takingDown;
     if (!takingDown?.cells.has(keyOf(cell.position))) return false;
-    return standsOverDropOnlyOn(world, standing, (at) => takingDown.placed.has(keyOf(at)), this.movements.maximumDrop);
+    const own = (at: BlockPosition) => takingDown.placed.has(keyOf(at));
+    return standsOverDropOnlyOn(world, standing, own, this.movements.maximumDrop, this.bot.entity.position.y);
   }
 
   #movements: MovementPolicy | undefined;

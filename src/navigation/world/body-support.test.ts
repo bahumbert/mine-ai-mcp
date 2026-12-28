@@ -79,6 +79,10 @@ test("a body is on its own blocks over a drop when only they, or nothing yet, ca
     ["its own block with ground within a harmless fall", false, over, [[[0, 60, 0], SOLID]]],
     ["no block yet, a drop below: a route would lay one there", true, { x: 1.5, y: 63, z: 0.5 }, []],
     ["no block yet, ground just below", false, { x: 1.5, y: 63, z: 0.5 }, [[[1, 61, 0], SOLID]]],
+    ["another block as deep as a harmless fall", false, { x: 1.5, y: 63, z: 0.5 }, [[[1, 59, 0], SOLID]]],
+    ["another block one deeper", true, { x: 1.5, y: 63, z: 0.5 }, [[[1, 58, 0], SOLID]]],
   ];
   for (const [name, expected, position, extra] of rows) assert.equal(standsOverDropOnlyOn(shaft(extra), position, own, 3), expected, name);
+  // A route raises its pillar from the level the body stands on now: ground there makes a high stance no drop.
+  assert.equal(standsOverDropOnlyOn(shaft([[[1, 50, 0], SOLID]]), { x: 1.5, y: 63, z: 0.5 }, own, 3, 51), false);
 });

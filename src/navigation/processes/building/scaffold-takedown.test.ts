@@ -7,7 +7,7 @@ import { fallingDig, walkToStance, type RecordedDig } from "../../../test-suppor
 import { structureWorld } from "../../../test-support/structure-world.js";
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 import { packKey } from "../../index.js";
-import { build, BuildProgress, type BuildRequest } from "./build-process.js";
+import { build, BuildProgress, BuildTargeting, type BuildRequest } from "./build-process.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 
 /** Route-placed dirt at `scaffold`, world stone at `ground`, the bot at `feet`; the floor's top is y 64. */
@@ -67,6 +67,15 @@ test("on its own bridge over a drop the take-down digs from ground only, and lea
     assert.deepEqual(result.scaffold.left.map((at) => `${at.x},${at.y},${at.z}`).sort(), names(row.bridge.filter((x) => !row.dug.includes(x))), row.name);
     if (row.name.startsWith("no other stance")) await assertClearKeepsTheSupport(laid, 5);
   }
+});
+
+test("a scaffold block high over flat ground is worked from the pillar a route will raise", () => {
+  const high = new Vec3(0, 74, 0);
+  const laid = scene(new Vec3(2, 64, 0), [high]);
+  const takingDown = { cells: new Set([packKey(0, 74, 0)]), placed: laid.progress.scaffold };
+  const targeting = new BuildTargeting(laid.world.bot, { ...laid.request, cells: cells([[0, 74, 0]], DIG_CLEAR_BLOCK), takingDown }, "scaffold");
+  targeting.refresh();
+  assert.equal(targeting.canWorkFrom(targeting.targets()[0]!, { x: 1.5, y: 73, z: 0.5 }), true);
 });
 
 test("a cell of the structure still to be cleared is dug from the bridge, the scaffold under it stays", async () => {

@@ -43,3 +43,7 @@ goal:
     - kind: blocksAt
       block: air
       positions: [[1, -36, 0], [2, -36, 0]]
+    # Out of reach from the ledge (4.78 from the eye): still standing only if nothing was dug from the bridge.
+    - kind: blockAt
+      block: dirt
+      pos: [5, -36, 0]
