@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { besideHouseSpots, chestSpots, freeBedPairs, takesLastBedPair, type Position } from "./blueprint.ts";
+import { plotBox } from "../../../src/world/plots.ts";
+import { besideHouseSpots, chestSpots, DIG_ROLE, FACING_VECTOR, FACINGS, freeBedPairs, takesLastBedPair, type Facing, type Position } from "./blueprint.ts";
+import { aisleSpots } from "./chest-aisle.ts";
 import type { Plot } from "../land/plots.ts";
-import { housesOf, TEMPLATES, classicTemplate } from "./templates.ts";
+import { planTemplate } from "./plan.ts";
+import { housesOf, TEMPLATES, classicTemplate, type Template } from "./templates.ts";
 import { STYLES } from "./styles.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 
@@ -177,4 +180,95 @@ test("no cell takes a bed pair when the room has a bed, or when the room is empt
   assert.deepEqual(every(bed), [], "a bed in the room");
   // The empty room has six free cells and many pairs: no one cell is in every pair.
   assert.deepEqual(every(openArea()), [], "the empty room");
+});
+
+/** Every house the bots can build: homes, starters and warehouse designs; a wall has no door. */
+const HOUSE_FILES = [...TEMPLATES.values()].filter((template) => template.structure === "house");
+
+/** How far round the door the built house's world is read; wider than any plot, so the walk starts outside it. */
+const YARD = 14;
+
+/** What a walk passes through at a built house, beside the door itself: air, a floor torch, the claim sign. */
+const WALKED_THROUGH = new Set(["air", "torch", "oak_sign"]);
+
+/** The world once `template` is built at the door: its blocks and sign, grass under the yard, air elsewhere. */
+function builtArea(template: Template, facing: Facing): BlockArea & { readonly blocks: Map<string, string> } {
+  const plan = planTemplate(template, { door: DOOR, facing });
+  const cells = new Map<string, string>();
+  for (let x = -YARD; x <= YARD; x += 1) {
+    for (let z = -YARD; z <= YARD; z += 1) {
+      cells.set(areaKey(x, DOOR.y - 1, z), "grass_block");
+      for (let y = DOOR.y; y <= DOOR.y + 2; y += 1) cells.set(areaKey(x, y, z), "air");
+    }
+  }
+  for (const cell of plan.cells) if (cell.role !== DIG_ROLE) cells.set(key(cell), cell.block);
+  if (plan.sign !== null) cells.set(key(plan.sign.position), "oak_sign");
+  const solid = [...new Set(cells.values())].filter((block) => !WALKED_THROUGH.has(block));
+  return { blocks: cells, kinds: Object.fromEntries(solid.map((block) => [block, { tool: null, solid: true, harvest: null }])) };
+}
+
+/** Whether a walk at the door's height, from well outside the front, ends on the door; a chest is walked round, never over. */
+function walkReachesDoor(area: BlockArea, facing: Facing): boolean {
+  const [outX, outZ] = FACING_VECTOR[facing];
+  const walked = (spot: Position) => [spot, { ...spot, y: spot.y + 1 }].every((cell) => WALKED_THROUGH.has(area.blocks.get(key(cell)) ?? ""));
+  const next = [at(outX * YARD, outZ * YARD)];
+  const seen = new Set(next.map(key));
+  for (let spot = next.pop(); spot !== undefined; spot = next.pop()) {
+    for (const side of [at(spot.x + 1, spot.z), at(spot.x - 1, spot.z), at(spot.x, spot.z + 1), at(spot.x, spot.z - 1)]) {
+      if (key(side) === key(DOOR)) return true;
+      if (seen.has(key(side)) || !walked(side)) continue;
+      seen.add(key(side));
+      next.push(side);
+    }
+  }
+  return false;
+}
+
+/** The spots beside the built house, on a plot wide enough for every template's ring. */
+function yardSpots(template: Template, facing: Facing, taken: readonly Position[], area: BlockArea): Position[] {
+  const kind = template.warehouse === true ? "warehouse" : "home";
+  return besideHouseSpots(template.blueprint, DOOR, facing, { regionId: 1, kind, centre: DOOR, landId: 1, ...plotBox(kind, DOOR) }, taken, area);
+}
+
+/**
+ * Chests put down one at a time as a store places them, inside first and then beside the house, until no spot is left;
+ * the first that shuts the way to the door, or undefined.
+ */
+function chestThatShutsTheDoor(template: Template, facing: Facing): Position | undefined {
+  // `area.blocks` is the world a store reads before each chest: each chest put down is written into it.
+  const area = builtArea(template, facing);
+  assert.ok(walkReachesDoor(area, facing), `${template.id} ${facing}: the door is reached before any chest`);
+  const inside = template.warehouse === true ? aisleSpots : chestSpots;
+  const taken: Position[] = [];
+  const places = [
+    () => inside(template.blueprint, DOOR, facing, taken, area),
+    () => yardSpots(template, facing, taken, area),
+  ];
+  for (const spotsNow of places) {
+    for (let spot = spotsNow()[0]; spot !== undefined; spot = spotsNow()[0]) {
+      taken.push(spot);
+      area.blocks.set(key(spot), "chest");
+      if (!walkReachesDoor(area, facing)) return spot;
+    }
+  }
+  assert.ok(taken.length > 0, `${template.id} ${facing}: some chest has a place`);
+  return undefined;
+}
+
+test("in every house, chests placed one at a time until no spot is left never shut the way to its door", () => {
+  const shut = HOUSE_FILES.flatMap((template) => FACINGS.flatMap((facing) => {
+    const spot = chestThatShutsTheDoor(template, facing);
+    return spot === undefined ? [] : [`${template.id} ${facing}: ${spot.x},${spot.z}`];
+  }));
+  assert.deepEqual(shut, []);
+});
+
+test("no beside-house spot lies in the lane before the door, however far out the ring is", () => {
+  const inLane = HOUSE_FILES.flatMap((template) => FACINGS.flatMap((facing) => {
+    const [outX, outZ] = FACING_VECTOR[facing];
+    return yardSpots(template, facing, [], builtArea(template, facing))
+      .filter((spot) => spot.x * outX + spot.z * outZ > 0 && Math.abs(spot.x * outZ - spot.z * outX) <= 1)
+      .map((spot) => `${template.id} ${facing}: ${spot.x},${spot.z}`);
+  }));
+  assert.deepEqual(inLane, []);
 });
