@@ -98,9 +98,12 @@ export class NeedPart {
     this.deps.paid?.(need.taker, cameSoFar(need).map(({ item }) => item));
   }
 
-  /** A journal line of a need of this bot: a deposit nobody counted, known only after the need ended, is told to it here. */
-  journalled({ event, by, spot, items }: NeedJournalEvent): void {
-    if (event === "need_uncounted") this.tellUncounted(by!, spot!, items!);
+  /**
+   * A journal line of a need of this bot: a deposit nobody counted, known only after the need ended, is told to it here
+   * (one known before is told at the end, {@link ended}).
+   */
+  journalled({ event, id, by, spot, items }: NeedJournalEvent): void {
+    if (event === "need_uncounted" && this.endings.has(id)) this.tellUncounted(by!, spot!, items!);
   }
 
   private tellUncounted(taker: string, at: Position, items: readonly ItemCount[]): void {

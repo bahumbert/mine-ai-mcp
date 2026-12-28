@@ -278,7 +278,7 @@ for (const { uncounted, late, undone } of [
   { uncounted: 4, late: false, undone: false }, { uncounted: 2, late: false, undone: true },
   { uncounted: 4, late: true, undone: false }, { uncounted: 2, late: true, undone: true },
 ]) {
-  test(`${uncounted} of 4 in a deposit nobody counted, known ${late ? "after" : "before"} the need ends: the asker is told where they may lie, ${undone ? "and the next offer is held back for the rest" : "and no offer is held back"}`, () => {
+  test(`${uncounted} of 4 in a deposit nobody counted, known ${late ? "after" : "before"} the need ends: its journal line is written, the asker is told once where they may lie, ${undone ? "and the next offer is held back for the rest" : "and no offer is held back"}`, () => {
     const world = new World(["Ayla", "Dirk"]);
     const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
     villager(world, "Dirk", { door: DIRK_DOOR });
@@ -291,6 +291,7 @@ for (const { uncounted, late, undone } of [
     if (late) world.board.endNeed("need-1", "cancelled");
     world.board.unsureNeed(asked, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", uncounted);
     if (!late) world.board.endNeed("need-1", "failed");
+    assert.deepEqual(ayla.needs.filter((line) => line.event === "need_uncounted").map((line) => [line.by, line.items]), [["Dirk", [{ item: "spruce_log", count: uncounted }]]]);
     assert.deepEqual(ayla.told, [`"Dirk" may have put ${uncounted} spruce_log in your chest at 2 64 2: that deposit was not counted, so nobody has seen whether they are there.`]);
     assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), undone);
   });

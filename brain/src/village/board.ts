@@ -456,11 +456,11 @@ export class VillageBoard {
     this.counted(stored, givenTotal(stored) > givenTotal(need), this.now());
   }
 
-  /** A deposit of the taker nobody counted: not given, and not asked of it again (`stillToGive`). `asked` as for {@link leftNeed}. */
+  /** A deposit of the taker nobody counted: journalled, not given, and not asked of it again (`stillToGive`). `asked` as for {@link leftNeed}. */
   unsureNeed(asked: Need, at: Spot, item: string, count: number): void {
+    this.journalGoods("need_uncounted", asked, item, count, at);
     const need = this.needs.get(asked.id);
     if (need !== undefined) return void this.needs.set(need.id, withUnsure(need, at, item, count));
-    this.journalGoods("need_uncounted", asked, item, count, at); // the need ended meanwhile: the poster reads it from this line
     if (maybeStored(withUnsure(asked, at, item, count))) this.ends.delete(endKey(asked.poster, asked.activity));
   }
 
