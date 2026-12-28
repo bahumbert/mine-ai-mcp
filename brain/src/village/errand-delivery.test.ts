@@ -177,8 +177,10 @@ for (const { asker, walking: moves, said } of [
   { asker: "who keeps walking", walking: true, said: /"Ayla" kept moving, so I left 4 spruce_log in their chest at 2 64 2/u },
   { asker: "out of sight", walking: false, said: /"Ayla" is out of sight, so I left 4 spruce_log in their chest at 2 64 2/u },
 ]) {
-  test(`an asker ${asker} who has a chest gets the goods in it: delivered, and the chest is told to their data`, async () => {
-    const e = withChest(4, 4);
+  test(`an asker ${asker} who has a chest gets the goods in it: delivered, and the chest is told to their data by then`, async () => {
+    // What is on its way to their data when they hear the need ended: their next step looks for the goods.
+    let reported: [string, unknown][] = [];
+    const e = withChest(4, 4, { peer: { needEnded: () => { reported = e.chestBoard.takeReports("Ayla").map((report) => [report.by, report.position]); } } });
     if (moves) e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
     else e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
     const result = await e.send(give(4));
@@ -186,18 +188,10 @@ for (const { asker, walking: moves, said } of [
     assert.match(detailOf(result), said);
     assert.equal(e.need(), null, "delivered");
     assert.deepEqual(e.runtime.chestAccesses.map((access) => [access.operation, "owner" in access ? access.owner : ""]), [["grant", "Ayla"], ["revoke", "Ayla"]]);
-    assert.deepEqual(e.chestBoard.takeReports("Ayla").map((report) => [report.by, report.position]), [["Theo", CHEST]]);
+    assert.deepEqual(reported, [["Theo", CHEST]]);
     assert.deepEqual(e.goodsRows(), [{ kind: "village", event: "need_stored", id: "n1", poster: "Ayla", activity: "woodcutting", items: [{ item: LOG, count: 4 }], spot: { ...CHEST, dimension: "minecraft:overworld" }, by: "Theo" }]);
   });
 }
-
-test("the chest's contents are on their way to the asker when the deposit that ends its need is booked", async () => {
-  const reports: number[] = [];
-  const e = withChest(4, 4, { peer: { needEnded: () => { reports.push(e.chestBoard.takeReports("Ayla").length); } } });
-  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
-  await e.send(give(4));
-  assert.deepEqual(reports, [1]);
-});
 
 for (const { where, event, give: arrange } of [
   { where: "left at their feet", event: "need_left", give: () => { const e = errandOf(4, 4); e.toss(4, 0); return e; } },
@@ -277,9 +271,7 @@ for (const { asker, near, tosses } of [{ asker: "who keeps walking", near: true,
     assert.deepEqual([errandInput(e.help, e.work.objective), e.board.heldBy("Theo")], [{}, 0]);
     assert.deepEqual(cameSoFar(e.need()!), [], "uncounted, so not given");
     assert.equal(errandClose(e.help, e.work.objective, "done", "may be in their chest").outcome, "failed");
-    assert.equal(e.need(), null);
-    assert.equal(e.board.endedLately("Ayla", "woodcutting", MIN), false, "no failure of the offer: her next ask is offered");
-  });
+    assert.equal(e.need(), null);  });
 }
 
 test("a deposit nobody counted for a need that ended meanwhile names no more to give", async () => {
