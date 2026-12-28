@@ -2,10 +2,12 @@
 // next, and the same step again.
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { columnKey } from "../village/wall-line.ts";
+import { columnKey, innerRuns } from "../village/wall-line.ts";
+import { type LeftColumn, leftColumns, oldIdOf, type OldKept } from "../village/wall-old.ts";
 import { rereadUnits } from "../village/wall-read.ts";
 import type { WallFacts } from "../village/wall-runs.ts";
 import type { WallSite } from "../village/wall-site.ts";
+import type { GapWhy } from "../village/wall-survey.ts";
 import type { PartJob } from "./wall-job.ts";
 
 /** Why nothing was sent to a part; `elsewhere`: the same step would be refused again, so the answer names another. */
@@ -18,6 +20,28 @@ export const PICK_ANOTHER = "pick another stretch or gate, or do something else"
 export const couldNotRead = (id: string): string => `could not read ${id}: go closer to it, then send wall again`;
 
 export const failed = (detail: string): SkillResult => ({ status: "failed", detail });
+
+/** What an answer says of a gap, by the survey's reason; `occupied` names its block too. */
+export const GAP_WORDS: Readonly<Record<GapWhy, string>> = {
+  taken: "in another's claim", steep: "too steep", roofed: "under a roof", house: "part of a house", water: "under deep water", lava: "holding lava", occupied: "occupied",
+};
+
+/** The most ids or columns an answer lists: a village line has dozens of them. */
+export const SHOWN_IDS = 8;
+
+const leftWords = (left: LeftColumn): string => `${columnKey(left)} (${left.why === "under" ? `under ${left.block}` : GAP_WORDS[left.why]})`;
+
+/**
+ * Where the bot's old wall stays standing on purpose, and why: of the run `id` names, or of every run; undefined when no
+ * column is left. `site`: with the note as it is now.
+ */
+export function staysClause(site: WallSite, kept: OldKept, id?: string): string | undefined {
+  const runs = innerRuns(site.land, site.line).filter((run) => id === undefined || oldIdOf(run) === id);
+  const left = leftColumns(site, kept, runs);
+  if (left.length === 0) return undefined;
+  const more = left.length - SHOWN_IDS;
+  return `your old wall stays at ${left.slice(0, SHOWN_IDS).map(leftWords).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
 
 /** The gates and stretches not read standing, by the note's runs (the old inner runs are no part of the line). */
 const openRuns = (facts: WallFacts): Set<string> => new Set(facts.runs.filter((run) => run.state !== "old" && run.state !== "standing").map((run) => run.id));

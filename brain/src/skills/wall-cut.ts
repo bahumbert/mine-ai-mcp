@@ -6,7 +6,7 @@ import type { SkillResult } from "../skills.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { holdsNoted } from "../village/wall-noted.ts";
 import { boxOfUnit, rereadColumns, rereadUnits } from "../village/wall-read.ts";
-import { closedClause, couldNotRead, elsewhere, failed, PICK_ANOTHER, type Refused, refusedPart, sameStep, thenNext } from "./wall-answer.ts";
+import { closedClause, couldNotRead, elsewhere, failed, PICK_ANOTHER, type Refused, refusedPart, sameStep, staysClause, thenNext } from "./wall-answer.ts";
 import { build, type BuildSaid, type PartJob, send, walkToPart } from "./wall-job.ts";
 
 /** True when the read saw every one of the cells: the call answered and none is in an unloaded chunk. */
@@ -145,7 +145,10 @@ async function takeDownAnswer(job: PartJob, { holding, said }: Cut, after: Block
   const { part } = job;
   if (!sawAll(after, holding)) return failed(couldNotRead(part.id));
   const standing = holding.filter((cell) => holdsNoted(cell.block, after.blocks.get(areaKey(cell.x, cell.y, cell.z)))).length;
-  if (standing === 0) return { status: "done", detail: await thenNext(job, `took down the old wall ${part.id}: ${holding.length} blocks dug${await oldLeft(job)}`) };
+  if (standing === 0) {
+    const stays = staysClause({ ...job.site, built: job.built() }, job.memo.old, part.id);
+    return { status: "done", detail: await thenNext(job, `took down the old wall ${part.id}: ${holding.length} blocks dug${stays === undefined ? "" : `; ${stays}`}${await oldLeft(job)}`) };
+  }
   const why = said.reasons.length > 0 ? ` (${said.reasons.join(", ")})` : "";
   const short = `could not take down all of ${part.id}: ${standing} of ${holding.length} blocks still stand${why}`;
   return failed(said.repeats ? await elsewhere(job, `${short}; ${PICK_ANOTHER}`) : `${short}; ${sameStep(job)}`);

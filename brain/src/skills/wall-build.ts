@@ -9,7 +9,7 @@ import { columnKey, shapeOf } from "../village/wall-line.ts";
 import { holdsNoted } from "../village/wall-noted.ts";
 import { boxOfUnit, lightForms } from "../village/wall-read.ts";
 import { type GapWhy, level, surveyGate, surveyStretch } from "../village/wall-survey.ts";
-import { closedClause, couldNotRead, elsewhere, failed, PICK_ANOTHER, type Refused, refusedPart, sameStep, thenNext } from "./wall-answer.ts";
+import { closedClause, couldNotRead, elsewhere, failed, GAP_WORDS, PICK_ANOTHER, type Refused, refusedPart, sameStep, thenNext } from "./wall-answer.ts";
 import { buildCut, takeDown } from "./wall-cut.ts";
 import { build, type BuildSaid, type PartJob, send, walkToPart } from "./wall-job.ts";
 
@@ -30,11 +30,6 @@ interface PartNow {
 
 const UNREAD_COLUMN: ColumnNow = { unread: true, fill: [], clear: [] };
 const STANDING_COLUMN: ColumnNow = { unread: false, fill: [], clear: [] };
-
-/** What the answer says of a gap, by the survey's reason; `occupied` names its block too. */
-const GAP_WORDS: Readonly<Record<GapWhy, string>> = {
-  taken: "in another's claim", steep: "too steep", roofed: "under a roof", house: "part of a house", water: "under deep water", lava: "holding lava", occupied: "occupied",
-};
 
 const stands = (column: ColumnNow): boolean => !column.unread && column.gap === undefined && column.fill.length === 0 && column.clear.length === 0;
 
