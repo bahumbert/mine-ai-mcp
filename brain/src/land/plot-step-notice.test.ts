@@ -153,7 +153,8 @@ test("a \"beside\" that names nothing on the land is told the names that exist, 
     assert.equal(reasonOf(farm(place)), "beside-unknown", JSON.stringify(place));
   }
   const first = plotStepNotice(stepSchema.parse({ skill: "farm", beside: "this plot" }), turn({ plots: [], farms: undefined }))?.message;
-  assert.equal(first, `"this plot" names nothing on your land, which has: home. From here, a bare {"skill":"farm","crop":"<item to plant>"}, with no "beside" and no "side", asks for a new farm. ${NEW_PLACE}`);
+  // No farm kept and no farm plot: the first farm's words, the step finds the place itself (plan 2026-12-27-fix-building-places Task 5).
+  assert.equal(first, `"this plot" names nothing on your land, which has: home. You have no farm yet: send {"skill":"farm","crop":"<item to plant>"} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`);
 });
 
 test("with four farms kept, a \"beside\" that names nothing is told no fifth is made instead of how a new one is asked", () => {

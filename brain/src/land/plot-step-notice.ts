@@ -71,6 +71,9 @@ function bareStep(land: Land): { readonly does: string; readonly plot: Plot | un
   return { does: "asks for a new farm", plot: undefined };
 }
 
+/** No farm kept and no farm plot of the bot's own: its first farm, which the step finds the place of itself (plan 2026-12-27-fix-building-places Task 5). */
+const noFarmYet = (land: Land): boolean => (land.input.farms ?? []).length === 0 && land.plots.every((plot) => plot.kind !== "farm");
+
 /** A `beside` that names no plot of the land and no farm. */
 function besideUnknown(step: FarmStep, land: Land): SendBack | null {
   const { beside } = step;
@@ -84,11 +87,13 @@ function besideUnknown(step: FarmStep, land: Land): SendBack | null {
   // The farm step refuses this itself, with its own words.
   if (landOutOfReach(land.plots, land.input.snapshot, FARM_WORKS) !== null) return null;
   const has = land.plots.map((plot) => plotEntry(plot, land)).join(", ");
-  const bare = bareStep(land);
   const sent = JSON.stringify({ skill: "farm", crop: step.crop ?? "<item to plant>" });
+  const key = `beside-unknown ${landKey(land.plots)}`;
+  if (noFarmYet(land)) return new SendBack(`"${beside}" names nothing on your land, which has: ${has}. You have no farm yet: send ${sent} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`, "beside-unknown-no-farm", key);
+  const bare = bareStep(land);
   const fresh = isFull(land) ? `You keep ${KNOWN_FARMS}, the most: ${noFifth}` : 'For a new farm, send "beside" and "side" of a place of the room line';
   const other = land.plots.some((plot) => plot.kind === "farm" && plot !== bare.plot) ? '; another farm is tended by its name as "beside"' : "";
-  return new SendBack(`"${beside}" names nothing on your land, which has: ${has}. From here, a bare ${sent}, with no "beside" and no "side", ${bare.does}. ${fresh}${other}`, "beside-unknown", `beside-unknown ${landKey(land.plots)}`);
+  return new SendBack(`"${beside}" names nothing on your land, which has: ${has}. From here, a bare ${sent}, with no "beside" and no "side", ${bare.does}. ${fresh}${other}`, "beside-unknown", key);
 }
 
 /** Whether `step` tends no farm and takes up no plot: it asks for a new one. */

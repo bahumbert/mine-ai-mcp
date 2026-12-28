@@ -297,18 +297,19 @@ function spotsOf(
   wish: PlotWish,
   order: SpotOrder,
   work: readonly PlaceWork[],
-  short: boolean,
+  style: { readonly short: boolean; readonly unknownEnd?: string },
 ): { readonly spots: readonly Position[] } | { readonly refused: string } {
   const wanted = wishedPlaces(places, land, wish);
   const withLine = (head: string) => ({ refused: withRoomLine(head, kind, land, work) });
   if ("unknownName" in wanted) {
-    return withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
+    const told = withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
+    return style.unknownEnd === undefined ? told : { refused: `${told.refused}; ${style.unknownEnd}` };
   }
   if (wanted.length > 0) return { spots: order(wanted, wish.beside === undefined && wish.side !== undefined) };
   if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of your ${wish.beside}`);
   if (wish.side !== undefined) return withLine(`no room for a ${kind} on the ${wish.side} side of your land`);
   if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside your ${wish.beside}`);
-  return { refused: short ? `no room for a ${kind} touching your land` : `no room for a ${kind} touching your land: ${NO_ROOM_STEP[kind]}` };
+  return { refused: style.short ? `no room for a ${kind} touching your land` : `no room for a ${kind} touching your land: ${NO_ROOM_STEP[kind]}` };
 }
 
 /**
@@ -342,7 +343,9 @@ async function judgedPlaces(
  * of the first spot it passed (none when it says `groundUnjudged`, and then no room line either; `byOthers`: another's
  * area or claim kept it off, which the hold keeps). A farm with no place left for the ground's sake is told so
  * ({@link noFarmGround}). `short`: the no-room refusal names no step (a caller whose text ends a success). `noRoom`:
- * the last words of a refusal for a land with no place at all, from what is in the way (not with `short`).
+ * the last words of a refusal for a land with no place at all, from what is in the way (not with `short`). `unknownEnd`:
+ * the words ending the refusal of a name the land has not, when the land holds no farm plot (a first farm: the step
+ * finds the place itself), only while the room line names a place; the ground's text alone when no place is left.
  */
 export async function findPlot(
   context: SkillContext,
@@ -351,6 +354,7 @@ export async function findPlot(
   choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string; readonly groundUnjudged?: true; readonly byOthers?: true }>,
   short = false,
   noRoom?: (inTheWay: RoomBlockers) => string,
+  unknownEnd?: string,
 ): Promise<{ readonly centre: Position; readonly land: readonly Plot[] } | { readonly refused: string }> {
   const status = await context.runtime.status();
   const self = context.self ?? "";
@@ -386,7 +390,9 @@ export async function findPlot(
     const unnoted = land.find((plot) => plot.kind === "farm" && !noted.some((farm) => sameCentre(farm.centre, plot.centre)));
     if (unnoted !== undefined) offered.push(unnoted.centre);
   }
-  const wished = spotsOf(kind, places, land, read, judged.order, judged.work(), short);
+  // The ending sends the bot to a place the room line names: with no room line there is none, so no ending.
+  const firstFarmEnd = land.some((plot) => plot.kind === "farm") || roomLine(kind, land, judged.work()) === null ? undefined : unknownEnd;
+  const wished = spotsOf(kind, places, land, read, judged.order, judged.work(), { short, unknownEnd: firstFarmEnd });
   // Others' areas over spots beside the land took places before any ground was judged.
   const inTheWay = roomBlockers(kind, land, here, status.position, self);
   const taken = inTheWay.areas.length > 0;

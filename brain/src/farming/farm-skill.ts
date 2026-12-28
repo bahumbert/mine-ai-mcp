@@ -188,7 +188,7 @@ async function placeFarm(context: SkillContext, snapshot: BotSnapshot, crop: str
   // A new farm starts at the smallest size unless the step gives one (spec D2; growing it is a later step).
   const size = asked ?? FARM_SIZES[0];
   const claims = claimsToKeepOff(context, ignoreClaims);
-  const found = await findPlot(context, "farm", wish, (spots, land) => chooseSpot(context, spots, size, snapshot.dimension, land, claims), short, (inTheWay) => noRoomWhy(context.self, inTheWay, claims));
+  const found = await findPlot(context, "farm", wish, (spots, land) => chooseSpot(context, spots, size, snapshot.dimension, land, claims), short, (inTheWay) => noRoomWhy(context.self, inTheWay, claims), (context.farms ?? []).length === 0 ? `or send ${JSON.stringify({ skill: "farm", crop })} alone, with no "beside" and no "side": the step finds the place itself` : undefined);
   if (context.signal.aborted) return { status: "stopped" };
   if ("refused" in found) return { status: "failed", detail: found.refused };
   // An own farm plot chosen here has no note (`findPlot` offers it first): its farm is taken up, never made over.
