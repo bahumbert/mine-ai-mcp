@@ -3,6 +3,7 @@
 // shared land"); when the rule refuses that plot because another row is in its way, the claim's box is kept instead.
 // Nothing here releases a row of a house that still stands: only the row of the same door, when its claim changes.
 import { boxClearOf, contactBox, insideColumns, isBoxOf, meetsPlot, plotBox, plotGap, plotsTouch, sameOwner, standsBeside, type PlotBox } from "../../../src/world/plots.ts";
+import { isLevelingMargin } from "../../../src/world/leveling-margin.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { byRegionId, homeLand, ownPlots, plotOf, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
@@ -237,8 +238,9 @@ export function landRows(areas: readonly ProtectedArea[], self: string, dimensio
 }
 
 async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWritten> {
-  // A claim box is cut clear of the bot's own rows: another's row over them locks it out (review 2026-12-28 B1).
-  const own = writer.areas.filter((area) => area.holder === undefined && sameOwner(area.owner, writer.self) && sameDimension(area, writer.dimension));
+  // A claim box is cut clear of the bot's own ground: another's row over it locks it out (review 2026-12-28 B1). A
+  // leveling margin is no ground: it cuts no member's box and refuses no house.
+  const own = writer.areas.filter((area) => area.holder === undefined && sameOwner(area.owner, writer.self) && !isLevelingMargin(area) && sameDimension(area, writer.dimension));
   const box = boxClearOf(house, house.door, own);
   const held = writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && isDoorRow(area, house.door));
   if (held.length > 0 && held.every((area) => holdsHouse(area, house, box))) return "kept";
@@ -248,7 +250,7 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
   }
   const home = plotBox("home", house.door);
   const ask = { kind: "home" as const, owner: house.owner, self: writer.self };
-  const clash = writer.areas.some((area) => area.seen !== true && !isBoxOf(area, writer.self) && !standsBeside(area, ask)
+  const clash = writer.areas.some((area) => area.seen !== true && !isLevelingMargin(area) && !isBoxOf(area, writer.self) && !standsBeside(area, ask)
     && sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
   if (!clash) return await writePlot(writer, house);
   if (box !== null) return await writeBox(writer, { ...house, min: box.min, max: box.max });

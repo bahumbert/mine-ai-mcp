@@ -72,6 +72,7 @@ export function ruleRow(area: ProtectedArea, dimension: string): LandRow {
     regionId: area.regionId,
     dimension: bareDimension(area.dimension ?? dimension),
     owner: area.owner,
+    label: area.label,
     min: area.min,
     max: area.max,
     ...(area.plot !== undefined && { plot: area.plot }),

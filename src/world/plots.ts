@@ -1,8 +1,10 @@
 /**
  * The plot rule (ADR-035): the plot sizes, the box of a plot, the gaps and shared sides between plots, and the store's
- * decision for a new plot. Pure, imports only types: the store and the brain's fake both run `decidePlot`, so a
+ * decision for a new plot. Pure, imports only pure modules: the store and the brain's fake both run `decidePlot`, so a
  * refusal cannot differ between them.
  */
+import { isLevelingMargin } from "./leveling-margin.js";
+
 /** Every plot kind: the one list the protect_region input, the answers' schemas and the store's row enum are made from. The SQL CHECK in `bot-data.sql` repeats it by hand: keep the two in step (a migration widens the CHECK). */
 export const PLOT_KINDS = ["home", "farm", "pen", "warehouse"] as const;
 export type PlotKind = (typeof PLOT_KINDS)[number];
@@ -48,6 +50,8 @@ export interface LandRow {
   readonly village?: boolean;
   /** A seen row (collaboration S2, D7): the zone pass saw it, so it counts no land. Absent or false: an ordinary row. */
   readonly seen?: boolean;
+  /** The row's label: what tells a leveling margin, which blocks no plot and counts no land (`isLevelingMargin`). */
+  readonly label?: string;
 }
 
 export interface PlotAsk {
@@ -209,17 +213,18 @@ export function isBoxOf(row: Pick<LandRow, "plot" | "owner">, name: string): boo
 }
 
 /**
- * Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows.
- * `toldTo`: the bot storing a plot the village told it, a fact about another member's land, which its own non-plot rows do
- * not block either (they stay, with their digging protection): else two members hold different land (village run H5).
+ * Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows,
+ * nor any leveling margin (no ground: it refuses no house). `toldTo`: the bot storing a plot the village told it, a fact
+ * about another member's land, which its own non-plot rows do not block either (they stay, with their digging
+ * protection): else two members hold different land (village run H5).
  */
-export function blocksPlot(row: Pick<LandRow, "plot" | "owner">, owner: string, toldTo?: string): boolean {
-  return !isBoxOf(row, owner) && (toldTo === undefined || !isBoxOf(row, toldTo));
+export function blocksPlot(row: Pick<LandRow, "plot" | "owner" | "label">, owner: string, toldTo?: string): boolean {
+  return !isLevelingMargin(row) && !isBoxOf(row, owner) && (toldTo === undefined || !isBoxOf(row, toldTo));
 }
 
-/** The land count of the ordinary rows: distinct COALESCE(landId, regionId). A seen row counts no land. */
+/** The land count of the ordinary rows: distinct COALESCE(landId, regionId). A seen row or a leveling margin counts no land. */
 export function landCount(rows: readonly LandRow[]): number {
-  return new Set(rows.filter((row) => row.seen !== true).map((row) => row.landId ?? row.regionId)).size;
+  return new Set(rows.filter((row) => row.seen !== true && !isLevelingMargin(row)).map((row) => row.landId ?? row.regionId)).size;
 }
 
 function isSameCentre(left: PlotCentre, right: PlotCentre): boolean {

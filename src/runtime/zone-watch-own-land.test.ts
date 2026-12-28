@@ -100,6 +100,37 @@ test("a claim's box stored over the bot's own ground before is dropped by the ne
   assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -9 seen village"]);
 });
 
+/** A leveling margin of the bot's own, left behind by a killed job, clear of its home plot (to x 10). */
+async function leftMargin(z: Zone, minX: number, maxX: number): Promise<void> {
+  await z.store.protect({ dimension: DIMENSION, min: p(minX, 56, -12), max: p(maxX, 70, 12), owner: BOT, label: "leveling 9x9", reason: "margin", createdBy: BOT });
+}
+
+test("a leveling margin over a neighbour's door neither cuts their house's box nor drops it", async (t) => {
+  const z = await ownLand(t, BESIDE_HOME, p(8, 63, 0), false);
+  await leftMargin(z, 13, 30);
+  const rows = [HOME_ROW, "TestBot box 13 -12", "Ayla box 11 -9 seen village"];
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), rows);
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), rows, "a second pass adds and drops nothing");
+});
+
+test("a neighbour's stored box is not dropped for a leveling margin over it", async (t) => {
+  const z = await ownLand(t, BESIDE_HOME, p(8, 63, 0), false);
+  await z.zones.passNow();
+  await leftMargin(z, 13, 30);
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -9 seen village", "TestBot box 13 -12"]);
+});
+
+test("a leveling margin takes no ground of a neighbour's home plot: it is stored whole, not as the claim's box", async (t) => {
+  const claim = openHouse(p(30, 64, 0), 31);
+  const z = await ownLand(t, claim, p(8, 63, 0), false);
+  await leftMargin(z, 34, 44);
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), [HOME_ROW, "TestBot box 34 -12", "Ayla home 30 0 seen"]);
+});
+
 test("a member's told home plot written over the bot's own built box leaves the box open and keeps the rest", async (t) => {
   const own = p(10, 63, 0);
   const theirs = p(15, 63, 0);

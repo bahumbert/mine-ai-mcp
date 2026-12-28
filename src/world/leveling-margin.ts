@@ -4,9 +4,9 @@
 export const LEVELING_LABEL = "leveling ";
 
 /**
- * Whether a row is a leveling job's margin: the bot's own row, and no house, land or light counts it (whose it is, the
- * caller knows).
+ * Whether a row is a leveling job's margin: its bot's own row, and no house, land or light counts it (whose it is, the
+ * caller knows). A row read with no label is none.
  */
-export function isLevelingMargin(row: { readonly label: string }): boolean {
-  return row.label.startsWith(LEVELING_LABEL);
+export function isLevelingMargin(row: { readonly label?: string | undefined }): boolean {
+  return row.label?.startsWith(LEVELING_LABEL) === true;
 }

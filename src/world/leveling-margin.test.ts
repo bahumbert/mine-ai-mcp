@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { ProtectedRegionStore, type PlotRegionRequest, type RegionRequest } from "../bot-data/protected-regions.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
+import { MAX_LANDS } from "./plots.js";
 import { protectedRegionAt, regionChangeRefusal, routeRefusingRegion, setProtectedRegionsProvider } from "./protected-regions.js";
 
 /** Dirk's leveling margin, x -4..12, as `level_area` stores it: its own box, no plot, no land. */
@@ -46,6 +47,17 @@ test("a neighbour's row written anew while a leveling runs keeps its ground insi
   assert.equal(first.kind === "created" && (await store.unprotect(first.region.regionId)).kind, "removed");
   await store.protectPlot(aylaHome);
   assert.deepEqual(refusing(store, inMargin), { build: "Ayla's home", dig: "refused", route: "Ayla's home" });
+});
+
+test("a leveling margin refuses no plot and counts no land", async (t) => {
+  const store = await dirksStore(t);
+  await store.protect(margin);
+  const { village: _told, ...asked } = aylaHome; // a `protect_area` or a seen ask, not the village's card
+  assert.equal((await store.protectPlot(asked)).kind, "created");
+  // Lands up to one short of the limit, the margin the row that would fill it.
+  const far = (index: number): RegionRequest => ({ ...margin, label: "stone wall", min: { x: index * 100, y: 64, z: 500 }, max: { x: index * 100, y: 66, z: 500 } });
+  for (let index = 1; index < MAX_LANDS - 1; index += 1) assert.equal((await store.protect(far(index))).kind, "created", `land ${index}`);
+  assert.equal((await store.protectPlot({ ...aylaHome, centre: { x: 0, y: 64, z: 900 }, owner: "Tom" })).kind, "created");
 });
 
 test("a box the bot built keeps a later village row away, with a margin over the same cell", async (t) => {

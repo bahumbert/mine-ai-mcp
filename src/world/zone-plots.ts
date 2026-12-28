@@ -7,7 +7,7 @@
  */
 import type { Bot } from "mineflayer";
 import type { StoredClaim, StoredSign } from "../bot-data/sign-claims.js";
-import { ownRows, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
+import { ownGroundRows, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
 import { groundReveal, zoneChains } from "./zone-chains.js";
 import { isAreaLoaded } from "./zone-ground.js";
 import { claimedHomes, freeHouses, groundReader, looseSignHomes, releasedPlots, storedPlots } from "./zone-plot-sources.js";
@@ -74,7 +74,7 @@ export function zonePass(bot: Bot, input: ZonePassInput): ZonePassResult {
   const claims = here(input.claims);
   const regions = here(input.regions);
   const toldBoxes = regions.filter((region) => region.plot === undefined && isTold(region));
-  const own = ownRows(regions, input.self);
+  const own = ownGroundRows(regions, input.self);
   const signed = claimedHomes(claims, input.self, regions, regions.filter((region) => region.plot?.kind === "warehouse"), own);
   // With no home signed by another and no seen row there is no zone to find or to keep: nothing is read (spec D2, D3).
   if (signed.length === 0 && !regions.some((region) => region.seen === true)) return { add: [], drop: [], village: [] };

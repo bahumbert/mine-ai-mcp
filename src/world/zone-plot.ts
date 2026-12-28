@@ -1,5 +1,6 @@
 /** What the zone pass works on: a plot, a chain of them, the boxes already taken, and the tests of one plot or box. */
 import { cellKey } from "../utils/index.js";
+import { isLevelingMargin } from "./leveling-margin.js";
 import { isGroundPlot, plotBox, plotGap, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
 import type { BlockCorner, ProtectedRegion } from "./protected-regions.js";
 
@@ -74,9 +75,12 @@ export interface TakenBoxes {
   readonly house: PlotBox[];
 }
 
-/** What the stored rows take: every row but one a plot the pass read would stand beside (`standsBeside`). */
+/**
+ * What the stored rows take: every row but one a plot the pass read would stand beside (`standsBeside`), and no leveling
+ * margin, which is no ground.
+ */
 export function takenBy(regions: readonly ProtectedRegion[], self: string): TakenBoxes {
-  const of = (kind: PlotKind): PlotBox[] => regions.filter((row) => !standsBeside(row, { kind, self, seen: true }));
+  const of = (kind: PlotKind): PlotBox[] => regions.filter((row) => !isLevelingMargin(row) && !standsBeside(row, { kind, self, seen: true }));
   return { ground: of("farm"), house: of("home") };
 }
 
