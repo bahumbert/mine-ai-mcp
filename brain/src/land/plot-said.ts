@@ -1,7 +1,9 @@
 // A pen's or farm's `beside` that names its plot by the bot's own area: "#<n>", "#<n> <label>", "#<n> <label> (<box>)", a label,
 // a box ("x y z to x y z") or a point ("x y z", or "x z": a pen's only). Which plot the text means is decided here; where a plot may go is `places.ts`.
 import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
+import { oneLine } from "../condition.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
+import { saidText } from "../said-text.ts";
 import { sameCentre, type Plot } from "./plots.ts";
 
 type Box = { readonly min: Position; readonly max: Position };
@@ -48,15 +50,23 @@ function boxesSaid(text: string, own: readonly ProtectedArea[]): readonly Box[] 
   if (boxed !== null && drawn !== undefined) {
     const id = Number(boxed[1]);
     const label = boxed[2].trim().toLowerCase();
-    return ownById(own, id).filter((area) => area.label.toLowerCase() === label && sameBox(area, drawn));
+    return ownById(own, id).filter((area) => labelSaid(area, label) && sameBox(area, drawn));
   }
   const numbered = NUMBERED.exec(text);
   if (numbered !== null) {
     const id = Number(numbered[1]);
     const label = numbered[2]?.trim().toLowerCase();
-    return ownById(own, id).filter((area) => label === undefined || area.label.toLowerCase() === label);
+    return ownById(own, id).filter((area) => label === undefined || labelSaid(area, label));
   }
-  return own.filter((area) => area.label.toLowerCase() === text);
+  return own.filter((area) => labelSaid(area, text));
+}
+
+/**
+ * Whether the text's label (lower-cased) is an area's label as the bot wrote it (one line) or as the prompt prints it
+ * (`saidText`, quoted and cut): the model copies either form.
+ */
+function labelSaid(area: ProtectedArea, label: string): boolean {
+  return label === oneLine(area.label).toLowerCase() || label === saidText(area.label, 80).toLowerCase();
 }
 
 /** Whether an area's box is exactly `box` (both corners); an undefined box matches nothing. */

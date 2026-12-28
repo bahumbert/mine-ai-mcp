@@ -404,8 +404,8 @@ test("the work tier sees the objective, who asked, what was set aside, places an
   }), signal);
   const request = action.requests[0]?.[1]?.content ?? "";
   assert.match(request, /\n- Places you know: the small medieval house you built for Steve \(door -2 64 0 facing east; stand on its roof at -4 70 0\)\.\n/u);
-  assert.match(request, /\n- Your land \(you may level, build and shelter there, not gather\): #1 home \(-10 60 -10 to 10 74 10\)\.\n/u);
-  assert.match(request, /\n- Protected areas \(you never dig or place blocks there\): #2 small medieval house \(owner Ayla, -6 63 -3 to 0 70 3\)\.\n/u);
+  assert.match(request, /\n- Your land \(you may level, build and shelter there, not gather\): #1 "home" \(-10 60 -10 to 10 74 10\)\.\n/u);
+  assert.match(request, /\n- Protected areas \(you never dig or place blocks there\): #2 "small medieval house" \(owner Ayla, -6 63 -3 to 0 70 3\)\.\n/u);
   assert.match(request, /Objective \(asked by Steve\): "go to the roof"/u);
   assert.match(request, /Set aside until this one ends: "gather wood for my base"/u);
   assert.match(request, /1\. go to Steve -> done: reached Steve/u);

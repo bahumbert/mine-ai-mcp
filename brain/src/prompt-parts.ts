@@ -12,7 +12,7 @@ import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
-import { saidName } from "./said-text.ts";
+import { saidName, saidText } from "./said-text.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBillText } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
@@ -131,13 +131,13 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
 }
 
 /**
- * Her own area as `#4 the patch (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
- * may write a label): `"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`.
+ * Her own area as `#4 "the patch" (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
+ * may write a label): `"Tom's house" of another bot (held by Tom, owner Tom, 1 60 0 to 9 80 8)`. A label is one line, cut and quoted.
  */
 function describeAreaForModel(area: ProtectedArea): string {
   const box = `${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z}`;
-  if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)}, ${box})`;
-  return `#${area.regionId} ${area.label} (owner ${area.owner}, ${box})`;
+  if (area.holder !== undefined) return `${saidText(area.label, 80)} of another bot (held by ${saidName(area.holder)}, owner ${saidName(area.owner)}, ${box})`;
+  return `#${area.regionId} ${saidText(area.label, 80)} (owner ${saidName(area.owner)}, ${box})`;
 }
 
 /**
@@ -167,7 +167,7 @@ function joined(items: readonly string[], more: string): string {
   return [...items, ...(more === "" ? [] : [more])].join("; ");
 }
 
-const describeLand = (area: ProtectedArea) => `#${area.regionId} ${area.label} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
+const describeLand = (area: ProtectedArea) => `#${area.regionId} ${saidText(area.label, 80)} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
 
 /** The middle of a claim's box, across the ground. */
 function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: number } {

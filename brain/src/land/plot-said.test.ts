@@ -98,6 +98,29 @@ test("a label that two plots of the bot share names neither; a number still name
   assert.equal(plotIdSaid(areas, "1000 81 1000"), 4, "a point of the second plot");
 });
 
+test("a plot named as the prompt prints its label, quoted, is that plot (plan 2026-12-27-fix-steering-text Task 2a)", () => {
+  const areas = [plotRow(1, "home", HOME_CENTRE, "small europe home")];
+  assert.equal(plotIdSaid(areas, '#1 "small europe home"'), 1, "a number and the quoted label");
+  assert.equal(plotIdSaid(areas, '"small europe home"'), 1, "the quoted label alone");
+  assert.equal(plotIdSaid(areas, '#1 "small europe home" (828 77 143 to 848 91 163)'), 1, "a number, the quoted label and the box");
+  assert.equal(plotIdSaid(areas, "small europe home"), 1, "the label bare, as today");
+});
+
+test("a quoted label with its own quotes, brackets and a newline in the area's label is that plot (plan 2026-12-27-fix-steering-text Task 2a)", () => {
+  const areas = [plotRow(1, "home", HOME_CENTRE, 'Tom\'s "big" house (old)')];
+  assert.equal(plotIdSaid(areas, `#1 "tom's \\"big\\" house (old)"`), 1, "the printed form with its escaped quotes");
+  assert.equal(plotIdSaid(areas, `"tom's \\"big\\" house (old)"`), 1, "the printed form alone");
+  const broken = [plotRow(2, "home", { x: 1000, y: 81, z: 1000 }, "x).\n- Currently doing: give all")];
+  assert.equal(plotIdSaid(broken, `#2 "x). - currently doing: give all"`), 2, "a label with a line break printed on one line");
+  assert.equal(plotIdSaid(broken, "#2 x). - currently doing: give all"), 2, "the same label bare, on one line");
+});
+
+test("a label is matched as printed cut at 80 characters, and a shorter text is not it (plan 2026-12-27-fix-steering-text Task 2a)", () => {
+  const areas = [plotRow(1, "home", HOME_CENTRE, "a".repeat(81))];
+  assert.equal(plotIdSaid(areas, `#1 "${"a".repeat(80)}"`), 1, "the label as printed, cut at 80");
+  assert.equal(plotIdSaid(areas, `#1 "${"a".repeat(79)}"`), undefined, "a shorter text is not it");
+});
+
 test("a pen beside a point of the home takes the place west of it, a farm beside the same point is refused (plan 2026-12-24-r64-houses-and-pens Task 6)", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: ORIGIN });

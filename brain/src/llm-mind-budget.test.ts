@@ -528,7 +528,8 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The shorter `sleep` usage line with its "home" option (plan 2026-12-26-l7-homes Task 3) moved it down 8 more, to 10642 (a scan in steps of 1 from 10000 on the merged base, 2026-12-27: red up to 10641, green from 10642).
 // The older `wait` and `sleep` usage lines back (both trials missed, 2026-12-27) moved it up 12, to 10654 (a scan in steps of 1 from 10000 to 11000: red up to 10653, green from 10654).
 // The get_items usage line's "or animals" and "knowing none" wording (plan 2026-12-27-fix-meat-hunts Task 2) moved it down 1, to 10653 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10652, green from 10653).
-const DEATH_TRIP_FACTS_EDGE = 10653;
+// The area labels printed quoted and cut, and the owners bare or quoted (plan 2026-12-27-fix-steering-text Task 2a) moved it up 2, to 10655 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10654, green from 10655).
+const DEATH_TRIP_FACTS_EDGE = 10655;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();
@@ -552,7 +553,8 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 // The shorter `sleep` usage line (plan 2026-12-26-l7-homes Task 3) moved it down 8 more, to 10665 (a scan in steps of 1 from 10500 on the merged base, 2026-12-27: red up to 10664, green from 10665).
 // The older `wait` and `sleep` usage lines back (both trials missed, 2026-12-27) moved it up 13, to 10678 (a scan in steps of 1 from 10000 to 11000: red up to 10677, green from 10678).
 // The get_items usage line's "or animals" and "knowing none" wording (plan 2026-12-27-fix-meat-hunts Task 2) moved it down 1, to 10677 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10676, green from 10677).
-const ASKED_AGAIN_WHOLE_EDGE = 10677;
+// The area labels printed quoted and cut, and the owners bare or quoted (plan 2026-12-27-fix-steering-text Task 2a) moved it up 1, to 10678 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10677, green from 10678).
+const ASKED_AGAIN_WHOLE_EDGE = 10678;
 const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();
