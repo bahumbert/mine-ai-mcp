@@ -10,7 +10,7 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { isSecondWarehouse, shrinkHomes, writeCard, type CardHouse, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { handOverClaimed, renameClaimedPlaces, type DoorClaim } from "./handover.ts";
-import { isDoorRow, isHeldByAnother, memberHouses,releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
+import { isDoorRow, isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
 import { endFreeHouse, type EndedPlace, type EndedWarehouse, endWarehouse, type FreeHouseNote, type FreeHouses, isEndedPlace, mergeFree, mergeWarehouse, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow } from "./places-note.ts";
 
 export class VillageRows {
