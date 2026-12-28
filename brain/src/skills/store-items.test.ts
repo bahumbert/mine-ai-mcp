@@ -745,17 +745,24 @@ test("a full warehouse chest is followed by the carried chest placed at a templa
 
 // What the code does now, no spec decides it: `placeShared` takes the first cell that keeps the way open, with no look at the room's last bed pair or at the hour.
 for (const [when, clock] of [["by day", undefined], ["at night", NIGHT]] as const) {
-  test(`${when}, a chest for the warehouse whose back row is cut off from the door goes on the first cell the door reaches, not on the bed pair behind (the join of main's last bed pair and night rules and the collaboration track's warehouse chest)`, async () => {
+  test(`${when}, a chest for the warehouse whose room has one bed pair left goes on that pair, though a cell beside the door would spare it (the join of main's last bed pair and night rules and the collaboration track's warehouse chest)`, async () => {
     const bot = shared([COBBLE(64), CHEST_STACK], []);
     if (clock !== undefined) bot.runtime.snapshot = { ...bot.runtime.snapshot, clock };
-    // The room of the home cases (`lastBedPairLeft`), 17 blocks south: the warehouse is the same house at door (0, 64, 17).
-    bot.runtime.world.set("-1,64,14", "crafting_table");
-    for (const x of [-1, 0, 1]) bot.runtime.world.set(`${x},64,15`, "stone");
+    // The warehouse is the small house at door (0, 64, 17): the stone leaves the one bed pair (0, 14)-(0, 15) and the row inside the door.
+    for (const cell of ["-1,64,14", "1,64,14", "-1,64,15", "1,64,15"]) bot.runtime.world.set(cell, "stone");
     const result = await storeShared(bot, [{ item: "cobblestone" }]);
     assert.equal(result.status, "done", detailOf(result));
-    assert.deepEqual(calls(bot.runtime, "place_block"), [{ block_name: "chest", x: -1, y: 64, z: 16 }]);
+    assert.deepEqual(calls(bot.runtime, "place_block"), [{ block_name: "chest", x: 0, y: 64, z: 14 }]);
   });
 }
+
+test("a chest for the warehouse whose back row is cut off from the door goes on the first cell the door reaches", async () => {
+  const bot = shared([COBBLE(64), CHEST_STACK], []);
+  for (const x of [-1, 0, 1]) bot.runtime.world.set(`${x},64,15`, "stone");
+  const result = await storeShared(bot, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(calls(bot.runtime, "place_block"), [{ block_name: "chest", x: -1, y: 64, z: 16 }]);
+});
 
 /** A warehouse with a full chest at (1, 64, 14) and stone on `stones`: the only way to the chest's one free side, (0, 14), is over (-1, 14), the first template spot. */
 async function storeByAClosedCorner(stones: readonly string[]) {
