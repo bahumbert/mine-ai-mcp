@@ -20,7 +20,7 @@ import { atDoor, oldLand, readOldChests, releaseOrder, withoutReleasedHomes, typ
 import { noteUnfinished } from "./build-house.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { releaseArea } from "./protect-area.ts";
-import { CHEST_WAY_OUT, homeLack, storeHome } from "./store-items.ts";
+import { CHEST_WAY_OUT, homeLack, storeHome } from "./store-home.ts";
 
 const WHY = "Carry my things from my old house to my new home.";
 const NO_OLD_HOUSE = "you have no old house to empty: move_things is only for a house you moved out of";

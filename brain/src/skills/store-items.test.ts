@@ -17,7 +17,7 @@ import { granted } from "./claim-chest-fixtures.test.ts";
 import { contextFor, owing } from "./skill-fixtures.test.ts";
 import { warehouseMember } from "../village/village-fixtures.test.ts";
 import { readUsableNoChest } from "../village/warehouse.ts";
-import { CHEST_PLACE_TRIES } from "./store-items.ts";
+import { CHEST_PLACE_TRIES } from "./store-deposit.ts";
 
 const DOOR: Position = { x: 0, y: 64, z: 0 };
 /** The small house at door (0, 64, 0) facing south: its interior runs x -1..1, z -1..-3 (the cell (0, -1) is the one in front of the door). */
