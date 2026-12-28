@@ -192,7 +192,7 @@ test("the worst work call with no event fits with the shared warehouse's fact at
   const [homeOnly, homed] = await workTexts({ ...base, hasHome: true }, { ...base, hasHome: true, sharedWarehouse });
   assert.ok(offered?.system.includes('"to":"warehouse"}  walk to your village\'s shared warehouse, where every member takes freely, and put') && !offered.system.includes("walk home and put"), "with no home, the usage line is the warehouse's");
   const storeLine = /^(- \{"skill":"store_items".*)$/mu;
-  assert.equal(homed?.system, homeOnly?.system.replace(storeLine, (line) => `${line}. Add "to":"warehouse" to put them in your village's shared warehouse, where every member takes freely`), "with a home, the line says both, nothing else changes");
+  assert.equal(homed?.system.replace(storeLine, ""), homeOnly?.system.replace(storeLine, ""), "with a home, only the store_items line changes, to name both places (its text: village/warehouse-default.test.ts)");
   assert.ok(!homeOnly?.system.includes("shared warehouse"), "without a warehouse the line is the home's");
   assert.ok(offered?.user.includes(sharedWarehouse.fact) && !plain?.user.includes("shared warehouse"), offered?.user);
   assert.deepEqual(deciding, decided, "a situation event decides: the fact and the step are left out");
@@ -518,7 +518,11 @@ test("the worst ordinary work call with the free house's lines, the move_things 
   const needs = Array.from({ length: 2 }, () => `Abcdefghijklmnop 2304 ${item}`).join(", ");
   const fact = `shared warehouse (put in and take freely), as last seen: ${stock}; needs: ${needs}.`;
   const chestLines = await workChestOfferWorst();
-  const common = { ...workWorst(), situation: undefined, villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const, chestLines };
+  // The longest store line is that of a character that keeps at home: it trusts less than the default.
+  const { persona } = workWorst();
+  const temperament = { ...persona.settings.relations.temperament, trustfulness: 0.5 };
+  const keeper = { ...persona, settings: { ...persona.settings, relations: { ...persona.settings.relations, temperament } } };
+  const common = { ...workWorst(), persona: keeper, situation: undefined,villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const, chestLines };
   // One call never has both: building the warehouse is offered only while none is known.
   // Task 18: the put offer of a store that found no room, beside the take offer: its line and the two-op usage line.
   const putOffer = `your store found no room: "${"W".repeat(16)}" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there (you asked 9 min ago: they had not read it in time)`;

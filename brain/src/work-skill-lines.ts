@@ -37,7 +37,7 @@ function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): 
   const { family } = styleOrDefault(persona.style);
   const asHouse = skill === "build" ? `${warehouseUsage(lines.villageWarehouse, family, TEMPLATES)}${freeUsage(lines.villageFree)}` : "";
   const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);
-  if (skill === "store_items" && lines.sharedStore !== undefined) return storeUsage(line, lines.sharedStore.home);
+  if (skill === "store_items" && lines.sharedStore !== undefined) return storeUsage(line, persona, lines.sharedStore.home);
   if (skill === "wall" && lines.wallTakeDown === true) return `${line} ${WALL_TAKE_DOWN_USAGE}`;
   return skill === "build" ? `${line}${moveUsage(lines.villageMove)}` : line;
 }

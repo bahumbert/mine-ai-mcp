@@ -18,6 +18,7 @@ import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
 import { withVillageRooms } from "./village/move-lines.ts";
 import { stepFault } from "./village/move-owner.ts";
+import { withStorePlace } from "./village/warehouse.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
@@ -247,7 +248,7 @@ export class LlmMind implements Mind {
       const traded = tradeAnswer(replyStep, input.tradeHint);
       if (traded !== null) return { kind: "trade", ...traded, thought: reply.thought };
       if (replyStep !== undefined && replyStep !== null) {
-        const step = stepSchema.safeParse(replyStep);
+        const step = stepSchema.safeParse(withStorePlace(replyStep, input));
         if (!step.success) throw new Error(stepFault(input, replyStep, step.error, offeredUsage));
         if (!skills.includes(step.data.skill)) throw new Error(`you cannot use ${step.data.skill}: pick one of the listed skills`);
         // A sign dropped from a coordinate (live 2026-10-04: "go to 499 76 109" for a log at -499 76 109 walked Ayla
