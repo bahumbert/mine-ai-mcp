@@ -12,6 +12,7 @@ import type { TradeBoard } from "../relations/board.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { VillageBoard, type VillagePeer } from "./board.ts";
 import type { HelpHost } from "./help.ts";
+import { helpedText, type Need } from "./need.ts";
 
 export const MIN = 60_000;
 export const LOG = "spruce_log";
@@ -34,7 +35,10 @@ export function errandOf(count: number, carried: number, { trades, peer, options
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }], inventory: carried > 0 ? [{ name: LOG, count: carried }] : [] };
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
   const ayla = { position: { x: 3, y: 64, z: 0, dimension: runtime.snapshot.dimension } };
-  board.join("Ayla", { position: () => ayla.position, ...peer });
+  let ended: Need | null = null;
+  board.join("Ayla", { position: () => ayla.position, needEnded: (need) => { ended = need; }, ...peer });
+  /** What the taker's help scored as, once the need has ended. */
+  const helped = (): string | null => (ended === null ? null : helpedText(ended));
   board.join("Theo", {});
   const items = [{ item: LOG, count }];
   const bounds = { answerMs: 2 * MIN, startMs: 10 * MIN, quietMs: 15 * MIN };
@@ -68,7 +72,7 @@ export function errandOf(count: number, carried: number, { trades, peer, options
   /** The next drop_item tosses `dropped` of the carried logs, of which the recipient picks up `took`; `others` picked up the rest. */
   const toss = (dropped: number, took: number, others?: readonly string[]) => {
     runtime.dropOutcomes.push({
-      status: "succeeded", error: null, dropped: [{ item: LOG, dropped }], recipient: { collected: took >= dropped, collectedCount: took, ...(others !== undefined && { takenByOthers: others }) },
+      status: "succeeded", error: null, dropped: [{ item: LOG, dropped }], recipient: { collected: took >= dropped, collectedCount: took, position: ayla.position, ...(others !== undefined && { takenByOthers: others }) },
       effect: () => { runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.map((stack) => stack.name === LOG ? { ...stack, count: stack.count - dropped } : stack).filter((stack) => stack.count > 0) }; },
     });
   };
@@ -78,5 +82,5 @@ export function errandOf(count: number, carried: number, { trades, peer, options
     runtime.submit = async (tool, input) => { if (tool === "drop_item") await before(); return submit(tool, input); };
   };
   const need = () => board.needOf("n1");
-  return { clock, runtime, board, help, ayla, work, send, errand, toss, onGive, need, stop, tradeGives, runner, relations };
+  return { clock, runtime, board, help, ayla, work, send, errand, toss, onGive, need, helped, stop, tradeGives, runner, relations };
 }

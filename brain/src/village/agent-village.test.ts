@@ -838,7 +838,7 @@ test("an agent names its own chest near a giver to the board, however far from i
   assert.equal(await board.chestOf("Theo", { ...from, position: { x: 200, y: 64, z: 20 } }), null, "not near the giver");
 });
 
-for (const [why, told] of [["cancelled",'"Ayla" stopped asking for it'], ["lapsed", 'the ask of "Ayla" is over: nothing new reached it in time, or one of you left']] as const) {
+for (const [why, told] of [["cancelled", '"Ayla" stopped asking for it'], ["lapsed", 'the ask of "Ayla" is over: nothing new reached it in time, or one of you left']] as const) {
   test(`a ${why} need lets the running step finish, then ends the errand with why at its next turn`, async (t) => {
     let release = () => {};
     const { board, theo } = await theoOnErrand(t, 0, (bot) => {

@@ -10,7 +10,7 @@ import type { Place } from "../relations/partner-chest.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { askedNobody, clockLapsed, countOf, covered, endedUndone, givenOf, givenTotal, raiseCount, reachStep, stillToGive, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { askedNobody, clockLapsed, countOf, covered, despawned, endedUndone, givenTotal, lyingAtFeet, raiseCount, reachStep, stillToGive, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -318,7 +318,13 @@ export class VillageBoard {
       this.offers.delete(offer.id);
       this.notify([offer.proposer, offer.partner], offer, "lapsed");
     }
-    for (const need of [...this.needs.values()]) {
+    for (let need of [...this.needs.values()]) {
+      const left = despawned(need, now);
+      if (left !== need) {
+        this.needs.set(need.id, left);
+        if (left.givenUp) { this.endNeed(need.id, "lapsed", now); continue; }
+        need = left;
+      }
       const gone = !this.isLocal(need.poster) || (need.taker !== null && !this.isLocal(need.taker));
       const dropped = need.taker !== null && this.peers.get(key(need.poster))?.stillPartner?.(need.taker) === false;
       if (gone || dropped || clockLapsed(need, now)) this.endNeed(need.id, "lapsed", now);
@@ -417,22 +423,30 @@ export class VillageBoard {
   }
 
   /**
-   * The taker left `count` of `item` at the poster's feet (`at`): given once picked up, which the poster's receipt reports.
-   * The quiet clock starts again: until it ends, the items may still lie there.
+   * Items of the taker lie at the poster's feet: `due` of `item` are given once they are picked up, which the poster's
+   * receipt reports. `at`: where a toss was just left; absent when only the count of what is due changed.
    */
-  leftNeed(id: string, item: string, count: number, at: Position): void {
+  leftNeed(id: string, item: string, due: number, at?: Position): void {
     const now = this.now();
     this.lapse(now);
     const need = this.needs.get(id);
     if (need === undefined || need.taker === null) return;
-    const dueAtFeet = raiseCount(need, need.dueAtFeet ?? [], item, givenOf(need, item) + count);
-    this.needs.set(id, { ...need, dueAtFeet, atFeetAt: at, startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
+    const dueAtFeet = raiseCount(need, need.dueAtFeet ?? [], item, due);
+    this.needs.set(id, { ...need, dueAtFeet, ...(at !== undefined && { atFeetAt: at, atFeetSince: now }), startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
   }
 
-  /** The taker put items of the need in the poster's chest at `at`, which the poster is told of when the need ends. */
-  storedNeed(id: string, at: Position): void {
+  /** The taker put `count` of `item` in the poster's chest at `at`, which the poster is told of when the need ends. */
+  storedNeed(id: string, at: Position, item: string, count: number): void {
     const need = this.needs.get(id);
-    if (need !== undefined) this.needs.set(id, { ...need, chestAt: at });
+    if (need === undefined) return;
+    const items = need.chest?.items ?? [];
+    this.needs.set(id, { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } });
+  }
+
+  /** The taker's errand is over with items still lying at the poster's feet: nothing more comes from it. */
+  errandEnded(id: string): void {
+    const need = this.needs.get(id);
+    if (need !== undefined) this.needs.set(id, { ...need, givenUp: true });
   }
 
   /** The chest of its own `owner` names for a giver at `from`, or null (not on the board, or no chest with room there). */
@@ -470,6 +484,11 @@ export class VillageBoard {
       this.endNeed(id, "delivered", now);
       return "done";
     }
+    if (reported.givenUp && lyingAtFeet(reported).length === 0) {
+      this.needs.set(id, reported);
+      this.endNeed(id, "lapsed", now);
+      return "open";
+    }
     const raised = countOf(side === "taker" ? reported.taken : reported.received, item) > countOf(side === "taker" ? need.taken : need.received, item);
     const isStep = raised && (side === "taker" || need.startedAt !== null);
     this.needs.set(id, isStep ? reachStep(reported, givenTotal(reported), reported.holding, now) : reported);
@@ -502,7 +521,7 @@ export class VillageBoard {
     this.lapse();
     let held = 0;
     for (const need of this.needs.values()) {
-      if (need.taker !== null && same(need.taker, name) && stillToGive(need).length > 0) held += 1;
+      if (need.taker !== null && same(need.taker, name) && !need.givenUp && stillToGive(need).length > 0) held += 1;
     }
     return held;
   }

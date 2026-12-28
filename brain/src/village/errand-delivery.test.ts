@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Step } from "../actions.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
+import type { SkillContext } from "../skills.ts";
 import { errandClose, errandInput } from "./errand.ts";
 import { errandOf, give, LOG, MIN, type ErrandSetup } from "./errand-fixtures.test.ts";
+import { handOver, type GiveStep } from "./errand-hand-over.ts";
 import { openNeedText } from "./help-notice.ts";
 
 const MOVING = "[DROP_RECIPIENT_MOVING] Ayla did not stand still within 2 blocks for 10 s; nothing was tossed. Hand over again once they stop.";
@@ -19,7 +21,7 @@ test("goods left at the asker's feet: the errand ends done with the need open, a
   const e = errandOf(4, 4);
   e.toss(4, 0);
   const result = await e.send(give(4));
-  assert.match(detailOf(result), /left 4 spruce_log at Ayla's feet \(not picked up yet\); it counts when "Ayla" picks it up: give no more of it/u);
+  assert.match(detailOf(result), /left 4 spruce_log at Ayla's feet \(not picked up yet\); it counts when "Ayla" picks it up: give no more of those 4/u);
   assert.deepEqual(errandClose(e.help, e.work.objective, "done", "gave them"), { outcome: "done", detail: "gave them" });
   assert.notEqual(e.need(), null, "the need waits for Ayla's bag");
   receives(e, 4);
@@ -44,17 +46,66 @@ test("with the helper away only what it left counts, not what else the asker gai
   assert.deepEqual(e.need()?.received, [{ item: LOG, count: 4 }]);
 });
 
-test("the asker's blocked step is told where the goods lie, and the need ends at its quiet bound when nobody takes them", async () => {
+test("the asker's blocked step is told where the goods lie, and the need ends when they would have despawned", async () => {
   const e = errandOf(4, 4);
   e.toss(4, 0);
   await e.send(give(4));
   errandClose(e.help, e.work.objective, "done", "gave them");
   const need = e.need();
   assert.ok(need !== null);
-  assert.match(openNeedText(need, e.clock.now()), /"Theo" left 4 spruce_log for you on the ground at 0 64 0: go_to 0 64 0 picks up what still lies there/u);
-  await e.clock.advance(15 * MIN);
+  assert.match(openNeedText(need, e.clock.now()), /"Theo" left 4 spruce_log for you on the ground at 3 64 0: go_to 3 64 0 picks up what still lies there/u);
+  await e.clock.advance(5 * MIN);
   assert.notEqual(e.need(), null);
   await e.clock.advance(1_000);
+  assert.equal(e.need(), null);
+});
+
+test("goods despawned while the errand runs are owed again", async () => {
+  const e = errandOf(4, 4);
+  e.toss(4, 0);
+  await e.send(give(4));
+  await e.clock.advance(5 * MIN + 1_000);
+  assert.match(errandInput(e.help, e.work.objective).errandOwes ?? "", /you still owe "Ayla" 4 spruce_log/u);
+});
+
+test("with a surplus carried, nothing is held once all that is owed lies there: the need's quiet clock runs", async () => {
+  const e = errandOf(4, 8);
+  e.toss(4, 0);
+  await e.send(give(4));
+  assert.equal(e.need()?.holding, false);
+});
+
+test("a second toss left at the feet adds to the first: nothing is owed, and all of it counts", async () => {
+  const e = errandOf(8, 8);
+  e.toss(4, 0);
+  const first = await e.send(give(4));
+  assert.match(detailOf(first), /give no more of those 4; you still owe "Ayla" 4 spruce_log/u);
+  e.toss(4, 0);
+  await e.send(give(4));
+  assert.deepEqual(errandInput(e.help, e.work.objective), {});
+  receives(e, 8);
+  assert.equal(e.need(), null, "delivered");
+});
+
+test("a toss taken after one left at the feet keeps the first one due: the errand's end does not fail the need", async () => {
+  const e = errandOf(8, 8);
+  e.toss(4, 0);
+  await e.send(give(4));
+  e.toss(4, 4);
+  await e.send(give(4));
+  assert.deepEqual(errandInput(e.help, e.work.objective), {});
+  assert.equal(errandClose(e.help, e.work.objective, "done", "gave them").outcome, "done");
+  receives(e, 8);
+  assert.equal(e.need(), null, "delivered");
+});
+
+test("once what lay there is picked up, a need whose errand is over ends, though a part was never handed over", async () => {
+  const e = errandOf(8, 4);
+  e.toss(4, 0);
+  await e.send(give(4));
+  errandClose(e.help, e.work.objective, "failed", "no more logs");
+  assert.equal(e.board.heldBy("Theo"), 0);
+  receives(e, 4);
   assert.equal(e.need(), null);
 });
 
@@ -107,6 +158,40 @@ test("a part put in the asker's chest is counted, and the rest is still owed", a
   const result = await e.send(give(4));
   assert.match(detailOf(result), /left 3 spruce_log in their chest at 2 64 2.*you still owe "Ayla" 1 spruce_log/u);
   assert.deepEqual(e.need()?.taken, [{ item: LOG, count: 3 }]);
+  e.toss(1, 1);
+  await e.send(give(1));
+  assert.equal(e.helped(), "fetched 4 spruce_log for you, and put 3 spruce_log of that in your chest at 2 64 2");
+});
+
+test("a deposit the server did not count is not followed by another toss: the goods may be in the chest", async () => {
+  const e = withChest(8, 4);
+  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
+  e.toss(4, 4);
+  e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -4); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
+  const result = await e.send(give(4));
+  assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of them/u);
+  assert.deepEqual(e.tools().filter((tool) => tool === "drop_item"), ["drop_item"]);
+});
+
+test("a deposit cut with the bag emptied books nothing: the need stays", async () => {
+  const e = withChest(4, 4);
+  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
+  e.runtime.failNext.use_container = { error: "cancelled", status: "cancelled", effect: () => { e.runtime.snapshot = { ...e.runtime.snapshot, inventory: [] }; } };
+  const result = await e.send(give(4));
+  assert.doesNotMatch(detailOf(result), /in their chest/u);
+  assert.deepEqual(e.need()?.taken, []);
+});
+
+test("what a trade owes another stays out of the asker's chest", async () => {
+  const e = withChest(4, 2);
+  await e.relations.book.update("Mo", (record) => ({ ...record, trades: [{
+    id: "Theo-Mo-1", partner: "Mo", give: [{ item: LOG, count: 2 }], get: [{ item: "iron_ingot", count: 1 }], first: "them", state: "agreed",
+    createdAt: 1, agreedAt: 1, receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [],
+  }] }));
+  e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
+  await e.send(give(4));
+  const deposit = e.runtime.submitted.find((call) => call.tool === "use_container");
+  assert.deepEqual((deposit?.input as { items?: unknown } | undefined)?.items, [{ item_name: LOG, count: 2 }]);
 });
 
 /** Each drop takes `seconds` on the board's clock; the first `busy` of them find Ayla moving, the next takes all four. */
@@ -135,12 +220,26 @@ test("the tries for a walking asker end after a minute, with the items kept and 
   assert.match(detailOf(result), /DROP_RECIPIENT_MOVING.*I tried for 60 s and still carry them: give_item again, which follows them; wait only keeps you still/u);
 });
 
-test("a stop between two tries sends no other toss", async () => {
-  const e = walking(10, 10);
-  e.onGive(() => { if (e.drops() === 1) e.work.running!.controller.abort(); });
-  const result = await e.send(give(4));
+test("a stop that came with a busy answer sends no other try: the give ends stopped", async () => {
+  const e = errandOf(4, 4);
+  const stop = new AbortController();
+  const context = { signal: stop.signal, runtime: e.runtime } as unknown as SkillContext;
+  let tries = 0;
+  const result = await handOver({ context, help: e.help, need: e.need()!, give: give(4) as GiveStep }, async () => {
+    await e.clock.advance(10_000);
+    if ((tries += 1) === 2) stop.abort();
+    return { status: "failed", detail: MOVING, reason: "recipient_busy" };
+  });
   assert.equal(result.status, "stopped");
-  assert.equal(e.drops(), 2);
+  assert.equal(tries, 2);
+});
+
+test("an asker answered as crowded at once is not tried again and again", async () => {
+  const e = errandOf(4, 4);
+  for (let i = 0; i < 100; i += 1) e.runtime.dropOutcomes.push({ status: "failed", error: "[DROP_RECIPIENT_CROWDED] x", dropped: [] });
+  e.onGive(() => e.clock.advance(100));
+  await e.send(give(4));
+  assert.equal(e.runtime.submitted.filter((call) => call.tool === "drop_item").length, 1);
 });
 
 test("a give of its own goal to a walking player is tried once: only an errand is tried again", async () => {

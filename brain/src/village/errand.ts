@@ -154,7 +154,8 @@ async function report(host: ErrandHost, help: HelpHost, id: string, handing?: st
   const need = help.board.needOf(id);
   if (need === null) return snapshot;
   const count = snapshot === null ? 0 : reached(need, snapshot.inventory);
-  const held = handing !== undefined || (snapshot !== null && need.items.every(({ item, count: wanted }) => givenOf(need, item) + carriedOf(snapshot.inventory, item) >= wanted));
+  const owed = stillToGive(need);
+  const held = handing !== undefined || (snapshot !== null && owed.length > 0 && owed.every(({ item, count: rest }) => carriedOf(snapshot.inventory, item) >= rest));
   help.board.progressNeed(id, count, held, handing);
   return snapshot;
 }
@@ -209,7 +210,11 @@ function openErrand(help: HelpHost | undefined, objective: Objective): Need | nu
  */
 export function errandClose(help: HelpHost | undefined, objective: Objective, outcome: "done" | "failed", detail: string): { outcome: "done" | "failed"; detail: string } {
   const need = openErrand(help, objective);
-  if (need === null || lyingAtFeet(need).length > 0) return { outcome, detail };
+  if (need === null) return { outcome, detail };
+  if (lyingAtFeet(need).length > 0) {
+    help?.board.errandEnded(need.id);
+    return { outcome, detail };
+  }
   help?.board.endNeed(need.id, "failed");
   return { outcome: "failed", detail };
 }

@@ -50,12 +50,25 @@ export interface Need extends NeedDraft {
   readonly handing?: string;
   /**
    * Set when a toss of the taker was left lying at the poster's feet: per item, how much is given once that is picked up.
-   * `atFeetAt` is where it lies.
+   * `atFeetAt` is where it lies, `atFeetSince` when the last toss was left there.
    */
   readonly dueAtFeet?: readonly ItemCount[];
   readonly atFeetAt?: Position;
-  /** The poster's own chest the taker put items in, when the poster was not there to take them. */
-  readonly chestAt?: Position;
+  readonly atFeetSince?: number;
+  /** The poster's own chest the taker put items in, when the poster was not there to take them, and what it put there. */
+  readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };
+  /** The taker's errand is over with items still lying: the need ends once they are picked up or gone. */
+  readonly givenUp?: true;
+}
+
+/** A dropped item lives 6000 ticks, 5 minutes at 20 tps. */
+const DESPAWN_MS = 5 * 60_000;
+
+/** The need without its claim on what lies at the poster's feet, once that is gone at `now`; else the need itself. */
+export function despawned(need: Need, now: number): Need {
+  if (need.atFeetSince === undefined || now - need.atFeetSince <= DESPAWN_MS) return need;
+  const { dueAtFeet: _due, atFeetAt: _at, atFeetSince: _since, ...rest } = need;
+  return rest;
 }
 
 /** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no
@@ -132,8 +145,9 @@ export function progressText(need: Need): string {
 
 /** Why the taker's help scores, as its score event records it. */
 export function helpedText(need: Need): string {
-  const at = need.chestAt;
-  return `fetched ${describeItemList(cameSoFar(need))} for you${at === undefined ? "" : `, and put them in your chest at ${at.x} ${at.y} ${at.z}`}`;
+  const { chest } = need;
+  const stored = chest === undefined ? "" : `, and put ${describeItemList(chest.items)} of that in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z}`;
+  return `fetched ${describeItemList(cameSoFar(need))} for you${stored}`;
 }
 
 /** The list with `item` raised to `count` when that is higher than it was, never past the need's count for the item. */

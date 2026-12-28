@@ -108,6 +108,8 @@ export interface DepositBounds {
   readonly log?: (line: string) => void;
   /** The deposit runs with the partner in view too, and is not cut when it comes into view (goods for a walking asker). */
   readonly partnerInView?: true;
+  /** Only the runtime's own count is booked, never the bag's drop: a death empties the bag with nothing put in. */
+  readonly ownCountOnly?: true;
   /** The deposit action's reason line; a trade's by default. */
   readonly why?: string;
 }
@@ -160,7 +162,7 @@ export async function countUnanswered(context: SkillContext, partner: string, ch
  * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in (`wentIn`, or
  * `countUnanswered` for a count the server never confirmed) is credited; a rest leaves the give failed and due.
  */
-export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed, log, partnerInView, why: reason = `Leave ${partner} my side of our trade in their chest.` }: DepositBounds): Promise<ChestResult | "in_view" | null> {
+export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed, log, partnerInView, ownCountOnly, why: reason = `Leave ${partner} my side of our trade in their chest.` }: DepositBounds): Promise<ChestResult | "in_view" | null> {
   const before = await context.runtime.status();
   if (partnerInView !== true && (findPlayer(before, partner)?.position ?? null) !== null) return "in_view";
   const at = await chest.find(before) ?? known;
@@ -173,13 +175,14 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   const outcome = await underPutGrant(context, partner, items, log, () => context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, reason, { signal, ...(partnerInView !== true && { interruptWhen: () => isInView(context.runtime, partner) }) }));
   // Counted even when the step was stopped after the deposit: the items are in their chest.
   let left: readonly ItemCount[];
+  const own = transfersOf(outcome) ?? (ownCountOnly ? [] : null);
   if (outcome.error?.includes(COUNT_UNCONFIRMED) === true) {
-    chest.unanswered.set({ at, items, counted: transfersOf(outcome), before: before.inventory, looks: 0 });
+    chest.unanswered.set({ at, items, counted: own, before: before.inventory, looks: 0 });
     const counted = await countUnanswered(context, partner, chest, credit);
     if ("status" in counted) return counted;
     left = counted;
   } else {
-    left = wentIn(items, transfersOf(outcome), before.inventory, (await context.runtime.status()).inventory);
+    left = wentIn(items, own, before.inventory, (await context.runtime.status()).inventory);
     tellLeft(chest, at, left, credit);
   }
   const whole = items.every(({ item, count }) => left.some((entry) => entry.item === item && entry.count === count));
