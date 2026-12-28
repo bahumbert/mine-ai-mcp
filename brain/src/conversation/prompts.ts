@@ -34,7 +34,7 @@ function describeNearby(near: Nearby): string {
 }
 
 function describeTalk(talk: PastTalk): string {
-  return `${talk.minutesAgo} min ago about ${talk.topic === "" ? "nothing in particular" : talk.topic}: ${talk.gist === "" ? "(no gist)" : talk.gist}`;
+  return `${talk.minutesAgo} min ago about ${talk.topic === "" ? "nothing in particular" : saidText(talk.topic, 80)}: ${talk.gist === "" ? "(no gist)" : saidText(talk.gist, 300)}`;
 }
 
 /** A trade intent's offer clause; none when there is nothing to offer (only needs and a house's blocks carried). */
@@ -71,8 +71,8 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
 export function conversationBlock(facts: ConversationFacts): string {
   const lines = [`- With ${facts.others.join(", ")}.`];
   lines.push(facts.iAmOpener
-    ? `- You opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`
-    : `- ${facts.opener} opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`);
+    ? `- You opened it${facts.topic === "" ? "" : ` about ${saidText(facts.topic, 80)}`}.`
+    : `- ${facts.opener} opened it${facts.topic === "" ? "" : ` about ${saidText(facts.topic, 80)}`}.`);
   if (facts.intent !== undefined) {
     const { partner, want } = facts.intent;
     lines.push(`- ${intentText(partner, facts.intent, `ask ${partner} for ${want.join(", ")} now`)}`);
@@ -101,5 +101,5 @@ Reply with only a JSON object {"gist": "...", "partners": [{"name": "...", "nudg
 export function describeGist(input: GistInput): string {
   const lines = input.lines.map((line) => `${line.speaker}: ${JSON.stringify(line.text)}`).join("\n");
   const known = (input.relations ?? []).map((r) => r.block).join("\n");
-  return `You talked with ${input.others.join(", ")}${input.topic === "" ? "" : ` about ${input.topic}`}.\n\n${known === "" ? "" : `What you knew of them before this conversation (already counted in how you feel; do not count it again):\n${known}\n\n`}What was said:\n${lines === "" ? "(nothing)" : lines}`;
+  return `You talked with ${input.others.join(", ")}${input.topic === "" ? "" : ` about ${saidText(input.topic, 80)}`}.\n\n${known === "" ? "" : `What you knew of them before this conversation (already counted in how you feel; do not count it again):\n${known}\n\n`}What was said:\n${lines === "" ? "(nothing)" : lines}`;
 }

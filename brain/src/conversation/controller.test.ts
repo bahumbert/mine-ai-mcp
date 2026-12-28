@@ -278,10 +278,10 @@ test("the fallback gist is never empty", async () => {
     await t.controller.finished();
     return t.memories[0]?.talk.gist;
   };
-  assert.equal(await gistOf(["Ayla, hi", "I will bring the logs"], "Theo"), `Theo's last line was: "I will bring the logs"`, "no topic: the last line another member said");
-  assert.equal(await gistOf(["Ayla, hi"], "GlutenFoul"), `GlutenFoul's last line was: "Ayla, hi"`, "no topic: their opening line");
+  assert.equal(await gistOf(["Ayla, hi", "I will bring the logs"], "Theo"), `Theo's last line was: I will bring the logs`, "no topic: the last line another member said");
+  assert.equal(await gistOf(["Ayla, hi"], "GlutenFoul"), `GlutenFoul's last line was: Ayla, hi`, "no topic: their opening line");
   assert.equal(await gistOf(["Ayla, hi"], "Theo", "the mine"), "the mine", "the topic first");
-  assert.equal((await gistOf(["x".repeat(300)], "Theo"))?.length, 124, "the line cut to 100 characters, quoted: 22 + 1 + 100 + 1");
+  assert.equal((await gistOf(["x".repeat(300)], "Theo"))?.length, 122, "the line cut to 100 characters, unquoted: 22 + 100");
 });
 
 test("a sum-up of 400 characters is stored as 300", async () => {
@@ -306,7 +306,7 @@ test("an empty gist from the model uses the fallback", async () => {
   t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
   t.controller.end("silence");
   await t.controller.finished();
-  assert.equal(t.memories[0]?.talk.gist, `Theo's last line was: "Ayla, hi"`);
+  assert.equal(t.memories[0]?.talk.gist, `Theo's last line was: Ayla, hi`);
 });
 
 test("a new conversation can open while the last gist waits; the gist lands on the old one", async () => {
@@ -332,7 +332,7 @@ test("the last talks feed the next opening and the conversation block", async ()
   t.controller.recalled([{ members: ["Theo"], topic: "iron", gist: "I promised logs", endedAt: new Date(t.clock.now - 12 * 60_000).toISOString() }]);
   t.chat.reply(OPEN);
   await t.controller.maybeOpen(t.facts(t.theoAt(10)), signal);
-  assert.match(t.chat.requests[0]?.[1]?.content ?? "", /12 min ago about iron: I promised logs/u);
+  assert.match(t.chat.requests[0]?.[1]?.content ?? "", /12 min ago about "iron": "I promised logs"/u);
   assert.equal(t.controller.facts()?.lastGists[0]?.gist, "I promised logs");
 });
 
@@ -1201,10 +1201,10 @@ test("the next conversation's gist holds only its own lines, and a lagging gist 
   t.controller.heard("Theo", "Ayla, second talk", ["Ayla"], "chat");
   release();
   await t.controller.finished();
-  assert.equal(t.memories[0]?.talk.gist, `Theo's last line was: "Ayla, first talk"`);
+  assert.equal(t.memories[0]?.talk.gist, `Theo's last line was: Ayla, first talk`);
   t.controller.end("silence");
   await t.controller.finished();
-  assert.equal(t.memories[1]?.talk.gist, `Theo's last line was: "Ayla, second talk"`);
+  assert.equal(t.memories[1]?.talk.gist, `Theo's last line was: Ayla, second talk`);
 });
 
 test("a talk she opened that nobody answered is remembered with who it was with when it has no topic", async () => {
@@ -1507,7 +1507,7 @@ test("openSocial beyond talk range stays a call to a player, and to a bot with l
 });
 
 // A talk's summary stands in the model queue's line (plan 2026-12-26-l7-talk-cost Task 2). The talk below is Theo's one line.
-const STOCK_GIST = `Theo's last line was: "Ayla, hi"`;
+const STOCK_GIST = `Theo's last line was: Ayla, hi`;
 const SUMMARY = { gist: "Planned the mine." };
 
 /** Theo's talk, ready to end, of a controller whose calls go through `queue`: `model` answers them. */

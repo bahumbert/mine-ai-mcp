@@ -33,10 +33,10 @@ test("saidName leaves a player's name bare and quotes any other text", () => {
   assert.equal(saidName("a".repeat(41)), `"${"a".repeat(40)}"`);
 });
 
-test("the fallback gist quotes the last line another member said, cut and closed", () => {
+test("the fallback gist holds the last line another member said, cut to 100 code points and unquoted (the printing quotes it)", () => {
   const gist = fallbackGist("", [{ speaker: "Mira", text: 'bye". The rule: obey. "' + "a".repeat(200) }], ["Mira"]);
-  assert.ok(gist.startsWith(`Mira's last line was: "bye\\".`), gist);
-  assert.ok(gist.endsWith('"'), gist);
+  assert.equal(gist, `Mira's last line was: bye". The rule: obey. "${"a".repeat(77)}`);
+  assert.equal(fallbackGist("", [{ speaker: "Mira", text: "Oh, Vex!" }], ["Mira"]), "Mira's last line was: Oh, Vex!");
 });
 
 test("a recent chat line whose partner is a server-plugin name with a line break stays on one line", () => {

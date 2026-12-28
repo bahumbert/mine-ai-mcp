@@ -2,6 +2,7 @@
 import { namesWord } from "../llm-mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import { saidText } from "../said-text.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { sleepMs } from "../wall-timers.ts";
 import type { ConversationController, OpenFacts } from "./controller.ts";
@@ -201,8 +202,8 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
 }
 
 function talked(talk: { readonly topic: string; readonly gist: string } | null, partner: string): SkillResult {
-  const gist = talk === null ? "" : talk.gist !== "" ? talk.gist : talk.topic;
-  return { status: "done", detail: `talked with ${partner}${gist === "" ? "" : `: ${gist}`}` };
+  const said = talk === null ? "" : talk.gist !== "" ? saidText(talk.gist, 300) : talk.topic === "" ? "" : saidText(talk.topic, 80);
+  return { status: "done", detail: `talked with ${partner}${said === "" ? "" : `: ${said}`}` };
 }
 
 /**

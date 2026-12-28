@@ -1,6 +1,6 @@
 /** How many conversations this brain holds at once, which openings its bots have made on purpose, and what is remembered of a talk the model did not sum up. */
 import type { ChatLine } from "../mind.ts";
-import { saidText } from "../said-text.ts";
+import { cutText } from "../said-text.ts";
 
 /** The most of a member's last line the fallback gist quotes. */
 const FALLBACK_GIST_CHARS = 100;
@@ -79,7 +79,7 @@ function pairKey(from: string, to: string): string {
 export function fallbackGist(topic: string, othersLines: readonly ChatLine[], others: readonly string[]): string {
   if (topic !== "") return topic;
   const last = othersLines.at(-1);
-  if (last !== undefined) return `${last.speaker}'s last line was: ${saidText(last.text, FALLBACK_GIST_CHARS)}`;
+  if (last !== undefined) return `${last.speaker}'s last line was: ${cutText(last.text, FALLBACK_GIST_CHARS)}`;
   return `with ${others.join(", ")}`;
 }
 

@@ -154,7 +154,7 @@ test("resumed after its conversation ended, it finishes without a new opening", 
   await fake.settle(first, 5_000);
   await fake.settle(t.talks.finished(), 5_000);
   // Set aside while it followed, the record ended meanwhile: run again.
-  assert.deepEqual(await fake.settle(t.run({ signal: new AbortController().signal }), 5_000), { status: "done", detail: "talked with Theo: Talked." });
+  assert.deepEqual(await fake.settle(t.run({ signal: new AbortController().signal }), 5_000), { status: "done", detail: "talked with Theo: \"Talked.\"" });
   assert.equal(t.chat.requests.length, 2, "the first opening and its gist only");
   assert.equal(t.spoken.length, 1);
 });
@@ -393,7 +393,7 @@ test("a trade ask our bot answers is done with its gist, also when it left view 
   assert.notEqual(t.talks.current, null, "out of sight does not end the wait");
   t.talks.heard("Theo", "no thanks", [], "chat");
   t.talks.said(true);
-  assert.deepEqual(await t.fake.settle(running, 5_000, 500), { status: "done", detail: "talked with Theo: Talked iron." });
+  assert.deepEqual(await t.fake.settle(running, 5_000, 500), { status: "done", detail: "talked with Theo: \"Talked iron.\"" });
   assert.deepEqual(t.runtime.submitted.map((call) => call.tool), []);
 });
 
@@ -516,7 +516,7 @@ test("a talk that ended since the objective started is the one it came for: the 
   t.wall.offset -= 2_000;
   t.talks.end("silence");
   await t.talks.finished();
-  assert.deepEqual(await t.run({ since: startedWall }), { status: "done", detail: "talked with Theo: Talked." });
+  assert.deepEqual(await t.run({ since: startedWall }), { status: "done", detail: "talked with Theo: \"Talked.\"" });
   assert.equal(t.spoken.length, 0, "it opened nothing new");
 });
 
