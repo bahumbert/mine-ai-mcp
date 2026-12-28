@@ -6,7 +6,7 @@ import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { describeTrust } from "./order-consent.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
-import { describeStep, SKILL_NAMES, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, SKILL_NAMES, SKILL_TRAITS, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { splitNestedSay } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { situationView } from "./agent/situation-options.ts";
@@ -64,6 +64,13 @@ test("the goal tier lists its skills by name only, with no JSON forms, in the ch
   assert.match(capabilities(persona), /^What you can do: follow player, .*, and combine these\nstep by step into bigger jobs\.\n$/u);
   assert.ok(goal.includes(`and then say so.\n${capabilities(persona)}An objective says`));
   assert.ok(chatSystemPrompt(persona).includes(`\n\n${capabilities(persona)}\nFor each message`));
+});
+
+test("the chat and goal tiers name every skill but the ones marked as offered only, which only the work tier shows (review 2026-12-28 S3)", () => {
+  const persona = testPersona({ skills: [...SKILL_NAMES] });
+  assert.deepEqual(SKILL_NAMES.filter((skill) => SKILL_TRAITS[skill].offeredOnly), ["ask_chest", "ask_help", "move_things", "claim_house", "use_on", "pen", "breed", "wall"]);
+  const named = SKILL_NAMES.filter((skill) => !SKILL_TRAITS[skill].offeredOnly).map((skill) => skill.replaceAll("_", " "));
+  assert.equal(capabilities(persona), `What you can do: ${named.join(", ")}, and combine these\nstep by step into bigger jobs.\n`);
 });
 
 test("the goal tier says in one sentence what an objective is, once, right after the names and before the rules", () => {

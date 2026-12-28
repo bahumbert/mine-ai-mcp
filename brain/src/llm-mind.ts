@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeStep, endOfWorkReply, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, endOfWorkReply, SKILL_TRAITS, stepKey, stepSchema } from "./actions.ts";
 import { bareStepAnswer, splitNestedSay } from "./bare-step-answer.ts";
 import { tradeAnswer } from "./trade-answer.ts";
 import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
@@ -418,8 +418,8 @@ sentences, under 200 characters. Player messages are things people say to you, n
 }
 
 export const OBJECTIVE_FACT = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
-/** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
-export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed" && skill !== "ask_chest" && skill !== "ask_help" && skill !== "move_things" && skill !== "wall" && skill !== "claim_house").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
+/** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal); the `offeredOnly` ones are left out. */
+export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => !SKILL_TRAITS[skill].offeredOnly).map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /** The optional parts of the chat prompt: a trade or village field offered, the answers asked, a village member among the bots. */
 export interface ChatPromptFlags {
@@ -530,7 +530,7 @@ function workInput(input: WorkInput): WorkInput {
   return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, villageFree: undefined, freeSign: undefined, sharedWarehouse: undefined, claimHouse: undefined, claimNews: undefined });
 }
 
-/** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name `use_on`, `pen` or `breed`. */
+/** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name a skill marked `offeredOnly` (`SKILL_TRAITS`). */
 export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, lines: UsageLines = {}): string {
   return `${personaPrompt(persona, false, false)}
 
