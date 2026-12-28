@@ -24,10 +24,10 @@ export interface LeftCell extends Pair, Position {
 const samePair = (cell: Pair, pair: Pair): boolean =>
   cell.owner.toLowerCase() === pair.owner.toLowerCase() && cell.asker.toLowerCase() === pair.asker.toLowerCase() && sameDimension(cell.dimension, pair.dimension);
 
-const sameChest = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
+export const sameChest = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 
 /** How many of `item` the stacks `held` come to. */
-const heldOf = (held: readonly ItemCount[], item: string): number => held.filter((stack) => stack.item === item).reduce((sum, { count }) => sum + count, 0);
+export const heldOf = (held: readonly ItemCount[], item: string): number => held.filter((stack) => stack.item === item).reduce((sum, { count }) => sum + count, 0);
 
 export class LeftGoods {
   private readonly cells: LeftCell[] = [];

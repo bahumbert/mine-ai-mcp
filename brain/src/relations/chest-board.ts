@@ -3,7 +3,7 @@
 // empties it.
 // An ask is its own record, not a trade: it is kept apart from the trade board.
 import type { ContainerContent } from "#src/bot-data/container-observations.js";
-import { LeftGoods } from "./left-goods.ts";
+import { heldOf, LeftGoods, sameChest } from "./left-goods.ts";
 import type { ItemCount } from "./types.ts";
 import type { Position } from "../runtime-client.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -382,6 +382,30 @@ export class ChestBoard {
     if (!booked) return;
     const owner = loan.ask.owner.toLowerCase();
     this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
+  }
+
+  /**
+   * What the asker's stop found at `chest`, a chest the yes of `loan` named: `contents`, what it held after the stop, or
+   * null for a chest that is gone. The chest keeps no more of a lent item than it held and is dropped once it holds none
+   * or is gone; the goods lent are then no more than what was taken and what the chests named still hold, so no fetch
+   * walks there again (review 2026-12-28). A put leave only drops a chest that is gone: what it holds says nothing of room.
+   */
+  found(loan: ChestLoan, chest: Position, contents: readonly ItemCount[] | null): void {
+    const answer = loan.ask.answer;
+    const take = opOf(loan.ask) === "take";
+    if (answer?.lend !== "yes" || (contents !== null && !take) || !answer.places.some((place) => sameChest(place, chest))) return;
+    const places = answer.places.flatMap((place) => {
+      if (!sameChest(place, chest)) return [place];
+      const held = place.items.map(({ item, count }) => ({ item, count: Math.min(count, heldOf(contents ?? [], item)) })).filter(({ count }) => count > 0);
+      return held.length > 0 ? [{ ...place, items: held }] : [];
+    });
+    loan.ask.answer = { ...answer, places };
+    if (!take) return;
+    const named = places.flatMap((place) => place.items);
+    const items = loan.items.map(({ item, count }) => ({ item, count: Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(named, item)) })).filter(({ count }) => count > 0);
+    if (items.length === loan.items.length && items.every(({ count }, at) => count === loan.items[at]!.count)) return;
+    loan.items = items;
+    loan.changes += 1;
   }
 
   /**
