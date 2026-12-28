@@ -180,13 +180,7 @@ class VariantTransfer {
     return moved;
   }
 
-  /**
-   * Deposit up to `wanted` of one source stack and count what it put in, telling `onPut` however the stack ended. When the
-   * server took the clicks as sent, that is what they placed. Else (a refused or corrected click, a closed window, no
-   * answer) it is what left the bag: read now when the stack finished with the window open, else (it is its item's last)
-   * once the window is done with and the inventory resent. A stale click is the larger of the two: a pick-up that joined
-   * the stack puts more in than placed, and one the tally cannot see (a partial pick-up) must not lower the count.
-   */
+  /** Deposit up to `wanted` of one source stack and count what it put in ({@link putCount}), telling `onPut` however the stack ended. */
   private async putFromSource(source: WindowStack, key: string, wanted: number): Promise<number> {
     using tally = tallyPuts(this.bot, source.name);
     const placedBefore = this.placed;
@@ -197,18 +191,26 @@ class VariantTransfer {
       await this.clickStack(source, key, wanted);
       finished = true;
     } finally {
-      const known = this.knownPut(this.placed - placedBefore, finished && this.bot.currentWindow === this.window ? tally.moved() : null);
-      if (known !== null) count = () => known;
+      count = this.putCount(count, this.placed - placedBefore, finished && this.bot.currentWindow === this.window);
       this.options.onPut?.({ itemName: source.name, count });
     }
     return count();
   }
 
-  /** A stack's count as it ends, from what its clicks `placed` and what `left` the bag (null: not readable yet); null to read the bag later. */
-  private knownPut(placed: number, left: number | null): number | null {
-    if (this.heard === "as_sent") return placed;
-    if (left === null) return null;
-    return this.heard === "resent" ? Math.max(placed, left) : left;
+  /**
+   * A stack's count as it ends. When the server took the clicks as sent, what they `placed`. Else (a refused or corrected
+   * click, a closed window, no answer) what left the bag (`left`): read now when `readable` (the stack finished, the window
+   * open), else (it is its item's last) once the window is done with and the inventory resent. A stale click is the larger
+   * of the two, however the stack ended: a pick-up that joined the stack puts more in than placed, and one the tally cannot
+   * see (a partial pick-up) must not lower the count.
+   */
+  private putCount(left: () => number, placed: number, readable: boolean): () => number {
+    if (this.heard === "as_sent") return () => placed;
+    const least = this.heard === "resent" ? placed : 0;
+    const count = (): number => Math.max(least, left());
+    if (!readable) return count;
+    const known = count();
+    return () => known;
   }
 
   /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. */

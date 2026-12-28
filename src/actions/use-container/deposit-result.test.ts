@@ -127,6 +127,19 @@ for (const { name, grant } of CHESTS) {
     assert.deepEqual(await remaining(), []);
   });
 
+  // A part of a floor stack joins the bag with no `collect`: it makes a click stale, and the bot's own tally misses what left.
+  atEachRate(`a deposit of 3 ${name} with room for 1, a floor pick-up it cannot see making a click stale: the 1 that went in is said`, async (t, ticksPerSecond) => {
+    const full = [...Array.from({ length: 26 }, (_, slot) => ({ slot, name: "dirt", count: 64 })), cobble(63, 26)];
+    const { harness, bot, use, atClick, inChest, remaining } = await arranged(t, ticksPerSecond, { contents: full, grant });
+    atClick(2, () => harness.windows.setPlayerSlot(10, itemOf(bot.registry, "cobblestone", 5)));
+
+    const result = await use(DEPOSIT(3));
+
+    assert.equal(inChest(), 64);
+    assert.deepEqual(transfersOf(result), [["cobblestone", 3, 1]], errorOf(result) ?? "");
+    assert.deepEqual(await remaining(), grant === null ? [] : [2]);
+  });
+
   atEachRate(`a deposit of 3 ${name}, the server closing the window once every click landed: 3 are said put in`, async (t, ticksPerSecond) => {
     const { harness, use, carried, atClick, inChest } = await arranged(t, ticksPerSecond, { grant });
     // Take, three single items, then the put-back: the fifth click.
