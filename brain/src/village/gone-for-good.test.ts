@@ -5,6 +5,8 @@ import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import { memoryNote, recall } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
+import { runStep } from "../skills.ts";
+import { AS_WAREHOUSE, builder, dayPasses, detail, holdsHome, pair, THEO_DOOR, village } from "./build-as-fixtures.test.ts";
 import { ABSENCE_SEEN_MS } from "./gone-for-good.ts";
 import { agreed, AYLA_DOOR, DIRK_DOOR, DIM, friends, journaled, MINUTE, plotRow, villager, World, type Villager } from "./village-fixtures.test.ts";
 
@@ -160,6 +162,87 @@ test("a move agreed again after a give-up is kept", async () => {
 });
 
 const WAREHOUSE: Position = { x: 21, y: 64, z: 17 };
+
+/** Theo's warehouse stopped mid-build, noted by Ayla, then dropped by her once Theo is gone for good. */
+async function droppedAfterBuilder() {
+  const { world, ayla, theo } = pair();
+  theo.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, builder(theo).context);
+  await ayla.controller.atStatus(ayla.snapshot());
+  world.remove("Theo");
+  await dayPasses(world, [ayla]);
+  return { world, ayla };
+}
+
+test("after the unfinished warehouse of a builder gone for good is dropped, a member builds the village's warehouse", async () => {
+  const { world, ayla, theo } = pair();
+  theo.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, builder(theo).context);
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Theo");
+  world.remove("Theo");
+  await dayPasses(world, [ayla]);
+  const result = await runStep(AS_WAREHOUSE, builder(ayla).context);
+  assert.equal(result.status, "done", detail(result));
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Ayla");
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Ayla", "the card of the builder gone for good does not come back");
+});
+
+test("after a drop, a third member knows the warehouse built next and is offered none, whatever the gone builder's card says", async () => {
+  const doors = { Ayla: AYLA_DOOR, Theo: THEO_DOOR, Mo: { x: -21, y: 64, z: 0 } };
+  const { world, bots } = village(["Ayla", "Theo", "Mo"], doors);
+  const [ayla, theo, mo] = [bots.Ayla!, bots.Theo!, bots.Mo!];
+  for (const [bot, others] of [[ayla, ["Theo", "Mo"]], [theo, ["Ayla", "Mo"]], [mo, ["Ayla", "Theo"]]] as const) {
+    others.forEach((other, index) => holdsHome(bot, 50 + index, other, doors[other]));
+  }
+  theo.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, builder(theo).context);
+  for (const bot of [ayla, mo]) await bot.controller.atStatus(bot.snapshot());
+  world.remove("Theo");
+  await dayPasses(world, [ayla, mo]);
+  const result = await runStep(AS_WAREHOUSE, builder(ayla).context);
+  assert.equal(result.status, "done", detail(result));
+  for (const bot of [ayla, mo, ayla, mo]) await bot.controller.atStatus(bot.snapshot());
+  assert.deepEqual([ayla, mo].map((bot) => bot.controller.warehouse.known()?.builder), ["Ayla", "Ayla"]);
+  assert.equal(mo.controller.warehouse.offered(), false);
+});
+
+test("after a drop, a status between a stopped build and its resume leaves the builder its own warehouse to finish", async () => {
+  const { ayla } = await droppedAfterBuilder();
+  const made = builder(ayla);
+  ayla.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, made.context);
+  await ayla.controller.atStatus(ayla.snapshot());
+  const done = await runStep(AS_WAREHOUSE, made.context);
+  assert.equal(done.status, "done", detail(done));
+  assert.match(detail(done), /resumed your unfinished/u);
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Ayla");
+});
+
+test("after a drop, a status during the build marks the builder's own warehouse ready, not the gone builder's", async () => {
+  const { ayla } = await droppedAfterBuilder();
+  const { context } = builder(ayla, { signLines: async () => { await ayla.controller.atStatus(ayla.snapshot()); return ["Stores"]; } });
+  const result = await runStep(AS_WAREHOUSE, context);
+  assert.equal(result.status, "done", detail(result));
+  const known = ayla.controller.warehouse.known();
+  assert.deepEqual([known?.builder, known?.ready], ["Ayla", true]);
+});
+
+// Started again, the board empty: Theo's warehouse stands ready, Ayla is added back with her unfinished one.
+for (const order of [["Ayla", "Theo"], ["Theo", "Ayla"]] as const) {
+  test(`after a restart with ${order[0]} in first, both members end on the warehouse that is ready`, async () => {
+    const { ayla, theo } = pair();
+    const notes = [[ayla, { x: 0, y: 64, z: 17 }, false], [theo, { x: 21, y: 64, z: 17 }, true]] as const;
+    for (const [bot, door, ready] of notes) {
+      bot.memory.villagePlaces = { builder: bot.name, door, ...plotBox("warehouse", door), facing: "south", ready, stock: [], source: "built" };
+    }
+    const bots = { Ayla: ayla, Theo: theo };
+    for (const name of order) await bots[name].controller.startRun(bots[name].snapshot());
+    for (const bot of [ayla, theo, ayla]) await bot.controller.atStatus(bot.snapshot());
+    assert.deepEqual([ayla, theo].map((bot) => [bot.controller.warehouse.known()?.builder, bot.controller.warehouse.known()?.ready]), [["Theo", true], ["Theo", true]]);
+  });
+}
 
 /** Ayla, a member of Theo's village, told of the warehouse Theo reserved south of Theo's home, `ready` or not. */
 async function toldOfWarehouse(ready: boolean) {
