@@ -3,7 +3,8 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { isAir } from "../../../src/world/block-classification.ts";
 import { billOfMaterials, type BlockRole, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
-import { cellsToSwap, claimCells, defaultSwapRoles, readWorldOf, takenByClaim } from "../building/house-swap.ts";
+import { readHouse, unseenWords, type HouseRead } from "../building/house-read.ts";
+import { cellsToSwap, claimCells, defaultSwapRoles, takenByClaim } from "../building/house-swap.ts";
 import { houseBox } from "../building/house-site.ts";
 import { improvement, temporaryRoles } from "../building/materials.ts";
 import { builderStand, type HousePlan, type Materials, type Site } from "../building/plan.ts";
@@ -50,7 +51,7 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   const { after, rest, plainRoles, changed } = improvement(template, house, roles);
   const read = await readAtHouse(context, { site: after.site, changed, kind, what });
   if ("status" in read) return read;
-  const { world } = read;
+  const world = read.now?.world ?? null;
   // The cells not yet right: the bill, the scaffold, the reserve and the walk all use this list (spec D3).
   const toSwap = cellsToSwap(changed, world, house);
   const bill = billOfMaterials(toSwap);
@@ -61,7 +62,7 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
     const guard = await protectImproved(context, house, template, after);
     if ("status" in guard) return guard;
     keepRecord(context, place, house, rest, plainRoles);
-    return { status: "done", detail: doneDetail(what, roles, template, rest, plainRoles, signClause, guard.noPlot) };
+    return { status: "done", detail: doneDetail(what, roles, template, rest, plainRoles, `${signClause}${unseenWords(read.now?.unseen ?? [])}`, guard.noPlot) };
   }
   const { missing, owedNote } = billShortfall(bill, snapshot.inventory, context.owed?.() ?? []);
   // A roof swapped in place is reached the same way a roof built is: from the ground, by the routes' scaffold.
@@ -70,7 +71,7 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   if (missing.length > 0 || scaffold !== null) return { status: "failed", detail: `missing ${describeShortfall({ missing, scaffold })} to improve ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`}): ${fetchClause({ missing, scaffold })}, then improve again`, bill };
   const walked = await walkToHouse(context, { site: after.site, kind, what, bill, scaffold: scaffoldReserve(inPlaceWorks(after, toSwap), house.door.y, snapshot.policy?.scaffoldBlocks, bill.map((entry) => entry.item)) });
   if (walked !== null) return walked;
-  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), (release) => improveOnSite(context, { place, house, template, roles, after, sending, toSwap, rest, plainRoles, signClause, bill, kind, what, release }));
+  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), (release) => improveOnSite(context, { place, house, template, roles, after, changed, sending, toSwap, rest, plainRoles, signClause, bill, kind, what, release }));
 }
 
 /** The walk to a house's builder stand, the bill's blocks and `scaffold` kept for it: null once there, else the result that ends the step. */
@@ -83,14 +84,14 @@ async function walkToHouse(context: SkillContext, { site, kind, what, bill, scaf
 }
 
 /**
- * The block each of `changed` holds (`readWorldOf`). A cell in a chunk not loaded from where the bot stands is never
- * counted: it walks to the house first and reads again. A result ends the step.
+ * `changed` as they stand (`readHouse`). A cell in a chunk not loaded from where the bot stands is never counted: it
+ * walks to the house first and reads again. A result ends the step.
  */
-async function readAtHouse(context: SkillContext, { site, changed, kind, what }: { readonly site: Site; readonly changed: readonly WorldCell[]; readonly kind: string; readonly what: string }): Promise<{ readonly world: ReadonlyMap<string, string> | null } | SkillResult> {
-  const world = await readWorldOf(context.runtime, changed);
-  if (world === null || changed.every((cell) => world.has(areaKey(cell.x, cell.y, cell.z)))) return { world };
+async function readAtHouse(context: SkillContext, { site, changed, kind, what }: { readonly site: Site; readonly changed: readonly WorldCell[]; readonly kind: string; readonly what: string }): Promise<{ readonly now: HouseRead | null } | SkillResult> {
+  const now = await readHouse(context.runtime, changed);
+  if (now === null || changed.every((cell) => now.world.has(areaKey(cell.x, cell.y, cell.z)))) return { now };
   const walked = await walkToHouse(context, { site, kind, what, bill: billOfMaterials(changed), scaffold: [] });
-  return walked ?? { world: await readWorldOf(context.runtime, changed) };
+  return walked ?? { now: await readHouse(context.runtime, changed) };
 }
 
 /**
@@ -143,6 +144,8 @@ interface ImprovePlan {
   readonly roles: readonly BlockRole[];
   /** The whole house as the template plans it: its box and its spare cells. */
   readonly after: HousePlan;
+  /** The cells of the roles swapped. */
+  readonly changed: readonly WorldCell[];
   /** The plan sent: the cells not yet right (`toSwap`), one per call for a small home. */
   readonly sending: HousePlan;
   readonly toSwap: readonly WorldCell[];
@@ -177,7 +180,7 @@ async function protectImproved(context: SkillContext, house: NonNullable<KnownPl
 }
 
 /** {@link improveHouse} from the protection of the house to the end. */
-async function improveOnSite(context: SkillContext, { place, house, template, roles, after, sending, toSwap, rest, plainRoles, signClause, bill, kind, what, release }: ImprovePlan): Promise<SkillResult> {
+async function improveOnSite(context: SkillContext, { place, house, template, roles, after, changed, sending, toSwap, rest, plainRoles, signClause, bill, kind, what, release }: ImprovePlan): Promise<SkillResult> {
   const guard = await protectImproved(context, house, template, after);
   if ("status" in guard) return guard;
   const remadeNotes: { readonly item: string; readonly note: string }[] = [];
@@ -186,16 +189,16 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
   // The claim sign and its block are never dug: routes keep them, and the claim check refuses a part that would change them.
   const stopped = await buildParts(context, parts, what, { reserved: bill, keepAlways: claimCells(house), spare, region: guard.regionId, leave: () => undefined, again: "; improve your house again", remadeNotes, release, told: `my ${kind}`, ...(house.starter === true && { audit: false }) });
   if (stopped !== null) return noted(stopped, remadeClause(remadeNotes));
+  // What is left unseen is said; a small home's swap ends with this read too: every swapped cell holds its target, else
+  // the count not yet right is said. A read that fails says so: a count from it would be a guess.
+  const now = await readHouse(context.runtime, changed);
   if (house.starter === true) {
-    // A small home's swap ends with a box read: every swapped cell holds its target, else the count not yet right is said.
-    // A read that fails says so: a count from it would be a guess.
-    const now = await readWorldOf(context.runtime, toSwap);
     if (now === null) return noted({ status: "failed", detail: `could not read ${what} to check the swap: improve ${what} again to finish it` }, remadeClause(remadeNotes));
-    const left = toSwap.filter((cell) => now.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block).length;
+    const left = toSwap.filter((cell) => now.world.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block).length;
     if (left > 0) return noted({ status: "failed", detail: `${left} cells of ${what} are not yet right: improve ${what} again` }, remadeClause(remadeNotes));
   }
   keepRecord(context, place, house, rest, plainRoles);
-  return { status: "done", detail: doneDetail(what, roles, template, rest, plainRoles, `${signClause}${remadeClause(remadeNotes)}`, guard.noPlot) };
+  return { status: "done", detail: doneDetail(what, roles, template, rest, plainRoles, `${signClause}${unseenWords(now?.unseen ?? [])}${remadeClause(remadeNotes)}`, guard.noPlot) };
 }
 
 /**
@@ -207,9 +210,9 @@ async function withoutSwapped(context: SkillContext, sending: HousePlan, templat
   const others = temporaryRoles(house.materials, template, house.plainRoles).filter((role) => !roles.includes(role));
   if (others.length === 0) return sending;
   const target = improvement(template, house, others).changed;
-  const world = await readWorldOf(context.runtime, target);
-  if (world === null) return sending;
-  const swapped = target.filter((cell) => world.get(areaKey(cell.x, cell.y, cell.z)) === cell.block);
+  const now = await readHouse(context.runtime, target);
+  if (now === null) return sending;
+  const swapped = target.filter((cell) => now.world.get(areaKey(cell.x, cell.y, cell.z)) === cell.block);
   return { ...sending, batches: sending.batches.map((batch) => batch.filter((cell) => !swapped.some((done) => sameCell(done, cell)))) };
 }
 

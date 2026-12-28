@@ -2,6 +2,7 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { cellIntersectsPlayerBody } from "#src/utils/geometry.ts";
 import { billOfMaterials, cellsCountedOnce, isHandDoor, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
+import { readHouse } from "../building/house-read.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
 import { BUILD_REACH } from "../../../src/navigation/index.ts";
@@ -167,13 +168,15 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     // with its region names it instead: the runtime keeps everything standing in the box, so no earlier part is listed.
     const keep = [...(options.keepAlways ?? []), ...(options.region !== undefined || auditing ? [] : builtBefore(plan.batches, index, lastPart))];
     const outcome = await recordingThrows(index, () => sendPart(context, partInput(cells, keep, options.region), auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
+    const buried = outcome.status === "succeeded" ? null : coveredLeft(outcome.result);
+    // Covered cells that nobody sees are as good as built (`readHouse`): the part stands.
+    const stands = outcome.status === "succeeded" || (buried !== null && ((await recordingThrows(index, () => readHouse(context.runtime, cells)))?.unseen.length ?? 0) >= buried.count);
     if (context.signal.aborted) {
       // A part that settled before the stop stands: the house is left after it, not before it (a plot is kept for it).
-      options.leave(Math.min(outcome.status === "succeeded" ? index + 1 : index, plan.batches.length - 1));
+      options.leave(Math.min(stands ? index + 1 : index, plan.batches.length - 1));
       return { status: "stopped" };
     }
-    if (outcome.status !== "succeeded") {
-      const buried = coveredLeft(outcome.result);
+    if (!stands) {
       if (buried !== null) {
         covered.set(partIndex, buried);
         continue;

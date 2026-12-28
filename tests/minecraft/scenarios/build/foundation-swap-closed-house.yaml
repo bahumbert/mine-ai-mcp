@@ -59,6 +59,28 @@ params:
           - { x: 1, y: -60, z: 4, block_name: cobblestone }
           - { x: 2, y: -60, z: 4, block_name: cobblestone }
       expect: { status: failed, errorContains: "13 have a full block on all six sides" }
+    # The brain's own read over the server's blocks: every foundation cell counts as cobblestone, thirteen of them unseen,
+    # so `improve_house` takes this part as built.
+    - check: houseUnseen
+      block: cobblestone
+      count: 13
+      cells:
+        - { x: -2, y: -60, z: 0 }
+        - { x: -1, y: -60, z: 0 }
+        - { x: 0, y: -60, z: 0 }
+        - { x: 1, y: -60, z: 0 }
+        - { x: 2, y: -60, z: 0 }
+        - { x: -2, y: -60, z: 1 }
+        - { x: 2, y: -60, z: 1 }
+        - { x: -2, y: -60, z: 2 }
+        - { x: 2, y: -60, z: 2 }
+        - { x: -2, y: -60, z: 3 }
+        - { x: 2, y: -60, z: 3 }
+        - { x: -2, y: -60, z: 4 }
+        - { x: -1, y: -60, z: 4 }
+        - { x: 0, y: -60, z: 4 }
+        - { x: 1, y: -60, z: 4 }
+        - { x: 2, y: -60, z: 4 }
 
 goal:
   kind: all
