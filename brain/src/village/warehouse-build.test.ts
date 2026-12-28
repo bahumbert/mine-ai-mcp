@@ -230,7 +230,9 @@ test("an unfinished warehouse of a house template is finished by its resume step
   ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: stockFor("medieval-medium") };
   building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "warehouse", site: { door, facing: "south" }, part: 0, owner: "Ayla", dimension: "minecraft:overworld" };
   const result = await runStep(stepSchema.parse({ skill: "build", template: "medieval-medium", ...door, as: "warehouse" }), context);
+  assert.equal(result.status, "done", detail(result));
   assert.match(detail(result), /resumed your unfinished medium medieval house/u);
+  assert.equal(building.unfinished, null);
   assert.equal(warehousePlotsOf(ayla).length, 1);
 });
 

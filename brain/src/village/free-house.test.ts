@@ -7,7 +7,7 @@ import { signOwner } from "../../../src/world/sign-claim.ts";
 import { stepSchema } from "../actions.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { planTemplate } from "../building/plan.ts";
-import { templateFor } from "../building/templates.ts";
+import { templateFor, TEMPLATES } from "../building/templates.ts";
 import { sideOf } from "../land/places.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
@@ -28,7 +28,7 @@ const freePlotsOf = (bot: Villager): ProtectedArea[] => bot.runtime.areas.filter
 const cardTo = (world: World, reader: string, owner = "Ayla") => world.board.cardOf(reader, owner);
 /** A builder whose sign writer gives the free lines. */
 function freeBuilder(bot: Villager, extra: Partial<SkillContext> = {}) {
-  return builder(bot, { signLines: async () => ["Free house", "take it"], ...extra });
+  return builder(bot, { templates: TEMPLATES, signLines: async () => ["Free house", "take it"], ...extra });
 }
 
 test("the free house usage is a step the schema takes; not offered, it is nothing", () => {
@@ -173,7 +173,7 @@ test("a free house's plot is named a free house, never the builder's home, in th
   assert.doesNotMatch(room, /home [0-9]/u);
   const second = await runStep(freeAt(door), freeBuilder(ayla).context);
   assert.match(detail(second), /overlaps your own free house plot #/u);
-  const own = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", own: true, x: 15, y: 64, z: 21 }), builder(ayla).context);
+  const own = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", own: true, x: 15, y: 64, z: 21 }), freeBuilder(ayla).context);
   assert.match(detail(own), /home plot would overlap your free house #\d+: build at least 21 blocks from its door/u);
   assert.doesNotMatch(detail(own), /improve that house/u);
 });
@@ -278,7 +278,7 @@ test("releasing a home plot that is no free house tells no end", async () => {
   const row = plotRow(70, "home", { x: 0, y: 64, z: 60 }, "Ayla");
   ayla.memory.areas.push(row);
   ayla.runtime.areas.push(row);
-  const released = await runStep({ skill: "release_area", area: 70 }, builder(ayla).context);
+  const released = await runStep({ skill: "release_area", area: 70 }, freeBuilder(ayla).context);
   assert.equal(released.status, "done", detail(released));
   assert.equal(cardTo(world, "Theo")?.freeEnded, undefined);
 });

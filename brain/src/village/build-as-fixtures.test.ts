@@ -21,7 +21,8 @@ export const STOCK = [...SMALL_MEDIEVAL_HOUSE, { name: "oak_sign", count: 1 }];
 export const AS_WAREHOUSE = stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse" });
 const LIMITS: RecallLimits = { places: 10, lately: 10, farms: 10, times: 10 };
 // A new warehouse takes a design. The tests of who may build one and of what follows keep the small house's blocks by
-// marking it as a design; the game's own designs are built in `building/templates-built.test.ts`.
+// marking it as a design; the game's own designs are built in `building/templates-built.test.ts`. The loader would refuse
+// this classic house as a design: a test of another build passes `templates: TEMPLATES`.
 export const WAREHOUSE_TEMPLATES = new Map([...TEMPLATES, ["medieval-small", { ...TEMPLATES.get("medieval-small")!, warehouse: true }]]);
 
 /** Ayla and Theo, members of one village: each holds the other's home as a village row beside its own. */
