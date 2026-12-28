@@ -15,6 +15,7 @@ import { houseClaims } from "./land.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { VillageRows } from "./rows.ts";
 import { AYLA_DOOR, cardOf, claimAt, DIM, plotRow, type Villager, type World } from "./village-fixtures.test.ts";
+import { usableWarehouse } from "./warehouse.ts";
 
 const AYLAS = { x: 0, y: 64, z: -17 };
 const THEOS = { x: 21, y: 64, z: -17 };
@@ -218,13 +219,14 @@ test("an old end passed on by a member releases nothing of the warehouse its bui
 });
 
 /** Theo builds its warehouse (remembered as the game build remembers it), then notes Ayla's older one instead. */
-async function theoSuperseded() {
+async function theoSuperseded({ readBefore = false } = {}) {
   const { world, ayla, theo } = pair();
   world.board.join("Ayla", {});
   world.board.join("Theo", {});
   const made = builder(theo, { remember: (place) => theo.memory.places.push(place) });
   const built = await runStep(AS_WAREHOUSE, made.context);
   assert.equal(built.status, "done", JSON.stringify(built));
+  if (readBefore) await status(ayla);
   const own = noted(theo)!;
   const plot = warehousePlotsOf(theo)[0]!;
   assert.ok(theo.memory.areas.some((area) => area.regionId === plot.regionId), "the scene: it holds its own plot row");
@@ -236,6 +238,15 @@ async function theoSuperseded() {
   assert.equal(noted(theo)?.builder, "Ayla", "the scene: the older one took the note");
   return { world, ayla, theo, own, plot, older };
 }
+
+test("a member may use a superseded warehouse whose builder was removed, once the older one ends", async () => {
+  const { world, ayla, older } = await theoSuperseded({ readBefore: true });
+  assert.ok(othersRows(ayla).includes("Theo"), "the scene: it holds the row of Theo's finished one");
+  world.remove("Theo");
+  ayla.controller.warehouse.released(older);
+  await status(ayla);
+  assert.equal(usableWarehouse(ayla.controller.warehouse, ayla.memory.areas, DIM)?.builder, "Theo");
+});
 
 test("a bot that holds its own standing warehouse notes it again, ready and told, once the one that superseded it ends", async () => {
   const { world, ayla, theo, own, older } = await theoSuperseded();
