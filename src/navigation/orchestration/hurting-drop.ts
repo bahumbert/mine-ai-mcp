@@ -7,10 +7,14 @@ import { blockKey, type BlockPosition, type NavigationObservation } from "../wor
 import type { NavigationRequest } from "./navigator.js";
 import { isHeld, type NavigationCalculationFailure } from "./process-events.js";
 
-/** One `navigate` call's leave to take one drop that costs at most `damage`; spent at its first confirmed landing. */
+/**
+ * One `navigate` call's leave to take one drop that costs at most `damage`; spent at its first confirmed landing.
+ * `taken` is that landing: a run a reflex aborts returns no result, so the caller reads what the fall cost from here.
+ */
 export interface DropConsent {
   readonly damage: number;
   spent: boolean;
+  taken?: { readonly blocks: number; readonly damage: number };
 }
 
 /** On a request: a held walk looks for its drop. With a consent, it may take one. */
@@ -113,7 +117,10 @@ export class HurtingDrops {
   landed(receipt: Receipt): void {
     this.#landings.push(receipt);
     const consent = this.#consent();
-    if (consent) consent.spent = true;
+    if (consent) {
+      consent.spent = true;
+      consent.taken = receipt;
+    }
     this.#armed = null;
   }
 

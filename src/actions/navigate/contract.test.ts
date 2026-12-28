@@ -8,6 +8,13 @@ test("the open_floor description tells the model a range 1 walk to a home chest 
   assert.match(description, /a walk with range 1 to a column whose cell at near_y is a filled block under a room \(a chest, a bed\) ends beside that block on its floor, never in a doorway/u);
 });
 
+test("accept_fall_damage takes a whole number from 0 up: -1, a fraction and a missing value are refused, 0 is accepted", () => {
+  const base = { x: 6, y: 63, z: 0 };
+  for (const accept_fall_damage of [-1, 2.5]) assert.equal(navigateInputSchema.safeParse({ ...base, accept_fall_damage }).success, false, `refused ${accept_fall_damage}`);
+  for (const accept_fall_damage of [0, 3]) assert.equal(navigateInputSchema.safeParse({ ...base, accept_fall_damage }).success, true, `accepted ${accept_fall_damage}`);
+  assert.equal(navigateInputSchema.safeParse(base).success, true, "absent is accepted");
+});
+
 test("a navigate result requires nonnegative whole server ticks when a boat was left", () => {
   const boatLeft = { cause: "still_there", reason: "the boat is still under you", hits: 34, elapsedMs: 10_000, elapsedTicks: 120, goneAfterHit: null };
   const navigation = {
