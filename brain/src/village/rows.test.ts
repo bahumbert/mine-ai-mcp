@@ -18,7 +18,7 @@ function memoryOver(areas: ProtectedArea[], villagePlaces: WarehouseNote | null 
 }
 
 function rowsOver(areas: ProtectedArea[], runtime: FakeRuntime, board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }), memory = memoryOver(areas)): VillageRows {
-  return new VillageRows({ self: "Dirk", board, runtime, memory, log: () => undefined });
+  return new VillageRows({ self: "Dirk", board, runtime, memory, journal: () => undefined, log: () => undefined });
 }
 
 /** A warehouse of `builder` at `door`, as a card tells it. */
