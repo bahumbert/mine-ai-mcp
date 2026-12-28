@@ -166,8 +166,7 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug). A house
     // with its region names it instead: the runtime keeps everything standing in the box, so no earlier part is listed.
     const keep = [...(options.keepAlways ?? []), ...(options.region !== undefined || auditing ? [] : builtBefore(plan.batches, index, lastPart))];
-    const input = partInput(cells, keep, options.region);
-    const outcome = await recordingThrows(index, () => sendPart(context, input, auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
+    const outcome = await recordingThrows(index, () => sendPart(context, partInput(cells, keep, options.region), auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
     if (context.signal.aborted) {
       // A part that settled before the stop stands: the house is left after it, not before it (a plot is kept for it).
       options.leave(Math.min(outcome.status === "succeeded" ? index + 1 : index, plan.batches.length - 1));
