@@ -5,6 +5,7 @@
  */
 import type { Bot } from "mineflayer";
 import { readSignClaims } from "./claim-provider.js";
+import { isLevelingMargin } from "./leveling-margin.js";
 import { plotBox, sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 import type { Box, PlotBoxes } from "./chest-owner.js";
@@ -280,14 +281,15 @@ function opensToWall(region: ProtectedRegion, x: number, z: number, wallCell: Wa
 }
 
 /**
- * Whether a village row gives way at the cell to a row of `self`'s own stored before it (review 2026-12-28 B1): a member's
- * told plot is stored over the bot's own box (village run H5, both rows stay), so own ground stays own there and the village
- * row keeps what lies outside it. A box stored later (a leveling's margin) opens nothing: a new row's id is above every
- * stored one.
+ * Whether a village row gives way at the cell to ground of `self`'s own (review 2026-12-28 B1): a member's told plot is
+ * stored over the bot's own box (village run H5, both rows stay), so own ground stays own there and the village row keeps
+ * what lies outside it. A leveling margin is no ground (`isLevelingMargin`). Only a row stored before the village row
+ * counts: the store takes a box over any row, so a later one (a `protect_region` over a member's house) opens nothing.
  */
 function givesWayToOwn(region: ProtectedRegion, regions: readonly ProtectedRegion[], self: string | undefined, cell: BlockCorner): boolean {
   return region.village === true && self !== undefined && regionHolds(region, cell.x, cell.y, cell.z)
-    && firstRegionAt(regions, region.dimension, cell.x, cell.y, cell.z, (row) => !exempt(row, self) || row.regionId >= region.regionId) !== null;
+    && firstRegionAt(regions, region.dimension, cell.x, cell.y, cell.z,
+      (row) => !exempt(row, self) || isLevelingMargin(row) || row.regionId >= region.regionId) !== null;
 }
 
 /**
