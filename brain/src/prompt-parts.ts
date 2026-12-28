@@ -1,6 +1,7 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
 import { sameDimension } from "./bot-data-sql.ts";
+import { ownPlots } from "./land/plots.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";
@@ -392,16 +393,25 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
   return input.canBreed === true && input.situation === undefined;
 }
 
-/** The skill lines of the animal skills the work system prompt shows: `use_on`, `pen` and `breed`, each only when its flag is true. */
+/**
+ * Whether the work prompt of this input shows the farm line without a farm: the bot keeps no farm (`farms` is given and empty;
+ * absent means not checked) and owns no farm plot in its dimension. The one place that says it (plan 2026-12-27-fix-building-places Task 4).
+ */
+export function noFarmOffered(input: Pick<WorkInput, "snapshot" | "farms" | "areas" | "persona">): boolean {
+  return input.farms !== undefined && input.farms.length === 0 && !ownPlots(input.areas, input.persona.username, input.snapshot.dimension).some((plot) => plot.kind === "farm");
+}
+
+/** The skill lines of the animal skills the work system prompt shows (`use_on`, `pen` and `breed`, each only when its flag is true); `noFarm` picks the farm line without a farm. */
 export interface OfferedLines {
   readonly useOn?: boolean;
   readonly pen?: boolean;
   readonly breed?: boolean;
+  readonly noFarm?: boolean;
 }
 
-/** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input) };
+/** The skill lines this input's work prompt picks from: the three animal lines (`offersUseOn`, `offersPen`, `offersBreed`) and the farm line (`noFarmOffered`). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "farms" | "areas" | "persona">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), noFarm: noFarmOffered(input) };
 }
 
 /**
