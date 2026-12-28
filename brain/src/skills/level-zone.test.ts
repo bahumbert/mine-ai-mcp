@@ -109,6 +109,15 @@ test("a level zone over a protected area and a claim names both and never offers
   assert.deepEqual(runtime.submitted.map((call) => call.tool), []);
 });
 
+test("a zone over her own house and a sign claim keeps today's words: the claim is still named (plan 2026-12-28-fix-shared-homes T6)", async () => {
+  const runtime = markedZone();
+  runtime.areas = [{ regionId: 4, label: "your house", owner: "Ayla", min: { x: 1, y: 60, z: 1 }, max: { x: 3, y: 72, z: 3 } }];
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { claims: [tomsClaim], self: "Ayla" }));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /claimed by a sign \("Tom", sign at 4 65 4\): choose another zone clear of them/u);
+  assert.doesNotMatch(detail, /stays as it is/u);
+});
+
 /** Ayla's house over the zone's west part, as another bot's `peerRegions` answers it (plan 2026-11-25-sign-claims-a3 T14). */
 const aylasHouse: ProtectedArea = { regionId: -1, holder: "Ayla", owner: "Ayla", label: "small rustic house", min: { x: 1, y: 60, z: 1 }, max: { x: 3, y: 72, z: 3 } };
 
@@ -377,9 +386,12 @@ test("levelling the yard of her home plot is done: an own plot is no protection 
 
 const tomsFarmPlot: ProtectedArea = { regionId: 3, label: "Tom's farm", owner: "Tom", plot: { kind: "farm", centre: { x: 26, y: 64, z: 26 } }, min: { x: 20, y: 50, z: 20 }, max: { x: 30, y: 80, z: 30 } };
 
-for (const [name, zone, area] of [
-  ["her house's own box inside her plot: the house is named, the plot is not", { x1: 3, z1: 3, x2: 5, z2: 5 }, "#2 \"house\" (yours: leveling would dig it up)"],
-  ["another owner's plot", { x1: 22, z1: 22, x2: 24, z2: 24 }, "#3 \"Tom's farm\" (owned by Tom)"],
+/** The words of a zone over the bot's own build (plan 2026-12-28-fix-shared-homes T6, spec D5). */
+const OWN_BUILD_TAIL = "your own build stays as it is, and any zone over it is refused, a bigger one too; level only ground clear of it";
+
+for (const [name, zone, area, tail] of [
+  ["her house's own box inside her plot: the house is named, the plot is not", { x1: 3, z1: 3, x2: 5, z2: 5 }, "#2 \"house\" (yours: leveling would dig it up)", OWN_BUILD_TAIL],
+  ["another owner's plot", { x1: 22, z1: 22, x2: 24, z2: 24 }, "#3 \"Tom's farm\" (owned by Tom)", "choose another zone clear of it"],
 ] as const) test(`levelling is refused over ${name}`, async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
@@ -387,7 +399,7 @@ for (const [name, zone, area] of [
   const result = await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), contextFor(runtime, { self: "Ayla" }));
   assert.deepEqual(result, {
     status: "failed",
-    detail: `3x3 (x ${zone.x1}..${zone.x2}, z ${zone.z1}..${zone.z2}) at y 64 overlaps protected area ${area}: choose another zone clear of it`,
+    detail: `3x3 (x ${zone.x1}..${zone.x2}, z ${zone.z1}..${zone.z2}) at y 64 overlaps protected area ${area}: ${tail}`,
   });
   assert.deepEqual(builds(runtime), []);
 });
