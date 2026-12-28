@@ -12,7 +12,7 @@ import type { ChestAccess } from "./runtime-side-calls.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, PlotRequest, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import { hurtsOf, type CombatEvent } from "./runtime-events.ts";
 import { bareDimension } from "./land/plots.ts";
-import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, villageOwnNameRefusal, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
+import { afterRemoval, boxAnswer, plotAnswer,refusalText, seededLand, villageOwnNameRefusal, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
 import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./testing-places.ts";
@@ -710,9 +710,9 @@ export class FakeRuntime implements BotRuntime {
   }
 
   /**
-   * The store's `protect_region` for a box: the same box again is the row already stored (`created: false`), `land` joins a
-   * plot's land. Not modelled (no test relies on them): `[REGION_TOO_LARGE]`, `[LAND_LIMIT_REACHED]` for a plain box, and a
-   * plain box's `landId: null`.
+   * The store's `protect_region` for a box ({@link boxAnswer}): the same box again is the row already stored (`created:
+   * false`), `land` joins a plot's land, and a told box wins over seen rows. Not modelled (no test relies on them):
+   * `[REGION_TOO_LARGE]`, `[LAND_LIMIT_REACHED]` for a plain box, and a plain box's `landId: null`.
    */
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
     this.submitted.push({ tool: "protect_region", input: { ...request } });
@@ -720,17 +720,10 @@ export class FakeRuntime implements BotRuntime {
     const refused = villageOwnNameRefusal(request, owner);
     if (refused !== undefined) return refused;
     const dimension = bareDimension(this.snapshot.dimension);
-    const existing = existingBox(this.areas, request, owner, dimension);
-    if (existing !== undefined) return { status: "succeeded", area: existing, created: false };
-    let landId: number | undefined;
-    if (request.land !== undefined) {
-      const joined = builtBoxLand(this.areas, { ...request, land: request.land }, owner, dimension);
-      if ("error" in joined) return { status: "failed", error: joined.error };
-      landId = joined.landId;
-    }
-    const area: ProtectedArea = { regionId: this.nextRegionId++, label: request.label, owner, min: request.min, max: request.max, ...(landId !== undefined && { landId }), ...(request.village === true && { village: true }) };
-    this.areas.push(area);
-    return { status: "succeeded", area };
+    const { answer, areas } = boxAnswer(this.areas, request, owner, dimension, this.nextRegionId, "self");
+    this.areas = [...areas];
+    if (answer.status === "succeeded" && answer.created !== false) this.nextRegionId += 1;
+    return answer;
   }
 
   async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
