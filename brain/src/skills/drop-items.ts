@@ -2,7 +2,7 @@
 import { privateContainers } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
-import { homeChestRoom } from "../agent/home-view.ts";
+import { homeChestRoom, noFreeCellOf } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
 import { bestTool, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
@@ -114,7 +114,7 @@ async function storeHintAtHome(context: SkillContext, before: BotSnapshot): Prom
   const chests = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => null);
   if (chests === null) return null;
   const { room, held, chests: inside } = homeChestRoom(home, chests);
-  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room, held, ...(context.noFreeCellKept?.(chests) === true && { noFreeCell: { chests: inside } }) });
+  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room, held, ...(context.noFreeCellKept?.(chests) === true && { noFreeCell: noFreeCellOf(home, inside) }) });
 }
 
 /**

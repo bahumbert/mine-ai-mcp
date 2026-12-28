@@ -248,6 +248,37 @@ export function chestSpots(blueprint: Blueprint, door: Position, facing: Facing,
   return spots.sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
 }
 
+/**
+ * The open cells joined to `start` at its height, strictly inside `box`'s x and z. None when they run to the box's edge:
+ * no walls closed them in.
+ */
+function closedFloor(box: { readonly min: Position; readonly max: Position }, start: Position, area: BlockArea): Position[] {
+  const floor = new Map<string, Position>();
+  const next: Position[] = [start];
+  for (let at = next.pop(); at !== undefined; at = next.pop()) {
+    const key = areaKey(at.x, at.y, at.z);
+    if (floor.has(key) || !isOpenColumn(area, at)) continue;
+    if (at.x <= box.min.x || at.x >= box.max.x || at.z <= box.min.z || at.z >= box.max.z) return [];
+    floor.set(key, at);
+    next.push({ ...at, x: at.x + 1 }, { ...at, x: at.x - 1 }, { ...at, z: at.z + 1 }, { ...at, z: at.z - 1 });
+  }
+  return [...floor.values()];
+}
+
+/**
+ * Where a chest may go in a house whose plan is not known, a player's claimed one: the cells with a solid floor of the
+ * closed room behind its door, none beside the door or a `taken` cell. The room is read from the world: the claim's box
+ * (`home`) is that room joined with the home plot, yard and all (`claimOfSign`). Farthest from the door first, then x,
+ * then z. None with no closed room, or for a box of one cell (a claim with no room read).
+ */
+export function roomChestSpots(home: { readonly min: Position; readonly max: Position }, door: Position, facing: Facing, taken: readonly Position[], area: BlockArea): Position[] {
+  const behindDoor = worldSpot({ x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 0 }, door, facing);
+  const distance = (spot: Position) => (spot.x - door.x) ** 2 + (spot.z - door.z) ** 2;
+  return closedFloor(home, behindDoor, area)
+    .filter((spot) => solidAt(area, spot.x, spot.y - 1, spot.z) && !isBesideTaken(spot, [door, ...taken]))
+    .sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
+}
+
 /** The blueprint's `air` cells at the door's height, strictly inside its walls, in the world frame: the room of a home. */
 function roomCells(blueprint: Blueprint, door: Position, facing: Facing): Position[] {
   const anchor = anchorOf(blueprint);

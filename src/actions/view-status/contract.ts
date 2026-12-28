@@ -334,6 +334,7 @@ export const liveSituationSchema = z.strictObject({
   }).describe("Passive foreground route cover report. Reached means its step started; the route is unchanged."),
   clock: z.strictObject({
     timeOfDay: z.number().int(),
+    worldAge: z.number().int().nonnegative().optional().describe("Server ticks the world has run; absent before the server's first time packet."),
     phase: z
       .enum(["day", "night"])
       .nullable()

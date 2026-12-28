@@ -319,4 +319,7 @@ test("junkHint for a home with no free cell says why and what helps, never store
   assert.equal(junkHint(allNeeded, neededItems(allNeeded), { distance: 9, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 1 } }), `everything you carry is needed: give up something you need least; ${NO_CELL}`);
   // A home with no chest at all has none to empty: the clause names only the floor cell (task review item 1).
   assert.equal(junkHint(carried, neededItems(carried), { distance: 140, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 0 } }), `${DROP_TODAY}; ${NO_CELL_AT_EMPTY_HOME}`);
+  // A house claimed with no room read has no floor cell the bot can clear for a chest.
+  const roomless = storeHintFor(carried, { distance: 140, room: false, held: NONE, noFreeCell: { chests: 0, roomless: true } });
+  assert.equal(junkHint(carried, neededItems(carried), roomless!), `${DROP_TODAY}; the chest you carry cannot be set in your home: a player can set one on your home plot`);
 });

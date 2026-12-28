@@ -250,6 +250,21 @@ test("a mover with no house is told no surveyed site while the partner is online
   }
 });
 
+// Review S1's other site: the build keeps no distance from the partner, so the hint must not keep it either.
+test("a mover with no house whose partner is away is told the sites beside their land, and no walk away from it", async () => {
+  for (const moving of [true, false]) {
+    const { runtime, memory, source, snapshot } = rig([]);
+    runtime.queryBotData = async (sql) => (sql.includes("frontier_chunk_ground") ? [[0, 0, 64, 0, 0, 0, 8, 8]] : []);
+    runtime.seedLand({ home: { x: 40, y: 64, z: 0 }, owner: "Bruno", seen: true });
+    memory.areas.push(...runtime.areas);
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, pendingMove: () => (moving ? { partner: "Bruno", door: null, partnerOnline: false } : null) };
+    const { needs } = await caringFor({ ...source, village }, { ...snapshot, inventory: [{ name: "dirt", count: 30 }] }, 1);
+    const text = needs.find((need) => need.kind === "home")?.text ?? "";
+    assert.equal(/"x":8,"y":64,"z":5/u.test(text), moving, `moving ${moving}: ${text}`);
+    assert.equal(/walk away from it to build/u.test(text), !moving, `moving ${moving}: ${text}`);
+  }
+});
+
 test("the no-house hint shows with no own home and is absent once an older normal house is the home (spec 2026-12-24-small-homes D2)", async () => {
   const noHome = rig([]);
   const shown = await caringFor(noHome.source, noHome.snapshot, 1);

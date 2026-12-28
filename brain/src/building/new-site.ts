@@ -8,7 +8,7 @@ import { askerWay } from "../asker-words.ts";
 import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
 import { LAVA } from "../farming/site.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { FREE_PLOT_LABEL, homeClearance, homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
+import { basesApartFrom, FREE_PLOT_LABEL, homeClearance, homePlotClash, horizontal, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
 import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlockers, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
@@ -54,14 +54,17 @@ export interface OwnSiteRule {
  * The rule of a new house of `self`'s own, on the rows of its own store. It binds the search only: a site given by its
  * coordinates is the model's choice, and is refused for no distance. `small`: the house is a starter, its home plot 9 x 9
  * (spec 2026-12-24-small-homes D7); the distance to another's land is measured from the full 21 x 21 plot all the same.
+ * `partner`, a pending move's: no distance from their land, whose plots still refuse an overlap.
  */
-export function ownSiteRule(stored: readonly ProtectedArea[], self: string, dimension: string, small?: true): OwnSiteRule {
-  const bases = knownBases(stored.filter((area) => sameDimension(area, dimension)), self);
+export function ownSiteRule(stored: readonly ProtectedArea[], self: string, dimension: string, small?: true, partner?: string): OwnSiteRule {
+  const known = knownBases(stored.filter((area) => sameDimension(area, dimension)), self);
+  const bases = basesApartFrom(known, partner);
   return {
     bases,
     // The zones first: the plot rule maps every row, the costly one of the two.
     fits: (door) => nearOthersZone(bases, plotBox("home", door)).length === 0 && homePlotClash(stored, self, dimension, door, small) === undefined,
-    reach: bases.length === 0 ? SITE_SEARCH : OWN_SITE_SEARCH,
+    // The partner's land too: a way round all of it may be longer than the short search.
+    reach: known.length === 0 ? SITE_SEARCH : OWN_SITE_SEARCH,
   };
 }
 
@@ -143,9 +146,9 @@ export async function doorAwayFromBases(context: SkillContext, site: NewSite & {
  * Why the home hint offers no ready `build` step where the bot stands: the home plot that step would reserve is on
  * another's land or too close to it; empty when it is neither.
  */
-export function noHouseHereWords(areas: readonly ProtectedArea[], self: string, dimension: string, position: Position): string {
+export function noHouseHereWords(areas: readonly ProtectedArea[], self: string, dimension: string, position: Position, partner?: string): string {
   const { door } = chooseSite(position, null);
-  const bases = knownBases(areas.filter((area) => sameDimension(area, dimension)), self);
+  const bases = basesApartFrom(knownBases(areas.filter((area) => sameDimension(area, dimension)), self), partner);
   const land = landByDoor(nearOthersZone(bases, plotBox("home", door)), door);
   if (land === null) return "";
   return `; no small home from what you carry where you stand: ${tooNearWords(land, position)}; walk away from it to build`;

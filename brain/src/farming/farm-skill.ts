@@ -338,7 +338,7 @@ export async function tendKnown(context: SkillContext, snapshot: BotSnapshot, kn
   const first = await tendPlot(context, plot, known.crop, plant, { madeAt: known.madeAt, previous: known, member }, doneDetail);
   const tended = withNote(withPourNote(first.result, pourNote), planting.note);
   const grows = mine && !context.signal.aborted && first.result.status === "done" && first.result.partly !== true && first.state?.empty === 0 && step.grow !== false && wanted === known.crop;
-  if (!grows) return noNewFarm(context, snapshot, tended);
+  if (!grows) return noNewFarm(context, snapshot, tended, !mine);
   // Read after the tend: the seeds the harvest gave count.
   const after = await context.runtime.status();
   const grown = await growFarm(context, after, known, step.size, first.state?.lost);
@@ -353,10 +353,11 @@ export async function tendKnown(context: SkillContext, snapshot: BotSnapshot, kn
 /**
  * A done tend that made no farm says so: asked for a second farm, the model tended the first and took it as made (bench `two`, plan a2 Task a2-6).
  * A failed protected-regions read keeps the tend's own answer: the note is extra, the tend already happened. A body stopped
- * during the read still ends the action (`BodyStopped` is rethrown).
+ * during the read still ends the action (`BodyStopped` is rethrown). A part done tend of a member's farm (`ofMember`) says
+ * how an own farm is made too: a bare step comes back to that farm for ever (2026-12-28 review S4).
  */
-async function noNewFarm(context: SkillContext, snapshot: BotSnapshot, result: SkillResult): Promise<SkillResult> {
-  if (result.status !== "done" || result.partly === true || context.signal.aborted) return result;
+async function noNewFarm(context: SkillContext, snapshot: BotSnapshot, result: SkillResult, ofMember = false): Promise<SkillResult> {
+  if (result.status !== "done" || (result.partly === true && !ofMember) || context.signal.aborted) return result;
   let kept: string | null;
   try {
     kept = await keptFarmsText(context, await context.runtime.protectedRegions(), snapshot);
@@ -364,7 +365,9 @@ async function noNewFarm(context: SkillContext, snapshot: BotSnapshot, result: S
     if (error instanceof BodyStopped) throw error;
     return result;
   }
-  return withNote(result, kept === null ? 'no new farm was made (a new one takes "beside" and "side" of a place of the room line)' : "no new farm was made");
+  const howOwn = '"beside" and "side" of a place of the room line';
+  if (result.partly === true) return kept === null ? withNote(result, `a farm of your own takes ${howOwn}`) : result;
+  return withNote(result, kept === null ? `no new farm was made (a new one takes ${howOwn})` : "no new farm was made");
 }
 
 /**
