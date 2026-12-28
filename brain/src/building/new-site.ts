@@ -2,7 +2,7 @@
 // way and where the nearest clear site is, how far a house of the bot's own stays from another's land, and what the new
 // house would do to the unfinished one on record.
 import { placeText } from "#src/world/place-text.js";
-import { plotBox, plotGap, sameOwner, SMALL_HOME_PLOT_SIDE } from "../../../src/world/plots.ts";
+import { isGroundPlot, plotBox, plotGap, sameOwner, SMALL_HOME_PLOT_SIDE } from "../../../src/world/plots.ts";
 import { quotedSignText } from "../../../src/world/protected-regions.ts";
 import { askerWay } from "../asker-words.ts";
 import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
@@ -151,9 +151,16 @@ export function noHouseHereWords(areas: readonly ProtectedArea[], self: string, 
   return `; no small home from what you carry where you stand: ${tooNearWords(land, position)}; walk away from it to build`;
 }
 
-/** The nearest door clear of the protected areas and the claims that the site's rule accepts, within its reach. */
+/**
+ * The nearest door clear of the protected areas and the claims that the site's rule accepts, within its reach. A house's
+ * sign claims at least the small home square on its door (`claimOfSign`): that keeps off every farm and pen plot too
+ * (village run Z5: a newcomer's house named beside its builder's pen claimed a column of it).
+ */
 function clearDoor({ template, plan, areas, claims, toward, facing, rule }: NewSite): Position | null {
-  return nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, facing, rule?.fits, rule?.reach);
+  const grounds = template.structure === "house" ? areas.filter((area) => isGroundPlot(area.plot?.kind)) : [];
+  const fits = (door: Position): boolean =>
+    grounds.every((ground) => plotGap(ground, plotBox("home", door, true)) !== -1) && (rule?.fits(door) ?? true);
+  return nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, facing, fits, rule?.reach);
 }
 
 /**
