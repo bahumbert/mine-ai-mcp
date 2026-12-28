@@ -22,6 +22,7 @@ import { walkKeeping } from "../walks.ts";
 import { noted } from "./build-house.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
 import { isHomeHouse } from "./set-home.ts";
+import { sameCell } from "./structure-audit.ts";
 
 /**
  * Swaps the temporary parts of its own house for the template's blocks, in place (spec D3): only the cells whose world block
@@ -181,8 +182,9 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
   if ("status" in guard) return guard;
   const remadeNotes: { readonly item: string; readonly note: string }[] = [];
   const spare = await spareCells(context, houseBox(after.batches.flat()), house.door, house.dimension);
+  const parts = await withoutSwapped(context, sending, template, house, roles);
   // The claim sign and its block are never dug: routes keep them, and the claim check refuses a part that would change them.
-  const stopped = await buildParts(context, sending, what, { reserved: bill, keepAlways: claimCells(house), spare, region: guard.regionId, leave: () => undefined, again: "; improve your house again", againCovered: coveredAgain(house, template, roles), remadeNotes, release, told: `my ${kind}`, ...(house.starter === true && { audit: false }) });
+  const stopped = await buildParts(context, parts, what, { reserved: bill, keepAlways: claimCells(house), spare, region: guard.regionId, leave: () => undefined, again: "; improve your house again", remadeNotes, release, told: `my ${kind}`, ...(house.starter === true && { audit: false }) });
   if (stopped !== null) return noted(stopped, remadeClause(remadeNotes));
   if (house.starter === true) {
     // A small home's swap ends with a box read: every swapped cell holds its target, else the count not yet right is said.
@@ -196,11 +198,19 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
   return { status: "done", detail: doneDetail(what, roles, template, rest, plainRoles, `${signClause}${remadeClause(remadeNotes)}`, guard.noPlot) };
 }
 
-/** How the failure ends when only cells covered on every side are left: the temporary parts not asked here are still to swap. */
-function coveredAgain(house: NonNullable<KnownPlace["house"]>, template: Template, roles: readonly BlockRole[]): string {
-  const others = temporaryRoles(house.materials, template, house.plainRoles).filter((role) => role !== "door" && !roles.includes(role));
-  const swap = others.length === 0 ? "" : `, or swap the others with ${JSON.stringify({ skill: "improve_house", roles: others })}`;
-  return `; improving the same parts again leaves those cells as they are: go on with other work${swap}`;
+/**
+ * The plan sent without the cells of the temporary parts not asked here that already hold the template's block (a swap
+ * that ended with cells left): the record still names those parts temporary, and their old block is never put back. A
+ * read that fails leaves the plan as it is.
+ */
+async function withoutSwapped(context: SkillContext, sending: HousePlan, template: Template, house: NonNullable<KnownPlace["house"]>, roles: readonly BlockRole[]): Promise<HousePlan> {
+  const others = temporaryRoles(house.materials, template, house.plainRoles).filter((role) => !roles.includes(role));
+  if (others.length === 0) return sending;
+  const target = improvement(template, house, others).changed;
+  const world = await readWorldOf(context.runtime, target);
+  if (world === null) return sending;
+  const swapped = target.filter((cell) => world.get(areaKey(cell.x, cell.y, cell.z)) === cell.block);
+  return { ...sending, batches: sending.batches.map((batch) => batch.filter((cell) => !swapped.some((done) => sameCell(done, cell)))) };
 }
 
 /** The house's record with its temporary parts as `rest` leaves them: the home's record when it is the home, else the place's. */

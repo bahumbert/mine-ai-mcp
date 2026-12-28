@@ -80,13 +80,22 @@ export function wantsFooting(result: Readonly<Record<string, unknown>> | undefin
   return left.some((group) => group.reason === "nothing_to_place_against" || (group.reason === "refused" && group.named.some((cell) => cell.cause === "route")));
 }
 
+/** The cells a `build_structure` call left covered on all six sides: how many, and the few it names. */
+export interface CoveredLeft {
+  readonly count: number;
+  readonly named: readonly Cell[];
+}
+
 /**
- * Whether every cell a `build_structure` audit left is covered on all six sides: the same call leaves them again (the
- * runtime tries no dig at them).
+ * What a `build_structure` audit left covered, when every cell it left is so (the same call leaves them again: the runtime
+ * tries no dig at them); null when it left none, or a cell for another reason too.
  */
-export function onlyCovered(result: Readonly<Record<string, unknown>> | undefined): boolean {
+export function coveredLeft(result: Readonly<Record<string, unknown>> | undefined): CoveredLeft | null {
   const parsed = refusedAuditSchema.safeParse(result);
-  return parsed.success && parsed.data.structure.left.length > 0 && parsed.data.structure.left.every((group) => group.reason === "covered_on_every_side");
+  if (!parsed.success) return null;
+  const { left } = parsed.data.structure;
+  if (left.length === 0 || left.some((group) => group.reason !== "covered_on_every_side")) return null;
+  return { count: left.reduce((sum, group) => sum + group.count, 0), named: left.flatMap((group) => group.named.map(({ x, y, z }) => ({ x, y, z }))) };
 }
 
 /** How many cells a `build_structure` audit left, when every one of them was refused (0 when some other reason is in it). */
