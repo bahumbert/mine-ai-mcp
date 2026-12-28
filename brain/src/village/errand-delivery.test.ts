@@ -438,7 +438,7 @@ test("an asker answered as crowded at once is not tried again and again", async 
 
 // Out of the game (kicked, its bot down) a player stands nowhere: its last place is no place to walk to.
 for (const { asker, players, said } of [
-  { asker: "not in the game", players: [], said: /is not in the world now.*; no give can reach "Ayla" now: say "done" to give this up, and keep what you carry\.$/u },
+  { asker: "not in the game", players: [], said: /is not in the world now.*; no give can reach "Ayla" now: say "done", and "done" again if you are told what you still owe, to give this up and keep what you carry\.$/u },
   { asker: "in the game and out of sight", players: [{ username: "Ayla", position: null }], said: /; "Ayla" is at 100 64 0: go_to it, then give_item again\.$/u },
 ]) {
   test(`a give for an asker ${asker} names a next step that can work`, async () => {
@@ -446,6 +446,10 @@ for (const { asker, players, said } of [
     e.ayla.position = { ...e.ayla.position, x: 100 };
     e.runtime.snapshot = { ...e.runtime.snapshot, players };
     assert.match(detailOf(await e.send(give(4))), said);
+    // The named next step, as the work loop takes it: told what is owed at the first "done", the errand closes at the second.
+    assert.match(errandInput(e.help, e.work.objective).errandOwes ?? "", /say "done" again to give this up/u);
+    assert.equal(errandClose(e.help, e.work.objective, "done", "gave up").outcome, "failed");
+    assert.equal(e.need(), null);
   });
 }
 

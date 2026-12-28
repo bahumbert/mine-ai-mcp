@@ -158,7 +158,7 @@ function owedNext(need: Need): string {
  */
 function whereIs(help: HelpHost, poster: string, me: BotSnapshot, unreachable: boolean): string | null {
   const name = quoted([poster]);
-  if (findPlayer(me, poster) === undefined) return `no give can reach ${name} now: say "done" to give this up, and keep what you carry.`;
+  if (findPlayer(me, poster) === undefined) return `no give can reach ${name} now: say "done", and "done" again if you are told what you still owe, to give this up and keep what you carry.`;
   const at = help.board.positionOf(poster);
   if (at === null) return null;
   if (at.dimension !== undefined && !sameDimension(at.dimension, me.dimension)) return `${name} is in ${bareDimension(at.dimension)}, not in your dimension: go there, then give_item again.`;
