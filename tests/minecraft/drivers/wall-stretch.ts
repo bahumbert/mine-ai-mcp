@@ -16,7 +16,7 @@ import type { ArenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { waitServerTicks } from "./server-ticks.ts";
-import { buildLand, GATE_BLOCK, openParts, reach, send, SETTLE_TICKS, stretchesOf, surveyOf, WALL_BLOCK } from "./wall-land.ts";
+import { blockName, buildLand, cellList, GATE_BLOCK, openParts, reach, runCells, send, SETTLE_TICKS, stretchesOf, surveyOf, WALL_BLOCK } from "./wall-land.ts";
 
 /** The params, arena-local cells read as world cells (the same file runs in any lane). */
 function paramsOf(arena: ArenaFrame) {
@@ -93,28 +93,6 @@ async function buildStretches(context: ScenarioContext, boxes: readonly PlotBox[
 /** Navigates to a cell and checks the bot's feet landed on the side `onSide` names; null when it did, else why not. */
 function walk(context: ScenarioContext, target: Position, side: string, onSide: (z: number) => boolean): Promise<string | null> {
   return reach(context, target, side, (at) => onSide(at.z));
-}
-
-/** The cells of a straight run from `from` to `to` (one axis differs), `height` cells up from each. */
-function runCells(from: Position, to: Position, height: number): Position[] {
-  const steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
-  const dx = Math.sign(to.x - from.x);
-  const dz = Math.sign(to.z - from.z);
-  const cells: Position[] = [];
-  for (let step = 0; step <= steps; step++) {
-    for (let up = 0; up < height; up++) cells.push({ x: from.x + dx * step, y: from.y + up, z: from.z + dz * step });
-  }
-  return cells;
-}
-
-/** The name of the block the bot's copy of the world holds at a cell; "unloaded" when the cell is not loaded. */
-function blockName(bot: Bot, cell: Position): string {
-  return bot.blockAt(new Vec3(cell.x, cell.y, cell.z))?.name ?? "unloaded";
-}
-
-/** The cells as `x,y,z` strings, for a failure detail. */
-function cellList(cells: readonly Position[]): string {
-  return cells.map(({ x, y, z }) => `${x},${y},${z}`).join("; ");
 }
 
 /** The redo scene: the square built, the new plot's line built from inside it (the walk into it through the square's gate),

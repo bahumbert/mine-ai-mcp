@@ -6,7 +6,8 @@ import { type Column, type EdgeSide, stretches, type Stretch, wallLine } from "#
 import { lightForms } from "#brain/village/wall-read.ts";
 import { type StretchState, surveyStretch } from "#brain/village/wall-survey.ts";
 import type { PlotBox } from "../../../src/world/plots.ts";
-import type { Vec3 } from "vec3";
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import type { ScenarioContext } from "../scenario.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
@@ -95,6 +96,28 @@ export async function buildLand(context: ScenarioContext, boxes: readonly PlotBo
   if (open !== null) return `the wall is not closed: ${open}`;
   const standing = after.reduce((sum, state) => sum + state.standing.length, 0);
   return { placed, stretches: chosen.length, standing };
+}
+
+/** The cells of a straight run from `from` to `to` (one axis differs), `height` cells up from each. */
+export function runCells(from: Position, to: Position, height: number): Position[] {
+  const steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
+  const dx = Math.sign(to.x - from.x);
+  const dz = Math.sign(to.z - from.z);
+  const cells: Position[] = [];
+  for (let step = 0; step <= steps; step++) {
+    for (let up = 0; up < height; up++) cells.push({ x: from.x + dx * step, y: from.y + up, z: from.z + dz * step });
+  }
+  return cells;
+}
+
+/** The name of the block the bot's copy of the world holds at a cell; "unloaded" when the cell is not loaded. */
+export function blockName(bot: Bot, cell: Position): string {
+  return bot.blockAt(new Vec3(cell.x, cell.y, cell.z))?.name ?? "unloaded";
+}
+
+/** The cells as `x,y,z` strings, for a failure detail. */
+export function cellList(cells: readonly Position[]): string {
+  return cells.map(({ x, y, z }) => `${x},${y},${z}`).join("; ");
 }
 
 /** Navigates to a cell: null when it arrived where `arrived` says, else why not (the refusal, or where the feet are). `digs`
