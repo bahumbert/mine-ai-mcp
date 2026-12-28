@@ -6,6 +6,7 @@ import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { ChestAsks } from "../relations/chest-asks.ts";
 import { ChestBoard, leftToTake, type ChestOp, type ChestPlace } from "../relations/chest-board.ts";
+import { LoanPayments } from "../relations/loan-payments.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -66,7 +67,7 @@ async function borrowed({ op = "take", written = true, player = false, places = 
   const open = () => board.loansTo("Tester").length;
   const offer = () => chests.offer([AYLAS_HOUSE], runtime.snapshot, ["bread"], op);
   const withdraws = () => runtime.submitted.filter(({ tool, input }) => tool === "use_container" && input.operation === "withdraw").map(({ input }) => input.x);
-  return { runtime, board, loan, context, shows, use, put, left, open, offer, withdraws };
+  return { runtime, board, chests, loan, context, shows, use, put, left, open, offer, withdraws };
 }
 
 for (const player of [false, true]) {
@@ -83,10 +84,11 @@ for (const player of [false, true]) {
 
 for (const op of ["take", "put"] as const) {
   test(`a ${op} a reflex cut, its whole grant spent and nothing moved: the loan is over, so its owner can be asked again`, async () => {
-    const { use, open, offer } = await borrowed({ op });
+    const { chests, use, open, offer } = await borrowed({ op });
     assert.equal(offer(), undefined, "an open loan offers no ask");
 
     await use(0);
+    await chests.settle();
 
     assert.equal(open(), 0);
     assert.equal(offer()?.owner, "Ayla");
@@ -101,7 +103,40 @@ test("a loan stays while its grant still allows something, while its grant is no
   await unwritten.use(0);
   const unread = await borrowed();
   await unread.use();
+  for (const { chests } of [allows, unwritten, unread]) await chests.settle();
   assert.deepEqual([allows.open(), unwritten.open(), unread.open()], [1, 1, 1]);
+});
+
+test("a use that leaves its grant spent pays my open request at the next look, before its loan is ended", async () => {
+  for (const count of [3, 2]) {
+    const { runtime, board, chests, loan, context, open } = await borrowed();
+    const paid: string[] = [];
+    const payments = new LoanPayments("Tester", board, (owner, items) => void paid.push(`${owner}: ${items.join(", ")}`));
+    payments.look();
+    runtime.chestGrantRows = rows(0);
+
+    await recordLoanUse(context, loan, CHEST, [{ item: "bread", count }], null);
+    // The agent's poll: what moved pays, then the loans are settled.
+    payments.look();
+    await chests.settle();
+
+    assert.deepEqual([paid, open()], [["Ayla: bread"], 0], `${count} of 3 taken`);
+  }
+});
+
+test("a leave its lender moved while the spent rows were read is written again, not ended", async () => {
+  const { runtime, board, chests, loan, use, open } = await borrowed();
+  const query = runtime.queryBotData.bind(runtime);
+  runtime.queryBotData = async (sql) => {
+    board.allow("Ayla", "Tester", [{ item: "bread", count: 2 }]);
+    return query(sql);
+  };
+
+  await use(0);
+  runtime.queryBotData = query;
+  await chests.settle();
+
+  assert.deepEqual([open(), leftToTake(loan)], [1, [{ item: "bread", count: 2 }]]);
 });
 
 test("a lent chest found empty is told to its owner and taken off the loan: no fetch walks there again", async () => {

@@ -27,8 +27,9 @@ export class LoanGrants {
     const at = now();
     const left = loan.lentAt + grantMinutes * 60_000 - at;
     const spent = !loan.stopped && leftToTake(loan).length === 0;
-    // The rows of a leave its lender moved may still allow more than it holds: they are revoked before it goes.
-    if (left <= 0 || (spent && loan.changes === 0)) return board.endLoan(loan);
+    // The rows of a leave its lender moved may still allow more than it holds: they are revoked before it goes. A grant a
+    // use left spent allows nothing, unless it moved since.
+    if (left <= 0 || (spent && loan.changes === 0) || loan.spentAt === grantRevision(loan)) return board.endLoan(loan);
     const over = loan.stopped || spent;
     const { ask: { owner }, changes } = loan;
     const revision = grantRevision(loan);

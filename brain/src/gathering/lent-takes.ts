@@ -35,7 +35,7 @@ export async function recordLoanUse(context: SkillContext, loan: ChestLoan, ches
   const opened = error === null || (OPENED_CODES.test(error) && !UNSEEN_CODES.test(error));
   if (moved.length > 0 || opened) await countLoanMove(context, { board, self, loan }, { chest, moved, error, counted, opened });
   if (error?.includes(GONE_CODE) === true) board.found(loan, chest, null);
-  await endSpentLoan(context.runtime, board, self, loan);
+  await markSpentLoan(context.runtime, self, loan);
 }
 
 /** The loan a use drew on, on the board it stands on, with the bot that holds it. */
@@ -75,16 +75,19 @@ async function countLoanMove(context: SkillContext, { board, self, loan }: UsedL
 }
 
 /**
- * Ends a loan whose written grant has nothing left: a use a reflex cut, or one with no confirmed count, keeps the grant
- * spent, so nothing more can be taken or put on it, and an open loan would keep any further ask of its owner from being
- * offered. Read right after a use: while one runs, its reserve reads as spent. A grant still to be written is left alone.
+ * Marks a loan whose written grant has nothing left ({@link ChestLoan.spentAt}): a use a reflex cut, or one with no
+ * confirmed count, keeps the grant spent, so nothing more can be taken or put on it, and an open loan would keep any further
+ * ask of its owner from being offered. The loan stays for the next look, which pays what this use moved and then ends it.
+ * Read right after a use: while one runs, its reserve reads as spent. A grant still to be written is left alone, and one
+ * moved while the rows are read is no longer the grant marked.
  */
-async function endSpentLoan(runtime: Pick<SkillContext["runtime"], "queryBotData">, board: ChestBoard, self: string, loan: ChestLoan): Promise<void> {
-  if (loan.written !== grantRevision(loan)) return;
+async function markSpentLoan(runtime: Pick<SkillContext["runtime"], "queryBotData">, self: string, loan: ChestLoan): Promise<void> {
+  const revision = grantRevision(loan);
+  if (loan.written !== revision) return;
   const sql = grantSql(self, loan.ask.owner, opOf(loan.ask));
   if (sql === null) return;
   const left = await runtime.queryBotData(sql).then((rows) => rows.map((row) => grantRow(row)), () => []);
-  if (left.length > 0 && left.every((row) => row?.remaining === 0)) board.endLoan(loan);
+  if (left.length > 0 && left.every((row) => row?.remaining === 0)) loan.spentAt = revision;
 }
 
 /** The chest at `at` as `self`'s own data last saw it, for a report to its owner; null with no readable row. */

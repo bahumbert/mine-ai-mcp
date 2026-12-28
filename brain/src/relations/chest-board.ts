@@ -107,6 +107,8 @@ export interface ChestLoan {
   putEnds: number;
   /** The {@link grantRevision} of the grant last written to the asker's runtime; absent before the first write. */
   written?: number;
+  /** The {@link grantRevision} at which a use left every row of the grant at 0: the next settle ends the loan. */
+  spentAt?: number;
 }
 
 /** How often the grant of `loan` has had to be written again: a trade's deposit ended, or the lender moved what it allows. */
