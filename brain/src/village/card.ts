@@ -13,7 +13,7 @@ import type { Preferences } from "../persona.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import { isDoorRow, releaseRow, type LandWriter, type ListedHome } from "./land.ts";
 import type { NeedTold } from "./needs-told.ts";
-import type { EndedPlace, EndedWarehouse } from "./places-note.ts";
+import { type EndedPlace, type EndedWarehouse, takesPlaceOf, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 
 export interface CardHouse {
   readonly owner: string;
@@ -41,6 +41,8 @@ export interface WarehouseTold {
   readonly stock: readonly ItemCount[];
   /** When the stock was seen in its chests (wall time), absent with none seen: the newer of two is the one kept. */
   readonly stockAt?: number;
+  /** When its plot was first reserved (wall time): what tells which of two warehouses stands (`takesPlaceOf`). */
+  readonly begun?: number;
 }
 
 /**
@@ -111,7 +113,7 @@ export function homesOfCard({ owner, door, houses, free = [], dimension }: LandC
  * written. Returns "refused" when a row is still not taken after the last pass (or a release was refused), so the card is
  * tried again.
  */
-export async function writeCard(writer: LandWriter, card: LandCard): Promise<"kept" | "written" | "refused"> {
+export async function writeCard(writer: CardWriter, card: LandCard): Promise<"kept" | "written" | "refused"> {
   if (!sameDimensionName(card.dimension, writer.dimension)) return "kept";
   const own = sameOwner(card.owner, writer.self);
   const home = own || card.door === null || card.temporary ? [] : [{ owner: card.owner, door: card.door, small: card.small }];
@@ -179,13 +181,21 @@ function mayBeTaken(writer: LandWriter, plot: Pending): boolean {
     && (liesBeside(area, box) || (sameOwner(area.owner, plot.owner) && area.seen !== true && area.plot.kind === plot.kind && sameCentre(area.plot.centre, plot.centre))));
 }
 
+/** A card's writer, with the warehouse this bot notes (`noted`): the card's is judged against it. */
+export type CardWriter = LandWriter & { readonly noted?: WarehouseNote | null };
+
 /**
- * Whether `teller`'s card tells a second warehouse, one to hold back: a village warehouse row already stands at another door
- * in the dimension, and the older stays (S3 D1). Only a builder's own word, over its own older row, is taken all the same.
+ * Whether `teller`'s card tells a second warehouse, one to hold back. Against the warehouse noted in the dimension, this
+ * bot's own included: `takesPlaceOf`. With none noted: a village warehouse row already stands at another door, and the
+ * older stays (S3 D1); only a builder's own word, over its own older row, is taken all the same.
  */
-export function isSecondWarehouse(land: Pick<LandWriter, "areas" | "dimension">, teller: string, told: WarehouseTold | EndedWarehouse): boolean {
+export function isSecondWarehouse(land: Pick<CardWriter, "areas" | "dimension" | "noted">, teller: string, told: WarehouseTold | EndedWarehouse): boolean {
   if ("ended" in told) return false;
   const relayed = !sameOwner(teller, told.builder);
+  const { noted } = land;
+  if (noted && (noted.dimension === undefined || sameDimensionName(noted.dimension, land.dimension))) {
+    return !takesPlaceOf(warehouseNoteOf(told, relayed ? "relayed" : "told", land.dimension), noted);
+  }
   return land.areas.some((area) => isVillageWarehouse(area) && area.plot !== undefined && sameDimension(area, land.dimension)
     && !sameCentre(area.plot.centre, told.door) && (relayed || !sameOwner(area.owner, told.builder)));
 }

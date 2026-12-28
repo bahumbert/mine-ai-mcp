@@ -169,6 +169,7 @@ async function toldOfWarehouse(ready: boolean) {
   ayla.memory.areas.push(home);
   ayla.runtime.areas.push(home);
   const told = { builder: "Theo", door: WAREHOUSE, facing: "south" as const, ...plotBox("warehouse", WAREHOUSE), template: "medieval-small", ready, stock: [] };
+  world.board.join("Theo", {}); // a card comes from a bot on the board
   world.board.tell("Theo", "Ayla", { owner: "Theo", dimension: DIM, door: { x: 21, y: 64, z: 0 }, temporary: false, houses: [], plots: [], warehouse: told });
   await ayla.controller.atStatus(ayla.snapshot());
   assert.equal(ayla.controller.warehouse.known()?.ready, ready);

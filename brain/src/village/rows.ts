@@ -6,11 +6,11 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { builderWarehouseRows, isSecondWarehouse, shrinkHomes, writeCard, type CardHouse, type LandCard } from "./card.ts";
+import { builderWarehouseRows, isSecondWarehouse, shrinkHomes, writeCard, type CardHouse, type CardWriter, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { handOverClaimed, renameClaimedPlaces, type DoorClaim } from "./handover.ts";
-import { isDoorRow, isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
-import { endFreeHouse, type EndedPlace, type EndedWarehouse, endWarehouse, type FreeHouseNote, type FreeHouses, isEndedPlace, mergeFree, mergeWarehouse, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow } from "./places-note.ts";
+import { isDoorRow, isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots } from "./land.ts";
+import { endFreeHouse, type EndedPlace, type EndedWarehouse, endWarehouse, type FreeHouseNote, type FreeHouses, isEndedPlace, isSameWarehouse, mergeFree, mergeWarehouse, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow } from "./places-note.ts";
 
 export class VillageRows {
   /** What each card was last written from, all of it taken: such a card with an unchanged village writes nothing again. */
@@ -103,9 +103,9 @@ export class VillageRows {
     if (own.length < villageFree.houses.length) this.keepFree({ ...villageFree, houses: own });
   }
 
-  private writer(dimension: string): LandWriter {
+  private writer(dimension: string): CardWriter {
     const { runtime, memory, self } = this.deps;
-    return { runtime, areas: memory.areas, self, dimension, log: (line) => this.logRefusal(line), claims: memory.claims };
+    return { runtime, areas: memory.areas, self, dimension, log: (line) => this.logRefusal(line), claims: memory.claims, noted: memory.villagePlaces };
   }
 
   private async writeCardOf(owner: string, mover: boolean, dimension: string): Promise<void> {
@@ -116,11 +116,12 @@ export class VillageRows {
     await shrinkHomes(this.writer(dimension), card);
     // Only the mover takes homes from a card (they are not yet on the land to see); everyone else learns a home from its sign.
     const taken = mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] };
-    const current = withoutEndedPlaces(withoutRelayedEnds(taken, owner, memory.villageFree.houses, memory.villagePlaces), { teller: owner, isHere: board.isLocal(owner) }, memory.villageWarehouseEnded, memory.villageFree.ended);
+    const known = { warehouse: memory.villagePlaces, warehouseEnded: memory.villageWarehouseEnded, freeEnded: memory.villageFree.ended };
+    const current = withoutEndedPlaces(withoutRelayedEnds(taken, owner, memory.villageFree.houses, memory.villagePlaces), { teller: owner, isHere: board.isLocal(owner) }, known);
     const used: LandCard = withoutTakenDoors(current, memory.home, memory.areas);
     // Whether its warehouse is held back is part of it: that one is written once the older has ended. No other row is, so a
     // card still telling an ended warehouse is not applied again.
-    const held = card.warehouse !== undefined && isSecondWarehouse({ areas: memory.areas, dimension }, owner, card.warehouse);
+    const held = card.warehouse !== undefined && isSecondWarehouse(this.writer(dimension), owner, card.warehouse);
     const signature = JSON.stringify([used, mover, villageMembers(memory.areas, self), held]);
     if (this.written.get(owner.toLowerCase()) === signature) return;
     // Forgotten before the writes: one that stops halfway leaves no card taken as done, the earlier one included.
@@ -146,8 +147,8 @@ export class VillageRows {
    */
   private keepWarehouse(card: LandCard, owner: string): void {
     const { warehouse } = card;
-    const { areas, villagePlaces } = this.deps.memory;
-    if (warehouse === undefined || isSecondWarehouse({ areas, dimension: card.dimension }, owner, warehouse)) return;
+    const { villagePlaces } = this.deps.memory;
+    if (warehouse === undefined || isSecondWarehouse(this.writer(card.dimension), owner, warehouse)) return;
     if (!("ended" in warehouse)) {
       this.keep(mergeWarehouse(villagePlaces, warehouseNoteOf(warehouse, sameOwner(warehouse.builder, owner) ? "told" : "relayed", card.dimension)), null);
     } else if (villagePlaces?.source !== "built" && endWarehouse(villagePlaces, warehouse) !== villagePlaces) {
@@ -213,15 +214,24 @@ export class VillageRows {
   }
 }
 
+/** What this bot knows that a card is judged by: the warehouse noted, the one that ended, and the free houses that did. */
+interface KnownPlaces {
+  readonly warehouse: WarehouseNote | null;
+  readonly warehouseEnded: EndedWarehouse | null;
+  readonly freeEnded: readonly EndedPlace[];
+}
+
 /**
  * A card without the relayed word of a warehouse or a free house known to have ended; the builder's own word is kept (it
- * built there again). Of a warehouse, only while the builder `isHere`, on the board: the card of one that left is its
- * last one, told before the end.
+ * built there again). A builder's word on its own warehouse counts only while it `isHere`, on the board, or for the
+ * warehouse noted already: the card of one that left is its last one, told before any end, and no kept end outlasts it
+ * (the next warehouse reserved clears the end).
  */
-function withoutEndedPlaces(card: LandCard, { teller, isHere }: { readonly teller: string; readonly isHere: boolean }, ended: EndedWarehouse | null, freeEnded: readonly EndedPlace[]): LandCard {
+function withoutEndedPlaces(card: LandCard, { teller, isHere }: { readonly teller: string; readonly isHere: boolean }, { warehouse: noted, warehouseEnded, freeEnded }: KnownPlaces): LandCard {
   const isStale = (place: { readonly door: Position; readonly builder: string }, known: EndedPlace) => !sameOwner(teller, place.builder) && isEndedPlace(place, known);
   const { warehouse, free, ...rest } = card;
-  const isOver = ended !== null && warehouse !== undefined && !("ended" in warehouse) && (isStale(warehouse, ended) || (!isHere && isEndedPlace(warehouse, ended)));
+  const isOver = warehouse !== undefined && !("ended" in warehouse) && ((warehouseEnded !== null && isStale(warehouse, warehouseEnded))
+    || (!isHere && sameOwner(teller, warehouse.builder) && (noted === null || !isSameWarehouse(noted, warehouse))));
   const kept = isOver ? undefined : warehouse;
   const houses = free?.filter((house) => !freeEnded.some((known) => isStale(house, known)));
   return { ...rest, ...(kept !== undefined && { warehouse: kept }), ...(houses !== undefined && { free: houses }) };

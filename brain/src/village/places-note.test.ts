@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
+import { memoryNote, recall } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
 import type { HouseTold } from "./card.ts";
 import { endWarehouse, freeTold, mergeFree, mergeWarehouse, warehouseNoteOf,warehouseNoteOfRow, warehouseTold, type FreeHouses, type WarehouseNote } from "./places-note.ts";
@@ -23,6 +24,13 @@ test("village_places: the builder's word wins over a relayed one, whichever come
   assert.equal(mergeWarehouse(mergeWarehouse(built, relayedByAyla), relayedByBo), built, "builder first: the relays never replace it");
   assert.equal(mergeWarehouse(mergeWarehouse(relayedByAyla, built), relayedByBo), built, "relay first: the builder's word replaces it and the later relay keeps it");
   assert.equal(mergeWarehouse(built, noteOf("Ayla", "relayed", OTHER_DOOR)), built, "a relay at another door does not replace the builder's");
+});
+
+test("village_places: a warehouse keeps when its plot was first reserved through the note's recall and a later word with none", () => {
+  const built: WarehouseNote = { ...noteOf("Dirk", "built"), ready: false, begun: 1_000 };
+  const recalled = recall([memoryNote({ kind: "village_places", warehouse: built }).context], { places: 1, lately: 1, farms: 1, times: 1 }).villagePlaces!;
+  assert.equal(recalled.begun, 1_000);
+  assert.equal(mergeWarehouse(recalled, noteOf("Dirk", "relayed")).begun, 1_000);
 });
 
 test("village_places: a row with no card gives the warehouse's door from its centre", () => {

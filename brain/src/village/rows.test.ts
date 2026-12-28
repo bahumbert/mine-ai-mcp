@@ -125,7 +125,8 @@ test("a warehouse ended on its builder's card stays released while a member's ca
 const HERE = { x: 20, y: 64, z: 0 };
 const THERE = { x: 60, y: 64, z: 0 };
 const SECOND: readonly { readonly when: string; readonly standing: { readonly owner: string; readonly dimension: string }; readonly teller: string; readonly told: WarehouseTold; readonly doors: readonly { x: number }[]; readonly noted: { x: number }; readonly ready: boolean }[] = [
-  { when: "another builder tells its own while Ayla's stands: the older stays", standing: { owner: "Ayla", dimension: "overworld" }, teller: "Tom", told: toldOf("Tom", THERE), doors: [HERE], noted: HERE, ready: false },
+  { when: "another builder tells its own unfinished one while Ayla's stands: the older stays", standing: { owner: "Ayla", dimension: "overworld" }, teller: "Tom", told: { ...toldOf("Tom", THERE), ready: false }, doors: [HERE], noted: HERE, ready: false },
+  { when: "another builder tells its own ready one while Ayla's unfinished one stands: the ready one is taken", standing: { owner: "Ayla", dimension: "overworld" }, teller: "Tom", told: toldOf("Tom", THERE), doors: [HERE, THERE], noted: THERE, ready: true },
   { when: "the builder of the standing one tells its own at another door: it is taken", standing: { owner: "Tom", dimension: "overworld" }, teller: "Tom", told: toldOf("Tom", THERE), doors: [HERE, THERE], noted: THERE, ready: true },
   { when: "a member tells the standing one again, now ready: the note follows", standing: { owner: "Tom", dimension: "overworld" }, teller: "Bo", told: toldOf("Tom", HERE), doors: [HERE], noted: HERE, ready: true },
   { when: "the standing row is in the nether: it holds back no overworld word", standing: { owner: "Ayla", dimension: "the_nether" }, teller: "Bo", told: toldOf("Tom", THERE), doors: [HERE, THERE], noted: THERE, ready: true },
@@ -139,12 +140,83 @@ for (const row of SECOND) {
     const areas = [standing, house];
     runtime.areas.push(...areas);
     const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+    board.join(row.teller, {}); // a card comes from a bot on the board
     board.tell(row.teller, "Dirk", cardOf(row.teller, { warehouse: row.told }));
     const memory = memoryOver(areas, { ...toldOf(row.standing.owner, HERE), ready: false, source: "relayed" });
     await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: [row.teller], moveTo: null }));
     assert.deepEqual(areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.plot?.centre), row.doors, "the warehouse rows");
     assert.deepEqual(memory.villagePlaces?.door, row.noted, "the noted door");
     assert.equal(memory.villagePlaces?.ready, row.ready, "the noted state");
+  });
+}
+
+/** What a builder tells of its warehouse in the tables below: ready or not, and when its plot was first reserved. */
+type Word = Pick<WarehouseTold, "ready" | "begun">;
+
+/** A member's home beside each of HERE and THERE: the land a warehouse there touches. */
+const landBeside = (): ProtectedArea[] => [HERE, THERE].map((door, index) => plotRow(201 + index, "home", { ...door, z: -17 }, "Mo", { village: true }));
+const warehouseRows = (areas: readonly ProtectedArea[]): ProtectedArea[] => areas.filter((area) => area.plot?.kind === "warehouse");
+
+// Two warehouses of two builders, Ann's at HERE and Tom's at THERE: whoever reads them, in whatever order, the same one stands.
+const PAIRS: readonly { readonly when: string; readonly ann: Word; readonly tom: Word; readonly stands: "Ann" | "Tom" }[] = [
+  { when: "a ready one and an unfinished one begun later: the ready one", ann: { ready: true, begun: 1 }, tom: { ready: false, begun: 2 }, stands: "Ann" },
+  { when: "two unfinished ones: the one begun later, so a builder that comes back gives way", ann: { ready: false, begun: 1 }, tom: { ready: false, begun: 2 }, stands: "Tom" },
+  { when: "two ready ones, two villages that meet: the older", ann: { ready: true, begun: 1 }, tom: { ready: true, begun: 2 }, stands: "Ann" },
+  { when: "an unfinished one kept before the time was noted is the older one", ann: { ready: false }, tom: { ready: false, begun: 2 }, stands: "Tom" },
+  { when: "a ready one kept before the time was noted is the older one", ann: { ready: true }, tom: { ready: true, begun: 2 }, stands: "Ann" },
+];
+
+const BUILDERS = { Ann: HERE, Tom: THERE } as const;
+
+/** Who reads the two words: a third member in either order, or a builder with its own noted that reads the other's. */
+const READERS = [
+  { reader: "a third member, Ann's first", self: "Dirk", owners: ["Ann", "Tom"] },
+  { reader: "a third member, Tom's first", self: "Dirk", owners: ["Tom", "Ann"] },
+  { reader: "Ann", self: "Ann", owners: ["Tom"] },
+  { reader: "Tom", self: "Tom", owners: ["Ann"] },
+] as const;
+
+for (const row of PAIRS) {
+  for (const { reader, self, owners } of READERS) {
+    test(`${row.when} (read by ${reader})`, async () => {
+      const told = (name: "Ann" | "Tom"): WarehouseTold => ({ ...toldOf(name, BUILDERS[name]), ...(name === "Ann" ? row.ann : row.tom) });
+      const runtime = new FakeRuntime();
+      const areas = landBeside();
+      runtime.areas.push(...areas);
+      const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+      for (const owner of owners) {
+        board.join(owner, {});
+        board.tell(owner, self, cardOf(owner, { warehouse: told(owner) }));
+      }
+      const memory = memoryOver(areas, self === "Dirk" ? null : { ...told(self), source: "built" });
+      const rows = new VillageRows({ self, board, runtime, memory, journal: () => undefined, log: () => undefined });
+      for (let status = 0; status < 2; status++) await rows.writeCards(DIM, () => ({ owners: [...owners], moveTo: null }));
+      assert.equal(memory.villagePlaces?.builder, row.stands);
+      const written = warehouseRows(areas).some((area) => area.owner === row.stands);
+      assert.equal(written, self !== row.stands, "the standing one's village row, on every bot but its builder's");
+      if (self === row.stands) assert.deepEqual(warehouseRows(areas), [], "no village row of the other one");
+    });
+  }
+}
+
+// A builder's word on its own warehouse, read by a member: it counts while the builder is on the board, or when noted already.
+for (const row of [
+  { when: "on the board and not noted: taken", isHere: true, noted: false, counts: true },
+  { when: "on the board and noted: taken", isHere: true, noted: true, counts: true },
+  { when: "gone and noted already: taken", isHere: false, noted: true, counts: true },
+  { when: "gone and not noted: neither noted nor written", isHere: false, noted: false, counts: false },
+] as const) {
+  test(`a builder's word on its own warehouse, the builder ${row.when}`, async () => {
+    const runtime = new FakeRuntime();
+    const areas = landBeside();
+    runtime.areas.push(...areas);
+    const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+    if (row.isHere) board.join("Tom", {});
+    board.tell("Tom", "Dirk", cardOf("Tom", { warehouse: toldOf("Tom", HERE) }));
+    const memory = memoryOver(areas, row.noted ? { ...toldOf("Tom", HERE), ready: false, source: "told" } : null);
+    await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: ["Tom"], moveTo: null }));
+    assert.equal(memory.villagePlaces?.ready, row.counts ? true : undefined);
+    assert.equal(warehouseRows(areas).length, row.counts ? 1 : 0);
   });
 }
 
