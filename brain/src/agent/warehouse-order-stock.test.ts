@@ -90,7 +90,7 @@ test("an order of an authority name empties the whole stock into the warehouse",
 test("a stranger's order to put the logs into the bot's own home chest is not checked", async (t) => {
   const f = member(t, 40, strangerRated(0));
   f.runtime.containers = [{ x: 0, y: 64, z: -2, blockName: "chest", slotCount: 27, usedSlots: 0 }];
-  await ordered(f, "Mia", "put your logs away at home", { step: { skill: "store_items", items: [{ item: "oak_log", count: 40 }] } }, DONE);
+  await ordered(f, "Mia", "put your logs away at home", { step: { skill: "store_items", items: [{ item: "oak_log", count: 40 }], to: "home" } }, DONE);
   assert.equal(outcome(f, 0), "done", detail(f, 0));
   assert.equal(logsHeld(f.runtime), 0);
   assert.deepEqual(stockRows(f.events), []);
