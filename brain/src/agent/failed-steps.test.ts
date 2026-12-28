@@ -8,7 +8,7 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { stepKey } from "../actions.ts";
-import { FailedSteps, failureWindowOf } from "./failed-steps.ts";
+import { FailedSteps, failureWindowOf, sameWalk, type HeldDropRecord, type WalkTo } from "./failed-steps.ts";
 import { OSKAR_DEATHS, OSKAR_TRIPS, type OskarTrip } from "./fixtures/pile-trips-r57b-oskar.ts";
 
 const DAY_TICK = 6000;
@@ -471,4 +471,121 @@ test("a succeeded step leaves the failure list, the others stay; its next failur
   assert.deepEqual(failed.earlier(day).map((entry) => entry.key), ["key-b"]);
   failed.remember(objective, "A", "key-a", "refused A", null, HERE, { inWindow: false });
   assert.equal(failed.earlier(day).find((entry) => entry.key === "key-a")?.count, 1);
+});
+
+// The drop a held go_to told of (plan 2026-12-27-fix-stuck-bots Task 5): what the same go_to may send, and every rule that forgets it.
+const HELD_AT: Position = { x: 0, y: 70, z: 0 };
+const DROP_KEY = stepKey({ skill: "go_to", x: 9, z: 0 });
+const HELD_TO: WalkTo = { x: 9, z: 0 };
+const HELD: HeldDropRecord = { key: DROP_KEY, to: HELD_TO, requester: "Tom", dimension: "overworld", position: HELD_AT, death: "death-1", damage: 3, criticalHealth: 6 };
+/** The bot where it was held: health 20, its one death already known. */
+const onPerch = (over: Partial<BotSnapshot> = {}): BotSnapshot => ({ ...new FakeRuntime().snapshot, position: HELD_AT, lastDeath: { ...PILE, observedAt: "death-1" }, ...over });
+const holding = (record: Partial<HeldDropRecord> = {}): FailedSteps => {
+  const failed = new FailedSteps();
+  failed.holdDrop({ ...HELD, ...record });
+  return failed;
+};
+const asked = (failed: FailedSteps, snapshot: BotSnapshot, requester = "Tom") => failed.takeDrop(DROP_KEY, HELD_TO, { snapshot, requester });
+
+// Each rule, one case each side: what is sent, or nothing; a record a rule drops stays dropped once the bot is back.
+const dropRules: readonly { readonly name: string; readonly now: Partial<BotSnapshot>; readonly requester?: string; readonly sends: number | undefined }[] = [
+  { name: "1.5 blocks from the held place", now: { position: { x: 1.5, y: 70, z: 0 } }, sends: 3 },
+  { name: "2.5 blocks from the held place", now: { position: { x: 2.5, y: 70, z: 0 } }, sends: undefined },
+  { name: "the same dimension with its namespace", now: { dimension: "minecraft:overworld" }, sends: 3 },
+  { name: "another dimension", now: { dimension: "minecraft:the_nether" }, sends: undefined },
+  { name: "a death since", now: { lastDeath: { ...PILE, observedAt: "death-2" } }, sends: undefined },
+  { name: "another requester", now: {}, requester: "Ann", sends: undefined },
+  { name: "health 10, above damage 3 plus danger 6", now: { health: 10 }, sends: 3 },
+  { name: "health 9, at damage plus danger", now: { health: 9 }, sends: undefined },
+];
+
+for (const { name, now, requester, sends } of dropRules) test(`held drop, ${name}: ${sends === undefined ? "forgotten" : "sent"}`, () => {
+  const failed = holding();
+  assert.equal(asked(failed, onPerch(now), requester), sends);
+  assert.equal(asked(failed, onPerch()), sends, "read again from the held place: a rule that failed forgot the record");
+});
+
+test("held drop: still sent at 29 minutes, forgotten at 31", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const failed = holding();
+  await clock.advance(29 * MIN);
+  assert.equal(asked(failed, onPerch()), 3);
+  await clock.advance(2 * MIN);
+  assert.equal(asked(failed, onPerch()), undefined);
+});
+
+test("held drop: another step reads nothing and leaves it; a newer one replaces it; only its own key spends it", () => {
+  const failed = holding();
+  assert.equal(failed.takeDrop("another", { x: 40, z: 0 }, { snapshot: onPerch({ position: { x: 40, y: 70, z: 0 } }), requester: "Tom" }), undefined);
+  failed.spendDrop("another");
+  assert.equal(asked(failed, onPerch()), 3);
+  failed.holdDrop({ ...HELD, damage: 5 });
+  assert.equal(asked(failed, onPerch()), 5);
+  failed.spendDrop(DROP_KEY);
+  assert.equal(asked(failed, onPerch()), undefined);
+});
+
+const HELD_Y_KEY = stepKey({ skill: "go_to", x: 9, y: 64, z: 0 });
+
+test("sameWalk: the same x and z at the same height, or with one of the two heights left off; another height, x or z is another walk", () => {
+  const cases: readonly [WalkTo, WalkTo, boolean][] = [
+    [{ x: 9, y: 64, z: 0 }, { x: 9, y: 64, z: 0 }, true],
+    [{ x: 9, y: 64, z: 0 }, { x: 9, z: 0 }, true],
+    [{ x: 9, z: 0 }, { x: 9, y: 64, z: 0 }, true],
+    [{ x: 9, z: 0 }, { x: 9, z: 0 }, true],
+    [{ x: 9, y: 64, z: 0 }, { x: 9, y: 60, z: 0 }, false],
+    [{ x: 9, y: 64, z: 0 }, { x: 5, y: 64, z: 0 }, false],
+    [{ x: 9, z: 0 }, { x: 9, z: 1 }, false],
+  ];
+  for (const [a, b, same] of cases) assert.equal(sameWalk(a, b), same, `${JSON.stringify(a)} against ${JSON.stringify(b)}`);
+});
+
+test("held drop: a rule that fails after a match under another key forgets the record", () => {
+  const dropped = holding({ key: HELD_Y_KEY, to: { x: 9, y: 64, z: 0 } });
+  assert.equal(dropped.takeDrop(DROP_KEY, { x: 9, z: 0 }, { snapshot: onPerch({ health: 9 }), requester: "Tom" }), undefined);
+  assert.equal(asked(dropped, onPerch()), undefined, "the record a failed rule forgot is gone");
+});
+
+test("held drop: a body taken after a match under another key keeps the record for that key, and its failure counts alone", () => {
+  const failed = holding({ key: HELD_Y_KEY, to: { x: 9, y: 64, z: 0 } });
+  failOnce(failed);
+  failOnce(failed);
+  assert.equal(failed.takeDrop(DROP_KEY, { x: 9, z: 0 }, { snapshot: onPerch(), requester: "Tom" }), 3);
+  failed.keepDrop(DROP_KEY);
+  failOnce(failed);
+  assert.equal(countNow(failed), 1);
+  assert.equal(failed.takeDrop(DROP_KEY, { x: 9, z: 0 }, { snapshot: onPerch(), requester: "Tom" }), 3);
+});
+
+/** One failure of the held step, as the step runner records it. */
+const failOnce = (failed: FailedSteps) => failed.remember(objective, "go to 9 0", DROP_KEY, "held", null, HELD_AT, { inWindow: null });
+const countNow = (failed: FailedSteps) => failed.earlier(onPerch())[0]?.count;
+
+test("held drop: the failure that told it counts once whatever came before, and the next failure counts again", () => {
+  const failed = new FailedSteps();
+  failOnce(failed);
+  failOnce(failed);
+  failed.holdDrop(HELD);
+  failOnce(failed);
+  assert.equal(countNow(failed), 1);
+  failOnce(failed);
+  assert.equal(countNow(failed), 2);
+});
+
+test("held drop: with no record of the step, keeping changes nothing", () => {
+  const none = new FailedSteps();
+  failOnce(none);
+  none.keepDrop(DROP_KEY);
+  failOnce(none);
+  assert.equal(countNow(none), 2);
+});
+
+test("held drop: a hold whose failure was never remembered does not lower a later count", () => {
+  const failed = new FailedSteps();
+  failOnce(failed);
+  failed.holdDrop(HELD);
+  asked(failed, onPerch());
+  failOnce(failed);
+  assert.equal(countNow(failed), 2);
 });

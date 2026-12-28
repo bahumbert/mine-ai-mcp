@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { heldDropLead } from "../skills/held-drop.ts";
 import { StayWatch } from "./stay.ts";
 
 const HERE = { x: -144.6, y: 76, z: 96.5 };
@@ -44,6 +45,14 @@ test("a sampled round trip and a dimension change discard the old stay", () => {
   watch.record(attempt);
   watch.observe(HERE, "minecraft:the_nether", 1_200_001, undefined);
   assert.deepEqual(watch.view(1_800_001)?.tried, []);
+});
+
+test("a held go_to told of its drop still counts its error code", () => {
+  const watch = new StayWatch();
+  watch.observe(HERE, WORLD, 0, undefined);
+  const lead = heldDropLead({ blocks: 9, damage: 6, health: 20, criticalHealth: 6, takeable: true, carried: "You carry 3 dirt to build with." }, false);
+  watch.record({ ...attempt, step: "go_to 10 64 10", skill: "go_to", detail: `${lead}[NAVIGATION_STOPPED] No route.` });
+  assert.deepEqual(watch.view(600_000)?.tried[0]?.codes, { NAVIGATION_STOPPED: 1 });
 });
 
 test("a new death id restarts and drops a late record from the dead life", () => {

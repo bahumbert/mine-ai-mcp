@@ -61,8 +61,11 @@ export interface SkillContext {
   /** Told true while a `sleep` step is in the shelter it dug for its bed, false when that ends. */
   readonly shelterPhase?: (on: boolean) => void;
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
-  /** The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its own trip. */
-  readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip">;
+  /**
+   * The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its
+   * own trip. Beside them the drop a held `go_to` told of, which the same `go_to` may take.
+   */
+  readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip" | "holdDrop" | "takeDrop" | "keepDrop" | "spendDrop">;
   /** Told what a step took from its own chests: stock, not fetched work (plan 2026-12-23-relation-score-range-a2 Task 4). */
   readonly tookStock?: (taken: readonly { readonly item: string; readonly count: number }[]) => void;
   /** Told what a recovered death pile brought back, with the death it came from. */
@@ -334,7 +337,7 @@ async function runSkill(step: Step, context: SkillContext): Promise<SkillResult>
   switch (step.skill) {
     case "follow_player": return await follow(context, step.player, step.distance, step.minutes);
     case "go_to_player": return await come(context, step.player);
-    case "go_to": return await goTo(context, step, why);
+    case "go_to": return await goTo(context, step, why, { drops: true });
     case "recover_items": return await recoverItems(context, why);
     case "explore": return await explore(context, step, why);
     case "collect_block": return await collectBlock(context, step, why);

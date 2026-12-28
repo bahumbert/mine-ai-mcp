@@ -34,6 +34,35 @@ export function failureWindowOf(snapshot: BotSnapshot | null, nightRule: boolean
   return nightRule ? shelterNightOf(snapshot) : bedtimeActive(snapshot);
 }
 
+/** A held drop is honoured only from within this many blocks of where the walk was held. */
+export const HELD_STAY_BLOCKS = 2;
+
+/** A `go_to` as the model sent it: its place, the height optional (a go_to with no y walks to the open floor at x z). */
+export interface WalkTo { readonly x: number; readonly y?: number; readonly z: number }
+
+/**
+ * Whether two sent go_to places are the same walk: the same x and z, and the same y or one of the two with no y. Two
+ * heights are two walks.
+ */
+export function sameWalk(a: WalkTo, b: WalkTo): boolean {
+  return a.x === b.x && a.z === b.z && (a.y === undefined || b.y === undefined || a.y === b.y);
+}
+
+/** The drop a held `go_to` was told of: what its next send may take, and what ends that leave. */
+export interface HeldDropRecord {
+  readonly key: string;
+  /** The place the held walk was sent to, as the model sent it (`sameWalk` finds the record by it). */
+  readonly to: WalkTo;
+  readonly requester: string | undefined;
+  readonly dimension: string;
+  /** Where the walk ended held, not where it started. */
+  readonly position: Position;
+  /** The last death when the walk began (`observedAt`), null when there was none. */
+  readonly death: string | null;
+  readonly damage: number;
+  readonly criticalHealth: number;
+}
+
 /** The error code of a pile trip whose walk found no route (`src/actions/pick-up-items/pick-up-items.ts`, `approach`). */
 const SITE_UNREACHABLE = "RECOVERY_SITE_UNREACHABLE";
 /**
@@ -89,6 +118,51 @@ export class FailedSteps {
   private openTripTime: TripTime | null = null;
   /** When each pile trip began and ended, the last {@link FAILED_STEP_MEMORY}; never lifted by a trip's end (`tripOutcomes`). */
   private tripTimes: TripTime[] = [];
+
+  /** The one held drop told and not yet spent, with when it was told. */
+  private heldDrop: (HeldDropRecord & { readonly at: number }) | null = null;
+  /** The step whose next failure counts alone: its record was just held or kept, so the guard lets it be sent once more. */
+  private countsAlone: string | null = null;
+
+  /** Keeps what a held walk told, in place of any earlier drop; the failure that told it counts as the step's only one. */
+  holdDrop(record: HeldDropRecord): void {
+    this.heldDrop = { ...record, at: monotonicNow() };
+    this.countsAlone = record.key;
+  }
+
+  /**
+   * The damage the go_to of `key` to `to` may take now, or undefined. The record is found by the same walk (`sameWalk`),
+   * so a go_to with its height left off takes it too; it then takes that go_to's key. A rule that no longer holds (place,
+   * dimension, death, requester, health down to the danger line, age) forgets the record; another walk's record is left alone.
+   */
+  takeDrop(key: string, to: WalkTo, now: { readonly snapshot: BotSnapshot; readonly requester: string | undefined }): number | undefined {
+    this.countsAlone = null;
+    const held = this.heldDrop;
+    if (held === null || !sameWalk(held.to, to)) return undefined;
+    const { snapshot, requester } = now;
+    const holds = distanceBetween(held.position, snapshot.position) <= HELD_STAY_BLOCKS
+      && sameDimension(held.dimension, snapshot.dimension)
+      && (snapshot.lastDeath?.observedAt ?? null) === held.death
+      && held.requester === requester
+      && snapshot.health > held.damage + held.criticalHealth
+      && monotonicNow() - held.at <= FAILED_STEP_MINUTES * 60_000;
+    if (holds) {
+      this.heldDrop = held.key === key ? held : { ...held, key };
+      return held.damage;
+    }
+    this.heldDrop = null;
+    return undefined;
+  }
+
+  /** The body was taken before the walk of `key` answered: its record stays, and that failure counts alone. */
+  keepDrop(key: string): void {
+    if (this.heldDrop?.key === key) this.countsAlone = key;
+  }
+
+  /** The walk of `key` answered: its record is spent. */
+  spendDrop(key: string): void {
+    if (this.heldDrop?.key === key) this.heldDrop = null;
+  }
 
   /**
    * A trip to the pile `snapshot` shows begins: on record at once as `cut short`, appended to the earlier records (none is
@@ -227,7 +301,8 @@ export class FailedSteps {
     const now = monotonicNow();
     const { inWindow } = window;
     const nightRule = window.nightRule === true;
-    const before = this.failedSteps.find((failure) => failure.key === key)?.failures ?? [];
+    const before = this.countsAlone === key ? [] : this.failedSteps.find((failure) => failure.key === key)?.failures ?? [];
+    if (this.countsAlone === key) this.countsAlone = null;
     const kept = this.failedSteps.filter((failure) => failure.key !== key);
     const sameWindow = before.filter((failure) => failure.inWindow === null || inWindow === null || failure.inWindow === inWindow);
     kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, inWindow }], carried, position, nightRule });
