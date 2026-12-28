@@ -154,6 +154,30 @@ test("writeHouses: a house over or under the host's own plot, sharing no block o
   }
 });
 
+test("writeHouses: a box of the bot's own stored after a member's house box neither rewrites nor cuts it; one stored before cuts it (review 2026-12-28 F3)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR }); // the host's plot, x -10..10
+  const house: HouseSeen = { owner: "Dirk", door: { x: 14, y: 64, z: 0 }, min: { x: 11, y: 63, z: -4 }, max: { x: 18, y: 68, z: 4 } };
+  const ownBox = async (minX: number) => {
+    await runtime.protectRegion({ min: { x: minX, y: 60, z: -2 }, max: { x: minX + 4, y: 66, z: 2 }, label: "stone wall", reason: "test" });
+  };
+  const written = async (seen: HouseSeen) => {
+    const writer = writerOf(runtime);
+    const [outcome] = await writeHouses(writer, [seen]);
+    return [outcome?.written, ...writer.areas.filter((area) => area.owner === "Dirk").map((area) => `${area.min.x} ${area.max.x}`)];
+  };
+  assert.deepEqual(await written(house), ["box", "11 18"]);
+  await ownBox(16);
+  assert.deepEqual(await written(house), ["kept", "11 18"]);
+  // The room grew: the new box is cut by what was older than the row it replaces.
+  assert.deepEqual(await written({ ...house, max: { x: 19, y: 68, z: 4 } }), ["box", "11 19"]);
+  // A house not stored yet is cut by every box of the bot's own.
+  await runtime.protectRegion({ min: { x: 17, y: 90, z: -2 }, max: { x: 20, y: 96, z: 2 }, label: "tower", reason: "test" });
+  const newcomer = writerOf(runtime);
+  await writeHouses(newcomer, [{ owner: "Mia", door: { x: 14, y: 92, z: 0 }, min: { x: 11, y: 91, z: -4 }, max: { x: 18, y: 95, z: 4 } }]);
+  assert.deepEqual(newcomer.areas.filter((area) => area.owner === "Mia").map((area) => [area.min.x, area.max.x]), [[11, 16]]);
+});
+
 test("writeHouses: a refused house is logged once per reason, however often the claims are refreshed", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });

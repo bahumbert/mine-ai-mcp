@@ -113,6 +113,15 @@ export function plotGap(a: PlotBox, b: PlotBox): number {
   return Math.max(0, gap.x, gap.z);
 }
 
+/**
+ * The rows of the bot's own ground that count against a neighbour's box stored as row `replaced`: its plots, and its
+ * boxes stored before that row, since the store takes a box over any row and a later one opens nothing (review
+ * 2026-12-28 F3). All of them for a box not stored yet (`replaced` absent).
+ */
+export function ownGroundBefore<Row extends { readonly regionId: number; readonly plot?: unknown }>(own: readonly Row[], replaced: number | undefined): Row[] {
+  return own.filter((row) => row.plot !== undefined || replaced === undefined || row.regionId < replaced);
+}
+
 /** Whether two boxes share a block: columns and heights. */
 export function sharesBlock(a: PlotBox, b: PlotBox): boolean {
   return plotGap(a, b) === -1 && a.min.y <= b.max.y && b.min.y <= a.max.y;

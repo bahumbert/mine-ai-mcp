@@ -7,7 +7,7 @@
  */
 import type { Bot } from "mineflayer";
 import type { StoredClaim, StoredSign } from "../bot-data/sign-claims.js";
-import { sharesBlock } from "./plots.js";
+import { ownGroundBefore, sharesBlock } from "./plots.js";
 import { ownGroundRows, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
 import { groundReveal, zoneChains } from "./zone-chains.js";
 import { isAreaLoaded } from "./zone-ground.js";
@@ -82,8 +82,9 @@ export function zonePass(bot: Bot, input: ZonePassInput): ZonePassResult {
   const signs = here(input.signs);
   const released = here(input.released);
   const evidence: SignEvidence = { claims, signs, signed, self: input.self };
-  // A claim's box stored over blocks of the bot's own ground goes too, loaded or not (spec D9).
-  const gone = new Set(regions.flatMap((row) => (row.seen === true && ((row.plot === undefined && own.some((ground) => sharesBlock(row, ground))) || (isAreaLoaded(bot, row) && isGone(bot, row, evidence))) ? [row.regionId] : [])));
+  // A claim's box stored over blocks the bot's own ground held before it goes too, loaded or not (spec D9).
+  const liesOnOwn = (row: ProtectedRegion) => row.plot === undefined && ownGroundBefore(own, row.regionId).some((ground) => sharesBlock(row, ground));
+  const gone = new Set(regions.flatMap((row) => (row.seen === true && (liesOnOwn(row) || (isAreaLoaded(bot, row) && isGone(bot, row, evidence))) ? [row.regionId] : [])));
   const left = regions.filter((row) => !gone.has(row.regionId));
   const stored = [...storedPlots(left, evidence), ...releasedPlots(released, evidence)];
   const plots = { signed, stored, houses: freeHouses(bot, signs, claims), loose: looseSignHomes(bot, toldBoxes, evidence) };

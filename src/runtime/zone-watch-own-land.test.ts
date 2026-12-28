@@ -124,6 +124,56 @@ test("a claim's box stored over the bot's own ground before is dropped by the ne
   assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -9 seen village"]);
 });
 
+/** Ayla's closed house 14 east of the home, over x 11..18: clear of the home plot (to x 10). */
+const CLOSED: Claim = { door: p(14, 64, 0), sign: p(15, 64, 0), kind: "structure", min: p(11, 63, -4), max: p(18, 68, 4) };
+
+/** A plain box of the bot's own from `minX` to `maxX` (`protect_region`), over part of that house. */
+const ownBox = (z: Zone, minX: number, maxX: number) =>
+  z.store.protect({ dimension: DIMENSION, min: p(minX, 60, -2), max: p(maxX, 66, 2), owner: BOT, label: "stone wall", reason: "own build", createdBy: BOT });
+
+/** Ayla's claim on the closed house again, its room now reaching to `maxX`. */
+async function claimGrownTo(z: Zone, maxX: number): Promise<void> {
+  const { door, sign, kind, min, max } = CLOSED;
+  z.signs.record(
+    { dimension: DIMENSION, position: sign, block: "oak_sign", front: ["Ayla", "", "", ""], back: ["", "", "", ""] },
+    { owner: "Ayla", kind, pending: false, min, max: p(maxX, max.y, max.z), door }, new Date("2026-12-28T11:00:00.000Z"),
+  );
+  await z.signs.settled();
+}
+
+/** Each stored row as `owner min.x max.x`. */
+const spans = (z: Zone) => z.store.list().map((row) => `${row.owner} ${row.min.x} ${row.max.x}`);
+
+test("a box of the bot's own stored after a neighbour's seen box neither drops nor cuts it (review 2026-12-28 F3)", async (t) => {
+  const z = await ownLand(t, CLOSED, p(8, 63, 0), false);
+  await z.zones.passNow();
+  await ownBox(z, 16, 20);
+  const stored = z.store.list().map((row) => row.regionId);
+  for (const pass of ["first", "second"]) {
+    await z.zones.passNow();
+    assert.deepEqual(z.store.list().map((row) => row.regionId), stored, `${pass} pass`);
+    assert.match(z.refusal(p(17, 66, 2)) ?? "", /owner "Ayla"/, `${pass} pass`);
+  }
+});
+
+test("a grown room's new box is cut by the bot's boxes older than the row it replaces, not by a later one", async (t) => {
+  const z = await ownLand(t, CLOSED, p(8, 63, 0), false);
+  await z.zones.passNow();
+  await ownBox(z, 16, 20);
+  await claimGrownTo(z, 19);
+  await z.zones.passNow();
+  assert.deepEqual(spans(z), ["TestBot -10 10", "TestBot 16 20", "Ayla 11 19"]);
+});
+
+test("a box of the bot's own stored before a neighbour's seen box drops it, and the claim is written cut clear", async (t) => {
+  const z = await ownLand(t, CLOSED, p(8, 63, 0), false);
+  await ownBox(z, 16, 20);
+  const { min, max, door } = CLOSED;
+  await z.store.protect({ dimension: DIMENSION, min, max, door, owner: "Ayla", label: "home", reason: "seen", createdBy: BOT, seen: true });
+  await z.zones.passNow();
+  assert.deepEqual(spans(z), ["TestBot -10 10", "TestBot 16 20", "Ayla 11 15"]);
+});
+
 /** A leveling margin of the bot's own, left behind by a killed job, clear of its home plot (to x 10). */
 async function leftMargin(z: Zone, minX: number, maxX: number): Promise<void> {
   await z.store.protect({ dimension: DIMENSION, min: p(minX, 56, -12), max: p(maxX, 70, 12), owner: BOT, label: "leveling 9x9", reason: "margin", createdBy: BOT });

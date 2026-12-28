@@ -3,11 +3,11 @@ import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { isOwnClaim, type StoredClaim, type StoredSign } from "../bot-data/sign-claims.js";
 import { cellKey } from "../utils/index.js";
-import { boxClearOf, isGroundPlot, PLOT_SIDE, plotBox, sameOwner, type PlotBox } from "./plots.js";
+import { boxClearOf, isGroundPlot, ownGroundBefore, PLOT_SIDE, plotBox, sameOwner, type PlotBox } from "./plots.js";
 import { isOwnPlot, regionHolds, type BlockCorner, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
 import { doorBeside, isDoorSearchLoaded, signOwner } from "./sign-claim.js";
 import { farmWaters, penMiddles } from "./zone-ground.js";
-import { FREE_HOUSE_LABEL, foundPlot, holds, isTold, ZONE_REACH, type PlotWrite, type ZonePlot } from "./zone-plot.js";
+import { FREE_HOUSE_LABEL, foundPlot, holds, isTold, seenBoxOfDoor, ZONE_REACH, type PlotWrite, type ZonePlot } from "./zone-plot.js";
 import { doorSigner, isFreeHouseSign, type SignEvidence } from "./zone-row-evidence.js";
 
 /** The longest side a fence ring may span and still be a pen, in blocks (spec D3). */
@@ -39,9 +39,10 @@ export function claimedHomes(claims: readonly StoredClaim[], self: string, regio
     if (homes.get(key)?.write === null) continue;
     // A door in a warehouse plot derives no home plot (collaboration S3 D1): its claim links and writes no row.
     const inWarehouse = warehouses.some((region) => regionHolds(region, door.x, door.y, door.z));
+    const older = ownGroundBefore(own, seenBoxOfDoor(regions, owner, door)?.regionId);
     const write: PlotWrite | null = isOwnClaim(claim, self) || inWarehouse
       ? null
-      : { kind: "home", label: "home", claim: { owner, claimBox: boxClearOf({ min: claim.min, max: claim.max }, door, own), pending: claim.pending } };
+      : { kind: "home", label: "home", claim: { owner, claimBox: boxClearOf({ min: claim.min, max: claim.max }, door, older), pending: claim.pending } };
     const member = toldBoxes.some((region) => regionHolds(region, door.x, door.y, door.z));
     const held = regions.find((region) => region.seen !== true && region.plot?.kind === "home" && sameOwner(region.owner, owner) && cellKey(region.plot.centre) === cellKey(door));
     const box = held === undefined ? plotBox("home", door) : { min: held.min, max: held.max };
