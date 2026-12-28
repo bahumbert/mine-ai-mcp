@@ -126,7 +126,7 @@ function hasStorable(inventory: readonly CarriedStack[]): boolean {
 /** After this bot opened the warehouse's chests: what they show it now is kept and told; `stored` is what it put in. */
 export async function tellStock({ runtime, self, villageMove }: Pick<SkillContext, "runtime" | "self" | "villageMove">, note: WarehouseNote, dimension: string, stored: readonly ItemCount[]): Promise<void> {
   const stock = await seenStock(runtime, note, dimension, self ?? "");
-  villageMove?.warehouse?.stocked(stock ?? note.stock ?? [], stored);
+  villageMove?.warehouse?.stocked(stock ?? note.stock ?? [], stored, note);
 }
 
 /**

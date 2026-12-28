@@ -2541,6 +2541,16 @@ test("a wanted item is taken from the warehouse, its chest inspected first only 
   }
 });
 
+test("the stock left by a take is not written on the note of another warehouse, told while it walked there", async () => {
+  const { ayla, runtime, context, sent } = toldWarehouse(false);
+  const theirs = { ...ayla.memory.villagePlaces!, builder: "Theo", door: { x: 40, y: 64, z: 17 }, source: "told" as const };
+  runtime.succeedEffects.navigate = () => { ayla.memory.villagePlaces = theirs; };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(sent(), [["inspect", 1, 14], ["withdraw", 1, 14]], "the scene: it took from the warehouse walked to");
+  assert.deepEqual(ayla.memory.villagePlaces, theirs, "Theo's note keeps its own stock");
+});
+
 test("a stop or a reflex during the walk or the inspect of the warehouse ends the fetch with nothing more sent", async () => {
   const cases = [["navigate", "stop"], ["use_container", "stop"], ["navigate", "reflex"], ["use_container", "reflex"]] as const;
   for (const [tool, how] of cases) {

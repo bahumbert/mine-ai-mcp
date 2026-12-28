@@ -685,6 +685,19 @@ test("a store to the warehouse puts what a yes allows in the owner's chest first
   assert.match(detailOf(result), /^put 3 cobblestone in "Theo"'s chest at x=10 y=64 z=10; stored 61 cobblestone in the shared warehouse chest at x=1 y=64 z=14/u);
 });
 
+// A chat heard on the walk runs a status, which may note another member's older warehouse in place of the one walked to.
+test("the stock of a warehouse stored in is not written on the note of another, told while it walked there", async () => {
+  const bot = shared([COBBLE(64)]);
+  const theirs = { ...bot.ayla.memory.villagePlaces!, builder: "Theo", door: { x: 40, y: 64, z: 17 }, source: "told" as const };
+  bot.runtime.succeedEffects.navigate = () => { bot.ayla.memory.villagePlaces = theirs; };
+  bot.runtime.queryBotData = async (sql) => (sql.includes("GROUP BY item_name") ? [["bread", 9]] : []);
+  const result = await storeShared(bot, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.deepEqual(deposits(bot.runtime), [[1, 14, [64]]], "the scene: it went into the warehouse walked to");
+  assert.deepEqual(bot.ayla.memory.villagePlaces, theirs, "Theo's note keeps its own stock");
+  assert.deepEqual(storedIn(bot).map((event) => event.event), ["stored_warehouse"], "the journal still says what it stored");
+});
+
 test("to \"home\" sends what a step with no \"to\" sends", async () => {
   const plain = homeRuntime([COBBLE(64)]);
   const named = homeRuntime([COBBLE(64)]);

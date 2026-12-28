@@ -25,8 +25,17 @@ export function ownDoorKey(place: KnownPlace): string | null {
 export const placeNoteKey = (place: KnownPlace): string => place.house === undefined ? place.name : doorKey(place.house);
 
 /**
+ * The door of a house kept past newer places: each of its own, and the warehouse it built, which is no own house yet is
+ * how it knows a standing one of its own again.
+ */
+const keptDoorKey = (place: KnownPlace): string | null => place.house?.as === "warehouse" ? doorKey(place.house) : ownDoorKey(place);
+
+/** The same test on a place note's context. */
+export const KEPT_PLACE_SQL = `(${OWN_PLACE_SQL} OR instr(context, '"as":"warehouse"') > 0)`;
+
+/**
  * The SQL of the recall query over this bot's notes (`prefix`: how every note's context starts): the match of a note of a
- * kind, the newest `limit` of them, and the newest note of each house of its own (told by its door and dimension).
+ * kind, the newest `limit` of them, and the newest note of each house kept (told by its door and dimension).
  */
 export function noteSelects<Kind extends string>(username: string, prefix: string) {
   // "relation:" is followed by the partner's name, the other kinds by a space.
@@ -36,25 +45,26 @@ export function noteSelects<Kind extends string>(username: string, prefix: strin
   const latest = (kind: Kind, limit: number) => `SELECT * FROM (SELECT note_id, context ${mine} AND ${starts(kind)} ORDER BY note_id DESC LIMIT ${limit})`;
   const json = `substr(context, ${startOf("place").length + 1})`;
   // `context` is the one of the row `max` takes (SQLite's bare column).
-  const ownHouses = `SELECT * FROM (SELECT max(note_id) AS note_id, context ${mine} AND ${starts("place")} AND ${OWN_PLACE_SQL} AND json_valid(${json}) GROUP BY json_extract(${json}, '$.place.house.door', '$.place.house.dimension'))`;
+  const ownHouses = `SELECT * FROM (SELECT max(note_id) AS note_id, context ${mine} AND ${starts("place")} AND ${KEPT_PLACE_SQL} AND json_valid(${json}) GROUP BY json_extract(${json}, '$.place.house.door', '$.place.house.dimension'))`;
   return { starts, latest, ownHouses };
 }
 
 /**
- * The places kept, oldest first: at most `limit`, the oldest dropped first, but never a house of its own nor the newest
- * place (with more houses than the limit, the list is longer). A house's older note gives way to its newer one.
+ * The places kept, oldest first: at most `limit`, the oldest dropped first, but never a house of its own, the warehouse
+ * it built nor the newest place (with more houses than the limit, the list is longer). A house's older note gives way to
+ * its newer one.
  */
 export function keptPlaces(places: readonly KnownPlace[], limit: number): KnownPlace[] {
   const newer = new Set<string>();
   const kept = places.toReversed().filter((place) => {
-    const key = ownDoorKey(place);
+    const key = keptDoorKey(place);
     if (key === null) return true;
     if (newer.has(key)) return false;
     newer.add(key);
     return true;
   }).reverse();
   for (let index = 0; kept.length > limit && index < kept.length - 1;) {
-    if (ownDoorKey(kept[index]!) === null) kept.splice(index, 1);
+    if (keptDoorKey(kept[index]!) === null) kept.splice(index, 1);
     else index += 1;
   }
   return kept;

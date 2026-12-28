@@ -10,6 +10,7 @@ import type { ChatDecision, HomeRecord, KnownPlace } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
+import type { UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
@@ -118,9 +119,10 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     home: spec.home ?? (spec.door === undefined ? null : homeAt(spec.door)),
     places: [] as KnownPlace[],
     villagePlaces: null as WarehouseNote | null,
-    villageWarehouseEnded: null as EndedWarehouse | null,
+    villageWarehouseEnded: [] as readonly EndedWarehouse[],
     villageFree: { houses: [], ended: [] } as FreeHouses,
     villageClaim: null as FreeHouseNote | null,
+    building: { unfinished: null as UnfinishedHouse | null },
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };

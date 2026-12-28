@@ -218,14 +218,15 @@ export class VillageKnowledge {
     });
     const houses = [...members, ...free.map((house) => ({ owner: house.builder, door: house.door }))];
     const tastes = this.deps.tastes;
-    // The warehouse this bot built or was told of goes on in its card (a note with no facing tells none), else one's end.
-    const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : memory.villageWarehouseEnded;
+    // The warehouse this bot built or was told of goes on in its card (a note with no facing tells none), and those ended.
+    const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : null;
+    const warehouseEnded = memory.villageWarehouseEnded;
     const { needs } = this.view();
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
       ...(home?.house.starter === true && { small: true as const }),
-      ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
+      ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(warehouseEnded.length > 0 && { warehouseEnded }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
       ...(this.claimed !== undefined && { claimed: this.claimed }), ...(needs.length > 0 && { needs }),
     };
   }

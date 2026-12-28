@@ -6,7 +6,7 @@ import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
-import { keptPlaces, noteSelects, OWN_PLACE_SQL, placeNoteKey } from "./memory-places.ts";
+import { KEPT_PLACE_SQL, keptPlaces, noteSelects, placeNoteKey } from "./memory-places.ts";
 import type { HomeRecord, KnownPlace } from "./mind.ts";
 import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
@@ -14,7 +14,7 @@ import type { ActivityTime } from "./time-spent.ts";
 import { describePen, penSchema } from "./pen-memory.ts";
 import { facing, position, villageMemorySchema, villageNoteOf, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
 import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
-import { claimNoteSchema, describeClaimNote, describePlacesNote, freeHousesOf, placesNoteSchema, type ClaimNote, type EndedWarehouse, type FreeHouseNote, type FreeHouses, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
+import { claimNoteSchema, describeClaimNote, describePlacesNote, freeHousesOf, placesNoteSchema, type ClaimNote, type EndedWarehouse, type FreeHouseNote, type FreeHouses, type PlacesNote, type WarehouseNote, warehouseEndsOf } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -204,8 +204,8 @@ export interface Recalled {
   /** The latest village note's move state, or null when none was ever noted (see memory-note.ts). */
   readonly village: VillageNote | null;
   readonly villagePlaces: WarehouseNote | null;
-  /** The warehouse that ended, kept to be passed on; null when none did (the same note). */
-  readonly villageWarehouseEnded: EndedWarehouse | null;
+  /** The warehouses that ended, kept to be passed on (the same note). */
+  readonly villageWarehouseEnded: readonly EndedWarehouse[];
   /** The free houses it knows and those that ended (the same note). */
   readonly villageFree: FreeHouses;
   /** The house of the claim begun and not finished, null with none. */
@@ -440,8 +440,8 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
 
 /**
  * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind (`newestFirst` puts
- * them in order). Its home, the notes of its move, claim and village, the house it left unfinished, and each house of its
- * own are read past newer places, and are the last a cut answer leaves out.
+ * them in order). Its home, the notes of its move, claim and village, the house it left unfinished, and each house kept
+ * (its own, and the warehouse it built) are read past newer places, and are the last a cut answer leaves out.
  * `username` is a validated Minecraft username (letters, digits, underscore), so it is safe inside the literal.
  */
 export function recallQuery(username: string, limits: RecallLimits): string {
@@ -451,7 +451,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
   // The order is what a cut answer keeps (rows and bytes): the single notes a move, a claim and a village hang on, with the
   // home and the house left unfinished; then its own houses, then the newest (`newestFirst`).
   const singles = (["home", "village", "haul", "claim", "village_places", "unfinished_house"] as const).map(starts).join(" OR ");
-  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY (${singles}) DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
+  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY (${singles}) DESC, ${starts("place")} AND ${KEPT_PLACE_SQL} DESC, note_id DESC`;
 }
 
 /**
@@ -519,7 +519,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: warehouseEndsOf(placesNote), villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 /** The memory a note's context carries; null when it is not one of the brain's or does not parse. */

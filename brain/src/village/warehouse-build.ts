@@ -18,7 +18,7 @@ import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import type { Need } from "./need.ts";
-import { isSameWarehouse, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { isSameWarehouse,warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 import { otherWarehouseFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
@@ -28,8 +28,8 @@ export interface VillageWarehouse {
   known(): WarehouseNote | null;
   /** The open needs of the village's members, as posted on the board. */
   needs(): readonly Need[];
-  /** What the warehouse holds after this bot's store or take, noted and told; `stored` is what it put in, journalled. */
-  stocked(stock: readonly ItemCount[], stored: readonly ItemCount[]): void;
+  /** What the warehouse `used` holds after this bot's store or take, noted and told; `stored` is what it put in, journalled. */
+  stocked(stock: readonly ItemCount[], stored: readonly ItemCount[], used: Pick<WarehouseNote, "door" | "builder">): void;
   /** Whether this bot is a member of a village: one that still has to move there is not. */
   isMember(): boolean;
   /** The host this bot still has to move beside, null with no move to make. */
@@ -77,12 +77,12 @@ export class BuilderWarehouse implements VillageWarehouse {
     return villageMembers(areas, self).flatMap((name) => ACTIVITIES.flatMap((activity) => board.openNeed(name, activity) ?? []));
   }
 
-  stocked(stock: readonly ItemCount[], stored: readonly ItemCount[]): void {
+  stocked(stock: readonly ItemCount[], stored: readonly ItemCount[], used: Pick<WarehouseNote, "door" | "builder">): void {
     const note = this.known();
-    if (note === null) return;
+    // The note may tell another by now (a chat heard on the way): the stock of the one used is not written on it.
     // Kept first: keeping a changed note tells the members too, and the word of the fresh stock is the one that must last.
     // Wall time (it is saved and compared between bots), and past the one this bot knew: two stores in one millisecond.
-    this.rows.keep({ ...note, stock, stockAt: Math.max((this.deps.wallNow ?? Date.now)(), (note.stockAt ?? 0) + 1) }, null);
+    if (note !== null && isSameWarehouse(note, used)) this.rows.keep({ ...note, stock, stockAt: Math.max((this.deps.wallNow ?? Date.now)(), (note.stockAt ?? 0) + 1) }, null);
     this.tell(stored);
     if (stored.length > 0) this.deps.journal({ kind: "village", event: "stored_warehouse", detail: describeMaterials(stored) });
   }
@@ -124,9 +124,9 @@ export class BuilderWarehouse implements VillageWarehouse {
   }
 
   released(door: Position): void {
-    // A second plot of its own, at another door than the warehouse it knows, ends nothing the members were told; nor does
-    // its plot under another member's warehouse, built on the same door while it was away.
-    if (this.known() === null || this.ownAt(door) !== null) this.rows.keep(null, { ended: door, builder: this.deps.self });
+    // Its own end touches only its own rows and note at that door, so it is told whatever warehouse it knows: members may
+    // hold one it no longer notes. Another's noted stays.
+    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self });
     this.endJob();
   }
 
