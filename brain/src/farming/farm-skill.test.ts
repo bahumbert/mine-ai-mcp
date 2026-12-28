@@ -650,7 +650,7 @@ test("land with no room around it for a farm is refused and protects nothing (li
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
   runtime.areas.push({ regionId: 4, owner: "Xena", label: "Xena's field", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 } });
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime));
-  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there; in the way beside your land: protected area #4 \"Xena's field\" (owned by Xena)" });
+  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land: no farm can be made beside your land for now; in the way beside your land: protected area #4 \"Xena's field\" (owned by Xena)" });
   assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
   assert.deepEqual(calls(runtime), []);
 });

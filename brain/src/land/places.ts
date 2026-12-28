@@ -262,12 +262,12 @@ function nearestOrder(standing: Position): SpotOrder {
 
 /** The step that makes room for a kind with no place touching its land (the refusal names it unless `short`). */
 const NO_ROOM_STEP: Record<Exclude<PlotKind, "home">, string> = {
-  farm: "build a house on open ground, a farm goes beside its land, then send this again there",
+  farm: "no farm can be made beside your land for now",
   pen: "build a house on open ground and set_home it, a pen goes beside your home's land, then send this again",
 };
 
 /** Said in place of a farm refusal and its room line when the ground is all that stands against every place. */
-const NO_FARM_GROUND = `no ground for a farm on any place touching your land: each was judged (water, stone or no soil); ${NO_ROOM_STEP.farm}`;
+const NO_FARM_GROUND = `no ground for a farm on any place touching your land: each was judged (water, stone or no soil), so ${NO_ROOM_STEP.farm}`;
 
 /**
  * Whether {@link NO_FARM_GROUND} is true of a farm step's refusal: the survey judged this land, its places leave the room

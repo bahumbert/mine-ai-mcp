@@ -16,7 +16,7 @@ import { LandSurvey } from "./survey.ts";
 const DIM = "minecraft:overworld";
 const ORIGIN: Position = { x: 0, y: 64, z: 0 };
 const NO_GROUND =
-  "no ground for a farm on any place touching your land: each was judged (water, stone or no soil); build a house on open ground, a farm goes beside its land, then send this again there";
+  "no ground for a farm on any place touching your land: each was judged (water, stone or no soil), so no farm can be made beside your land for now";
 const WATER = "the ground is water";
 const CARRIED = [{ name: "stone_hoe", count: 1 }, { name: "wooden_shovel", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }, { name: "dirt", count: 32 }];
 
@@ -111,7 +111,7 @@ test("a land with no place at all keeps today's words and what is in the way", a
   const { context, runtime, water } = land();
   runtime.areas.push({ regionId: 90, label: "Tom's", owner: "Tom", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 100, z: 60 }, dimension: DIM });
   const result = await findPlot(context, "farm", {}, water, false, () => "; in the way");
-  assert.deepEqual(result, { refused: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there; in the way" });
+  assert.deepEqual(result, { refused: "no room for a farm touching your land: no farm can be made beside your land for now; in the way" });
 });
 
 test("another's area over part of the places: the farm is not told that each was judged", async () => {

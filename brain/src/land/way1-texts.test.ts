@@ -31,7 +31,7 @@ const SENT = '{"skill":"farm","crop":"wheat"}';
 /** The end a farm step's refusal gets once the bot keeps no farm and holds no farm plot. */
 const FINDS = `or send ${SENT} alone, with no "beside" and no "side": the step finds the place itself`;
 const NO_FARM_YET = `"farm 1" names nothing on your land, which has: home. You have no farm yet: send ${SENT} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`;
-const NO_GROUND = "no ground for a farm on any place touching your land: each was judged (water, stone or no soil); build a house on open ground, a farm goes beside its land, then send this again there";
+const NO_GROUND = "no ground for a farm on any place touching your land: each was judged (water, stone or no soil), so no farm can be made beside your land for now";
 const WATER = "the ground is water";
 
 const note = (centre: Position): KnownFarm => ({ crop: "wheat_seeds", size: 3, centre, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } });
