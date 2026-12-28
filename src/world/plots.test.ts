@@ -542,5 +542,9 @@ test("a box is cut clear of each row it shares blocks with, on the side of the b
   assert.deepEqual(boxClearOf(box, keep, [layer(70, 80)]), heights(60, 69), "its top row: the part below");
   assert.deepEqual(boxClearOf(box, keep, [layer(50, 60)]), heights(61, 70), "its bottom row: the part above");
   assert.equal(boxClearOf(box, keep, [layer(64, 64)]), null, "a layer through the kept block over every column");
+  // East of the kept column, sharing the box's bottom two rows: the part above holds more blocks, but would open the
+  // ground under it east of the row, which shares no block with the row.
+  const east = { min: { x: 15, y: 50, z: -5 }, max: { x: 30, y: 61, z: 15 } };
+  assert.deepEqual(boxClearOf(box, keep, [east]), cut(0, 0, 14, 10), "beside before over or under");
 });
 

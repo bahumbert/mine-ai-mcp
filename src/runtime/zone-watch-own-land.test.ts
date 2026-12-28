@@ -110,11 +110,20 @@ for (const { name, door, min, max, rows, theirs, open } of OVER_AND_UNDER) {
     const box = z.store.list()[1]!;
     assert.deepEqual([box.min.y, box.max.y], rows);
     assert.match(z.refusal(theirs) ?? "", /owner "Ayla"/);
-    assert.equal(z.refusal(open), null);
+    await assertOwnGroundFree(z, [open]);
     await z.zones.passNow();
     assert.deepEqual([z.rows(), z.store.list()[1]!.regionId], [[HOME_ROW, "Ayla box 2 -4 seen village"], box.regionId], "a second pass adds and drops nothing");
   });
 }
+
+test("a neighbour's house partly beside the home and higher keeps its ground beside the home at every height", async (t) => {
+  // The home plot reaches x 10, rows 60..74; the room x 8..16, rows 72..81.
+  const claim: Claim = { door: p(14, 76, 0), sign: p(15, 76, 0), kind: "structure", min: p(8, 72, -4), max: p(16, 81, 4) };
+  const z = await ownLand(t, claim, p(8, 63, 0), false);
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -4 seen village"]);
+  assert.match(z.refusal(p(13, 73, 0)) ?? "", /owner "Ayla"/);
+});
 
 test("a claim's box stored over the bot's own ground before is dropped by the next pass", async (t) => {
   const z = await ownLand(t, BESIDE_HOME, p(8, 63, 0), false);

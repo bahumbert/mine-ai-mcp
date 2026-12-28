@@ -127,13 +127,20 @@ export function sharesBlock(a: PlotBox, b: PlotBox): boolean {
   return plotGap(a, b) === -1 && a.min.y <= b.max.y && b.min.y <= a.max.y;
 }
 
-/** The parts of `box` on the side of `other` where `keep` lies: west, east, north, south, under or over it. */
-function partsBeside({ min, max }: PlotBox, keep: PlotCentre, other: PlotBox): PlotBox[] {
-  return [
+/**
+ * The parts of `box` holding `keep` that are clear of `other`: west, east, north or south of it; only where `keep` lies in
+ * its columns, under or over it. A part under or over `other` would open the ground beside it at the heights cut away,
+ * which shares no block with `other`.
+ */
+function partsClearOf({ min, max }: PlotBox, keep: PlotCentre, other: PlotBox): PlotBox[] {
+  const beside = [
     ...(keep.x < other.min.x ? [{ min, max: { ...max, x: other.min.x - 1 } }] : []),
     ...(keep.x > other.max.x ? [{ min: { ...min, x: other.max.x + 1 }, max }] : []),
     ...(keep.z < other.min.z ? [{ min, max: { ...max, z: other.min.z - 1 } }] : []),
     ...(keep.z > other.max.z ? [{ min: { ...min, z: other.max.z + 1 }, max }] : []),
+  ];
+  if (beside.length > 0) return beside;
+  return [
     ...(keep.y < other.min.y ? [{ min, max: { ...max, y: other.min.y - 1 } }] : []),
     ...(keep.y > other.max.y ? [{ min: { ...min, y: other.max.y + 1 }, max }] : []),
   ];
@@ -150,7 +157,7 @@ export function boxClearOf(box: PlotBox, keep: PlotCentre, others: readonly Plot
   let clear = box;
   for (const other of others) {
     if (!sharesBlock(clear, other)) continue;
-    const [first, ...rest] = partsBeside(clear, keep, other);
+    const [first, ...rest] = partsClearOf(clear, keep, other);
     if (first === undefined) return null;
     clear = rest.reduce((most, part) => (blockCount(part) > blockCount(most) ? part : most), first);
   }
