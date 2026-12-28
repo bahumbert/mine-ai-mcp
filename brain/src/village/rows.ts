@@ -152,9 +152,9 @@ export class VillageRows {
    * builder ends its own. The warehouse is noted: the builder's own word as told, which also ends its end, a relayed one as
    * relayed.
    *
-   * Where the note passes to another builder's, the village rows of the one it leaves are released first, never this bot's
-   * own: a row left behind would be noted again, for good, once the standing one ends. False when a release was refused:
-   * the note stays, and the next status asks again.
+   * Where the note passes from another builder's unfinished one, its village rows are released first, never this bot's own:
+   * a row left behind would be noted again, for good, once the standing one ends. A ready one stands, and stays shared.
+   * False when a release was refused: the note stays, and the next status asks again.
    */
   private async keepWarehouse(card: LandCard, owner: string): Promise<boolean> {
     const { warehouse } = card;
@@ -168,7 +168,7 @@ export class VillageRows {
     const { villagePlaces } = memory;
     const told = warehouseNoteOf(warehouse, isBuildersWord ? "told" : "relayed", card.dimension);
     const next = mergeWarehouse(villagePlaces, told);
-    if (villagePlaces !== null && !sameOwner(villagePlaces.builder, next.builder) && !sameOwner(villagePlaces.builder, self)
+    if (villagePlaces !== null && villagePlaces.ready !== true && !sameOwner(villagePlaces.builder, next.builder) && !sameOwner(villagePlaces.builder, self)
       && !(await this.releaseWarehouseRows({ ended: villagePlaces.door, builder: villagePlaces.builder }, card.dimension))) return false;
     // Merged again: a build of this bot's own may have noted it while the release ran.
     this.keep(mergeWarehouse(memory.villagePlaces, told), null);

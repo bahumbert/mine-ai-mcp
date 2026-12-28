@@ -134,11 +134,15 @@ export function endsByOthers(card: Pick<LandCard, "warehouseEnded">, self: strin
   return (card.warehouseEnded ?? []).filter((ended) => !sameOwner(ended.builder, self));
 }
 
-/** {@link readyWarehouse} of the card's warehouse, a second one held back. */
+/**
+ * {@link readyWarehouse} of the card's warehouse. A second one is held back, unless its builder tells it ready: it stands,
+ * members keep goods in it, and with no village row it reads as its builder's house.
+ */
 async function warehousePlotOf(writer: CardWriter, card: LandCard): Promise<Pending | "refused" | null> {
   const { owner, warehouse } = card;
   if (warehouse === undefined) return null;
-  return isSecondWarehouse(writer, owner, warehouse, endsByOthers(card, writer.self)) ? null : readyWarehouse(writer, warehouse);
+  const standing = warehouse.ready && sameOwner(owner, warehouse.builder);
+  return !standing && isSecondWarehouse(writer, owner, warehouse, endsByOthers(card, writer.self)) ? null : readyWarehouse(writer, warehouse);
 }
 
 /**

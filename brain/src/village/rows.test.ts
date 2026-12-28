@@ -194,8 +194,10 @@ for (const row of PAIRS) {
       const rows = new VillageRows({ self, board, runtime, memory, journal: () => undefined, log: () => undefined });
       for (let status = 0; status < 2; status++) await rows.writeCards(DIM, () => ({ owners: [...owners], moveTo: null }));
       assert.equal(memory.villagePlaces?.builder, row.stands);
-      // The one left behind has no row either: it would be noted again, and for good, once the standing one ended.
-      assert.deepEqual(warehouseRows(areas).map((area) => area.owner), self === row.stands ? [] : [row.stands], "the standing one's village row, on every bot but its builder's");
+      // An unfinished one left behind has no row: it would be noted again, and for good, once the standing one ended. A
+      // ready one stands and keeps its row: members keep goods in it.
+      const rowsOf = Object.keys(BUILDERS).filter((name) => name !== self && (name === row.stands || row[name === "Ann" ? "ann" : "tom"].ready));
+      assert.deepEqual(warehouseRows(areas).map((area) => area.owner).sort(), rowsOf, "the village rows, on every bot but the builder's own");
     });
   }
 }

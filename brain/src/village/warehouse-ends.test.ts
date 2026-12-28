@@ -2,15 +2,19 @@
 // a relayed word of a gone teller is not taken, and a bot notes its own standing warehouse again once it knows none.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { judgeContainerOwner } from "../../../src/world/chest-owner.ts";
 import { plotBox } from "../../../src/world/plots.ts";
+import { plotBoxesFor } from "../../../src/world/protected-regions.ts";
+import type { ProtectedArea } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { VillageBoard } from "./board.ts";
 import type { LandCard, WarehouseTold } from "./card.ts";
 import { AS_WAREHOUSE, builder, holdsHome, noted, pair, THEO_DOOR, village, warehousePlotsOf } from "./build-as-fixtures.test.ts";
+import { houseClaims } from "./land.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { VillageRows } from "./rows.ts";
-import { AYLA_DOOR, cardOf, DIM, plotRow,type Villager, type World } from "./village-fixtures.test.ts";
+import { AYLA_DOOR, cardOf, claimAt, DIM, plotRow, type Villager,type World } from "./village-fixtures.test.ts";
 
 const AYLAS = { x: 0, y: 64, z: -17 };
 const THEOS = { x: 21, y: 64, z: -17 };
@@ -163,6 +167,35 @@ for (const order of [["Ann", "Bo", "Tom"], ["Ann", "Tom", "Bo"], ["Bo", "Ann", "
     await read(...order);
     assert.deepEqual([memory.villagePlaces?.builder, memory.villagePlaces?.door], ["Tom", OTHERS]);
     assert.deepEqual(areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.owner), ["Tom"]);
+  });
+}
+
+/** The chest of another's in a warehouse, not placed by the reader: what it stored there. Null: it may take from it. */
+function chestOwner(owner: string, door: { x: number; y: number; z: number }, areas: readonly ProtectedArea[]): string | null {
+  const claim = { ...claimAt(owner, door), door, own: false, claimedAt: "2026-12-24T00:00:00.000Z" };
+  return judgeContainerOwner([claim], [{ x: door.x + 1, y: door.y, z: door.z + 1 }], [], () => false, plotBoxesFor(areas));
+}
+
+// Two villages meet: both warehouses stand, the older is the village's. The other keeps its village row on those who read
+// its builder, or its sign's claim reads as its builder's house: a home of theirs there, and their chests shut.
+for (const order of [["Ann", "Tom"], ["Tom", "Ann"]]) {
+  test(`a superseded warehouse that stands stays a warehouse to a member, read in the order ${order.join(", ")}: no house, its chests open`, async () => {
+    const { board, memory, read, areas } = reader([HERE, OTHERS]);
+    for (const [teller, door, begun] of [["Ann", HERE, 1], ["Tom", OTHERS, 2]] as const) {
+      board.join(teller, {});
+      board.tell(teller, "Dirk", cardOf(teller, { warehouse: toldOf(teller, door, { begun }) }));
+    }
+    assert.equal(chestOwner("Tom", OTHERS, []), "Tom", "the scene: with no village row the judge holds the chest to be Tom's");
+    await read(...order);
+    await read(...order);
+    assert.equal(memory.villagePlaces?.builder, "Ann", "the older one is the village's");
+    assert.deepEqual(houseClaims([claimAt("Tom", OTHERS)], areas, DIM), [], "Tom's sign is no house of Tom's");
+    assert.equal(chestOwner("Tom", OTHERS, areas), null);
+    // The next action from there: Tom releases it, and its row goes.
+    board.tell("Tom", "Dirk", cardOf("Tom", { warehouseEnded: [{ ended: OTHERS, builder: "Tom" }] }));
+    await read("Tom");
+    assert.equal(chestOwner("Tom", OTHERS, areas), "Tom");
+    assert.equal(memory.villagePlaces?.builder, "Ann");
   });
 }
 
