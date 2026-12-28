@@ -78,7 +78,7 @@ export class VoteBook {
     const asked = land.filter((name) => !sameOwner(name, spec.candidate) && this.board.peerOf(name) !== undefined);
     if (asked.length === 0) return { nobody: true };
     const vote: Vote = {
-      id: `vote-${this.startedAt}-${++this.voteSeq}`,kind: spec.kind, asker: spec.asker, candidate: spec.candidate, host: spec.host, door: spec.door,
+      id: `vote-${this.startedAt}-${++this.voteSeq}`, kind: spec.kind, asker: spec.asker, candidate: spec.candidate, host: spec.host, door: spec.door,
       size: this.voteSize(land, spec.candidate), asked, answers: new Map(), deadline: now + this.startMs, result: null,
     };
     this.open.set(vote.id, vote);

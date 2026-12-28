@@ -65,6 +65,9 @@ test("a partner seen again starts its absence anew", async () => {
 test("a stop of all bots ends nothing, and a team started one bot at a time keeps its move", async () => {
   const { world, ayla, dirk } = friends();
   await agreed(world, ayla, dirk);
+  world.remove("Dirk");
+  world.remove("Ayla");
+  assert.deepEqual([ayla.note().pending?.partner, dirk.note().pending?.partner], ["Dirk", "Ayla"], "leaving the board ends no move");
   const next = new World(["Ayla", "Dirk"]);
   next.wall = world.wall + 3 * BOUND; // stopped for three days with both in the game
   next.removed.add("Dirk"); // not added yet
@@ -73,7 +76,6 @@ test("a stop of all bots ends nothing, and a team started one bot at a time keep
   await after(next, host, 0);
   await after(next, host, ABSENCE_SEEN_MS);
   assert.equal(host.note().pending?.partner, "Dirk", "its absence is counted from now");
-  assert.notEqual(dirk.note().pending, null);
 });
 
 test("an absence noted before a restart is kept, and ends the move only after this run has looked a while", async () => {
@@ -103,11 +105,20 @@ for (const gone of ["mover", "host"] as const) {
     await after(world, stayed, BOUND + 1);
     assert.equal(stayed.note().pending, null);
     // The one added back is the same character: its note, its home and its land, on the same board.
+    const comesBack = async (on: World) => {
+      const back = villager(on, left.name, { door: gone === "mover" ? DIRK_DOOR : AYLA_DOOR, rates: { [stayed.name]: 70 } });
+      back.controller.load(recalled(left).village);
+      await after(on, back, 0);
+      assert.equal(back.note().pending, null);
+    };
     world.removed.delete(left.name);
-    const back = villager(world, left.name, { door: gone === "mover" ? DIRK_DOOR : AYLA_DOOR, rates: { [stayed.name]: 70 } });
-    back.controller.load(recalled(left).village);
-    await after(world, back, 0);
-    assert.equal(back.note().pending, null);
+    await comesBack(world);
+    // And after a restart of both: the one that gave up says so from its own note.
+    const next = new World([stayed.name, left.name]);
+    next.wall = world.wall;
+    const still = villager(next, stayed.name, { door: gone === "mover" ? AYLA_DOOR : DIRK_DOOR });
+    still.controller.load(recalled(stayed).village);
+    await comesBack(next);
   });
 }
 
@@ -119,7 +130,7 @@ test("a move agreed again after a give-up is kept", async () => {
   await after(world, ayla, BOUND + 1);
   world.removed.delete("Dirk");
   await after(world, dirk, 0);
-  assert.equal(dirk.note().pending, null, "told off by the host's word");
+  assert.equal(dirk.note().pending, null, "the host's move is over, so its own is too");
   await agreed(world, ayla, dirk);
   await after(world, dirk, 0);
   await after(world, ayla, 0);
@@ -160,12 +171,24 @@ test("a warehouse left unfinished by a builder gone for good is dropped with its
   assert.equal(ayla.controller.warehouse.offered(), true);
 });
 
-test("a ready warehouse stays when its builder is gone for good", async () => {
-  const { world, ayla } = await toldOfWarehouse(true);
-  world.remove("Theo");
-  await after(world, ayla, 0);
-  await after(world, ayla, BOUND + 1);
-  await after(world, ayla, 0);
-  assert.equal(ayla.controller.warehouse.known()?.builder, "Theo");
-  assert.ok(ayla.villageRows().some((row) => row.plot?.kind === "warehouse"));
-});
+/** `relayed`: the builder told Ayla it was not ready; only another member passes the ready word on. */
+for (const relayed of [false, true]) {
+  test(`a ready warehouse stays when its builder is gone for good${relayed ? ", ready by another member's word only" : ""}`, async () => {
+    const { world, ayla } = await toldOfWarehouse(!relayed);
+    if (relayed) {
+      const mos = plotRow(51, "home", { x: 42, y: 64, z: 0 }, "Mo", { village: true });
+      ayla.memory.areas.push(mos);
+      ayla.runtime.areas.push(mos);
+      const warehouse ={ builder: "Theo", door: WAREHOUSE, facing: "south" as const, ...plotBox("warehouse", WAREHOUSE), ready: true, stock: [] };
+      world.board.tell("Mo", "Ayla", { owner: "Mo", dimension: DIM, door: { x: 21, y: 64, z: 0 }, temporary: false, houses: [], plots: [], warehouse });
+      await after(world, ayla, 0);
+      assert.equal(ayla.controller.warehouse.known()?.ready, true, "Mo's word is read");
+    }
+    world.remove("Theo");
+    await after(world, ayla, 0);
+    await after(world, ayla, BOUND + 1);
+    await after(world, ayla, 0);
+    assert.equal(ayla.controller.warehouse.known()?.builder, "Theo");
+    assert.ok(ayla.villageRows().some((row) => row.plot?.kind === "warehouse"));
+  });
+}

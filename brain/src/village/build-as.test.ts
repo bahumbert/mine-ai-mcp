@@ -373,7 +373,7 @@ test("the warehouse plot of a warehouse kept behind a later house is not release
   assert.equal(warehousePlotsOf(ayla).length, 1);
 });
 
-test("a free house kept behind a later house refuses another free house, and none is offered meanwhile", async () => {
+test("a free house kept behind a later house refuses another free house", async () => {
   const { ayla } = pair();
   const made = builder(ayla);
   made.building.unfinished = laterHome({ kind: "small medieval house", template: "medieval-small", as: "free", site: { door: { x: 0, y: 64, z: 40 }, facing: "south" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" });

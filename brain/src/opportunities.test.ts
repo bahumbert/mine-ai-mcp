@@ -198,6 +198,8 @@ test("building a free house is a building hint with the count standing, not a pr
   assert.deepEqual(villageFound({ buildFree: { standing: 2 } }).map((found) => found.text), ["your village has 2 free houses for a newcomer: you could build another"]);
   const unfinished = { kind: "medieval house", template: "medieval-small", site: { door: FREE_DOOR, facing: "south" as const }, part: 1, prepared: true, materials: {}, as: "free" as const };
   assert.deepEqual(villageFound({ buildFree: { standing: 0 } }, { unfinished }).filter((found) => found.text.includes("free house for")), []);
+  const later = { ...unfinished, as: undefined, previous: unfinished };
+  assert.deepEqual(villageFound({ buildFree: { standing: 0 } }, { unfinished: later }).filter((found) => found.text.includes("free house for")), [], "kept behind a later house");
 });
 
 test("a claim is pressing for a mover, in place of moving beside; a member's is not pressing", () => {
