@@ -1,0 +1,111 @@
+/** The bot's own land against a stranger's claim (review 2026-12-28 B1): the zone pass's rows, and what stays open. */
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { Vec3 } from "vec3";
+import { buildStructure, productionPhysics } from "../actions/build-structure/build-structure.js";
+import { parseBuildStructureRequest } from "../actions/build-structure/contract.js";
+import type { NavigationRuntime } from "../navigation/index.js";
+import { createFakeClock } from "../test-support/fake-bot/index.js";
+import { BOT, DIMENSION, doors, p, zoneScene, type Point, type Zone } from "../test-support/zone-watch-scene.js";
+import { blockingRegionAt, regionChangeRefusal } from "../world/protected-regions.js";
+
+const SERVER_ANSWER_MS = 5_000;
+const HOME = p(0, 64, 0);
+const FARM = p(17, 63, 0);
+const HOME_ROW = "TestBot home 0 0";
+const FARM_ROW = "TestBot farm 17 0";
+
+/** Ayla's claim as the sign watch records it: its sign by the door, its box from `min` to `max`. */
+interface Claim {
+  readonly door: Point;
+  readonly sign: Point;
+  readonly kind: "area" | "structure";
+  readonly min: Point;
+  readonly max: Point;
+}
+
+/** An unclosed house: the area claims 9 blocks each way round its sign (`DEFAULT_SIGN_SETTINGS`). */
+const openHouse = (door: Point, signX: number): Claim => {
+  const sign = p(signX, door.y, door.z);
+  return { door, sign, kind: "area", min: p(sign.x - 9, sign.y - 9, sign.z - 9), max: p(sign.x + 9, sign.y + 9, sign.z + 9) };
+};
+
+const BESIDE_HOME = openHouse(p(14, 64, 0), 15);
+const BESIDE_FARM = openHouse(p(33, 64, 0), 32);
+const ON_OWN_DOOR: Claim = { door: HOME, sign: p(1, 64, 0), kind: "structure", min: p(-3, 63, -4), max: p(3, 68, 4) };
+
+/** `added`: Ayla's row, its box cut clear of the bot's land; none where her door is on that land. */
+const CASES = [
+  { name: "an open house beside the home", claim: BESIDE_HOME, farm: false, own: [p(8, 63, 0), p(10, 63, 0)], added: ["Ayla box 11 -9 seen village"], theirs: p(11, 63, 0) },
+  { name: "an open house beside the farm", claim: BESIDE_FARM, farm: true, own: [p(23, 63, 0)], added: ["Ayla box 24 -9 seen village"], theirs: p(24, 63, 0) },
+  { name: "a sign naming another beside the bot's own door", claim: ON_OWN_DOOR, farm: false, own: [p(0, 63, 1), p(4, 63, 0)], added: [], theirs: null },
+] as const;
+
+/** A bot standing at `beside` with cobblestone, its own home (and farm) stored, and Ayla's claim remembered. */
+async function ownLand(t: TestContext, claim: Claim, beside: Point, farm: boolean): Promise<Zone> {
+  const z = await zoneScene(t, {
+    cells: doors(claim.door), feet: new Vec3(beside.x + 0.5, 64, beside.z - 1.5),
+    carried: { cobblestone: 8 }, clock: createFakeClock({ mode: "mocked" }),
+  });
+  const mine = { dimension: DIMENSION, owner: BOT, reason: "own land", createdBy: BOT };
+  await z.store.protectPlot({ ...mine, kind: "home", centre: HOME, label: "home" });
+  if (farm) await z.store.protectPlot({ ...mine, kind: "farm", centre: FARM, label: "farm" });
+  const { door, sign, kind, min, max } = claim;
+  z.signs.record(
+    { dimension: DIMENSION, position: sign, block: "oak_sign", front: ["Ayla", "", "", ""], back: ["", "", "", ""] },
+    { owner: "Ayla", kind, pending: false, min, max, door }, new Date("2026-12-28T10:00:00.000Z"),
+  );
+  await z.signs.settled();
+  return z;
+}
+
+/** build_structure of one cobblestone on each of the cells, through the production physics. */
+async function build(z: Zone, cells: readonly Point[]) {
+  using _timers = z.harness.clock.install();
+  const request = parseBuildStructureRequest({ blocks: cells.map((cell) => ({ ...cell, block_name: "cobblestone" })) });
+  const physics = productionPhysics(z.harness.bot, {} as NavigationRuntime, request);
+  return z.harness.clock.settle(buildStructure(z.harness.bot, request, {}, physics), SERVER_ANSWER_MS);
+}
+
+/** Every change on the bot's own ground is free, and a build of the cell above it succeeds. */
+async function assertOwnGroundFree(z: Zone, cells: readonly Point[]): Promise<void> {
+  for (const cell of cells) {
+    assert.equal(z.refusal(cell), null, `dig ${cell.x} ${cell.z}`);
+    assert.equal(regionChangeRefusal(z.harness.bot, cell, "placement"), null, `placement ${cell.x} ${cell.z}`);
+  }
+  const above = p(cells[0]!.x, 64, cells[0]!.z);
+  const built = await build(z, [above]);
+  assert.equal(built.status, "succeeded", JSON.stringify(built));
+}
+
+for (const { name, claim, farm, own, added, theirs } of CASES) {
+  test(`${name} stores no row over the bot's own ground, and the ground stays open`, async (t) => {
+    const z = await ownLand(t, claim, own[0], farm);
+    const rows = [HOME_ROW, ...(farm ? [FARM_ROW] : []), ...added];
+    await z.zones.passNow();
+    assert.deepEqual(z.rows(), rows);
+    if (theirs !== null) assert.match(z.refusal(theirs) ?? "", /owner "Ayla"/, "the house keeps the ground outside the bot's land");
+    for (const cell of own) assert.equal(blockingRegionAt(z.harness.bot, cell), null, `bucket or animal ${cell.x} ${cell.z}`);
+    await assertOwnGroundFree(z, own);
+    await z.zones.passNow();
+    assert.deepEqual(z.rows(), rows, "a second pass adds and drops nothing");
+  });
+}
+
+test("a claim's box stored over the bot's own ground before is dropped by the next pass", async (t) => {
+  const z = await ownLand(t, BESIDE_HOME, p(8, 63, 0), false);
+  const { min, max, door } = BESIDE_HOME;
+  await z.store.protect({ dimension: DIMENSION, min, max, door, owner: "Ayla", label: "home", reason: "seen", createdBy: BOT, seen: true });
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -9 seen village"]);
+});
+
+test("a house handed over takes the newcomer's claim once the bot's own row at its door is gone", async (t) => {
+  const z = await ownLand(t, ON_OWN_DOOR, p(4, 63, 0), false);
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), [HOME_ROW]);
+  await z.store.unprotect(z.store.list()[0]!.regionId);
+  await z.zones.passNow();
+  assert.deepEqual(z.rows(), ["Ayla home 0 0 seen"]);
+  assert.match(z.refusal(p(4, 63, 0)) ?? "", /owner "Ayla"/);
+});

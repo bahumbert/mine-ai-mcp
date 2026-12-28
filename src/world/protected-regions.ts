@@ -223,6 +223,9 @@ export function regionIndexSize(regions: readonly ProtectedRegion[]): number | n
 const exempt = (region: ProtectedRegion, exemptOwner: string | undefined) =>
   exemptOwner !== undefined && !region.peer && sameOwner(region.owner, exemptOwner);
 
+/** The rows the bot named `self` holds as its own, plots and boxes: its own ground. */
+export const ownRows = (regions: readonly ProtectedRegion[], self: string): ProtectedRegion[] => regions.filter((row) => exempt(row, self));
+
 /** Whether the region's box holds the cell (its dimension and owner not asked). */
 export const regionHolds = (region: ProtectedRegion, x: number, y: number, z: number): boolean => {
   const { min, max } = region;

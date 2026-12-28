@@ -110,6 +110,33 @@ export function plotGap(a: PlotBox, b: PlotBox): number {
   return Math.max(0, gap.x, gap.z);
 }
 
+/** The parts of `box` on the side of `other` where the column of `keep` lies: west, east, north or south of it. */
+function partsBeside({ min, max }: PlotBox, keep: PlotCentre, other: PlotBox): PlotBox[] {
+  return [
+    ...(keep.x < other.min.x ? [{ min, max: { ...max, x: other.min.x - 1 } }] : []),
+    ...(keep.x > other.max.x ? [{ min: { ...min, x: other.max.x + 1 }, max }] : []),
+    ...(keep.z < other.min.z ? [{ min, max: { ...max, z: other.min.z - 1 } }] : []),
+    ...(keep.z > other.max.z ? [{ min: { ...min, z: other.max.z + 1 }, max }] : []),
+  ];
+}
+
+const columnCount = ({ min, max }: PlotBox): number => (max.x - min.x + 1) * (max.z - min.z + 1);
+
+/**
+ * `box` cut until it shares no column with one of `others`, still holding the column of `keep`: each cut keeps the part
+ * with the most ground. Heights stay. Null where that column lies in one of them.
+ */
+export function boxClearOf(box: PlotBox, keep: PlotCentre, others: readonly PlotBox[]): PlotBox | null {
+  let clear = box;
+  for (const other of others) {
+    if (plotGap(clear, other) !== -1) continue;
+    const [first, ...rest] = partsBeside(clear, keep, other);
+    if (first === undefined) return null;
+    clear = rest.reduce((most, part) => (columnCount(part) > columnCount(most) ? part : most), first);
+  }
+  return clear;
+}
+
 /** Blocks of one side two boxes share when they touch; 0 when apart, overlapping, or meeting at a corner only. */
 export function sharedSide(a: PlotBox, b: PlotBox): number {
   const gap = axisGaps(a, b);

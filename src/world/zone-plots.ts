@@ -10,8 +10,8 @@ import type { Vec3 } from "vec3";
 import type { PlotRegionRequest, RegionRequest } from "../bot-data/protected-regions.js";
 import { isOwnClaim, type StoredClaim, type StoredSign } from "../bot-data/sign-claims.js";
 import { cellKey } from "../utils/index.js";
-import { isGroundPlot, PLOT_CONTACT, PLOT_SIDE, plotBox, plotGap, sameOwner, sharedSide, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
-import { isOwnPlot, regionHolds, type BlockCorner, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
+import { boxClearOf, isGroundPlot, PLOT_CONTACT, PLOT_SIDE, plotBox, plotGap, sameOwner, sharedSide, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
+import { isOwnPlot, ownRows, regionHolds,type BlockCorner, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
 import { doorBeside, isDoorSearchLoaded, signOwner, signStandsBeside } from "./sign-claim.js";
 import { farmWaters, holdsPenRing, holdsTilledSoil, isAreaLoaded, penMiddles } from "./zone-ground.js";
 
@@ -47,8 +47,8 @@ export interface ZonePassResult {
 interface PlotWrite {
   readonly kind: PlotKind;
   readonly label: string;
-  /** The claim naming the plot: its signer and box. Without one the world showed it, and it takes its chain's owner. */
-  readonly claim?: { readonly owner: string; readonly claimBox: PlotBox; readonly pending: boolean };
+  /** The claim naming the plot: signer and box, cut clear of the bot's own rows (null: its door is on them). Without one the world showed it, and it takes its chain's owner. */
+  readonly claim?: { readonly owner: string; readonly claimBox: PlotBox | null; readonly pending: boolean };
 }
 
 /** A plot a chain runs through: a signed door, a free house, farm or pen, a stored row or a release record. */
@@ -130,7 +130,7 @@ function claimedHomes(claims: readonly StoredClaim[], self: string, regions: rea
     const inWarehouse = warehouses.some((region) => regionHolds(region, door.x, door.y, door.z));
     const write: PlotWrite | null = isOwnClaim(claim, self) || inWarehouse
       ? null
-      : { kind: "home", label: "home", claim: { owner, claimBox: { min: claim.min, max: claim.max }, pending: claim.pending } };
+      : { kind: "home", label: "home", claim: { owner, claimBox: boxClearOf({ min: claim.min, max: claim.max }, door, ownRows(regions, self)), pending: claim.pending } };
     const member = toldBoxes.some((region) => regionHolds(region, door.x, door.y, door.z));
     const held = regions.find((region) => region.seen !== true && region.plot?.kind === "home" && sameOwner(region.owner, owner) && cellKey(region.plot.centre) === cellKey(door));
     const box = held === undefined ? plotBox("home", door) : { min: held.min, max: held.max };
@@ -358,12 +358,12 @@ function isBoxStored(regions: readonly ProtectedRegion[], owner: string, claimBo
 function isReleased(released: readonly ReleasedSeen[], owner: string, plot: ZonePlot, { kind, claim }: PlotWrite): boolean {
   const middles = new Set((plot.roundings ?? [plot]).map(({ centre }) => cellKey(centre)));
   return released.some((row) => (row.kind ?? "home") === kind && sameOwner(row.owner, owner)
-    && (middles.has(cellKey(row.centre)) || (claim !== undefined && holds(claim.claimBox, row.centre))));
+    && (middles.has(cellKey(row.centre)) || (claim?.claimBox != null && holds(claim.claimBox, row.centre))));
 }
 
 /**
  * The row to write for a plot of a chain, with the box it takes: the plot, or the claim's box where a claimed home's
- * columns are taken (spec D3). Null where it only links, is stored or released, or is a found plot with no room.
+ * columns are taken (spec D3). Null where it only links, is stored or released, or has no room.
  */
 function plotRow(
   plot: ZonePlot,
@@ -377,7 +377,7 @@ function plotRow(
   const owner = claim?.owner ?? chainOwner;
   if (isReleased(known.released, owner, plot, write) || isStored(known.regions, owner, box)) return null;
   if (!overlaps(box, boxesOf(taken, plot.ground))) return { box, row: { kind, centre, owner, label } };
-  if (claim === undefined || isBoxStored(known.regions, owner, claim.claimBox, centre)) return null;
+  if (!claim?.claimBox || isBoxStored(known.regions, owner, claim.claimBox, centre)) return null;
   const { min, max } = claim.claimBox;
   return { box: claim.claimBox, row: { min, max, door: centre, owner, label } };
 }
@@ -479,7 +479,7 @@ function doorSigner(door: BlockCorner, owner: string, evidence: SignEvidence): s
 function isBoxOutgrown(row: ProtectedRegion, door: BlockCorner, signed: readonly ZonePlot[]): boolean {
   const home = signed.find((plot) => cellKey(plot.centre) === cellKey(door) && plot.signer !== null && sameOwner(plot.signer, row.owner));
   const claim = home?.write?.claim;
-  return claim !== undefined && !claim.pending && !isSameBox(row, claim.claimBox);
+  return claim?.claimBox != null && !claim.pending && !isSameBox(row, claim.claimBox);
 }
 
 /** Whether the signs and claims no longer give a seen home, free house or plain box its row (spec D5). */
@@ -587,7 +587,9 @@ export function zonePass(bot: Bot, input: ZonePassInput): ZonePassResult {
   const signs = here(input.signs);
   const released = here(input.released);
   const evidence: SignEvidence = { claims, signs, signed, self: input.self };
-  const gone = new Set(regions.flatMap((row) => (row.seen === true && isAreaLoaded(bot, row) && isGone(bot, row, evidence) ? [row.regionId] : [])));
+  // A claim's box stored over the bot's own ground goes too, loaded or not (spec D9).
+  const isStale = (row: ProtectedRegion) => (row.plot === undefined && overlaps(row, ownRows(regions, input.self))) || (isAreaLoaded(bot, row) && isGone(bot, row, evidence));
+  const gone = new Set(regions.flatMap((row) => (row.seen === true && isStale(row) ? [row.regionId] : [])));
   const left = regions.filter((row) => !gone.has(row.regionId));
   const stored = [...storedPlots(left, evidence), ...releasedPlots(released, evidence)];
   const plots = { signed, stored, houses: freeHouses(bot, signs, claims), loose: looseSignHomes(bot, toldBoxes, evidence) };
