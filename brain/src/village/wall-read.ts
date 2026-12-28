@@ -171,7 +171,8 @@ export function wallSite(context: WallContext): WallSite | undefined {
   const memberClaims = claims.filter((claim) => ownsLand(claim.owner));
   const foreignAreas = areas.filter((area) => sameDimension(area, dimension) && !sameOwner(area.owner, self) && !isLand(area));
   const foreignClaims = claims.filter((claim) => !ownsLand(claim.owner));
-  const houses = [...memberClaims.filter((claim) => claim.kind === "structure").map(boxOf), ...land.filter((box) => box.house), { min: home.min, max: home.max }];
+  // A member's open house (an `area` claim) is a house too: `build_structure` refuses a wall cell in it.
+  const houses = [...memberClaims.map(boxOf), ...land.filter((box) => box.house), { min: home.min, max: home.max }];
   // A member's claim door counts only for a house of the village: a far farm-only member's house adds no gate (spec D2).
   const houseDoors = memberClaims.flatMap((claim) => (claim.door === undefined || !isHouseLand(claim) ? [] : [columnOf(claim.door)]));
   const doors = [...plots.filter((plot) => plot.kind === "home").map((plot) => columnOf(plot.centre)), ...houseDoors];

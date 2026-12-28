@@ -240,10 +240,13 @@ export interface WallCell {
   readonly houses: readonly Pick<ProtectedRegion, "min" | "max">[];
 }
 
-/** What a wall cell keeps out of as the bot knows it now: the boxes of others' `structure` sign claims in this dimension. */
+/**
+ * What a wall cell keeps out of as the bot knows it now: the boxes of others' sign claims in this dimension, a house
+ * still open (an `area` claim) as private as a closed one (review 2026-12-28 W3).
+ */
 export function readWallCell(bot: Bot): WallCell {
   const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
-  return { houses: claims.filter((claim) => claim.kind === "structure" && !claim.own) };
+  return { houses: claims.filter((claim) => !claim.own) };
 }
 
 /**

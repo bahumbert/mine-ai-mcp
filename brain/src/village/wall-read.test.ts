@@ -82,12 +82,14 @@ test("a stretch to build counts the blocks it needs (fill) and is partly standin
   assert.ok(fresh.every((run) => run.fill > 0 && !run.partlyStanding), "every blank stretch needs blocks and none of it stands");
 });
 
-test("over a line column: a stranger's claim and a member's row with no village flag are a gap taken, the bot's own plain row is no gap", async () => {
+test("over a line column: a stranger's claim and a member's row with no village flag are a gap taken, a member's claim a gap house, the bot's own plain row is no gap", async () => {
   const over = { min: { x: AT.x, y: 63, z: AT.z }, max: { x: AT.x, y: 66, z: AT.z } };
   const row = (owner: string): ProtectedArea => ({ regionId: 9, label: `${owner} plain`, owner, ...over, dimension: DIM });
   const cases = [
     { name: "a stranger's claim", areas: VILLAGE, claims: [claimOf("eve", over.min, over.max)], whys: ["taken"] },
     { name: "a member's row with no village flag", areas: [...VILLAGE, row("ana")], claims: [], whys: ["taken"] },
+    // Private while unfinished too: `build_structure` refuses a wall cell there (review 2026-12-28 W3).
+    { name: "a member's open house, an area claim", areas: VILLAGE, claims: [claimOf("ana", over.min, over.max)], whys: ["house"] },
     { name: "the bot's own plain row", areas: [...VILLAGE, row(SELF)], claims: [], whys: [] },
   ];
   for (const { name, areas, claims, whys } of cases) {

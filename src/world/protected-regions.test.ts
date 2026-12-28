@@ -530,7 +530,7 @@ test("with a wall cell, a second row on the same edge cell still refuses it, pas
   assert.equal(protectedRegionAt([peerHome], "overworld", 14, 64, 0, "Ayla", noHouses), peerHome);
 });
 
-test("the houses a wall keeps out of are others' signed rooms of this dimension, not areas nor this bot's own", () => {
+test("the houses a wall keeps out of are others' claims of this dimension, an open house's area too, not this bot's own", () => {
   const bot = botWith([], { username: "Ayla" });
   assert.deepEqual(readWallCell(bot), { houses: [] }, "no sign memory, no house");
   const claim = (owner: string, kind: "structure" | "area", x: number, dimension = "overworld") =>
@@ -539,7 +539,7 @@ test("the houses a wall keeps out of are others' signed rooms of this dimension,
   setSignClaimsProvider(bot, () => ({
     all: (dimension: string) => claims.filter((held) => held.dimension === dimension).map((held) => ({ ...held, own: held.owner === "ayla" })),
   }) as unknown as SignClaimsReader);
-  assert.deepEqual(readWallCell(bot).houses.map((held) => held.min.x), [0]);
+  assert.deepEqual(readWallCell(bot).houses.map((held) => held.min.x), [0, 10]);
 });
 
 // Collaboration S3 (D4, D5): a village warehouse is a storage plot of another member. Its rows open to storage placements
