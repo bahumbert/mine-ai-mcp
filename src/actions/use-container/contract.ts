@@ -278,6 +278,11 @@ export const useContainerOutcomes = {
     `[CONTAINER_WINDOW_CLOSED] the server closed the chest window during the withdraw: you got ${got}. ${
       listsOpening ? "The contents listed are from when it opened: look" : "Look"
     } at the chest again before taking more.`,
+  /** `put` lists the items the deposit put in before the close, or "nothing"; `listsOpening` as for a withdraw. */
+  windowClosedOnDeposit: (put: string, listsOpening: boolean) =>
+    `[CONTAINER_WINDOW_CLOSED] the server closed the chest window during the deposit: you had put in ${put}. ${
+      listsOpening ? "The contents listed are from when it opened: look" : "Look"
+    } at the chest again (it may be gone) before putting more.`,
   /** `allowed` is what the grant let this attempt take of `item` (0: the grant does not name it). */
   overGrant: (taken: number, item: string, allowed: number, owner: string, why: string) => {
     const name = JSON.stringify(owner.slice(0, SIGN_LINE_MAX));

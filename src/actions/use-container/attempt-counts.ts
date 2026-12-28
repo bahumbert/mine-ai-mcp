@@ -109,8 +109,7 @@ export async function recordAttemptCounts(bot: Bot, counts: AttemptCounts, end: 
     return;
   }
   for (const [name, count] of moved) counts.moved.set(name, (counts.moved.get(name) ?? 0) + count);
-  // Only a withdraw says the window closed: its sentence is about what the bot got.
-  counts.closedByServer ||= counts.operation === "withdraw" && closing.closedByServer;
+  counts.closedByServer ||= closing.closedByServer;
   counts.unanswered ||= !closing.synced;
   if (end.grant !== null) counts.overGrant.push(...overGrantSentences(counts, end.grant, over, closing));
 }
@@ -131,8 +130,9 @@ function movedList(counts: AttemptCounts): string {
  * result's contents are the ones read before the window closed.
  */
 export function attemptSentences(counts: AttemptCounts, listsOpening: boolean): string[] {
+  const windowClosed = counts.operation === "deposit" ? useContainerOutcomes.windowClosedOnDeposit : useContainerOutcomes.windowClosed;
   return [
-    ...(counts.closedByServer ? [useContainerOutcomes.windowClosed(movedList(counts), listsOpening)] : []),
+    ...(counts.closedByServer ? [windowClosed(movedList(counts), listsOpening)] : []),
     ...counts.overGrant,
     ...(counts.unanswered ? [useContainerOutcomes.unansweredClick] : []),
   ];
@@ -193,7 +193,7 @@ export function countsByTransfer(executions: readonly RequestedContainerItem[], 
   });
 }
 
-/** Each item's status from what moved in all; a withdraw that got more than asked is met. */
+/** Each item's status from what moved in all; a transfer that moved more than asked (a pick-up joined the stack) is met. */
 export function settleTransfers(
   operation: "deposit" | "withdraw",
   executions: readonly TransferExecution[],
@@ -204,8 +204,7 @@ export function settleTransfers(
     const transferred = moved[index]!;
     const item = execution.itemName;
     const requested = execution.count;
-    const met = operation === "withdraw" ? transferred >= requested : transferred === requested;
-    if (met) return { status: "succeeded", item, requested, transferred };
+    if (transferred >= requested) return { status: "succeeded", item, requested, transferred };
 
     // A deposit that found none carried: a worn piece is the reason, not a shortage (the bot keeps what it wears).
     const worn = operation === "deposit" && execution.available === 0 ? wornSlotOf(item) : null;

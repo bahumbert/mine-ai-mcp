@@ -44,8 +44,8 @@ export interface GrantOutcome {
   readonly aborted: boolean;
 }
 
-/** An item's attempt as settleGrant reads it: a failed one says whether it sent a click. */
-export type SettledAttempt = { readonly kind: "completed" | "not_attempted" } | { readonly kind: "failed"; readonly clicked: boolean };
+/** An item's attempt as settleGrant reads it: a failed one says whether a click of it is in doubt. */
+export type SettledAttempt = { readonly kind: "completed" | "not_attempted" } | { readonly kind: "failed"; readonly inDoubt: boolean };
 
 /** The batch as settleGrant reads it: each item's attempt (a granted take compacts nothing). */
 export interface SettledBatch {
@@ -186,13 +186,12 @@ async function spendBeyondReserve(grant: AttemptGrant, reservation: GrantReserva
 
 /**
  * Whether nothing casts doubt on the reserve: not aborted and the cursor empty (an unanswered click makes the whole count
- * unconfirmed before this is asked). A put whose failure came after its clicks were answered (a full chest) gives its
- * share back; a take whose failed attempt sent a click keeps it spent, its chest side unchecked.
+ * unconfirmed before this is asked). A put or a take whose failure came after its clicks were answered (a full chest, a
+ * full bag) gives its share back; a take with any other click of a failed attempt keeps it spent, its chest side unchecked.
  */
 function mayReturn(bot: Bot, kind: ChestGrantOperation, { execution, after, aborted }: GrantOutcome): boolean {
   if (execution === undefined || after === undefined || aborted) return false;
-  // A failed attempt that sent no click moved nothing, so it gives its share back; a take that sent a click keeps it spent.
-  if (kind === "take" && execution.items.some(({ attempt }) => attempt.kind === "failed" && attempt.clicked)) return false;
+  if (kind === "take" && execution.items.some(({ attempt }) => attempt.kind === "failed" && attempt.inDoubt)) return false;
   return bot.currentWindow?.selectedItem === null;
 }
 

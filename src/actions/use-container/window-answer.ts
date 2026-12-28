@@ -84,10 +84,15 @@ export interface ClickAnswerWatch {
   /**
    * Whether the server, since the watch began, sent the hand (`set_cursor_item`: not what a click claimed) or a slot of the
    * container itself (another player wrote it, or a click did not do to it what was claimed): then a click may not have
-   * moved what the client predicted. A pick-up writes only the player's slots, also when it makes a click stale
-   * (contract check `window-pickup-answers`).
+   * moved what the client predicted.
    */
   corrected(): boolean;
+  /**
+   * Whether the server, since the watch began, sent the whole window again: a click was stale. A floor pick-up makes it so
+   * and writes only the player's slots (contract check `window-pickup-answers`); one that joined the stack being clicked
+   * changes what the click moved.
+   */
+  resent(): boolean;
 }
 
 /**
@@ -104,15 +109,20 @@ export function watchClickAnswer(bot: Bot, window: ContainerWindow, timing?: Cli
     window.selectedItem = loadItem(bot.registry).fromNotch(packet.contents);
   };
   const onSlot = (packet: { windowId: number; slot: number }) => void (corrected ||= packet.windowId === window.id && packet.slot < window.inventoryStart);
+  let resent = false;
+  const onItems = (packet: { windowId: number }) => void (resent ||= packet.windowId === window.id);
   bot._client.on("set_cursor_item", onCursor);
   bot._client.on("set_slot", onSlot);
+  bot._client.on("window_items", onItems);
   const stop = () => {
     bot._client.off("set_cursor_item", onCursor);
     bot._client.off("set_slot", onSlot);
+    bot._client.off("window_items", onItems);
   };
   return {
     stop,
     corrected: () => corrected,
+    resent: () => resent,
     async settle(slot, signal) {
       try {
         const waited = await waitForServerAnswer(bot, sentAtAge, { wallMs: CLICK_WALL_MS, stallMs: CLICK_STALL_MS, ...(signal && { signal }), ...(timing && { now: timing.now, sleep: (ms: number) => timing.sleep(ms, signal) }) });

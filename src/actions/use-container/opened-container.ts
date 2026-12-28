@@ -10,10 +10,13 @@ import { ClickAnswerTimeout, type ClickWaitTiming, resyncInventory, watchClickAn
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
 export type ContainerBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 type ContainerStack = ReturnType<ContainerWindow["containerItems"]>[number];
-/** `clicked`: whether any click of the attempt was sent before it failed (a refusal before the first click moved nothing). */
+/**
+ * `inDoubt`: the attempt failed after a click whose effect is not known. A refusal before the first click moved nothing,
+ * and a failed placing whose clicks the server answered moved what the window shows.
+ */
 export type ContainerOperationAttempt =
   | { readonly kind: "completed" }
-  | { readonly kind: "failed"; readonly cause: unknown; readonly clicked: boolean };
+  | { readonly kind: "failed"; readonly cause: unknown; readonly inDoubt: boolean };
 
 export type ContainerLayoutAttempt =
   | { readonly kind: "completed"; readonly movedStacks: number }
@@ -177,21 +180,20 @@ export class OpenedContainer implements Disposable {
     { confirmPickUp = false, onPut }: Pick<VariantTransferOptions, "confirmPickUp" | "onPut"> = {},
   ): Promise<ContainerOperationAttempt> {
     let clicked = false;
-    const onClick = (): void => {
-      clicked = true;
-    };
+    let answered = false;
     try {
       await transferByVariant(this.bot, this.window, operation, itemType, count, {
         ...(signal && { signal }),
         ...(this.timing && { timing: this.timing }),
         ...(onPut && { onPut }),
-        onClick,
+        onClick: () => void (clicked = true),
+        onAnsweredFailure: () => void (answered = true),
         confirmPickUp,
       });
       return { kind: "completed" };
     } catch (cause) {
       this.noteUnanswered(cause);
-      return { kind: "failed", cause, clicked };
+      return { kind: "failed", cause, inDoubt: clicked && !answered };
     }
   }
 

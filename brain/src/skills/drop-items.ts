@@ -70,7 +70,7 @@ export function keepLastOfKind(entries: readonly { item: string; count?: number 
  * dimension she is in, within {@link CHEST_REACH} blocks, that has a slot free or was never opened (`use_container`: it
  * walks there itself). Only the kinds the chests in that read do not hold a full stack of ({@link heldKinds}, summed over all
  * of them, a full chest too) are taken: the rest comes back as `rest`, for the burial (owner 2026-12-12: a home must not fill
- * with cobblestone). `"stopped"` on an abort; null when there is no chest, the protected areas cannot be read whole, nothing to store or the deposit did not succeed:
+ * with cobblestone). `"stopped"` on an abort; null when there is no chest, the protected areas cannot be read whole, nothing to store or the deposit moved nothing:
  * the items are then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house; review 2026-10-19
  * #8: a village chest, the Nether).
  */
@@ -87,16 +87,28 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   // A deposit that answered (`succeeded`, or `partial` when a stop came after it) is the step's result even then (plan 2026-12-20-goal-met-reads-done Task 6c).
   if (context.signal.aborted && !answered(outcome)) return "stopped";
   const partAbort = context.signal.aborted && outcome.status === "partial";
-  if (outcome.status !== "succeeded" && !partAbort) return null;
+  if (outcome.status !== "succeeded" && outcome.status !== "partial") return null;
   const after = await context.runtime.status();
   const free = Math.max(0, INVENTORY_SLOTS - after.inventory.length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
   const where = `in your chest at ${placeText(chest)}`;
-  // A partial deposit does not say which items moved: the step names no count, and every kind still carried after it is owed a drop.
-  if (partAbort) {
-    return { head: `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? "use_container partial"})`, room, rest: entries.filter((entry) => carriedOf(after.inventory, entry.item) > 0), partly: true };
-  }
-  return { head: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} ${where}`, room, rest: entries.filter((entry) => held.has(entry.item) && carriedOf(before.inventory, entry.item) > 0) };
+  const whole = `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} ${where}`;
+  if (outcome.status === "succeeded") return { head: whole, room, rest: entries.filter((entry) => held.has(entry.item) && carriedOf(before.inventory, entry.item) > 0) };
+  // A deposit answered in part (a full chest, a window the server closed): the bag says what left it, and only the rest is owed a drop.
+  const rest = stillOwed(entries, before.inventory, after.inventory);
+  const allSent = items.every((entry) => carriedOf(before.inventory, entry.item_name) - carriedOf(after.inventory, entry.item_name) >= entry.count);
+  const head = allSent && !partAbort ? whole : `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? "use_container partial"})`;
+  return { head, room, rest, ...(partAbort && { partly: true }) };
+}
+
+/** What of `entries` a deposit left to drop: all of a kind asked without a count, else the asked count less what left the bag. */
+function stillOwed(entries: readonly { item: string; count?: number }[], before: BotSnapshot["inventory"], after: BotSnapshot["inventory"]): { item: string; count?: number }[] {
+  return entries.flatMap(({ item, count }) => {
+    const carried = carriedOf(after, item);
+    if (count === undefined) return carried > 0 ? [{ item }] : [];
+    const owed = Math.min(carried, count - (carriedOf(before, item) - carried));
+    return owed > 0 ? [{ item, count: owed }] : [];
+  });
 }
 
 /** A deposit the step read: its text, the room text, the kinds left for the burial; `partly` when the chest got only a part. */

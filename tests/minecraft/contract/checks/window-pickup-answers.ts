@@ -3,7 +3,8 @@
  * a floor pick-up that fits comes as `collect` and a `set_slot` of that window; one that fits in part (a full bag) as the
  * `set_slot` alone; neither resends the window. A click with the window's current state id that claims the wrong result is
  * answered by the slot and `set_cursor_item` (the hand), not by the window; only a click with an older id brings
- * `window_items`.
+ * `window_items`. A pick-up click that lands after a floor pick-up joined its stack takes the grown stack, and
+ * `window_items` alone says so.
  */
 import assert from "node:assert/strict";
 import type { ContractCheck } from "../checks.ts";
@@ -17,6 +18,8 @@ const FEET = [-1.5, -60, 0.5] as const;
 /** Cobblestone the bag's one stack can still take: the first pick-up (3) fits, the second (8) only in part. */
 const ROOM = 5;
 const CHEST_SLOT = 0;
+/** An empty slot of the chest. */
+const SPARE_CHEST_SLOT = 1;
 
 export const windowPickupAnswers: ContractCheck = {
   name: "window-pickup-answers",
@@ -57,7 +60,7 @@ export const windowPickupAnswers: ContractCheck = {
 
       // A click with the current state id that claims nothing changed: the server corrects the slot and the hand only.
       const current = heard.findLast((packet) => packet.stateId !== undefined)!.stateId!;
-      const click = (stateId: number) => bot._client.write("window_click", { windowId: window.id, stateId, slot: CHEST_SLOT, mouseButton: 0, mode: 0, changedSlots: [], cursorItem: { itemCount: 0 } });
+      const click = (stateId: number, slot: number = CHEST_SLOT) => bot._client.write("window_click", { windowId: window.id, stateId, slot, mouseButton: 0, mode: 0, changedSlots: [], cursorItem: { itemCount: 0 } });
       heard.splice(0);
       click(current);
       await answerSettled(subject, () => heard.some((packet) => packet.name === "set_cursor_item"), "the hand after a click that claimed wrong");
@@ -69,6 +72,24 @@ export const windowPickupAnswers: ContractCheck = {
       click(current);
       await answerSettled(subject, () => heard.some((packet) => packet.name === "window_items"), "the window a stale click brings");
       assert.ok(heard.some((packet) => packet.name === "window_items" && packet.windowId === window.id), "of the open window");
+
+      // A pick-up that joins the stack a pick-up click is on its way for: half the stack goes into the chest to make room.
+      await serverQuiet(subject, "after the stale click");
+      await bot.clickWindow(held, 1, 0);
+      await bot.clickWindow(SPARE_CHEST_SLOT, 0, 0);
+      // The 6 left lying by the partial pick-up join the half that stayed.
+      await answerSettled(subject, () => window.slots[held]?.count === 38, "the slot after what lay there joins it");
+      const older = heard.findLast((packet) => packet.stateId !== undefined)!.stateId!;
+      heard.splice(0);
+      await subject.summonItem({ name: "cobblestone", count: 3 }, feet.offset(0, 0, 1), 0);
+      await answerSettled(subject, () => heard.some((packet) => packet.stack === "cobblestone x41"), "the slot after a pick-up joins it");
+      heard.splice(0);
+      click(older, held);
+      await answerSettled(subject, () => heard.some((packet) => packet.name === "window_items"), "the window a stale pick-up click brings");
+      await serverQuiet(subject, "after the stale pick-up click");
+      const resent = heard.filter((packet) => packet.name === "window_items");
+      assert.deepEqual(resent.map(({ windowId, carried, stacks }) => [windowId, carried, stacks![held]]), [[window.id, "cobblestone x41", null]], "the grown stack is in the hand, its slot empty");
+      assert.deepEqual(heard.filter((packet) => packet.name === "set_slot" && packet.slot! < window.inventoryStart), [], "no slot of the chest is told");
       window.close();
     } finally {
       bot.off("playerCollect", onCollect);
