@@ -1,6 +1,6 @@
 import { sleepMs } from "./wall-timers.ts";
 import { placeBuilt } from "./testing-build.ts";
-import { containerSuccess } from "./testing-containers.ts";
+import { countsOf, settleDefaultTransfer } from "./testing-containers.ts";
 import { standingSign } from "./testing-signs.ts";
 import { namesSeenWithin, placesOf } from "./testing-seen.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
@@ -993,6 +993,13 @@ export class FakeRuntime implements BotRuntime {
     }
   }
 
+  /** A deposit or a withdrawal no `failNext` or `succeedNext` answers: {@link settleDefaultTransfer}. */
+  private settleTransfer(actionId: string, input: Readonly<Record<string, unknown>>): ForegroundState {
+    const bag = { containers: this.containers, carriedCounts: () => countsOf(this.snapshot.inventory), addItem: (item: string, delta: number) => this.addItem(item, delta) };
+    const { status, error, transfers } = settleDefaultTransfer(bag, input, this.succeedEffects.use_container);
+    return { state: "settled", actionId, status, error, result: { status, ...(error !== null && { error }), container: { operation: String(input.operation), transfers } } };
+  }
+
   private step(actionId: string): ForegroundState {
     const action = this.actions.get(actionId);
     if (action === undefined) return { state: "settled", actionId, status: "succeeded", error: null };
@@ -1027,8 +1034,10 @@ export class FakeRuntime implements BotRuntime {
       success.effect?.();
       return { state: "settled", actionId, status: "succeeded", error: null, result: success.result };
     }
+    if (action.tool === "use_container" && action.input.operation !== "inspect") return this.settleTransfer(actionId, action.input);
     this.applyEffects(action.tool, action.input);
-    if (action.tool !== "use_container" || action.input.operation !== "inspect") this.succeedEffects[action.tool]?.(action.input);
+    // Here `use_container` is a look (`inspect`): it moves nothing.
+    if (action.tool !== "use_container") this.succeedEffects[action.tool]?.(action.input);
     const short = this.shortBuild;
     this.shortBuild = null;
     if (short !== null && short.status !== "succeeded") return { state: "settled", actionId, status: short.status, error: short.error, result: short };
@@ -1036,7 +1045,7 @@ export class FakeRuntime implements BotRuntime {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };
     }
-    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : containerSuccess(action.tool, action.input);
+    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : action.tool === "use_container" ? { container: { operation: "inspect" } } : undefined;
     if (action.tool === "tend_crops" && this.tendSkipped !== null) {
       const cells = Object.values(this.tendSkipped).reduce((sum, list) => sum + list.length, 0);
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };

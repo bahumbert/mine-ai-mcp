@@ -2,25 +2,15 @@
 // game's size, a transfer that moves less than asked is short with the runtime's own codes, another's chest is paid from
 // its owner's take or put grant, and a chest that is not there answers as a gone one. Not modelled: the bag's 36 slots, a
 // worn piece, a grant's end time, `organize` (answered as an inspect).
-import { settleTransfers, type TransferExecution } from "#src/actions/use-container/attempt-counts.js";
-import { parseUseContainerRequest, type RequestedContainerItem, useContainerOutcomes } from "#src/actions/use-container/contract.js";
-import { stackSizeOf } from "../newest-registry.ts";
+import { type RequestedContainerItem, useContainerOutcomes } from "#src/actions/use-container/contract.js";
 import type { ForegroundState, KnownContainer, Position } from "../runtime-client.ts";
 import type { FakeRuntime } from "../testing.ts";
+import { contentsOf, countsOf, judgeTransfer, transferOf } from "../testing-containers.ts";
 
 /** A chest of the world: what it holds, how many slots it has and, when it is another's, whose it is. */
 export interface Chest { readonly at: Position; readonly holds: Map<string, number>; readonly slots: number; readonly owner?: string }
 
 export const chest = (at: Position, holds: Readonly<Record<string, number>> = {}, slots = 27): Chest => ({ at, holds: new Map(Object.entries(holds)), slots });
-
-/** How many of an item one slot holds: the game's stack size (an item no registry knows: 64). */
-const stackOf = (item: string): number => stackSizeOf(item) ?? 64;
-
-/** The chest's slots as an inspect lists them: one stack a slot. */
-function contentsOf(holds: ReadonlyMap<string, number>): { slot: number; item: string; count: number }[] {
-  const stacks = [...holds].flatMap(([item, total]) => Array.from({ length: Math.ceil(total / stackOf(item)) }, (_, index) => ({ item, count: Math.min(stackOf(item), total - index * stackOf(item)) })));
-  return stacks.map((stack, slot) => ({ slot, ...stack }));
-}
 
 /** The row `known_containers` has of a chest. */
 export const known = (world: Chest): KnownContainer => ({
@@ -93,50 +83,22 @@ function grantShort(runtime: FakeRuntime, kind: GrantKind, owner: string, items:
   return kind === "put" ? `you may put ${allowed} in ${JSON.stringify(owner)}'s chest` : `you may take ${allowed} from ${JSON.stringify(owner)}`;
 }
 
-/** One item of a transfer as it runs: what there was to move, how it ended and what moved. */
-function moveOne(operation: "deposit" | "withdraw", holds: Map<string, number>, bag: Map<string, number>, slots: number, { itemName: item, count }: RequestedContainerItem) {
-  const inChest = holds.get(item) ?? 0;
-  const available = operation === "deposit" ? (bag.get(item) ?? 0) : inChest;
-  const attempted = Math.min(available, count);
-  const stack = stackOf(item);
-  // A chest a test set over its slots has no room.
-  const room = operation === "withdraw" ? Infinity : Math.max(0, Math.ceil(inChest / stack) * stack - inChest + (slots - contentsOf(holds).length) * stack);
-  const moved = Math.min(attempted, room);
-  const delta = operation === "deposit" ? moved : -moved;
-  if (inChest + delta === 0) holds.delete(item);
-  else holds.set(item, inChest + delta);
-  bag.set(item, (bag.get(item) ?? 0) - delta);
-  const attempt: TransferExecution["attempt"] =
-    attempted <= 0 ? { kind: "not_attempted" }
-    : moved === attempted ? { kind: "completed" }
-    : { kind: "failed", inDoubt: false, cause: new Error(`destination full: the container has no free slot or partial ${item} stack left. Free a slot in the container or use another container, then deposit again.`) };
-  return { execution: { itemName: item, count, available, attempt }, moved };
-}
-
-/** A deposit or a withdrawal over a chest: judged and counted as the runtime does, moved when the call settles. */
-function transfer(runtime: FakeRuntime, world: Chest, operation: "deposit" | "withdraw", input: Readonly<Record<string, unknown>>): Played {
+/** A deposit or a withdrawal over a chest: judged and counted as the runtime does ({@link judgeTransfer}), moved when the call settles. */
+function transfer(runtime: FakeRuntime, world: Chest, input: Readonly<Record<string, unknown>>): Played {
+  const request = transferOf(input);
+  const { operation } = request;
   const kind: GrantKind = operation === "deposit" ? "put" : "take";
-  // The runtime's own parse: an item named twice is one item.
-  const request = parseUseContainerRequest(input);
-  if (request.operation !== "deposit" && request.operation !== "withdraw") throw new Error(`not a transfer: ${request.operation}`);
   const short = world.owner === undefined ? null : grantShort(runtime, kind, world.owner, request.items, request);
   if (short !== null) return refused(short);
-  const holds = new Map(world.holds);
-  const bag = new Map<string, number>();
-  for (const { name, count } of runtime.snapshot.inventory) bag.set(name, (bag.get(name) ?? 0) + count);
-  const runs = request.items.map((item) => moveOne(operation, holds, bag, world.slots, item));
-  const transfers = settleTransfers(operation, runs.map((run) => run.execution), runs.map((run) => run.moved), () => null);
-  // As `transferOutcome` (`transfer-result.ts`) judges a finished batch.
-  const error = transfers.every(({ status }) => status === "succeeded") ? null : useContainerOutcomes.batchIncomplete(transfers);
-  const status = error === null ? "succeeded" : transfers.some(({ transferred }) => transferred > 0) ? "partial" : "failed";
+  const { status, error, transfers, moved, holds } = judgeTransfer(operation, request.items, world.holds, world.slots, countsOf(runtime.snapshot.inventory));
   const move = () => {
-    for (const { execution: { itemName }, moved } of runs) {
-      const delta = operation === "deposit" ? moved : -moved;
-      const left = (world.holds.get(itemName) ?? 0) + delta;
-      if (left === 0) world.holds.delete(itemName);
-      else world.holds.set(itemName, left);
-      runtime.addItem(itemName, -delta);
-      if (world.owner !== undefined) spend(runtime, kind, world.owner, itemName, moved);
+    for (const { item, count } of moved) {
+      const delta = operation === "deposit" ? count : -count;
+      const left = (world.holds.get(item) ?? 0) + delta;
+      if (left === 0) world.holds.delete(item);
+      else world.holds.set(item, left);
+      runtime.addItem(item, -delta);
+      if (world.owner !== undefined) spend(runtime, kind, world.owner, item, count);
     }
   };
   const container = { operation, blockName: "chest", slotCount: world.slots, contents: contentsOf(holds), transfers };
@@ -145,7 +107,7 @@ function transfer(runtime: FakeRuntime, world: Chest, operation: "deposit" | "wi
 
 function play(runtime: FakeRuntime, world: Chest | undefined, input: Readonly<Record<string, unknown>>): Played {
   if (world === undefined) return refused(useContainerOutcomes.unsupportedBlock("air"));
-  if (input.operation === "deposit" || input.operation === "withdraw") return transfer(runtime, world, input.operation, input);
+  if (input.operation === "deposit" || input.operation === "withdraw") return transfer(runtime, world, input);
   const container = { operation: "inspect", blockName: "chest", slotCount: world.slots, contents: contentsOf(world.holds) };
   return { status: "succeeded", error: null, result: { status: "succeeded", container }, move: () => {} };
 }
