@@ -20,10 +20,10 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
 import type { VillageController } from "./controller.ts";
 import { countHandOver, handOver, told } from "./errand-hand-over.ts";
-import { coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
+import { askHelpForm, coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
-import { cameSoFar, givenOf, HELD_IDLE_MS, helpedText, lyingAtFeet, partGiven, stillOwed, stillToGive, type Need, type NeedEnd } from "./need.ts";
+import { cameSoFar, endedUndone, givenOf, HELD_IDLE_MS, helpedText, lyingAtFeet, partGiven, stillOwed, stillToGive, type Need, type NeedEnd } from "./need.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 
 const MINUTE_MS = 60_000;
@@ -182,12 +182,18 @@ const ENDED: Readonly<Record<NeedEnd, (poster: string) => string>> = {
   declined: (poster) => `the ask of ${poster} is over`,
   failed: (poster) => `the ask of ${poster} was given up`,
   cancelled: (poster) => `${poster} stopped asking for it`,
-  stalled: (poster) => `the ask of ${poster} is over: you took no step of it for ${HELD_IDLE_MS / MINUTE_MS} min after you had the goods for it; what you still carry stays yours`,
+  // It claims nothing of what is carried: a helper that died under a player's order carries none of the goods.
+  stalled: (poster) => `the ask of ${poster} is over: you took no step of it for ${HELD_IDLE_MS / MINUTE_MS} min; anything you still carry for it is yours`,
 };
 
-/** What the poster reads of a need whose helper held the goods and never handed them over. */
+/**
+ * What the poster reads of a need whose helper held the goods and never handed them over. Asking again is named only
+ * where the offer of that work is not held back, with the `ask_help` form, which no prompt carries.
+ */
 function stalledText(need: Need): string {
-  return `${quoted([need.taker!])} took no step for ${HELD_IDLE_MS / MINUTE_MS} min to hand you what they held for you: that ask is over, ${describeItemList(stillOwed(need))} still missing. Get them yourself or ask again.`;
+  const missing = stillOwed(need);
+  const again = endedUndone(need, "stalled") ? "" : `, or ask again with ${askHelpForm(missing)}`;
+  return `${quoted([need.taker!])} took no step for ${HELD_IDLE_MS / MINUTE_MS} min to hand you what they held for you: that ask is over, ${describeItemList(missing)} still missing. Get them yourself${again}.`;
 }
 
 /** At an errand's turn: when its need is over, ends it with why, before any model call. Whether it did. */

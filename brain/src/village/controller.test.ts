@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
+import { stepSchema } from "../actions.ts";
 import { GameFacts } from "../agent/game-facts.ts";
 import { newWork } from "../agent/work.ts";
 import type { CaringKind } from "../caring-finders.ts";
@@ -235,15 +236,41 @@ test("a need whose helper holds the goods and takes no step is over for both: th
   world.board.progressNeed("need-1", 4, true);
   world.time += 30 * MINUTE + 1;
   world.board.lapse();
-  assert.equal(ayla.told.at(-1), `"Dirk" took no step for 30 min to hand you what they held for you: that ask is over, 4 spruce_log still missing. Get them yourself or ask again.`);
+  assert.equal(ayla.told.at(-1), `"Dirk" took no step for 30 min to hand you what they held for you: that ask is over, 4 spruce_log still missing. Get them yourself.`);
+  assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), true, "no offer of that work meanwhile, so no ask again is named");
   assert.equal(dirk.told.length, 0, "the helper reads it from its errand");
   const items = needOf("Ayla", ["Dirk"]).items;
   const ends: [string, string][] = [];
   const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "need-1", poster: "Ayla", items } });
   assert.equal(errandOver(dirk.controller, undefined, work, (outcome, detail) => ends.push([outcome, detail])), true);
-  assert.deepEqual(ends, [["failed", `the ask of "Ayla" is over: you took no step of it for 30 min after you had the goods for it; what you still carry stays yours`]]);
+  // Said whether or not the helper still carries anything: it may have died with the goods.
+  assert.deepEqual(ends, [["failed", `the ask of "Ayla" is over: you took no step of it for 30 min; anything you still carry for it is yours`]]);
   assert.equal(world.board.openNeed("Ayla", "woodcutting"), null, "the asker's next fetch of that work runs");
 });
+
+// No prompt carries the ask_help form: the end names it, and only where the offer is not held back.
+for (const { given, uncounted, missing } of [{ given: 1, uncounted: 0, missing: 3 }, { given: 1, uncounted: 2, missing: 1 }]) {
+  test(`a need ended stalled with ${given} of 4 given and ${uncounted} maybe in the asker's chest: ${missing} are told as missing, with an ask again the step schema takes`, () => {
+    const world = new World(["Ayla", "Dirk"]);
+    const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+    villager(world, "Dirk", { door: DIRK_DOOR });
+    ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // still a partner of Ayla
+    ayla.controller.saw(ayla.snapshot()); // and in the game
+    world.board.postNeed(needOf("Ayla", ["Dirk"]));
+    world.board.whispered("need-1", ["Dirk"]);
+    world.board.takeNeed("need-1", "Dirk");
+    world.board.progressNeed("need-1", 4, true);
+    world.board.givenNeed("need-1", "taker", "spruce_log", given);
+    if (uncounted > 0) world.board.unsureNeed(world.board.needOf("need-1")!, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", uncounted);
+    world.time += 30 * MINUTE + 1;
+    world.board.lapse();
+    const told = ayla.told.find((line) => line.includes("took no step"))!;
+    const form = `{"skill":"ask_help","items":[{"item":"spruce_log","count":${missing}}],"say":"<your words>"}`;
+    assert.equal(told, `"Dirk" took no step for 30 min to hand you what they held for you: that ask is over, ${missing} spruce_log still missing. Get them yourself, or ask again with ${form}.`);
+    assert.equal(stepSchema.safeParse(JSON.parse(form)).success, true);
+    assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), false, "the offer of that work is not held back");
+  });
+}
 
 // The part never counted may lie in the asker's chest; only with nothing else owed is the need no failure of the offer.
 // The deposit's answer can come after the need ended (the asker stopped asking while the helper was at the chest).

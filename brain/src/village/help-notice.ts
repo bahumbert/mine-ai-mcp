@@ -16,7 +16,7 @@ import type { ChestLoan } from "../relations/chest-board.ts";
 import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { answersCarried } from "../skills/get-items-carried.ts";
-import { helpers, quoted, type HelpHost } from "./help.ts";
+import { askHelpForm, helpers, quoted, type HelpHost } from "./help.ts";
 import { lyingAtFeet, progressText, stillToGive, type Need } from "./need.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
@@ -170,8 +170,7 @@ export function offerText({ activity, feeling, helpers: to, wanted }: Offer): st
   const asked = wanted.slice(0, ASKED_ITEMS);
   const items = asked.map(({ item, count }) => ({ item, count: Math.min(count, ASKED_COUNT) }));
   const capped = asked.filter(({ count }) => count > ASKED_COUNT).map(({ item, count }) => `${ASKED_COUNT} of the ${count} ${asked.length > 1 ? `${item} ` : ""}you need`);
-  const form = JSON.stringify({ skill: "ask_help", items, say: "<your words>" });
-  return `not started: ${activity} is work you ${feeling === "hates" ? "hate" : "dislike"}, and ${quoted(to.map(({ name }) => name))} of your village ${verb} it. To ask them, send ${form}${capped.length === 0 ? "" : ` (${capped.join(", ")})`}. To do it yourself, send your step again.`;
+  return `not started: ${activity} is work you ${feeling === "hates" ? "hate" : "dislike"}, and ${quoted(to.map(({ name }) => name))} of your village ${verb} it. To ask them, send ${askHelpForm(items)}${capped.length === 0 ? "" : ` (${capped.join(", ")})`}. To do it yourself, send your step again.`;
 }
 
 /**

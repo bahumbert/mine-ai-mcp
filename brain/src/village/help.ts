@@ -50,6 +50,11 @@ export function isPartner(members: readonly string[], felt: Band, name: string):
 /** What choosing who to ask reads: the bot's members, how it rates them and what they told. */
 export type HelperView = Pick<HelpHost, "members" | "bandOf" | "tastesOf"> & { readonly board: Pick<VillageBoard, "isLocal"> };
 
+/** The `ask_help` step as a text gives it to the model: no prompt carries its form. */
+export function askHelpForm(items: readonly ItemCount[]): string {
+  return JSON.stringify({ skill: "ask_help", items, say: "<your words>" });
+}
+
 /**
  * The members to ask for work of `activity`: on this board, in the game, not in this bot's dislike or enemy band, and
  * loving or liking that work.

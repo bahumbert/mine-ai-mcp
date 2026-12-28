@@ -198,9 +198,9 @@ export function cameSoFar(need: Need): ItemCount[] {
   return need.items.map(({ item }) => ({ item, count: givenOf(need, item) })).filter(({ count }) => count > 0);
 }
 
-/** What of the need neither side has reported given. */
+/** What of the need neither side has reported given, nor may lie in the poster's chest from a deposit nobody counted. */
 export function stillOwed(need: Need): ItemCount[] {
-  return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) - countOf(need.unsure?.items ?? [], item) })).filter(({ count }) => count > 0);
 }
 
 /**
@@ -235,7 +235,9 @@ export function progressText(need: Need): string {
   const came = cameSoFar(need);
   const { chest } = need;
   const stored = chest === undefined ? "" : ` (${describeItemList(chest.items)} of it put in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z})`;
-  return came.length === 0 ? "" : `${describeItemList(came)} came${stored}, ${describeItemList(stillOwed(need))} still missing`;
+  const owed = stillOwed(need);
+  const missing = owed.length === 0 ? "" : `, ${describeItemList(owed)} still missing`;
+  return came.length === 0 ? "" : `${describeItemList(came)} came${stored}${missing}`;
 }
 
 /** Why the taker's help scores, as its score event records it. */
