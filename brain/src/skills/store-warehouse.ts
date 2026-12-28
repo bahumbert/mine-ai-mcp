@@ -36,9 +36,9 @@ async function hasHomeHere(context: SkillContext): Promise<boolean> {
 /**
  * Stores into the village's shared warehouse (collaboration S3 D3): walks to its door, reads its containers from the world,
  * deposits, and places a carried container there when none took all. Its chests are read after the walk: they may not be
- * loaded before it.
+ * loaded before it. `retry`: what a failed walk or a taken body says to send again.
  */
-export async function storeShared(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string): Promise<SkillResult> {
+export async function storeShared(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string, retry?: string): Promise<SkillResult> {
   const before = await context.runtime.status();
   const note = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
   if (note === null) return { status: "failed", detail: await hasHomeHere(context) ? NO_WAREHOUSE : NO_WAREHOUSE_NO_HOME };
@@ -47,10 +47,10 @@ export async function storeShared(context: SkillContext, step: Extract<Step, { s
   const { target, notes } = itemsToStore(spared.entries, before.inventory);
   const kept = [...spared.kept, ...notes];
   if (target.size === 0) return { status: "failed", detail: `nothing stored; ${kept.join("; ")}` };
-  const unreached = await walkToDoor(context, note.door, "the shared warehouse", why);
+  const unreached = await walkToDoor(context, note.door, "the shared warehouse", why, retry);
   if (unreached !== null) return unreached;
   const chests = await warehouseChests(context.runtime, note);
-  const ledger = await ledgerOf(context, target);
+  const ledger = await ledgerOf(context, target, retry);
   const placement = await depositAndPlace(context, ledger, chests, why, (container) => placeShared(context, note, container, [...chests], ledger, why), owed);
   // What went in before a stop is told too: it is in the chests.
   const stored = [...ledger.moved].flatMap(([item, count]) => (count > 0 ? [{ item, count }] : []));
