@@ -144,7 +144,7 @@ export class VillageRows {
   /**
    * A card without the ends that would release what stands since: of a free house its builder told this bot, on a member's
    * word; of a warehouse begun before the one noted, or before the one its builder's own card tells, at that door; and of a
-   * drop whose builder is back.
+   * drop whose builder went on with it.
    */
   private withoutStaleEnds(card: LandCard, teller: string): LandCard {
     const { board, memory, self } = this.deps;
@@ -157,13 +157,14 @@ export class VillageRows {
   }
 
   /**
-   * Whether `ended` is that of a drop whose builder goes on with the warehouse: a drop ends it at its own `begun`, a release
-   * later, and its builder, on the board, still tells it at that `begun`.
+   * Whether `ended` is that of a drop whose builder went on with the warehouse: a drop ends it at its own `begun`, a release
+   * later, and its builder's card still tells it at that `begun`, the builder on the board or the warehouse finished (only
+   * an unfinished one is dropped).
    */
   private isOfADropUndone({ ended, builder, begun }: EndedWarehouse): boolean {
     const { board, self } = this.deps;
     const own = board.cardOf(self, builder)?.warehouse;
-    return begun !== undefined && own !== undefined && own.begun === begun && board.isLocal(builder) && isSameWarehouse(own, { door: ended, builder });
+    return begun !== undefined && own !== undefined && own.begun === begun && (own.ready || board.isLocal(builder)) && isSameWarehouse(own, { door: ended, builder });
   }
 
   private logRefusal(line: string): void {
@@ -294,7 +295,7 @@ interface Teller {
  * Whether a card's word of a warehouse is not taken. A relayed one of a warehouse known to have ended is not. A teller not
  * on the board told its last card before any end this bot may not have heard: its word counts only for the one noted
  * already, and a builder's of its own finished one, unless an end of another time is known at its door. An end at the same
- * `begun` is a drop's, and its builder finished that one before it left.
+ * `begun` is a drop's, and its builder finished that one all the same.
  */
 function isOverWarehouse(warehouse: WarehouseTold, { teller, isHere }: Teller, noted: WarehouseNote | null, ends: readonly EndedWarehouse[]): boolean {
   const isRelayed = !sameOwner(teller, warehouse.builder);

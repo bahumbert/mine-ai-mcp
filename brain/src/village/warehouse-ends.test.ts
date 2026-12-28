@@ -272,16 +272,18 @@ for (const { end, begun, taken } of [{ end: "later than its card", begun: 2, tak
   });
 }
 
-// A drop tells its end with the `begun` of the warehouse, and its builder come back goes on with that one (S3).
-for (const { end, begun, here, kept } of [
-  { end: "at its begun, its builder on the board", begun: 1, here: true, kept: true },
-  { end: "of a later release, its builder on the board", begun: 2, here: true, kept: false },
-  { end: "at its begun, its builder gone", begun: 1, here: false, kept: false },
+// A drop tells its end with the `begun` of the warehouse, and its builder come back goes on with that one (S3). Only an
+// unfinished one is dropped, so a finished one stays though its builder left again.
+for (const { end, begun, here, ready, kept } of [
+  { end: "at its begun, its builder on the board", begun: 1, here: true, ready: false, kept: true },
+  { end: "of a later release, its builder on the board", begun: 2, here: true, ready: false, kept: false },
+  { end: "at its begun, it unfinished and its builder gone", begun: 1, here: false, ready: false, kept: false },
+  { end: "at its begun, it finished and its builder gone", begun: 1, here: false, ready: true, kept: true },
 ]) {
   test(`a member's end ${end}: the warehouse its builder's card tells ${kept ? "stays noted, with its row" : "ends"}`, async () => {
-    const { board, memory, read, areas } = reader([HERE], { ...toldOf("Ann", HERE, { begun: 1 }), source: "told", dimension: DIM });
+    const { board, memory, read, areas } = reader([HERE], { ...toldOf("Ann", HERE, { ready, begun: 1 }), source: "told", dimension: DIM });
     for (const name of here ? ["Ann", "Bo"] : ["Bo"]) board.join(name, {});
-    board.tell("Ann", "Dirk", cardOf("Ann", { warehouse: toldOf("Ann", HERE, { begun: 1 }) }));
+    board.tell("Ann", "Dirk", cardOf("Ann", { warehouse: toldOf("Ann", HERE, { ready, begun: 1 }) }));
     await read("Ann");
     board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann", begun }] }));
     await read("Ann", "Bo");

@@ -35,6 +35,13 @@ const ORDERS: readonly { readonly name: string; readonly bots: readonly string[]
     ops: [...built("Ayla"), ["chat", "Dirk", 0], ["status", "Theo", 1], ["status", "Mo", 1], ["release", "Ayla", 1], ["status", "Theo", 1], ["status", "Mo", 1], ["remove", "Ayla", 1], ["join", "Dirk", 1]],
   },
   {
+    name: "a drop's end a member left behind takes nothing from the warehouse its builder came back to finish, then left",
+    bots: ["Ayla", "Theo", "Mo", "Dirk"],
+    ops: [["start", "Ayla", 0], ["reserve", "Ayla", 0], ["status", "Theo", 1], ["status", "Mo", 1], ["status", "Dirk", 1], ["remove", "Ayla", 1],
+      ["status", "Theo", 1], ["status", "Mo", 1], ["status", "Dirk", 1], ["day", "Theo", 0], ["status", "Theo", 1], ["status", "Mo", 1], ["status", "Dirk", 1],
+      ["remove", "Mo", 1], ["back", "Ayla", 1], ["status", "Ayla", 1], ["resume", "Ayla", 1], ["finish", "Ayla", 1], ["status", "Theo", 1], ["status", "Dirk", 1], ["remove", "Ayla", 1]],
+  },
+  {
     name: "released after the wall clock went back: none stands for any member",
     bots: ["Ayla", "Theo", "Mo"],
     ops: [...built("Ayla"), ["status", "Theo", 1], ["clock", "Ayla", 1], ["release", "Ayla", 1]],
