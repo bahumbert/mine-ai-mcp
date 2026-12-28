@@ -1,6 +1,7 @@
 // The land rows a village move writes and releases (collaboration S1, spec D3-D4): the cards told by the members and the
 // pending partner, and the mover's rows of a dropped move. Writes run one after the other; a failure is logged.
 import { meetsPlot, sameOwner } from "../../../src/world/plots.ts";
+import { placeText } from "../../../src/world/place-text.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
@@ -86,6 +87,7 @@ export class VillageRows {
       const rows = this.deps.memory.areas.filter((area) => area.village === true && area.seen !== true && area.plot !== undefined && isVillageWarehouse(area)
         && sameCentre(area.plot.centre, ended.ended) && sameOwner(area.owner, ended.builder));
       for (const row of rows) if (!(await this.release(row))) return;
+      this.deps.log(`village: ${ended.builder} is gone for good: its unfinished warehouse at ${placeText(ended.ended)} is dropped`);
       this.keep(null, ended);
     });
   }
