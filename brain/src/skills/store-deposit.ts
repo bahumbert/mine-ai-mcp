@@ -23,6 +23,8 @@ export interface Ledger {
   inventory: readonly CarriedStack[];
   /** The error of the last deposit or placing that did not succeed. */
   lastError: string | null;
+  /** Each chest whose window the server closed, with what the runtime said: it may be gone, so a done store says it too. */
+  readonly closed: string[];
   /** An action ended `cancelled` with no abort of ours (a reflex or an event took the body): nothing more is sent. */
   interrupted: boolean;
   /** The words a result names to try again, when another step stores through this one (`move_things`). */
@@ -96,6 +98,7 @@ async function depositAt(context: SkillContext, ledger: Ledger, at: Position, wh
   if ((await countGone(context, ledger)).length > 0) ledger.into.push(at);
   if (context.signal.aborted) return "stopped";
   if (outcome.status !== "succeeded") noteFailure(ledger, outcome, "use_container");
+  if (outcome.error?.includes("[CONTAINER_WINDOW_CLOSED]")) ledger.closed.push(`the chest at ${placeText(at)}: ${outcome.error}`);
   return "went on";
 }
 
@@ -146,7 +149,7 @@ async function depositInto(context: SkillContext, ledger: Ledger, chests: readon
 
 /** An empty ledger for `target`, from the inventory as it is now. */
 export const ledgerOf =async (context: SkillContext, target: ReadonlyMap<string, number>, retry?: string): Promise<Ledger> =>
-  ({ target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false, retry });
+  ({ target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, closed: [], interrupted: false, retry });
 
 /**
  * Deposits into `chests`, then places a carried container with `place` when something is left, and deposits there. The container is
@@ -174,7 +177,7 @@ export function describeOutcome(ledger: Ledger, placement: Placement, notes: rea
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
     return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
   }
-  return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, roomWords(ledger.inventory), ...empty, ...stillCarrying, ...notes].join("; ") };
+  return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, roomWords(ledger.inventory), ...ledger.closed, ...empty, ...stillCarrying, ...notes].join("; ") };
 }
 
 /** The room the inventory has, as a done store says it. */

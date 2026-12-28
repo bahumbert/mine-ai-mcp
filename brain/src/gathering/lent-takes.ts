@@ -33,9 +33,10 @@ export async function recordLoanUse(context: SkillContext, loan: ChestLoan, ches
   const { chestBoard: board, self } = context;
   if (board === undefined || self === undefined) return;
   const opened = error === null || (OPENED_CODES.test(error) && !UNSEEN_CODES.test(error));
+  // Before the count and the chest's lowering, which may have the grant written again.
+  await keepSpentOff(context.runtime, { board, self, loan }, moved);
   if (moved.length > 0 || opened) await countLoanMove(context, { board, self, loan }, { chest, moved, error, counted, opened });
   if (error?.includes(GONE_CODE) === true) board.found(loan, chest, null);
-  await markSpentLoan(context.runtime, self, loan);
 }
 
 /** The loan a use drew on, on the board it stands on, with the bot that holds it. */
@@ -75,19 +76,19 @@ async function countLoanMove(context: SkillContext, { board, self, loan }: UsedL
 }
 
 /**
- * Marks a loan whose written grant has nothing left ({@link ChestLoan.spentAt}): a use a reflex cut, or one with no
- * confirmed count, keeps the grant spent, so nothing more can be taken or put on it, and an open loan would keep any further
- * ask of its owner from being offered. The loan stays for the next look, which pays what this use moved and then ends it.
- * Read right after a use: while one runs, its reserve reads as spent. A grant still to be written is left alone, and one
- * moved while the rows are read is no longer the grant marked.
+ * Takes off the loan what the runtime's grant no longer allows after a use ({@link ChestBoard.lowerToGrant}): a use a
+ * reflex cut, an unanswered click or a take above the grant keeps the reserve spent. No later write (a chest found emptier,
+ * a moved leave) then gives it back, and a loan with nothing left ends at the next settle, so its owner can be asked again.
+ * Read right after a use, `moved` not yet counted: while one runs, its reserve reads as spent. Left alone: a grant still to
+ * be written (also one its lender moved while the rows are read), one a trade's deposit holds, and rows that cannot be read.
  */
-async function markSpentLoan(runtime: Pick<SkillContext["runtime"], "queryBotData">, self: string, loan: ChestLoan): Promise<void> {
+async function keepSpentOff(runtime: Pick<SkillContext["runtime"], "queryBotData">, { board, self, loan }: UsedLoan, moved: readonly ItemCount[]): Promise<void> {
   const revision = grantRevision(loan);
-  if (loan.written !== revision) return;
   const sql = grantSql(self, loan.ask.owner, opOf(loan.ask));
-  if (sql === null) return;
-  const left = await runtime.queryBotData(sql).then((rows) => rows.map((row) => grantRow(row)), () => []);
-  if (left.length > 0 && left.every((row) => row?.remaining === 0)) loan.spentAt = revision;
+  if (loan.written !== revision || sql === null) return;
+  const rows = await runtime.queryBotData(sql).then((found) => found.map((row) => grantRow(row)), () => []);
+  if (grantRevision(loan) !== revision || (opOf(loan.ask) === "put" && board.putHeld(loan.ask.owner, self))) return;
+  board.lowerToGrant(loan, new Map(rows.flatMap((row) => (row === null ? [] : [[row.item, row.remaining] as const]))), moved);
 }
 
 /** The chest at `at` as `self`'s own data last saw it, for a report to its owner; null with no readable row. */

@@ -18,6 +18,7 @@ import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { shippedFoods } from "../testing-foods.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
+import { chestsOfRows, playChests } from "./chest-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const POINTS = minecraftData("1.21.4").foodsByName;
@@ -42,7 +43,7 @@ interface World {
 const whereaboutsOf = (mob: string, loaded: number): MobWhereabouts =>
   ({ mob, hostile: false, loaded, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, drops: [{ item: DROPS[mob]!, chance: 1, food: POINTS[DROPS[mob]!]!.foodPoints }] });
 
-/** A bot at 0 64 0 with a furnace and fuel, the shipped foods, and this world; a withdraw puts what it asked in the inventory. */
+/** A bot at 0 64 0 with a furnace and fuel, the shipped foods, and this world; its chests are played by the one rig. */
 function foodWorld(world: World = {}): FakeRuntime {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
@@ -53,10 +54,7 @@ function foodWorld(world: World = {}): FakeRuntime {
   const names = [...(world.mobs ?? []).map(([name]) => name), ...(world.kept ?? []).map(([name]) => name)];
   runtime.whereabouts = Object.fromEntries(names.map((name) => [name, whereaboutsOf(name, (world.mobs ?? []).some(([loaded]) => loaded === name) ? 1 : 0)]));
   runtime.queryBotData = async (sql) => (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql) ? [] : world.rows ?? []);
-  runtime.succeedEffects.use_container = (input) => {
-    if (input.operation !== "withdraw") return;
-    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, count);
-  };
+  playChests(runtime, chestsOfRows(world.rows ?? []));
   runtime.snapshot = {
     ...runtime.snapshot,
     food: world.hunger ?? 20,

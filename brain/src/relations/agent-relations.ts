@@ -514,7 +514,6 @@ export class AgentRelations {
     const now = this.monotonicNow();
     if (!signal.aborted) {
       this.expireOpenRequests();
-      // Before the settle: it ends a loan that is over.
       this.loanPayments?.look();
       this.chests?.settle().catch((error: unknown) => this.deps.log(`could not act on my chest asks: ${String(error)}`));
     }

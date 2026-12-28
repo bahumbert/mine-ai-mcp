@@ -107,8 +107,6 @@ export interface ChestLoan {
   putEnds: number;
   /** The {@link grantRevision} of the grant last written to the asker's runtime; absent before the first write. */
   written?: number;
-  /** The {@link grantRevision} at which a use left every row of the grant at 0: the next settle ends the loan. */
-  spentAt?: number;
 }
 
 /** How often the grant of `loan` has had to be written again: a trade's deposit ended, or the lender moved what it allows. */
@@ -174,6 +172,8 @@ export class ChestBoard {
   private readonly asks = new Map<string, ChestAsk>();
   private readonly loans = new Map<string, ChestLoan>();
   private readonly reports = new Map<string, ChestReport[]>();
+  /** Per asker: what each of its uses moved since its last payment, kept past the loan's end ({@link takeGains}). */
+  private readonly gains = new Map<string, { readonly owner: string; readonly items: readonly string[] }[]>();
   /** Per asker: the asks whose loan has given something and whose owner the asker has not scored yet. */
   private readonly helped = new Map<string, ChestAsk[]>();
   /** Per owner: what borrowers took out of its chests. Kept when a bot leaves: what is gone stays gone. */
@@ -207,6 +207,7 @@ export class ChestBoard {
     this.names.delete(name.toLowerCase());
     this.reports.delete(name.toLowerCase());
     this.helped.delete(name.toLowerCase());
+    this.gains.delete(name.toLowerCase());
     for (const [at, ask] of this.asks) {
       if (same(ask.asker, name)) this.asks.delete(at);
       else if (same(ask.owner, name) && ask.answer === null && !this.expired(ask, now)) ask.ownerLeft = true;
@@ -372,6 +373,11 @@ export class ChestBoard {
   took(loan: ChestLoan, gave: readonly ItemCount[], from?: { readonly position: Position; readonly at: string }): void {
     const first = loan.taken.size === 0;
     for (const { item, count } of gave) if (count > 0) loan.taken.set(item, (loan.taken.get(item) ?? 0) + count);
+    const gained = gave.filter(({ count }) => count > 0).map(({ item }) => item);
+    if (gained.length > 0) {
+      const asker = loan.ask.asker.toLowerCase();
+      this.gains.set(asker, [...(this.gains.get(asker) ?? []), { owner: loan.ask.owner, items: gained }]);
+    }
     // A grant written for a moved leave while this take ran did not count it: it is written again.
     if (loan.changes > 0) loan.changes += 1;
     if (from !== undefined && opOf(loan.ask) === "take") this.left.took(loan.ask, from.position, gave);
@@ -384,6 +390,18 @@ export class ChestBoard {
     if (!booked) return;
     const owner = loan.ask.owner.toLowerCase();
     this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
+  }
+
+  /**
+   * After a use of `loan` that moved `moved` (not yet counted, {@link took}), its grant rows allow `remaining` of each item:
+   * the loan lends no more than what was taken, moved and is still allowed. An item with no row stands. No new write
+   * follows, the grant holds that already.
+   */
+  lowerToGrant(loan: ChestLoan, remaining: ReadonlyMap<string, number>, moved: readonly ItemCount[]): void {
+    loan.items = loan.items.map(({ item, count }) => {
+      const allowed = remaining.get(item);
+      return { item, count: allowed === undefined ? count : Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(moved, item) + allowed) };
+    }).filter(({ count }) => count > 0);
   }
 
   /**
@@ -425,6 +443,11 @@ export class ChestBoard {
     if (kept.length === 0) this.lentTakes.delete(at);
     else this.lentTakes.set(at, kept);
     return over;
+  }
+
+  /** What `asker`'s uses moved at others' chests since the last call, by owner; each use is handed once. */
+  takeGains(asker: string): readonly { readonly owner: string; readonly items: readonly string[] }[] {
+    return drain(this.gains, asker.toLowerCase());
   }
 
   /** The asks of `asker` whose loan first gave something since the last call; each is handed once. */

@@ -277,3 +277,19 @@ test("the fake's block kinds carry the light a block emits and the tags spots us
   assert.deepEqual(kinds.short_grass!.tags, ["replaceable"]);
   assert.deepEqual(kinds.oak_leaves!.tags, ["leaves"]);
 });
+
+test("a chest the runtime knows keeps what a transfer no test plays moved: a second withdraw of its whole stack fails", async () => {
+  const runtime = new FakeRuntime();
+  const declared = { x: 1, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item: "bread", count: 8 }] };
+  runtime.containers = [declared];
+  const move = async (operation: "deposit" | "withdraw", count: number) => {
+    const answer = await runtime.submit("use_container", { operation, x: 1, y: 64, z: 0, items: [{ item_name: "bread", count }] });
+    return answer.state === "settled" ? answer.status : answer.state;
+  };
+  assert.deepEqual([await move("withdraw", 8), await move("withdraw", 8)], ["succeeded", "failed"]);
+  assert.deepEqual([runtime.containers[0]?.usedSlots, runtime.containers[0]?.items], [0, []]);
+  assert.equal(await move("deposit", 3), "succeeded");
+  assert.deepEqual([runtime.containers[0]?.usedSlots, runtime.containers[0]?.items], [1, [{ item: "bread", count: 3 }]]);
+  // The record a test declared is left as it was written: another runtime may hold the same one.
+  assert.deepEqual(declared.items, [{ item: "bread", count: 8 }]);
+});
