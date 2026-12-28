@@ -153,7 +153,7 @@ async function claimGrownTo(z: Zone, maxX: number): Promise<void> {
 /** Each stored row as `owner min.x max.x`. */
 const spans = (z: Zone) => z.store.list().map((row) => `${row.owner} ${row.min.x} ${row.max.x}`);
 
-test("a box of the bot's own stored after a neighbour's seen box neither drops nor cuts it (review 2026-12-28 F3)", async (t) => {
+test("a box of the bot's own stored after a neighbour's seen box neither drops nor cuts it, until the box is rewritten (review 2026-12-28 F3)", async (t) => {
   const z = await ownLand(t, CLOSED, p(8, 63, 0), false);
   await z.zones.passNow();
   await ownBox(z, 16, 20);
@@ -163,15 +163,13 @@ test("a box of the bot's own stored after a neighbour's seen box neither drops n
     assert.deepEqual(z.store.list().map((row) => row.regionId), stored, `${pass} pass`);
     assert.match(z.refusal(p(17, 66, 2)) ?? "", /owner "Ayla"/, `${pass} pass`);
   }
-});
-
-test("a grown room's new box is cut by the bot's boxes older than the row it replaces, not by a later one", async (t) => {
-  const z = await ownLand(t, CLOSED, p(8, 63, 0), false);
-  await z.zones.passNow();
-  await ownBox(z, 16, 20);
+  // A grown room's new box is cut by what was older than the row it replaces. Its row is younger than the bot's box, so
+  // the pass after cuts it (known limit, `land-plots.md`).
   await claimGrownTo(z, 19);
   await z.zones.passNow();
   assert.deepEqual(spans(z), ["TestBot -10 10", "TestBot 16 20", "Ayla 11 19"]);
+  await z.zones.passNow();
+  assert.deepEqual(spans(z), ["TestBot -10 10", "TestBot 16 20", "Ayla 11 15"]);
 });
 
 test("a box of the bot's own stored before a neighbour's seen box drops it, and the claim is written cut clear", async (t) => {

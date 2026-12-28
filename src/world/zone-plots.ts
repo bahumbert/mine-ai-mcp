@@ -3,7 +3,8 @@
  * homes, farms and pens of every signed zone to store as seen rows, the seen rows that are no longer there, and the
  * village flag of the others. Claims, signs and rows count wherever the bot stands, and who signs is read from the
  * remembered signs too, since a broken or unloaded door leaves no claim; new farms and pens are read from the world only
- * beside a zone plot near its feet, and a stored row is dropped only with every chunk of its box loaded (but a seen plain box over a row of the bot's own).
+ * beside a zone plot near its feet, and a stored row is dropped only with every chunk of its box loaded (but a seen plain
+ * box over blocks of the bot's own ground that counts against it, `ownGroundBefore`).
  */
 import type { Bot } from "mineflayer";
 import type { StoredClaim, StoredSign } from "../bot-data/sign-claims.js";
