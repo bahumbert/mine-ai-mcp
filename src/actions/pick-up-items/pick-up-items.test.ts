@@ -485,6 +485,60 @@ test("a nothing-lost nether death does not block a reachable earlier pile in the
   await assertNothingLeft(scene);
 });
 
+test("a recovery at a chosen pile's x and z goes to that pile, not to the newest death", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([{ item: "stone", count: 2 }]),
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  scene.drop();
+  const chosen = scene.action.begin({ center: { x: 74, y: 64, z: 0 }, radius: 8, recoverDeathItems: true },
+    scene.lifetime.signal, () => {})({});
+  const result = await scene.clock.settle(chosen, 6_000);
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.equal(scene.calls.navigations, 1);
+  assert.deepEqual(result.pickup.center, { x: 64, y: 64, z: 0 }, "the scan is centred on the pile, not on the point");
+  assert.equal(result.pickup.radius, 16);
+  assert.deepEqual(pileVisits(scene), [{ deathObservedAt: new Date(560_000).toISOString(), outcome: "collected" }]);
+  assert.deepEqual(result.pickup.recovery?.position, { x: 64, y: 64, z: 0 });
+  assert.deepEqual(result.pickup.gainedByItem, { stone: 64 });
+  await assertNothingLeft(scene);
+});
+
+test("a chosen point with no retained pile within 16 blocks is refused NOTHING_LOST before any walk", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([{ item: "stone", count: 2 }]),
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  const result = await scene.clock.settle(scene.action.begin({ center: { x: 200, y: 64, z: 0 }, radius: 8, recoverDeathItems: true },
+    scene.lifetime.signal, () => {})({}), 100);
+  assert.equal("error" in result ? result.error : "", "[NOTHING_LOST] No pile of yours that can still be recovered lies within 16 blocks of 200 64 0; omit x, y and z to let recovery choose the pile.");
+  assert.equal(scene.calls.navigations, 0);
+  assert.doesNotThrow(() => scene.action.resultSchema.parse(result));
+  await assertNothingLeft(scene);
+});
+
+test("a chosen pile already looked for is refused with a next step, and the bare call still answers for the newest death", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([{ item: "stone", count: 2 }]),
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  scene.drop();
+  const chosen = () => scene.action.begin({ center: { x: 64, y: 64, z: 0 }, radius: 8, recoverDeathItems: true },
+    scene.lifetime.signal, () => {})({});
+  const first = await scene.clock.settle(chosen(), 6_000);
+  assert.equal(first.status, "succeeded", "error" in first ? first.error : "");
+  const again = await scene.clock.settle(chosen(), 100);
+  assert.equal("error" in again ? again.error : "", "[NOTHING_LOST] No pile of yours that can still be recovered lies within 16 blocks of 64 64 0; omit x, y and z to let recovery choose the pile.");
+  assert.equal(scene.calls.navigations, 1, "the refusal walks nowhere");
+  const bare = await scene.clock.settle(scene.start(), 6_000);
+  assert.match("error" in bare ? bare.error : "", /^\[NOTHING_LOST\] You lost nothing at your death at 32 64 0/u);
+  assert.equal(scene.calls.navigations, 1, "the bare call is refused too, with no walk");
+  await assertNothingLeft(scene);
+});
+
 test("a filtered recovery marks no visit, so the other stacks of the pile are still offered", async (t) => {
   const scene = recoveryScene(t, 20);
   using _timers = scene.clock.install();

@@ -5,7 +5,7 @@ import {registryNameSchema} from '../registry-name.js';
 
 export const PICK_UP_ITEMS = 'pick_up_items' as const;
 export const PICK_UP_ITEMS_DESCRIPTION =
-    'Pick up loaded dropped-item entities in an area, optionally filtering by exact item registry name. Death recovery goes to the pile of the last death when it may still hold items, else to the newest earlier pile in the current dimension not yet looked for within 800 blocks, and is refused with NOTHING_LOST when there is none. Results report net inventory gain; an item disappearing is not claimed as collected. Dropped items vanish 5 game minutes after a death while their place is loaded, so an older death may still have items.';
+    'Pick up loaded dropped-item entities in an area, optionally filtering by exact item registry name. Death recovery goes to the pile of the last death when it may still hold items, else to the newest earlier pile in the current dimension not yet looked for within 800 blocks, and is refused with NOTHING_LOST when there is none. With x, y, and z too, it goes to the retained pile nearest those coordinates within 16 blocks, else NOTHING_LOST. Results report net inventory gain; an item disappearing is not claimed as collected. Dropped items vanish 5 game minutes after a death while their place is loaded, so an older death may still have items.';
 
 export const pickUpItemsInputSchema =
     z.strictObject({
@@ -19,9 +19,6 @@ export const pickUpItemsInputSchema =
       const coordinates = [value.x, value.y, value.z].filter((part) => part !== undefined).length;
       if (coordinates !== 0 && coordinates !== 3)
         context.addIssue({code: 'custom', message: 'x, y, and z must be supplied together.'});
-      if (value.recover_death_items && coordinates !== 0)
-        context.addIssue(
-            {code: 'custom', message: 'recover_death_items chooses the retained death position; omit x, y, and z.'});
     });
 
 export interface PickUpItemsRequest {

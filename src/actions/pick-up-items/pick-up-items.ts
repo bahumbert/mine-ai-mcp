@@ -4,11 +4,13 @@ import {Vec3} from 'vec3';
 
 import {
   type DeathRecord,
+  nearestPileWithin,
   nothingLostReason,
   type NothingLostReason,
   PILE_SCAN_RADIUS,
   PILE_TRIP_LIMIT_BLOCKS,
   pileToRecover,
+  pilesToRecover,
   readDeathStatus,
   recordEvent,
   type SqlBotData,
@@ -113,16 +115,35 @@ function nothingLostRefusal(last: DeathRecord, reason: NothingLostReason, beyond
   return `[NOTHING_LOST] You lost nothing at your death at ${at(last.position)} (${NOTHING_LOST_WORDS[reason]}); there is nothing to recover.${earlier}`;
 }
 
-/** Picks the pile a recovery goes to (the last death, else the newest earlier one in reach) and refuses when none. */
+/** Points the recovery at one pile (or at none): the pile itself and the world age of its death. */
+function setRecoveryPile(bot: Bot, state: State, pile: Pile | null): void {
+  const age = pile?.worldTicksAgo;
+  state.recovery = pile;
+  state.recoveryWorldAge = age == null ? null : bot.time.age - age;
+}
+
+/** A chosen point (`x`, `y`, `z`): the retained pile nearest to it within the scan radius, else `NOTHING_LOST`. */
+function choosePile(bot: Bot, state: State, at: Point, piles: readonly Pile[]): string|null {
+  const pile = nearestPileWithin(piles, at);
+  setRecoveryPile(bot, state, pile);
+  state.center = pile?.position ?? at;
+  state.radius = PILE_SCAN_RADIUS;
+  if (pile) return null;
+  return `[NOTHING_LOST] No pile of yours that can still be recovered lies within ${PILE_SCAN_RADIUS} blocks of ${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}; omit x, y and z to let recovery choose the pile.`;
+}
+
+/** Picks the pile a recovery goes to (the chosen one, else the last death, else the newest earlier one in reach) and refuses when none. */
 async function initialise(bot: Bot, data: SqlBotData, request: PickUpItemsRequest, state: State): Promise<string|null> {
   if (state.center) return null;
   const status = request.recoverDeathItems ? await readDeathStatus(data, bot.username, bot.time?.age) : null;
   const last = status?.lastDeath ?? null;
   const inventory = snapshotInventory(bot);
+  if (status && last && request.center) {
+    return choosePile(bot, state, request.center,
+      pilesToRecover(last, status.recentDeaths, inventory, bot.entity.position, bot.game.dimension));
+  }
   const trip = last && status ? pileToRecover(last, status.recentDeaths, inventory, bot.entity.position, bot.game.dimension) : null;
-  state.recovery = trip?.pile ?? null;
-  const age = state.recovery?.worldTicksAgo;
-  state.recoveryWorldAge = age == null ? null : bot.time.age - age;
+  setRecoveryPile(bot, state, trip?.pile ?? null);
   const anchor = state.recovery ?? (request.recoverDeathItems ? last : null);
   state.center = anchor?.position ?? request.center ??
       {x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z};
