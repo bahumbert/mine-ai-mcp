@@ -207,6 +207,27 @@ test("a deposit the server did not count is not followed by another toss: the go
   assert.deepEqual(e.tools().filter((tool) => tool === "drop_item"), ["drop_item"]);
 });
 
+test("a deposit nobody counted, the asker out of sight and far, is not asked of the helper again: no go_to and give, nothing owed", async () => {
+  const e = withChest(4, 4);
+  e.ayla.position = { ...e.ayla.position, x: 100 };
+  e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
+  e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -4); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
+  const result = await e.send(give(4));
+  assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of them$/u);
+  assert.deepEqual([errandInput(e.help, e.work.objective), e.board.heldBy("Theo")], [{}, 0]);
+  assert.deepEqual(cameSoFar(e.need()!), [], "uncounted, so not given");
+  assert.equal(errandClose(e.help, e.work.objective, "done", "may be in their chest").outcome, "failed");
+  assert.equal(e.need(), null);
+});
+
+test("a deposit nobody counted of part of the need leaves the rest owed", async () => {
+  const e = withChest(2, 2);
+  e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
+  e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -2); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
+  await e.send(give(2));
+  assert.match(errandInput(e.help, e.work.objective).errandOwes ?? "", /you still owe "Ayla" 2 spruce_log/u);
+});
+
 test("a deposit cut with the bag emptied books nothing: the need stays", async () => {
   const e = withChest(4, 4);
   e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });

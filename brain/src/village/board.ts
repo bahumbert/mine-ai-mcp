@@ -11,7 +11,7 @@ import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { afterCount, askedNobody, clockLapsed, despawned, endedUndone, givenTotal, helperLeft, notedHelper, putInChest, raiseCount, reachStep, reportGiven, stillToGive, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { afterCount, askedNobody, clockLapsed, despawned, endedUndone, givenTotal, helperLeft, notedHelper, putInChest, raiseCount, reachStep, reportGiven, stillToGive, withUnsure, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -452,6 +452,12 @@ export class VillageBoard {
     const stored = putInChest(need, at, item, count);
     // No lapse first: the goods are in the chest, so they count even past a bound.
     this.counted(stored, givenTotal(stored) > givenTotal(need), this.now());
+  }
+
+  /** A deposit of the taker nobody counted: not given, and not asked of it again (`stillToGive`). */
+  unsureNeed(id: string, item: string, count: number): void {
+    const need = this.needs.get(id);
+    if (need !== undefined) this.needs.set(id, withUnsure(need, item, count));
   }
 
   /** The taker's errand is over with items still lying at the poster's feet: nothing more comes from it. */

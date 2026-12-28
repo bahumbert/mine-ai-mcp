@@ -76,9 +76,13 @@ async function intoTheirChest({ context, help, need, give }: HandOver, result: S
   const why = `Leave ${need.poster} what they asked for in their chest.`;
   const went = await leaveInChest(context, need.poster, [{ item: give.item, count }], chest, { known: null, partnerInView: true, ownCountOnly: true, why });
   if (went === null || went === "in_view") return null;
-  // The server never counted the deposit: another toss could give the same items twice.
+  // The server never counted the deposit: another toss could give the same items twice, so the board asks no more of them.
   const unknown = put.unanswered?.at;
-  if (unknown !== undefined && went.status === "failed") return { status: "failed", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of them` };
+  if (unknown !== undefined && went.status === "failed") {
+    if (put.count > 0) help.board.storedNeed(need, { ...unknown, dimension: snapshot.dimension }, give.item, put.count);
+    help.board.unsureNeed(need.id, give.item, count - put.count);
+    return { status: "failed", reason: "deposit_uncounted", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of them` };
+  }
   // Cut by a stop, a reflex or a death: no toss follows at once.
   if (put.at === null || put.count === 0) return went.status === "stopped" || (went.status === "failed" && "reason" in went && went.reason === "body_taken") ? went : null;
   help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
@@ -123,7 +127,7 @@ export function countHandOver(relations: Pick<AgentRelations, "gaveOutside"> | n
 
 /** The hand-over's result, with where the poster is when it did not reach them, or what is still owed after a part. */
 export function told({ help, need, give }: Omit<HandOver, "context">, result: SkillResult, after: BotSnapshot | null): SkillResult {
-  if (result.status === "failed" && result.reason !== "recipient_busy") {
+  if (result.status === "failed" && result.reason !== "recipient_busy" && result.reason !== "deposit_uncounted") {
     const where = after === null ? null : whereIs(help, need.poster, after, result.reason === "recipient_unreachable");
     return where === null ? result : { ...result, detail: `${result.detail}; ${where}` };
   }

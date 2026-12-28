@@ -279,8 +279,9 @@ export interface UnfinishedHouse {
  * Why a skill failed, for the code that must tell failures apart (the detail is for the model and the journal only).
  * `player_in_cell`: a build refused only because players stand in its cells, kept out of the failed-step memory (owner
  * 2026-12-11). `body_taken`: the survival reflex had the body (`bodyTaken`), so a trade's give counts no try.
+ * `deposit_uncounted`: the goods may be in the recipient's chest, so no step to hand them over again is named.
  */
-export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come" | "recipient_busy" | "recipient_unreachable" | "player_in_cell" | "body_taken";
+export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come" | "recipient_busy" | "recipient_unreachable" | "player_in_cell" | "body_taken" | "deposit_uncounted";
 
 /** What a `light_zone` step found after its call: the cells now holding the block and the spots still without light (spec 2026-12-11-l6-light-at-home D4); the journal keeps it. */
 export interface LightOutcome {

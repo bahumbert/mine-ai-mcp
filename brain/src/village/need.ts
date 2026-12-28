@@ -58,6 +58,8 @@ export interface Need extends NeedDraft {
   readonly atFeetSince?: number;
   /** The poster's own chest the taker put items in, when the poster was not there to take them, and what it put there. */
   readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };
+  /** What a deposit nobody counted may have put there: not given, and not asked of the taker again ({@link stillToGive}). */
+  readonly unsure?: readonly ItemCount[];
   /** The taker's errand is over with items still lying: the need ends once they are picked up or gone. */
   readonly givenUp?: true;
   /** Since when the poster's status has not listed the taker; absent while it does ({@link notedHelper}). */
@@ -161,9 +163,15 @@ export function lyingAtFeet(need: Need): ItemCount[] {
   return need.items.map(({ item }) => ({ item, count: countOf(need.dueAtFeet ?? [], item) - bagGivenOf(need, item) })).filter(({ count }) => count > 0);
 }
 
-/** What of the need the taker has still to hand over: neither given nor left at the poster's feet. */
+/** What of the need the taker has still to hand over: neither given, left at the poster's feet nor maybe in its chest. */
 export function stillToGive(need: Need): ItemCount[] {
-  return need.items.map(({ item, count }) => ({ item, count: count - Math.max(givenOf(need, item), storedOf(need, item) + countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item, count }) => ({ item, count: count - countOf(need.unsure ?? [], item) - Math.max(givenOf(need, item), storedOf(need, item) + countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
+}
+
+/** The need with `count` more of `item` that may be in the poster's chest, never past the need's count. */
+export function withUnsure(need: Need, item: string, count: number): Need {
+  const unsure = need.unsure ?? [];
+  return { ...need, unsure: raiseCount(need, unsure, item, countOf(unsure, item) + count) };
 }
 
 /** What came and what is still missing, to follow the items asked for; empty while nothing came. */
