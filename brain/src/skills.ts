@@ -47,6 +47,7 @@ import type { LightZone } from "./skills/light-plan.ts";
 import { lightZone } from "./skills/light-zone.ts";
 import { moveThings } from "./skills/move-things.ts";
 import { claimFreeHouse } from "./village/claim-house.ts";
+import type { StorePlace } from "./village/warehouse.ts";
 import type { BreedAnimalsReceipt } from "#src/actions/breed-animals/contract.js";
 import { breed } from "./skills/breed.ts";
 import { pen } from "./skills/pen.ts";
@@ -203,6 +204,11 @@ export interface SkillContext {
    * followed the owner, flying, 4 blocks up and 20 away). Kept for the objective's life by the agent.
    */
   readonly levelSites?: Map<string, { readonly x: number; readonly y: number; readonly z: number }>;
+  /**
+   * Set on work for storing only: a drop that would bury what `store_items` keeps is refused once (`drop-items.ts`).
+   * `work` keeps that it was, for the objective's life; `first` is the character's default store place.
+   */
+  readonly burialRefusal?: { readonly work: { burialRefused?: boolean }; readonly first: StorePlace } | undefined;
   /** The tool classes whose tool broke and was not made again, kept for the objective's life by the agent: the next fetch makes the tool before it digs (N7). */
   readonly toolsLost?: Set<string>;
   /** Told what a done `use_on` step gave (only when it gave something): the agent keeps it as a note of that animal and item. */
@@ -338,7 +344,7 @@ export type SkillResult =
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
   /** `bill`: a refused build or improve gives its whole bill (and sign), which the step's record keeps; its work keeps the items' names until a build is done (`Work.billed`). `stageBill`: the bill of the stage a staged build was refused for (and its sign): the build starts once this is carried. */
-  /** `mend`: the step lacked words to send and says so (a claim under a vote without `say`): it is no failed step, as the mended one has the same key (`stepKey`). */
+  /** `mend`: the step is answered with what to send instead or again (a claim under a vote without `say`; a drop that would bury what is to be put away): it is no failed step, as the mended one may have the same key (`stepKey`). */
   | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly mend?: true; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[]; readonly hitsLanded?: number }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). `gaveUp`: what the step had already given up for good (`move_things`), kept in its record. `hitsLanded` 0: a `fight_player` stopped before any fight began. */
   | { readonly status: "stopped"; readonly gaveUp?: string; readonly light?: LightOutcome; readonly hitsLanded?: 0 };

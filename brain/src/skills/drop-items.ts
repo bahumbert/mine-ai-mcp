@@ -5,12 +5,12 @@ import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom, noFreeCellOf } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
-import { bestTool, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
+import { bestTool, burialRefusalText, CHEST_REACH,heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import { carriedOf, heldKinds, spareEntry } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack, KnownContainer } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { ActOutcome } from "../body.ts";
-import { usableWarehouse } from "../village/warehouse.ts";
+import { type StorePlace, usableWarehouse } from "../village/warehouse.ts";
 import { answered } from "./step-outcome.ts";
 
 /**
@@ -29,7 +29,8 @@ export async function makeRoom(context: SkillContext, inputs: ReadonlySet<string
     // A kind an open trade owes all of is never junk; a partly owed one is dropped down to its spare (spareEntry).
     const [kind] = junkStacks(before, new Set([...context.needed(before), ...(context.billed ?? []), ...inputs, ...heldKinds(context.owed?.() ?? [], before.inventory)]));
     if (kind === undefined) return false;
-    const dropped = await dropItems(context, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
+    // Room for a craft is no putting away: it is never refused.
+    const dropped = await dropItems({ ...context, burialRefusal: undefined }, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
     if (dropped.status !== "done") return false;
     if ((await context.runtime.status()).inventory.length < INVENTORY_SLOTS) return true;
   }
@@ -199,6 +200,39 @@ async function refusedDropHint(context: SkillContext, before: BotSnapshot, spare
 }
 
 /**
+ * The place `store_items` can take things now, the character's `first` before the other: a warehouse she may use (never one
+ * of a village she is no member of), or a home of her dimension whose store has room. Null with neither.
+ */
+async function storePlaceNow(context: SkillContext, before: BotSnapshot, first: StorePlace): Promise<StorePlace | null> {
+  for (const place of first === "home" ? (["home", "warehouse"] as const) : (["warehouse", "home"] as const)) {
+    const takes = place === "warehouse"
+      ? usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension) !== null
+      : (await storeHintAtHome(context, before))?.room === true;
+    if (takes) return place;
+  }
+  return null;
+}
+
+/**
+ * In work for storing, once: a drop that would bury what `store_items` can keep now is refused with that step (plan
+ * 2026-12-29-put-away-not-buried: told to put spare things away, two bots of two buried them and said they were tucked
+ * away). The same drop sent again buries: the choice stays the model's. `entries` are what the step still gives up, `deposit`
+ * what an own chest takes of them; only what would be buried is named. Null to go on.
+ */
+async function refuseBurialOnce(context: SkillContext, entries: readonly { item: string; count?: number }[], deposit: ChestDeposit | null, before: BotSnapshot): Promise<SkillResult | null> {
+  const refusal = context.burialRefusal;
+  if (refusal === undefined || refusal.work.burialRefused === true) return null;
+  const buried = entries.filter(({ item }) => (deposit === null || deposit.held.has(item)) && carriedOf(before.inventory, item) > 0);
+  if (buried.length === 0) return null;
+  const place = await storePlaceNow(context, before, refusal.first);
+  // A stop while the chests were read: nothing was told, so the refusal is still owed.
+  if (context.signal.aborted) return { status: "stopped" };
+  if (place === null) return null;
+  refusal.work.burialRefused = true;
+  return { status: "failed", mend: true, detail: burialRefusalText(buried.map((entry) => entry.item), place) };
+}
+
+/**
  * Buries the items in a pit; only a place with no pit within reach (water all around, bedrock) puts them on the ground,
  * and the action itself walks off from them. The step says what was really dropped, never what was asked (live 2026-10-10 run 7: 26
  * identical drops each "done" while the action dropped 0), and whether the inventory has room again.
@@ -227,6 +261,8 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   const hinted = new Set([...needed, ...(context.owed?.() ?? []).map((o) => o.item)]);
   if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${await refusedDropHint(context, before, hinted)}`}` };
   const deposit = await ownChestDeposit(context, entries, before);
+  const refused = await refuseBurialOnce(context, entries, deposit, before);
+  if (refused !== null) return refused;
   const stored = deposit === null ? null : await storeInChest(context, deposit, entries, before, why);
   if (stored === "stopped") return { status: "stopped" };
   if (stored === null) return bury(context, entries, kept, why);

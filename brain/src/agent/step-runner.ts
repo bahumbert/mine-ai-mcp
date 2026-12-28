@@ -42,7 +42,8 @@ import { helpNotice } from "../village/help-notice.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
 import type { VillageController } from "../village/controller.ts";
-import { usableWarehouse } from "../village/warehouse.ts";
+import type { Persona } from "../persona.ts";
+import { defaultStorePlace, usableWarehouse } from "../village/warehouse.ts";
 import { chestContext, helpContext, moveContext, wallContext } from "./village-context.ts";
 import { OrderStock, type ConsentFacts } from "./order-stock.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -93,6 +94,12 @@ interface StepRunnerHost {
   runSignal(): AbortSignal;
   neededWork(work: Work): Work;
   observe?(snapshot: BotSnapshot): void;
+}
+
+/** What a drop of work for storing is refused with (`SkillContext.burialRefusal`); undefined for any other purpose: the goal or chat tier's word, not what a step made of it. */
+function burialRefusalOf(work: Work, persona: Persona, hasHome: boolean): SkillContext["burialRefusal"] {
+  if (work.objective.purpose !== "storing") return undefined;
+  return { work, first: defaultStorePlace(persona, { hasHome, hasWarehouse: true }) };
 }
 
 /**
@@ -411,6 +418,7 @@ export class StepRunner {
       soil: this.host.soil,
       landSurvey: this.landSurvey,
       levelSites: work.levelSites,
+      burialRefusal: burialRefusalOf(work, persona, memory.home !== null),
       toolsLost: work.toolsLost,
       toldPlaces: work.toldPlaces,
       // The same set, kept with the explore keys; absent once a step of this objective failed (a refused fetch walks), or
