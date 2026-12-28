@@ -85,7 +85,7 @@ export interface ChestAsk {
   back?: boolean;
   /** What the owner answered after the deadline: nothing is lent by it. */
   late?: "yes" | "no";
-  /** The code's no for want of goods is this ask's answer, landed too late or still to land: the owner's silence is not scored. */
+  /** The owner had nothing it could lend (its call was told so, or was offered no yes): its silence is not scored. */
   noneToLend?: boolean;
 }
 

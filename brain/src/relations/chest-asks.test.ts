@@ -164,6 +164,9 @@ test("a code no that says none is known or free costs the asker nothing when it 
     { name: "a stranger's no, she looks first", held: 10, lookFirst: true, reply: barred, scored: true },
     { name: "the owner's own no, landed first", held: 10, member: true, reply: (h, shown) => h.chests.answer("Ayla", "no", shown.ask, h.runtime.snapshot), scored: true },
     { name: "a member that knows of none never answers", held: 0, member: true, scored: true },
+    // Offered no yes: its silence is for want of goods, as its no would be (review 2026-12-28).
+    { name: "a member with all of it owed or lent never answers, she looks first", held: 10, member: true, free: 0, lookFirst: true, scored: false },
+    { name: "a member with some of it free never answers", held: 10, member: true, free: 1, scored: true },
   ];
   for (const { name, score = 0, held, member = false, free, lookFirst, reply, scored } of rows) {
     const h = lendingTheo(score, held, { member, ...(free !== undefined && { free }) });
