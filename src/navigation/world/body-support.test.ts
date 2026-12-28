@@ -10,6 +10,7 @@ const AIR = { stateId: 0 };
 const WATER = { stateId: 2, collisionShapes: [], traits: { empty: true, liquid: "water", liquidSource: true } } as const;
 const LAVA = { stateId: 3, collisionShapes: [], traits: { empty: true, liquid: "lava", liquidSource: true } } as const;
 const SAND = { stateId: 4, traits: { falling: true } };
+const LADDER = { stateId: 5, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 0.1875 }], traits: { empty: false, climbable: true } };
 
 /** Two columns of air from y 40 to 64 with the block to break at 0,62,0; every other cell unloaded. */
 function shaft(extra: readonly (readonly [Cell, Parameters<MemoryWorld["load"]>[1]])[]): MemoryWorld {
@@ -37,6 +38,8 @@ test("a break hurts by its fall only when it takes the body's last support over 
     ["at an edge over a drop on both sides", true, edge, []],
     ["sand under the feet rests on the block", true, { x: 0.5, y: 64, z: 0.5 }, [[[0, 63, 0], SAND]]],
     ["sand on the block over ground", false, { x: 0.5, y: 64, z: 0.5 }, [[[0, 63, 0], SAND], [[0, 61, 0], SOLID]]],
+    ["a ladder under the feet carries the body", true, over, [[[0, 62, 0], LADDER]]],
+    ["a ladder the body hangs in carries it", true, { x: 0.5, y: 62.5, z: 0.5 }, [[[0, 62, 0], LADDER]]],
   ];
   for (const [name, expected, position, extra] of rows) {
     const world = shaft(extra);

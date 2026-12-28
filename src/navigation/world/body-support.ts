@@ -14,8 +14,9 @@ function restsOnlyOn(world: Pick<WorldView, "blockAt">, position: Position3, cel
   const columns = [...footprintColumns(position)];
   const top = Math.ceil(position.y) - 1;
   if (cell.y > top || !columns.some(({ x, z }) => x === cell.x && z === cell.z)) return false;
-  if (isPassable(world.blockAt(cell.x, cell.y, cell.z))) return false;
   const carries = (x: number, y: number, z: number) => isSafeSupport(world.blockAt(x, y, z));
+  // A ladder or vine is passed through, yet holds the body up.
+  if (isPassable(world.blockAt(cell.x, cell.y, cell.z)) && !carries(cell.x, cell.y, cell.z)) return false;
   for (let y = top; y > cell.y; y -= 1) if (columns.some(({ x, z }) => carries(x, y, z))) return false;
   return footprintStandsOnCell(position, cell, carries);
 }
