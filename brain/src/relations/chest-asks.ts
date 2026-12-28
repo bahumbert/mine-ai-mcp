@@ -10,7 +10,7 @@ import type { ItemCount } from "./types.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import { AskEnds } from "./ask-ends.ts";
-import { allowedOf, isPlayerOwner, leftToTake, lessThanAsked, opOf, saysNone,type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
+import { allowedOf, isPlayerOwner, leftToTake, lessThanAsked, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
 import { chestWorkLines, itemsText, neverRead, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
 import { ChestReports } from "./chest-reports.ts";
 import { leftLine } from "./left-line.ts";
@@ -133,6 +133,10 @@ export function lendOnly(decision: ChatDecision, speaker: string, log: (line: st
 /** What is left to take or to put on `loan`; nothing without one. */
 const leftOn = (loan: ChestLoan | undefined): readonly ItemCount[] => (loan === undefined ? [] : leftToTake(loan));
 
+/** What was already taken or put on `loan`, as the chat call is told of it; nothing when none was. */
+const movedOn = (loan: ChestLoan | undefined): { readonly moved?: readonly ItemCount[] } =>
+  loan === undefined || loan.taken.size === 0 ? {} : { moved: [...loan.taken].map(([item, count]) => ({ item, count })) };
+
 /** Goods as the chat call is told of them: `back` when they are the asker's own, put there on a yes. */
 const goods = (list: readonly ItemCount[], ask: ChestAsk | undefined) => ({ list, ...(ask?.back === true && { back: true as const }) });
 
@@ -215,7 +219,7 @@ export class ChestAsks {
     const [lent, room] = [leftOn(taking), leftOn(loanOf("put"))];
     if (ask === undefined && lent.length === 0 && room.length === 0) return {};
     return {
-      facts: { ...(ask !== undefined && { iAsked: { ...goods(ask.items, ask), ...(ask.op === "put" && { put: true as const }) } }), ...(lent.length > 0 && { lentToMe: goods(lent, taking?.ask) }), ...(room.length > 0 && { putToMe: { list: room } }) },
+      facts: { ...(ask !== undefined && { iAsked: { ...goods(ask.items, ask), ...(ask.op === "put" && { put: true as const }) } }), ...(lent.length > 0 && { lentToMe: { ...goods(lent, taking?.ask), ...movedOn(taking) } }), ...(room.length > 0 && { putToMe: { list: room, ...movedOn(loanOf("put")) } }) },
       ...(ask !== undefined && { ask }),
     };
   }

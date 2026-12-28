@@ -11,7 +11,7 @@ import type { BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { findPlayer, GO_TO_RANGE, navigateInput } from "../skills/positions.ts";
 import { houseClaims } from "../village/land.ts";
-import { asBack, grantKey, grantsLeft, lookAnswer, neededOf, stockOfPlaces, type HeldStock } from "./chest-stock.ts";
+import { asBack, grantKey, loanGrantsLeft, lookAnswer, neededOf, stockOfPlaces, type HeldStock } from "./chest-stock.ts";
 import { CHEST_FETCH_RANGE } from "./limits.ts";
 
 type Claim = ChestFacts["boxes"][number];
@@ -148,7 +148,7 @@ export async function closedLoan(context: SkillContext, loan: ChestLoan, items: 
   if (findPlayer(await context.runtime.status(), owner) === undefined) return gone(name);
   const op = opOf(loan.ask);
   if (loan.stopped) return CLOSED[op].stopped(name);
-  const grants = await grantsLeft(context.runtime, context.self ?? "", [owner], Date.now, op);
+  const grants = await loanGrantsLeft(context.runtime, context.self ?? "", new Map([[owner, loan]]), op);
   return items.some(({ item }) => (grants.get(grantKey(owner, item)) ?? 0) > 0) ? null : CLOSED[op].ended(name);
 }
 
@@ -283,7 +283,7 @@ export async function claimStock(context: SkillContext, loans: ReadonlyMap<strin
     const seen: Seen = { places: [], doubles: [], notes, looked: 0 };
     const cut = await borrow({ context, loan, short }, seen);
     if (cut !== null) return { rows, notes, cut };
-    rows.push(...asBack(loan, stockOfPlaces(owner, seen.places, items.map(({ item }) => item), near, (await grantsLeft(context.runtime, context.self ?? "", [owner])))));
+    rows.push(...asBack(loan, stockOfPlaces(owner, seen.places, items.map(({ item }) => item), near, (await loanGrantsLeft(context.runtime, context.self ?? "", new Map([[owner, loan]]))))));
   }
   return { rows, notes };
 }

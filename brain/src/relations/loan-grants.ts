@@ -31,16 +31,19 @@ export class LoanGrants {
     const { board, now, grantMinutes, log } = this.deps;
     const at = now();
     const left = loan.lentAt + grantMinutes * 60_000 - at;
-    if (left <= 0 || (!loan.stopped && leftToTake(loan).length === 0)) return board.endLoan(loan);
+    const spent = !loan.stopped && leftToTake(loan).length === 0;
+    // The rows of a leave its lender moved may still allow more than it holds: they are revoked before it goes.
+    if (left <= 0 || (spent && loan.changes === 0)) return board.endLoan(loan);
+    const over = loan.stopped || spent;
     const { ask: { owner }, changes } = loan;
     const revision = revisionOf(loan);
-    if (!loan.stopped && this.written.get(loan) === revision) return;
+    if (!over && this.written.get(loan) === revision) return;
     const retry = this.retryAt.get(loan);
     if (retry?.revision === revision && at < retry.at) return;
     // The grant ends with the loan, so one written late gets only what is left of it (whole minutes, as the tool takes).
     const kind = opOf(loan.ask);
     const items = leftToTake(loan);
-    const access: LoanAccess = loan.stopped ? { operation: "revoke", kind, owner } : { operation: "grant", ...(kind === "put" && { kind }), owner, items, minutes: Math.ceil(left / 60_000) };
+    const access: LoanAccess = over ? { operation: "revoke", kind, owner } :{ operation: "grant", ...(kind === "put" && { kind }), owner, items, minutes: Math.ceil(left / 60_000) };
     const again = this.written.has(loan);
     if (!(await this.send(access, loan, at))) return;
     if (access.operation === "revoke") return board.endLoan(loan);

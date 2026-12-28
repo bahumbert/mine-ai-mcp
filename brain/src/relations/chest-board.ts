@@ -99,7 +99,7 @@ export interface ChestLoan {
   stopped: boolean;
   /** What is lent, per item: what was asked, or less ({@link ChestAnswer}); a player's later word moves it ({@link ChestBoard.allow}). */
   items: readonly ItemCount[];
-  /** How many times {@link ChestBoard.allow} moved `items`: the asker writes the grant again when it moves. */
+  /** Moves when {@link ChestBoard.allow} changes `items`, and at each take after that: the asker writes the grant again. */
   changes: number;
   /** What the asker's takes gave of it (to a put: what its deposits put in), per item. */
   readonly taken: Map<string, number>;
@@ -365,6 +365,8 @@ export class ChestBoard {
   took(loan: ChestLoan, gave: readonly ItemCount[], from?: { readonly position: Position; readonly at: string }): void {
     const first = loan.taken.size === 0;
     for (const { item, count } of gave) if (count > 0) loan.taken.set(item, (loan.taken.get(item) ?? 0) + count);
+    // A grant written for a moved leave while this take ran did not count it: it is written again.
+    if (loan.changes > 0) loan.changes += 1;
     if (from !== undefined && opOf(loan.ask) === "take") this.left.took(loan.ask, from.position, gave);
     const booked = opOf(loan.ask) === "take" && loan.ask.player !== true;
     if (from !== undefined && booked) this.noteTaking(loan.ask, gave, from);

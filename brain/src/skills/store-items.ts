@@ -4,7 +4,7 @@ import { insideHome } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
-import { grantKey, grantsLeft, loansIn, transfersOf } from "../gathering/chest-stock.ts";
+import { grantKey, loanGrantsLeft, loansIn, transfersOf } from "../gathering/chest-stock.ts";
 import { claimChests, closedLoan } from "../gathering/claim-chests.ts";
 import { recordLoanUse } from "../gathering/lent-takes.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
@@ -329,7 +329,7 @@ async function putInLent(context: SkillContext, step: Extract<Step, { skill: "st
   const { chestBoard: board, self } = context;
   const loans = board === undefined || self === undefined ? undefined : loansIn(board, self, before.dimension, "put");
   if (self === undefined || loans === undefined || loans.size === 0) return null;
-  const grants = await grantsLeft(context.runtime, self, [...loans.keys()], Date.now, "put");
+  const grants = await loanGrantsLeft(context.runtime, self, loans, "put");
   const { target } = itemsToStore(step.items, before.inventory);
   const free = itemsToStore(sparedEntries(context.owed?.() ?? [], step.items, before.inventory).entries, before.inventory).target;
   const lent: LentPuts = { ledger: await ledgerOf(context, target, retry), into: [], refused: [], stops: 0 };
@@ -378,7 +378,9 @@ async function putIntoChests(context: SkillContext, lent: LentPuts, loan: ChestL
   const spare = (): ItemCount[] => [...remainingOf(ledger)]
     .map(([item, left]) => ({ item, count: Math.min(left, (free.get(item) ?? 0) - (ledger.moved.get(item) ?? 0)) }))
     .filter(({ count }) => count > 0);
-  const wanted = (): ItemCount[] => loan.stopped ? [] : spare().map(({ item, count }) => ({ item, count: Math.min(count, allows.get(item) ?? 0) })).filter(({ count }) => count > 0);
+  // What the leave holds is read at each chest: its lender may lower it during the step.
+  const held = (item: string): number => leftToTake(loan).find((entry) => entry.item === item)?.count ?? 0;
+  const wanted = (): ItemCount[] => loan.stopped ? [] : spare().map(({ item, count }) => ({ item, count: Math.min(count, allows.get(item) ?? 0, held(item)) })).filter(({ count }) => count > 0);
   const leave: Leave = { loan, allows, wanted, from };
   if (loan.ask.player !== true) return putAtPlaces(context, lent, leave, loan.ask.answer?.lend === "yes" ? loan.ask.answer.places : [], why);
   // Nothing carried that the leave names: no walk to their claim.

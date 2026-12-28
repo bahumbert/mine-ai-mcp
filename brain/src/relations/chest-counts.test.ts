@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { answerInstructions } from "../village/prompts.ts";
 import { claimWorld, granted, IN_HOUSE, ON_PLOT, type ClaimWorld } from "../skills/claim-chest-fixtures.test.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { runStep } from "../skills.ts";
@@ -36,7 +38,7 @@ test("a player's counts are read per kind, a bare count where one kind is shown,
 });
 
 test("a count that is no whole number from 0, or names no kind shown, gives no leave and says why", () => {
-  for (const lent of [{ bread: "a few" }, { bread: 2.5 }, { bread: -1 }, { bread: null }, { bread: true }, { cake: 2 }, [2], 2.5, -1]) {
+  for (const lent of [{ bread: "a few" }, { bread: 2.5 }, { bread: -1 }, { bread: null }, { bread: true }, { cake: 2 }, [2], 2.5, -1, "2 bread", "-1"]) {
     assert.deepEqual(chestReplyFields(mine(), { lent }), {}, JSON.stringify(lent));
     assert.match(unreadableLeave(mine(), { lent }) ?? "", /^"lent" gives no whole number of bread .*"Theo"/u, JSON.stringify(lent));
   }
@@ -91,12 +93,27 @@ function asker(items: ItemCount[] = bread(5), op: ChestOp = "take") {
   const world = claimWorld([{ at: IN_HOUSE, holds: { bread: 6 } }, { at: ON_PLOT, holds: { bread: 6 } }]);
   const board = new ChestBoard({ requestAnswerMinutes: 2 });
   board.join("Tester");
-  board.post({ owner: "Theo", asker: "Tester", ...(op === "put" && { op }), player: true, items, say: "May I?", postedAt: monotonicNow(), dimension: "minecraft:overworld" });
-  const time = { at: monotonicNow() };
-  const chests = new ChestAsks({ self: "Tester", board, runtime: world.runtime, grantMinutes: 10, now: () => time.at, isOnline: () => true, score: async () => {}, log: () => {} });
-  const loan = (of: ChestOp = op) => board.loan("Theo", "Tester", time.at, 600_000, of);
+  const clock = createFakeClock({ mode: "manual" });
+  board.post({ owner: "Theo", asker: "Tester", ...(op === "put" && { op }), player: true, items, say: "May I?", postedAt: clock.now(), dimension: "minecraft:overworld" });
+  const chests = new ChestAsks({ self: "Tester", board, runtime: world.runtime, grantMinutes: 10, now: clock.now, isOnline: () => true, score: async () => {}, log: () => {} });
+  const loan = (of: ChestOp = op) => board.loan("Theo", "Tester", clock.now(), 600_000, of);
   const answer = (counts?: ItemCount[]) => chests.playerAnswered("Theo", "yes", board.ask("Theo", "Tester"), counts);
-  return { world, board, chests, time, loan, answer, say: (counts: ItemCount[]) => chests.playerAnswered("Theo", "yes", undefined, counts) };
+  return { world, board, chests, clock, loan, answer, say: (counts: ItemCount[]) => chests.playerAnswered("Theo", "yes", undefined, counts) };
+}
+
+/** Says `counts` to `h` and writes them as the first withdraw of the next get_items has been done: a line mid-step. */
+function saidDuringATake(h: ReturnType<typeof asker>, counts: ItemCount[]): void {
+  const { runtime } = h.world;
+  const submit = runtime.submit.bind(runtime);
+  let said = false;
+  runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    if (said || input.operation !== "withdraw") return state;
+    said = true;
+    h.say(counts);
+    await settled(h);
+    return state;
+  };
 }
 
 /** Writes what the board holds, and gives the fake's grant rows what was written; returns the writes and revokes so far. */
@@ -201,8 +218,68 @@ test("a raised leave whose write throws is sent again, though the grant rows sti
   h.say(bread(3));
   h.world.runtime.chestAccessFails.push("the runtime is down");
   await h.chests.settle();
-  h.time.at += 5_000;
+  await h.clock.advance(5_000);
   assert.deepEqual(await settled(h), [bread(3)]);
+});
+
+test("a lowered leave bounds the take though its grant is not written yet", async () => {
+  const h = asker();
+  h.answer();
+  await settled(h);
+  h.say(bread(2));
+  h.world.runtime.chestAccessFails.push("the runtime is down");
+  await h.chests.settle();
+  await get(h.world, h.board, 5);
+  assert.deepEqual(withdrawn(h.world), [2]);
+});
+
+test("a count said during a take is in all too: the grant is written again once the take is counted", async () => {
+  const h = asker();
+  h.answer();
+  await settled(h);
+  saidDuringATake(h, bread(3));
+  await get(h.world, h.board, 2);
+  assert.deepEqual(await settled(h), [bread(1)]);
+  await get(h.world, h.board, 8);
+  assert.deepEqual(withdrawn(h.world), [2, 1]);
+});
+
+test("a leave lowered under what a running take gets is revoked once that take is counted", async () => {
+  const h = asker();
+  h.answer();
+  await settled(h);
+  saidDuringATake(h, bread(1));
+  await get(h.world, h.board, 2);
+  assert.deepEqual(await settled(h), ["revoke"]);
+  assert.deepEqual(h.board.loansTo("Tester"), []);
+  await get(h.world, h.board, 8);
+  assert.deepEqual(withdrawn(h.world), [2]);
+});
+
+test("the line says what was already moved, so a new count is read in all", () => {
+  const moved = chestLines("Theo", { lentToMe: { list: bread(3), moved: bread(2) } });
+  assert.match(moved, /\{"bread": n\} when it sets a new total \(2 bread already moved count in it\)/u);
+  assert.doesNotMatch(chestLines("Theo", { lentToMe: { list: bread(3) } }), /already/u);
+});
+
+test("the call of a leave partly taken is told what was taken", async () => {
+  const h = asker();
+  h.answer();
+  h.board.took(h.loan()!, bread(2));
+  const shown = await h.chests.shown("Theo", h.world.runtime.snapshot);
+  assert.deepEqual(shown.facts?.lentToMe, { list: bread(3), moved: bread(2) });
+});
+
+test("a turned-down speaker's unreadable lend asks for no count, their own goods back excepted; a player's words are read all the same", () => {
+  const refused = (chest: ChatInput["chest"]) => ({ ...heard(chest), relations: { block: "", tradeOn: false, refuses: true as const } });
+  assert.equal(unreadableLeave(refused({ asked: { list: bread(5), held: bread(10) } }), { lend: { bread: "some" } }), null);
+  assert.notEqual(unreadableLeave(refused({ asked: { list: bread(5), held: [], back: true } }), { lend: { bread: "some" } }), null);
+  assert.notEqual(unreadableLeave(refused({ iAsked: { list: bread(5) } }), { lent: { bread: "some" } }), null);
+});
+
+test("the answer fields' bullet names numbers for lend only with a chest ask", () => {
+  assert.match(answerInstructions(["lend"]), /"lend" "yes", "no", "stop" or numbers/u);
+  assert.match(answerInstructions(["help"]), /"lend" "yes", "no" or "stop";/u);
 });
 
 test("an ask to put is cut and changed the same way", async () => {

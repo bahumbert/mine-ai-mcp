@@ -46,7 +46,8 @@ export function openingVillageInstructions(): string {
 export function answerInstructions(asked: readonly string[] = []): string {
   // "lent" (a player's words on this bot's own chest ask) is named only for the call that asks it: every other prompt stays as it was.
   const [field, words] = asked.includes("lent") ? [`, "lent"`, `, "lent" what their message says to yours: "yes", "no", "stop" or numbers`] : ["", ""];
-  return `- "help", "vote", "lend"${field} (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" "yes", "no" or "stop"${words}; null gives no answer.`;
+  const lend = asked.includes("lend") ? `"yes", "no", "stop" or numbers` : `"yes", "no" or "stop"`;
+  return `- "help", "vote", "lend"${field} (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" ${lend}${words}; null gives no answer.`;
 }
 
 /** A bot's land as the facts line shows it: its home (none, a temporary house or a real one), farms and pens. */

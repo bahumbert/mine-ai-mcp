@@ -15,6 +15,7 @@ import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { controlledModel, FakeRuntime, ScriptedModel, scriptedMind, testPersona, tick, untrustingPersona } from "./testing.ts";
 import { answerInstructions } from "./village/prompts.ts";
+import { answersAsked } from "./chat-reply.ts";
 import { hitSituation } from "./prompt-fixtures-hit.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
@@ -3063,7 +3064,7 @@ for (const [shown, question, keys] of [
     await mind.chat({ ...bare, chest: { lentOpen: { list: [{ item: "bread", count: 3 }] } } }, signal);
     const [asked = "", plain = "", emptyChest = "", openGrant = ""] = chat.requests.map((request) => request[0]?.content ?? "");
     assert.ok(asked.includes(`${keys} "say": "...",`), "the example lists the asked field before \"say\"");
-    assert.equal(asked.replace(`${answerInstructions()}\n`, "").replace(keys, ""), plain, "the system prompt gains that line and those keys, nothing else");
+    assert.equal(asked.replace(`${answerInstructions(answersAsked({ ...bare, ...question }))}\n`, "").replace(keys, ""), plain, "the system prompt gains that line and those keys, nothing else");
     assert.equal(emptyChest, plain, "a chest block with neither an ask nor a grant shows no question");
     assert.equal(openGrant, plain, "an open grant asks nothing: its \"stop\" is offered by the user line alone, as before");
   });

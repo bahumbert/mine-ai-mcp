@@ -54,7 +54,10 @@ function playerLines(name: string, chest: ChatInput["chest"]): readonly string[]
     ...(putToMe === undefined ? [] : [`lets you put ${sideText(putToMe.list)} ${lentToMe === undefined ? "in their chests" : "there"}`]),
   ];
   const shape = countsShape([...(lentToMe?.list ?? []), ...(putToMe?.list ?? [])]);
-  const open = leaves.length === 0 ? "" : `${name} ${leaves.join(" and ")}. "lent": "stop" when their message takes that back, ${shape} when it sets a new total; else leave "lent" out.`;
+  // A new total is in all, what already moved included, while the list shown is what is left: the line says so.
+  const moved = [...(lentToMe?.moved ?? []), ...(putToMe?.moved ?? [])];
+  const counted = moved.length === 0 ? "" : ` (${sideText(moved)} already moved count in it)`;
+  const open = leaves.length === 0 ? "" : `${name} ${leaves.join(" and ")}. "lent": "stop" when their message takes that back, ${shape} when it sets a new total${counted}; else leave "lent" out.`;
   return [asked, open];
 }
 
@@ -103,7 +106,8 @@ function wholeCount(value: unknown): number | undefined {
  */
 function countsGiven(value: unknown, kinds: readonly string[], bare: readonly string[]): readonly ItemCount[] | "unreadable" | null {
   const alone = wholeCount(value);
-  if (typeof value === "number" || alone !== undefined) return alone !== undefined && bare.length === 1 ? [{ item: bare[0]!, count: alone }] : "unreadable";
+  // A string with a digit in it ("2 bread") gives a count too, one that cannot be read.
+  if (typeof value === "number" || (typeof value === "string" && /\d/u.test(value))) return alone !== undefined && bare.length === 1 ? [{ item: bare[0]!, count: alone }] : "unreadable";
   if (typeof value !== "object" || value === null || Object.keys(value).length === 0) return null;
   const named = Object.entries(value).flatMap(([name, given]) => {
     const item = name.trim().toLowerCase().replace(/^minecraft:/u, "");
@@ -156,10 +160,14 @@ export function chestReplyFields(input: Pick<ChatInput, "chest">, reply: { reado
   };
 }
 
-/** What a reply whose "lend" or "lent" count cannot be read goes back with: the facts, and to ask in words. Null when none. */
-export function unreadableLeave(input: Pick<ChatInput, "chest" | "message">, reply: { readonly lend?: unknown; readonly lent?: unknown }): string | null {
+/**
+ * What a reply whose "lend" or "lent" count cannot be read goes back with: the facts, and to ask in words. Null when none,
+ * and for a "lend" where no yes is offered: nothing free, or the roll turned the speaker down (their own goods excepted).
+ */
+export function unreadableLeave(input: Pick<ChatInput, "chest" | "message" | "relations">, reply: { readonly lend?: unknown; readonly lent?: unknown }): string | null {
   const sides = answerable(input);
-  for (const field of nothingFree(input) ? (["lent"] as const) : (["lend", "lent"] as const)) {
+  const noLend = nothingFree(input) || (input.relations?.refuses === true && input.chest?.asked?.back !== true);
+  for (const field of noLend ? (["lent"] as const) : (["lend", "lent"] as const)) {
     const read = readLeave(reply[field], sides[field]);
     if (read === undefined || !("unreadable" in read)) continue;
     const shape = countsShape(read.unreadable.map((item) => ({ item, count: 0 })));
