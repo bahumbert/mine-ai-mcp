@@ -113,11 +113,12 @@ type OpenRecord = { readonly column: Column; readonly keys: readonly string[]; r
 /** What the wall keeps between passes: the reads per column and per inner run, and the last attempt of each unit. */
 export type WallMemo = {
   readonly columns: Map<string, ColumnKept>;
-  readonly runs: Map<string, { readonly barriers: Column[] }>;
+  /** By run id; `columns`: the run as it was read ({@link runColumnsOf}). */
+  readonly runs: Map<string, { readonly columns: string; readonly barriers: Column[] }>;
   readonly opens: Map<string, OpenRecord>;
   /** The noted cells of the inner columns (spec D9). */
   readonly old: OldKept;
-  /** The pass number of the last attempt at each column or run id (0 or absent: never tried). */
+  /** The pass number of the last attempt at each column or run ({@link runColumnsOf}; 0 or absent: never tried). */
   readonly tried: Map<string, number>;
   seq: number;
   /** The monotonic time of the last pass; absent after {@link markWallStale}. */
@@ -200,9 +201,18 @@ function runIdOf(run: readonly Column[]): string {
   return `inner ${columnKey(run[0]!)}`;
 }
 
+/** All the columns of a run: a run that grew or shrank under its id is another run to the reads. */
+const runColumnsOf = (run: readonly Column[]): string => run.map(columnKey).join(" ");
+
+/** What was kept of the run as it is now; undefined when it was never read in this shape. */
+function keptRunOf(memo: WallMemo, run: readonly Column[]): { readonly barriers: Column[] } | undefined {
+  const kept = memo.runs.get(runIdOf(run));
+  return kept?.columns === runColumnsOf(run) ? kept : undefined;
+}
+
 /** The barrier columns of the wall's inner runs as they are now: a run that is no longer there counts for nothing. */
 function barrierKeys(site: WallSite, memo: WallMemo): Set<string> {
-  return new Set(innerRuns(site.land, site.line).flatMap((run) => (memo.runs.get(runIdOf(run))?.barriers ?? []).map(columnKey)));
+  return new Set(innerRuns(site.land, site.line).flatMap((run) => (keptRunOf(memo, run)?.barriers ?? []).map(columnKey)));
 }
 
 function standingColumns(site: WallSite, memo: WallMemo): Column[] {
@@ -211,7 +221,7 @@ function standingColumns(site: WallSite, memo: WallMemo): Column[] {
 
 /** Every line column and inner run has been read: the gates are final. */
 function isComplete(site: WallSite, memo: WallMemo, runs: readonly Column[][]): boolean {
-  return site.line.every((column) => memo.columns.has(columnKey(column))) && runs.every((run) => memo.runs.has(runIdOf(run)));
+  return site.line.every((column) => memo.columns.has(columnKey(column))) && runs.every((run) => keptRunOf(memo, run) !== undefined);
 }
 
 /** The gate input of the land as the reads kept it: the openable columns are those whose noted cells are still the read's. */
@@ -301,7 +311,7 @@ function unitsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][], comp
 }
 
 function triedOf(unit: Unit, memo: WallMemo): number {
-  if (unit.kind === "run") return memo.tried.get(unit.id) ?? 0;
+  if (unit.kind === "run") return memo.tried.get(runColumnsOf(unit.columns)) ?? 0;
   return Math.min(...unit.columns.map((column) => memo.tried.get(columnKey(column)) ?? 0));
 }
 
@@ -315,7 +325,7 @@ function rankOf(unit: Unit, memo: WallMemo, at: Position): [number, number, numb
 /** Reads one unit into the memo; false when the call failed or a part of it is not loaded. */
 async function readUnit(source: WallSource, site: WallSite, memo: WallMemo, unit: Unit, lightForms: ReadonlySet<string>, edges: ReadonlySet<string>): Promise<boolean> {
   const box = boxOfUnit(site, unit.columns);
-  const keys = unit.kind === "run" ? [unit.id] : unit.columns.map(columnKey);
+  const keys = unit.kind === "run" ? [runColumnsOf(unit.columns)] : unit.columns.map(columnKey);
   for (const key of keys) memo.tried.set(key, memo.seq);
   const read = await source.blocksIn(box.min, box.max).catch(() => undefined);
   if (read === undefined) return false;
@@ -327,7 +337,7 @@ async function readUnit(source: WallSource, site: WallSite, memo: WallMemo, unit
 function keepRun(read: BlockArea, site: WallSite, unit: Unit, memo: WallMemo, edges: ReadonlySet<string>): boolean {
   const run = surveyInner(read, unit.columns, edges);
   if (!run.unread) {
-    memo.runs.set(unit.id, { barriers: run.barriers });
+    memo.runs.set(unit.id, { columns: runColumnsOf(unit.columns), barriers: run.barriers });
     for (const column of unit.columns) {
       recordOpens(read, site, memo, column);
       keepNotedCells(read, memo.old, column, cellsAt(site, column));
@@ -374,7 +384,7 @@ export async function readWall(context: WallContext, memo: WallMemo, now: number
 
 /** A column or an inner run of the unit has no read kept. */
 function isUnread(unit: Unit, memo: WallMemo): boolean {
-  return unit.kind === "run" ? !memo.runs.has(unit.id) : unit.columns.some((column) => !memo.columns.has(columnKey(column)));
+  return unit.kind === "run" ? keptRunOf(memo, unit.columns) === undefined : unit.columns.some((column) => !memo.columns.has(columnKey(column)));
 }
 
 /**
@@ -497,7 +507,7 @@ function factsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][]): Wal
   const stretchRuns = stretches(site.land, site.line, gates).map((stretch) => runOfStretch(stretch, memo));
   const gateRuns = gates.map((gate): WallRun => ({ id: gate.id, from: { x: gate.x, z: gate.z }, to: { x: gate.x, z: gate.z }, state: gate.standing ? "standing" : "to_build", fill: gate.standing ? 0 : 1, partlyStanding: false }));
   const oldRuns = runs.flatMap((run): WallRun[] => {
-    const kept = memo.runs.get(runIdOf(run));
+    const kept = keptRunOf(memo, run);
     if (kept === undefined || kept.barriers.length === 0) return [];
     const first = kept.barriers[0]!;
     const last = kept.barriers[kept.barriers.length - 1]!;
