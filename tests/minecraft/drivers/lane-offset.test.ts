@@ -98,6 +98,7 @@ const OWN_TEST = new Set([
   "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts", "poured-column-witness.ts",
   "stance-survives-death.ts", "prefer-ranged.ts", "cave-collection.ts", "idle-shallow-water.ts",
   "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
+  "held-drop.ts", // reads the body with the server's data get before and after its held walk; the stand-in answers no data get, so the census cannot run it. Its proof is the scene perch-held-drop-asked.yaml (plan 2026-12-27-fix-stuck-bots Task 4).
   "buried-in-gravel.ts", // buried-in-gravel.test.ts checks the framed head, walk and walk-back cells in a lane.
   "buried-in-gravel-lava.ts", // buried-in-gravel-lava.test.ts checks the framed head cell in a lane; the stand-in places no column.
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
