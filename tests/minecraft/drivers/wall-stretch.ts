@@ -1,8 +1,10 @@
-// Builds a village wall the way the `wall` step does (collaboration S5, Task 17): the stretches of a land's wall line, each
-// surveyed from the world with the brain's own rule, sent to build_structure, then read closed. With `route`, the gate of a
+// Builds a village wall from the brain's own line and survey (collaboration S5, Task 17): the stretches of a land's wall line,
+// each surveyed from the world, sent to build_structure as `village_wall`, then read closed. With `route`, the gate of a
 // closed ring is walked through in and out, must read shut after, and a cell inside is built from the far side with the ring kept.
-// With `redo`, a walled square gets a plot beside it with its own line and gate, the square's old side is dug, and the walks
-// across the old side and through the new gate are checked (plan 2026-12-23-collab-s5-walls Task 21).
+// With `redo`, a walled square gets a plot beside it with its own line and gate, a run of the square's old side is dug, and the
+// walks across the old side and through the new gate are checked (plan 2026-12-23-collab-s5-walls Task 21).
+// Not covered, the `wall` step itself (`brain/src/skills/wall-build.ts`) is not run: its gates' facing, its walk to a part, its
+// `pick_up_items`, its closing check, claims and houses in the survey (both empty here) and a take-down from the noted cells.
 import type { ClientCompletion } from "mine-labs/client";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -234,7 +236,7 @@ async function redoScene(context: ScenarioContext, redo: Redo): Promise<ClientCo
   if (out !== null) return { status: "failed", detail: `past the new gate: ${out}` };
   const back = await reach(context, redo.newInside, "the new plot from outside", (at) => at.x < gate.x, false);
   if (back !== null) return { status: "failed", detail: `through the new gate: ${back}` };
-  // The old side's noted cells: the run's cells, air skipped. The count and the old gate are checked before the dig.
+  // The old side's cells: the run's computed cells, air skipped. The count and the old gate are checked before the dig.
   const cut = runCells(redo.takeDown.from, redo.takeDown.to, redo.takeDown.height);
   const oldSide = cut.filter((cell) => blockName(context.bot, cell) !== "air");
   if (oldSide.length !== redo.takeDownCells) return { status: "failed", detail: `the old side holds ${oldSide.length} cells to dig, expected ${redo.takeDownCells}` };

@@ -7,7 +7,7 @@ description: >-
   nearest site clear of the claim, as the brain's site rule picks it (plan 2026-11-25-sign-claims T8).
 
 # Tom's house (floor -61, roof -57) and the actor's house at the clear site behind it (door 0 -60 81: the brain's own
-# rule keeps it 60 free blocks from Tom's zone, so it is about 80 blocks on; computed, confirm by the run) stand on the flat
+# rule keeps it 60 free blocks from Tom's zone, so it is about 80 blocks on) stand on the flat
 # floor's grass layer: the reset clears both and lays the grass again. The actor starts 39 blocks from the sign, inside the
 # watch's 64-block scan, so the sign is read at the start (the walk that brings a sign into a scan is the unit test's).
 reset:
