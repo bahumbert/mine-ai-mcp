@@ -13,9 +13,9 @@ import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 
 /** What the needs read of a bot on the board, and tell it (`board.ts` `VillagePeer` has these beside the others). */
 export interface NeedPeer extends AgeReader {
-  /** A need was whispered to this bot: its chat from the poster is now part of the village. */
+  /** A member whose whisper was not refused is asked to take the need: told by each whisper, never after a take; no rule reads it (a listener reads `needFor`). */
   expect?(need: Need): void;
-  /** A need this bot posted or takes has ended, told once. */
+  /** A need this bot posted or takes has ended, told once (not to a bot that is leaving the board). */
   needEnded?(need: Need, why: NeedEnd): void;
   /** A journal line of a need this bot posted: its own journal writes it. */
   needJournal?(event: NeedJournalEvent): void;

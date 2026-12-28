@@ -1,6 +1,6 @@
 // A need on the village board (collaboration S2b, spec D4): a member asks the village for items of an activity it
 // dislikes, a member that likes it takes the need, and the need ends by its bounds. This module holds the record and its
-// pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
+// pure rules (the clocks, the progress, the coverage); `need-board.ts` keeps the needs and tells the members.
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { Activity } from "../activities.ts";
 import { sameDimension } from "../bot-data-sql.ts";
