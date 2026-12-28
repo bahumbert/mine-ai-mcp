@@ -12,7 +12,7 @@ import { VillageBoard } from "./board.ts";
 import type { LandCard, WarehouseTold } from "./card.ts";
 import { AS_WAREHOUSE, builder, holdsHome, laterHome, noted,pair, recalledAfter, THEO_DOOR, village, warehousePlotsOf } from "./build-as-fixtures.test.ts";
 import { houseClaims } from "./land.ts";
-import type { WarehouseNote } from "./places-note.ts";
+import type { EndedWarehouse, WarehouseNote } from "./places-note.ts";
 import { VillageRows } from "./rows.ts";
 import { AYLA_DOOR, cardOf, claimAt, DIM, plotRow, type Villager, type World } from "./village-fixtures.test.ts";
 import { usableWarehouse } from "./warehouse.ts";
@@ -93,17 +93,51 @@ test("an end is passed on beside the next warehouse, and only its builder's word
   ayla.controller.warehouse.reserved(toldOf("Ayla", AYLAS, { ready: false }), DIM);
   await status(mo);
   assert.equal(noted(mo)?.builder, "Ayla", "the end of the first one says nothing of the one built there since");
-  assert.deepEqual(mo.memory.villageWarehouseEnded, [end, theos]);
-  assert.deepEqual(ayla.memory.villageWarehouseEnded, [end, theos]);
+  assert.deepEqual(mo.memory.villageWarehouseEnded, [theos], "the other builder's end stays");
+  assert.deepEqual(ayla.memory.villageWarehouseEnded, [theos]);
 });
 
 // A member's word of an end is as good as the builder's: it names the one that ended (look at the warehouse, finding 2).
-test("a member's end of the one noted is taken, its builder not in the game", async () => {
-  const { board, memory, read } = reader([HERE], { ...toldOf("Ann", HERE, { begun: 1 }), source: "told", dimension: DIM });
-  board.join("Bo", {});
-  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann", begun: 1 }] }));
-  await read("Bo");
-  assert.equal(memory.villagePlaces, null);
+for (const { of, notedBegun, dropped } of [{ of: "the one noted", notedBegun: 2, dropped: true }, { of: "one begun after the one noted", notedBegun: 1, dropped: true }, { of: "one begun before the one noted", notedBegun: 3, dropped: false }]) {
+  test(`a member's end of ${of}, its builder not in the game: the note is ${dropped ? "dropped" : "kept"}`, async () => {
+    const { board, memory, read } = reader([HERE], { ...toldOf("Ann", HERE, { begun: notedBegun }), source: "told", dimension: DIM });
+    board.join("Bo", {});
+    board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann", begun: 2 }] }));
+    await read("Bo");
+    assert.equal(memory.villagePlaces?.builder, dropped ? undefined : "Ann");
+  });
+}
+
+for (const { said, begun, ready } of [{ said: "of the one noted", begun: 1, ready: true }, { said: "with no time it was begun", begun: undefined, ready: false }]) {
+  test(`a member's "ready" ${said} ${ready ? "makes" : "does not make"} a told unfinished warehouse ready`, async () => {
+    const { board, memory, read } = reader([HERE], { ...toldOf("Ann", HERE, { ready: false, begun: 1 }), source: "told", dimension: DIM });
+    board.join("Bo", {});
+    board.tell("Bo", "Dirk", cardOf("Bo", { warehouse: toldOf("Ann", HERE, begun === undefined ? {} : { begun }) }));
+    await read("Bo");
+    assert.equal(memory.villagePlaces?.ready, ready);
+  });
+}
+
+// Whatever `begun` its note came to hold, the builder has released what stands there now.
+test("a builder's release covers its warehouse there whatever begun its note holds", async () => {
+  const { ayla, theo } = await threeWithAylas();
+  ayla.memory.villagePlaces = { ...noted(ayla)!, begun: 1 };
+  ayla.controller.warehouse.released(AYLAS);
+  await status(theo);
+  assert.equal(noted(theo), null);
+});
+
+test("the old end of the first one does not hide the row of the one built anew on its door", async () => {
+  const { board, memory, read } = reader([HERE]);
+  memory.villageWarehouseEnded = [{ ended: HERE, builder: "Tom", begun: 1 }];
+  board.join("Tom", {});
+  board.tell("Tom", "Dirk", cardOf("Tom", { warehouse: toldOf("Tom", HERE, { begun: 5 }) }));
+  await read("Tom");
+  assert.deepEqual(memory.villageWarehouseEnded, [], "it stands there: no end at that door is passed on");
+  memory.villagePlaces = null; // another's older one took the note and ended since
+  board.leave("Tom");
+  await read(); // only the row is left to read
+  assert.equal((memory.villagePlaces as WarehouseNote | null)?.builder, "Tom");
 });
 
 test("a builder's own word clears the end at its door though an older warehouse holds it back", async () => {
@@ -163,7 +197,7 @@ function reader(doors: readonly { x: number; y: number; z: number }[], villagePl
   const areas = landBeside(...doors);
   runtime.areas.push(...areas);
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
-  const memory = { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: [], villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => undefined };
+  const memory = { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: [] as readonly EndedWarehouse[], villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => undefined };
   /** The other bots listed in the game, whether on the board or not. */
   const others: string[] = [];
   const rows = new VillageRows({ self: "Dirk", board, runtime, memory, otherAgents: () => others, journal: () => undefined, log: () => undefined });
@@ -319,6 +353,8 @@ test("a bot that holds its own standing warehouse notes it again, ready and told
   ayla.controller.warehouse.released(older);
   await status(theo);
   assert.deepEqual([noted(theo)?.builder, noted(theo)?.door, noted(theo)?.ready, noted(theo)?.source], ["Theo", own.door, true, "built"]);
+  // Named from now: an end told before this, of one it had there earlier, says nothing of it.
+  assert.equal(noted(theo)?.begun, world.wall);
   assert.equal(noted(theo)?.facing, own.facing);
   assert.equal(noted(theo)?.template, own.template);
   await status(ayla);

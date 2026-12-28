@@ -18,7 +18,7 @@ import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import type { Need } from "./need.ts";
-import { isSameWarehouse,warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { isSameWarehouse, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 import { otherWarehouseFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
@@ -125,10 +125,9 @@ export class BuilderWarehouse implements VillageWarehouse {
 
   released(door: Position): void {
     // Its own end touches only its own rows and note at that door, so it is told whatever warehouse it knows: members may
-    // hold one it no longer notes. Another's noted stays. With no note of its own, when it was begun is not known: the end
-    // then covers every one it began there before now (wall time, as `begun` is).
-    const own = this.ownAt(door);
-    this.rows.keep(own === null ? this.known() : null, { ended: door, builder: this.deps.self, begun: own?.begun ?? (this.deps.wallNow ?? Date.now)() });
+    // hold one it no longer notes. Another's noted stays. The end says when it was released, not the `begun` a note holds:
+    // it covers every one begun there before now (wall time, as `begun` is).
+    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self, begun: (this.deps.wallNow ?? Date.now)() });
     this.endJob();
   }
 

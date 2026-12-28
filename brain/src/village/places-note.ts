@@ -47,8 +47,8 @@ export interface EndedPlace {
 }
 
 /**
- * A warehouse's end, with `begun` of the one that ended (the time of its release where its builder no longer knew it): it
- * covers that one and every earlier one at the door, never one begun there since. One saved without it covers any.
+ * A warehouse's end, with `begun` the time of its release (of one dropped, when it was begun): it covers every warehouse
+ * of its builder begun at the door no later than that, never one begun there since. One saved without it covers any.
  */
 export type EndedWarehouse = EndedPlace & { readonly begun?: number };
 
@@ -116,7 +116,7 @@ const freeHouseSchema = z.object({
 
 const endedFreeSchema = endedSchema.extend({ claimedBy: z.string().min(1).optional() });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), warehouseEnded: z.array(endedWarehouseSchema).optional(),free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), warehouseEnded: z.array(endedWarehouseSchema).optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
 
 /**
  * The claim of a free house begun and not finished (S3 D6, kind `claim`): the house as it was told, null once finished. The
@@ -163,9 +163,12 @@ export function withEnd(ends: readonly EndedWarehouse[], ended: EndedWarehouse):
   return [...ends.filter((kept) => !isSamePlace(place, { door: kept.ended, builder: kept.builder })), ended];
 }
 
-/** `ends` without the one that covers the warehouse at `place`, which stands there; an earlier one's end there stays. */
+/**
+ * `ends` without the one at the door of the warehouse at `place`, which stands there: an earlier one's end kept there
+ * would hide its row, which says no `begun`. Another builder's at that door stays.
+ */
 export function withoutEndOf(ends: readonly EndedWarehouse[], place: WarehouseName): readonly EndedWarehouse[] {
-  return ends.filter((ended) => !isEndedPlace(place, ended));
+  return ends.filter((ended) => !isSamePlace(place, { door: ended.ended, builder: ended.builder }));
 }
 
 /**
@@ -190,16 +193,17 @@ export interface OwnBuilds {
 
 /**
  * The note of a warehouse `self` finished whose plot it still holds in `dimension`, with no new one begun on that door:
- * what it knows of a standing one of its own that no card tells it. Null with none.
+ * what it knows of a standing one of its own that no card tells it. Null with none. When it was begun is not kept, so it
+ * is named from `now`: an end told before covers none of it.
  */
-export function ownStandingWarehouse(self: string, { places, areas, building }: OwnBuilds, dimension: string): WarehouseNote | null {
+export function ownStandingWarehouse(self: string, { places, areas, building }: OwnBuilds, dimension: string, now: number): WarehouseNote | null {
   const begun = [building?.unfinished, building?.unfinished?.previous].flatMap((house) => (house?.as === "warehouse" ? [house.site.door] : []));
   for (const house of finishedWarehouses(places)) {
     const plot = areas.find((area) => area.plot?.kind === "warehouse" && sameOwner(area.owner, self) && sameCentre(area.plot.centre, house.door) && isInDimension(area, dimension));
     if (plot === undefined || begun.some((door) => sameCentre(door, house.door))) continue;
     // A classic house is remembered by its size and style, not by its template.
     const template = templateOfHouse(house)?.id;
-    return { builder: self, door: house.door, min: plot.min, max: plot.max, facing: house.facing, ready: true, dimension: house.dimension ?? dimension, source: "built", ...(template !== undefined && { template }) };
+    return { builder: self, door: house.door, min: plot.min, max: plot.max, facing: house.facing, ready: true, begun: now, dimension: house.dimension ?? dimension, source: "built", ...(template !== undefined && { template }) };
   }
   return null;
 }

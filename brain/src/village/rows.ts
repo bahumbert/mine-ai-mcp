@@ -20,7 +20,7 @@ export class VillageRows {
   private applying: Promise<unknown> = Promise.resolve();
 
   /** `changed`: the warehouse note changed, so the members are told again (they pass it on). */
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "otherAgents" | "journal" | "log">, private readonly changed: () => void = () => {}) {}
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "otherAgents" | "wallNow" | "journal" | "log">, private readonly changed: () => void = () => {}) {}
 
   /** Forgets what was written, so the next cards are applied again (a dropped move changes what a card gives). */
   forget(): void {
@@ -200,7 +200,7 @@ export class VillageRows {
     // One read from a row (no facing) and not ready is read again: its builder may have left since.
     if (noted !== null && (noted.facing !== undefined || noted.ready === true)) return;
     // A row whose release was refused is not noted again once its end was told.
-    const found = ownStandingWarehouse(self, memory, dimension) ?? memory.areas.flatMap((row) => (sameDimension(row, dimension) ? warehouseNoteOfRow(row) ?? [] : [])).find((note) => !hasEnded(memory.villageWarehouseEnded, note));
+    const found = ownStandingWarehouse(self, memory, dimension, (this.deps.wallNow ?? Date.now)()) ?? memory.areas.flatMap((row) => (sameDimension(row, dimension) ? warehouseNoteOfRow(row) ?? [] : [])).find((note) => !hasEnded(memory.villageWarehouseEnded, note));
     if (found === undefined) return;
     const isPlaying = sameOwner(found.builder, self) || otherAgents().some((other) => sameOwner(other, found.builder));
     this.keep(isPlaying ? found : { ...found, ready: true }, null);

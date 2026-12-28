@@ -121,6 +121,7 @@ async function status(run: Run, name: string): Promise<void> {
 /** Its part of a new process: its store and its notes stay. */
 function rejoin(run: Run, name: string): void {
   run.world.removed.delete(name);
+  for (const warehouse of run.truth) if (warehouse.builder === name) delete warehouse.unheard; // its own card tells it again
   const old = seatOf(run, name).bot;
   const bot = seated(run, name, false);
   const { unfinished } = old.memory.building;
@@ -241,14 +242,15 @@ const ACTS: Readonly<Record<string, Act>> = {
 };
 
 /**
- * Whether a bot other than its builder knows `warehouse` is finished: by its note, or by a village row with no note, which
- * it takes as standing once the builder is in no list.
+ * Whether a bot other than its builder can come to know `warehouse` is finished: it notes it so, or holds its village row
+ * (which it takes as standing once it notes nothing and the builder is in no list), and does not note it as unfinished.
  */
 function isHeard(run: Run, warehouse: Standing): boolean {
   return run.names.filter((name) => name !== warehouse.builder).some((name) => {
     const { bot } = seatOf(run, name);
     const note = noteOf(bot);
-    return note === null ? bot.runtime.areas.some((area) => area.plot?.kind === "warehouse" && rowKey(area) === key(warehouse)) : key(note) === key(warehouse) && note.ready === true;
+    if (note !== null && key(note) === key(warehouse)) return note.ready === true;
+    return bot.runtime.areas.some((area) => area.plot?.kind === "warehouse" && rowKey(area) === key(warehouse));
   });
 }
 
