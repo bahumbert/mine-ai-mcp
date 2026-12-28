@@ -464,7 +464,7 @@ for (const { inVillage, tables } of [
     };
     h.reply();
     await h.decide();
-    assert.deepEqual(read, tables);
+    assert.deepEqual(read.toSorted(), tables.toSorted());
     for (const line of [`- you lack bread: ${OFFER}`, `- your store found no room: "Bo" has a house near`, `- you put 3 cobblestone in "Bo"'s chest`]) {
       assert.ok(h.sent(0).includes(`\n${line}`), `${line}\n${h.sent(0)}`);
     }

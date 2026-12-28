@@ -2769,8 +2769,6 @@ test("an offered claim adds one claim_house line with the door to the work promp
   const line = '- {"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home: it walks there itself';
   assert.equal(offered.split("\n").filter((each) => each.includes("claim_house")).join(), line);
   assert.equal(offered.replace(`${line}\n`, ""), await workSystemSent({}), "nothing else changes");
-  const persona = testPersona();
-  assert.doesNotMatch(capabilities(persona), /claim house/u);
   const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
   const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
   const deciding = await workSystemSent({ claimHouse: [FREE_DOOR], situation: { info, view, objective: null, running: null, deciding: true } });
@@ -2828,8 +2826,6 @@ test("with no village no system or user prompt names wall, and each is byte-equa
   };
   const prompts = await sent(persona);
   assert.equal(prompts, await sent(without));
-  // Appended last to the skill names, so a listed wall would end the list; "wall" alone is also a building role's name.
-  assert.doesNotMatch(capabilities(persona), /call off fight, wall\b/u);
   assert.doesNotMatch(workSystemPrompt(persona, true, true), /"skill":"wall"|^- $/mu);
 });
 

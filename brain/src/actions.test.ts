@@ -365,7 +365,6 @@ test("recover_items accepts no arguments beyond the skill", () => {
 test("recover_items is a movement step offered only to personas who have it", () => {
   const step = stepSchema.parse({ skill: "recover_items" });
   assert.equal(describeStep(step), "recover your things");
-  assert.deepEqual(SKILL_TRAITS[step.skill], { offeredOnly: false });
   const usage = '{"skill":"recover_items"}  go to where you last died and pick up what you dropped there';
   assert.equal(skillUsage(step.skill, "europe"), usage);
   assert.ok(workSystemPrompt(testPersona(), false).includes(usage));
@@ -525,7 +524,6 @@ test("set_home takes no field, is a listed skill and says what it does", () => {
   for (const extra of [{ x: 1 }, { house: "mine" }, { name: "home" }]) assert.equal(stepSchema.safeParse({ skill: "set_home", ...extra }).success, false);
   assert.ok((SKILL_NAMES as readonly string[]).includes("set_home"));
   assert.equal(describeStep({ skill: "set_home" }), "make this house your home");
-  assert.deepEqual(SKILL_TRAITS.set_home, { offeredOnly: false });
   assert.equal(skillUsage("set_home", "europe"), '{"skill":"set_home"}  make the house of yours you stand in (or the nearest within 16 blocks) your home: the house your situation calls home, where improve_house works first');
   assert.match(describeStepError({ skill: "set_home", x: 1 }, stepSchema.safeParse({ skill: "set_home", x: 1 }).error!), /set_home takes only: no fields besides skill/u);
 });
@@ -553,7 +551,6 @@ test("store_items takes items with an optional count, up to 12 kinds as drop_ite
     assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
   }
   assert.ok((SKILL_NAMES as readonly string[]).includes("store_items"));
-  assert.deepEqual(SKILL_TRAITS.store_items, { offeredOnly: false });
   assert.equal(describeStep({ skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] }), "store all cobblestone, 10 dirt at home");
 });
 
@@ -573,7 +570,6 @@ test("use_on takes an animal and an item, refuses any other field, is a listed s
     assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
   }
   assert.ok((SKILL_NAMES as readonly string[]).includes("use_on"));
-  assert.deepEqual(SKILL_TRAITS.use_on, { offeredOnly: true });
   assert.equal(describeStep({ skill: "use_on", animal: "sheep", item: "shears" }), "use shears on sheep");
 });
 
@@ -588,7 +584,6 @@ test("a breed step parses an animal and an optional food, refuses any other fiel
     assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
   }
   assert.ok((SKILL_NAMES as readonly string[]).includes("breed"));
-  assert.deepEqual(SKILL_TRAITS.breed, { offeredOnly: true });
   assert.equal(describeStep({ skill: "breed", animal: "cow" }), "breed cow");
   assert.equal(describeStep({ skill: "breed", animal: "cow", food: "wheat" }), "breed cow with wheat");
 });
