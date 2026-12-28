@@ -1076,16 +1076,11 @@ function heldByTheo(here: { listed: boolean }) {
   return made;
 }
 
-test("a helper that is in the game and holds the goods keeps the need open past every clock", async () => {
-  const { b, clock } = heldByTheo({ listed: true });
-  await clock.advance(180 * minute);
-  assert.notEqual(b.needOf("need-1"), null);
-});
-
-test("a helper that left the game ends its need after two minutes, though it last said it holds the goods", async () => {
+test("a helper that holds the goods keeps the need past every clock while it is in the game, and two minutes after it left", async () => {
   const here = { listed: true };
   const { b, clock } = heldByTheo(here);
-  b.lapse();
+  await clock.advance(180 * minute);
+  assert.notEqual(b.needOf("need-1"), null);
   here.listed = false;
   b.lapse();
   await clock.advance(2 * minute);
@@ -1116,6 +1111,29 @@ test("what a helper that left had put at the asker's feet is still awaited", asy
   b.lapse();
   await clock.advance(3 * minute);
   assert.notEqual(b.needOf("need-1"), null);
+});
+
+for (const { read, finn, theo } of [
+  { read: "the taker's status alone", finn: undefined, theo: 7_000 },
+  { read: "the newer age, the taker's", finn: 1_000, theo: 7_000 },
+  { read: "the newer age, the poster's", finn: 7_000, theo: 1_000 },
+]) {
+  test(`the life of what lies at the feet is counted on ${read}`, () => {
+    const { b } = needBoard();
+    b.join("Finn", { ...member(), worldAge: () => finn });
+    b.join("Theo", { ...member(), worldAge: () => theo });
+    b.postNeed(needDraft({ to: ["Theo"] }));
+    b.whispered("need-1", ["Theo"]);
+    b.takeNeed("need-1", "Theo");
+    b.leftNeed(b.needOf("need-1")!, "spruce_log", 4, { count: 4, at: { x: 0, y: 64, z: 0, dimension: "minecraft:overworld" }, age: 1_000 });
+    assert.equal(b.needOf("need-1")!.atFeetSince, undefined);
+  });
+}
+
+test("an item wholly in the poster's chest is awaited in its bag no more, another of the need still is", () => {
+  const { b } = takenByTheo();
+  b.storedNeed(b.needOf("need-1")!, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", 4);
+  assert.deepEqual([...b.awaitedBy("Finn").items], ["stone"]);
 });
 
 test("with a world age that no status moves on, what lies at the feet is given up after 20 real minutes", async () => {
