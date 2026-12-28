@@ -562,11 +562,13 @@ test("a hide's follow-up evade that got away states its end in the stall receipt
   await using fixture = occupiedHideJourney(20, "evade");
   using _clock = fixture.clock.install();
   const journey = fixture.action;
-  const action = { ...journey, begin: ((request, lifetime, observe) => {
+  assert.ok(journey.execution.kind === "resumable_task" && journey.begin);
+  const { execution, begin } = journey;
+  const action = defineAction({ ...journey, execution, execute: undefined, begin: (request, lifetime, observe) => {
     observe(() => ({ baseline: null, checkpoint: null, objective: { remaining: 60, tolerance: 1 },
       completion: { kind: "current", observed: false, owes: "reach the shelter" } }));
-    return journey.begin(request, lifetime, observe);
-  }) as typeof journey.begin };
+    return begin(request, lifetime, observe);
+  } });
   await fixture.clock.settle(fixture.runner.run(action, {}), 15_000);
   const receipt = encounterReceipts(fixture.data)[0]!;
   assert.equal(receipt.followUp?.response, "evade", "the hide was refused and its follow-up evaded");
