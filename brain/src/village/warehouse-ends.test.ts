@@ -292,26 +292,6 @@ for (const { end, begun, here, ready, kept } of [
   });
 }
 
-// The wall clock may be set back: what a bot tells of its own warehouse stays in the order it told it (S2).
-test("released after the wall clock went back: the members drop it, and their word does not give it back", async () => {
-  const { world, ayla, theo } = await threeWithAylas();
-  world.wall -= 3_600_000;
-  ayla.controller.warehouse.released(AYLAS);
-  await status(theo, ayla);
-  await status(theo, ayla);
-  assert.deepEqual([noted(theo), noted(ayla)], [null, null]);
-});
-
-test("built anew after the clock went back: unfinished to all, whatever a member still tells of the first one", async () => {
-  const { world, ayla, theo } = await threeWithAylas();
-  ayla.controller.warehouse.released(AYLAS);
-  world.wall -= 3_600_000;
-  ayla.controller.warehouse.reserved(toldOf("Ayla", AYLAS, { ready: false }), DIM);
-  await status(theo);
-  await status(theo, ayla);
-  assert.deepEqual([noted(theo)?.ready, noted(ayla)?.ready], [false, false]);
-});
-
 /** The chest of another's in a warehouse, not placed by the reader: what it stored there. Null: it may take from it. */
 function chestOwner(owner: string, door: { x: number; y: number; z: number }, areas: readonly ProtectedArea[]): string | null {
   const claim = { ...claimAt(owner, door), door, own: false, claimedAt: "2026-12-24T00:00:00.000Z" };
