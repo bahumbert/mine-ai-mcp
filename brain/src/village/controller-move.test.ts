@@ -170,8 +170,8 @@ test("moveMade answers the door of the move made for its partner only, names wit
   assert.deepEqual(dirk.controller.moveMade("Ayla"), BESIDE_AYLA);
   assert.deepEqual(dirk.controller.moveMade("ayla"), BESIDE_AYLA, "names without case");
   assert.equal(dirk.controller.moveMade("Tom"), null, "another partner");
-  // A new move noted (the controller's own `notePending`, as an agreement notes it): the made move is forgotten.
-  (dirk.controller as unknown as { notePending(role: "mover" | "host", partner: string, voted: boolean): void }).notePending("mover", "Ayla", false);
+  // A new move noted (the pending move's own `notePending`, as an agreement notes it): the made move is forgotten.
+  (dirk.controller as unknown as { move: { notePending(role: "mover" | "host", partner: string, voted: boolean): void } }).move.notePending("mover", "Ayla", false);
   assert.equal(dirk.note().pending?.partner, "Ayla", "the new move is noted as pending");
   assert.equal(dirk.controller.moveMade("Ayla"), null, "a new move is noted: the made one is forgotten");
 });

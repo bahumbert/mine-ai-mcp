@@ -542,8 +542,8 @@ for (const { title, armed, drawn } of [
   });
 }
 
-/** The village calls a test sets by hand: a move agreed or ended while a step runs (the controller's own methods, private `notePending` included). */
-type VillageHand = { notePending(role: "mover" | "host", partner: string, voted: boolean): void; moveDone(door: Position): void; moveEnded(by: string): void };
+/** The village calls a test sets by hand: a move agreed or ended while a step runs (the controller's own methods, and the private `notePending` of its pending move). */
+type VillageHand = { move: { notePending(role: "mover" | "host", partner: string, voted: boolean): void }; moveDone(door: Position): void; moveEnded(by: string): void };
 
 /**
  * Ayla, a mover whose move with Dirk is pending (Dirk online unless `online` is false). Its goal and work replies are the
@@ -591,7 +591,7 @@ test("a building objective whose move is made during its step ends as done, with
 
 test("a building objective picked with no move, whose move is agreed in the first step and made in the second, ends as done after two work requests (plan 2026-12-23-collab-s1-move-in-ref Task 9m, case b)", async (t) => {
   const { events, planner, action, village, runtime } = moverAgent(t, { pending: false });
-  onNavigates(runtime, () => village.notePending("mover", "Dirk", false), () => village.moveDone(DIRK_DOOR));
+  onNavigates(runtime, () => village.move.notePending("mover", "Dirk", false), () => village.moveDone(DIRK_DOOR));
   planner.reply({ objective: "I'll head over to Dirk's land and build a house there.", for: "building" });
   action.reply({ step: { skill: "go_to", x: 3, y: 64, z: 3 } }, { step: { skill: "go_to", x: 4, y: 64, z: 3 } }, { done: "beside Dirk" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "finished") || action.requests.length >= 3);
