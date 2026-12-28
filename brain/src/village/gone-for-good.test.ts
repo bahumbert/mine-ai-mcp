@@ -79,6 +79,24 @@ test("a stop of all bots ends nothing, and a team started one bot at a time keep
   assert.equal(host.note().pending?.partner, "Dirk", "its absence is counted from now");
 });
 
+test("a status that comes back after all bots were removed notes no partner away, so the next run starts no absence", async () => {
+  const { world, ayla, dirk } = friends();
+  await agreed(world, ayla, dirk);
+  const inFlight = ayla.snapshot();
+  world.remove("Dirk");
+  world.remove("Ayla");
+  await ayla.controller.atStatus(inFlight);
+  assert.equal(ayla.note().away, undefined);
+  assert.equal(ayla.note().pending?.partner, "Dirk");
+  // The next action: added back, both in the game, the move goes on.
+  const back = villager(world, "Ayla", { door: AYLA_DOOR });
+  back.controller.load(recalled(ayla).village);
+  world.removed.clear();
+  await after(world, back, 0);
+  assert.equal(back.note().pending?.partner, "Dirk");
+  assert.equal(back.note().away, undefined);
+});
+
 test("an absence noted before a restart is kept, and ends the move only after this run has looked a while", async () => {
   const { world, ayla, dirk } = friends();
   await agreed(world, ayla, dirk);
