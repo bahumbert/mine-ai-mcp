@@ -371,6 +371,8 @@ test("the work input offers a free house, with its room, while building one is o
   assert.match(villageInput(host, status, []).villageFree?.room ?? "", /^room for a free house: .*of your home/u);
   memory.building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "free", site: { door: { x: 0, y: 64, z: 80 }, facing: "north" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" };
   assert.equal(villageInput(host, status, []).villageFree, undefined, "its own is unfinished");
+  memory.building.unfinished = { kind: "small medieval house", template: "medieval-small", site: { door: { x: 300, y: 64, z: 0 }, facing: "south" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld", previous: memory.building.unfinished };
+  assert.equal(villageInput(host, status, []).villageFree, undefined, "its own is unfinished, kept behind a later house");
   memory.building.unfinished = null;
   ayla.controller.saw({ ...ayla.snapshot(), players: ayla.snapshot().players.filter((player) => player.username === "Theo") });
   assert.equal(villageInput(host, status, []).villageFree, undefined, "only a member in game: no player could take the house");

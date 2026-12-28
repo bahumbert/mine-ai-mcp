@@ -161,9 +161,12 @@ test("moveSite: the agreement's door is the partner's home, whatever else they s
 
 test("moveSite: land in another dimension is said as such, and the agreement's door is not read there", async () => {
   const nether = "minecraft:the_nether";
-  for (const world of [scene(), scene({ rows: [], door: HOST, dimension: DIM })]) {
+  // The sign of an older house the partner still has, in a third dimension: the agreement's is the one told.
+  const old = { x: -60, y: 64, z: 0 };
+  const oldSign = { ...claim(old, old, PARTNER, old), dimension: "minecraft:the_end" };
+  for (const [world, claims] of [[scene(), []], [scene({ rows: [], door: HOST, dimension: DIM }), [oldSign]]] as const) {
     world.runtime.snapshot = { ...world.runtime.snapshot, dimension: nether };
-    assert.match(refusalOf(await site(world)), /Ayla's land is in minecraft:overworld: go there first/u);
+    assert.match(refusalOf(await site(world, {}, claims)), /Ayla's land is in minecraft:overworld: go there first/u);
   }
 });
 

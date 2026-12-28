@@ -18,6 +18,7 @@ import { readUsableNoChest, storeInput, type NoChest } from "../village/warehous
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
+import { keptBehind } from "../skills/unfinished-note.ts";
 import { canUseChestOffer, canUsePutOffer, chestFactsFor, chestLeftFor, chestOfferFor } from "./goal-input.ts";
 import { oldHouseToEmpty } from "./house-opportunities.ts";
 import { madeSoFar } from "./made-so-far.ts";
@@ -72,7 +73,7 @@ export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims
   const room = { areas: memory.areas, self, dimension: snapshot.dimension, position: snapshot.position, home: memory.home };
   const villageWarehouse = offered ? { room: warehouseRoom(room) } : undefined;
   // One free house of its own at a time: the unfinished one is finished first.
-  const freeOffered = (host.villageMove?.freeHouses?.offered() ?? null) !== null && memory.building.unfinished?.as !== "free";
+  const freeOffered = (host.villageMove?.freeHouses?.offered() ?? null) !== null && memory.building.unfinished?.as !== "free" && keptBehind(memory.building.unfinished, "free") === null;
   const villageFree = freeOffered ? { room: freeHouseRoom(room) } : undefined;
   const sharedWarehouse = storeInput(host.villageMove?.warehouse, { areas: memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory, noChest });
   const oldHouseDoor = oldHouseToEmpty(memory, self, snapshot.dimension, host.villageMove?.haulNote?.());

@@ -9,7 +9,7 @@ import { areaNamed } from "../skills/protected-areas.ts";
 import type { SkillContext } from "../skills.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotField } from "../farming/field.ts";
-import { farmLand, ownerWords, type LandPlot } from "./farm-land.ts";
+import { farmLand, homeUnplotted, ownerWords, type LandPlot } from "./farm-land.ts";
 import { areaKey } from "../runtime-types.ts";
 import { plotSaid } from "./plot-said.ts";
 import { homeWayOut } from "./way-out.ts";
@@ -442,7 +442,8 @@ export async function findPlot(
   // A home of another dimension is no land here: its door is a cell of that dimension (the store keeps a plot where the bot is).
   const homeHere = home !== null && sameDimensionName(home.dimension, status.dimension) ? home : null;
   // A pen goes on this home's land, never another house's: its home gets a plot first, whatever other land the bot has.
-  if (homeHere !== null && (kind === "pen" ? homeLand(own, homeHere.door).length === 0 : own.length === 0)) {
+  // A moved home on no plot gets one first too: the land it left is none of its, and the store's refusal is the reason.
+  if (homeHere !== null && (own.length === 0 || (kind === "pen" ? homeLand(own, homeHere.door).length === 0 : homeUnplotted(areas, self, status.dimension, homeHere)))) {
     // A starter house's plot is its own 9 x 9 (spec 2026-12-24-small-homes D7): asked for small, and its clash judged so.
     const small = starterPlot(homeHere.house, context.templates);
     const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON, context.self, { small });

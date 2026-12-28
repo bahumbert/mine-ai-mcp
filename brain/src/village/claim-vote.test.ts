@@ -177,5 +177,5 @@ test("a claim while a vote about this bot is open elsewhere is told to wait for 
   const s = await scene(VOTING);
   const other = s.world.board.votes.openVote({ kind: "join", asker: SELF, candidate: SELF, host: "Dirk", door: null }, s.world.time);
   assert.ok("vote" in other);
-  assert.deepEqual(await ask(s), { status: "done", detail: "a vote about you is already open: wait for it.", told: true });
+  assert.deepEqual(await ask(s), { status: "done", detail: "a vote you asked for is already open: wait for it.", told: true });
 });

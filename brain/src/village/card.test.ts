@@ -15,13 +15,13 @@ const DIM = "minecraft:overworld";
 const DOOR: Position = { x: 21, y: 64, z: 0 };
 
 /** The knowledge of a bot named Bo over `areas`: its card's plots are the farms and pens its members hold in them. */
-function knowsOver(areas: ProtectedArea[]): VillageKnowledge {
+function knowsOver(areas: ProtectedArea[], claims: SignClaimFact[] = [], board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => 0, log: () => {} })): VillageKnowledge {
   const memory = {
-    areas, claims: [], home: null, places: [], villagePlaces: null, villageWarehouseEnded: null,
+    areas, claims, home: null, places: [], villagePlaces: null, villageWarehouseEnded: null,
     villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => {},
   };
   const deps: VillageDeps = {
-    self: "Bo", settings: testPersona().settings.relations, board: new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => 0, log: () => {} }),
+    self: "Bo", settings: testPersona().settings.relations, board,
     runtime: new FakeRuntime(), memory, rating: () => 0, otherAgents: () => ["Ayla"], journal: () => {}, log: () => {},
   };
   const claimVotes = new ClaimVoting(deps);
@@ -33,6 +33,39 @@ test("a member's card tells its told farm and omits its seen farm, which another
   const told = plotRow(2, "farm", { x: 60, y: 64, z: 0 }, "Ayla", { village: true });
   const seen: ProtectedArea = { ...plotRow(3, "farm", { x: 40, y: 64, z: 0 }, "Ayla", { village: true }), seen: true };
   assert.deepEqual(knowsOver([home, told, seen]).card().plots, [{ kind: "farm", centre: { x: 60, y: 64, z: 0 }, owner: "Ayla" }]);
+});
+
+// A member that moved has two signed houses: the old one stands, and claims come nearest to the reader first.
+const OLD_DOOR: Position = { x: -60, y: 64, z: 0 };
+const bothSigns = [claimAt("Ayla", OLD_DOOR), claimAt("Ayla", DOOR)];
+/** A plain village row of Ayla's (no plot), far from both doors. */
+const AWAY_BOX: ProtectedArea = { regionId: 9, label: "house of Ayla", owner: "Ayla", min: { x: 200, y: 64, z: 200 }, max: { x: 205, y: 68, z: 205 }, landId: null, dimension: "overworld", village: true };
+for (const [order, claims] of [["the old door's sign first", bothSigns], ["the new door's sign first", [...bothSigns].reverse()]] as const) {
+  test(`a member that moved is listed and told at the door its village row holds, ${order}`, () => {
+    const knows = knowsOver([plotRow(1, "home", DOOR, "Ayla", { village: true })], [...claims]);
+    assert.deepEqual(knows.card().houses, [{ owner: "Ayla", door: DOOR }]);
+    assert.deepEqual(knows.homeOf("Ayla"), DOOR);
+  });
+
+  test(`with no row on either house, the door the member's own card tells is taken, ${order}`, () => {
+    // Ayla is a member by a plain village box that holds neither door: no home row says which house is on the land.
+    const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => 0, log: () => {} });
+    board.tell("Ayla", "Bo", cardOf("Ayla", { door: DOOR }));
+    assert.deepEqual(knowsOver([AWAY_BOX], [...claims], board).card().houses, [{ owner: "Ayla", door: DOOR }]);
+  });
+
+  test(`a plain village box around the new door names that house too, ${order}`, () => {
+    const box = { ...AWAY_BOX, min: { x: DOOR.x - 2, y: 64, z: -1 }, max: { x: DOOR.x + 2, y: 67, z: 3 } };
+    assert.deepEqual(knowsOver([box], [...claims]).card().houses, [{ owner: "Ayla", door: DOOR }]);
+  });
+}
+
+test("a held row's door wins over an older card, and a temporary home a card tells is not listed", () => {
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => 0, log: () => {} });
+  board.tell("Ayla", "Bo", cardOf("Ayla", { door: OLD_DOOR }));
+  assert.deepEqual(knowsOver([plotRow(1, "home", DOOR, "Ayla", { village: true })], [], board).card().houses, [{ owner: "Ayla", door: DOOR }]);
+  board.tell("Ayla", "Bo", cardOf("Ayla", { door: OLD_DOOR, temporary: true }));
+  assert.deepEqual(knowsOver([AWAY_BOX], [], board).card().houses, []);
 });
 
 /** A warehouse of `builder` at `door`, as its card tells it (ready, nothing stored yet). */

@@ -24,6 +24,8 @@ export interface VoteBookOptions {
   readonly startMs: number;
   /** How long a refused candidate stays refused, and a passed claim holds its door (relation settings `offersForgetMinutes`). */
   readonly forgetMs: number;
+  /** When this brain's board started (wall time): in each vote id, as the journal and the monitor outlast a restart. */
+  readonly startedAt: number;
   readonly board: VoteBoardSeats;
 }
 
@@ -38,6 +40,7 @@ export class VoteBook {
   /** The open votes by id; a closed vote is removed at once (its result is passed to its acting bot). */
   private readonly open = new Map<string, Vote>();
   private voteSeq = 0;
+  private readonly startedAt: string;
   /** Each refusal of a candidate that asked (to join, to claim), by each member asked and by the host, keyed by `refusalKey`. */
   private readonly refusals = new Map<string, Refusal>();
   /** The same for an invitation voted down, keyed alike: its candidate asked nothing and was told nothing. */
@@ -57,6 +60,7 @@ export class VoteBook {
 
   constructor(options: VoteBookOptions) {
     this.startMs = options.startMs;
+    this.startedAt = options.startedAt.toString(36);
     this.forgetMs = options.forgetMs;
     this.board = options.board;
   }
@@ -74,7 +78,7 @@ export class VoteBook {
     const asked = land.filter((name) => !sameOwner(name, spec.candidate) && this.board.peerOf(name) !== undefined);
     if (asked.length === 0) return { nobody: true };
     const vote: Vote = {
-      id: `vote-${++this.voteSeq}`, kind: spec.kind, asker: spec.asker, candidate: spec.candidate, host: spec.host, door: spec.door,
+      id: `vote-${this.startedAt}-${++this.voteSeq}`, kind: spec.kind, asker: spec.asker, candidate: spec.candidate, host: spec.host, door: spec.door,
       size: this.voteSize(land, spec.candidate), asked, answers: new Map(), deadline: now + this.startMs, result: null,
     };
     this.open.set(vote.id, vote);

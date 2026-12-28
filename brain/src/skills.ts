@@ -279,8 +279,9 @@ export interface UnfinishedHouse {
  * Why a skill failed, for the code that must tell failures apart (the detail is for the model and the journal only).
  * `player_in_cell`: a build refused only because players stand in its cells, kept out of the failed-step memory (owner
  * 2026-12-11). `body_taken`: the survival reflex had the body (`bodyTaken`), so a trade's give counts no try.
+ * `deposit_uncounted`: the goods may be in the recipient's chest, so no step to hand them over again is named.
  */
-export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come" | "recipient_busy" | "recipient_unreachable" | "player_in_cell" | "body_taken";
+export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come" | "recipient_busy" | "recipient_unreachable" | "player_in_cell" | "body_taken" | "deposit_uncounted";
 
 /** What a `light_zone` step found after its call: the cells now holding the block and the spots still without light (spec 2026-12-11-l6-light-at-home D4); the journal keeps it. */
 export interface LightOutcome {
@@ -320,10 +321,12 @@ export type SkillResult =
     readonly goesOn?: string;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
+    /** An errand's give that put `taken` in the asker's own chest, not in their hands; the village board has counted it. */
+    readonly inChest?: true;
     /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
     readonly unconfirmed?: true;
-    /** For an unconfirmed give nobody else picked from: how many items lie at the player's feet, and where. */
-    readonly atFeet?: { readonly count: number; readonly at: Spot };
+    /** For an unconfirmed give nobody else picked from: how many items lie at the player's feet, where, and the world age of the toss. */
+    readonly atFeet?: { readonly count: number; readonly at: Spot; readonly age?: number | undefined };
     /** A talk the partner left unanswered because a village vote holds its answer: no miss and no refusal of theirs. */
     readonly voteWait?: true;
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */

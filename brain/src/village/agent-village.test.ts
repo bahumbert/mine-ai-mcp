@@ -838,7 +838,7 @@ test("an agent names its own chest near a giver to the board, however far from i
   assert.equal(await board.chestOf("Theo", { ...from, position: { x: 200, y: 64, z: 20 } }), null, "not near the giver");
 });
 
-for (const [why, told] of [["cancelled", '"Ayla" stopped asking for it'], ["lapsed", 'the ask of "Ayla" is over: nothing new reached it in time, or one of you left']] as const) {
+for (const [why, told] of [["cancelled", '"Ayla" stopped asking for it'], ["lapsed", 'the ask of "Ayla" is over: nothing new reached it in time, one of you left, or "Ayla" no longer asks you']] as const) {
   test(`a ${why} need lets the running step finish, then ends the errand with why at its next turn`, async (t) => {
     let release = () => {};
     const { board, theo } = await theoOnErrand(t, 0, (bot) => {
@@ -884,6 +884,27 @@ async function aylaAsking(t: Context) {
   board.whispered("n1", ["Theo"]);
   return { clock, board, ayla };
 }
+
+test("a helper back in the game while the poster's step lasts keeps its need: the relations poll keeps the poster's view fresh", async (t) => {
+  const { clock, board, ayla } = await aylaAsking(t);
+  board.takeNeed("n1", "Theo");
+  const back = ayla.runtime.snapshot;
+  ayla.runtime.snapshot = { ...back, players: [] }; // Theo reconnecting
+  ayla.chat.reply({ spoken_to: ["Ayla"], say: "ok", route: "act", request: "Ayla, rest" });
+  const release = ayla.action.hold(); // her step lasts
+  ayla.runtime.inbox.push(say("Steve", "Ayla, rest"));
+  await until(() => ayla.action.requests.length === 1); // the step's status, without Theo, was read
+  ayla.runtime.snapshot = back; // back seconds later
+  let reads = 0;
+  const status = ayla.runtime.status.bind(ayla.runtime);
+  ayla.runtime.status = () => { reads += 1; return status(); };
+  await until(() => reads > 2); // the poll has seen him
+  board.lapse();
+  await clock.advance(2 * 60_000 + 1);
+  const need = board.needOf("n1");
+  release();
+  assert.notEqual(need, null);
+});
 
 test("an open vote with one yes and the rest silent closes at its deadline through a character's relations poll", async (t) => {
   const { b, clock, hana } = joinBoard();

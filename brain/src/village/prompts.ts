@@ -257,7 +257,7 @@ export const CLAIM_UNASKED_TEXT = "no member could be asked: try later.";
 /** A second attempt that clashes with an open vote; `host` is the one whose village it was asked of. */
 export function voteClashText(why: VoteClash, host: string): string {
   switch (why) {
-    case "asker": return "a vote about you is already open: wait for it.";
+    case "asker": return "a vote you asked for is already open: wait for it.";
     case "host": return `${quotedSignText(host)}'s village is voting on another newcomer: try again later.`;
     case "candidate": return `${quotedSignText(host)} cannot answer that now: try again in a few minutes.`;
     case "door": return DOOR_CLAIMED_TEXT;

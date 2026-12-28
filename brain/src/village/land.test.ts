@@ -281,6 +281,24 @@ test("writeHouses: the same door with a changed box replaces the plain row with 
   assert.deepEqual(dirk[0]?.min, moved);
 });
 
+// The zone pass stored Dirk's house as a seen box, and Dirk's home plot clashes with the bot's own pen: the box is told over it.
+for (const [what, max] of [["the same box", { x: 22, y: 67, z: 1 }], ["a box it overlaps", { x: 22, y: 67, z: 2 }]] as const) {
+  test(`writeHouses: a member's house box over a seen row of ${what} is told: one village row, not seen, and the next call writes nothing`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.seedLand({ home: HOST_DOOR });
+    const min = { x: 20, y: 64, z: -1 };
+    runtime.areas.push(toldPen("self"), { regionId: 40, label: "seen box", owner: "Dirk", min, max: { x: 22, y: 67, z: 1 }, landId: null, dimension: DIM, seen: true });
+    const writer = writerOf(runtime);
+    const houses: HouseSeen[] = [{ owner: "Dirk", door: { x: 21, y: 64, z: 0 }, min, max }];
+    assert.deepEqual((await writeHouses(writer, houses)).map((entry) => entry.written), ["box"]);
+    const dirk = runtime.areas.filter((area) => area.owner === "Dirk");
+    assert.deepEqual(dirk.map((area) => [area.min, area.max, area.seen, area.village]), [[min, max, undefined, true]]);
+    const sent = runtime.submitted.length;
+    assert.deepEqual((await writeHouses(writerOf(runtime), houses)).map((entry) => entry.written), ["kept"]);
+    assert.equal(runtime.submitted.length, sent);
+  });
+}
+
 /** A house of `owner` whose box is the cube around its door (one block out on x and z), so the box holds the door. */
 function houseOf(owner: string, door: Position): HouseSeen {
   return { owner, door, min: { x: door.x - 1, y: 64, z: door.z - 1 }, max: { x: door.x + 1, y: 67, z: door.z + 1 } };

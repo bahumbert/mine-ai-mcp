@@ -52,8 +52,16 @@ export class World {
   wall = Date.parse("2026-12-24T12:00:00Z");
   readonly lines: string[] = [];
   readonly board: VillageBoard;
+  /** The names the player took off the bots playing: off the board and out of every bot's list of the others. */
+  readonly removed = new Set<string>();
   constructor(readonly names: readonly string[]) {
-    this.board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => this.time, log: (line) => this.lines.push(line) });
+    this.board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => this.time, wallNow: () => this.wall, log: (line) => this.lines.push(line) });
+  }
+
+  /** A remove in the launcher, as the roster does it: the bot leaves the board and the others' lists. */
+  remove(name: string): void {
+    this.board.leave(name);
+    this.removed.add(name);
   }
 }
 
@@ -105,7 +113,7 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   };
   const controller = new VillageController({
     self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
-    rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
+    rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name && !world.removed.has(other)),
     journal: (event) => { if (event.event === "hauled" || event.event === "old_land_released") hauls.push(event); else if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse" || event.event === "free_built" || event.event === "claimed") built.push(event); else if ("activity" in event) needs.push(event); else if ("id" in event) votes.push(event); },
     log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
     gifted: (partner, why) => gifted.push([partner, why]), paid: (partner, items) => paid.push([partner, items]),

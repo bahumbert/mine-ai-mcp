@@ -44,6 +44,15 @@ test("a player's take grant: get_items walks to the claim, looks into their ches
   assert.deepEqual([board.takeReports("Theo"), board.takenFrom("Theo"), board.takeLent("Theo", monotonicNow() + 600_000, 600_000)], [[], [], []]);
 });
 
+test("a take grant that allows less than the leave on the board bounds the ask: the chest is not asked for more", async () => {
+  const world = claimWorld([{ at: IN_HOUSE, holds: { bread: 9 } }]);
+  granted(world.runtime, { bread: 3 });
+  const result = await get(world, playerLeave("Tester", bread(8)), 8);
+  assert.deepEqual(withdrawn(world), [3]);
+  assert.match(detailOf(result), /^took 3 bread from the chest at x=40 y=64 z=0 lent by "Theo"; /u);
+  assert.deepEqual(world.held.get(`${IN_HOUSE.x},${IN_HOUSE.y},${IN_HOUSE.z}`), new Map([["bread", 6]]));
+});
+
 test("after a take cut short, the next get_items takes only what the grant still allows; once all is taken it walks to no claim", async () => {
   const { world, board } = lent(3, 2, 5);
   const stop = new AbortController();

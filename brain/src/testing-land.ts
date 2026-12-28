@@ -41,7 +41,7 @@ function inDimension(area: ProtectedArea, dimension: string): boolean {
 }
 
 /** The row of the same box for the same owner in this dimension, as the store finds it (owner compared without case). */
-export function existingBox(areas: readonly ProtectedArea[], request: AreaRequest, owner: string, dimension: string): ProtectedArea | undefined {
+function existingBox(areas: readonly ProtectedArea[], request: AreaRequest, owner: string, dimension: string): ProtectedArea | undefined {
   return areas.find((area) => sameOwner(area.owner, owner) && inDimension(area, dimension) && sameCentre(area.min, request.min) && sameCentre(area.max, request.max));
 }
 
@@ -49,7 +49,7 @@ export function existingBox(areas: readonly ProtectedArea[], request: AreaReques
  * The land a built box joins: `land` must name a plot of the owner in this dimension and the box lie in its columns
  * (land-3's `protect_region` contract: `landNotPlot` and `builtBoxOutsidePlot`); the refusal text otherwise.
  */
-export function builtBoxLand(areas: readonly ProtectedArea[], request: AreaRequest & { readonly land: number }, owner: string, dimension: string): { readonly landId: number } | { readonly error: string } {
+function builtBoxLand(areas: readonly ProtectedArea[], request: AreaRequest & { readonly land: number }, owner: string, dimension: string): { readonly landId: number } | { readonly error: string } {
   const plot = areas.find((area) => area.regionId === request.land);
   if (plot?.plot === undefined || !sameOwner(plot.owner, owner) || !inDimension(plot, dimension)) {
     return { error: protectRegionOutcomes.landNotPlot(request.land) };
@@ -77,6 +77,43 @@ export function villageOwnNameRefusal(request: { readonly village?: true }, owne
 function toldRow(row: ProtectedArea, village: boolean): ProtectedArea {
   const { seen: _seen, ...ordinary } = row;
   return village && row.village !== true ? { ...ordinary, village: true } : ordinary;
+}
+
+/** The rows left once `replaced` went, each plot's land handed on. */
+function without(areas: readonly ProtectedArea[], replaced: readonly ProtectedArea[]): readonly ProtectedArea[] {
+  return replaced.reduce((rows, removed) => afterRemoval(rows.filter((area) => area.regionId !== removed.regionId), removed), areas);
+}
+
+/** Whether two boxes share a block, on all three axes (`boxesOverlap`, setup.ts). */
+function shareABlock(left: Pick<ProtectedArea, "min" | "max">, right: Pick<ProtectedArea, "min" | "max">): boolean {
+  return (["x", "y", "z"] as const).every((axis) => left.min[axis] <= right.max[axis] && right.min[axis] <= left.max[axis]);
+}
+
+/**
+ * The store's answer to a box request (`decideBox`, setup.ts) and the rows after it: the same box is the row already held (a
+ * seen one is told now, and takes a village ask's flag); else a new row. A box for another owner first removes the seen rows
+ * it shares a block with, but the plot it is built in and a farm or pen it stands beside, and tells that plot.
+ */
+export function boxAnswer(
+  areas: readonly ProtectedArea[], request: AreaRequest, owner: string, dimension: string, regionId: number, self: string,
+): { readonly answer: AreaOutcome; readonly areas: readonly ProtectedArea[] } {
+  const existing = existingBox(areas, request, owner, dimension);
+  if (existing !== undefined) {
+    const row = existing.seen === true ? toldRow(existing, request.village === true) : existing;
+    return { answer: { status: "succeeded", area: row, created: false }, areas: areas.map((area) => (area === existing ? row : area)) };
+  }
+  const replaced = sameOwner(owner, self) ? [] : areas.filter((area) => area.seen === true && area.regionId !== request.land
+    && inDimension(area, dimension) && !standsBeside(ruleRow(area, dimension), { owner, self }) && shareABlock(area, request));
+  let kept = without(areas, replaced);
+  let landId: number | undefined;
+  if (request.land !== undefined) {
+    const joined = builtBoxLand(kept, { ...request, land: request.land }, owner, dimension);
+    if ("error" in joined) return { answer: { status: "failed", error: joined.error }, areas };
+    landId = joined.landId;
+    kept = kept.map((area) => (area.regionId === request.land && area.seen === true ? toldRow(area, false) : area));
+  }
+  const area: ProtectedArea = { regionId, label: request.label, owner, min: request.min, max: request.max, ...(landId !== undefined && { landId }), ...(request.village === true && { village: true }) };
+  return { answer: { status: "succeeded", area }, areas: [...kept, area] };
 }
 
 /**
@@ -123,7 +160,7 @@ export function plotAnswer(
     case "limit_reached":
       return { answer: { status: "failed", error: refusalText("LAND_LIMIT_REACHED", request.kind) }, areas };
     case "create": {
-      const kept = replaced.reduce((rows, removed) => afterRemoval(rows.filter((area) => area.regionId !== removed.regionId), removed), areas);
+      const kept = without(areas, replaced);
       // Decided again on the rows left: a land may have moved to its successor when its head row went (as the store reads).
       const landed = decidePlot(rulesOf(kept), ask);
       if (landed.kind !== "create") throw new Error("A plot was refused after its replaced rows were removed.");
