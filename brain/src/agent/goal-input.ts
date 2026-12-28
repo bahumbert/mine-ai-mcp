@@ -1,7 +1,7 @@
 // Gather the facts shared by the activity draw, goal prompt and objective journal.
 import { activityChances, availableActivities, drawTwo, withAgreed } from "../activity-draw.ts";
 import { basicsMissing, caringWeight, type WeightedNeed } from "../caring.ts";
-import { readChestFacts } from "../chest-facts.ts";
+import { chestFactsOnce, type ChestFacts } from "../chest-facts.ts";
 import type { GoalInput } from "../mind.ts";
 import { personaSkills, type Persona } from "../persona.ts";
 import type { ChestOffer } from "../relations/chest-asks.ts";
@@ -40,14 +40,22 @@ export function canUsePutOffer(persona: Pick<Persona, "skills">): boolean {
   return skills.includes("ask_chest") && skills.includes("store_items");
 }
 
+/** What a chest line reads: the bot's chest relation, its data and the areas it remembers. */
+type ChestSource = Pick<OpportunitySource, "chests" | "runtime" | "self"> & { readonly memory: Pick<AgentMemory, "areas"> };
+
+/** The chest facts of one call of `source`, shared by every chest line of that call (`chestFactsOnce`). */
+export function chestFactsFor(source: ChestSource, snapshot: BotSnapshot): () => Promise<ChestFacts | null> {
+  return chestFactsOnce((sql) => source.runtime.queryBotData(sql), source.self, snapshot.dimension);
+}
+
 /**
- * The chest offer of this goal or work call (spec D6, D11): the claims are read from the database at each call, never from
- * memory (the areas that tell a warehouse's sign from a house's are its memory's). None of goods with nothing lacked, none
- * with the chest relation off or when the claims cannot be read.
+ * The chest offer of this goal or work call (spec D6, D11): the claims are read from the database at each call (`read`),
+ * never from memory (the areas that tell a warehouse's sign from a house's are its memory's). None of goods with nothing
+ * lacked, none with the chest relation off or when the claims cannot be read.
  */
-export async function chestOfferFor(source: Pick<OpportunitySource, "chests" | "runtime" | "self"> & { readonly memory: Pick<AgentMemory, "areas"> }, snapshot: BotSnapshot, lacked: readonly string[], op: "take" | "put" = "take"): Promise<ChestOffer | undefined> {
+export async function chestOfferFor(source: ChestSource, snapshot: BotSnapshot, lacked: readonly string[], op: "take" | "put" = "take", read = chestFactsFor(source, snapshot)): Promise<ChestOffer | undefined> {
   if (!source.chests || (op === "take" && lacked.length === 0)) return undefined;
-  const facts = await readChestFacts((sql) => source.runtime.queryBotData(sql), source.self, snapshot.dimension);
+  const facts = await read();
   return facts === null ? undefined : source.chests.offer(houseClaims(facts.boxes, source.memory.areas, snapshot.dimension), snapshot, lacked, op);
 }
 
@@ -55,9 +63,9 @@ export async function chestOfferFor(source: Pick<OpportunitySource, "chests" | "
  * The work line of what this bot can ask back of the owners of the claims it knows, read as {@link chestOfferFor} reads
  * them; nothing is read where it left nothing.
  */
-export async function chestLeftFor(source: Pick<OpportunitySource, "chests" | "runtime" | "self"> & { readonly memory: Pick<AgentMemory, "areas"> }, snapshot: BotSnapshot): Promise<string | undefined> {
+export async function chestLeftFor(source: ChestSource, snapshot: BotSnapshot, read = chestFactsFor(source, snapshot)): Promise<string | undefined> {
   if (!source.chests?.leftAny(snapshot.dimension)) return undefined;
-  const facts = await readChestFacts((sql) => source.runtime.queryBotData(sql), source.self, snapshot.dimension);
+  const facts = await read();
   return facts === null ? undefined : source.chests.leftLine(houseClaims(facts.boxes, source.memory.areas, snapshot.dimension), snapshot.dimension);
 }
 
