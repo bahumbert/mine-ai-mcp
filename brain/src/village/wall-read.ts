@@ -12,7 +12,8 @@ import { contactBox, type PlotBox, sameOwner } from "../../../src/world/plots.ts
 import { landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
 import { WALL_NOTE_MAX_RUNS } from "./notes.ts";
 import { keepNotedCells, lineBuildable, newOldKept, type OldKept, type OldStretch, oldStretches } from "./wall-old.ts";
-import { gateColumns, type Gate, type GateInput, isExit, sealedParts } from "./wall-gates.ts";
+import { isExit, shutSides } from "./wall-exits.ts";
+import { gateColumns, type Gate, type GateInput, sealedParts } from "./wall-gates.ts";
 import { columnKey, type Column, type EdgeSide, innerRuns, plotEdges, range, shapeOf, sideOfLine, type Stretch, stretches, wallLine } from "./wall-line.ts";
 import { type GapWhy, type GateState, holds, level, opensThrough, surveyGate, surveyInner, surveyStretch, type StretchState } from "./wall-survey.ts";
 import type { BuiltCell } from "./notes.ts";
@@ -96,8 +97,11 @@ export type WallFacts = {
   readonly takeDownDue: boolean;
 };
 
-/** What one line column holds from its last full read (a read with no unloaded cell). */
-type ColumnKept = { readonly state: StretchState; readonly gate: GateState; readonly level: boolean };
+/**
+ * What one line column holds from its last full read (a read with no unloaded cell). `shut`: the neighbours nobody can
+ * walk to from a gate on it (`shutSides`).
+ */
+type ColumnKept = { readonly state: StretchState; readonly gate: GateState; readonly level: boolean; readonly shut: ReadonlySet<string> };
 
 /**
  * A wall column of the bot's that opens onto its neighbours once its noted cells are dug (spec D9), as the read saw it: the
@@ -224,6 +228,7 @@ function gateInputOf(site: WallSite, memo: WallMemo): GateInput {
     wanting: site.wanting,
     levels: keysWhere(site.line, (column) => kept(column)?.level === true),
     standing: standingColumns(site, memo),
+    shut: new Map(site.line.flatMap((column) => { const found = kept(column); return found === undefined ? [] : [[columnKey(column), found.shut] as const]; })),
     barriers: barrierKeys(site, memo),
     homeDoor: site.homeDoor,
     houses: site.houses,
@@ -335,7 +340,8 @@ function keepColumn(read: BlockArea, site: WallSite, memo: WallMemo, single: Str
   const state = surveyStretch(read, single, site.land, site.line, site.foreign, site.houses, lightForms);
   const gate = surveyGate(read, column, site.land, site.line, site.houses);
   if (state.unread || gate.state === "unread") return false;
-  memo.columns.set(columnKey(column), { state, gate, level: level(read, column, site.land, site.line, site.foreign, site.houses) });
+  const shut = gate.y === undefined ? new Set<string>() : shutSides(read, column, gate.y);
+  memo.columns.set(columnKey(column), { state, gate, level: level(read, column, site.land, site.line, site.foreign, site.houses), shut });
   recordOpens(read, site, memo, column);
   return true;
 }
@@ -458,7 +464,8 @@ function gatesFacts(site: WallSite, memo: WallMemo, complete: boolean): WallGate
   const standingGates = standing.flatMap((column): WallGate[] => {
     const side = sideOfLine(column, shape.outside);
     if (side === undefined) return [];
-    return [{ id: `gate ${side} ${columnKey(column)}`, side, x: column.x, z: column.z, standing: true, y: memo.columns.get(columnKey(column))?.gate.y, leadsOut: isExit(column, shape, lineKeys, blocked) }];
+    const kept = memo.columns.get(columnKey(column));
+    return [{ id: `gate ${side} ${columnKey(column)}`, side, x: column.x, z: column.z, standing: true, y: kept?.gate.y, leadsOut: isExit(column, shape, lineKeys, blocked, kept?.shut) }];
   });
   const missing = complete ? newGates(site, memo).map((gate): WallGate => (gate.cut === true ? cutGateOf(gate, memo) : { ...gate, standing: false, y: memo.columns.get(columnKey(gate))?.gate.y, leadsOut: true })) : [];
   return [...standingGates, ...missing];

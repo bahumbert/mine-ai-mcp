@@ -7,6 +7,7 @@ import type { ActOutcome } from "../body.ts";
 import { areaKey, type BlockArea, type BotSnapshot, errorCode, type ForegroundTool, type ItemCount, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { BuiltCell } from "../village/notes.ts";
+import { isExit, shutSides } from "../village/wall-exits.ts";
 import { type Column, columnKey, type EdgeSide, shapeOf, step } from "../village/wall-line.ts";
 import { boxOfUnit, lightForms, rereadColumns, rereadUnits, type WallContext, type WallFacts, type WallMemo, type WallSite } from "../village/wall-read.ts";
 import { type GapWhy, level, surveyGate, surveyStretch } from "../village/wall-survey.ts";
@@ -97,8 +98,9 @@ function gateNow(read: BlockArea, job: PartJob): PartNow {
   if (gate.state === "unread") return { read, columns: [UNREAD_COLUMN], refusal: { detail: couldNotRead(part.id) } };
   if (gate.state === "standing") return { read, columns: [STANDING_COLUMN] };
   if (gate.y === undefined) return { read, columns: [UNREAD_COLUMN], refusal: { detail: `the ground at ${part.id} is too steep for a gate now: ${PICK_ANOTHER}`, elsewhere: true } };
-  if (!level(read, column, site.land, site.line, site.foreign, site.houses)) {
-    return { read, columns: [UNREAD_COLUMN], refusal: { detail: `${part.id} takes no gate now: the ground there is not flat or something stands in its two cells; clear them, or pick another stretch or gate`, elsewhere: true } };
+  const leads = () => isExit(column, shapeOf(site.land), new Set(site.line.map(columnKey)), new Set(), shutSides(read, column, gate.y!));
+  if (!level(read, column, site.land, site.line, site.foreign, site.houses) || !leads()) {
+    return { read, columns: [UNREAD_COLUMN], refusal: { detail: `${part.id} takes no gate now: the ground there is not flat, or something stands in its two cells or right before or behind it; clear it, or pick another stretch or gate`, elsewhere: true } };
   }
   return { read, columns: [{ unread: false, fill: [{ x: column.x, y: gate.y, z: column.z }], clear: [] }] };
 }
