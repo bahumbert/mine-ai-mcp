@@ -521,10 +521,10 @@ test("a told plot is still blocked by the storing bot's own plot, and a told hou
   assert.deepEqual(onTheSpot(tomBox, "home"), { kind: "plot_overlap", row: tomBox }, tomBox.owner);
 });
 
-test("a box is cut clear of each row's columns on the side of the column it keeps, the larger part first", () => {
+test("a box is cut clear of each row it shares blocks with, on the side of the block it keeps, the larger part first", () => {
   const box = { min: { x: 0, y: 60, z: 0 }, max: { x: 20, y: 70, z: 10 } };
   const keep = { x: 10, y: 64, z: 5 };
-  const row = (x0: number, x1: number, z0: number, z1: number) => ({ min: { x: x0, y: 0, z: z0 }, max: { x: x1, y: 0, z: z1 } });
+  const row = (x0: number, x1: number, z0: number, z1: number) => ({ min: { x: x0, y: 0, z: z0 }, max: { x: x1, y: 80, z: z1 } });
   const cut = (x0: number, z0: number, x1: number, z1: number) => ({ min: { x: x0, y: 60, z: z0 }, max: { x: x1, y: 70, z: z1 } });
   assert.deepEqual(boxClearOf(box, keep, [row(21, 30, 0, 10)]), box, "beside, no column shared");
   assert.deepEqual(boxClearOf(box, keep, [row(20, 30, 0, 10)]), cut(0, 0, 19, 10), "east, one column shared");
@@ -533,6 +533,14 @@ test("a box is cut clear of each row's columns on the side of the column it keep
   assert.deepEqual(boxClearOf(box, keep, [row(0, 20, -5, 1)]), cut(0, 2, 20, 10), "north");
   assert.deepEqual(boxClearOf(box, keep, [row(18, 30, 8, 30)]), cut(0, 0, 17, 10), "a corner: 198 columns against 168");
   assert.deepEqual(boxClearOf(box, keep, [row(20, 30, 0, 10), row(-5, 0, 0, 10)]), cut(1, 0, 19, 10), "two rows");
-  assert.equal(boxClearOf(box, keep, [row(10, 12, 5, 8)]), null, "the kept column is in the row");
+  assert.equal(boxClearOf(box, keep, [row(10, 12, 5, 8)]), null, "the kept block is in the row");
+  // Over every column of the box, at the heights `from`..`to` only.
+  const layer = (from: number, to: number) => ({ min: { x: -5, y: from, z: -5 }, max: { x: 25, y: to, z: 15 } });
+  const heights = (from: number, to: number) => ({ min: { x: 0, y: from, z: 0 }, max: { x: 20, y: to, z: 10 } });
+  assert.deepEqual(boxClearOf(box, keep, [layer(71, 80)]), box, "one row above the box: no block shared");
+  assert.deepEqual(boxClearOf(box, keep, [layer(50, 59)]), box, "one row below it");
+  assert.deepEqual(boxClearOf(box, keep, [layer(70, 80)]), heights(60, 69), "its top row: the part below");
+  assert.deepEqual(boxClearOf(box, keep, [layer(50, 60)]), heights(61, 70), "its bottom row: the part above");
+  assert.equal(boxClearOf(box, keep, [layer(64, 64)]), null, "a layer through the kept block over every column");
 });
 

@@ -113,29 +113,37 @@ export function plotGap(a: PlotBox, b: PlotBox): number {
   return Math.max(0, gap.x, gap.z);
 }
 
-/** The parts of `box` on the side of `other` where the column of `keep` lies: west, east, north or south of it. */
+/** Whether two boxes share a block: columns and heights. */
+export function sharesBlock(a: PlotBox, b: PlotBox): boolean {
+  return plotGap(a, b) === -1 && a.min.y <= b.max.y && b.min.y <= a.max.y;
+}
+
+/** The parts of `box` on the side of `other` where `keep` lies: west, east, north, south, under or over it. */
 function partsBeside({ min, max }: PlotBox, keep: PlotCentre, other: PlotBox): PlotBox[] {
   return [
     ...(keep.x < other.min.x ? [{ min, max: { ...max, x: other.min.x - 1 } }] : []),
     ...(keep.x > other.max.x ? [{ min: { ...min, x: other.max.x + 1 }, max }] : []),
     ...(keep.z < other.min.z ? [{ min, max: { ...max, z: other.min.z - 1 } }] : []),
     ...(keep.z > other.max.z ? [{ min: { ...min, z: other.max.z + 1 }, max }] : []),
+    ...(keep.y < other.min.y ? [{ min, max: { ...max, y: other.min.y - 1 } }] : []),
+    ...(keep.y > other.max.y ? [{ min: { ...min, y: other.max.y + 1 }, max }] : []),
   ];
 }
 
-const columnCount = ({ min, max }: PlotBox): number => (max.x - min.x + 1) * (max.z - min.z + 1);
+const blockCount = ({ min, max }: PlotBox): number => (max.x - min.x + 1) * (max.y - min.y + 1) * (max.z - min.z + 1);
 
 /**
- * `box` cut until it shares no column with one of `others`, still holding the column of `keep`: each cut keeps the part
- * with the most ground. Heights stay. Null where that column lies in one of them.
+ * A claim's `box` cut until it shares no block with one of `others`, still holding `keep`: each cut keeps the part with
+ * the most blocks. A box over or under another on the same columns is not cut (review 2026-12-28 F1; a new plot is
+ * still refused by columns, `decidePlot`). Null where `keep` lies in one of them.
  */
 export function boxClearOf(box: PlotBox, keep: PlotCentre, others: readonly PlotBox[]): PlotBox | null {
   let clear = box;
   for (const other of others) {
-    if (plotGap(clear, other) !== -1) continue;
+    if (!sharesBlock(clear, other)) continue;
     const [first, ...rest] = partsBeside(clear, keep, other);
     if (first === undefined) return null;
-    clear = rest.reduce((most, part) => (columnCount(part) > columnCount(most) ? part : most), first);
+    clear = rest.reduce((most, part) => (blockCount(part) > blockCount(most) ? part : most), first);
   }
   return clear;
 }

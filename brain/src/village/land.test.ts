@@ -135,6 +135,25 @@ test("writeHouses: a claim box is written cut clear of the bot's own land, once,
   assert.match(notes.at(-1)!, /Ayla's house at .* is refused: its door is on your own land/);
 });
 
+test("writeHouses: a house over or under the host's own plot, sharing no block or some rows, is kept as a box clear of it (review 2026-12-28 F1)", async () => {
+  // The host's plot: rows 60..74 over x -10..10. `rows`: the heights kept, none cut from the columns.
+  const cases = [
+    { name: "on a hill", door: { x: 6, y: 90, z: 0 }, min: { x: 2, y: 89, z: -4 }, max: { x: 10, y: 95, z: 4 }, rows: [89, 95] },
+    { name: "partly at the plot's heights", door: { x: 6, y: 76, z: 0 }, min: { x: 2, y: 72, z: -4 }, max: { x: 10, y: 81, z: 4 }, rows: [75, 81] },
+    { name: "under it", door: { x: 6, y: 56, z: 0 }, min: { x: 2, y: 55, z: -4 }, max: { x: 10, y: 62, z: 4 }, rows: [55, 59] },
+  ];
+  for (const { name, rows, ...house } of cases) {
+    const runtime = new FakeRuntime();
+    runtime.seedLand({ home: HOST_DOOR });
+    const notes: string[] = [];
+    const writer = writerOf(runtime, notes);
+    assert.deepEqual((await writeHouses(writer, [{ owner: "Dirk", ...house }])).map((entry) => entry.written), ["box"], `${name}: ${notes.join("\n")}`);
+    const stored = writer.areas.find((area) => area.owner === "Dirk")!;
+    assert.deepEqual([stored.min.x, stored.max.x, stored.min.y, stored.max.y], [2, 10, ...rows], name);
+    assert.deepEqual((await writeHouses(writer, [{ owner: "Dirk", ...house }])).map((entry) => entry.written), ["kept"], name);
+  }
+});
+
 test("writeHouses: a refused house is logged once per reason, however often the claims are refreshed", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });
