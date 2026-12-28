@@ -12,7 +12,9 @@ import type { LandWriter } from "./land.ts";
 import { cardOf, DIM } from "./village-fixtures.test.ts";
 import { HOME, HOME_ROW, keys, plotRow, readWhole, SELF, wallUp, world } from "./wall-fixtures.test.ts";
 import { range } from "./wall-line.ts";
-import { newWallMemo, rereadWall, wallSite, type WallContext } from "./wall-read.ts";
+import { newWallMemo } from "./wall-memo.ts";
+import { readWall, rereadWall } from "./wall-read.ts";
+import { type WallContext, wallSite } from "./wall-site.ts";
 
 /** Dirk's home is the wall fixtures' own door; Ayla's stands against its east side, and her farm against the north of hers. */
 const DIRK = HOME.door;
@@ -93,6 +95,22 @@ test("after a member moves in, an inner run that grew under the same id is read 
   const fresh = await readWhole(joined);
   assert.deepEqual(facts.gates, fresh.gates);
   assert.deepEqual(facts.runs, fresh.runs);
+});
+
+test("a column read on the line and now an inner run of its own is read before anything read already", async () => {
+  // Cal's home on the west leaves the bot's east edge on the line; Ana's home then makes its column 10,-2 a run of one.
+  const runtime = world();
+  const boxes: string[] = [];
+  const source: WallContext["source"] = { blocksIn: (min, max) => { boxes.push(JSON.stringify([min.x, min.z, max.x, max.z])); return runtime.blocksIn(min, max); } };
+  const contextOf = (areas: readonly ProtectedArea[]): WallContext => ({ source, self: SELF, dimension: HOME.dimension, at: HOME.door, home: HOME, areas, claims: [], lightBlock: "torch" });
+  const west = [HOME_ROW, plotRow("cal", "home", { x: -21, y: 64, z: 0 }, 92, 4)];
+  const memo = newWallMemo();
+  await readWhole(contextOf(west), memo);
+  const before = new Set(boxes.splice(0));
+  await readWall(contextOf([...west, plotRow("ana", "home", { x: 21, y: 64, z: -11 }, 90, 2)]), memo, 99);
+  const run = boxes.indexOf(JSON.stringify([9, -3, 11, -1]));
+  const readAgain = boxes.findIndex((box) => before.has(box));
+  assert.ok(run >= 0 && (readAgain < 0 || run < readAgain), `the run of 10,-2 is read ${run}th, a unit read before ${readAgain}th`);
 });
 
 test("after a restart the bot walls the stretch beside the told farm, through its own loose wall's ground", async () => {

@@ -7,7 +7,7 @@ import type { WorkInput } from "./mind.ts";
 import { personaSkills, type Persona } from "./persona.ts";
 import { offeredLines, type OfferedLines } from "./prompt-parts.ts";
 import { freeUsage, warehouseUsage } from "./village/build-as.ts";
-import { moveUsage } from "./village/move.ts";
+import { moveUsage } from "./village/move-lines.ts";
 import { claimUsage } from "./village/offer.ts";
 import { storeUsage } from "./village/warehouse.ts";
 

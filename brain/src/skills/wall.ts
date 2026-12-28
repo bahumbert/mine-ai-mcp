@@ -13,8 +13,13 @@ import type { BuiltCell } from "../village/notes.ts";
 import { carriedForWall, enoughFor, fitsWallPart, nextOpenRun, nextWallPart, otherHolder, readCarried, type WallCarried, wallListHost, type WallListHost, wallStepOf } from "../village/wall-facts.ts";
 import { columnKey, stretches } from "../village/wall-line.ts";
 import { takeGoneCells } from "../village/wall-old.ts";
-import { rereadForTakeDown, rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallRun, type WallSite, wallSite } from "../village/wall-read.ts";
-import { buildPart, type Part, type PartJob } from "./wall-build.ts";
+import type { WallMemo } from "../village/wall-memo.ts";
+import { rereadForTakeDown, rereadUnits, rereadWall } from "../village/wall-read.ts";
+import type { WallFacts, WallRun } from "../village/wall-runs.ts";
+import { type WallContext, type WallSite, wallSite } from "../village/wall-site.ts";
+import { SHOWN_IDS, staysClause } from "./wall-answer.ts";
+import { buildPart } from "./wall-build.ts";
+import type { Part, PartJob } from "./wall-job.ts";
 
 /** What a `wall` step needs of the brain: the board its claim goes on, the wall watch's memo and the bot's own wall cells. */
 export interface WallStepHost {
@@ -45,8 +50,6 @@ interface Judged {
   readonly staysOpen: (part: Part) => boolean;
 }
 
-/** The most open ids a refusal lists: a village line has dozens of stretches. */
-const SHOWN_IDS = 8;
 const WALL_WORKS = "the wall is built on your village's land";
 const NOT_MEMBER = "you have no village wall here: only a member of a village builds its wall, in the world of its home; do something else";
 const UNREAD = "could not read all of your village's wall: go closer to it, then send wall again";
@@ -297,11 +300,14 @@ function jobOf(context: SkillContext, member: Member, memo: WallMemo, part: Part
   return { context, read, site, memo, part, material, note: (cells) => host.noteBuilt(cells), unseen: (cells) => host.unseen(cells), forget: (cells) => host.forget(cells), built: () => host.built(), next: (not) => nextAfter(context, member, memo, part, not) };
 }
 
-/** Why the old stretch named may not be taken down now, null when it may: there is none, the id is unknown, or the new line is not built. */
-function oldRefusal(id: string, facts: WallFacts, parts: readonly Part[], at: BotSnapshot["position"], listed: WallListHost): string | null {
+/**
+ * Why the old stretch named may not be taken down now, null when it may: there is none, the id is unknown, or the new line is
+ * not built. `stays`: {@link staysClause} of the wall just read.
+ */
+function oldRefusal(id: string, facts: WallFacts, parts: readonly Part[], at: BotSnapshot["position"], listed: WallListHost, stays: (id?: string) => string | undefined): string | null {
   const next = () => nextIfOpen(facts, parts, listed);
-  if (facts.old.length === 0) return `${andNext("there is no old wall to take down", next())}; ${openList(parts, at)}`;
-  if (!facts.old.some((stretch) => stretch.id === id)) return `${andNext(`there is no old wall stretch "${id}"`, next())}; old: ${idList(facts.old)}`;
+  if (facts.old.length === 0) return `${andNext(andNext("there is no old wall to take down", stays()), next())}; ${openList(parts, at)}`;
+  if (!facts.old.some((stretch) => stretch.id === id)) return andNext(`${andNext(`there is no old wall stretch "${id}"`, next())}; old: ${idList(facts.old)}`, stays(id));
   return facts.takeDownDue ? null : `${andNext("old stretches are taken down once the new wall is built", next())}; ${openList(parts, at)}`;
 }
 
@@ -319,7 +325,8 @@ async function takeDownOld(context: SkillContext, id: string, member: Member, st
   // Before any answer that quotes a step: the skill takes none from there.
   if (tooFar !== null) return failed(tooFar);
   const listed = listHost(member, status.position, await carriedNow(context, status.inventory));
-  const refusal = oldRefusal(id, facts, partsOf(site, facts, memo), status.position, listed);
+  const stays = (named?: string) => staysClause({ ...site, built: host.built() }, memo.old, named);
+  const refusal = oldRefusal(id, facts, partsOf(site, facts, memo), status.position, listed, stays);
   if (refusal !== null) return failed(refusal);
   const { columns, cells } = facts.old.find((stretch) => stretch.id === id)!;
   // An old stretch faces no side: it lies inside the land.

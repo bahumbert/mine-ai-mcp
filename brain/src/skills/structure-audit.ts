@@ -4,9 +4,8 @@ import { errorCode } from "../runtime-client.ts";
 
 export type Cell = { readonly x: number; readonly y: number; readonly z: number };
 
-export function sameCell(left: Cell, right: Cell): boolean {
-  return left.x === right.x && left.y === right.y && left.z === right.z;
-}
+/** Two cells are one as two plot centres are: one rule, under the name the cell readers ask it by. */
+export { sameCentre as sameCell } from "../land/plots.ts";
 
 /** The part of `build_structure`'s audit that names the cells it left refused (src/actions/build-structure/contract.ts `left`). */
 const refusedAuditSchema = z.object({

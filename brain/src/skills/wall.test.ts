@@ -10,7 +10,7 @@ import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "../village/notes.ts";
 import { addBuiltCells, newWallReader, readVillageWall } from "../village/wall-watch.ts";
 import { cellsIn, DIM, EAST_WALL, HOME, HOME_ROW, SELF, VILLAGE, wallUp } from "../village/wall-fixtures.test.ts";
 import { columnKey, type Column, stretches } from "../village/wall-line.ts";
-import { wallSite } from "../village/wall-read.ts";
+import { wallSite } from "../village/wall-site.ts";
 // These hold the outcome alone: the next part each answer names is held by wall-next-step.test.ts.
 import { at, buildCalls, carry, done, next, notedAt, ownWall, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 

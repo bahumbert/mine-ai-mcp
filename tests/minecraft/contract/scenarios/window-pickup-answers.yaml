@@ -5,7 +5,7 @@ tags:
 description: "What the bot hears while a chest window is open: a floor pick-up that fits comes as collect and a
   set_slot of that window, one that fits in part as the set_slot alone, neither resends the window; a click with the
   current state id that claims the wrong result is answered by the slot and set_cursor_item, only a stale click by
-  window_items. Contract check tests/minecraft/contract/checks/window-pickup-answers.ts, also run on the fake bot
+  window_items, which alone also answers a pick-up click whose stack a floor pick-up joined meanwhile. Contract check tests/minecraft/contract/checks/window-pickup-answers.ts, also run on the fake bot
   (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
 client:
   command: bun

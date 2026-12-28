@@ -78,10 +78,16 @@ function answerData(world: ClaimWorld): void {
     if (sql.includes("FROM chest_grants")) return grantRows(runtime, sql.includes("operation = 'put'") ? "put" : "take", /owner = '([^']*)'/u.exec(sql)?.[1] ?? "");
     if (sql.includes("FROM observed_claims")) return world.claims;
     // What this bot saw in the chest it last opened: a bot lender is told it, a player is not.
-    if (sql.includes("FROM observed_containers WHERE")) return [["overworld", "chest", 27, "[]", "2026-12-27T10:00:00.000Z"]];
+    if (sql.includes("FROM observed_containers WHERE")) return [["overworld", "chest", 27, JSON.stringify(contentsOf(world, seenCell(sql))), "2026-12-27T10:00:00.000Z"]];
     return [];
   };
 }
+
+/** The cell a `seenChestSql` statement asks of, as the world keys its chests. */
+const seenCell = (sql: string): string => ["x", "y", "z"].map((axis) => new RegExp(`block_${axis} = (-?\\d+)`, "u").exec(sql)?.[1]).join(",");
+
+/** What the chest at `cell` holds, as a container row lists it. */
+const contentsOf = ({ held }: ClaimWorld, cell: string) => [...(held.get(cell) ?? [])].filter(([, count]) => count > 0).map(([item, count], slot) => ({ slot, item, count }));
 
 function unloadFarCells(runtime: FakeRuntime): void {
   const loaded = runtime.blocksIn.bind(runtime);

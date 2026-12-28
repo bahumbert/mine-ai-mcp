@@ -340,8 +340,8 @@ export type SkillResult =
   /** `bill`: a refused build or improve gives its whole bill (and sign), which the step's record keeps; its work keeps the items' names until a build is done (`Work.billed`). `stageBill`: the bill of the stage a staged build was refused for (and its sign): the build starts once this is carried. */
   /** `mend`: the step lacked words to send and says so (a claim under a vote without `say`): it is no failed step, as the mended one has the same key (`stepKey`). */
   | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly mend?: true; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[]; readonly hitsLanded?: number }
-  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). `hitsLanded` 0: a `fight_player` stopped before any fight began. */
-  | { readonly status: "stopped"; readonly light?: LightOutcome; readonly hitsLanded?: 0 };
+  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). `gaveUp`: what the step had already given up for good (`move_things`), kept in its record. `hitsLanded` 0: a `fight_player` stopped before any fight began. */
+  | { readonly status: "stopped"; readonly gaveUp?: string; readonly light?: LightOutcome; readonly hitsLanded?: 0 };
 
 type BuildStep = Extract<Step, { skill: "build" }>;
 
