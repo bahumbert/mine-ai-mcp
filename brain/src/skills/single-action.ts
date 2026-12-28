@@ -3,6 +3,7 @@ import { z } from "zod";
 import { collectBlockResultSchema, sameNeedClause } from "#src/actions/collect-block/contract.js";
 import { equipResultSchema } from "#src/actions/equip/contract.js";
 import { pickUpItemsResultSchema, type PickUpItemsResult } from "#src/actions/pick-up-items/contract.js";
+import { PILE_SCAN_RADIUS, recoveryPileOf } from "../../../src/bot-data/death-loss.ts";
 import { stepKey, type Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { notNear } from "../gathering/fetch-farther.ts";
@@ -305,27 +306,37 @@ function ownSmallHomes(context: SkillContext, start: BotSnapshot | null): OwnHom
  * error code and reason, then the gains and the counts (a cut keeps the start, prompt-parts.ts).
  * The first trip to a pile is never refused; a repeat from the same place with the same things carried, after a trip that
  * found no route or ended in a death, fails at once with no body action (`FailedSteps.pileTripRefusal`). A status that cannot
- * be read sends the trip as it was: the runtime decides, and no trip is recorded.
+ * be read sends a bare trip as it was: the runtime decides, and no trip is recorded. A chosen point with no status to read
+ * fails instead, since its pile cannot be looked up; nothing is sent.
  */
-export async function recoverItems(context: SkillContext, why: string): Promise<SkillResult> {
+export async function recoverItems(context: SkillContext, why: string, point: { readonly x: number; readonly z: number } | null = null): Promise<SkillResult> {
   // The status before the pickup tells which gear the pickup gained (a piece picked up is worn, even when the pickup is incomplete).
   const before = await context.runtime.status().catch(() => null);
+  // A chosen point names the retained pile at it (Task 8b); none there, or no status to read it from, is no pile: nothing is sent.
+  const chosen = point === null || before === null ? null : recoveryPileOf(before.lastDeath, before.recentDeaths ?? [], before.inventory, before.position, before.dimension, point);
+  if (point !== null && chosen === null) {
+    if (context.signal.aborted) return { status: "stopped" };
+    return { status: "failed", detail: before === null
+      ? `Your status could not be read, so the pile at ${point.x} ${point.z} was not looked up; send the same step again.`
+      : `[NOTHING_LOST] No pile of yours that can still be recovered lies within ${PILE_SCAN_RADIUS} blocks of ${point.x} ${point.z}; name one of the piles offered, or omit x and z.` };
+  }
   if (context.pileTrips !== undefined) {
     if (context.signal.aborted) return { status: "stopped" };
     if (before !== null) {
-      const refusal = context.pileTrips.pileTripRefusal(before);
+      const refusal = context.pileTrips.pileTripRefusal(before, chosen);
       if (refusal !== null) return { status: "failed", detail: refusal };
-      context.pileTrips.beginPileTrip(before);
+      context.pileTrips.beginPileTrip(before, chosen);
     }
   }
-  const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
+  const input = chosen === null ? { recover_death_items: true } : { recover_death_items: true, x: chosen.position.x, y: chosen.position.y, z: chosen.position.z };
+  const outcome = await context.body.act("pick_up_items", input, why, { signal: context.signal });
   const result = pickUpItemsResultSchema.safeParse(outcome.result);
   // What the pile brought back is stock, told before an abort returns: the items are in the bag already (stock-log.ts).
   const after = await context.runtime.status().catch(() => null);
   const brought = before !== null && after !== null ? arrivals(before.inventory, after.inventory) : result.success ? Object.entries(result.data.pickup.gainedByItem).map(([item, count]) => ({ item, count })) : [];
-  // The pile the runtime visited is named by its receipt: it can be an earlier death's pile, not the last death's.
+  // The pile the runtime visited is named by its receipt, or else by the chosen point: it can be an earlier death's pile, not the last death's.
   const visited = result.success ? result.data.pickup.recovery?.observedAt : undefined;
-  if (brought.length > 0) context.recoveredPile?.(brought, visited ?? before?.lastDeath?.observedAt);
+  if (brought.length > 0) context.recoveredPile?.(brought, visited ?? chosen?.observedAt ?? before?.lastDeath?.observedAt);
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const picked = stepOf("pick_up_items", outcome,
     () => result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported",

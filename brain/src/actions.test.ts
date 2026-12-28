@@ -286,6 +286,19 @@ test("recover_items accepts no arguments beyond the skill", () => {
   }
 });
 
+test("recover_items takes x and z together, or neither (Task 8b: the chosen pile)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "recover_items", x: 473, z: -1746 }), { skill: "recover_items", x: 473, z: -1746 });
+  for (const half of [{ x: 473 }, { z: -1746 }]) {
+    assert.equal(stepSchema.safeParse({ skill: "recover_items", ...half }).success, false, `only one of x, z: ${JSON.stringify(half)}`);
+  }
+  for (const value of [30_000_000, -30_000_000]) assert.ok(stepSchema.safeParse({ skill: "recover_items", x: value, z: value }).success, `coordinate ${value} is in range`);
+  for (const value of [30_000_001, 1.5]) assert.equal(stepSchema.safeParse({ skill: "recover_items", x: value, z: 0 }).success, false, `coordinate ${value} is out of range`);
+});
+
+test("describeStep names the chosen pile's x and z when the step gives them", () => {
+  assert.equal(describeStep(stepSchema.parse({ skill: "recover_items", x: 473, z: -1746 })), "recover your things at 473 -1746");
+});
+
 test("recover_items is a movement step offered only to personas who have it", () => {
   const step = stepSchema.parse({ skill: "recover_items" });
   assert.equal(describeStep(step), "recover your things");

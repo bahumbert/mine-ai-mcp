@@ -6,10 +6,10 @@ import { FAILED_STEP_MINUTES, MOVED_BLOCKS, type EarlierFailure, type Objective 
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { itemsLostAtDeath, PILE_SCAN_RADIUS } from "../../../src/bot-data/death-loss.ts";
+import { itemsLostAtDeath, PILE_SCAN_RADIUS, recoveryPileOf } from "../../../src/bot-data/death-loss.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { respawnPile } from "./situation-options.ts";
-import type { Step } from "../actions.ts";
+import { stepKey, type Step } from "../actions.ts";
 import { bedtimeActive, coordinates, isHomeShutIn, shelterNightOf } from "./situations.ts";
 import { carriedOf } from "./work.ts";
 
@@ -106,6 +106,20 @@ function pileOf(snapshot: BotSnapshot): LastDeath | null {
   return respawnPile(snapshot)?.pile ?? null;
 }
 
+type RecoverStep = Extract<Step, { skill: "recover_items" }>;
+
+/**
+ * Two recovery steps go to the same pile on this snapshot (Task 8b): the same step key, or the same retained pile. A running
+ * trip to the one is kept for the other only then.
+ */
+export function sameRecoveryPile(snapshot: BotSnapshot, a: RecoverStep, b: RecoverStep): boolean {
+  if (stepKey(a) === stepKey(b)) return true;
+  const pileOfStep = (step: RecoverStep) => recoveryPileOf(snapshot.lastDeath, snapshot.recentDeaths ?? [], snapshot.inventory, snapshot.position, snapshot.dimension,
+    step.x === undefined || step.z === undefined ? null : { x: step.x, z: step.z });
+  const [pileA, pileB] = [pileOfStep(a), pileOfStep(b)];
+  return pileA !== null && pileB !== null && pileA.observedAt === pileB.observedAt;
+}
+
 export class FailedSteps {
   /** Steps that failed lately, whatever the objective, newest last: shown to the work tier, which refuses a second repeat. */
   private readonly failedSteps: { readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number; readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null; readonly nightRule: boolean }[] = [];
@@ -169,10 +183,10 @@ export class FailedSteps {
    * replaced: an earlier trip to the same pile may be the one whose death a later trip must still find). Nothing is
    * recorded when no pile is known.
    */
-  beginPileTrip(snapshot: BotSnapshot): void {
+  beginPileTrip(snapshot: BotSnapshot, chosen: LastDeath | null = null): void {
     this.openTrip = null;
     this.openTripTime = null;
-    const pile = pileOf(snapshot);
+    const pile = chosen ?? pileOf(snapshot);
     if (pile === null) return;
     const lost = itemsLostAtDeath(pile.carried, snapshot.inventory);
     const trip: PileTrip = { pile, items: lost === null ? null : lost.reduce((sum, [, count]) => sum + count, 0), carried: carriedOf(snapshot), from: snapshot.position, known: new Set(deathTimesOf(snapshot)), end: "cut short", at: monotonicNow() };
@@ -235,9 +249,9 @@ export class FailedSteps {
     return { trips, died };
   }
 
-  /** Why a trip from `snapshot` is refused (the text the step fails with), or null: the pile was not tried from here with these things. */
-  pileTripRefusal(snapshot: BotSnapshot): string | null {
-    const pile = pileOf(snapshot);
+  /** Why a trip from `snapshot` to `chosen` (else the newest pile) is refused (the text the step fails with), or null: that pile was not tried from here with these things. */
+  pileTripRefusal(snapshot: BotSnapshot, chosen: LastDeath | null = null): string | null {
+    const pile = chosen ?? pileOf(snapshot);
     if (pile === null) return null;
     const trip = this.triedFrom(pile, snapshot);
     if (trip === null) return null;

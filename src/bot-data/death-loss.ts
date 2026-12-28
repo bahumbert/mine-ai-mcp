@@ -115,6 +115,40 @@ export function nearestPileWithin<T extends DeathRecord>(piles: readonly T[], po
   return nearest;
 }
 
+/**
+ * The pile nearest a chosen point horizontally, within `PILE_SCAN_RADIUS`: a step's x and z name it (the menu gives no
+ * height), so the same pile is found whatever height the bot stands at.
+ */
+export function nearestPileToPoint<T extends DeathRecord>(piles: readonly T[], point: { readonly x: number; readonly z: number }): T | null {
+  let nearest: T | null = null;
+  let nearestDistance = Infinity;
+  for (const pile of piles) {
+    const distance = Math.hypot(pile.position.x - point.x, pile.position.z - point.z);
+    if (distance <= PILE_SCAN_RADIUS && distance < nearestDistance) {
+      nearest = pile;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
+/**
+ * The pile a recovery step goes to (Task 8b): a bare step, the pile `pileToRecover` picks; a step with x and z, the piles
+ * `pilesToRecover` keeps, the one nearest that point. Null when there is no pile.
+ */
+export function recoveryPileOf<T extends DeathRecord>(
+  last: T | null | undefined,
+  recent: readonly T[],
+  inventory: readonly InventoryStack[],
+  from: DeathRecord["position"],
+  dimension: string,
+  point: { readonly x: number; readonly z: number } | null,
+): T | null {
+  if (last == null) return null;
+  if (point === null) return pileToRecover(last, recent, inventory, from, dimension).pile;
+  return nearestPileToPoint(pilesToRecover(last, recent, inventory, from, dimension), point);
+}
+
 /** Whether a death may still hold items in this dimension, its site not yet checked. */
 function isPileCandidate(death: DeathRecord, inventory: readonly InventoryStack[], dimension: string): boolean {
   return normalizeDimension(death.dimension) === normalizeDimension(dimension)

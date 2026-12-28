@@ -338,7 +338,7 @@ async function runSkill(step: Step, context: SkillContext): Promise<SkillResult>
     case "follow_player": return await follow(context, step.player, step.distance, step.minutes);
     case "go_to_player": return await come(context, step.player);
     case "go_to": return await goTo(context, step, why, { drops: true });
-    case "recover_items": return await recoverItems(context, why);
+    case "recover_items": return await recoverItems(context, why, step.x === undefined || step.z === undefined ? null : { x: step.x, z: step.z });
     case "explore": return await explore(context, step, why);
     case "collect_block": return await collectBlock(context, step, why);
     case "give_item": return await giveItem(context, step.player, step.item, step.count);

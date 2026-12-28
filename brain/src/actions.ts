@@ -102,7 +102,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("follow_player"), player: playerName, distance: z.number().int().min(1).max(8).default(3), minutes: z.number().int().min(1).max(15).optional() }),
   z.strictObject({ skill: z.literal("go_to_player"), player: playerName }),
   z.strictObject({ skill: z.literal("go_to"), x: coordinate, y: z.number().int().min(-64).max(320).optional(), z: coordinate }),
-  z.strictObject({ skill: z.literal("recover_items") }),
+  z.strictObject({ skill: z.literal("recover_items"), x: coordinate.optional(), z: coordinate.optional() })
+    .refine((step) => (step.x === undefined) === (step.z === undefined), { message: "recover_items takes x and z together, or neither" }),
   z.strictObject({
     skill: z.literal("explore"),
     toward: z.enum(COMPASS_WORDS),
@@ -422,7 +423,7 @@ export function describeStep(step: Step): string {
     case "follow_player": return `follow ${step.player} at ${step.distance} blocks`;
     case "go_to_player": return `go to ${step.player}`;
     case "go_to": return step.y === undefined ? `go to ${step.x} ${step.z}` : `go to ${step.x} ${step.y} ${step.z}`;
-    case "recover_items": return "recover your things";
+    case "recover_items": return step.x === undefined || step.z === undefined ? "recover your things" : `recover your things at ${step.x} ${step.z}`;
     case "explore": return `explore ${step.chunks} chunks ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`;
     case "collect_block": return `collect ${step.count} ${step.block}`;
     case "give_item": return `give ${step.count} ${step.item} to ${step.player}`;

@@ -6,6 +6,7 @@ import { ModelUnavailable } from "../chat-model.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { hitSituation, hitsToRaise, replacedHits, withRecentHits } from "./hit-situations.ts";
+import { sameRecoveryPile } from "./failed-steps.ts";
 import { chosenOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -376,9 +377,10 @@ export class SituationDecisions implements SituationHost {
     this.speakAnswer(answer);
     this.decided(pending, describeStep(answer.step), chosenOfferedForm(offered, answer.step));
     // A pick of go back while its trip runs keeps that step: it is neither stopped nor begun again (its walk would be lost).
-    // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept).
+    // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept). Another pile
+    // (not the same retained pile, Task 8b) is a new trip: the running one is stopped below.
     const running = topWork(this.host.stack)?.running;
-    if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
+    if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && sameRecoveryPile(pending.input.snapshot, running.step, answer.step) && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
     // Before the push: pushing sets every planned step below aside, the older choice's too, and its journal line names that step.
     const older = this.waitingChoice();
     const handedOver = older === undefined ? [] : this.replaceChoice(older, `the ${pending.info.kind} choice`, pending.input.snapshot);

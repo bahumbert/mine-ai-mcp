@@ -270,6 +270,53 @@ test("a respawn answer that picks go back while its trip runs keeps the running 
   } finally { await h.stop(); }
 });
 
+test("a respawn answer that picks the same pile by its x and z while its trip runs keeps the running step (Task 8b)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  h.action.reply({ step: { skill: "recover_items" as const } }, { step: { skill: "recover_items" as const, x: 10, z: 0 } });
+  h.runtime.durations.pick_up_items = 100_000;
+  const death = { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "Zombie", worldTicksAgo: 840, carried: [{ item: "stone", count: 4 }] };
+  h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: death, recentDeaths: [death] };
+  const work = ordinary(h);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "pick_up_items"));
+    const running = work.running!;
+    h.agent["situations"].raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => h.action.requests.length >= 2);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    assert.equal(running.controller.signal.aborted, false, "the same pile by x and z is the running trip: not stopped");
+    assert.deepEqual(h.runtime.cancelled, []);
+    assert.equal(h.runtime.submitted.filter((call) => call.tool === "pick_up_items").length, 1, "no second pick is begun");
+  } finally { await h.stop(); }
+});
+
+test("a respawn answer that picks another pile while a trip runs stops that trip and begins the chosen one (Task 8b)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  h.action.reply({ step: { skill: "recover_items" as const } }, { step: { skill: "recover_items" as const, x: 300, z: -400 } });
+  h.runtime.durations.pick_up_items = 100_000;
+  const death = { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "Zombie", worldTicksAgo: 840, carried: [{ item: "stone", count: 4 }] };
+  const older = { ...death, position: { x: 300, y: 64, z: -400 }, observedAt: "2026-11-16T09:00:00Z", minutesAgo: 60, worldTicksAgo: 72_000, carried: [{ item: "dirt", count: 2 }] };
+  h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: death, recentDeaths: [death, older] };
+  const work = ordinary(h);
+  const picks = () => h.runtime.submitted.filter((call) => call.tool === "pick_up_items");
+  try {
+    await h.start();
+    await reaches(clock, () => picks().length >= 1);
+    const running = work.running!;
+    h.agent["situations"].raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => h.action.requests.length >= 2);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    await reaches(clock, () => picks().length >= 2);
+    assert.equal(running.controller.signal.aborted, true, "the trip to the other pile is stopped");
+    assert.deepEqual(h.runtime.cancelled, ["action-1"]);
+    assert.deepEqual(picks()[1]?.input, { recover_death_items: true, x: 300, y: 64, z: -400 });
+  } finally { await h.stop(); }
+});
+
 // Set 58 (T8 review item 2): the kept step is run to its end, as any step is: no stale respawn is left and the work call after it goes on.
 test("a kept recover_items step ends as any step does: the respawn menu is over and the work call after it goes on without its fact", async () => {
   const clock = createFakeClock({ mode: "mocked" });

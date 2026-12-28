@@ -377,6 +377,20 @@ test("pile trips: an unknown carried list reads 'your things' in the text", () =
   assert.match(failed.pileTripRefusal(atPile([], HERE, unknown)) ?? "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile, your things at 50 64 0, from here/u);
 });
 
+// Task 8b: a trip names the pile it was begun for; a repeat to that pile is refused, another pile from the same place is not.
+test("a chosen pile is tried on its own: a repeat to that pile is refused naming it, a trip to another pile from the same place is not", () => {
+  const failed = new FailedSteps();
+  const far: LastDeath = { ...PILE, observedAt: "2026-12-12T09:00:00Z", position: { x: 200, y: 64, z: 0 } };
+  failed.beginPileTrip(atPile(), PILE);
+  failed.endPileTrip({ status: "stopped" }, true);
+  assert.equal(failed.pileTripRefusal(atPile(), PILE), REFUSED("died"), "pile A is refused");
+  assert.equal(failed.pileTripRefusal(atPile(), far), null, "pile B is not tried yet");
+  failed.beginPileTrip(atPile(), far);
+  failed.endPileTrip({ status: "stopped" }, true);
+  assert.match(failed.pileTripRefusal(atPile(), far) ?? "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile, 4 items at 200 64 0, /u, "a refused repeat of pile B names pile B");
+  assert.match(failed.pileTripRefusal(atPile(), PILE) ?? "", /at 50 64 0, /u, "pile A's record is kept, not replaced by pile B's");
+});
+
 // A night-answering step (`dig_shelter`) counts its failures in the shelter night (from 12 000), any other step in the bed window (from 12 542).
 const DIG_KEY = stepKey({ skill: "dig_shelter" });
 const CRAFT_KEY = stepKey({ skill: "craft_item", item: "stone_pickaxe", count: 1 });

@@ -8,6 +8,9 @@ const go = { skill: "go_to", x: 1, y: 2, z: 3 };
 const collect = { skill: "collect_block", block: "stone" };
 const bread = { skill: "eat", food: "bread" };
 const stance = { skill: "combat_stance", stance: "balanced" };
+const recover = { skill: "recover_items" };
+const pileA = { skill: "recover_items", x: 473, z: -1746 };
+const pileB = { skill: "recover_items", x: 10, z: 20 };
 // The bench's matching rows, literal: `on` is whether the pick is on the menu of the offered form.
 const rows: { name: string; form: unknown; pick: unknown; on: boolean }[] = [
   { name: "bare dig", form: dig, pick: dig, on: true },
@@ -33,6 +36,11 @@ const rows: { name: string; form: unknown; pick: unknown; on: boolean }[] = [
   { name: "omitted default count", form: collect, pick: collect, on: true },
   { name: "explicit count stays pinned", form: { ...collect, count: 2 }, pick: { ...collect, count: 3 }, on: false },
   { name: "parsed stance values", form: { ...stance, stance: " balanced " }, pick: stance, on: true },
+  // Task 8b: a recover_items pick matches the offered pile by its x and z; the bare form is the newest pile only.
+  { name: "bare recover refuses a chosen pile", form: recover, pick: pileA, on: false },
+  { name: "chosen pile A matches A", form: pileA, pick: pileA, on: true },
+  { name: "chosen pile A refuses pile B", form: pileA, pick: pileB, on: false },
+  { name: "chosen pile A refuses bare", form: pileA, pick: recover, on: false },
 ];
 for (const row of rows) test(`offered-form matches: ${row.name}`, () => {
   assert.equal(matchesOfferedForm(row.form, row.pick), row.on, row.name);

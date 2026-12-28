@@ -189,6 +189,98 @@ test("recover_items with a sword carried now is tried again, and with no trip me
   assert.equal((await runStep(RECOVER, contextFor(respawned()))).status, "done");
 });
 
+// Task 8b: a step with x and z recovers the retained pile at that point (its own x, y, z go to the pickup); a bare step is unchanged.
+// 500 blocks from the origin: inside the 800-block trip limit (`PILE_TRIP_LIMIT_BLOCKS`), so the pile is retained.
+const OLDER = { dimension: "overworld", position: { x: 300, y: 64, z: -400 }, observedAt: "2026-12-12T09:00:00Z", minutesAgo: 60, cause: null, worldTicksAgo: null, carried: [{ item: "dirt", count: 2 }] };
+/** A bot that respawned at the origin with two piles to recover: `PILE` the newest, `OLDER` far away. */
+function respawnedTwice(): FakeRuntime {
+  const runtime = respawned();
+  runtime.snapshot = { ...runtime.snapshot, recentDeaths: [PILE, OLDER] };
+  return runtime;
+}
+const chosenOlder = () => stepSchema.parse({ skill: "recover_items", x: 300, z: -400 });
+
+test("recover_items with a chosen pile picks up that pile by its x, y, z, not the newest", async () => {
+  const runtime = respawnedTwice();
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+  assert.equal((await runStep(chosenOlder(), contextFor(runtime))).status, "done");
+  assert.deepEqual(runtime.submitted, [{ tool: "pick_up_items", input: { recover_death_items: true, x: 300, y: 64, z: -400 } }]);
+});
+
+test("recover_items with no chosen point still sends no point, to the newest pile", async () => {
+  const runtime = respawnedTwice();
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+  assert.equal((await runStep(RECOVER, contextFor(runtime))).status, "done");
+  assert.deepEqual(runtime.submitted, [{ tool: "pick_up_items", input: { recover_death_items: true } }]);
+});
+
+test("recover_items with a chosen point no retained pile lies within 16 blocks of fails with NOTHING_LOST and sends no action", async () => {
+  const runtime = respawnedTwice();
+  const result = await runStep(stepSchema.parse({ skill: "recover_items", x: 9000, z: 9000 }), contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /^\[NOTHING_LOST\] No pile of yours that can still be recovered lies within 16 blocks of 9000 9000; name one of the piles offered, or omit x and z\.$/u);
+  assert.deepEqual(runtime.submitted, []);
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+  assert.equal((await runStep(RECOVER, contextFor(runtime))).status, "done", "the next recovery runs");
+});
+
+test("recover_items with a chosen point and a status that cannot be read fails with a true text, not NOTHING_LOST, and sends no action", async () => {
+  const runtime = respawnedTwice();
+  runtime.status = async () => { throw new Error("status unavailable"); };
+  const result = await runStep(chosenOlder(), contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /^Your status could not be read, so the pile at 300 -400 was not looked up; send the same step again\.$/u);
+  assert.deepEqual(runtime.submitted, []);
+});
+
+test("recover_items with one pile and a chosen point picks up that pile by its x, y, z", async () => {
+  const runtime = respawned();
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+  assert.equal((await runStep(stepSchema.parse({ skill: "recover_items", x: 50, z: 0 }), contextFor(runtime))).status, "done");
+  assert.deepEqual(runtime.submitted, [{ tool: "pick_up_items", input: { recover_death_items: true, x: 50, y: 64, z: 0 } }]);
+});
+
+test("recover_items: a chosen point reaches a pile 16 blocks off and not 17 (the scan radius)", async () => {
+  for (const [dx, found] of [[16, true], [17, false]] as const) {
+    const runtime = respawnedTwice();
+    runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+    const result = await runStep(stepSchema.parse({ skill: "recover_items", x: 300 + dx, z: -400 }), contextFor(runtime));
+    assert.equal(result.status, found ? "done" : "failed", `${dx} blocks off`);
+    assert.equal(runtime.submitted.length, found ? 1 : 0, `${dx} blocks off`);
+  }
+});
+
+test("recover_items: of two piles within reach of the chosen point, the nearer one is picked up, not the newer", async () => {
+  const runtime = respawned();
+  const near = { ...OLDER, position: { x: 320, y: 64, z: -400 } };
+  runtime.snapshot = { ...runtime.snapshot, recentDeaths: [PILE, { ...OLDER, observedAt: "2026-12-12T09:30:00Z" }, near] };
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+  await runStep(stepSchema.parse({ skill: "recover_items", x: 312, z: -400 }), contextFor(runtime));
+  assert.deepEqual(runtime.submitted[0]?.input, { recover_death_items: true, x: 320, y: 64, z: -400 });
+});
+
+test("recover_items: a chosen pile's pickup cut by a reflex credits the items to that pile's death, not the newest", async () => {
+  const runtime = respawnedTwice();
+  runtime.failNext.pick_up_items = { status: "cancelled", error: "cut by a reflex", effect: () => runtime.addItem("dirt", 2) };
+  const told: string[] = [];
+  await runStep(chosenOlder(), contextFor(runtime, { recoveredPile: (_taken, deathAt) => { if (deathAt !== undefined) told.push(deathAt); } }));
+  assert.deepEqual(told, [OLDER.observedAt]);
+});
+
+test("recover_items: a repeat of a chosen pile tried from here is refused naming it, and another chosen pile is still tried", async () => {
+  const runtime = respawnedTwice();
+  const trips = new FailedSteps();
+  runtime.failNext.pick_up_items = { error: UNREACHABLE };
+  assert.equal((await runStep(chosenOlder(), contextFor(runtime, { pileTrips: trips }))).status, "failed");
+  trips.endPileTrip({ status: "failed", detail: UNREACHABLE }, false); // the step runner ends the trip; a bare runStep does not
+  const repeat = await runStep(chosenOlder(), contextFor(runtime, { pileTrips: trips }));
+  assert.match(repeat.status === "failed" ? repeat.detail : "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile, 2 items at 300 64 -400, /u);
+  assert.equal(runtime.submitted.length, 1, "the refused repeat sends no action");
+  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
+  assert.equal((await runStep(RECOVER, contextFor(runtime, { pileTrips: trips }))).status, "done", "the newest pile, not tried, is picked up");
+  assert.equal(runtime.submitted.length, 2);
+});
+
 // Plan 2026-12-13-l6fix-armour T4: a piece the pickup gained is worn, after a clean pickup and after a PICKUP_INCOMPLETE one.
 const INCOMPLETE = "[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.";
 /** A pickup receipt that gained one chestplate (pick-up-items.ts evidence); `partial` leaves it unconfirmed. */
