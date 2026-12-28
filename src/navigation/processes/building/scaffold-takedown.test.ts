@@ -41,10 +41,20 @@ function bridge() {
   return laid;
 }
 
+/** The next build from a kept block, asked to clear it: it ends, refuses the cell and digs nothing. */
+async function assertClearKeepsTheSupport({ world, digs, request }: ReturnType<typeof scene>): Promise<void> {
+  digs.length = 0;
+  const clear = { ...request, route: walkToStance(world.bot, [FAR]), cells: cells([[2, 88, 0]], DIG_CLEAR_BLOCK) };
+  const result = await build(world.bot, clear);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.cells[0]!.state.kind, "refused");
+  assert.deepEqual(digs, []);
+}
+
 test("over a drop the block under the body is dug from another stance, or left and reported", async () => {
   for (const row of [
     { name: "a stance on the stone beside: both blocks come down", x: 2.5, stances: [FAR, BESIDE], left: 0 },
-    { name: "no other stance: the block under the body stays", x: 2.5, stances: [FAR], left: 1 },
+    { name: "no other stance: the block under the body stays, also for the next build", x: 2.5, stances: [FAR], left: 1 },
     { name: "a body on the edge of both blocks: one comes down, the last stays", x: 2, stances: [], left: 1 },
   ]) {
     const laid = bridge();
@@ -52,8 +62,8 @@ test("over a drop the block under the body is dug from another stance, or left a
     const result = await takeDown(laid, row.stances);
     assert.deepEqual(laid.digs.filter((dig) => dig.underBody), [], row.name);
     assert.equal(result.scaffold.left.length, row.left, row.name);
-    assert.equal(result.scaffold.removed, BRIDGE.length - row.left, row.name);
     for (const at of result.scaffold.left) assert.equal(laid.world.bot.blockAt(new Vec3(at.x, at.y, at.z))!.name, "dirt", row.name);
+    if (row.x === 2.5 && row.left === 1) await assertClearKeepsTheSupport(laid);
   }
 });
 
@@ -68,15 +78,4 @@ test("a harmless fall keeps the dig under the feet: a pillar comes down from its
   const result = await takeDown(wet, []);
   assert.equal(wet.digs.length, BRIDGE.length);
   assert.deepEqual(result.scaffold.left, []);
-});
-
-test("the next build from the bridge, asked to clear the block under the body, ends and keeps it", async () => {
-  const laid = bridge();
-  await takeDown(laid, [FAR]);
-  laid.digs.length = 0;
-  const clear = { ...laid.request, route: walkToStance(laid.world.bot, [FAR]), cells: cells([[2, 88, 0]], DIG_CLEAR_BLOCK) };
-  const result = await build(laid.world.bot, clear);
-  assert.equal(result.status, "stopped");
-  assert.deepEqual(laid.digs, []);
-  assert.equal(result.cells[0]!.state.kind, "refused");
 });

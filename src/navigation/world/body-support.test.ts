@@ -12,10 +12,10 @@ const LAVA = { stateId: 3, collisionShapes: [], traits: { empty: true, liquid: "
 const SAND = { stateId: 4, traits: { falling: true } };
 const LADDER = { stateId: 5, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 0.1875 }], traits: { empty: false, climbable: true } };
 
-/** Two columns of air from y 40 to 64 with the block to break at 0,62,0; every other cell unloaded. */
-function shaft(extra: readonly (readonly [Cell, Parameters<MemoryWorld["load"]>[1]])[]): MemoryWorld {
+/** Two columns of air from `lowest` to 64 with the block to break at 0,62,0; every other cell unloaded. */
+function shaft(extra: readonly (readonly [Cell, Parameters<MemoryWorld["load"]>[1]])[], lowest = 40): MemoryWorld {
   const world = new MemoryWorld();
-  for (const x of [0, 1]) for (let y = 40; y <= 64; y += 1) world.load({ x, y, z: 0 }, AIR);
+  for (const x of [0, 1]) for (let y = lowest; y <= 64; y += 1) world.load({ x, y, z: 0 }, AIR);
   world.load({ x: 0, y: 62, z: 0 }, SOLID);
   for (const [[x, y, z], block] of extra) world.load({ x, y, z }, block);
   return world;
@@ -24,7 +24,7 @@ function shaft(extra: readonly (readonly [Cell, Parameters<MemoryWorld["load"]>[
 test("a break hurts by its fall only when it takes the body's last support over more than the longest dry fall", () => {
   const over = { x: 0.5, y: 63, z: 0.5 };
   const edge = { x: 1, y: 63, z: 0.5 };
-  const rows: [name: string, expected: boolean, position: typeof over, extra: Parameters<typeof shaft>[0]][] = [
+  const rows: [name: string, expected: boolean, position: typeof over, extra: Parameters<typeof shaft>[0], lowest?: number][] = [
     ["ground 3 below the feet", false, over, [[[0, 59, 0], SOLID]]],
     ["ground 4 below the feet", true, over, [[[0, 58, 0], SOLID]]],
     ["deep water under a long fall", false, over, [[[0, 50, 0], WATER], [[0, 49, 0], WATER]]],
@@ -40,18 +40,12 @@ test("a break hurts by its fall only when it takes the body's last support over 
     ["sand on the block over ground", false, { x: 0.5, y: 64, z: 0.5 }, [[[0, 63, 0], SAND], [[0, 61, 0], SOLID]]],
     ["a ladder under the feet carries the body", true, over, [[[0, 62, 0], LADDER]]],
     ["a ladder the body hangs in carries it", true, { x: 0.5, y: 62.5, z: 0.5 }, [[[0, 62, 0], LADDER]]],
+    ["an unloaded cell under the block counts as a deep fall", true, over, [], 61],
   ];
-  for (const [name, expected, position, extra] of rows) {
-    const world = shaft(extra);
+  for (const [name, expected, position, extra, lowest] of rows) {
+    const world = shaft(extra, lowest);
     assert.equal(breakWouldHurtByFall(world, position, { x: 0, y: 62, z: 0 }, 3), expected, name);
   }
-});
-
-test("an unloaded cell under the block counts as a deep fall", () => {
-  const world = shaft([]);
-  world.load({ x: 0, y: 62, z: 0 }, SOLID);
-  const unloaded = { blockAt: (x: number, y: number, z: number) => (y < 61 ? new MemoryWorld().blockAt(x, y, z) : world.blockAt(x, y, z)) };
-  assert.equal(breakWouldHurtByFall(unloaded, { x: 0.5, y: 63, z: 0.5 }, { x: 0, y: 62, z: 0 }, 3), true);
 });
 
 test("body support follows footprint, alternate floor, height and floating stance", () => {
