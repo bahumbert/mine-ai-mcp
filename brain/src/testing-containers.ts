@@ -79,6 +79,12 @@ export function countsOf(stacks: readonly { readonly name: string; readonly coun
   return counts;
 }
 
+/** The chest behind what a bot knows of one, to judge a transfer on: its listed items, then its free slots. */
+export function chestBehind({ items = [], slotCount, usedSlots }: Pick<KnownContainer, "items" | "slotCount" | "usedSlots">) {
+  const holds = countsOf(items.map(({ item, count }) => ({ name: item, count })));
+  return { holds, slots: slotCount === null ? 27 : slotCount - (usedSlots ?? 0) + contentsOf(holds).length };
+}
+
 /** The fake runtime's side of a transfer: its bag and the chests it knows. */
 export interface TransferringBag {
   readonly containers: readonly KnownContainer[];
@@ -104,9 +110,8 @@ export function settleDefaultTransfer(bag: TransferringBag, input: Readonly<Reco
     return judged(settleTransfers(operation, executions, moved, () => null));
   }
   const known = bag.containers.find((chest) => sameCell(chest, request));
-  const held = countsOf((known?.items ?? []).map(({ item, count }) => ({ name: item, count })));
-  const slots = known === undefined || known.slotCount === null ? 27 : known.slotCount - (known.usedSlots ?? 0) + contentsOf(held).length;
-  const answer = judgeTransfer(operation, items, held, slots, before);
+  const { holds, slots } = chestBehind(known ?? { slotCount: null, usedSlots: 0 });
+  const answer = judgeTransfer(operation, items, holds, slots, before);
   for (const { item, count } of answer.moved) bag.addItem(item, sign * count);
   return answer;
 }
