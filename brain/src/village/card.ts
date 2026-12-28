@@ -196,9 +196,9 @@ export function isSecondWarehouse(land: Pick<LandWriter, "areas" | "dimension">,
  * at its door keeps, or the warehouse already written); "refused" when a release was refused.
  */
 async function readyWarehouse(writer: LandWriter, told: WarehouseTold | EndedWarehouse): Promise<Pending | "refused" | null> {
-  if ("ended" in told) return (await releaseAll(writer, writer.areas.filter((area) => isWarehouseAt(writer, area, told.ended) && sameOwner(area.owner, told.builder)))) ? null : "refused";
+  if ("ended" in told) return (await releaseAll(writer, builderWarehouseRows(writer.areas, told, writer.dimension))) ? null : "refused";
   if (sameOwner(told.builder, writer.self)) return null;
-  const held = writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && (isDoorRow(area, told.door) || isWarehouseAt(writer, area, told.door)));
+  const held = writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && (isDoorRow(area, told.door) || isWarehouseAt(area, told.door, writer.dimension)));
   const claimed = held.find((area) => area.plot?.kind !== "warehouse" && (writer.claims ?? []).some((claim) => claim.door !== undefined && sameCentre(claim.door, told.door) && sameOwner(claim.owner, area.owner) && !sameOwner(claim.owner, told.builder) && sameDimensionName(claim.dimension, writer.dimension)));
   if (claimed !== undefined) {
     writer.log(`${told.builder}'s warehouse at ${placeText(told.door)} is kept: the house of ${claimed.owner} there is written from its sign claim`);
@@ -219,9 +219,14 @@ async function releaseEndedFree(writer: LandWriter, ended: readonly EndedPlace[]
   return releaseAll(writer, writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && isEnded(area)));
 }
 
-/** Whether a row is a village warehouse in the bot's dimension, centred on `door`. */
-function isWarehouseAt(writer: LandWriter, area: ProtectedArea, door: Position): boolean {
-  return isVillageWarehouse(area) && area.plot !== undefined && sameCentre(area.plot.centre, door) && sameDimension(area, writer.dimension);
+/** Whether a row is a village warehouse centred on `door`, in `dimension` (in any with none). */
+function isWarehouseAt(area: ProtectedArea, door: Position, dimension: string | undefined): boolean {
+  return isVillageWarehouse(area) && area.plot !== undefined && sameCentre(area.plot.centre, door) && (dimension === undefined || sameDimension(area, dimension));
+}
+
+/** The village warehouse rows of the builder of `ended` at its door: what its end releases. */
+export function builderWarehouseRows(areas: readonly ProtectedArea[], { ended, builder }: EndedWarehouse, dimension: string | undefined): ProtectedArea[] {
+  return areas.filter((area) => sameOwner(area.owner, builder) && isWarehouseAt(area, ended, dimension));
 }
 
 /** Releases each row in order; false (and logged) at the first refusal. */

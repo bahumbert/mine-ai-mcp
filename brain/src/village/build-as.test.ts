@@ -468,6 +468,9 @@ test("a warehouse kept behind a later house is not gone on with either while ano
   holdsAnotherWarehouse(ayla);
   const result = await runStep(AS_WAREHOUSE, context);
   assert.equal(detail(result), `you know "Theo"'s village warehouse at x=60 y=64 z=0: one is enough, so yours is not to be finished; it is kept behind the small medieval house you began after it: once that house is finished or given up, {"skill":"abandon_house"} gives yours up with its plot (what stands stays)`);
+  const [plot] = warehousePlotsOf(ayla);
+  const released = await runStep(stepSchema.parse({ skill: "release_area", area: plot!.regionId }), context);
+  assert.match(detail(released), /finish that one or \{"skill":"abandon_house"\} gives it up, then \{"skill":"abandon_house"\} gives this one up$/u);
 });
 
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */

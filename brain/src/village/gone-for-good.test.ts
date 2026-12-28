@@ -32,7 +32,7 @@ test("a host whose agreed mover is removed stops waiting once the mover is gone 
   assert.equal(ayla.note().pending, null);
   assert.equal(journaled(ayla).at(-1), "cancelled");
   assert.equal(ayla.events.at(-1)?.detail, "Dirk is gone for good", "the journal and the Moves list say why");
-  assert.match(ayla.told.at(-1) ?? "", /Dirk has been out of the game/u);
+  assert.match(ayla.told.at(-1) ?? "", /^Dirk has been out of the game for a long time: you no longer wait for it, and the move you agreed is off; choose other work\.$/u);
   assert.equal(ayla.controller.factsFor("Finn").pending, false, "it may host or propose again");
 });
 
@@ -130,6 +130,7 @@ for (const gone of ["mover", "host"] as const) {
       back.controller.load(recalled(left).village);
       await after(on, back, 0);
       assert.equal(back.note().pending, null);
+      assert.equal(back.told.at(-1), `${stayed.name} stopped waiting for you while you were away: the move you agreed is off; choose other work.`);
     };
     world.removed.delete(left.name);
     await comesBack(world);
@@ -150,8 +151,7 @@ test("a move agreed again after a give-up is kept", async () => {
   await after(world, ayla, BOUND + 1);
   world.removed.delete("Dirk");
   await after(world, dirk, 0);
-  assert.equal(dirk.note().pending, null, "the host's move is over, so its own is too");
-  await agreed(world, ayla, dirk);
+  assert.equal(dirk.note().pending, null, "the host's move is over, so its own is too");  await agreed(world, ayla, dirk);
   await after(world, dirk, 0);
   await after(world, ayla, 0);
   assert.equal(dirk.note().pending?.partner, "Ayla");

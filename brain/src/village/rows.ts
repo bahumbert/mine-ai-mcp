@@ -2,12 +2,11 @@
 // pending partner, and the mover's rows of a dropped move. Writes run one after the other; a failure is logged.
 import { meetsPlot, sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
-import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { isSecondWarehouse, shrinkHomes, writeCard, type CardHouse, type LandCard } from "./card.ts";
+import { builderWarehouseRows, isSecondWarehouse, shrinkHomes, writeCard,type CardHouse, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { handOverClaimed, renameClaimedPlaces, type DoorClaim } from "./handover.ts";
 import { isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
@@ -87,8 +86,8 @@ export class VillageRows {
       // Another status dropped it already, or a card noted another warehouse since this was asked.
       const note = this.deps.memory.villagePlaces;
       if (note === null || !isEndedPlace(note, ended)) return;
-      const rows = this.deps.memory.areas.filter((area) => area.village === true && area.seen !== true && area.plot !== undefined && isVillageWarehouse(area)
-        && sameCentre(area.plot.centre, ended.ended) && sameOwner(area.owner, ended.builder));
+      // A seen row is not told to the store: nothing of it to give back.
+      const rows = builderWarehouseRows(this.deps.memory.areas, ended, note.dimension).filter((area) => area.seen !== true);
       for (const row of rows) if (!(await this.release(row))) return;
       this.deps.log(`village: ${ended.builder} is gone for good: its unfinished warehouse at ${placeText(ended.ended)} is dropped`);
       this.deps.journal({ kind: "village", event: "warehouse_dropped", detail: `${ended.builder}'s, unfinished, at ${placeText(ended.ended)}` });
