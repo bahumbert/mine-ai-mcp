@@ -20,18 +20,19 @@ test("a full block with full blocks on all six sides counts as the planned block
   assert.deepEqual(read?.unseen, ["dirt"]);
 });
 
-for (const { title, key, block, holds } of [
+for (const { title, key, block, holds, planned = CELL.block } of [
   { title: "a hidden cell that holds air is wrong", key: AT, block: "air", holds: "air" },
   { title: "a hidden cell that holds a liquid is wrong", key: AT, block: "water", holds: "water" },
   { title: "a hidden cell that holds a block that is not full is wrong", key: AT, block: "oak_slab", holds: "oak_slab" },
   { title: "a cell with a side dug since (a window, the ground beside it) is wrong again", key: "4,63,0", block: "air", holds: "dirt" },
   { title: "a cell with a side that is not a full block is wrong", key: "3,64,0", block: "glass_pane", holds: "dirt" },
   { title: "a cell beside one that is not loaded is not known to be hidden", key: "4,63,0", block: "unloaded", holds: "dirt" },
+  { title: "a hidden cell planned empty is read as it is", key: AT, block: "dirt", holds: "dirt", planned: "air" },
 ]) {
   test(title, async () => {
     const runtime = buried();
     runtime.world.set(key, block);
-    const read = await readHouse(runtime, [CELL]);
+    const read = await readHouse(runtime, [{ ...CELL, block: planned }]);
     assert.equal(read?.world.get(AT), holds);
     assert.deepEqual(read?.unseen, []);
   });
@@ -44,12 +45,6 @@ test("a hidden cell beside one that shows a face and is to be dug is wrong, the 
   const read = await readHouse(runtime, cells);
   assert.deepEqual(cells.map(({ x }) => read?.world.get(`${x},63,0`)), ["dirt", "dirt", "cobblestone"]);
   assert.deepEqual(read?.unseen, ["dirt"]);
-});
-
-test("a hidden cell planned empty is read as it is", async () => {
-  const read = await readHouse(buried(), [{ ...CELL, block: "air" }]);
-  assert.equal(read?.world.get(AT), "dirt");
-  assert.deepEqual(read?.unseen, []);
 });
 
 for (const { title, unseen, words } of [
