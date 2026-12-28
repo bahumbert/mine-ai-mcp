@@ -207,7 +207,8 @@ function landProblems(template: Template, plan: HousePlan, runtime: FakeRuntime,
       if (kept.min.x < plot.min.x || kept.max.x > plot.max.x || kept.min.z < plot.min.z || kept.max.z > plot.max.z) problems.push("the house box leaves its plot");
     }
     // A warehouse is the village's, no house of the builder's own.
-    if (template.warehouse !== true && places.filter((place) => place.house !== undefined && place.own === true).length !== 1) problems.push(`${places.length} places remembered`);
+    const ownHouses = template.warehouse === true ? 0 : 1;
+    if (places.filter((place) => place.house !== undefined && place.own === true).length !== ownHouses) problems.push(`${places.length} places remembered`);
     const signs = runtime.submitted.filter((call) => call.tool === "place_sign").length;
     if (signs !== 1) problems.push(`${signs} claim signs placed`);
   }
@@ -230,7 +231,7 @@ const airOnlyFinish = (template: Template) => {
 };
 
 for (const template of shipped) {
-  const what = template.structure === "house" ? "inside its home plot, its box protected, one claim sign" : "its box protected, no plot";
+  const what = template.structure !== "house" ? "its box protected, no plot" : `inside its ${template.warehouse === true ? "warehouse" : "home"} plot, its box protected, one claim sign`;
   test(`${template.id} is built stage after stage to its end: ${what}, its note right after each stage and cleared at the end`, async () => {
     assert.deepEqual(await buildThrough(template), []);
   });

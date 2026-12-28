@@ -57,11 +57,13 @@ function floorBehindDoor(plan: HousePlan): Map<string, number> {
   return flood([{ ...DOOR, z: DOOR.z + 1 }], passes);
 }
 
-/** The air cells closed off from the sky that a mob could stand on, and the block light each gets from the torches. */
-function darkSpots(plan: HousePlan): Position[] {
+/** The air cells closed off from the sky that a mob could stand on (`closed`), and those of them no torch's light reaches (`dark`). */
+function closedSpots(plan: HousePlan): { closed: Position[]; dark: Position[] } {
   const placed = placedOf(plan);
   const box = boxOf(plan);
-  const isFree = (cell: Position) => box.inside(cell) && !placed.has(keyOf(cell));
+  // The door item places the door's upper half, so no plan lists it: a shut door keeps the sky out there too.
+  const doorTop = keyOf({ ...DOOR, y: DOOR.y + 1 });
+  const isFree = (cell: Position) => box.inside(cell) && !placed.has(keyOf(cell)) && keyOf(cell) !== doorTop;
   const edge = box.cells.filter((cell) => isFree(cell) && (cell.x === box.min.x || cell.x === box.max.x || cell.z === box.min.z || cell.z === box.max.z || cell.y === box.max.y));
   const open = flood(edge, isFree);
   const passesLight = (cell: Position) => box.inside(cell) && !(placed.has(keyOf(cell)) && fullCube(placed.get(keyOf(cell))!.block));
@@ -71,7 +73,8 @@ function darkSpots(plan: HousePlan): Position[] {
     const under = placed.get(keyOf({ ...cell, y: cell.y - 1 }));
     return under === undefined ? cell.y === DOOR.y : fullCube(under.block);
   };
-  return box.cells.filter((cell) => isFree(cell) && !open.has(keyOf(cell)) && standsOnFull(cell) && (lit.get(keyOf(cell)) ?? TORCH_LIGHT) >= TORCH_LIGHT);
+  const closed = box.cells.filter((cell) => isFree(cell) && !open.has(keyOf(cell)) && standsOnFull(cell));
+  return { closed, dark: closed.filter((cell) => (lit.get(keyOf(cell)) ?? TORCH_LIGHT) >= TORCH_LIGHT) };
 }
 
 /** The chests placed one at a time on the first aisle spot of the built room until none is left. */
@@ -124,7 +127,10 @@ for (const template of designs) {
   });
 
   test(`${id} leaves no closed air cell dark`, () => {
-    assert.deepEqual(darkSpots(planOf(template)).map(keyOf), []);
+    const { closed, dark } = closedSpots(planOf(template));
+    // The room at least is closed: with no closed cell counted the light check would judge nothing.
+    assert.ok(closed.length >= roomOf(template).length, `${closed.length} closed cells for a room of ${roomOf(template).length}`);
+    assert.deepEqual(dark.map(keyOf), []);
   });
 
   test(`${id} holds at least ${MIN_CHESTS} chests that leave the way open`, () => {

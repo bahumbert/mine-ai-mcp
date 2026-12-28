@@ -21,11 +21,12 @@ players:
     inventory:
       - { item: iron_shovel, count: 1 }
       - { item: cobblestone, count: 64 }
-      - { item: cobblestone, count: 5 }
-      - { item: oak_planks, count: 60 }
-      - { item: spruce_stairs, count: 57 }
-      - { item: oak_log, count: 25 }
-      - { item: spruce_planks, count: 21 }
+      - { item: cobblestone, count: 64 }
+      - { item: cobblestone, count: 4 }
+      - { item: spruce_stairs, count: 60 }
+      - { item: spruce_planks, count: 19 }
+      - { item: oak_planks, count: 17 }
+      - { item: oak_log, count: 10 }
       - { item: torch, count: 2 }
       - { item: oak_door, count: 1 }
       - { item: dirt, count: 32 }

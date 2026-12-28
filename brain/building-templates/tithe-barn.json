@@ -2,7 +2,7 @@
   "id": "tithe-barn",
   "family": "europe",
   "name": "village tithe barn",
-  "description": "Great barn of a village: stone footing and buttresses, oak posts and plank walls, a tall spruce roof and a gabled cart porch.",
+  "description": "Great barn of a village: stone walls and buttresses, a tall spruce roof with timber gables and a gabled cart porch.",
   "warehouse": true,
   "palette": {
     "foundation": "cobblestone",
@@ -21,24 +21,55 @@
       "slab": "spruce_slab"
     }
   },
-  "sign": { "x": 6, "y": 1, "z": 0, "facing": "north" },
+  "sign": { "x": 6, "y": 1, "z": 1, "facing": "north" },
   "key": {
     "f": { "role": "foundation" },
-    "_": { "role": "air" },
     "p": { "role": "pillar", "axis": "y" },
+    "_": { "role": "air" },
     "D": { "role": "door" },
     "T": { "role": "accent" },
-    "w": { "role": "wall" },
-    "r": { "role": "roof", "shape": "stairs", "facing": "south", "half": "bottom" },
     "t": { "role": "trim", "axis": "x" },
-    "a": { "role": "roof" },
-    "b": { "role": "roof", "shape": "stairs", "facing": "north", "half": "bottom" },
-    "c": { "role": "roof", "shape": "stairs", "facing": "east", "half": "bottom" },
-    "d": { "role": "roof", "shape": "stairs", "facing": "west", "half": "bottom" }
+    "r": { "role": "roof", "shape": "stairs", "facing": "south", "half": "bottom" },
+    "a": { "role": "roof", "shape": "stairs", "facing": "east", "half": "bottom" },
+    "w": { "role": "wall" },
+    "b": { "role": "roof", "shape": "stairs", "facing": "west", "half": "bottom" },
+    "c": { "role": "roof" },
+    "d": { "role": "roof", "shape": "stairs", "facing": "north", "half": "bottom" }
   },
   "layers": [
     [
+      "...........",
+      "...........",
+      ".fffffffff.",
       ".f.......f.",
+      ".f.......f.",
+      ".f.......f.",
+      ".f.......f.",
+      ".fffffffff."
+    ],
+    [
+      "...fp.pf...",
+      ".f.f._.f.f.",
+      ".ffffDffff.",
+      "ffT_____Tff",
+      ".f_______f.",
+      ".f_______f.",
+      "ff_______ff",
+      ".fffffffff."
+    ],
+    [
+      "...fp.pf...",
+      ".f.f._.f.f.",
+      ".ffff.ffff.",
+      "ff_______ff",
+      ".f_______f.",
+      ".f_______f.",
+      "ff_______ff",
+      ".fffffffff."
+    ],
+    [
+      "...ftttf...",
+      ".frfrrrfrf.",
       ".fffffffff.",
       "ff.......ff",
       ".f.......f.",
@@ -47,64 +78,41 @@
       ".fffffffff."
     ],
     [
-      ".f.f._.f.f.",
-      ".fffpDpfff.",
-      "ffT_____Tff",
-      ".f_______f.",
-      ".f_______f.",
-      "ff_______ff",
-      ".fffffffff."
+      "...awpwb...",
+      "...a...b...",
+      ".ccacccbcc.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".ddddddddd."
     ],
     [
-      ".f.p._.p.f.",
-      ".pwwp.pwwp.",
-      "fw_______wf",
-      ".w_______w.",
-      ".w_______w.",
-      "fw_______wf",
-      ".pwwwwwwwp."
-    ],
-    [
-      ".rrtttttrr.",
-      ".pwwtttwwp.",
+      "....awb....",
+      "....a.b....",
+      ".rrrarbrrr.",
       ".w.......w.",
-      ".w.......w.",
-      ".w.......w.",
-      ".w.......w.",
-      ".pwwwwwwwp."
-    ],
-    [
-      "...wwwww...",
-      ".aaaaaaaaa.",
-      ".w.......w.",
-      ".w.......w.",
-      ".w.......w.",
-      ".w.......w.",
-      ".bbbbbbbbb."
-    ],
-    [
-      "...cwpwd...",
-      ".rrcrrrdrr.",
-      ".w.c...d.w.",
       ".p.......p.",
       ".w.......w.",
-      ".bbbbbbbbb.",
+      ".ddddddddd.",
       "..........."
     ],
     [
-      "....cwd....",
-      "....c.d....",
-      ".rrrcrdrrr.",
+      ".....c.....",
+      ".....c.....",
+      ".....c.....",
+      ".rrrrrrrrr.",
       ".w.......w.",
-      ".bbbbbbbbb.",
+      ".ddddddddd.",
       "...........",
       "..........."
     ],
     [
-      ".....a.....",
-      ".....a.....",
-      ".....a.....",
-      ".aaaaaaaaa.",
+      "...........",
+      "...........",
+      "...........",
+      "...........",
+      ".ccccccccc.",
       "...........",
       "...........",
       "..........."

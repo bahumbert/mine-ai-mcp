@@ -2,7 +2,7 @@
   "id": "big-barn",
   "family": "north-america",
   "name": "village barn",
-  "description": "Big North American barn: cobblestone footing, spruce log frame and plank walls, a two-pitch gambrel roof, a hayloft and hoist beam.",
+  "description": "Big North American barn: cobblestone footing, spruce log frame and plank walls, a two-pitch gambrel roof and a hoist beam.",
   "warehouse": true,
   "palette": {
     "foundation": "cobblestone",

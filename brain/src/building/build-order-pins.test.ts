@@ -108,10 +108,10 @@ const PINNED_PLANS: Readonly<Record<string, string>> = {
   "kura south": "128c629487a7c0da2bcb38d966e0d472eb674abd7b2f9f9e12606a36e1fb3e5f",
   "kura east": "c82b594dc41eae20d131367b1659867f5ab3b2f10d26864f5b0eeca5fcf85f6e",
   "kura west": "96aec08b3673c78e9fbb6d546c30653bd6dc0d80198c0c84f8fd4f7fc3bcb094",
-  "tithe-barn north": "d205f86c1b419b5ccbb850091bcbbdac08ba34ffe997c54e44455db7cb6fc324",
-  "tithe-barn south": "7fddffa4b14f1175cf8d9724edf94d2b6e0301085931cd458f07ef8dfd41825c",
-  "tithe-barn east": "6a365d67a80cd431dfe6bd6f97d192331ab126f9db918b412323164bdb7ab647",
-  "tithe-barn west": "98213bcf05b0eb38109e7ad415ad86f59508551a00e3723c8835872b21a13aa3",
+  "tithe-barn north": "3b6a908cdfedd4a1b0aea1e097d75117e3caff3911519fc31b83cbce4538af67",
+  "tithe-barn south": "bddb250dfedb78679fd3c1df3023244a593414b93bf1381ca2faa379ece85852",
+  "tithe-barn east": "4ca78e9d2e26dd417d12f1b70b5acbd09edae706894832a10993c11eeec35fba",
+  "tithe-barn west": "270143f5931544c680afde632688d95b1308a0c0da101440e439947a988c6122",
 };
 
 /** `PINNED_MATERIALS`: every template built with cobblestone walls and roof (`materials`), facing north: the houses at 608ad01f, the two walls at the T6a commit. */
@@ -136,7 +136,7 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "big-barn": "97580aa521cdec02b6a486c8cbcccbd0601bd7f3b89f6aeb96f4dba1a90d7aeb",
   "granary": "16d73f1109ad60faf4bd072e516dd3b073a5582dda90e7cd5f5669e07c0ddcca",
   "kura": "b4fc80cd4e9bc0e2f2ddfe195ae0a5dfa00eb31b6dc14d4a509d5b470c0739a4",
-  "tithe-barn": "5e9b92bf6b2f78ab3deeda8a48243544507350f5a9c019514ed83d63d59844e3",
+  "tithe-barn": "59be0656adae54c3117c5959bcf102f6cba6e4228ad2203977f575526b52fdd0",
 };
 
 /** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-27 with "near you" for "where you stand" (plan 2026-12-27-collab-live-finds Task 5; before it the small-home sentence after the walls clause, plan 2026-12-24-small-homes Task 5). */
