@@ -156,6 +156,32 @@ test("a use whose runtime kept part of the grant spent writes again no more than
   assert.deepEqual([written(runtime, from), open()], [[], 0]);
 });
 
+test("a use that ends while the board settles still pays my open request, its loan ended before the next look", async () => {
+  for (const stopped of [false, true]) {
+    const { runtime, board, chests, loan, context, open } = await borrowed();
+    const paid: string[] = [];
+    const payments = new LoanPayments("Tester", board, (owner, items) => void paid.push(`${owner}: ${items.join(", ")}`));
+    payments.look();
+    const use = () => recordLoanUse(context, loan, CHEST, [{ item: "bread", count: 3 }], null);
+    if (stopped) {
+      // Her stop's revoke is going when the use ends: the settle then ends the loan with no look in between.
+      board.stop("Ayla", "Tester");
+      const send = runtime.chestAccess.bind(runtime);
+      runtime.chestAccess = async (access) => (await use(), send(access));
+      await chests.settle();
+    } else {
+      await use();
+      await chests.settle();
+    }
+    assert.equal(open(), 0);
+
+    payments.look();
+    payments.look();
+
+    assert.deepEqual(paid, ["Ayla: bread"], stopped ? "her stop" : "all taken");
+  }
+});
+
 test("a use that kept one of the bread spent takes it off the loan, with nothing to write", async () => {
   const { runtime, chests, loan, use } = await borrowed();
   const from = runtime.chestAccesses.length;
