@@ -85,8 +85,9 @@ async function intoTheirChest({ context, help, need, give }: HandOver, result: S
   }
   // Cut by a stop, a reflex or a death: no toss follows at once.
   if (put.at === null || put.count === 0) return went.status === "stopped" || (went.status === "failed" && "reason" in went && went.reason === "body_taken") ? went : null;
-  help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
+  // The chest first: this deposit may end the need, and the asker's next step then looks for the goods.
   await tellChest(context, need.poster, put.at, snapshot.dimension);
+  help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
   const whyNot = gone ? "is out of sight" : "kept moving";
   return { status: "done", taken: put.count, inChest: true, detail: `${quoted([need.poster])} ${whyNot}, so I left ${put.count} ${give.item} in their chest at ${put.at.x} ${put.at.y} ${put.at.z}` };
 }

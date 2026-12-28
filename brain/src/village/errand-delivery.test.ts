@@ -163,7 +163,7 @@ const CHEST = { x: 2, y: 64, z: 2 } as const;
 /** Ayla has a chest at {@link CHEST}; a deposit moves `put` logs out of Theo's bag, and his data shows the chest after it. */
 function withChest(carried: number, put: number, setup: ErrandSetup = {}) {
   const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
-  const e = errandOf(4, carried, { ...setup, peer: { chestFor: async () => CHEST }, options: { chestBoard } });
+  const e = errandOf(4, carried, { ...setup, peer: { chestFor: async () => CHEST, ...setup.peer }, options: { chestBoard } });
   e.runtime.succeedNext.use_container = { result: { container: { transfers: [{ item: LOG, transferred: put }] } }, effect: () => e.runtime.addItem(LOG, -put) };
   const query = e.runtime.queryBotData.bind(e.runtime);
   e.runtime.queryBotData = async (sql) => sql.includes("FROM observed_containers")
@@ -190,6 +190,14 @@ for (const { asker, walking: moves, said } of [
     assert.deepEqual(e.goodsRows(), [{ kind: "village", event: "need_stored", id: "n1", poster: "Ayla", activity: "woodcutting", items: [{ item: LOG, count: 4 }], spot: { ...CHEST, dimension: "minecraft:overworld" }, by: "Theo" }]);
   });
 }
+
+test("the chest's contents are on their way to the asker when the deposit that ends its need is booked", async () => {
+  const reports: number[] = [];
+  const e = withChest(4, 4, { peer: { needEnded: () => { reports.push(e.chestBoard.takeReports("Ayla").length); } } });
+  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
+  await e.send(give(4));
+  assert.deepEqual(reports, [1]);
+});
 
 for (const { where, event, give: arrange } of [
   { where: "left at their feet", event: "need_left", give: () => { const e = errandOf(4, 4); e.toss(4, 0); return e; } },
