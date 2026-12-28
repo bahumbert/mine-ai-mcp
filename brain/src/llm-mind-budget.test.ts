@@ -4,6 +4,7 @@ import type { ModelCall } from "./brain-log.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
+import { dangerClause, type Danger } from "./danger-places.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
@@ -625,4 +626,28 @@ test("the worst respawn event keeps the fight reflex option at both shrink level
   for (let level = 0; level <= event.maxLevel; level++) {
     assert.match(event.render(level), /change how your fight reflex acts \(now /u, `level ${level}`);
   }
+});
+
+// The worst danger clause is the death with two hostile groups, 79 characters (about 23 tokens at 3.4 characters a token),
+// above the spec's 12-18 tokens a clause: measured 2026-12-28. The six worst clauses come to 326 characters, 96 tokens.
+// Prompt wiring (plan 2026-12-28-fix-hide-danger-recover Tasks 7a and 7b) counts these clauses before the work budget moves.
+test("the six worst danger clauses fit 108 tokens in all, the longest one 79 characters, at 3.4 characters a token (plan 2026-12-28-fix-hide-danger-recover Task 6)", () => {
+  const nowMs = Date.parse("2026-12-28T18:00:00.000Z");
+  const at = (minutesAgo: number): string => new Date(nowMs - minutesAgo * 60_000).toISOString();
+  const place = { x: 0, z: 0 };
+  const hurt = (threats: { name: string; count: number }[]): Danger => ({ dimension: null, position: { x: 0, y: 64, z: 0 }, at: at(9999), died: false, threats });
+  const death = (threats: { name: string; count: number }[]): Danger => ({ dimension: "minecraft:overworld", position: { x: 0, y: 64, z: 0 }, at: at(9999), died: true, threats });
+  // The longest names the game gives a hostile, with the largest count a clause shows, in each of the six forms.
+  const worst: Danger[][] = [
+    [hurt([{ name: "wither skeleton", count: 1 }])],
+    [hurt([{ name: "wither skeleton", count: 9 }])],
+    [hurt([{ name: "wither skeleton", count: 9 }, { name: "zombified piglin", count: 9 }])],
+    [death([])],
+    [death([{ name: "wither skeleton", count: 99 }])],
+    [death([{ name: "wither skeleton", count: 99 }, { name: "zombified piglin", count: 99 }])],
+  ];
+  const clauses = worst.map((dangers) => dangerClause(dangers, place, "overworld", nowMs));
+  for (const clause of clauses) assert.ok(clause.length <= 79, `${clause.length} characters: ${clause}`);
+  const tokens = clauses.reduce((sum, clause) => sum + clause.length / 3.4, 0);
+  assert.ok(tokens <= 108, `${tokens.toFixed(1)} tokens: ${clauses.join(" | ")}`);
 });

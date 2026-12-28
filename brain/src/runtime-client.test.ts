@@ -173,6 +173,12 @@ import path from "node:path";
 /** A runtime over a stub client, as the bot Ayla: every test here names her, the rows and areas it reads are hers. */
 const runtimeOver = (client: ToolClient, reopen?: () => Promise<ToolClient>): McpBotRuntime => McpBotRuntime.over(client, "Ayla", reopen);
 
+/** The danger read that `status()` runs beside `view_status` (danger-places.ts, once per 10 s): not a frontier read, so these counts leave it out. */
+const isDangerRead = (sql: string): boolean => sql.includes("'player_death'") && sql.includes("'survival_outcome'");
+/** The SQL of a `query_bot_data` request, or "" for any other call. */
+const sqlOf = (input: { readonly name: string; readonly arguments?: unknown }): string =>
+  input.name === "query_bot_data" ? String((input.arguments as { sql?: unknown } | undefined)?.sql ?? "") : "";
+
 test("fight history merges paged events with startup rows without losing chat", async () => {
   const encounter = { response: "fight", outcome: "target_died", threats: [], healthBefore: 20, healthAfter: 18 };
   const event = (n: number) => ({ type: n === 9 ? "survival_outcome" : "hostile_encounter", observedAt: `2026-01-01T00:00:0${n}Z`, payload: n === 9 ? { kind: "outcome", source: "hostile_reflex", evidence: { outcome: encounter } } : encounter });
@@ -359,8 +365,9 @@ test("mobWhereabouts, nameFacts and nearestBiome send their own lists and read t
   assert.deepEqual((requests.at(-1)!.arguments as Record<string, unknown>).names, ["plains"]);
   requests.length = 0;
   assert.deepEqual(await runtime.nearestBiome("mushroom_fields", { x: 15, y: 64, z: 8 }), { x: 24, z: 8, distance: 9 });
-  assert.deepEqual(requests.map(({ name }) => name), ["view_status", "query_bot_data"]);
-  assert.match(String((requests[1]!.arguments as Record<string, unknown>).sql), /frontier_chunk_biomes[\s\S]*mushroom_fields/u);
+  const frontier = requests.filter((input) => !isDangerRead(sqlOf(input)));
+  assert.deepEqual(frontier.map(({ name }) => name), ["view_status", "query_bot_data"]);
+  assert.match(String((frontier[1]!.arguments as Record<string, unknown>).sql), /frontier_chunk_biomes[\s\S]*mushroom_fields/u);
 });
 
 test("drop sources preserve planted seeds, wild sources and replies from an older runtime", async () => {
@@ -942,6 +949,7 @@ test("sameDimensionSql strips minecraft: on both sides and refuses a value that 
 function heldStatusClient(): ToolClient & { readonly names: string[]; readonly held: { resolve(): void; reject(error: Error): void }[] } {
   const names: string[] = [];
   const held: { resolve(): void; reject(error: Error): void }[] = [];
+  // `names` lists the frontier calls only: the danger read is left out (isDangerRead).
   const situation = { position: { x: 0, y: 64, z: 0 }, dimension: "the_nether", vitals: { health: 20, food: 20 }, inventory: { stacks: [] }, nearby: { players: [] } };
   const status = { structuredContent: { response: { format: "json", data: { result: { situation } } } } };
   const rows = { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { rows: [] } } } } } };
@@ -949,7 +957,7 @@ function heldStatusClient(): ToolClient & { readonly names: string[]; readonly h
     names,
     held,
     callTool: async (call) => {
-      names.push(call.name);
+      if (!isDangerRead(sqlOf(call))) names.push(call.name);
       if (call.name !== "view_status") return rows;
       return await new Promise<typeof status>((resolve, reject) => held.push({ resolve: () => resolve(status), reject }));
     },
@@ -1423,8 +1431,9 @@ test("waterAlong reuses a supplied dimension and reads status once when omitted"
     });
     assert.deepEqual(await runtime.waterAlong(ORIGIN, FAR, dimension), { chunks: 3, share: 0.75 });
     assert.equal(calls.filter((name) => name === "view_status").length, reads, `status reads with dimension ${dimension}`);
-    assert.equal(world.queries.length, 1);
-    assert.ok(world.queries[0]?.includes(`= '${bare}'`), world.queries[0]);
+    const frontier = world.queries.filter((sql) => !isDangerRead(sql));
+    assert.equal(frontier.length, 1);
+    assert.ok(frontier[0]?.includes(`= '${bare}'`), frontier[0]);
   }
 });
 
@@ -1438,8 +1447,9 @@ test("the six frontier-map queries ask the dimension the bot is in, never a lite
     await runtime.unseenAlong(ORIGIN, FAR);
     await runtime.nearestLand(ORIGIN);
     await runtime.chunkWater(ORIGIN);
-    assert.equal(client.queries.length, 6, dimension);
-    for (const sql of client.queries) {
+    const frontier = client.queries.filter((sql) => !isDangerRead(sql));
+    assert.equal(frontier.length, 6, dimension);
+    for (const sql of frontier) {
       const asksIt = sql.includes(`replace(c.dimension, 'minecraft:', '') = '${bare}'`) || sql.includes(`replace(dimension, 'minecraft:', '') = '${bare}'`);
       assert.ok(asksIt, `${dimension}: ${sql}`);
       if (bare !== "overworld") assert.doesNotMatch(sql, /overworld/u, sql);

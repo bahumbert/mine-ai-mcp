@@ -6,6 +6,7 @@ import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
 import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, seenMaterialsSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatEditOutcome } from "./combat-policy.ts";
+import { DangerStore } from "./danger-places.ts";
 import { PolicyWrites } from "./policy-writes.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 import { untilHostStarts, type FirstContact } from "./first-contact.ts";
@@ -212,6 +213,7 @@ export interface ToolClient {
 
 export class McpBotRuntime implements BotRuntime {
   private readonly fights = new FightHistory();
+  private readonly dangers = new DangerStore();
   private readonly policyWrites = new PolicyWrites((input, reason) => this.call("set_survival_policy", input, reason));
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
@@ -242,7 +244,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async status(): Promise<BotSnapshot> {
-    return parseStatus(await this.call("view_status", {}, "Look around before deciding."));
+    return this.dangers.withDangers(parseStatus(await this.call("view_status", {}, "Look around before deciding.")), this.username, (sql) => this.queryBotData(sql));
   }
 
   async itemFamily(family: string): Promise<readonly string[]> {
