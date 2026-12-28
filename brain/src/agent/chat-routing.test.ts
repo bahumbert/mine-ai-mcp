@@ -26,6 +26,7 @@ import type { AgentMemory } from "./agent-memory.ts";
 import { FakeRuntime, scriptedMind, testPersona, until, untrustingPersona } from "../testing.ts";
 import { runStep } from "../skills.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
+import { claimWorld, granted, IN_HOUSE } from "../skills/claim-chest-fixtures.test.ts";
 import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, heardOnce, talkOptions } from "./agent-fixtures.test.ts";
 import { ChestAsks } from "../relations/chest-asks.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
@@ -1338,6 +1339,105 @@ test("a player's yes to an ask to put writes a put grant of the asked counts", o
   runtime.inbox.push(playerWhispers("sure, put it in"));
   await clockUntil(clock, () => runtime.chestAccesses.length === 1);
   assert.deepEqual(runtime.chestAccesses, [{ ...breadGrant, kind: "put" }]);
+}));
+
+// What a player says to someone else gives no leave (plan 2026-12-23-collab-s2a-chests-a3 Task 35). Theo is talking with
+// Ayla, so a later line of theirs naming another player still reaches her chat call. Bob is out of the talk: a line naming
+// a member of a group talk is recorded without a chat call at all.
+const hello = { ...playerSays("Ayla, hello"), addressed: true };
+const toBob = { spoken_to: ["Bob"], say: "", route: "ignore", request: "" };
+const withBob = (runtime: FakeRuntime): void => {
+  runtime.snapshot = { ...runtime.snapshot, players: [...runtime.snapshot.players, { username: "Bob", position: { x: 200, y: 64, z: 0 } }] };
+};
+
+/** What Ayla's get_items of bread then withdraws from Theo's chest, the grants she wrote being its rows. */
+async function breadTaken(written: FakeRuntime, chestBoard: ChestBoard): Promise<number[]> {
+  const world = claimWorld([{ at: IN_HOUSE, holds: { bread: 6 } }]);
+  for (const access of written.chestAccesses) {
+    if (access.operation === "grant") granted(world.runtime, Object.fromEntries(access.items.map(({ item, count }) => [item, count])));
+    else world.runtime.chestGrantRows = [];
+  }
+  await runStep({ skill: "get_items", items: [{ item: "bread", count: 8 }] }, contextFor(world.runtime, { self: "Ayla", chestBoard }));
+  return world.runtime.submitted.filter(({ tool, input }) => tool === "use_container" && input.operation === "withdraw")
+    .map(({ input }) => (input.items as { count: number }[])[0]!.count);
+}
+
+for (const [reading, read] of [["read as to Bob", toBob], ["read as to her", { spoken_to: ["Ayla"], say: "Thanks.", route: "talk", request: "" }]] as const) {
+  for (const lent of ["yes", "no", { bread: 2 }, { bread: "a few" }] as const) {
+    test(`a player's line to someone else, ${reading}, with "lent" ${JSON.stringify(lent)} leaves my ask open: nothing is taken, and their answer after it counts`, onClock(async (clock, scope) => {
+      const { runtime, chestBoard, chat } = askingPlayer(scope);
+      withBob(runtime);
+      chat.reply(playerReply(), { ...read, lent }, playerReply("yes"));
+      runtime.inbox.push(hello);
+      await clockUntil(clock, () => runtime.said.length === 1);
+      runtime.inbox.push(playerSays("Bob, I'll give you two"));
+      await clockUntil(clock, () => chat.requests.length === 2);
+      await clock.advance(5_000);
+      assert.deepEqual([chat.requests.length, runtime.chestAccesses, chestBoard.state("Theo", "Ayla", monotonicNow())], [2, [], "waiting"]);
+      assert.deepEqual(await breadTaken(runtime, chestBoard), []);
+      runtime.inbox.push(playerWhispers("fine, take it"));
+      await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+      assert.deepEqual(runtime.chestAccesses, [breadGrant]);
+      assert.deepEqual(await breadTaken(runtime, chestBoard), [3]);
+    }));
+  }
+}
+
+/** Theo, talking with Ayla, has lent her the 3 bread she asked for; `later`: the replies to the lines that follow. */
+async function lentInTalk(clock: FakeClock, scope: Parameters<typeof agentFor>[0], ...later: object[]) {
+  const made = askingPlayer(scope);
+  withBob(made.runtime);
+  made.chat.reply(playerReply(), playerReply("yes"), ...later);
+  made.runtime.inbox.push(hello);
+  await clockUntil(clock, () => made.runtime.said.length === 1);
+  made.runtime.inbox.push(playerWhispers("yes, take it"));
+  await clockUntil(clock, () => made.runtime.chestAccesses.length === 1);
+  return made;
+}
+
+test("a count said to someone else leaves a player's leave as it was: all of it is still taken", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = await lentInTalk(clock, scope, { ...toBob, lent: { bread: 1 } });
+  runtime.inbox.push(playerSays("Bob, you can have one"));
+  await clockUntil(clock, () => chat.requests.length === 3);
+  await clock.advance(30_000);
+  assert.deepEqual(runtime.chestAccesses, [breadGrant]);
+  assert.deepEqual(await breadTaken(runtime, chestBoard), [3]);
+}));
+
+test("a player's stop said to someone else still takes their leave back", onClock(async (clock, scope) => {
+  const { runtime, chestBoard } = await lentInTalk(clock, scope, { ...toBob, lent: "stop" });
+  runtime.inbox.push(playerSays("Bob, nobody touches my chests"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 2);
+  assert.deepEqual(runtime.chestAccesses.at(-1), { operation: "revoke", kind: "take", owner: "Theo" });
+  assert.deepEqual(await breadTaken(runtime, chestBoard), []);
+}));
+
+for (const line of ["just two", "two for Ayla, none for Bob"]) {
+  test(`${JSON.stringify(line)}, read as unclear, is taken as said to her`, onClock(async (clock, scope) => {
+    const { runtime, chat } = askingPlayer(scope);
+    withBob(runtime);
+    chat.reply(playerReply(), playerReply({ bread: 2 }, { spoken_to: ["unclear"] }));
+    runtime.inbox.push(hello);
+    await clockUntil(clock, () => runtime.said.length === 1);
+    runtime.inbox.push(playerSays(line));
+    await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+    assert.deepEqual(runtime.chestAccesses, [{ ...breadGrant, items: [{ item: "bread", count: 2 }] }]);
+  }));
+}
+
+test("a bot's line to another bot lends nothing of my chests, and its ask can still be answered", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope);
+  withBob(runtime);
+  chat.reply({ spoken_to: ["Ayla"], say: "Hi Theo.", route: "talk", request: "" }, { ...toBob, lend: "yes" }, lendReply({ bread: 2 }));
+  runtime.inbox.push({ username: "Theo", channel: "chat", message: "Ayla, hello", addressed: true, distance: 3 });
+  await clockUntil(clock, () => runtime.said.length === 1);
+  runtime.inbox.push({ username: "Theo", channel: "chat", message: "Bob, yes, take it", addressed: false, distance: 3 });
+  await clockUntil(clock, () => chat.requests.length === 2);
+  await clock.advance(5_000);
+  assert.deepEqual([chat.requests.length, chestBoard.loansTo("Theo"), chestBoard.state("Ayla", "Theo", monotonicNow())], [2, [], "waiting"]);
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
+  assert.deepEqual(chestBoard.loansTo("Theo")[0]?.items, [{ item: "bread", count: 2 }]);
 }));
 
 test("an ask step whispers a player who claims a house, and their yes in chat writes the grant", onClock(async (clock, scope) => {

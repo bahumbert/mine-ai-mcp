@@ -1,6 +1,6 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
 import { offeredActivity, parseActivity } from "./activities.ts";
-import { callsHer, mayBeHers, namesWord } from "./chat-addressing.ts";
+import { callsHer, mayBeHers, namesWord, saidToAnother } from "./chat-addressing.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { carriesTrade, type ChatReply } from "./chat-reply.ts";
 import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
@@ -65,7 +65,8 @@ export class LeaveCountHold {
 
   /** Throws {@link SendBack} the first time the reply holds such a count. */
   check(input: ChatInput, reply: ChatReply): void {
-    const unread = this.told ? null : unreadableLeave(input, reply);
+    // No count of a line said to another is read (`answerFields`), so none of it is asked about.
+    const unread = this.told || saidToAnother(input) ? null : unreadableLeave(input, reply);
     if (unread === null) return;
     this.told = true;
     throw new SendBack(unread, "leave-count");

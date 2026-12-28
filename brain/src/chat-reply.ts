@@ -1,7 +1,7 @@
 // The chat tier's reply: its JSON schema, who it speaks to, the decision a checked reply stands for, and the prompt's "type" bullet.
 import { z } from "zod";
 import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type MessageType, type Place } from "./mind.ts";
-import { othersNamed } from "./chat-addressing.ts";
+import { othersNamed, saidToAnother } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
 import { chestReplyFields } from "./relations/chest-chat-lines.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
@@ -79,9 +79,20 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
   return relationReplyFields(input, reply).trade !== undefined;
 }
 
-/** The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
+/**
+ * The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves
+ * one out). A line said to another ({@link saidToAnother}) answers no chest ask, need or vote: of its chest words only a
+ * "stop" is read, which only takes back.
+ */
 export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote"> {
-  return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
+  const chest = chestReplyFields(input, reply);
+  if (saidToAnother(input)) return { ...villageReplyFields(input, reply), ...stopsOf(chest) };
+  return { ...villageReplyFields(input, reply), ...chest, ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
+}
+
+/** The "stop" words of `lend` and `lent`, which carry no counts. */
+function stopsOf({ lend, lent }: Pick<ChatDecision, "lend" | "lent">): Pick<ChatDecision, "lend" | "lent"> {
+  return { ...(lend === "stop" && { lend }), ...(lent === "stop" && { lent }) };
 }
 
 /**
