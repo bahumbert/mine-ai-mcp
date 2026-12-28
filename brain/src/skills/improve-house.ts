@@ -189,6 +189,8 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
   // The claim sign and its block are never dug: routes keep them, and the claim check refuses a part that would change them.
   const stopped = await buildParts(context, parts, what, { reserved: bill, keepAlways: claimCells(house), spare, region: guard.regionId, leave: () => undefined, again: "; improve your house again", remadeNotes, release, told: `my ${kind}`, ...(house.starter === true && { audit: false }) });
   if (stopped !== null) return noted(stopped, remadeClause(remadeNotes));
+  // A house that is no small home stands swapped now: recorded before the read below, so a body down there keeps it.
+  if (house.starter !== true) keepRecord(context, place, house, rest, plainRoles);
   // What is left unseen is said; a small home's swap ends with this read too: every swapped cell holds its target, else
   // the count not yet right is said. A read that fails says so: a count from it would be a guess.
   const now = await readHouse(context.runtime, changed);
@@ -196,8 +198,8 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
     if (now === null) return noted({ status: "failed", detail: `could not read ${what} to check the swap: improve ${what} again to finish it` }, remadeClause(remadeNotes));
     const left = toSwap.filter((cell) => now.world.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block).length;
     if (left > 0) return noted({ status: "failed", detail: `${left} cells of ${what} are not yet right: improve ${what} again` }, remadeClause(remadeNotes));
+    keepRecord(context, place, house, rest, plainRoles);
   }
-  keepRecord(context, place, house, rest, plainRoles);
   return { status: "done", detail: doneDetail(what, roles, template, rest, plainRoles, `${signClause}${unseenWords(now?.unseen ?? [])}${remadeClause(remadeNotes)}`, guard.noPlot) };
 }
 

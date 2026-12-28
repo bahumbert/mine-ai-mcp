@@ -28,7 +28,7 @@ export async function readHouse(runtime: Pick<BotRuntime, "blocksIn">, cells: re
   const axis = (pick: (cell: PlannedCell) => number) => ({ min: Math.min(...cells.map(pick)) - 1, max: Math.max(...cells.map(pick)) + 1 });
   const [x, y, z] = [axis((cell) => cell.x), axis((cell) => cell.y), axis((cell) => cell.z)];
   try {
-    return counted(await runtime.blocksIn({ x: x.min, y: y.min, z: z.min }, { x: x.max, y: y.max, z: z.max }), cells);
+    return countUnseenAsPlanned(await runtime.blocksIn({ x: x.min, y: y.min, z: z.min }, { x: x.max, y: y.max, z: z.max }), cells);
   } catch (error) {
     if (error instanceof BodyDown) throw error;
     return null;
@@ -40,7 +40,7 @@ export async function readHouse(runtime: Pick<BotRuntime, "blocksIn">, cells: re
  * those sides is a wrong cell that shows a face: that one is dug, and this one shows through it (the cells beside a
  * door's support).
  */
-function counted({ blocks, kinds }: BlockArea, cells: readonly PlannedCell[]): HouseRead {
+function countUnseenAsPlanned({ blocks, kinds }: BlockArea, cells: readonly PlannedCell[]): HouseRead {
   const held = (at: Position) => {
     const name = blocks.get(keyOf(at));
     return name === undefined || kinds[name]?.known === false ? undefined : name;

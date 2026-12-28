@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FakeRuntime } from "../testing.ts";
-import { readHouse } from "./house-read.ts";
+import { readHouse, unseenWords } from "./house-read.ts";
 
 const CELL = { x: 3, y: 63, z: 0, block: "cobblestone" };
 const AT = "3,63,0";
@@ -51,6 +51,14 @@ test("a hidden cell planned empty is read as it is", async () => {
   assert.equal(read?.world.get(AT), "dirt");
   assert.deepEqual(read?.unseen, []);
 });
+
+for (const { title, unseen, words } of [
+  { title: "no unseen cell adds no words", unseen: [], words: "" },
+  { title: "one unseen cell is told in the singular", unseen: ["dirt"], words: "; 1 cell inside stays dirt because no side of it shows" },
+  { title: "two kinds are told each with its count", unseen: ["dirt", "dirt", "stone"], words: "; 2 cells inside stay dirt and 1 stone because no side of them shows" },
+]) {
+  test(title, () => assert.equal(unseenWords(unseen), words));
+}
 
 test("a cell that is not loaded is left out, and a failed read gives null", async () => {
   const runtime = buried();

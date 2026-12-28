@@ -10,9 +10,11 @@ import { billOfMaterials } from "../building/blueprint.ts";
 import { planTemplate } from "../building/plan.ts";
 import { billFrom, finalCheckCells } from "../building/stage-progress.ts";
 import { templateOfHouse } from "../building/templates.ts";
+import { BodyDown } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { houseReserve } from "../walks.ts";
+import { buildParts } from "./house-parts.ts";
 import { billFinalCheck } from "./house-shortfall.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
@@ -100,7 +102,48 @@ test("a later swap of another part is done over the dirt left inside, and never 
   buildsAsTheRuntime(scene);
   const result = await runStep(SWAP, scene.context);
   assert.deepEqual(result, { status: "done", detail: "improved your small medieval house: roof now spruce_planks" });
-  assert.deepEqual(sent(scene.runtime).filter((block) => block.y === 63 && block.block_name === "dirt"), []);
+});
+
+test("a later swap of another part sends none of the cells nobody sees of a part still temporary", async () => {
+  const carried = [{ name: "spruce_stairs", count: 200 }, { name: "spruce_slab", count: 200 }, { name: "spruce_planks", count: 200 }];
+  const scene = closedHouse({ roof: "dirt", foundation: "dirt" }, carried);
+  buildsAsTheRuntime(scene);
+  const result = await runStep({ skill: "improve_house", roles: ["roof"] }, scene.context);
+  assert.deepEqual(result, { status: "done", detail: "improved your small medieval house: roof now spruce_planks; still temporary: foundation dirt" });
+  assert.deepEqual(sent(scene.runtime).filter((block) => scene.hidden.has(keyOf(block))), []);
+});
+
+// The read made only to say what stays unseen: the swap stands already.
+test("a body that goes down at that last read leaves the swapped house recorded", async () => {
+  const builds = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "build_structure").length;
+  const whole = closedHouse({ foundation: "dirt" }, CLOSED_FOUNDATION);
+  buildsAsTheRuntime(whole);
+  await runStep(SWAP, whole.context);
+  const scene = closedHouse({ foundation: "dirt" }, CLOSED_FOUNDATION);
+  buildsAsTheRuntime(scene);
+  const blocksIn = scene.runtime.blocksIn.bind(scene.runtime);
+  scene.runtime.blocksIn = async (min, max) => {
+    if (builds(scene.runtime) === builds(whole.runtime)) throw new BodyDown(null, new Error("died"));
+    return blocksIn(min, max);
+  };
+  await assert.rejects(runStep(SWAP, scene.context), BodyDown);
+  assert.deepEqual(scene.memory.home?.house?.materials, {});
+});
+
+test("a cancel during the read of a part's covered cells leaves the house after that part", async () => {
+  const scene = closedHouse({}, []);
+  for (const key of scene.hidden) scene.runtime.world.set(key, "dirt");
+  buildsAsTheRuntime(scene);
+  const controller = new AbortController();
+  const blocksIn = scene.runtime.blocksIn.bind(scene.runtime);
+  scene.runtime.blocksIn = async (min, max) => {
+    if (sent(scene.runtime).length > 0) controller.abort();
+    return blocksIn(min, max);
+  };
+  let left: number | undefined;
+  const options = { reserved: [], leave: (part: number) => { left = part; }, again: "", remadeNotes: [] };
+  const result = await buildParts({ ...scene.context, signal: controller.signal }, planTemplate(scene.template, SITE), "my house", options);
+  assert.deepEqual([result, left], [{ status: "stopped" }, 1]);
 });
 
 test("the final check finds nothing to bill in the finished house, and finds a cell again once its side is dug", async () => {
