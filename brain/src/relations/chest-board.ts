@@ -393,6 +393,8 @@ export class ChestBoard {
    * walks there again (review 2026-12-28). A put leave only drops a chest that is gone: what it holds says nothing of room.
    */
   found(loan: ChestLoan, chest: Position, contents: readonly ItemCount[] | null): void {
+    // A gone chest holds nothing of mine either, whether or not the yes named it (a player's names none).
+    if (contents === null) this.left.gone(loan.ask, chest);
     const answer = loan.ask.answer;
     const take = opOf(loan.ask) === "take";
     if (answer?.lend !== "yes" || (contents !== null && !take) || !answer.places.some((place) => sameChest(place, chest))) return;

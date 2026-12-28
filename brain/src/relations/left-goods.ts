@@ -93,6 +93,11 @@ export class LeftGoods {
     }
   }
 
+  /** `chest` is gone: nothing is left there. No later sight of it can say so, the runtime forgets a chest that is gone. */
+  gone(pair: Pair, chest: Position): void {
+    for (const cell of this.of(pair)) if (sameChest(cell, chest)) this.lower(cell, 0);
+  }
+
   /** `chests` as last seen: one seen after the put lowers what is left there to what it holds. */
   seen(pair: Pair, chests: readonly KnownContainer[]): void {
     for (const cell of this.of(pair)) {

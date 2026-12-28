@@ -140,7 +140,7 @@ test("a leave its lender moved while the spent rows were read is written again, 
 });
 
 test("a lent chest found empty is told to its owner and taken off the loan: no fetch walks there again", async () => {
-  const { runtime, board, loan, context, shows, withdraws } = await borrowed({ places: [place(100, 8)] });
+  const { runtime, board, chests, loan, context, shows, withdraws, offer } = await borrowed({ places: [place(100, 8)] });
   shows(0);
   runtime.failNext.use_container = { error: EMPTY };
 
@@ -149,6 +149,29 @@ test("a lent chest found empty is told to its owner and taken off the loan: no f
   assert.deepEqual(withdraws(), [100]);
   assert.deepEqual(board.takeReports("Ayla").map(({ position, contents }) => [position.x, contents]), [[100, []]]);
   assert.deepEqual(leftToTake(loan), []);
+  await chests.settle();
+  assert.equal(offer()?.owner, "Ayla");
+});
+
+test("a chest a put leave names is not dropped for what it holds: that says nothing of its room", async () => {
+  const { board, loan, context, shows } = await borrowed({ op: "put", places: [{ ...CHEST, items: [] }] });
+  shows(0);
+
+  await recordLoanUse(context, loan, CHEST, [], EMPTY);
+
+  assert.deepEqual(loan.ask.answer?.lend === "yes" && loan.ask.answer.places.map(({ x }) => x), [100]);
+  assert.equal(board.takeReports("Ayla").length, 1);
+});
+
+test("goods left in a chest that is gone are no longer kept as left: no ask back walks to it", async () => {
+  const { board, loan, context, put, left } = await borrowed({ op: "put", places: [{ ...CHEST, items: [] }] });
+  await put(3, 3);
+  assert.deepEqual(left(), [3]);
+
+  await recordLoanUse(context, loan, CHEST, [], useContainerOutcomes.unsupportedBlock("air"));
+
+  assert.deepEqual(left(), []);
+  assert.equal(board.left.covers(loan.ask, [{ item: "bread", count: 1 }]), false);
 });
 
 test("a lent chest holding less than the yes named is lowered to what it holds, the other chest still lent", async () => {

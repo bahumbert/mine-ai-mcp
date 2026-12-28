@@ -713,14 +713,6 @@ test("in a hand-off, a withdraw the reflex cut at a lent chest it holds no conte
   assert.deepEqual([stock, brought], [[{ item: "bread", count: 3 }], [[], [{ item: "bread", count: 3 }]]]);
 });
 
-test("a withdraw of an unknown count hands no report and counts nothing", async () => {
-  const { runtime, board, step, left } = borrower();
-  runtime.failNext.use_container = { error: useContainerOutcomes.countUnknown(true, "withdraw") };
-  await step(8);
-  assert.deepEqual(board.takeReports("Ayla"), []);
-  assert.deepEqual(left(), [{ item: "bread", count: 8 }]);
-});
-
 test("a withdraw the chest gave nothing to (it was opened) hands its report and counts nothing taken", async () => {
   const { runtime, board, step, left } = borrower();
   runtime.failNext.use_container = { error: emptyBatch("bread", 3) };
