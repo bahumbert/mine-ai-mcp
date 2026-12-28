@@ -193,7 +193,7 @@ export function countsByTransfer(executions: readonly RequestedContainerItem[], 
   });
 }
 
-/** Each item's status from what moved in all; a withdraw that got more than asked is met. */
+/** Each item's status from what moved in all; a transfer that moved more than asked (a pick-up joined the stack) is met. */
 export function settleTransfers(
   operation: "deposit" | "withdraw",
   executions: readonly TransferExecution[],
@@ -204,8 +204,7 @@ export function settleTransfers(
     const transferred = moved[index]!;
     const item = execution.itemName;
     const requested = execution.count;
-    const met = operation === "withdraw" ? transferred >= requested : transferred === requested;
-    if (met) return { status: "succeeded", item, requested, transferred };
+    if (transferred >= requested) return { status: "succeeded", item, requested, transferred };
 
     // A deposit that found none carried: a worn piece is the reason, not a shortage (the bot keeps what it wears).
     const worn = operation === "deposit" && execution.available === 0 ? wornSlotOf(item) : null;

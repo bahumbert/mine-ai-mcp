@@ -164,7 +164,8 @@ async function executeTransferBatch(
     const available = operation === "deposit" ? bot.inventory.count(itemType, null) : itemCount(before.contents, item.itemName);
     const attempted = Math.min(available, item.count - alreadyMoved[index]!);
     const attempt =
-      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, { confirmPickUp: grant?.kind === "take", onPut });
+      // Under a grant every pick-up is confirmed first: what is placed then never passes what the grant allows.
+      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, { confirmPickUp: grant !== null, onPut });
     executions.push({ ...item, available, attempt });
   }
   // A granted take leaves the owner's chest as it lies: a compaction cut short gives the bot the stack in hand, not granted.

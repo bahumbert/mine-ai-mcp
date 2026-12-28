@@ -36,9 +36,10 @@ export interface VariantTransferOptions {
   /** For a deposit: what each source stack put in, told once per stack, also when it failed. */
   readonly onPut?: (put: PutCount) => void;
   /**
-   * For a take that must not pass its count (a grant's): each pick-up waits for the server's answer before anything is put
-   * down, so the placing counts what the hand holds, not what the client believed the slot held (another player may have
-   * filled or swapped the slot meanwhile). Costs one more answer wait per source stack.
+   * For a transfer that must not pass its count (a grant's, a take or a put): each pick-up waits for the server's answer
+   * before anything is put down, so the placing counts what the hand holds, not what the client believed the slot held
+   * (another player may have filled or swapped the slot, a floor pick-up may have joined it). Costs one more answer wait
+   * per source stack.
    */
   readonly confirmPickUp?: boolean;
 }
@@ -81,8 +82,11 @@ class VariantTransfer {
   private clicksSent = 0;
   /** Items the clicks written so far put on a destination, as the client predicted each. */
   private placed = 0;
-  /** Whether the server took the current stack's clicks as sent: its answer came, the window stayed, nothing was corrected. */
-  private tookAsSent = false;
+  /**
+   * What the server's answer said of the current stack's placing clicks: nothing against them, the whole window again (a
+   * stale click), or a correction, a closed window or no answer yet.
+   */
+  private heard: "as_sent" | "resent" | "doubted" = "doubted";
   private readonly sourceStart: number;
   private readonly sourceEnd: number;
   private readonly destStart: number;
@@ -178,25 +182,33 @@ class VariantTransfer {
 
   /**
    * Deposit up to `wanted` of one source stack and count what it put in, telling `onPut` however the stack ended. When the
-   * server took the clicks as sent, that is what they placed: no pick-up reaches the hand or the chest slots they act on. Else
-   * (a refused or corrected click, a closed window, no answer) it is what left the bag: read now when the stack finished with
-   * the window open, else (it is its item's last) once the window is done with and the inventory resent.
+   * server took the clicks as sent, that is what they placed. Else (a refused or corrected click, a closed window, no
+   * answer) it is what left the bag: read now when the stack finished with the window open, else (it is its item's last)
+   * once the window is done with and the inventory resent. A stale click is the larger of the two: a pick-up that joined
+   * the stack puts more in than placed, and one the tally cannot see (a partial pick-up) must not lower the count.
    */
   private async putFromSource(source: WindowStack, key: string, wanted: number): Promise<number> {
     using tally = tallyPuts(this.bot, source.name);
     const placedBefore = this.placed;
-    this.tookAsSent = false;
+    this.heard = "doubted";
     let finished = false;
     let count = (): number => tally.moved();
     try {
       await this.clickStack(source, key, wanted);
       finished = true;
     } finally {
-      const known = this.tookAsSent ? this.placed - placedBefore : finished && this.bot.currentWindow === this.window ? tally.moved() : null;
+      const known = this.knownPut(this.placed - placedBefore, finished && this.bot.currentWindow === this.window ? tally.moved() : null);
       if (known !== null) count = () => known;
       this.options.onPut?.({ itemName: source.name, count });
     }
     return count();
+  }
+
+  /** A stack's count as it ends, from what its clicks `placed` and what `left` the bag (null: not readable yet); null to read the bag later. */
+  private knownPut(placed: number, left: number | null): number | null {
+    if (this.heard === "as_sent") return placed;
+    if (left === null) return null;
+    return this.heard === "resent" ? Math.max(placed, left) : left;
   }
 
   /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. */
@@ -239,10 +251,11 @@ class VariantTransfer {
     await (deposit ? answered : answered.catch(() => {}));
   }
 
-  /** Wait for the answer to a stack's placing clicks, and note whether the server took them as sent. */
+  /** Wait for the answer to a stack's placing clicks, and note what it said of them. */
   private async settlePlacing(answer: ClickAnswerWatch, slot: number): Promise<void> {
     await this.settleAnswer(answer, slot);
-    this.tookAsSent = !answer.corrected() && this.bot.currentWindow === this.window;
+    if (answer.corrected() || this.bot.currentWindow !== this.window) this.heard = "doubted";
+    else this.heard = answer.resent() ? "resent" : "as_sent";
   }
 
   /**
