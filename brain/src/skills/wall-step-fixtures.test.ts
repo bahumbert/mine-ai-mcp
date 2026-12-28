@@ -10,7 +10,10 @@ import type { BuiltCell } from "../village/notes.ts";
 import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, type WallReader } from "../village/wall-watch.ts";
 import { cellsIn, DIM, EAST_WALL, HOME, SELF, VILLAGE, wallUp, world } from "../village/wall-fixtures.test.ts";
 import type { Column } from "../village/wall-line.ts";
-import { markWallStale, newWallMemo, readWall, type WallContext, type WallFacts, type WallMemo, wallSite } from "../village/wall-read.ts";
+import { markWallStale, newWallMemo, type WallMemo } from "../village/wall-memo.ts";
+import { readWall } from "../village/wall-read.ts";
+import type { WallFacts } from "../village/wall-runs.ts";
+import { type WallContext, wallSite } from "../village/wall-site.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 export interface World {

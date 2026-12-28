@@ -16,7 +16,7 @@ import type { ColumnClaim, VillageBoard } from "./board.ts";
 import { villageMembers } from "./land.ts";
 import type { Column } from "./wall-line.ts";
 import type { OldStretch } from "./wall-old.ts";
-import type { WallFacts, WallRun } from "./wall-read.ts";
+import type { WallFacts, WallRun } from "./wall-runs.ts";
 
 /**
  * What the hint needs of the bot's wall: whether it is a member of the village here, whether its persona has the `wall` skill (no

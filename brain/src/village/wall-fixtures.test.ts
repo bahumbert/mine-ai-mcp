@@ -13,7 +13,10 @@ import type { ProtectedArea } from "../runtime-types.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { BuiltCell } from "./notes.ts";
 import { type Column, range } from "./wall-line.ts";
-import { newWallMemo, readWall, type WallContext, type WallFacts, type WallMemo } from "./wall-read.ts";
+import { newWallMemo, type WallMemo } from "./wall-memo.ts";
+import { readWall } from "./wall-read.ts";
+import type { WallFacts } from "./wall-runs.ts";
+import type { WallContext } from "./wall-site.ts";
 
 export const HOST: { x: number; y: number; z: number } = { x: 0, y: 64, z: 0 };
 export const SELF = "bot";

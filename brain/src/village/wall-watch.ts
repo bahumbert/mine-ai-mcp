@@ -11,7 +11,10 @@ import { onVillageLand, villageLand } from "./land.ts";
 import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "./notes.ts";
 import { holdsNoted } from "./wall-noted.ts";
 import { takeGoneCells } from "./wall-old.ts";
-import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, type WallNoteRun, wallNoteRuns, type WallSource } from "./wall-read.ts";
+import { newWallMemo, wallDue, type WallMemo } from "./wall-memo.ts";
+import { readWall } from "./wall-read.ts";
+import { type WallFacts, type WallNoteRun, wallNoteRuns } from "./wall-runs.ts";
+import type { WallSource } from "./wall-site.ts";
 
 /**
  * The wall's memo, the home record it was read for, the last read's facts (its standing cells, for T24), whether the last

@@ -9,7 +9,10 @@ import type { FakeRuntime } from "../testing.ts";
 import type { BuiltCell } from "./notes.ts";
 import { cellsIn, claimOf, DIM, EAST_WALL, HOME, HOME_ROW, HOST, MEMBER_HOME, plotRow, readWhole, SELF, VILLAGE, wallUp, world } from "./wall-fixtures.test.ts";
 import { type Column, range } from "./wall-line.ts";
-import { newWallMemo, readWall, type WallContext, type WallFacts, wallSite } from "./wall-read.ts";
+import { newWallMemo } from "./wall-memo.ts";
+import { readWall } from "./wall-read.ts";
+import type { WallFacts } from "./wall-runs.ts";
+import { type WallContext, wallSite } from "./wall-site.ts";
 import { addBuiltCells, newWallReader, readVillageWall, type WallReader } from "./wall-watch.ts";
 
 /** The home's ring: the outermost columns of its plot, x and z from -10 to 10. */

@@ -6,9 +6,9 @@ import { areaKey } from "../runtime-client.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { addBuiltCells } from "../village/wall-watch.ts";
 import { wallHint } from "../village/wall-facts.ts";
-import { cellsIn, DIM, EAST_WALL, HOME, HOST, plotRow, SELF, VILLAGE, wallUp } from "../village/wall-fixtures.test.ts";
+import { cellsIn, claimOf, DIM, EAST_WALL, HOME, HOST, plotRow, SELF, VILLAGE, wallUp } from "../village/wall-fixtures.test.ts";
 import { type Column, range } from "../village/wall-line.ts";
-import { wallSite } from "../village/wall-read.ts";
+import { wallSite } from "../village/wall-site.ts";
 // These hold the outcome alone: the next part each answer names is held by wall-next-step.test.ts.
 import { at, buildCalls, carry, done, next, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, walledWorld, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 
@@ -111,6 +111,64 @@ test("an old column with another's solid block over the bot's own cell is left w
     assert.deepEqual([at(w.runtime, 10, 64, -9), at(w.runtime, 10, 65, -9)], ["cobblestone", over], over);
     assert.match(await refused(w, takeDown()), /^there is no old wall stretch "old 10,-9"; old: /u, over);
   }
+});
+
+/** What the answers say of the column {@link OLD_COLUMNS} starts with, once it is left standing under planks. */
+const STAYS = "your old wall stays at 10,-9 (under oak_planks)";
+
+test("a column left standing is named with why: by the take-down that leaves it, by its own id sent again, and by the last take-down", async () => {
+  const w = walledWorld();
+  set(w.runtime, { x: 10, z: -9 }, 66, "oak_planks");
+  await watched(w);
+  assert.deepEqual(await run(w, takeDown()), done(`took down the old wall ${OLD}: 12 blocks dug; ${STAYS}; 2 old stretches left to take down`));
+  // The monitor's note goes on listing the wall that stands.
+  assert.deepEqual((await watched(w)).runs.filter((entry) => entry.state === "old" && entry.from.z === -9).map(({ id, from, to }) => ({ id, from, to })), [{ id: "inner 10,-9", from: { x: 10, z: -9 }, to: { x: 10, z: -9 } }]);
+  const sent = w.runtime.submitted.length;
+  assert.equal(await refused(w, takeDown()), `there is no old wall stretch "${OLD}"; old: "old 10,-2", "old 10,5"; ${STAYS}`);
+  assert.equal(w.runtime.submitted.length, sent, "the same step again sends nothing");
+  assert.deepEqual(await run(w, takeDown("old 10,-2")), done("took down the old wall old 10,-2: 14 blocks dug; 1 old stretch left to take down"));
+  assert.deepEqual(await run(w, takeDown("old 10,5")), done(`took down the old wall old 10,5: 10 blocks dug; ${STAYS}`), "none left to take down: every column that stays is named");
+  assert.equal(await refused(w, takeDown()), `there is no old wall to take down; ${STAYS}; nothing of the wall is left to build; do something else`);
+  set(w.runtime, { x: 10, z: -9 }, 66, "air");
+  assert.deepEqual(await next(w, takeDown()), done(`took down the old wall ${OLD}: 2 blocks dug`), "the block gone, the column is offered again");
+});
+
+test("a run left whole, so never offered, is named by the last take-down", async () => {
+  const w = walledWorld();
+  for (const column of EAST_WALL.filter(({ z }) => z >= 5)) set(w.runtime, column, 66, "oak_planks");
+  await watched(w);
+  assert.deepEqual(await run(w, takeDown()), done(`took down the old wall ${OLD}: 14 blocks dug; 1 old stretch left to take down`));
+  const stays = range(5, 9).map((z) => `10,${z} (under oak_planks)`).join(", ");
+  assert.deepEqual(await run(w, takeDown("old 10,-2")), done(`took down the old wall old 10,-2: 14 blocks dug; your old wall stays at ${stays}`));
+});
+
+test("a column in a house or in another's claim is named as that", async () => {
+  // The box reaches 11,-9 too, where the bot placed nothing: only its own column is named.
+  const over = { min: { x: 10, y: 64, z: -9 }, max: { x: 11, y: 66, z: -9 } };
+  for (const [claim, why] of [[claimOf("eve", over.min, over.max), "in another's claim"], [claimOf("ana", over.min, over.max, "structure"), "part of a house"]] as const) {
+    const w = walledWorld([], { claims: [claim] });
+    await watched(w);
+    assert.deepEqual(await run(w, takeDown()), done(`took down the old wall ${OLD}: 12 blocks dug; your old wall stays at 10,-9 (${why}); 2 old stretches left to take down`), why);
+  }
+});
+
+test("as many columns left standing as a list shows are all named, none counted", async () => {
+  const w = walledWorld([], {}, false);
+  const eight = EAST_WALL.slice(0, 8);
+  noteAll(w, eight);
+  for (const column of eight) set(w.runtime, column, 66, "oak_planks");
+  await watched(w);
+  const shown = range(-9, -2).map((z) => `10,${z} (under oak_planks)`).join(", ");
+  assert.equal(await refused(w, takeDown()), `there is no old wall to take down; your old wall stays at ${shown}; nothing of the wall is left to build; do something else`);
+});
+
+test("more columns left standing than a list shows are counted", async () => {
+  const w = walledWorld();
+  for (const column of EAST_WALL) set(w.runtime, column, 66, "oak_planks");
+  await watched(w);
+  const shown = range(-9, -2).map((z) => `10,${z} (under oak_planks)`).join(", ");
+  assert.equal(await refused(w, takeDown()), `there is no old wall to take down; your old wall stays at ${shown} and ${EAST_WALL.length - 8} more; nothing of the wall is left to build; do something else`);
+  assert.equal(buildCalls(w.runtime).length, 0);
 });
 
 test("leaves over the old wall are no block left hanging: the column is still dug", async () => {
