@@ -105,7 +105,7 @@ export class AgentMemory {
    */
   readonly claims: SignClaimFact[] = [];
   villagePlaces: WarehouseNote | null = null; // with the two below, the last `village_places` note: the card tells it on
-  villageWarehouseEnded: EndedWarehouse | null = null;
+  villageWarehouseEnded: readonly EndedWarehouse[] = [];
   villageFree: FreeHouses = NO_FREE_HOUSES; villageClaim: FreeHouseNote | null = null; // villageClaim: the claim begun and not finished (the `claim` note)
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   /** Saves the unfinished house to memory when it changed (also while a step runs: a throw skips the save after it). */

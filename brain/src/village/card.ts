@@ -13,7 +13,7 @@ import type { Preferences } from "../persona.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import { isDoorRow, releaseRow, type LandWriter, type ListedHome } from "./land.ts";
 import type { NeedTold } from "./needs-told.ts";
-import { type EndedPlace, type EndedWarehouse, takesPlaceOf, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { type EndedPlace, type EndedWarehouse, hasEnded, takesPlaceOf, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 
 export interface CardHouse {
   readonly owner: string;
@@ -65,9 +65,8 @@ export interface HouseTold {
 
 /**
  * A member's card: its owner, the dimension it is in, the door of its home (null when it has none) and whether that home
- * is temporary (a temporary home is not written), the houses it lists, the farms and pens of its home's land, its
- * warehouse (told, or `{ ended, builder }` once it is gone; absent when the card says nothing about one), the free houses
- * it knows of and those that ended.
+ * is temporary (a temporary home is not written), the houses it lists, the farms and pens of its home's land, the
+ * warehouse it knows (absent with none) and those that ended, the free houses it knows of and those that ended.
  */
 export interface LandCard {
   readonly owner: string;
@@ -78,7 +77,8 @@ export interface LandCard {
   readonly small?: true;
   readonly houses: readonly CardHouse[];
   readonly plots: readonly CardPlot[];
-  readonly warehouse?: WarehouseTold | EndedWarehouse;
+  readonly warehouse?: WarehouseTold;
+  readonly warehouseEnded?: readonly EndedWarehouse[];
   readonly free?: readonly HouseTold[];
   readonly freeEnded?: readonly EndedPlace[];
   /** The door of the free house the owner claimed (S3 D6): its builder lets that house go. */
@@ -121,11 +121,24 @@ export async function writeCard(writer: CardWriter, card: LandCard): Promise<"ke
   const free = (card.free ?? []).map((house) => ({ owner: house.builder, door: house.door, label: FREE_PLOT_LABEL }));
   let housed = await releaseEndedFree(writer, card.freeEnded ?? []);
   for (const house of [...home, ...free, ...card.houses]) if (!sameOwner(house.owner, writer.self)) housed = await writeHome(writer, house) && housed;
-  const told = card.warehouse === undefined || isSecondWarehouse(writer, card.owner, card.warehouse) ? null : await readyWarehouse(writer, card.warehouse);
+  const cleared = await releaseAll(writer, endsByOthers(card, writer.self).flatMap((ended) => builderWarehouseRows(writer.areas, ended, writer.dimension)));
+  const told = await warehousePlotOf(writer, card);
   const pending: Pending[] = card.plots.filter((plot) => !sameOwner(plot.owner, writer.self) && !holdsPlot(writer, plot));
   if (told !== null && told !== "refused") pending.push(told);
   const left = await writePlots(writer, pending);
-  return housed && told !== "refused" && left.length === 0 ? "written" : "refused";
+  return housed && cleared && told !== "refused" && left.length === 0 ? "written" : "refused";
+}
+
+/** The warehouses a card says ended, less those of `self`: a bot's own is ended by itself only. */
+export function endsByOthers(card: Pick<LandCard, "warehouseEnded">, self: string): readonly EndedWarehouse[] {
+  return (card.warehouseEnded ?? []).filter((ended) => !sameOwner(ended.builder, self));
+}
+
+/** {@link readyWarehouse} of the card's warehouse, a second one held back. */
+async function warehousePlotOf(writer: CardWriter, card: LandCard): Promise<Pending | "refused" | null> {
+  const { owner, warehouse } = card;
+  if (warehouse === undefined) return null;
+  return isSecondWarehouse(writer, owner, warehouse, endsByOthers(card, writer.self)) ? null : readyWarehouse(writer, warehouse);
 }
 
 /**
@@ -185,14 +198,14 @@ function mayBeTaken(writer: LandWriter, plot: Pending): boolean {
 export type CardWriter = LandWriter & { readonly noted?: WarehouseNote | null };
 
 /**
- * Whether `teller`'s card tells a second warehouse, one to hold back. Against the warehouse noted in the dimension, this
- * bot's own included: `takesPlaceOf`. With none noted: a village warehouse row already stands at another door, and the
- * older stays (S3 D1); only a builder's own word, over its own older row, is taken all the same.
+ * Whether a card tells a second warehouse, one not to note. Against the warehouse noted in the dimension, this bot's own
+ * included, unless the card says it ended: `takesPlaceOf`. With none noted: a village warehouse row already stands at
+ * another door, and the older stays (S3 D1); only a builder's own word, over its own older row, is taken all the same.
+ * `ends`: the card's own ({@link endsByOthers}).
  */
-export function isSecondWarehouse(land: Pick<CardWriter, "areas" | "dimension" | "noted">, teller: string, told: WarehouseTold | EndedWarehouse): boolean {
-  if ("ended" in told) return false;
+export function isSecondWarehouse(land: Pick<CardWriter, "areas" | "dimension" | "noted">, teller: string, told: WarehouseTold, ends: readonly EndedWarehouse[] = []): boolean {
   const relayed = !sameOwner(teller, told.builder);
-  const { noted } = land;
+  const noted = land.noted && !hasEnded(ends, land.noted) ? land.noted : null;
   if (noted && (noted.dimension === undefined || sameDimensionName(noted.dimension, land.dimension))) {
     return !takesPlaceOf(warehouseNoteOf(told, relayed ? "relayed" : "told", land.dimension), noted);
   }
@@ -201,12 +214,11 @@ export function isSecondWarehouse(land: Pick<CardWriter, "areas" | "dimension" |
 }
 
 /**
- * The warehouse a card tells, as a plot to write: a village home or plain row at its door is released first. `{ ended }`
- * releases its builder's village warehouse row at its door. Null when nothing is to write (the bot's own, a row a sign claim
- * at its door keeps, or the warehouse already written); "refused" when a release was refused.
+ * The warehouse a card tells, as a plot to write: a village home or plain row at its door is released first. Null when
+ * nothing is to write (the bot's own, a row a sign claim at its door keeps, or the warehouse already written); "refused"
+ * when a release was refused.
  */
-async function readyWarehouse(writer: LandWriter, told: WarehouseTold | EndedWarehouse): Promise<Pending | "refused" | null> {
-  if ("ended" in told) return (await releaseAll(writer, builderWarehouseRows(writer.areas, told, writer.dimension))) ? null : "refused";
+async function readyWarehouse(writer: LandWriter, told: WarehouseTold): Promise<Pending | "refused" | null> {
   if (sameOwner(told.builder, writer.self)) return null;
   const held = writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && (isDoorRow(area, told.door) || isWarehouseAt(area, told.door, writer.dimension)));
   const claimed = held.find((area) => area.plot?.kind !== "warehouse" && (writer.claims ?? []).some((claim) => claim.door !== undefined && sameCentre(claim.door, told.door) && sameOwner(claim.owner, area.owner) && !sameOwner(claim.owner, told.builder) && sameDimensionName(claim.dimension, writer.dimension)));

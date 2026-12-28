@@ -331,7 +331,8 @@ test("a plot reserved again keeps when it was first reserved, and once ready its
 async function releasedThenBuildable(world: World, ayla: Villager, door: Position): Promise<void> {
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");
   assert.equal(ayla.memory.villagePlaces, null, "the note is cleared");
-  assert.deepEqual(toldTo(world, "Theo"), { ended: door, builder: "Ayla" });
+  assert.equal(toldTo(world, "Theo"), undefined);
+  assert.deepEqual(world.board.cardOf("Theo", "Ayla")?.warehouseEnded, [{ ended: door, builder: "Ayla" }]);
   assert.equal(world.board.warehouseJobOf("Ayla"), null);
   const next = builder(ayla);
   const result = await runStep(AS_WAREHOUSE, next.context);
@@ -392,7 +393,7 @@ test("releasing a second warehouse plot of its own keeps the older warehouse it 
   const released = await runStep({ skill: "release_area", area: 70 }, builder(ayla).context);
   assert.equal(released.status, "done", detail(released));
   assert.deepEqual(noted(ayla), older);
-  assert.equal(ayla.memory.villageWarehouseEnded, null);
+  assert.deepEqual(ayla.memory.villageWarehouseEnded, []);
 });
 
 test("a finished warehouse is no home and no improve_house target, and a restart still tells it as the warehouse", async () => {

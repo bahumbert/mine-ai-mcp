@@ -274,7 +274,7 @@ test("a warehouse left unfinished by a builder gone for good is dropped with its
   assert.equal(ayla.controller.warehouse.known(), null);
   assert.deepEqual(ayla.villageRows().filter((row) => row.plot?.kind === "warehouse"), []);
   assert.deepEqual(ayla.runtime.areas.filter((row) => row.plot?.kind === "warehouse"), [], "released in the store too");
-  assert.deepEqual(ayla.memory.villageWarehouseEnded, { ended: WAREHOUSE, builder: "Theo" });
+  assert.deepEqual(ayla.memory.villageWarehouseEnded, [{ ended: WAREHOUSE, builder: "Theo" }]);
   assert.equal(ayla.controller.warehouse.offered(), true);
   assert.deepEqual(ayla.built, [{ kind: "village", event: "warehouse_dropped", detail: "Theo's, unfinished, at x=21 y=64 z=17" }]);
 });

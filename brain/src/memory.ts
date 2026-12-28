@@ -14,7 +14,7 @@ import type { ActivityTime } from "./time-spent.ts";
 import { describePen, penSchema } from "./pen-memory.ts";
 import { facing, position, villageMemorySchema, villageNoteOf, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
 import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
-import { claimNoteSchema, describeClaimNote, describePlacesNote, freeHousesOf, placesNoteSchema, type ClaimNote, type EndedWarehouse, type FreeHouseNote, type FreeHouses, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
+import { claimNoteSchema, describeClaimNote, describePlacesNote, freeHousesOf, placesNoteSchema, type ClaimNote, type EndedWarehouse, type FreeHouseNote, type FreeHouses, type PlacesNote, type WarehouseNote, warehouseEndsOf } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -204,8 +204,8 @@ export interface Recalled {
   /** The latest village note's move state, or null when none was ever noted (see memory-note.ts). */
   readonly village: VillageNote | null;
   readonly villagePlaces: WarehouseNote | null;
-  /** The warehouse that ended, kept to be passed on; null when none did (the same note). */
-  readonly villageWarehouseEnded: EndedWarehouse | null;
+  /** The warehouses that ended, kept to be passed on (the same note). */
+  readonly villageWarehouseEnded: readonly EndedWarehouse[];
   /** The free houses it knows and those that ended (the same note). */
   readonly villageFree: FreeHouses;
   /** The house of the claim begun and not finished, null with none. */
@@ -519,7 +519,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: warehouseEndsOf(placesNote),villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 /** The memory a note's context carries; null when it is not one of the brain's or does not parse. */

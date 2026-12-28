@@ -5,13 +5,15 @@
 import { z } from "zod";
 import { materialsSchema, plainRolesSchema, shapesSchema } from "../building/material-schemas.ts";
 import type { Facing } from "../building/blueprint.ts";
-import { CLASSIC_SIZES } from "../building/templates.ts";
+import { CLASSIC_SIZES, templateOfHouse } from "../building/templates.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { sameCentre } from "../land/plots.ts";
+import { sameCentre, sameDimension as isInDimension } from "../land/plots.ts";
+import type { KnownPlace } from "../mind-places.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
+import type { UnfinishedHouse } from "../skills.ts";
 import type { HouseTold, WarehouseTold } from "./card.ts";
 import { facing, position } from "./memory-note.ts";
 
@@ -62,10 +64,12 @@ export interface FreeHouses {
 
 export const NO_FREE_HOUSES: FreeHouses = { houses: [], ended: [] };
 
-/** The places note: the warehouse the bot knows, or none; with none, the one that ended; and the free houses. */
+/** The places note: the warehouse the bot knows, or none; the warehouses that ended; and the free houses. */
 export interface PlacesNote {
   readonly warehouse: WarehouseNote | null;
+  /** The one end a note kept before they were a list holds; read only ({@link warehouseEndsOf}). */
   readonly ended?: EndedWarehouse;
+  readonly warehouseEnded?: readonly EndedWarehouse[];
   readonly free?: readonly FreeHouseNote[];
   readonly freeEnded?: readonly EndedPlace[];
   readonly scored?: readonly string[];
@@ -106,7 +110,7 @@ const freeHouseSchema = z.object({
 
 const endedFreeSchema = endedSchema.extend({ claimedBy: z.string().min(1).optional() });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), warehouseEnded: z.array(endedSchema).optional(), free:z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional(), scored: z.array(z.string().min(1)).optional() });
 
 /**
  * The claim of a free house begun and not finished (S3 D6, kind `claim`): the house as it was told, null once finished. The
@@ -134,6 +138,54 @@ export function freeHousesOf(note: PlacesNote | undefined): FreeHouses {
 /** The note of a warehouse as its card tells it, from `source`, in the card's dimension. */
 export function warehouseNoteOf(told: WarehouseTold, source: WarehouseSource, dimension?: string): WarehouseNote {
   return { builder: told.builder, door: told.door, min: told.min, max: told.max, facing: told.facing, ready: told.ready, stock: told.stock, ...(told.stockAt !== undefined && { stockAt: told.stockAt }), ...(told.begun !== undefined && { begun: told.begun }), source,...(dimension !== undefined && { dimension }), ...(told.template !== undefined && { template: told.template }) };
+}
+
+/** The warehouses that ended, of a note as recall reads it; none for no note. */
+export function warehouseEndsOf(note: PlacesNote | undefined): readonly EndedWarehouse[] {
+  return note?.warehouseEnded ?? (note?.ended === undefined ? [] : [note.ended]);
+}
+
+/** Whether `place`, a warehouse of its builder at its door, is one of those that ended. */
+export function hasEnded(ends: readonly EndedWarehouse[], place: { readonly door: Position; readonly builder: string }): boolean {
+  return ends.some((ended) => isEndedPlace(place, ended));
+}
+
+/** `ends` with `ended` among them; the same list when it is there already. */
+export function withEnd(ends: readonly EndedWarehouse[], ended: EndedWarehouse): readonly EndedWarehouse[] {
+  return hasEnded(ends, { door: ended.ended, builder: ended.builder }) ? ends : [...ends, ended];
+}
+
+/** `ends` without the one of the warehouse at `place`, which stands there again; another builder's at that door stays. */
+export function withoutEndOf(ends: readonly EndedWarehouse[], place: { readonly door: Position; readonly builder: string }): readonly EndedWarehouse[] {
+  return ends.filter((ended) => !isEndedPlace(place, ended));
+}
+
+/** The houses among `places` that this bot finished as the village's warehouse. */
+export function finishedWarehouses(places: readonly KnownPlace[]): NonNullable<KnownPlace["house"]>[] {
+  return places.flatMap(({ house }) => (house?.as === "warehouse" ? [house] : []));
+}
+
+/** What a bot knows its own warehouse by: the houses it remembers, its land rows and the house it left unfinished. */
+export interface OwnBuilds {
+  readonly places: readonly KnownPlace[];
+  readonly areas: readonly ProtectedArea[];
+  readonly building?: { readonly unfinished: UnfinishedHouse | null };
+}
+
+/**
+ * The note of a warehouse `self` finished whose plot it still holds in `dimension`, with no new one begun on that door:
+ * what it knows of a standing one of its own that no card tells it. Null with none.
+ */
+export function ownStandingWarehouse(self: string, { places, areas, building }: OwnBuilds, dimension: string): WarehouseNote | null {
+  const begun = [building?.unfinished, building?.unfinished?.previous].flatMap((house) => (house?.as === "warehouse" ? [house.site.door] : []));
+  for (const house of finishedWarehouses(places)) {
+    const plot = areas.find((area) => area.plot?.kind === "warehouse" && sameOwner(area.owner, self) && sameCentre(area.plot.centre, house.door) && isInDimension(area, dimension));
+    if (plot === undefined || begun.some((door) => sameCentre(door, house.door))) continue;
+    // A classic house is remembered by its size and style, not by its template.
+    const template = templateOfHouse(house)?.id;
+    return { builder: self, door: house.door, min: plot.min, max: plot.max, facing: house.facing, ready: true, dimension: house.dimension ?? dimension, source: "built", ...(template !== undefined && { template }) };
+  }
+  return null;
 }
 
 /** The warehouse a card tells of this note; null when the note has no facing (a row's own note tells none). */
@@ -264,7 +316,8 @@ export function describePlacesNote(note: PlacesNote): string {
 /** The warehouse sentence of {@link describePlacesNote}. */
 function describeWarehouse(note: PlacesNote): string {
   const warehouse = note.warehouse;
-  if (warehouse === null) return note.ended === undefined ? "I know of no village warehouse." : `The village warehouse at ${note.ended.ended.x} ${note.ended.ended.y} ${note.ended.ended.z} is gone.`;
+  const gone = warehouseEndsOf(note).at(-1)?.ended;
+  if (warehouse === null) return gone === undefined ? "I know of no village warehouse." : `The village warehouse at ${gone.x} ${gone.y} ${gone.z} is gone.`;
   // A note read from a row alone (no card told it, so no facing) says only what the land shows.
   const how = warehouse.source === "built" ? "I built it" : warehouse.source === "told" ? "its builder told me" : warehouse.facing === undefined ? "the village land shows it" : "a member told me";
   return `The village warehouse of ${warehouse.builder} has its door at ${warehouse.door.x} ${warehouse.door.y} ${warehouse.door.z}; ${how}.`;

@@ -146,7 +146,7 @@ test("a member ticks while a care is on its way to it, and scores it in its own 
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => {} });
   const t = pair({ village: board });
   const journal: string[] = [];
-  const memory = { areas: [], claims: [], home: homeAt(AYLA_DOOR), places: [], villagePlaces: null, villageWarehouseEnded: null, villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => {} };
+  const memory = { areas: [], claims: [], home: homeAt(AYLA_DOOR), places: [], villagePlaces: null, villageWarehouseEnded: [], villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => {} };
   createVillage({ villageBoard: board, persona: testPersona({ username: "Theo" }), runtime: t.theo.runtime, otherAgents: { names: () => ["Ayla"] }, journal: (event) => journal.push(event.kind), log: () => {} }, memory, t.theo.relations);
   const trades = t.theo.relations.trades;
   assert.equal(trades.busy(), false, "nothing is on its way: no tick");

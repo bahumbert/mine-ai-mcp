@@ -15,7 +15,7 @@ type RowsMemory = Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "vi
 
 // The memory the rows read is its land rows, claims and places note; the stores the rows do not read are stubs.
 function memoryOver(areas: ProtectedArea[], villagePlaces: WarehouseNote | null = null): RowsMemory {
-  return { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: null, villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => undefined };
+  return { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: [], villageFree: { houses: [], ended: [] }, villageClaim: null, memorize: async () => true, rememberOwnOutcome: () => undefined };
 }
 
 function rowsOver(areas: ProtectedArea[], runtime: FakeRuntime, board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }), memory = memoryOver(areas)): VillageRows {
@@ -90,6 +90,7 @@ test("a relayed second warehouse is neither written nor noted while the older st
   const areas = [warehouse, house];
   runtime.areas.push(...areas);
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+  board.join("Bo", {}); // a card comes from a bot on the board
   board.tell("Bo", "Dirk", cardOf("Bo", { warehouse: toldOf("Tom", second) })); // Bo passes on Tom's
   const memory = memoryOver(areas, { ...toldOf("Ayla", older), source: "told" });
   const rows = rowsOver(areas, runtime, board, memory);
@@ -97,7 +98,7 @@ test("a relayed second warehouse is neither written nor noted while the older st
   await rows.writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null }));
   assert.deepEqual(doors(), [older], "the older warehouse row stays alone");
   assert.deepEqual(memory.villagePlaces?.door, older, "the note keeps the older warehouse");
-  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouse: { ended: older, builder: "Ayla" } }));
+  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouseEnded: [{ ended: older, builder: "Ayla" }] }));
   await rows.writeCards(DIM, () => ({ owners: ["Ayla"], moveTo: null }));
   await rows.writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null })); // Bo's card is unchanged, told again at a later status
   assert.deepEqual(doors(), [second], "the second warehouse is written once the older one has ended");
@@ -115,7 +116,7 @@ test("a warehouse ended on its builder's card stays released while a member's ca
   const rows = rowsOver(areas, runtime, board, memory);
   const status = () => rows.writeCards(DIM, () => ({ owners: ["Ayla", "Bo"], moveTo: null }));
   await status();
-  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouse: { ended: door, builder: "Ayla" } }));
+  board.tell("Ayla", "Dirk", cardOf("Ayla", { warehouseEnded: [{ ended: door, builder: "Ayla" }] }));
   await status();
   await status();
   assert.deepEqual(areas.map((area) => area.regionId), [102], "the warehouse stays released");
@@ -207,9 +208,9 @@ for (const { when, refused } of [{ when: "once the standing one ends, none is no
     const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
     const memory = memoryOver(areas);
     const rows = rowsOver(areas, runtime, board, memory);
-    const status = async (owner: string, warehouse: WarehouseTold | { ended: Position; builder: string }) => {
+    const status = async (owner: string, word: WarehouseTold | { ended: Position; builder: string }) => {
       board.join(owner, {});
-      board.tell(owner, "Dirk", cardOf(owner, { warehouse }));
+      board.tell(owner, "Dirk", cardOf(owner, "ended" in word ? { warehouseEnded: [word] } : { warehouse: word }));
       await rows.writeCards(DIM, () => ({ owners: [owner], moveTo: null }));
     };
     await status("Ann", { ...toldOf("Ann", HERE), ready: false, begun: 1 });
@@ -318,11 +319,11 @@ test("a relayed end does not release a warehouse its builder told", async () => 
   runtime.areas.push(...areas);
   const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
   const memory = memoryOver(areas, { ...toldOf("Tom", door), source: "told" });
-  board.tell("Bo", "Dirk", cardOf("Bo", { warehouse: { ended: door, builder: "Tom" } }));
+  board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: door, builder: "Tom" }] }));
   await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null }));
   assert.deepEqual(areas.map((area) => area.regionId), [101]);
   assert.deepEqual(memory.villagePlaces?.door, door);
-  assert.equal(memory.villageWarehouseEnded, null);
+  assert.deepEqual(memory.villageWarehouseEnded, []);
 });
 
 test("a drop asked of a warehouse no longer noted releases nothing and keeps the note", async () => {
@@ -380,7 +381,7 @@ test("a relayed word of a warehouse that ended is not written again; the builder
   assert.equal(mo.memory.villagePlaces, null);
   const door = { x: 0, y: 64, z: -17 };
   const told = { builder: "Ayla", door, facing: "south" as const, ...plotBox("warehouse", door), ready: true, stock: [] };
-  mo.memory.villageWarehouseEnded = { ended: door, builder: "Ayla" };
+  mo.memory.villageWarehouseEnded = [{ ended: door, builder: "Ayla" }];
   const stale = { owner: "Theo", dimension: "minecraft:overworld", door: null, temporary: false, houses: [], plots: [], warehouse: told };
   world.board.tell("Theo", "Mo", stale);
   await mo.controller.atStatus(mo.snapshot());
@@ -389,14 +390,14 @@ test("a relayed word of a warehouse that ended is not written again; the builder
   world.board.tell("Ayla", "Mo", { ...stale, owner: "Ayla" });
   await mo.controller.atStatus(mo.snapshot());
   assert.equal(noted(mo)?.source, "told");
-  assert.equal(mo.memory.villageWarehouseEnded, null);
+  assert.deepEqual(mo.memory.villageWarehouseEnded, []);
 });
 
 test("a warehouse row still held after its end was told is not noted again", async () => {
   const { ayla } = pair();
   const door = { x: 0, y: 64, z: -17 };
   ayla.memory.areas.push(plotRow(70, "warehouse", door, "Theo", { village: true }));
-  ayla.memory.villageWarehouseEnded = { ended: door, builder: "Theo" };
+  ayla.memory.villageWarehouseEnded = [{ ended: door, builder: "Theo" }];
   await ayla.controller.atStatus(ayla.snapshot());
   assert.equal(ayla.memory.villagePlaces, null);
 });
@@ -406,10 +407,10 @@ test("the builder never drops its own warehouse on another's word that it ended"
   const door = { x: 0, y: 64, z: -17 };
   const own = { builder: "Ayla", door, ...plotBox("warehouse", door), facing: "south" as const, ready: true, source: "built" as const };
   ayla.memory.villagePlaces = own;
-  world.board.tell("Theo", "Ayla", { owner: "Theo", dimension: "minecraft:overworld", door: null, temporary: false, houses: [], plots: [], warehouse: { ended: door, builder: "Ayla" } });
+  world.board.tell("Theo", "Ayla", { owner: "Theo", dimension: "minecraft:overworld", door: null, temporary: false, houses: [], plots: [], warehouseEnded: [{ ended: door, builder: "Ayla" }] });
   await ayla.controller.atStatus(ayla.snapshot());
   assert.deepEqual(ayla.memory.villagePlaces, own);
-  assert.equal(ayla.memory.villageWarehouseEnded, null);
+  assert.deepEqual(ayla.memory.villageWarehouseEnded, []);
 });
 
 /** The warehouse both members of {@link sameDoorRebuilt} build, one after the other, beside Theo's home. */
