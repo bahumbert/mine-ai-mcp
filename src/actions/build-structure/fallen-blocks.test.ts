@@ -147,6 +147,23 @@ test("a cancel on the walk to a fallen drop leaves no listener, and the next bui
   assert.equal(again.status, "succeeded");
 });
 
+test("a walk to a fallen drop that throws leaves that drop, walks to the next, and fails no finished build", async () => {
+  const scene = swapScene({ carried: { cobblestone: 8 } });
+  const [first, second] = [UNDER.offset(0, 1, 0), UNDER.offset(0, 0, 1)];
+  scene.put(first, "torch");
+  scene.put(second, "wall_torch", { facing: "south" });
+  let walks = 0;
+  const physics = { ...scene.physics, route: async (options: Parameters<typeof scene.physics.route>[0]) => {
+    if (walks++ === 0) throw new Error("no way to it");
+    return scene.physics.route(options);
+  } };
+  using _timers = scene.harness.clock.install();
+  const result = await scene.harness.clock.settle(buildStructure(scene.bot, SWAP, {}, physics), BUILD_MS);
+  assert.equal(result.status, "succeeded", JSON.stringify(result));
+  assert.ok(walks > 1, "the other torch's drop was walked to as well");
+  assert.deepEqual([result.structure?.fallen?.restored, result.structure?.fallen?.left.map(({ reason }) => reason)], [1, ["block_not_carried"]]);
+});
+
 test("only a block that can rest on one, gone within the server's answer time of a dig, has come down", async () => {
   const scene = swapScene();
   using _timers = scene.harness.clock.install();

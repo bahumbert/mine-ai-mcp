@@ -59,8 +59,9 @@ async function pickUpDrop(bot: Bot, request: BuildRequest, progress: BuildProgre
 /**
  * Walks to and picks up the items the digs of `removed` dropped (each item tried once: `tried` is the caller's own set,
  * shared by the sweeps of all its rounds, and takes the ids tried), through the request's own route with the structure
- * protected; what the walk places is recorded as scaffold in `progress`. An item it cannot reach is left (the build is
- * complete either way); an abort ends the sweep with the abort, and a policy stop (`request.stopSignal`) ends it at once.
+ * protected; what the walk places is recorded as scaffold in `progress`. An item it cannot reach, or whose walk throws,
+ * is left (the build is complete either way); an abort ends the sweep with the abort, and a policy stop
+ * (`request.stopSignal`) ends it at once.
  * `baseline`: the entities lying before those digs, which are none of them.
  * No wait for a late drop: the dig's own confirmation and the build loop's turn after it pass the packets that follow
  * the block's change (the item spawn came 1 ms after it in the Mine Labs run).
@@ -72,6 +73,11 @@ export async function pickUpDugDrops(bot: Bot, request: BuildRequest, progress: 
     request.signal?.throwIfAborted();
     if (request.stopSignal?.aborted === true) return;
     tried.add(drop.id);
-    await pickUpDrop(bot, request, progress, drop, movements);
+    try {
+      await pickUpDrop(bot, request, progress, drop, movements);
+    } catch {
+      // A walk that fails leaves its drop where it lies, and the build goes on; an abort ends the sweep.
+      request.signal?.throwIfAborted();
+    }
   }
 }
