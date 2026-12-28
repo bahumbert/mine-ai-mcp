@@ -28,6 +28,15 @@ export interface VillageRefusal {
 export interface VillageNote {
   readonly pending: VillageMove | null;
   readonly refusedBy: VillageRefusal | null;
+  /** The bots waited on that are in no list of the bots playing, by name (lower case): since when, wall time (ISO). */
+  readonly away?: Readonly<Record<string, string>>;
+  /** The partners this bot stopped waiting for, gone for good: one added back reads it and drops its side of the move. */
+  readonly gaveUp?: readonly string[];
+}
+
+/** A stored note as the state recall gives back: without the memory's kind, an absent field left out. */
+export function villageNoteOf({ pending, refusedBy, away, gaveUp }: VillageNote): VillageNote {
+  return { pending, refusedBy, ...(away !== undefined && { away }), ...(gaveUp !== undefined && { gaveUp }) };
 }
 
 /** The note as a memory of kind "village" (the latest note wins). */
@@ -43,6 +52,8 @@ export const villageMemorySchema = z.object({
   kind: z.literal("village"),
   pending: z.object({ partner: z.string().min(1), role: z.enum(["mover", "host"]), door: position.nullable(), at: z.string().min(1), from: position.nullable().optional(), voted: z.literal(true).optional() }).nullable(),
   refusedBy: z.object({ partner: z.string().min(1), at: z.string().min(1), yes: z.number().int().min(0).optional(), no: z.number().int().min(0).optional() }).nullable(),
+  away: z.record(z.string(), z.string().min(1)).optional(),
+  gaveUp: z.array(z.string().min(1)).optional(),
 });
 
 /** The village note as the sentences the model reads (spec D4): the move agreed, and the last refusal. */

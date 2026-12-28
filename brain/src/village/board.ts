@@ -54,6 +54,8 @@ export interface VillagePeer {
   sees?(name: string): boolean;
   /** Whether it still holds its agreement to move beside `host`. */
   movesTo?(host: string): boolean;
+  /** Whether it stopped waiting for `partner`, gone for good, and has agreed no move with it since. */
+  gaveUpOn?(partner: string): boolean;
   /** One answer to a vote this bot asked. */
   voteAnswered?(vote: Vote, by: string, yes: boolean): void;
   /** The vote is closed: the asker's journal line. */
@@ -177,6 +179,9 @@ export class VillageBoard {
   movesTo(mover: string, host: string): boolean {
     return this.peers.get(key(mover))?.movesTo?.(host) ?? false;
   }
+
+  /** Whether `by` stopped waiting for `partner` (gone for good); false when `by` is not on the board. */
+  gaveUp(by: string, partner: string): boolean { return this.peers.get(key(by))?.gaveUpOn?.(partner) ?? false; }
 
   /** Marks an open move as passed by the vote `voteId`: the move as it now stands, or null when it is gone. */
   passOffer(id: string, voteId: string): VillageOffer | null {
