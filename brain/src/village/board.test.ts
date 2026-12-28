@@ -48,22 +48,42 @@ test("the board's care book holds a member's family for payBackMinutes and hides
   assert.equal(b.care.offeredTo("Bram", "Theo", "sword"), true, "the care is forgotten at offersForgetMinutes");
 });
 
+/** A peer of a bot whose land holds `land`, itself included. */
+const holding = (...land: string[]): VillagePeer => ({ members: () => land });
+
 test("the village warehouse job is one member's at a time, the holder's own again in any case, and freed when it ends or leaves", () => {
   const { b } = board();
-  b.join("Ayla", peer());
-  b.join("Theo", peer());
-  assert.equal(b.warehouseJobOf(), null);
+  b.join("Ayla", holding("Ayla", "Theo"));
+  b.join("Theo", holding("Theo", "Ayla"));
+  assert.equal(b.warehouseJobOf("Theo"), null);
   assert.equal(b.takeWarehouseJob("Ayla"), true);
   assert.equal(b.takeWarehouseJob("Theo"), false, "a second builder is refused");
   assert.equal(b.takeWarehouseJob("ayla"), true, "the holder's own again");
-  assert.equal(b.warehouseJobOf(), "Ayla");
+  assert.equal(b.warehouseJobOf("Theo"), "Ayla");
   b.endWarehouseJob("Theo");
-  assert.equal(b.warehouseJobOf(), "Ayla", "only the holder ends it");
+  assert.equal(b.warehouseJobOf("Theo"), "Ayla", "only the holder ends it");
   b.endWarehouseJob("AYLA");
-  assert.equal(b.warehouseJobOf(), null);
+  assert.equal(b.warehouseJobOf("Theo"), null);
   assert.equal(b.takeWarehouseJob("Theo"), true);
   b.leave("Theo");
   assert.equal(b.takeWarehouseJob("Ayla"), true, "a builder that left frees the job");
+});
+
+test("each village has its own warehouse job; a holder only one side counts a member still holds it", () => {
+  const { b } = board();
+  b.join("Ayla", holding("Ayla", "Theo"));
+  b.join("Theo", holding("Theo"));
+  b.join("Bram", holding("Bram", "Finn"));
+  b.join("Finn", holding("Finn", "Bram"));
+  assert.equal(b.takeWarehouseJob("Ayla"), true);
+  assert.equal(b.takeWarehouseJob("Bram"), true, "another village builds its own");
+  assert.equal(b.warehouseJobOf("Theo"), "Ayla", "Ayla's land holds Theo");
+  assert.equal(b.takeWarehouseJob("Theo"), false);
+  assert.equal(b.warehouseJobOf("Finn"), "Bram");
+  b.endWarehouseJob("Ayla");
+  assert.equal(b.takeWarehouseJob("Theo"), true);
+  assert.equal(b.warehouseJobOf("Ayla"), "Theo", "the other way round too");
+  assert.equal(b.warehouseJobOf("Bram"), "Bram");
 });
 
 test("an offer posted by one bot is found from either side", () => {

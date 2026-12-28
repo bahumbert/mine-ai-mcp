@@ -99,7 +99,7 @@ test("a warehouse is reserved beside the builder's home, told not ready before i
   assert.deepEqual(places.map((place) => [place.name, place.own, place.house?.door]), [[`the shared warehouse of Ayla, "Theo"`, undefined, door]]);
   assert.equal(building.unfinished, null);
   assert.deepEqual(ayla.built.map((event) => event.event), ["warehouse_built"]);
-  assert.equal(world.board.warehouseJobOf(), null, "the job ends with the build");
+  assert.equal(world.board.warehouseJobOf("Ayla"), null, "the job ends with the build");
   const [box] = ayla.runtime.areas.filter((area) => area.plot === undefined && area.owner === "Ayla");
   assert.ok(box !== undefined && insideColumns(box, plot), "the house box lies in the warehouse plot");
 });
@@ -259,7 +259,7 @@ test("a template too large for the 13 plot is refused before any dig, naming the
   assert.deepEqual(named.split(", "), ["hanok", "japanese-medium", "japanese-small", "log-cabin", "medieval-medium", "medieval-small", "minka", "rustic-medium", "rustic-small", "sahel-mud-house"], detail(result));
   assert.equal(ayla.runtime.areas.length, rows);
   assert.equal(ayla.runtime.submitted.filter((call) => call.tool !== "note_save").length, 0, "nothing sent");
-  assert.equal(world.board.warehouseJobOf(), null);
+  assert.equal(world.board.warehouseJobOf("Ayla"), null);
 });
 
 test("two members who start a warehouse in one minute: one builds it, the other is told who", async () => {
@@ -388,7 +388,7 @@ async function releasedThenBuildable(world: World, ayla: Villager, door: Positio
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");
   assert.equal(ayla.memory.villagePlaces, null, "the note is cleared");
   assert.deepEqual(toldTo(world, "Theo"), { ended: door, builder: "Ayla" });
-  assert.equal(world.board.warehouseJobOf(), null);
+  assert.equal(world.board.warehouseJobOf("Ayla"), null);
   const next = builder(ayla);
   const result = await runStep(AS_WAREHOUSE, next.context);
   assert.equal(result.status, "done", detail(result));

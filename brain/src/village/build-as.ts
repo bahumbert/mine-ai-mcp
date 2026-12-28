@@ -189,7 +189,7 @@ export class BuilderWarehouse implements VillageWarehouse {
 
   takeJob(): string | null {
     const { board, self } = this.deps;
-    return board.takeWarehouseJob(self) ? null : board.warehouseJobOf();
+    return board.takeWarehouseJob(self) ? null : board.warehouseJobOf(self);
   }
 
   endJob(): void {
@@ -225,7 +225,7 @@ export class BuilderWarehouse implements VillageWarehouse {
   offered(): boolean {
     const { board, self, tastes, memory: { areas } } = this.deps;
     if (!likesBuilding(tastes)) return false;
-    const holder = board.warehouseJobOf();
+    const holder = board.warehouseJobOf(self);
     return this.isMember() && this.known() === null && !areas.some((area) => area.plot?.kind === "warehouse") && (holder === null || sameOwner(holder, self));
   }
 }

@@ -19,6 +19,7 @@ import type { Column } from "./wall-line.ts";
 import type { Vote } from "./vote.ts";
 import { VoteBook } from "./vote-board.ts";
 import { claimWallColumns, heldWallColumns, releaseWallColumns, type WallClaims } from "./wall-claims.ts";
+import { WarehouseJobs } from "./warehouse-jobs.ts";
 
 /** A wall column held by a bot, in one dimension (`claimColumns`). */
 export interface ColumnClaim extends Column {
@@ -105,8 +106,7 @@ export class VillageBoard {
   /** The latest end of each poster's need per activity: when, and whether it counts as lately ended (`endedLately`). */
   private readonly ends = new Map<string, { at: number; lately: boolean }>();
   private readonly receipts = new ReceiptBook(this.needs, (id, item, count) => { this.givenNeed(id, "poster", item, count); });
-  /** The bot that builds the village warehouse now (collaboration S3 D1: one a village), null with none. */
-  private warehouseBuilder: string | null = null;
+  private readonly warehouseJobs = new WarehouseJobs((name) => this.membersOf(name));
   /** The village's votes (`vote-board.ts`): open them, answer them, and read what a closed one keeps. */
   readonly votes: VoteBook;
   /** The care offers of the village: holds on a member's family, and the offers a carer was given lately (`care.ts`). */
@@ -278,22 +278,14 @@ export class VillageBoard {
     releaseWallColumns(this.claims, by);
   }
 
-  /** Takes the warehouse job for `by`, at once (no await between the look and the take). False while another holds it. */
-  takeWarehouseJob(by: string): boolean {
-    if (this.warehouseBuilder !== null && !same(this.warehouseBuilder, by)) return false;
-    this.warehouseBuilder ??= by;
-    return true;
-  }
+  /** Takes the warehouse job of `by`'s village (`warehouse-jobs.ts`). False while another of it holds it. */
+  takeWarehouseJob(by: string): boolean { return this.warehouseJobs.take(by); }
 
   /** Ends the warehouse job `by` holds; another holder keeps its own. */
-  endWarehouseJob(by: string): void {
-    if (this.warehouseBuilder !== null && same(this.warehouseBuilder, by)) this.warehouseBuilder = null;
-  }
+  endWarehouseJob(by: string): void { this.warehouseJobs.end(by); }
 
-  /** The bot that holds the warehouse job, or null. */
-  warehouseJobOf(): string | null {
-    return this.warehouseBuilder;
-  }
+  /** The bot that holds the warehouse job of `asker`'s village, or null. */
+  warehouseJobOf(asker: string): string | null { return this.warehouseJobs.of(asker); }
 
   /** The columns held in `dimension`, each with its holder. */
   heldColumns(dimension: string): ColumnClaim[] {
