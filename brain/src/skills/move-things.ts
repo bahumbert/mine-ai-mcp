@@ -3,7 +3,8 @@
 // haul note names what is carried from before each withdraw, so a cut trip loses no record of it. With every old chest read
 // and empty, the old land is given back (step 4) and the journal gets a `hauled` line and an `old_land_released` line.
 import { placeText } from "#src/world/place-text.js";
-import { insideColumns } from "../../../src/world/plots.ts";
+import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
+import { unfinishedName } from "../building/house-facts.ts";
 import { sameDimension as inDimension } from "../land/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
@@ -15,15 +16,17 @@ import { stackSizeOf } from "../newest-registry.ts";
 import type { BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { HaulNote } from "../village/notes.ts";
-import { atDoor, oldLand, readOldChests, releaseOrder } from "../village/old-land.ts";
+import { atDoor, oldLand, readOldChests, releaseOrder, withoutReleasedHomes, type ReleasedPlaces } from "../village/old-land.ts";
+import { noteUnfinished } from "./build-house.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { releaseArea } from "./protect-area.ts";
-import { storeHome } from "./store-items.ts";
+import { CHEST_WAY_OUT, homeLack, storeHome } from "./store-items.ts";
 
 const WHY = "Carry my things from my old house to my new home.";
 const NO_OLD_HOUSE = "you have no old house to empty: move_things is only for a house you moved out of";
 const POCKETS_FULL = "your pockets are full: store_items or drop_item first, then move_things again";
 const AGAIN = "then move_things again (what you carry from your old house is remembered)";
+const nowhereToPutIt = (lack: string): string => `${lack}, so nothing was taken from your old chests, which stay yours: ${CHEST_WAY_OUT}`;
 
 type Counts = Map<string, number>;
 
@@ -45,6 +48,8 @@ interface Haul {
   keep(carried: Counts): void;
   /** Records a plot given back: its centre, and its door when the door's plot is the one (kept so recall drops what stood there). */
   gaveBack(part: GivenBack): void;
+  /** The doors and centres given back so far, by this trip and the ones before. */
+  released(): ReleasedPlaces;
   /** Removes a plot the store refused to give back (its centre, and its door): the note says only what was released. */
   takeBack(part: GivenBack): void;
   /** Whether the bot was already told of the animals in its old pens: the note keeps it, so a restart does not ask again. */
@@ -78,6 +83,7 @@ function haulOf(context: SkillContext): { readonly haul: Haul; readonly oldDoor:
       note = { ...note, released };
       village.saveHaul!(note);
     },
+    released: () => note.released,
     takeBack: ({ centre, door }) => {
       const doors = door === undefined ? note.released.doors : note.released.doors.filter((at) => !samePosition(at, door));
       note = { ...note, released: { doors, centres: note.released.centres.filter((at) => !samePosition(at, centre)) } };
@@ -175,6 +181,8 @@ interface Taking {
   /** The chests it did not look into and has no contents of. */
   unread: number;
   readonly problems: string[];
+  /** The home cannot take a load as it is (`homeLack`): the chests are read, so empty ones give the land back, and nothing is taken. */
+  readonly noRoomAtHome?: true;
   /** Set when the trip ends at once: stopped by the agent, or the body was taken (with why). */
   end?: "stopped" | { readonly taken: string };
 }
@@ -213,7 +221,7 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
   const holding = countsOf(seen.contents);
   const snapshot = await context.runtime.status();
   const before = snapshot.inventory;
-  const takes = takesFor(snapshot, holding);
+  const takes: Counts = taking.noRoomAtHome === true ? new Map() : takesFor(snapshot, holding);
   if (takes.size === 0) return noteLeft(taking, holding);
   const noted = haul.carried();
   const planned = new Map(noted);
@@ -248,8 +256,8 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
  * Opens every old chest, and takes into the free slots what they hold. A chest is opened even with no free slot when it is not
  * known to hold something (the release of the old land needs every chest read, and an empty chest needs no pocket).
  */
-async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly KnownContainer[]): Promise<Taking> {
-  const taking: Taking = { took: new Map(), left: new Map(), leftIn: 0, unread: 0, problems: [] };
+async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly KnownContainer[], lack: string | null): Promise<Taking> {
+  const taking: Taking = { took: new Map(), left: new Map(), leftIn: 0, unread: 0, problems: [], ...(lack !== null && { noRoomAtHome: true as const }) };
   for (const chest of chests) {
     // A full pack takes nothing: a chest known to hold something is not opened (no withdraw), and is counted as still holding it.
     const known = knownHolding(chest);
@@ -265,6 +273,7 @@ async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly K
     }
     if (taking.end !== undefined) break;
   }
+  if (lack !== null && taking.left.size + taking.unread > 0) taking.problems.push(nowhereToPutIt(lack));
   return taking;
 }
 
@@ -272,7 +281,7 @@ async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly K
 function leftWords(chests: number, taking: Taking, moved: boolean): string[] {
   if (chests === 0) return ["no chest of yours stands on your old land: nothing to carry"];
   const words: string[] = [];
-  if (taking.left.size > 0) words.push(`your old chests still hold ${listed(taking.left)} (in ${taking.leftIn} of them): send move_things again for them`);
+  if (taking.left.size > 0) words.push(`your old chests still hold ${listed(taking.left)} (in ${taking.leftIn} of them)${taking.noRoomAtHome === true ? "" : ": send move_things again for them"}`);
   if (taking.unread > 0) words.push(`${taking.unread} of your old chests ${taking.unread === 1 ? "was" : "were"} not looked into: send move_things again`);
   if (words.length === 0 && taking.problems.length === 0) words.push(moved ? "your old chests hold nothing more" : "your old chests hold nothing: nothing to carry");
   return words;
@@ -286,12 +295,39 @@ interface GiveBack {
 }
 
 /**
- * Gives the old land back, once every old chest was read and is empty (spec D8 step 4): its built boxes, then its plots,
+ * Gives up an unfinished home of the bot's own whose land this move has given back, as `abandon_house` does (its areas went
+ * with the land), and says so; null when none stood there. A build told to go on there would walk it back to that land.
+ */
+async function leaveReleasedHouse(context: SkillContext, released: ReleasedPlaces): Promise<string | null> {
+  const note = context.building?.unfinished;
+  const { self } = context;
+  if (note === null || note === undefined || self === undefined) return null;
+  const { dimension } = await context.runtime.status();
+  const standing = (await context.runtime.protectedRegions()).filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self));
+  const kept = withoutReleasedHomes(note, self, released, standing, dimension);
+  if (kept === note) return null;
+  noteUnfinished(context, kept);
+  const gone = kept?.site === note.site ? note.previous! : note;
+  return `gave up ${unfinishedName(gone, self)} at ${placeText(gone.site.door)}, on the land given back: it is no longer tracked, what stands there stays`;
+}
+
+/**
+ * Gives the old land back ({@link releaseOldRows}); an unfinished home of its own on what was given goes with it, told
+ * after the release's words.
+ */
+async function giveBackOld(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
+  const given = await releaseOldRows(context, haul, oldDoor, old);
+  const left = await leaveReleasedHouse(context, haul.released());
+  return left === null ? given : { ...given, words: [...given.words, left] };
+}
+
+/**
+ * Releases the old rows, once every old chest was read and is empty (spec D8 step 4): its built boxes, then its plots,
  * the door's plot last. A plot is noted before its release is asked; a refused one is taken back out of the note, one whose
  * answer was cut is kept (the store may have released it: the next trip finds it released or releases it again). A failure
  * or a stop leaves the rest for the next trip. The journal gets `old_land_released` once all of it is given back.
  */
-async function giveBackOld(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
+async function releaseOldRows(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
   let plots = 0;
   let boxes = 0;
   for (const area of releaseOrder(old, oldDoor)) {
@@ -408,7 +444,10 @@ async function runTrip(context: SkillContext, haul: Haul, oldDoor: Position, wen
   if (freeSlots(await context.runtime.status()) === 0 && trip.chests.some((chest) => (knownHolding(chest)?.size ?? 0) > 0)) {
     return { status: "failed", detail: [...earlier.words, ...heldWords(trip.chests), POCKETS_FULL].join("; ") };
   }
-  const taking = await takeFromOld(context, haul, trip.chests);
+  // Asked before any withdraw: goods taken out of a chest with nowhere to go stay in the pockets, and a death drops them.
+  const newHome = trip.chests.length > 0 ? await homeLack(context, WHY, "send move_things again") : { lack: null };
+  if ("ended" in newHome) return newHome.ended.status === "failed" ? { status: "failed", detail: [...earlier.words, newHome.ended.detail].join("; ") } : newHome.ended;
+  const taking = await takeFromOld(context, haul, trip.chests, newHome.lack);
   if (taking.end === "stopped") return { status: "stopped" };
   if (taking.end !== undefined) {
     const took = taking.took.size === 0 ? [] : [`took ${listed(taking.took)} from your old chests`];

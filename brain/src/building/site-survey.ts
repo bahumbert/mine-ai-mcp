@@ -6,7 +6,7 @@ import { describeWay } from "../gathering/fetch-farther.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
-import { homePlotClash, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
+import { basesApartFrom, homePlotClash, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
 import type { Style } from "./styles.ts";
@@ -51,12 +51,12 @@ export interface HomeSurveyRead {
  * The best sites for a small home within {@link SURVEY_RADIUS} blocks, best first, at most `limit`: a site whose house box
  * (the starter `build` plans for a door facing north) overlaps a protected area, or whose 9 x 9 home plot (`self`'s, spec
  * 2026-12-24-small-homes D7) would overlap a plot, or come too close to another's land, is dropped. Reads the bot data
- * only, no block and no walk.
+ * only, no block and no walk. `partner`, a pending move's: no distance from their land.
  */
-export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, self: string, limit = 3): Promise<HomeSite[]> {
+export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, self: string, limit = 3, partner?: string): Promise<HomeSite[]> {
   // Those of this dimension only, filtered once here where they enter: the same columns of another dimension stand in no way.
   const here = areas.filter((area) => sameDimension(area, snapshot.dimension));
-  const bases = knownBases(here, self);
+  const bases = basesApartFrom(knownBases(here, self), partner);
   // The statement leaves those doors out, so its row limit counts doors still open; each row is checked again below.
   const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS, bases);
   if (sql === null) return [];
@@ -126,20 +126,20 @@ export function hereClause(here: Surroundings | null): string {
  * failures; the next read after a success is logged again if it fails.
  */
 export class HomeSurvey {
-  private cached: { readonly at: number; readonly dimension: string; readonly from: Position; readonly survey: HomeSurveyRead } | null = null;
+  private cached: { readonly at: number; readonly dimension: string; readonly from: Position; readonly partner: string | undefined; readonly survey: HomeSurveyRead } | null = null;
   private failing = false;
 
   constructor(private readonly log: (line: string) => void) {}
 
   /** The sites and the room around the bot's own chunk, both from one read that the cache keeps (see the class note). */
-  async sites(runtime: BotRuntime, snapshot: BotSnapshot, style: Style, self: string): Promise<HomeSurveyRead> {
+  async sites(runtime: BotRuntime, snapshot: BotSnapshot, style: Style, self: string, partner?: string): Promise<HomeSurveyRead> {
     const now = monotonicNow();
     const kept = this.cached;
-    if (kept !== null && now - kept.at < SURVEY_CACHE_MS && kept.dimension === snapshot.dimension
+    if (kept !== null && now - kept.at < SURVEY_CACHE_MS && kept.dimension === snapshot.dimension && kept.partner === partner
       && Math.hypot(snapshot.position.x - kept.from.x, snapshot.position.z - kept.from.z) < SURVEY_MOVE_BLOCKS) return kept.survey;
     let survey: HomeSurveyRead;
     try {
-      const sites = await homeSites(runtime, snapshot, await runtime.protectedRegions(), style, self);
+      const sites = await homeSites(runtime, snapshot, await runtime.protectedRegions(), style, self, undefined, partner);
       survey = { sites, here: await homeHere(runtime, snapshot) };
       this.failing = false;
     } catch (error) {
@@ -147,7 +147,7 @@ export class HomeSurvey {
       this.failing = true;
       survey = { sites: [], here: null };
     }
-    this.cached = { at: now, dimension: snapshot.dimension, from: snapshot.position, survey };
+    this.cached = { at: now, dimension: snapshot.dimension, from: snapshot.position, partner, survey };
     return survey;
   }
 }
