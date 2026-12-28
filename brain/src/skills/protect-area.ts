@@ -10,7 +10,7 @@ import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { errorCode } from "../runtime-errors.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
-import { unfinishedHiddenFromSkill } from "../village/move.ts";
+import { unfinishedHiddenFromSkill } from "../village/move-hides.ts";
 import { replacedRefusal } from "../village/warehouse-build.ts";
 import { DOORS_TAG } from "./house-parts.ts";
 import { penForStep, type StepPlace } from "./pen-choice.ts";

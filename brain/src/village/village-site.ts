@@ -13,7 +13,7 @@ import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { walkKeeping } from "../walks.ts";
-import { columnsOf, firstLoaded } from "./move.ts";
+import { columnsOf, firstLoaded } from "./site-spots.ts";
 
 /** The village land a house for the village goes beside, and what may stand in the way of a site there. */
 interface SiteSearch {

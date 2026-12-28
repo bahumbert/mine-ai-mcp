@@ -1,6 +1,7 @@
 // What a chat says about a village move (collaboration S1, spec D3-D4): what a call is shown about its speaker, and what its
 // decision does (accept, refuse, propose, cancel). The model chooses; this code states facts and checks the conditions. The
-// note of an agreed move is the controller's (controller.ts), a vote is join-vote.ts, what the bot knows is knowledge.ts.
+// note of an agreed move is the controller's (controller.ts; its course is pending-move.ts), a vote is join-vote.ts, what the
+// bot knows is knowledge.ts.
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";

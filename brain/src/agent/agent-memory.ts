@@ -12,7 +12,8 @@ import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-pl
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses, type KinHomes } from "../village/land.ts";
-import { type PendingVillageMove, unfinishedHiddenByMove } from "../village/move.ts";
+import { unfinishedHiddenByMove } from "../village/move-hides.ts";
+import type { PendingVillageMove } from "../village/move.ts";
 import { type EndedWarehouse, type FreeHouseNote, type FreeHouses, NO_FREE_HOUSES, type WarehouseNote } from "../village/places-note.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { forgetReleasedAt } from "../village/old-land.ts";

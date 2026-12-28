@@ -38,6 +38,20 @@ test("a dropped move releases a told village farm of Ayla and keeps a seen villa
   assert.deepEqual(areas.map((area) => area.regionId), [2], "the told farm is released, the seen farm stays");
 });
 
+test("a dropped move keeps a house's row with no plot whose columns hold its door, whatever the height, and releases the one beside the door", async () => {
+  const runtime = new FakeRuntime();
+  const door = { x: 21, y: 64, z: 0 };
+  const boxRow = (regionId: number, minX: number, maxX: number): ProtectedArea => ({ regionId, label: "house of Tom", owner: "Tom", min: { x: minX, y: 65, z: -2 }, max: { x: maxX, y: 70, z: 2 }, landId: null, dimension: DIM, village: true });
+  const over = boxRow(2, 19, 23); // its rows start above the door
+  const areas = [plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Dirk"), over, boxRow(3, 25, 29)];
+  runtime.areas.push(...areas);
+  const memory: RowsMemory = { ...memoryOver(areas), claims: [{ owner: "Tom", kind: "structure", pending: false, dimension: DIM, min: over.min, max: over.max, sign: door, lines: [], door }] };
+  const rows = rowsOver(areas, runtime, undefined, memory);
+  rows.releaseMove(DIM);
+  await rows.writeCards(DIM, () => ({ owners: [], moveTo: null }));
+  assert.deepEqual(areas.map((area) => area.regionId), [1, 2]);
+});
+
 test("a dropped move releases the told farm and the told village warehouse of Ayla, and keeps the bot's own warehouse and the note of one it built", async () => {
   const runtime = new FakeRuntime();
   const farm = plotRow(1, "farm", { x: 20, y: 64, z: 0 }, "Ayla", { village: true });

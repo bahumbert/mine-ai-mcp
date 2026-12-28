@@ -1,10 +1,9 @@
-// One bot's part in a village move (collaboration S1, spec D3-D4): the note of an agreed move, its place on the board, and
+// One bot's part in a village move (collaboration S1, spec D3-D4): the note of the village, its place on the board, and
 // the land cards it tells and has written. The model chooses to propose, accept, refuse or cancel: what a chat is shown of
-// that and what its decision does is move-talk.ts. What it knows is knowledge.ts, the rows it writes are rows.ts, and what
-// a village of three or more adds, a vote on the newcomer (collaboration S4), is join-vote.ts, or invite-vote.ts when a
-// member invites it.
+// that and what its decision does is move-talk.ts, and the move agreed, from the yes to its end, is pending-move.ts. What
+// it knows is knowledge.ts, the rows it writes are rows.ts, and what a village of three or more adds, a vote on the
+// newcomer (collaboration S4), is join-vote.ts, or invite-vote.ts when a member invites it.
 import { sameOwner } from "../../../src/world/plots.ts";
-import { placeText } from "../../../src/world/place-text.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
 import type { Activity } from "../activities.ts";
@@ -21,7 +20,6 @@ import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { ownChestFor, type Place } from "../relations/partner-chest.ts";
 import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
-import { ownHousesOf } from "../skills/set-home.ts";
 import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
 import { BuilderFreeHouses, type VillageFreeHouses } from "./free-house.ts";
 import { BuilderWarehouse, type VillageWarehouse } from "./warehouse-build.ts";
@@ -35,13 +33,14 @@ import { villageMembers, type KinHomes } from "./land.ts";
 import { toldChange, toldNeeds, type NeedTold } from "./needs-told.ts";
 import type { NeedEnd, Need } from "./need.ts";
 import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
-import type { VillageMove, VillageNote } from "./memory-note.ts";
-import { moveDoorStep, moveHouse } from "./move.ts";
+import type { VillageNote } from "./memory-note.ts";
 import { MoveTalk } from "./move-talk.ts";
+import type { PendingVillageMove } from "./move.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
+import { PendingMove } from "./pending-move.ts";
 import { VillageRows } from "./rows.ts";
 import { VoteAsker } from "./vote-asker.ts";
-import { needsVote, type Vote } from "./vote.ts";
+import type { Vote } from "./vote.ts";
 
 /** What the controller reads from the bot it belongs to; it reads no other bot's store or memory (ADR-035 point 6). */
 export interface VillageDeps {
@@ -97,8 +96,6 @@ const MINUTE_MS = 60_000;
 /** One bot's village part: it joins the board as its peer (see the file's note). */
 export class VillageController implements VillagePeer {
   private state: VillageNote = { pending: null, refusedBy: null };
-  /** The move the mover made last, with its partner and the door it made at, until a new move is noted (plan 2026-12-23-collab-s1-move-in Task 9m). */
-  private madeMove: { readonly partner: string; readonly door: Position } | null = null;
   /** The players the last status listed (lower case), and where the bot stood then. */
   private online = new Set<string>();
   private lastPosition: Position | null = null;
@@ -120,6 +117,7 @@ export class VillageController implements VillagePeer {
   readonly claimVotes: ClaimVoting; // Its claims of free houses that its village votes on (S4): the step asks, the work tier hears the result.
   private readonly joins: JoinVotes;
   private readonly invites: InviteVotes;
+  private readonly move: PendingMove; // The move agreed and not ended.
   readonly talk: MoveTalk; // What a chat is shown about a move and what its decision does.
   readonly warehouse: VillageWarehouse; // Its part in the village's warehouse (S3): the job, the note and what the members are told of it.
   readonly freeHouses: VillageFreeHouses;
@@ -135,22 +133,26 @@ export class VillageController implements VillagePeer {
     this.claimVotes = new ClaimVoting(deps);
     this.joins = new JoinVotes({
       deps, asker: this.asker, knows: this.knows, note: () => this.state,
-      agree: (offer) => this.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
+      agree: (offer) => this.move.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.invites = new InviteVotes({
       deps, knows: this.knows, asker: this.asker, told: (names) => this.told(names),
       journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
+    this.move = new PendingMove({
+      deps, knows: this.knows, rows: this.rows, joins: this.joins, note: () => this.state, save: (note) => this.save(note),
+      online: () => this.online, dimension: () => this.dimension, told: (names) => this.told(names), journal: (event, partner, detail) => this.journal(event, partner, detail),
+    });
     this.talk = new MoveTalk({
       deps, knows: this.knows, asker: this.asker, joins: this.joins, invites: this.invites, note: () => this.state, save: (note) => this.save(note),
       position: () => this.lastPosition, saw: (snapshot) => this.saw(snapshot), atStatus: (snapshot) => this.atStatus(snapshot),
-      agree: (offer) => this.agree(offer), endPending: (why) => this.endPending(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
+      agree: (offer) => this.move.agree(offer), endPending: (why) => this.move.end(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.warehouse = new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored));
     this.gifts = new VillageGifts({ self: deps.self, windowMs: deps.settings.offersForgetMinutes * MINUTE_MS, now: deps.now ?? monotonicNow, free: () => deps.memory.villageFree, keepFree: (free) => this.rows.keepFree(free), gifted: (partner, why) => deps.gifted?.(partner, why), paid: (partner, items) => deps.paid?.(partner, items) });
     this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) { this.told([builder]); this.gifts.claimed(builder, door); } });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
-    this.gone = new GoneForGood({ deps, note: () => this.state, save: (note) => this.save(note), endPending: (why) => this.endPending(why), dropWarehouse: (ended) => this.rows.dropWarehouse(ended) });
+    this.gone = new GoneForGood({ deps, note: () => this.state, save: (note) => this.save(note), endPending: (why) => this.move.end(why), dropWarehouse: (ended) => this.rows.dropWarehouse(ended) });
     deps.board.join(deps.self, this);
   }
 
@@ -196,24 +198,11 @@ export class VillageController implements VillagePeer {
 
   /** The agreed move (hidden while the partner is offline), else the best friend to talk to, or for a member to invite. */
   private moveFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
-    const pending = this.state.pending;
-    if (pending !== null) {
-      if (!this.online.has(pending.partner.toLowerCase())) return undefined;
-      const house = this.houseForMove(snapshot.dimension);
-      const doorStep = house === null ? null : moveDoorStep(house);
-      return { pending: { partner: pending.partner, role: pending.role, ...(house !== null && { built: true }), ...(doorStep !== null && { doorStep }) } };
-    }
+    if (this.state.pending !== null) return this.move.shown(snapshot.dimension);
     const partner = this.knows.offerPartner();
     // An offer already made, or an invitation under vote (one at a time), leaves nothing to hint.
     if (partner === null || this.invites.openOn() !== undefined || this.deps.board.offerBetween(this.deps.self, partner) !== null) return undefined;
     return villageMembers(this.deps.memory.areas, this.deps.self).length > 0 ? { invite: { partner } } : { offered: { partner } };
-  }
-
-  /** The mover's house for the move when it stands: only its door, if none hangs, and its claim sign are left. Null for the host. */
-  private houseForMove(dimension: string): ReturnType<typeof moveHouse> {
-    const move = this.pendingMove();
-    const { areas, claims, places, home } = this.deps.memory;
-    return move === null ? null : moveHouse(move, { areas, claims, self: this.deps.self, dimension }, ownHousesOf(places, home));
   }
 
   // --- the board's calls (VillagePeer) ---
@@ -228,7 +217,7 @@ export class VillageController implements VillagePeer {
     if (mine) this.joins.offerEnded(offer.id);
     if (outcome === "cancelled") this.joins.withdraw(offer);
     if (outcome === "accepted") {
-      if (mine) this.acceptedByPartner(offer);
+      if (mine) this.move.acceptedByPartner(offer);
       return;
     }
     if (outcome === "refused" && mine) this.save({ ...this.state, refusedBy: { partner: other, at: new Date(this.knows.wall()).toISOString(), ...this.joins.takeCounts(other) } });
@@ -284,7 +273,7 @@ export class VillageController implements VillagePeer {
   }
 
   moveEnded(by: string): void {
-    if (this.state.pending !== null && sameOwner(this.state.pending.partner, by)) this.endPending(`ended by ${by}`);
+    if (this.state.pending !== null && sameOwner(this.state.pending.partner, by)) this.move.end(`ended by ${by}`);
   }
 
   greet(newcomer: string): void {
@@ -311,81 +300,11 @@ export class VillageController implements VillagePeer {
     return this.lastPosition === null ? null : { ...this.lastPosition, dimension: this.dimension };
   }
 
-  // --- the pending move ---
+  // --- the pending move (`pending-move.ts`), as the skills and the errands ask of it ---
 
-  /** The offer is agreed: its card is told first and the move noted before the proposer is told. */
-  private agree(offer: VillageOffer): void {
-    this.told([offer.proposer]);
-    this.notePending(offer.mover === "partner" ? "mover" : "host", offer.proposer, offer.voteId !== undefined);
-    this.journal("accepted", offer.proposer);
-    this.deps.board.accept(offer.id, this.deps.self);
-  }
-
-  /** My offer was accepted: my own facts are checked again before anything is noted; a fact that changed lapses the move. */
-  private acceptedByPartner(offer: VillageOffer): void {
-    const role = offer.mover === "proposer" ? "mover" : "host";
-    const mine = this.knows.facts(offer.partner);
-    const problem = mine.pending ? "waiting on another move"
-      : role === "mover" ? (mine.member ? "a member of a village" : mine.partnerIsBest ? null : "not its closest friend any more")
-        : !mine.signedHome ? "no signed home" : needsVote(mine.members) && offer.voteId === undefined ? "its village decides by a vote now" : null;
-    if (problem !== null) {
-      this.deps.log(`village: ${offer.partner} accepted, but the move lapses: ${problem}`);
-      this.journal("lapsed", offer.partner, problem);
-      this.deps.board.endMove(this.deps.self, offer.partner);
-      return;
-    }
-    this.notePending(role, offer.partner, offer.voteId !== undefined);
-    this.journal("accepted", offer.partner);
-    this.told([offer.partner]);
-  }
-
-  private notePending(role: VillageMove["role"], partner: string, voted: boolean): void {
-    this.madeMove = null;
-    const own = this.deps.memory.home?.door ?? null;
-    const door = role === "mover" ? this.knows.homeOf(partner) : own;
-    // A move agreed again ends what was given up on that partner.
-    const { gaveUp = [], ...state } = this.state;
-    const still = gaveUp.filter((name) => !sameOwner(name, partner));
-    this.save({ ...state, ...(still.length > 0 && { gaveUp: still }), pending: { partner, role, door, at: new Date(this.knows.wall()).toISOString(), ...(role === "mover" && { from: own }), ...(voted && { voted: true as const }) } });
-    this.joins.agreed(role, partner);
-  }
-
-  /** Ends the pending move. Before its home plot is reserved the mover releases the rows written for it that no claim keeps. */
-  private endPending(why: string): void {
-    const pending = this.state.pending;
-    if (pending === null) return;
-    const reserved = pending.role === "mover" && this.rows.homePlotReserved(this.dimension, pending.from ?? null);
-    this.save({ ...this.state, pending: null });
-    this.joins.ended(pending);
-    this.rows.forget();
-    this.journal("cancelled", pending.partner, reserved ? `${why}; the house is finished as an ordinary house` : why);
-    if (pending.role === "mover" && !reserved) this.rows.releaseMove(this.dimension);
-  }
-
-  /** Ends the mover's note: the claim of its new house is written (the host ends its own from the sign it sees). */
-  moveDone(door: Position): void {
-    const pending = this.state.pending;
-    if (pending?.role !== "mover") return;
-    this.save({ ...this.state, pending: null });
-    this.joins.ended(pending);
-    this.madeMove = { partner: pending.partner, door };
-    this.journal("moved", pending.partner, placeText(door));
-  }
-
-  /** The door of the move made for `partner` (names without case), until a new move is noted; null when none was made for them. */
-  moveMade(partner: string): Position | null {
-    const made = this.madeMove;
-    return made !== null && sameOwner(made.partner, partner) ? made.door : null;
-  }
-
-  /** The mover's pending move, partner online or not; null for the host and with no move. `dimension` is the door's, when known. */
-  pendingMove(): { partner: string; door: Position | null; dimension?: string; partnerOnline: boolean } | null {
-    const pending = this.state.pending;
-    if (pending?.role !== "mover") return null;
-    const door = pending.door ?? this.knows.homeOf(pending.partner);
-    const dimension = door === null ? undefined : this.knows.dimensionOf(pending.partner, door);
-    return { partner: pending.partner, door, ...(dimension !== undefined && { dimension }), partnerOnline: this.online.has(pending.partner.toLowerCase()) };
-  }
+  moveDone(door: Position): void { this.move.done(door); }
+  moveMade(partner: string): Position | null { return this.move.made(partner); }
+  pendingMove(): PendingVillageMove | null { return this.move.ofMover(); }
 
   // --- at each status, and telling ---
 
@@ -395,16 +314,7 @@ export class VillageController implements VillagePeer {
    */
   atStatus(snapshot: BotSnapshot): Promise<void> {
     this.saw(snapshot);
-    const pending = this.state.pending;
-    if (pending?.role === "host" && villageMembers(this.deps.memory.areas, this.deps.self).some((member) => sameOwner(member, pending.partner))) {
-      this.save({ ...this.state, pending: null });
-      this.joins.ended(pending);
-      this.deps.log(`village: ${pending.partner}'s house is on the land: the move is done`);
-    }
-    if (pending?.role === "mover" && this.knows.bandOf(pending.partner) !== "friend" && !this.rows.homePlotReserved(this.dimension, pending.from ?? null)) {
-      this.endPending(`I no longer count ${pending.partner} a friend`);
-      this.deps.board.endMove(this.deps.self, pending.partner);
-    }
+    this.move.atStatus();
     this.gone.atStatus();
     this.invites.dropUnfriended();
     const written = this.rows.writeCards(snapshot.dimension, () => ({
