@@ -69,12 +69,14 @@ function workInput(persona: Persona, overrides: Partial<WorkInput> = {}): WorkIn
 
 const usageLine = (persona: Persona, overrides: Partial<WorkInput> = {}): string => offeredSkillLines(workInput(persona, overrides)).get("store_items")!;
 const homeLine = (): string => skillUsage("store_items", "europe", TEMPLATES);
-/** The line of a bot with a home: both places named, for a model copies the only value of "to" it is shown (measured 2026-12-28), then its default. */
-const placesLine = (byDefault: string): string => `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...],"to":"warehouse"|"home"}  walk there and put items you carry into a chest (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry. "warehouse": your village's shared one, where every member takes freely; "home": your own, where they stay yours. With no "to": ${byDefault}`;
+const STEP = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]`;
+const HOME_WORDS = `walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
+const WAREHOUSE_WORDS = `walk to your village's shared warehouse, where every member takes freely, and put items you carry into a chest there (no "count": all of that item); with no chest there with room, it places a chest you carry in it`;
 
-test("with a home the usage line names both places alike and ends with the character's own default", () => {
-  assert.equal(usageLine(KEEPING), placesLine("home"));
-  assert.equal(usageLine(SHARING), placesLine("the warehouse"));
+test("with a home the usage line shows the step with the character's own default and names the other place before its words", () => {
+  assert.equal(homeLine(), `${STEP}}  ${HOME_WORDS}`);
+  assert.equal(usageLine(KEEPING), `${STEP},"to":"home"}  (or "warehouse": into your village's shared warehouse, where every member takes freely) ${HOME_WORDS}`);
+  assert.equal(usageLine(SHARING), `${STEP},"to":"warehouse"}  (or "home": into a chest at your home, where they stay yours) ${WAREHOUSE_WORDS}`);
   for (const persona of [KEEPING, SHARING]) {
     assert.equal(usageLine(persona, { hasHome: false }), SHARED_STORE_USAGE, "no home: the warehouse's line, as it was");
     assert.equal(usageLine(persona, { sharedWarehouse: undefined }), homeLine(), "no warehouse: the home's line, byte for byte");

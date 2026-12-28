@@ -138,6 +138,10 @@ export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestIte
   return { distance: home.distance, room: home.room || (noFreeCell === undefined && carriesFamily(snapshot.inventory, STORAGE_FAMILY)), chestItem: snapshot.chestItem ?? null, held: home.held, ...(noFreeCell !== undefined && { noFreeCell }) };
 }
 
+/** The `store_items` step of its usage lines, up to its place or its end, and the words of the store at home. */
+export const STORE_HEAD = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]`;
+export const HOME_STORE = `walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
+
 /** `store_items` as a text sends the bot home with it. With a shared warehouse usable (`shared`), a step with no place named may go there, so home is named. */
 const homeStoreName = (shared: boolean): string => (shared ? 'store_items with "to":"home"' : "store_items");
 

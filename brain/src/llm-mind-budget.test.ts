@@ -518,9 +518,12 @@ test("the worst ordinary work call with the free house's lines, the move_things 
   const needs = Array.from({ length: 2 }, () => `Abcdefghijklmnop 2304 ${item}`).join(", ");
   const fact = `shared warehouse (put in and take freely), as last seen: ${stock}; needs: ${needs}.`;
   const chestLines = await workChestOfferWorst();
-  // The longest store line is that of a character that shares by default, as this one does.
-  const sharing = 'With no "to": the warehouse';
-  const common = { ...workWorst(), situation: undefined, villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const, chestLines };
+  // The longest store line is that of a character that keeps at home: it trusts less than the default.
+  const { persona } = workWorst();
+  const temperament = { ...persona.settings.relations.temperament, trustfulness: 0.5 };
+  const keeper = { ...persona, settings: { ...persona.settings, relations: { ...persona.settings.relations, temperament } } };
+  const keeping = '"to":"home"}  (or "warehouse": ';
+  const common = { ...workWorst(), persona: keeper, situation: undefined, villageMove: { partner: "Abcdefghijklmnop", room: `room for your house: ${places}` }, villageFree: { room: `room for a free house: ${places}` }, claimHouse: [OLD_DOOR, OLD_DOOR, OLD_DOOR], freeSign, oldHouseDoor: OLD_DOOR, wall: longestWallList(), wallTakeDown: true as const, chestLines };
   // One call never has both: building the warehouse is offered only while none is known.
   // Task 18: the put offer of a store that found no room, beside the take offer: its line and the two-op usage line.
   const putOffer = `your store found no room: "${"W".repeat(16)}" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there (you asked 9 min ago: they had not read it in time)`;
@@ -535,8 +538,8 @@ test("the worst ordinary work call with the free house's lines, the move_things 
   const chestless = `shared warehouse (put in and take freely): it ${noChestWords(noChest!)}; needs: ${needs}.`;
   const sides = [
     { name: "offered", input: offered, usage: '"as":"warehouse"', told: "" },
-    { name: "known", input: known, usage: sharing, told: fact },
-    { name: "known with no chest, both chest offers and goods left", input: { ...common, sharedWarehouse: { fact: chestless }, chestLines: { ...chestLines, putOffer, left: LEFT_WORST } }, usage: sharing, told: chestless },
+    { name: "known", input: known, usage: keeping, told: fact },
+    { name: "known with no chest, both chest offers and goods left", input: { ...common, sharedWarehouse: { fact: chestless }, chestLines: { ...chestLines, putOffer, left: LEFT_WORST } }, usage: keeping, told: chestless },
     { name: "offered, both chest offers", input: { ...offered, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
     { name: "known, both chest offers", input: { ...known, chestLines: { ...chestLines, putOffer } }, usage: '"op":"take"|"put"', told: `- ${putOffer}.` },
     // Task 33c: the longest line of goods to ask back, its own part, is shed before anything else makes room.

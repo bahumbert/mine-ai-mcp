@@ -5,7 +5,7 @@ import { feelingOf } from "../activity-draw.ts";
 import { sameDimension as sameDimensionName, sameDimensionSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { storageBlocks } from "../chest-facts.ts";
-import { STORAGE_FAMILY } from "../inventory-room.ts";
+import { HOME_STORE, STORAGE_FAMILY, STORE_HEAD } from "../inventory-room.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { WorkInput } from "../mind.ts";
 import type { Persona } from "../persona.ts";
@@ -51,17 +51,20 @@ export function withStorePlace(step: unknown, { persona, hasHome, sharedWarehous
   return { ...step, to: defaultStorePlace(persona, { hasHome: hasHome === true, hasWarehouse: true }) };
 }
 
-const STORE_HEAD = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]`;
 const WAREHOUSE_STORE = `walk to your village's shared warehouse, where every member takes freely, and put items you carry into a chest there (no "count": all of that item); with no chest there with room, it places a chest you carry in it`;
 
 /** The `store_items` usage line of a bot with no home: the warehouse is where it stores. */
 export const SHARED_STORE_USAGE = `${STORE_HEAD},"to":"warehouse"}  ${WAREHOUSE_STORE}`;
 
 /**
- * The usage line of a bot with a home, but for its default. It shows both values of `to`: shown one alone, the model wrote
- * that one while its thought named the other place (37 of 40, plan 2026-12-28-collab-store-default Task 3).
+ * The usage line of a bot with a home, by its default place. The step shows the default and its words come last, the other
+ * place is named between them: the model copies the value the step shows, else the one it read last (four wordings
+ * measured, plan 2026-12-28-collab-store-default Task 3).
  */
-const EITHER_STORE_USAGE = `${STORE_HEAD},"to":"warehouse"|"home"}  walk there and put items you carry into a chest (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry. "warehouse": your village's shared one, where every member takes freely; "home": your own, where they stay yours. With no "to": `;
+const DEFAULT_STORE_USAGE: Readonly<Record<StorePlace, string>> = {
+  warehouse: `${STORE_HEAD},"to":"warehouse"}  (or "home": into a chest at your home, where they stay yours) ${WAREHOUSE_STORE}`,
+  home: `${STORE_HEAD},"to":"home"}  (or "warehouse": into your village's shared warehouse, where every member takes freely) ${HOME_STORE}`,
+};
 
 /**
  * The `store_items` usage line while the bot knows a warehouse it may use: with a home, both places and its character's
@@ -69,7 +72,7 @@ const EITHER_STORE_USAGE = `${STORE_HEAD},"to":"warehouse"|"home"}  walk there a
  */
 export function storeUsage(persona: Persona, hasHome: boolean): string {
   if (!hasHome) return SHARED_STORE_USAGE;
-  return `${EITHER_STORE_USAGE}${defaultStorePlace(persona, { hasHome, hasWarehouse: true }) === "warehouse" ? "the warehouse" : "home"}`;
+  return DEFAULT_STORE_USAGE[defaultStorePlace(persona, { hasHome, hasWarehouse: true })];
 }
 
 /** What the work prompt says of the warehouse, while the bot knows one it may use: the fact line, null with nothing to store. */

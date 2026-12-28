@@ -11,7 +11,7 @@ import { PLOT_SIDES, type PlotSide } from "./land/plots.ts";
 import type { Position } from "./runtime-client.ts";
 import { ASK_FACTS, ASK_HOW, PUT_FACTS } from "./relations/chest-lines.ts";
 import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
-import { CHEST_REACH, INVENTORY_SLOTS } from "./inventory-room.ts";
+import { CHEST_REACH, HOME_STORE, INVENTORY_SLOTS, STORE_HEAD } from "./inventory-room.ts";
 import { LEVEL_LIMITS } from "./building/terrain.ts";
 import { claimUsage } from "./village/offer.ts";
 import { WALL_FIRST_CLAUSE } from "./work-rules.ts";
@@ -440,7 +440,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     // Shown only while a moved home leaves old land and no situation event decides (spec 2026-12-23-collab-s2b-needs D8).
     case "move_things": return moveThingsUsage();
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry: into your own chest within ${CHEST_REACH} blocks when one has room and does not hold a full stack of that item yet, else buried in a small hole beside you (lost, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all ${INVENTORY_SLOTS} inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once`;
-    case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
+    case "store_items": return `${STORE_HEAD}}  ${HOME_STORE}`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory: at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it); intermediate items (planks, sticks) are crafted automatically; it never gathers the item's other materials`;
     case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel, crafts a furnace); keep carried items, then return here; it first takes what the chests you know of within ${CHEST_FETCH_RANGE} blocks hold; it fetches within ${FETCH_RANGE} blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes; item "food" gets the nearest food there is; optional "caves":"avoid"|"accept" (omit for your own caution; accept goes into caves)`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
