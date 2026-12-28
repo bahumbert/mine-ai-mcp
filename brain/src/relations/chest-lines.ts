@@ -182,7 +182,9 @@ async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<C
   try {
     const rows = (await loanRows(deps, loan)).flatMap((row) => (row?.ofLoan === true ? [row] : []));
     if (rows.length === 0) return `${name} said yes to ${put ? "keeping " : ""}${itemsText(items)}: not recorded yet, you cannot ${put ? "put it there" : "take it"}`;
-    const left = items.flatMap(({ item }) => rows.filter((row) => row.item === item && row.remaining > 0).map((row) => ({ item, count: row.remaining })));
+    // The rows may still show the grant from before the lender moved it: the loan says no more than it holds.
+    const held = new Map(leftToTake(loan).map(({ item, count }) => [item, count]));
+    const left = items.flatMap(({ item }) => rows.filter((row) => row.item === item).map((row) => ({ item, count: Math.min(row.remaining, held.get(item) ?? 0) }))).filter(({ count }) => count > 0);
     return left.length === 0 ? undefined : openLine(name, loan, left);
   } catch (error) {
     if (bodyAway(error)) throw error;

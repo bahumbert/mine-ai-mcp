@@ -327,7 +327,7 @@ async function askedToPut(chests: readonly ReturnType<typeof chestWith>[] = [che
   return { ...h, shown: await h.chests.shown("Ayla", h.runtime.snapshot) };
 }
 
-const PUT_QUESTION = `"Ayla" asks to put 3 cobblestone in your chest; 1 of your chests that you know has room. Answer "lend": "yes" to let them put it there, "lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+const PUT_QUESTION = `"Ayla" asks to put 3 cobblestone in your chest; 1 of your chests that you know has room. Answer "lend": "yes" to let them put it there, "lend": {"cobblestone": n} to take fewer, "lend": "no" to refuse; leave "lend" out to say nothing about it.`;
 
 test("an ask to put is shown with the chests that have room, barred for nobody: a yes names those chests only and lends nothing", async () => {
   // A full chest (x=9) and the village warehouse's (x=-30) take nothing of the asker's.
@@ -336,7 +336,7 @@ test("an ask to put is shown with the chests that have room, barred for nobody: 
   const shown = await h.chests.shown("Ayla", h.runtime.snapshot);
   assert.deepEqual(shown.facts, { asked: { list: THREE_COBBLE, held: [], rooms: 1 } });
   assert.equal(chestLines("Ayla", shown.facts), PUT_QUESTION);
-  assert.equal(chestLines("Ayla", shown.facts, true), PUT_QUESTION.replace(`"lend": "yes" to let them put it there, `, ""), "a rolled no offers no yes");
+  assert.equal(chestLines("Ayla", shown.facts, true), PUT_QUESTION.replace(`"lend": "yes" to let them put it there, "lend": {"cobblestone": n} to take fewer, `, ""), "a rolled no offers no yes");
   h.chests.heard(shown.ask);
   h.chests.answer("Ayla", "yes", shown.ask, h.runtime.snapshot);
   const answer = h.answer();

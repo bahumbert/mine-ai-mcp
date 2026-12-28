@@ -3,7 +3,7 @@ import { holds } from "#src/world/chest-owner.js";
 import { describeMaterials } from "../building/blueprint.ts";
 import { plotBoxesIn } from "../chest-facts.ts";
 import { claimStock, stillLent } from "../gathering/claim-chests.ts";
-import { chestKey, chestNote, fartherChests, grantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
+import { chestKey, chestNote, fartherChests, loanGrantsLeft, loansIn,nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { recordLentTake } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
@@ -86,9 +86,8 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
   const claim = await claimStock(context, loans, items, stock, before.position);
   if (claim.cut !== undefined) return context.signal.aborted ? { status: "stopped" } : bodyTakenFetch(claim.cut.error);
   stock = [...stock, ...claim.rows];
-  const lenders = [...new Set(stock.flatMap((row) => row.owner === undefined ? [] : [row.owner]))];
-  // The grants read now: each stop and the note are planned from what the grant rows allow at that moment.
-  const grantsNow = async (): Promise<Map<string, number>> => self === null || lenders.length === 0 ? new Map<string, number>() : grantsLeft(context.runtime, self, lenders);
+  // The grants read now: each stop and the note are planned from what the grant rows and the loans allow at that moment.
+  const grantsNow = async (): Promise<Map<string, number>> => self === null || loans.size === 0 ? new Map<string, number>() : loanGrantsLeft(context.runtime, self, loans);
   // One stop per call, planned from what is still short and the grants left now: a chest that gave less than its stock said leaves the rest to the next (takeFromChests asks again).
   // A lender who stopped, left or whose grant ended gives no more from the next stop on, before the grant is revoked.
   const openRows = (short: Asked, visited: ReadonlySet<string>) => stillLent(context, loans, stock.filter((row) => !visited.has(chestKey(row))), short, claim.notes);

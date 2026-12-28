@@ -1,6 +1,7 @@
 // What the agent does with one line it heard: the chat tier's decision, its reply, its trade, and the order it makes of a request.
 import { offeredActivity } from "../activities.ts";
 import { shownOrder } from "../chat-place.ts";
+import { countedAnswers } from "../chat-reply.ts";
 import { repeatsOrder, tradeDecides } from "../chat-reply-checks.ts";
 import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
@@ -133,8 +134,9 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
  * goes on from here: an accept the village code does not agree is said as nothing.
  */
 async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string): Promise<ChatDecision> {
-  const { decision: read, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const { decision, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
   const { log } = host.options;
+  const read = countedAnswers(decision);
   await host.relations?.answered(read, speaker);
   // The chat call was told the roll turned the speaker down, but a reply read some other way (held, left alone) was never sent back for its yes.
   const rolled = turnedDown(host.relations, speaker);
@@ -147,7 +149,7 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
   if (castShownVote(host.help, answered.vote, seenVoteId, speaker, log)) await host.village?.atStatus(snapshot);
   if (answered.lend !== undefined) {
-    const taken = await answerChestAsk(host, speaker, answered.lend, chestAsk, snapshot);
+    const taken = await answerChestAsk(host, speaker, { lend: answered.lend, counts: answered.lendCounts }, chestAsk, snapshot);
     // A row only where the answer is taken: a roll's no has its "rolled" why whatever the board says; `by: model` is a no the model said and the roll did not turn.
     if (taken?.lend === "no") {
       const why = rolled && chestAsk?.back !== true ? "rolled" : taken.why;
@@ -158,7 +160,7 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   const barred = host.relations?.chests?.answerBarred(speaker, chestAsk);
   if (barred?.lend === "no" && barred.why !== undefined) journalNoAsk(host, speaker, "lend", barred.why, "code");
   // A player's words on my own ask, or on what they lent me (spec 2026-12-23-collab-s2a-chests D10): no roll applies to them.
-  if (answered.lent !== undefined) host.relations?.chests?.playerAnswered(speaker, answered.lent, chestAsk);
+  if (answered.lent !== undefined) host.relations?.chests?.playerAnswered(speaker, answered.lent, chestAsk, answered.lentCounts);
   return answered;
 }
 
@@ -180,7 +182,7 @@ function journalNoAsk(host: HandleHost, speaker: string, ask: "lend" | "help", w
  * My answer to a chest ask. A yes is counted again on the world as it is now: what was promised or left the bag during
  * the model call is not lent. With no look around, the yes is not taken. `heard`: the world the chat call saw.
  */
-async function answerChestAsk(host: HandleHost, speaker: string, lend: NonNullable<ChatDecision["lend"]>, ask: ChestAsk | undefined, heard: BotSnapshot): Promise<ChestAnswer | undefined> {
+async function answerChestAsk(host: HandleHost, speaker: string, { lend, counts }: { readonly lend: NonNullable<ChatDecision["lend"]>; readonly counts: ChatDecision["lendCounts"] }, ask: ChestAsk | undefined, heard: BotSnapshot): Promise<ChestAnswer | undefined> {
   const { runtime, log } = host.options;
   let now = heard;
   if (lend === "yes") {
@@ -191,7 +193,7 @@ async function answerChestAsk(host: HandleHost, speaker: string, lend: NonNullab
       return undefined;
     }
   }
-  return host.relations?.chests?.answer(speaker, lend, ask, now);
+  return host.relations?.chests?.answer(speaker, lend, ask, now, counts);
 }
 
 /**

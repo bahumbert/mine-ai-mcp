@@ -1,10 +1,11 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
 import { offeredActivity, parseActivity } from "./activities.ts";
-import { namesWord } from "./chat-addressing.ts";
+import { callsHer, mayBeHers, namesWord, saidToAnother } from "./chat-addressing.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { carriesTrade, type ChatReply } from "./chat-reply.ts";
 import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
+import { unreadableLeave } from "./relations/chest-chat-lines.ts";
 import { itemsNamed } from "./relations/item-ids.ts";
 import { otherPartner } from "./relations/prompts.ts";
 
@@ -56,6 +57,30 @@ export class MessageTypeHold {
 export function remarkSaidAsTalk(input: ChatInput, reply: ChatReply, held: MessageType | null): ChatReply {
   if (held !== null || reply.type !== "remark" || (reply.route !== "act" && reply.route !== "later") || carriesTrade(input, reply)) return reply;
   return { ...reply, route: "talk", request: "" };
+}
+
+/** A "lend" or "lent" count no one can read goes back once, to be asked in words; read so again, it gives no leave at all. */
+export class LeaveCountHold {
+  private told = false;
+
+  /** Throws {@link SendBack} the first time the reply holds such a count. */
+  check(input: ChatInput, reply: ChatReply): void {
+    // No "lent" count of a line said to another is applied (`countedAnswers`), so none is asked about.
+    const unread = this.told ? null : unreadableLeave(input, saidToAnother(input) ? { lend: reply.lend } : reply);
+    if (unread === null) return;
+    this.told = true;
+    throw new SendBack(unread, "leave-count");
+  }
+}
+
+/** What the checks of one line's replies hold from one reply to the next, a reply sent back being read again. */
+export function chatHolds(input: ChatInput) {
+  return {
+    listenerHold: new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) }),
+    typeHold: new MessageTypeHold(),
+    requestHold: new RequestHold(input),
+    countHold: new LeaveCountHold(),
+  };
 }
 
 /** What a yes to the speaker's order goes back with when the mood roll turned their orders down (plan 2026-12-25-vg1-talk T7). */

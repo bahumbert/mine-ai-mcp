@@ -230,6 +230,11 @@ export function namesSomeoneElse(input: ChatInput): boolean {
   return othersNamed(input, input.message.message).length > 0;
 }
 
+/** Whether the line is said to someone else: it names another and not her. A whisper is to her whomever it names. */
+export function saidToAnother(input: ChatInput): boolean {
+  return input.message.channel !== "whisper" && !namesWord(input.message.message, input.persona.username) && namesSomeoneElse(input);
+}
+
 /**
  * The other players (not her, not the speaker) who spoke in the last {@link EXCHANGE_LINES} lines and {@link EXCHANGE_MS},
  * when none of those lines spoke to her or was hers; empty otherwise. From the history's speakers and readings only

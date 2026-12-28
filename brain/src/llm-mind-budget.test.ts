@@ -782,7 +782,7 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
   const line =`"${speaker}" asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log (woodcutting: they dislike it, you like it). You hold 9 such requests. Say in "help": "yes" or "no".`;
   const system = chatSystemPrompt(input.persona, true, undefined, false, { villageOn: true, asked: answersAsked(input), villagers: input.villagers ?? [] });
   const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
-  assert.ok(system.includes(answerInstructions()) && system.includes(`"help": null, "lend": null, "village": null, "say"`), "the worst chat carries the answer fields' line and keys");
+  assert.ok(system.includes(answerInstructions(answersAsked(input))) && system.includes(`"help": null, "lend": null, "village": null, "say"`), "the worst chat carries the answer fields' line and keys");
   assert.ok(system.includes(`${VILLAGE_FOUR.slice(0, -1).join(", ")} and ${VILLAGE_FOUR.at(-1)} live in your village and may ask for all of it.`), "the village member sentence is in the worst chat");
   assert.equal(PROMPT_BUDGET.chat, 6000);
   assert.ok(fitted.text.includes(line), "the need line is whole");
@@ -896,7 +896,7 @@ function villageWorst(speaker: string): ChatInput {
 function fitVillageChat(input: ChatInput): string {
   const system = chatSystemPrompt(input.persona, true, undefined, false, { villageOn: true, asked: answersAsked(input), villagers: input.villagers ?? [] });
   const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
-  assert.ok(system.includes(answerInstructions()), "the worst chat carries the answer fields' line");
+  assert.ok(system.includes(answerInstructions(answersAsked(input))), "the worst chat carries the answer fields' line");
   assert.ok(system.includes(`${VILLAGE_FOUR.slice(0, -1).join(", ")} and ${VILLAGE_FOUR.at(-1)} live in your village and may ask for all of it.`), "the village member sentence is in the worst chat");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
   console.log(`chat worst of a village vote: ${fitted.estimated}/${room("chat")}, shrunk ${fitted.shrunk.join(", ") || "nothing"}`);

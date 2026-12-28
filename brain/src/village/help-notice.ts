@@ -6,7 +6,7 @@ import { feelingOf } from "../activity-draw.ts";
 import { describeItemList, type Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { isOwnGoal, type Work } from "../agent/work.ts";
-import { takeableStock, chestKey, grantKey, grantsLeft, loansIn, nextChestStop, type HeldStock } from "../gathering/chest-stock.ts";
+import { takeableStock, chestKey, grantKey, loanGrantsLeft, loansIn, nextChestStop, type HeldStock } from "../gathering/chest-stock.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { FOOD } from "../gathering/food-source.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
@@ -94,7 +94,7 @@ async function leavesToGet(host: NoticeHost, help: HelpHost, wanted: readonly It
   const loans = chestBoard === undefined ? new Map<string, ChestLoan>() : loansIn(chestBoard, help.self, snapshot.dimension);
   const stock = await takeableStock(runtime, help.self, loans, names, snapshot.position, snapshot.dimension);
   if (stock.length === 0) return leaves;
-  const grants = await grantsLeft(runtime, help.self, [...new Set(stock.flatMap((row) => row.owner ?? []))]);
+  const grants = await loanGrantsLeft(runtime, help.self, loans);
   const asked = takenFromChests(wanted, stock, grants, MAX_CHEST_STOPS);
   const rest = asked.made === 0 ? leaves : await leavesOf(runtime, help, asked.short);
   return takenFromChests(rest, asked.stock, asked.grants, MAX_CHEST_STOPS - asked.made).short;

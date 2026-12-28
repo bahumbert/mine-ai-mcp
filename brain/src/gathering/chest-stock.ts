@@ -6,7 +6,7 @@ import { chestStockSql, grantRow, grantSql, sameDimension } from "../bot-data-sq
 import { describeMaterials } from "../building/blueprint.ts";
 import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
-import { opOf, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace } from "../relations/chest-board.ts";
+import { leftToTake, opOf, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace } from "../relations/chest-board.ts";
 import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { bodyTaken } from "../skills/step-outcome.ts";
@@ -59,7 +59,7 @@ export async function chestsHolding(runtime: BotRuntime, self: string | null, it
  */
 export async function takeableStock(runtime: BotRuntime, self: string | null, loans: ReadonlyMap<string, ChestLoan>, items: readonly string[], near: Position, dimension: string): Promise<readonly HeldStock[]> {
   const own = await chestsHolding(runtime, self, items, near, dimension, lentChestKeys(loans));
-  const lent = self === null || loans.size === 0 ? [] : lentStock(loans, items, near, await grantsLeft(runtime, self, [...loans.keys()]));
+  const lent = self === null || loans.size === 0 ? [] : lentStock(loans, items, near, await loanGrantsLeft(runtime, self, loans));
   return [...own, ...lent.filter((row) => !own.some((mine) => chestKey(mine) === chestKey(row) && mine.item === row.item))];
 }
 
@@ -122,6 +122,16 @@ export async function grantsLeft(runtime: BotRuntime, self: string, owners: read
     }
   }
   return left;
+}
+
+/**
+ * {@link grantsLeft} of the lenders of `loans`, none over what its loan still holds: a lender may have lowered it, with its
+ * grant not written again yet.
+ */
+export async function loanGrantsLeft(runtime: BotRuntime, self: string, loans: ReadonlyMap<string, ChestLoan>, op: ChestOp = "take"): Promise<Map<string, number>> {
+  const grants = await grantsLeft(runtime, self, [...loans.keys()], Date.now, op);
+  const held = new Map([...loans].flatMap(([owner, loan]) => leftToTake(loan).map(({ item, count }) => [grantKey(owner, item), count] as const)));
+  return new Map([...grants].map(([key, left]) => [key, Math.min(left, held.get(key) ?? 0)]));
 }
 
 /** One chest a fetch walks to, and what it takes there (`owner` when the chest is lent to the bot). */

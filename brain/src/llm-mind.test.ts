@@ -15,6 +15,7 @@ import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { controlledModel, FakeRuntime, ScriptedModel, scriptedMind, testPersona, tick, untrustingPersona } from "./testing.ts";
 import { answerInstructions } from "./village/prompts.ts";
+import { answersAsked } from "./chat-reply.ts";
 import { hitSituation } from "./prompt-fixtures-hit.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
@@ -2260,7 +2261,7 @@ test("on a turned-down roll the need line and the lend line offer only \"no\"; w
   assert.ok(refused.includes(`Answer "lend": "no" to refuse; leave "lend" out to say nothing about it.`), refused);
   assert.ok(refused.includes(`Say in "help": "no".`), refused);
   assert.doesNotMatch(refused, /"yes"/u);
-  assert.ok(open.includes(`Answer "lend": "yes" to lend it out of your chests, "lend": "no" to refuse; leave "lend" out to say nothing about it.`), open);
+  assert.ok(open.includes(`Answer "lend": "yes" to lend it out of your chests, "lend": {"bread": n} to lend fewer, "lend": "no" to refuse; leave "lend" out to say nothing about it.`), open);
   assert.ok(open.includes(`Say in "help": "yes" or "no".`), open);
 });
 
@@ -3063,7 +3064,7 @@ for (const [shown, question, keys] of [
     await mind.chat({ ...bare, chest: { lentOpen: { list: [{ item: "bread", count: 3 }] } } }, signal);
     const [asked = "", plain = "", emptyChest = "", openGrant = ""] = chat.requests.map((request) => request[0]?.content ?? "");
     assert.ok(asked.includes(`${keys} "say": "...",`), "the example lists the asked field before \"say\"");
-    assert.equal(asked.replace(`${answerInstructions()}\n`, "").replace(keys, ""), plain, "the system prompt gains that line and those keys, nothing else");
+    assert.equal(asked.replace(`${answerInstructions(answersAsked({ ...bare, ...question }))}\n`, "").replace(keys, ""), plain, "the system prompt gains that line and those keys, nothing else");
     assert.equal(emptyChest, plain, "a chest block with neither an ask nor a grant shows no question");
     assert.equal(openGrant, plain, "an open grant asks nothing: its \"stop\" is offered by the user line alone, as before");
   });

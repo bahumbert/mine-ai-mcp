@@ -49,6 +49,17 @@ const REFUSED = useContainerOutcomes.openFailed("it is locked");
 /** The next deposit is refused: the look on the way arrives. */
 const refuseDeposit = (world: ClaimWorld) => () => { world.runtime.failNext.use_container = { error: REFUSED }; };
 
+test("a put leave lowered during the step bounds what the next chest takes, though the grant rows allow more", async () => {
+  const { world, board } = letIn(8);
+  onContainer(world.runtime, "deposit", 1, () => {
+    refuseDeposit(world)();
+    board.allow("Theo", "Ayla", [{ item: "cobblestone", count: 3 }]);
+  });
+  await store(world, board);
+  assert.deepEqual(deposits(world).map(([, , counts]) => counts), [[8], [3]]);
+  assert.equal(carriedOf(world.runtime, "cobblestone"), 5);
+});
+
 test("a refused put in one of their chests is said, and the next one takes it", async () => {
   const { world, board } = letIn(8);
   onContainer(world.runtime, "deposit", 1, refuseDeposit(world));

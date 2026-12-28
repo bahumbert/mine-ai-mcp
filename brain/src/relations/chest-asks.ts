@@ -10,7 +10,7 @@ import type { ItemCount } from "./types.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import { AskEnds } from "./ask-ends.ts";
-import { isPlayerOwner, leftToTake, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
+import { allowedOf, isPlayerOwner, leftToTake, lessThanAsked, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
 import { chestWorkLines, itemsText, neverRead, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
 import { ChestReports } from "./chest-reports.ts";
 import { leftLine } from "./left-line.ts";
@@ -133,6 +133,10 @@ export function lendOnly(decision: ChatDecision, speaker: string, log: (line: st
 /** What is left to take or to put on `loan`; nothing without one. */
 const leftOn = (loan: ChestLoan | undefined): readonly ItemCount[] => (loan === undefined ? [] : leftToTake(loan));
 
+/** What was already taken or put on `loan`, as the chat call is told of it; nothing when none was. */
+const movedOn = (loan: ChestLoan | undefined): { readonly moved?: readonly ItemCount[] } =>
+  loan === undefined || loan.taken.size === 0 ? {} : { moved: [...loan.taken].map(([item, count]) => ({ item, count })) };
+
 /** Goods as the chat call is told of them: `back` when they are the asker's own, put there on a yes. */
 const goods = (list: readonly ItemCount[], ask: ChestAsk | undefined) => ({ list, ...(ask?.back === true && { back: true as const }) });
 
@@ -215,24 +219,30 @@ export class ChestAsks {
     const [lent, room] = [leftOn(taking), leftOn(loanOf("put"))];
     if (ask === undefined && lent.length === 0 && room.length === 0) return {};
     return {
-      facts: { ...(ask !== undefined && { iAsked: { ...goods(ask.items, ask), ...(ask.op === "put" && { put: true as const }) } }), ...(lent.length > 0 && { lentToMe: goods(lent, taking?.ask) }), ...(room.length > 0 && { putToMe: { list: room } }) },
+      facts: { ...(ask !== undefined && { iAsked: { ...goods(ask.items, ask), ...(ask.op === "put" && { put: true as const }) } }), ...(lent.length > 0 && { lentToMe: { ...goods(lent, taking?.ask), ...movedOn(taking) } }), ...(room.length > 0 && { putToMe: { list: room, ...movedOn(loanOf("put")) } }) },
       ...(ask !== undefined && { ask }),
     };
   }
 
   /**
    * As asker: a player's words on my ask or on what they lent me, as the reply read them (`lent`, D10): a yes lends the
-   * asked counts with no chest named, a no refuses, and a stop takes back the open grant.
+   * asked counts, or those `counts` allow of them, with no chest named; a no refuses; a stop takes back the open grant.
+   * Counts of no kind of the ask shown are their last word on a leave already open ({@link ChestBoard.allow}).
    */
-  playerAnswered(speaker: string, lent: NonNullable<ChatDecision["lent"]>, shown: ChestAsk | undefined): void {
+  playerAnswered(speaker: string, lent: NonNullable<ChatDecision["lent"]>, shown: ChestAsk | undefined, counts?: readonly ItemCount[]): void {
     const { board, self, now, log } = this.deps;
     if (lent === "stop") {
       if (board.stop(speaker, self)) log(`${speaker} took back what they lent me from their chests, and any leave to put items in them`);
       return;
     }
+    if (counts !== undefined && !counts.some(({ item }) => shown?.items.some((asked) => asked.item === item) === true)) {
+      if (board.allow(speaker, self, counts)) log(`${speaker} now allows ${itemsText(counts)} in all`);
+      return;
+    }
     if (shown === undefined || board.ask(speaker, self) !== shown) return log(`my chest ask to ${speaker} is gone: their ${lent} is not taken`);
-    if (!board.answer(speaker, self, lent === "yes" ? { lend: "yes", places: [] } : { lend: "no" }, now())) return log(`my chest ask to ${speaker} had ended: their ${lent} is not taken`);
-    log(`${speaker} answered my chest ask: ${lent}`);
+    const items = counts === undefined ? shown.items : allowedOf(shown.items, counts);
+    if (!board.answer(speaker, self, lent === "yes" ? { lend: "yes", places: [], ...lessThanAsked(shown.items, items) } : { lend: "no" }, now())) return log(`my chest ask to ${speaker} had ended: their ${lent} is not taken`);
+    log(`${speaker} answered my chest ask: ${lent}${counts === undefined || lent !== "yes" ? "" : ` (${itemsText(items)})`}`);
   }
 
   /**
@@ -282,8 +292,8 @@ export class ChestAsks {
     ask.noneToLend = saysNone(this.offers.get(ask)?.facts.barred?.why);
   }
 
-  /** As owner: the reply's `lend`. A yes or a no answers the ask that was shown; a stop takes back the open grant. */
-  answer(speaker: string, lend: NonNullable<ChatDecision["lend"]>, shown: ChestAsk | undefined, snapshot: BotSnapshot): ChestAnswer | undefined {
+  /** As owner: the reply's `lend`. A yes (of `counts`, where it gave some) or a no answers the ask shown; a stop takes back the open grant. */
+  answer(speaker: string, lend: NonNullable<ChatDecision["lend"]>, shown: ChestAsk | undefined, snapshot: BotSnapshot, counts?: readonly ItemCount[]): ChestAnswer | undefined {
     const { board, self, log } = this.deps;
     if (lend === "stop") {
       if (board.stop(self, speaker)) log(`took back what I lent ${speaker} from my chests, and any leave to put items in them`);
@@ -296,7 +306,7 @@ export class ChestAsks {
     }
     // With all of it owed or lent the call was offered no yes: its no is for want of goods, not the owner's choice.
     const noneFree = this.offers.get(shown)?.facts.asked?.kept === "all";
-    return this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot) : { lend, ...(noneFree && { why: "none-free" as const }) });
+    return this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot, counts) : { lend, ...(noneFree && { why: "none-free" as const }) });
   }
 
   /**
@@ -326,20 +336,23 @@ export class ChestAsks {
     return answer;
   }
 
-  /** The yes as things stand now: counted again, never more than the owner was shown. With nothing left, a no that says why. */
-  private yesTo(ask: ChestAsk, snapshot: BotSnapshot): ChestAnswer {
+  /**
+   * The yes as things stand now: the asked counts or those the reply's `counts` allow of them, counted again, never more
+   * than the owner was shown. With nothing left, a no that says why.
+   */
+  private yesTo(ask: ChestAsk, snapshot: BotSnapshot, counts: readonly ItemCount[] | undefined): ChestAnswer {
     const offer = this.offers.get(ask);
-    if (offer === undefined) return { lend: "yes", places: [] };
+    const named = counts === undefined ? ask.items : allowedOf(ask.items, counts);
+    if (offer === undefined) return { lend: "yes", places: [], ...lessThanAsked(ask.items, named) };
     // Room is not counted against deals or a share: the chests with room are the ones shown.
     // Their own goods back are counted against neither: a yes names where they were put.
-    if (opOf(ask) === "put" || ask.back === true) return { lend: "yes", places: offer.stored };
+    if (opOf(ask) === "put" || ask.back === true) return { lend: "yes", places: offer.stored, ...lessThanAsked(ask.items, named) };
     const still = this.lendableNow(ask, offer.stored, snapshot);
-    const items = ask.items.map((wanted) => ({ item: wanted.item, count: Math.min(lentOf(offer.lend, wanted), lentOf(still.lend, wanted)) })).filter(({ count }) => count > 0);
+    const items = named.map((wanted) => ({ item: wanted.item, count: Math.min(wanted.count, lentOf(offer.lend, wanted), lentOf(still.lend, wanted)) })).filter(({ count }) => count > 0);
     // Kept "all" as when shown: no yes is left, though a kind that lies in no chest is still counted as asked.
     // Where no bar says why, a share below the whole has some kind free, only not one the owner was shown: the share is why.
     if (still.kept === "all" || items.length === 0) return { lend: "no", why: this.barOf(ask.asker, still, offer.stored) ?? ((this.deps.shares?.shareOf(ask.asker) ?? 1) < 1 ? "limit" : "none-free") };
-    const whole = ask.items.every((wanted) => items.some(({ item, count }) => item === wanted.item && count === wanted.count));
-    return { lend: "yes", places: still.places, held: still.held, ...(!whole && { items }) };
+    return { lend: "yes", places: still.places, held: still.held, ...lessThanAsked(ask.items, items) };
   }
 
   /** What of `ask` can be lent out of the chests `stored` now: what no deal keeps and no other's loan holds. */

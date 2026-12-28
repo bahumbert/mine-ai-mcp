@@ -1,7 +1,7 @@
 // The chat tier's reply: its JSON schema, who it speaks to, the decision a checked reply stands for, and the prompt's "type" bullet.
 import { z } from "zod";
 import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type MessageType, type Place } from "./mind.ts";
-import { othersNamed } from "./chat-addressing.ts";
+import { othersNamed, saidToAnother } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
 import { chestReplyFields } from "./relations/chest-chat-lines.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
@@ -79,9 +79,25 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
   return relationReplyFields(input, reply).trade !== undefined;
 }
 
+/** What a reply answers, and whether its "lent" was read from a line said to another ({@link countedAnswers}). */
+type Answers = Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote" | "saidToAnother">;
+
 /** The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
-export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "lent" | "help" | "vote"> {
-  return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
+export function answerFields(input: ChatInput, reply: ChatReply): Answers {
+  const answers = { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
+  return answers.lent !== undefined && saidToAnother(input) ? { ...answers, saidToAnother: true } : answers;
+}
+
+/**
+ * The answers of a decision that count, read where they are applied: what a player says to someone else gives no leave, so
+ * of its "lent" only a "stop" counts, which only takes back. Until then such a reply is an answer like any other, so it
+ * still takes on no order or trade and is not sent back. "lend", "help" and "vote" are the bot's own answers to an ask the
+ * code holds with its terms, and the asker's line often names a third one in passing: they count whomever it names.
+ */
+export function countedAnswers<T extends Answers>(decision: T): T {
+  if (decision.saidToAnother !== true || decision.lent === "stop") return decision;
+  const { lent: _lent, lentCounts: _lentCounts, ...rest } = decision;
+  return rest as T;
 }
 
 /**
