@@ -100,13 +100,14 @@ export function ownPlots(areas: readonly ProtectedArea[], self: string, dimensio
 /**
  * The stored row a home plot on `door` would overlap (the plot rule's `plot_overlap`), or undefined when it is free: the
  * home plot is 21 x 21 around the door (9 x 9 when `small`, a starter house's), and any plot, or another owner's box, in
- * its way refuses it.
+ * its way refuses it. `self`, the storing bot, given when the home is another's: another's farm or pen is then not in
+ * its way (`standsBeside`).
  */
-export function homePlotClash(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position, small?: true): ProtectedArea | undefined {
+export function homePlotClash(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position, small?: true, self?: string): ProtectedArea | undefined {
   // The rule answers an overlap only where a row's columns meet the plot, and it maps every row: a site search asks of tens of thousands of doors.
   const plot = plotBox("home", door, small);
   if (!areas.some((area) => plotGap(area, plot) === -1)) return undefined;
-  const decision = homeDecision(areas, owner, dimension, door, small);
+  const decision = homeDecision(areas, owner, dimension, door, small, self);
   if (decision.kind !== "plot_overlap") return undefined;
   return areas.find((area) => area.regionId === decision.row.regionId);
 }
@@ -132,9 +133,9 @@ export function starterPlot(house: Parameters<typeof templateOfHouse>[0] | undef
 }
 
 /** The store's decision on a home plot on `door` for `owner`, run on the rows of `areas` in `dimension`. */
-function homeDecision(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position, small?: true): ReturnType<typeof decidePlot> {
+function homeDecision(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position, small?: true, self?: string): ReturnType<typeof decidePlot> {
   const rows = areas.filter((area) => sameDimension(area, dimension)).map((area) => ruleRow(area, dimension));
-  return decidePlot(rows, { dimension: bareDimension(dimension), owner, kind: "home", centre: door, ...(small === true && { small: true }) });
+  return decidePlot(rows, { dimension: bareDimension(dimension), owner, kind: "home", centre: door, ...(small === true && { small: true }), ...(self !== undefined && { self }) });
 }
 
 /** The plot of `plots` nearest to `at` horizontally (the first one on a tie), or undefined when there is none. */

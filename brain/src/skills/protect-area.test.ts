@@ -43,6 +43,16 @@ test("again: protect_area for Tom answers already protected and stores nothing n
   assert.equal(runtime.plotRequests.length, 1, "no second plot request");
 });
 
+test("protect_area for Tom names the house in the way, not another's pen under his plot", async () => {
+  const runtime = withTomInView(new FakeRuntime());
+  const plot = (regionId: number, kind: "home" | "pen", centre: { x: number; y: number; z: number }, owner: string) =>
+    ({ regionId, label: kind, owner, ...plotBox(kind, centre), plot: { kind, centre }, landId: regionId, village: true as const });
+  runtime.areas.push(plot(1, "pen", { x: -4, y: 64, z: -4 }, "Sam"), plot(2, "home", { x: 26, y: 64, z: -4 }, "Cy"));
+  const result = await runStep({ skill: "protect_area", player: "Tom", label: "Tom's home" }, aylaContext(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.detail, /#2 /u);
+});
+
 test("protect_area for itself is refused with what to do", async () => {
   const runtime = withTomInView(new FakeRuntime());
   const result = await runStep({ skill: "protect_area", player: "Ayla", label: "my place" }, aylaContext(runtime));

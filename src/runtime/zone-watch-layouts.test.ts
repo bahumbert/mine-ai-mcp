@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { doors, farmAt, p, tellPlot, zoneScene, type Point, type Zone } from "../test-support/zone-watch-scene.js";
 import type { FakeCell } from "../test-support/fake-bot/fake-world.js";
+import { ringAt } from "../test-support/zone-fixtures.js";
 import { PLOT_CONTACT, plotBox, plotGap, sharedSide } from "../world/plots.js";
 
 /** Seed 7 is the first that fails when a told house pushes a pen out. */
@@ -27,14 +28,7 @@ type Field = { readonly kind: "farm" | "pen"; readonly centre: Point };
 type House = readonly [owner: string, door: Point];
 
 /** A 5 x 5 fence ring round its middle, a gate on its north side. */
-function penAt({ x, y, z }: Point): Record<string, FakeCell> {
-  const cells: Record<string, FakeCell> = {};
-  for (let dx = -2; dx <= 2; dx++) {
-    for (let dz = -2; dz <= 2; dz++) if (Math.abs(dx) === 2 || Math.abs(dz) === 2) cells[`${x + dx},${y},${z + dz}`] = "oak_fence";
-  }
-  cells[`${x},${y},${z - 2}`] = "oak_fence_gate";
-  return cells;
-}
+const penAt = ({ x, y, z }: Point): Record<string, FakeCell> => ringAt(p(x - 2, y, z - 2), x + 2, z + 2);
 
 /** Ayla's house at the middle, one or two more whose squares may lie over it, and up to three farms and pens on them. */
 function layout(roll: ReturnType<typeof dice>): { houses: House[]; fields: Field[] } {

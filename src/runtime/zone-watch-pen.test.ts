@@ -9,6 +9,7 @@ import { Vec3 } from "vec3";
 import { huntMob, type HuntMobDependencies } from "../actions/hunt-mob/hunt-mob.js";
 import { dependencies, huntOf, mob, outcome } from "../actions/hunt-mob/hunt-mob-fixtures.test.js";
 import { doors, farmAt, p, tellPlot, zoneScene, type Zone } from "../test-support/zone-watch-scene.js";
+import { ringAt } from "../test-support/zone-fixtures.js";
 import { Z5 } from "../test-support/zone-z5.js";
 
 const COW = minecraftData("1.21.4").entitiesByName.cow!.id;
@@ -48,12 +49,7 @@ test("village run Z5: the pen is stored beside the free house and stays so, and 
 const HOMES = [["Ayla", p(0, 64, 0)], ["Bo", p(30, 64, 12)]] as const;
 const AYLA_FARM = p(-17, 63, 0);
 const AYLA_PEN = p(18, 64, 0);
-const PEN_RING: Record<string, string> = {};
-for (let x = 16; x <= 20; x++) {
-  for (let z = -2; z <= 2; z++) if (x === 16 || x === 20 || Math.abs(z) === 2) PEN_RING[`${x},64,${z}`] = "oak_fence";
-}
-PEN_RING["18,64,-2"] = "oak_fence_gate";
-const VILLAGE_CELLS = { ...doors(...HOMES.map(([, door]) => door)), ...farmAt(AYLA_FARM), ...PEN_RING };
+const VILLAGE_CELLS = { ...doors(...HOMES.map(([, door]) => door)), ...farmAt(AYLA_FARM), ...ringAt(p(16, 64, -2), 20, 2) };
 
 /** One card of the village, homes first as the brain writes it. */
 async function card(zone: Zone, fields: boolean): Promise<void> {

@@ -500,7 +500,7 @@ test("a farm or pen and a house of other members stand side by side, told, asked
 test("the storing bot's own plots keep a farm or pen and a house off each other (D6)", () => {
   const { seen: _, ...asked } = seenAsk("pen");
   const ownHome = plotRow(1, "home", OVER_X0, "vex", null);
-  for (const [name, ask] of [["told", asked], ["seen", seenAsk("pen")]] as const) {
+  for (const [name, ask] of [["asked", asked], ["seen", seenAsk("pen")]] as const) {
     assert.deepEqual(decidePlot([ownHome], ask), { kind: "plot_overlap", row: ownHome }, `${name} pen over the own home`);
   }
   // The bot's own pen ask (owner "Vex", however typed) over another's house, seen or told.

@@ -623,6 +623,14 @@ test("a told house, plot or claim's box, takes the seen home it overlaps and no 
   }
 });
 
+test("a told farm or pen takes no seen home it overlaps", async (t) => {
+  for (const [kind, centre] of [["pen", { x: -3, y: 64, z: 8 }], ["farm", { x: 4, y: 64, z: -4 }]] as const) {
+    const { store } = await storeWithSeenZone(t, false);
+    assert.equal((await store.protectPlot({ ...homePlot, owner: "Tom", kind, centre, village: true })).kind, "created", kind);
+    assert.ok(store.list().some((region) => region.plot?.kind === "home" && region.seen === true), kind);
+  }
+});
+
 test("an own home sharing a side with a seen row is created", async (t) => {
   const { store } = await storeWithSeenZone(t, false);
   const own = await store.protectPlot({ ...homePlot, centre: { x: 21, y: 64, z: 0 }, label: "Ayla's home" });

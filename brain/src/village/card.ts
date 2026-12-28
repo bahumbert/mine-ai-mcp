@@ -129,8 +129,8 @@ export async function writeCard(writer: LandWriter, card: LandCard): Promise<"ke
 /**
  * A village row held too large, of a home its card calls small, is released and written small, whoever reads the card: a
  * home first read from its sign is written full (a sign does not say its size), as its claim's box where the full plot
- * meets another row; neither changes its size, and both refuse the farm or pen that stands against the small home. No row
- * is made for a home not held. A refusal is logged, and the next status tries again while the row stands.
+ * meets another row; neither changes its size, and either keeps the farm or pen that stands against the small home
+ * unwritten. No row is made for a home not held. A refusal is logged, and the next status tries again while the row stands.
  */
 export async function shrinkHomes(writer: LandWriter, card: LandCard): Promise<void> {
   if (!sameDimensionName(card.dimension, writer.dimension)) return;

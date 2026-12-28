@@ -143,7 +143,7 @@ test("a told home one block off a seen home takes its place and joins the land o
   assert.equal(home?.landId, farm?.regionId, "the told home joins the farm's land");
 });
 
-test("a told home keeps the seen pen under its square, and a pen is told under another's home (plan 2026-12-27-collab-live-finds Task 9)", async () => {
+test("a told home keeps the seen pen under its square, and a farm is told under another's home (plan 2026-12-27-collab-live-finds Task 9)", async () => {
   const fake = new FakeRuntime();
   fake.seedLand({ home: { x: 0, y: 64, z: 0 }, pens: [{ x: -3, y: 64, z: 8 }], owner: "Kev", seen: true });
   const told = await fake.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 1 }, owner: "Bo", label: "Bo home", reason: "test", village: true });
