@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { temporaryBotData } from "../../../src/test-support/bot-data.js";
+import { LEVELING_LABEL } from "../../../src/world/plots.js";
+import { protectedRegionAt, type ProtectedRegion } from "../../../src/world/protected-regions.js";
 import { houseBox } from "../building/house-site.ts";
 import { planTemplate } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
@@ -111,6 +113,47 @@ for (const { word, claimer, hear } of WORDS) {
     assert.equal(requests(dirk).length, asked);
   });
 }
+
+/**
+ * A second box of Dirk's own (a plan that changed), `toTheEast` blocks off the house. Its row id is 2, after the fake's
+ * home plot, so it is older than the claimer's home written later.
+ */
+async function secondBox(dirk: Villager, toTheEast: number): Promise<void> {
+  const min = { ...HOUSE.min, x: HOUSE.min.x + toTheEast };
+  const stored = await dirk.runtime.protectRegion({ min, max: { ...HOUSE.max, x: HOUSE.max.x + toTheEast }, owner: "Dirk", label: "house", reason: "test" });
+  assert.ok(stored.status === "succeeded");
+  dirk.memory.areas.push(stored.area);
+}
+
+/** The row ids the bot asked the store to release, in order. */
+const released = (bot: Villager) => bot.runtime.submitted.filter((call) => call.tool === "unprotect_region").map((call) => call.input.region_id);
+
+test("the builder releases a second box of its own on the house, which would open the house to the builder", async () => {
+  const { world, dirk } = builder();
+  // It shares the house's last column only.
+  await secondBox(dirk, HOUSE.max.x - HOUSE.min.x);
+  world.board.tell("Ayla", "Dirk", claimerCard());
+  await dirk.controller.atStatus(dirk.snapshot());
+  const onTheHouse = protectedRegionAt(dirk.runtime.areas as readonly ProtectedRegion[], "overworld", HOUSE.max.x, FREE_DOOR.y, HOUSE.min.z, "Dirk");
+  assert.equal(onTheHouse?.owner, "Ayla", "the claimer's home refuses the builder on the house");
+  assert.deepEqual(released(dirk), [53, 2, 52]);
+  assertHandedOver(dirk, "Ayla");
+});
+
+test("the builder releases no box of its own that shares no block with the house, no leveling margin and no row another bot holds", async () => {
+  // The fake's store does not know the builder by name, so the kept box blocks the claimer's plot there: releases only.
+  const beside = builder();
+  await secondBox(beside.dirk, HOUSE.max.x - HOUSE.min.x + 1);
+  const peers = builder();
+  hold(peers.dirk, { regionId: -1, holder: "Nia", label: "house", owner: "Dirk", ...HOUSE, dimension: "overworld" });
+  const margins = builder();
+  hold(margins.dirk, { regionId: 90, label: `${LEVELING_LABEL}9x9`, owner: "Dirk", ...HOUSE, dimension: "overworld" });
+  for (const { world, dirk } of [beside, peers, margins]) {
+    world.board.tell("Ayla", "Dirk", claimerCard());
+    await dirk.controller.atStatus(dirk.snapshot());
+    assert.deepEqual(released(dirk), [53, 52], dirk.logs.join("\n"));
+  }
+});
 
 /** Each word that is no claim of this house by another. */
 const NO_CLAIM: readonly { readonly why: string; readonly hear: (t: TestContext, scene: ReturnType<typeof builder>) => void }[] = [
