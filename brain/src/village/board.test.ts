@@ -1076,10 +1076,10 @@ function heldByTheo(here: { listed: boolean }) {
   return made;
 }
 
-test("a helper that holds the goods keeps the need past every clock while it is in the game, and two minutes after it left", async () => {
+test("a helper that holds the goods keeps the need past its quiet clock while it is in the game, and two minutes after it left", async () => {
   const here = { listed: true };
   const { b, clock } = heldByTheo(here);
-  await clock.advance(180 * minute);
+  await clock.advance(20 * minute);
   assert.notEqual(b.needOf("need-1"), null);
   here.listed = false;
   b.lapse();
@@ -1087,6 +1087,24 @@ test("a helper that holds the goods keeps the need past every clock while it is 
   assert.notEqual(b.needOf("need-1"), null, "two minutes: it may still be reconnecting");
   await clock.advance(1);
   assert.equal(b.needOf("need-1"), null);
+});
+
+test("a helper that holds the goods ends the need stalled 30 minutes after its last errand step, not before", async () => {
+  const { b, clock } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"] }));
+  b.whispered("need-1", ["Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.progressNeed("need-1", 64, true);
+  await clock.advance(20 * minute);
+  b.progressNeed("need-1", 64, true); // the bound is counted from this step
+  await clock.advance(30 * minute);
+  assert.notEqual(b.needOf("need-1"), null, "exactly 30 minutes: still open");
+  await clock.advance(1);
+  assert.equal(b.needOf("need-1"), null);
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "stalled" }]);
 });
 
 test("a helper back within two minutes keeps the need, and a later absence is counted from its own start", async () => {

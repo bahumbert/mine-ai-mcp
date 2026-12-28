@@ -7,8 +7,8 @@ import { describeItemList } from "../actions.ts";
 import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 
-/** Why a need ended. */
-export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled";
+/** Why a need ended. `stalled`: the helper held the goods and took no errand step for {@link HELD_IDLE_MS}. */
+export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled" | "stalled";
 
 /** The three bounds of a need, in milliseconds (settings `requestAnswerMinutes`, `payBackMinutes`, `helpQuietMinutes`). */
 export interface NeedBounds {
@@ -48,6 +48,8 @@ export interface Need extends NeedDraft {
   readonly received: readonly ItemCount[];
   readonly holding: boolean;
   readonly heldSince: number | null;
+  /** When the errand last stepped; a holding need's bound counts from it ({@link clockEnd}). */
+  readonly steppedAt?: number;
   /** The item a hand-over of the taker's errand is giving right now (`errand.ts`); absent between gives. */
   readonly handing?: string;
   /**
@@ -70,6 +72,10 @@ export interface Need extends NeedDraft {
 
 /** A helper not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
 const HELPER_AWAY_MS = 2 * 60_000;
+
+/** A helper that holds the goods is waited for this long after its last errand step: past a night in a shelter (20 min at
+ *  10 tps) and an ordinary order of a player, so that a need cannot live for ever (spec D4). */
+export const HELD_IDLE_MS = 30 * 60_000;
 
 /** The need with since when its helper has not been `listed` in the game; unchanged while the poster says nothing. */
 export function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
@@ -112,13 +118,18 @@ export function heldCount(needs: Iterable<Need>, name: string): number {
   return [...needs].filter((need) => need.taker !== null && sameOwner(need.taker, name) && !need.givenUp && stillToGive(need).length > 0).length;
 }
 
-/** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no
- *  new high within its quiet bound. An unwhispered need never lapses, and a need holding its items is not ended by the clock. */
-export function clockLapsed(need: Need, now: number): boolean {
+/** How the need's clocks end it at `now`, null while it stays open: `lapsed` with no yes within its answer bound, no first
+ *  step within its start bound, or no new high within its quiet bound; `stalled` for a need holding its items, whose only
+ *  clock is {@link HELD_IDLE_MS}. An unwhispered need never ends by a clock. */
+export function clockEnd(need: Need, now: number): "lapsed" | "stalled" | null {
+  if (need.holding) return need.steppedAt !== undefined && now - need.steppedAt > HELD_IDLE_MS ? "stalled" : null;
+  return clockLapsed(need, now) ? "lapsed" : null;
+}
+
+function clockLapsed(need: Need, now: number): boolean {
   if (need.taker === null) return need.postedAt !== null && now - need.postedAt > need.bounds.answerMs;
   if (need.startedAt === null) return need.takenAt !== null && now - need.takenAt > need.bounds.startMs;
-  if (need.holding || need.progressAt === null) return false;
-  return now - need.progressAt > need.bounds.quietMs;
+  return need.progressAt !== null && now - need.progressAt > need.bounds.quietMs;
 }
 
 /**
@@ -134,7 +145,7 @@ export function reachStep(need: Need, carried: number, holding: boolean, now: nu
     const resumed = next.progressAt + now - Math.max(next.heldSince, next.progressAt);
     next = { ...next, progressAt: resumed, heldSince: null };
   }
-  return { ...next, holding };
+  return { ...next, holding, steppedAt: now };
 }
 
 /** The count of `item` in a list of counts, 0 when it is not there. */
@@ -265,7 +276,7 @@ export function askedNobody(need: Need, why: NeedEnd): boolean {
   return why === "failed" && need.postedAt === null && need.taker === null;
 }
 
-/** Whether the end left the poster's work undone: somebody was asked, and it was not delivered nor lapsed after a part. */
+/** Whether the end left the poster's work undone: somebody was asked, and it was not delivered nor ended by time after a part. */
 export function endedUndone(need: Need, why: NeedEnd): boolean {
-  return !askedNobody(need, why) && why !== "delivered" && !(why === "lapsed" && partGiven(need));
+  return !askedNobody(need, why) && why !== "delivered" && !((why === "lapsed" || why === "stalled") && partGiven(need));
 }

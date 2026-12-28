@@ -11,7 +11,7 @@ import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { afterCount, askedNobody, clockLapsed, despawned, endedUndone, givenTotal, heldCount, helperLeft, latestAge, notedHelper, putInChest, raiseCount, reachStep, reportGiven, withUnsure, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { afterCount, askedNobody, clockEnd, despawned, endedUndone, givenTotal, heldCount, helperLeft, latestAge, notedHelper, putInChest, raiseCount, reachStep, reportGiven, withUnsure, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -333,7 +333,8 @@ export class VillageBoard {
       const dropped = need.taker !== null && poster?.stillPartner?.(need.taker) === false;
       const watched = need.taker === null ? need : notedHelper(need, poster?.sees?.(need.taker), now);
       if (watched !== need) this.needs.set(need.id, watched);
-      if (gone || dropped || helperLeft(watched, now) || clockLapsed(watched, now)) this.endNeed(need.id, "lapsed", now);
+      const end = gone || dropped || helperLeft(watched, now) ? "lapsed" : clockEnd(watched, now);
+      if (end !== null) this.endNeed(need.id, end, now);
     }
     this.receipts.expire(now);
   }
