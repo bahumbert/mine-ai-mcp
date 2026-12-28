@@ -38,6 +38,7 @@ const CASES: readonly Case[] = [
   { what: "the same with no village asked only loses seen", rows: [seenBox("Dirk", 20, 24)], ask: { ...span(20, 24), owner: "Dirk" }, answer: "existing", after: ["Dirk 20..24"] },
   { what: "a box already told takes no village flag", rows: [toldBox("Dirk", 20, 24)], ask: { ...span(20, 24), owner: "Dirk", village: true }, answer: "existing", after: ["Dirk 20..24"] },
   { what: "a told box of another owner removes the seen box it shares a block with", rows: [seenBox("Ayla", 20, 24)], ask: { ...span(24, 28), owner: "Dirk" }, answer: "created", after: ["Dirk 24..28"] },
+  { what: "a told box removes its owner's own seen box it overlaps", rows: [seenBox("Dirk", 20, 24)], ask: { ...span(22, 26), owner: "Dirk", village: true }, answer: "created", after: ["Dirk 22..26 village"] },
   { what: "it leaves the seen box it only touches", rows: [seenBox("Ayla", 20, 24)], ask: { ...span(25, 28), owner: "Dirk" }, answer: "created", after: ["Ayla 20..24 seen", "Dirk 25..28"] },
   { what: "a told box of another owner removes the seen home plot it overlaps", rows: [seenPlot("Ayla", "home", 0)], ask: { ...span(5, 8), owner: "Dirk" }, answer: "created", after: ["Dirk 5..8"] },
   { what: "it leaves a seen farm plot, which stands beside a house", rows: [seenPlot("Ayla", "farm", 0)], ask: { ...span(2, 5), owner: "Dirk" }, answer: "created", after: [`Ayla ${plotBox("farm", { x: 0, y: 64, z: 0 }).min.x}..${plotBox("farm", { x: 0, y: 64, z: 0 }).max.x} seen`, "Dirk 2..5"] },

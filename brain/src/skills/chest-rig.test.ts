@@ -3,10 +3,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { useContainerOutcomes } from "#src/actions/use-container/contract.js";
+import { setGrant } from "#src/bot-data/index.js";
+import { claimsHeldBy, errorOf, GRANT_NOW } from "#src/test-support/chest-grant-scene.js";
+import { scene } from "#src/test-support/use-container-scene.js";
 import type { CarriedStack, Position } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { chest, type Chest, granted, known, playChests } from "./chest-fixtures.test.ts";
-import { claimWorld, IN_HOUSE } from "./claim-chest-fixtures.test.ts";
+import { chest, type Chest, granted, grantRows, known, playChests } from "./chest-fixtures.test.ts";
+import { claimWorld, IN_HOUSE, MALLORYS } from "./claim-chest-fixtures.test.ts";
 
 const AT: Position = { x: 2, y: 64, z: 2 };
 
@@ -99,6 +102,75 @@ test("a chest in a player's claim is theirs on the claim world too: nothing move
   assert.deepEqual([answer.status, answer.error], ["failed", useContainerOutcomes.notYours("chest", IN_HOUSE, "Theo")]);
   assert.deepEqual([...held.values()].map((holds) => [...holds]), [[["bread", 6]]]);
 });
+
+test("a grant opens nothing of another owner's chest", async () => {
+  const { runtime } = claimWorld([{ at: MALLORYS, holds: { bread: 6 } }]);
+  granted(runtime, { bread: 3 });
+  const answer = await use(runtime, "withdraw", [["bread", 2]], MALLORYS);
+  assert.deepEqual([answer.status, answer.error], ["failed", useContainerOutcomes.notYours("chest", MALLORYS, "Mallory")]);
+  granted(runtime, { bread: 3 }, undefined, "Mallory");
+  assert.equal((await use(runtime, "withdraw", [["bread", 2]], MALLORYS)).status, "succeeded");
+});
+
+test("an item named twice is one item, as use_container combines it", async () => {
+  const runtime = rig([{ ...chest(AT, { bread: 9 }), owner: "Theo" }]);
+  granted(runtime, { bread: 3 });
+  const over = await use(runtime, "withdraw", [["bread", 2], ["bread", 2]]);
+  assert.deepEqual([over.status, over.error], ["failed", 'you may take 3 bread from "Theo"']);
+  assert.deepEqual((await use(runtime, "withdraw", [["bread", 2], ["bread", 1]])).moved, [["bread", 3, 3]]);
+});
+
+test("a take grant given after a grant of both leaves the put grant as it was", () => {
+  const runtime = new FakeRuntime();
+  granted(runtime, { bread: 3 });
+  granted(runtime, { bread: 1 }, "take");
+  assert.deepEqual((["take", "put"] as const).map((kind) => grantRows(runtime, kind, "Theo").map(([item, left]) => [item, left])), [[["bread", 1]], [["bread", 3]]]);
+});
+
+test("a deposit into a chest set over its slots puts nothing and takes nothing out", async () => {
+  const world = chest(AT, { cobblestone: 128 }, 1);
+  const runtime = rig([world], [{ name: "cobblestone", count: 10 }]);
+  const answer = await use(runtime, "deposit", [["cobblestone", 10]]);
+  assert.deepEqual([answer.status, answer.moved, [...world.holds], bag(runtime)], ["failed", [["cobblestone", 0, 10]], [["cobblestone", 128]], { cobblestone: 10 }]);
+});
+
+test("only a call that moved something runs the test's own success effect", async () => {
+  const runtime = rig([chest(AT, { bread: 2 })]);
+  const moves = runtime.succeedEffects.use_container!;
+  let ran = 0;
+  runtime.succeedEffects.use_container = (input) => { ran += 1; moves(input); };
+  await use(runtime, "withdraw", [["bread", 5]]);
+  await use(runtime, "withdraw", [["bread", 1]]);
+  assert.equal(ran, 1, "a partial call, then one that failed");
+});
+
+// The rig's own copies of the runtime's texts, against the real `use_container` asked the same over the shared fake bot.
+const CELL: Position = { x: 1, y: 64, z: 1 };
+for (const [what, operation, kind] of [["a take", "withdraw", "take"], ["a put", "deposit", "put"]] as const) {
+  for (const left of [3, 0]) {
+    test(`${what} from another's chest with ${left} left on the grant is refused in use_container's own words`, async (t) => {
+      const { data, bot, use: real } = scene(t, { contents: [{ slot: 0, name: "bread", count: 9 }], carried: { bread: 9 } });
+      await claimsHeldBy(data, bot, "Theo");
+      if (left > 0) await setGrant(data, bot.username, "Theo", kind, [{ itemName: "bread", count: left }], GRANT_NOW + 60_000);
+      const runtime = rig([{ ...chest(CELL, { bread: 9 }), owner: "Theo" }], [{ name: "bread", count: 9 }]);
+      granted(runtime, left > 0 ? { bread: left } : {}, kind);
+      const ran = await real({ operation, ...CELL, items: [{ itemName: "bread", count: 4 }] });
+      const answer = await use(runtime, operation, [["bread", 4]], CELL);
+      assert.deepEqual([answer.status, answer.error], [ran.status, errorOf(ran)]);
+    });
+  }
+}
+
+for (const [what, room] of [["part of the items", 4], ["nothing", 0]] as const) {
+  test(`a deposit into a chest with room for ${what} answers in use_container's own words`, async (t) => {
+    const dirt = Array.from({ length: 26 }, (_, slot) => ({ slot, name: "dirt", count: 64 }));
+    const { use: real } = scene(t, { contents: [...dirt, { slot: 26, name: "cobblestone", count: 64 - room }] });
+    const runtime = rig([chest(CELL, { dirt: 26 * 64, cobblestone: 64 - room })], [{ name: "cobblestone", count: 10 }]);
+    const ran = await real({ operation: "deposit", ...CELL, items: [{ itemName: "cobblestone", count: 10 }] });
+    const answer = await use(runtime, "deposit", [["cobblestone", 10]], CELL);
+    assert.deepEqual([answer.status, answer.error], [ran.status, errorOf(ran)]);
+  });
+}
 
 test("a chest that is not there answers as a gone one, and a test's own failure answers instead of the chest", async () => {
   const world = chest(AT, { bread: 2 });

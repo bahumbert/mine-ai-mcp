@@ -75,7 +75,7 @@ function answerData(world: ClaimWorld): void {
   const { runtime } = world;
   runtime.queryBotData = async (sql) => {
     runtime.queries.push(sql);
-    if (sql.includes("FROM chest_grants")) return grantRows(runtime, sql.includes("operation = 'put'") ? "put" : "take");
+    if (sql.includes("FROM chest_grants")) return grantRows(runtime, sql.includes("operation = 'put'") ? "put" : "take", /owner = '([^']*)'/u.exec(sql)?.[1] ?? "");
     if (sql.includes("FROM observed_claims")) return world.claims;
     // What this bot saw in the chest it last opened: a bot lender is told it, a player is not.
     if (sql.includes("FROM observed_containers WHERE")) return [["overworld", "chest", 27, "[]", "2026-12-27T10:00:00.000Z"]];
