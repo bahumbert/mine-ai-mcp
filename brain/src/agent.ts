@@ -10,6 +10,7 @@ import { TillFacts } from "./farming/site.ts";
 import { keptFarmsText } from "./farming/farm-take-up.ts";
 import { summariseFights } from "./fight-record.ts";
 import { Inbox, burstLimitsOf, type Heard } from "./inbox.ts";
+import { createChatHost, createDecideHost, createOwnObjectiveHost, createStepRunnerHost, createTradeHost, type AgentParts } from "./agent/agent-hosts.ts";
 import { offersOf, RoomSurvey } from "./land/room-survey.ts";
 import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
@@ -31,7 +32,7 @@ import { AgentMemory } from "./agent/agent-memory.ts";
 import type { AgentOptions } from "./agent/agent-options.ts";
 import { BodyWait } from "./agent/body-wait.ts";
 import { answerOrderEnd, dropStoppedAsk, handleLine, type HandleHost } from "./agent/chat-orders.ts";
-import { chatPenLine, takeMessage, type TalkState } from "./agent/chat-routing.ts";
+import { takeMessage, type TalkState } from "./agent/chat-routing.ts";
 import { ConversationLook } from "./agent/conversation-look.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
@@ -42,20 +43,20 @@ import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { START_READ_TRIES, untilBodyAnswers, type StartReader, type StartReadHost } from "./agent/start-reads.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
-import { fightsEndedBy, neededWork, pushAbove, pushHandoff, putBelow, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { pushAbove, pushHandoff, putBelow, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { reservedKinds, writeHomeHung } from "./agent/reserved-kinds.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createTalkParts, type TalkSetupHost, type TradePlaces } from "./agent/talk-setup.ts";
-import { createHelpHost, errandClose, errandInput, errandOver, moveOver } from "./village/errand.ts";
+import { errandClose, errandInput, errandOver, moveOver } from "./village/errand.ts";
 import { wallExtra } from "./village/wall-facts.ts";
-import { goalTrade, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
+import { handoffStep, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { fetchTradeStep, readAsk } from "./agent/fetch-trade.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
 import { activityText, newWork, runningWords, type Work } from "./agent/work.ts";
 import { DEFAULT_POLL_MS } from "./agent/loop-limits.ts";
-import { annotateLine, rememberLine, rememberOwnLine } from "./agent/chat-history.ts";
+import { rememberOwnLine } from "./agent/chat-history.ts";
 import { endTalkNow } from "./agent/end-talk.ts";
 import { createVillage, type VillageController } from "./village/controller.ts";
 
@@ -163,82 +164,34 @@ export class Agent {
     ({ relations: this.relations, village: this.village, talks: this.talks, tradePlaces: this.tradePlaces } = createTalkParts(setup, (relations) => createVillage(options, this.memory, relations)));
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
     this.conversationLook = new ConversationLook({ options, talks: this.talks, state: this.state, memory: this.memory, stack: this.stack, lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal });
-    this.chatHost = {
-      options,
-      history: this.history,
-      inbox: this.inbox,
-      areasToShow: (snapshot) => this.memory.areasToShow(snapshot), ownAreas: () => this.memory.areas,
-      refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
-      talks: this.talks, tradePlaces: this.tradePlaces,
-      relations: this.relations, village: this.village, help: createHelpHost(options, this.memory, this.relations, this.facts),
-      state: this.state,
-      whoWasNamed: this.whoWasNamed,
-      lastHeard: this.lastHeard,
-      stack: this.stack,
-      asks: this.asks,
-      activity: () => this.activity,
-      knownPlaces: () => this.memory.knownPlaces(), home: () => this.memory.home,
-      penLine: (snapshot, signal) => chatPenLine(this.memory, options, snapshot, signal),
-      orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
+    // Every field `parts` holds is set above; what one host gives the next (`help`, `trade`, `landSurvey`) is passed once that host exists; the functions read their fields when called.
+    const parts: AgentParts = {
+      options, body: this.body, memory: this.memory, facts: this.facts, stack: this.stack, failedSteps: this.failedSteps, lastHeard: this.lastHeard, state: this.state, asks: this.asks,
+      relations: this.relations, village: this.village, talks: this.talks, tradePlaces: this.tradePlaces, situations: this.situations,
+      runSignal: () => this.runSignal, activity: () => this.activity, lastFailed: () => this.lastFailed,
+      journalState: (step) => this.journalState(step), resetModelFailures: () => this.modelFailures.reset(),
+      finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
+    };
+    this.chatHost = createChatHost(parts, {
+      history: this.history, inbox: this.inbox, whoWasNamed: this.whoWasNamed,
       openOrdersOf: (name) => this.openOrdersOf(name),
       stopAndRest: (speaker) => this.stopAndRest(speaker),
-      fightsEndedBy: (speaker) => fightsEndedBy(this.stack, speaker),
-      modelFailed: (error) => this.modelFailures.failed(error), resetModelFailures: () => this.modelFailures.reset(),
-      runSignal: () => this.runSignal,
-      remember: (speaker, text) => rememberLine(this.history, speaker, text),
-      annotate: (line, to) => annotateLine(this.history, line, to),
+      modelFailed: (error) => this.modelFailures.failed(error),
       speak: (...line) => this.speak(...line),
       take: (objective, whisperTo, duringTrade) => this.take(objective, whisperTo, duringTrade),
       queue: (objective, whisperTo, duringTrade) => this.queue(objective, whisperTo, duringTrade),
       combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
-    };
-    this.tradeHost = {
-      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, village: this.village, help: this.chatHost.help, own: this.own, asks: this.asks, tradePlaces: this.tradePlaces,
-      startedAt: () => this.startedAt, lastHeard: this.lastHeard, state: this.state,
-      lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal,
-      journalState: (step) => this.journalState(step),
-      // A routine ends its own objective: the same as the model's own end.
-      finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),
-    };
-    this.decideHost = { options, stack: this.stack, memory: this.memory, relations: this.relations, failedSteps: this.failedSteps, villageMove: this.village, chests: this.relations?.chests, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
-      workExtras: (work, snapshot) => this.workExtras(work, snapshot), bodyAwayError: (error) => this.bodyAwayError(error) };
-    this.runner = new StepRunner({
-      options,
-      body: this.body,
-      memory: this.memory,
-      facts: this.facts,
-      failedSteps: this.failedSteps,
-      soil: this.soil,
-      lastHeard: this.lastHeard,
-      relations: this.relations, trade: this.tradeHost,
+    });
+    this.tradeHost = createTradeHost(parts, { help: this.chatHost.help, own: this.own, startedAt: () => this.startedAt });
+    this.decideHost = createDecideHost(parts, { workCalls: this.workCalls, workExtras: (work, snapshot) => this.workExtras(work, snapshot), bodyAwayError: (error) => this.bodyAwayError(error) });
+    this.runner = new StepRunner(createStepRunnerHost(parts, {
+      soil: this.soil, trade: this.tradeHost, help: this.chatHost.help, combatStance: this.stanceKeeper,
       progress: (work, fact, now) => this.narration.progress(work, fact, now),
-      journalState: (step) => this.journalState(step),
-      runSignal: () => this.runSignal,
-      neededWork: (work) => neededWork(this.stack, work),
-      observe: (snapshot) => this.situations.observe(snapshot),
       startStep: (work, controller, step) => this.startStep(work, controller, step),
       endStep: (work, controller) => this.endStep(work, controller),
-      combatStance: this.stanceKeeper,
-      village: this.village, villageMove: this.village, help: this.chatHost.help,
-    });
+    }));
     this.rooms = new RoomSurvey({ survey: this.runner.landSurvey, runtime: options.runtime, self: options.persona.username, soil: this.soil, signal: () => this.runSignal, log: (line) => options.log(line) });
-    this.ownObjective = {
-      options,
-      memory: this.memory,
-      facts: this.facts, landSurvey: this.runner.landSurvey, shutInFailed: (snapshot) => this.failedSteps.homeShutInFailed(snapshot),
-      village: this.village, chests: this.relations?.chests ?? null, lacking: (inventory) => this.asks.needs.current(monotonicNow(), inventory),
-      stack: this.stack,
-      guards: this.guards,
-      situations: this.situations,
-      runSignal: () => this.runSignal,
-      restUntil: () => this.restUntil,
-      lastFailed: () => this.lastFailed,
-      resetModelFailures: () => this.modelFailures.reset(),
-      journalState: (step) => this.journalState(step),
-      keepSettings: (snapshot) => this.keepSettings(snapshot),
-      draw: (snapshot) => goalTrade(this.tradeHost, snapshot),
-      relationsInput: () => this.relations === null ? {} : { relations: this.relations.lines(partners(this.tradeHost)) }, owed: () => this.relations?.trades.owed() ?? [],
-    };
+    this.ownObjective = createOwnObjectiveHost(parts, { landSurvey: this.runner.landSurvey, trade: this.tradeHost, guards: this.guards, restUntil: () => this.restUntil, keepSettings: (snapshot) => this.keepSettings(snapshot) });
   }
 
   /** The conversation it is in now, if any. */

@@ -19,6 +19,7 @@ import { HINTS } from "./prompt-budget.ts";
 import type { AskedBot, TradeHint } from "./relations/trade-hint.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
+import { keptBehind } from "./skills/unfinished-note.ts";
 import { wallHint, type WallHintFacts } from "./village/wall-facts.ts";
 import { noChestWords, type NoChest } from "./village/warehouse.ts";
 
@@ -163,7 +164,7 @@ export function freeHouseHints(facts: OpportunityFacts): Opportunity[] {
   const hints: Opportunity[] = [];
   if (village?.invite !== undefined) hints.push({ activities: ["socialising"], text: `you could invite "${village.invite.partner}", your friend, to live on your village's land: a free house stands there` });
   if (village?.claim !== undefined && village.pending?.role !== "mover") hints.push({ activities: ["building"], text: `you could claim the free house with door ${placeText(village.claim)}: claim_house makes it your home` });
-  if (village?.buildFree !== undefined && facts.unfinished?.as !== "free") {
+  if (village?.buildFree !== undefined && facts.unfinished?.as !== "free" && keptBehind(facts.unfinished, "free") === null) {
     const { standing } = village.buildFree;
     const count = standing === 0 ? "no free house" : `${standing} free house${standing === 1 ? "" : "s"}`;
     hints.push({ activities: ["building"], text: `your village has ${count} for a newcomer: you could build ${standing === 0 ? "one on your land" : "another"}` });

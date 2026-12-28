@@ -1,6 +1,7 @@
 // A need on the village board (collaboration S2b, spec D4): a member asks the village for items of an activity it
 // dislikes, a member that likes it takes the need, and the need ends by its bounds. This module holds the record and its
 // pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
+import { sameOwner } from "../../../src/world/plots.ts";
 import type { Activity } from "../activities.ts";
 import { describeItemList } from "../actions.ts";
 import type { Spot } from "../give-result.ts";
@@ -33,7 +34,7 @@ export interface NeedDraft {
 /**
  * A posted need. Times are monotonic milliseconds. `postedAt` is the last whisper sent (null until one is sent: nothing
  * lapses before it); `taker` is the member that said yes; `high` is the most of the needed items the taker has carried
- * or given at once; `taken` and `received` are what each side reports given, per item, never past the item's count;
+ * or given at once; `taken` and `received` are what each side reports given hand to hand, per item, never past the item's count;
  * `heldSince` is when the current holding began (null when not holding), so the quiet clock can pause for it.
  */
 export interface Need extends NeedDraft {
@@ -51,25 +52,64 @@ export interface Need extends NeedDraft {
   readonly handing?: string;
   /**
    * Set when a toss of the taker was left lying at the poster's feet: per item, how much is given once that is picked up.
-   * `atFeetAt` is where it lies, `atFeetSince` when the last toss was left there.
+   * `atFeetAt` is where it lies, `atFeetSince` when the last toss was left there, `atFeetAge` the world age then.
    */
   readonly dueAtFeet?: readonly ItemCount[];
   readonly atFeetAt?: Spot;
   readonly atFeetSince?: number;
+  readonly atFeetAge?: number | undefined;
   /** The poster's own chest the taker put items in, when the poster was not there to take them, and what it put there. */
   readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };
+  /** What a deposit nobody counted may have put in the poster's chest: not given, and not asked of the taker again ({@link stillToGive}). */
+  readonly unsure?: { readonly at: Position; readonly items: readonly ItemCount[] };
   /** The taker's errand is over with items still lying: the need ends once they are picked up or gone. */
   readonly givenUp?: true;
+  /** Since when the poster's status has not listed the taker; absent while it does ({@link notedHelper}). */
+  readonly helperAwaySince?: number;
 }
 
-/** A dropped item lives 6000 ticks, 5 minutes at 20 tps. */
-const DESPAWN_MS = 5 * 60_000;
+/** A helper not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
+const HELPER_AWAY_MS = 2 * 60_000;
 
-/** The need without its claim on what lies at the poster's feet, once that is gone at `now`; else the need itself. */
-export function despawned(need: Need, now: number): Need {
-  if (need.atFeetSince === undefined || now - need.atFeetSince <= DESPAWN_MS) return need;
-  const { dueAtFeet: _due, atFeetAt: _at, atFeetSince: _since, ...rest } = need;
+/** The need with since when its helper has not been `listed` in the game; unchanged while the poster says nothing. */
+export function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
+  if (listed === undefined || listed === (need.helperAwaySince === undefined)) return need;
+  if (!listed) return { ...need, helperAwaySince: now };
+  const { helperAwaySince: _back, ...rest } = need;
   return rest;
+}
+
+/** Whether the helper has left for good; what it left at the poster's feet is still awaited, until that despawns. */
+export function helperLeft(need: Need, now: number): boolean {
+  return need.helperAwaySince !== undefined && now - need.helperAwaySince > HELPER_AWAY_MS && lyingAtFeet(need).length === 0;
+}
+
+/** A dropped item lives this many server ticks (the vanilla despawn age, unverified here): 5 minutes at 20 tps, 10 at 10. */
+const DESPAWN_TICKS = 6_000;
+/** With no world age read (an older runtime): the 5 minutes of 20 tps. */
+const DESPAWN_MS = 5 * 60_000;
+/** The backstop of a world age that no status moves on: the 6000 ticks at 5 tps. */
+const DESPAWN_BACKSTOP_MS = 4 * DESPAWN_MS;
+
+/** The newest of the world ages the need's two bots read, undefined when neither read one. */
+export function latestAge(...ages: readonly (number | undefined)[]): number | undefined {
+  const read = ages.filter((age) => age !== undefined);
+  return read.length === 0 ? undefined : Math.max(...read);
+}
+
+/** The need without its claim on what lies at the poster's feet, once that is gone (`worldAge`: now's); else the need itself. */
+export function despawned(need: Need, now: number, worldAge: number | undefined): Need {
+  if (need.atFeetSince === undefined) return need;
+  const lain = now - need.atFeetSince;
+  const gone = need.atFeetAge === undefined || worldAge === undefined ? lain > DESPAWN_MS : worldAge - need.atFeetAge >= DESPAWN_TICKS || lain > DESPAWN_BACKSTOP_MS;
+  if (!gone) return need;
+  const { dueAtFeet: _due, atFeetAt: _at, atFeetSince: _since, atFeetAge: _age, ...rest } = need;
+  return rest;
+}
+
+/** How many open needs `name` holds as taker; one it has nothing left to hand over for is not held. */
+export function heldCount(needs: Iterable<Need>, name: string): number {
+  return [...needs].filter((need) => need.taker !== null && sameOwner(need.taker, name) && !need.givenUp && stillToGive(need).length > 0).length;
 }
 
 /** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no
@@ -102,9 +142,19 @@ export function countOf(list: readonly ItemCount[], item: string): number {
   return list.find((entry) => entry.item === item)?.count ?? 0;
 }
 
-/** What either side reports given of `item`, the higher of the two. */
-export function givenOf(need: Need, item: string): number {
+/** What of `item` the taker put in the poster's chest: it never shows in the poster's bag as something that came. */
+export function storedOf(need: Need, item: string): number {
+  return countOf(need.chest?.items ?? [], item);
+}
+
+/** What either side reports given of `item` hand to hand, the higher of the two (the poster's bag shows this much). */
+export function bagGivenOf(need: Need, item: string): number {
   return Math.max(countOf(need.taken, item), countOf(need.received, item));
+}
+
+/** What of `item` is given: what is in the poster's chest and what reached its bag, never past the need's count. */
+export function givenOf(need: Need, item: string): number {
+  return Math.min(countOf(need.items, item), storedOf(need, item) + bagGivenOf(need, item));
 }
 
 /** What of the need either side has reported given. */
@@ -118,30 +168,38 @@ export function stillOwed(need: Need): ItemCount[] {
 }
 
 /**
- * How much of `item` the poster's bag may show for this need: `wanted` with the taker near (0 with it away), and at least
- * what the taker left at the poster's feet. While a trade has the taker owe the item too (`owed`) and no hand-over of the
- * errand runs, only what was reported or left.
+ * How much of `item` the poster's bag may show for this need: `wanted` with the taker near (0 with it away), less what is
+ * in the poster's chest, and at least what the taker left at the poster's feet. While a trade has the taker owe the item
+ * too (`owed`) and no hand-over of the errand runs, only what was reported or left.
  */
 export function mostReceived(need: Need, item: string, wanted: number, owed?: (taker: string, item: string) => boolean): number {
   const due = countOf(need.dueAtFeet ?? [], item);
   if (wanted > 0 && need.handing !== item && owed?.(need.taker!, item) === true) return Math.max(countOf(need.taken, item), due);
-  return Math.max(wanted, due);
+  return Math.max(wanted - storedOf(need, item), due);
 }
 
 /** What the taker left at the poster's feet that neither side has reported given yet. */
 export function lyingAtFeet(need: Need): ItemCount[] {
-  return need.items.map(({ item }) => ({ item, count: countOf(need.dueAtFeet ?? [], item) - givenOf(need, item) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item }) => ({ item, count: countOf(need.dueAtFeet ?? [], item) - bagGivenOf(need, item) })).filter(({ count }) => count > 0);
 }
 
-/** What of the need the taker has still to hand over: neither given nor left at the poster's feet. */
+/** What of the need the taker has still to hand over: neither given, left at the poster's feet nor maybe in its chest. */
 export function stillToGive(need: Need): ItemCount[] {
-  return need.items.map(({ item, count }) => ({ item, count: count - Math.max(givenOf(need, item), countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item, count }) => ({ item, count: count - countOf(need.unsure?.items ?? [], item) -Math.max(givenOf(need, item), storedOf(need, item) + countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
 }
 
-/** What came and what is still missing, to follow the items asked for; empty while nothing came. */
+/** The need with `count` more of `item` that may be in the poster's chest at `at`, never past the need's count. */
+export function withUnsure(need: Need, at: Position, item: string, count: number): Need {
+  const items = need.unsure?.items ?? [];
+  return { ...need, unsure: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
+}
+
+/** What came (and how much of it is in the poster's chest) and what is still missing, to follow the items asked for; empty while nothing came. */
 export function progressText(need: Need): string {
   const came = cameSoFar(need);
-  return came.length === 0 ? "" : `${describeItemList(came)} came, ${describeItemList(stillOwed(need))} still missing`;
+  const { chest } = need;
+  const stored = chest === undefined ? "" : ` (${describeItemList(chest.items)} of it put in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z})`;
+  return came.length === 0 ? "" : `${describeItemList(came)} came${stored}, ${describeItemList(stillOwed(need))} still missing`;
 }
 
 /** Why the taker's help scores, as its score event records it. */
@@ -160,19 +218,46 @@ export function raiseCount(need: Need, list: readonly ItemCount[], item: string,
   return [...list.filter((entry) => entry.item !== item), { item, count: raised }];
 }
 
-/** The total of the needed items given so far: per item the higher of the two sides' counts (spec D5), never past its count. */
+/** The need with `count` more of `item` in the poster's chest at `at`, never past the need's count. */
+export function putInChest(need: Need, at: Position, item: string, count: number): Need {
+  const items = need.chest?.items ?? [];
+  return { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
+}
+
+/**
+ * The need with one side's running total of `item`; `isStep`: the report raised it and is a step of the errand (the
+ * poster's receipt counts as one from the first step on).
+ */
+export function reportGiven(need: Need, side: "taker" | "poster", item: string, count: number): { readonly need: Need; readonly isStep: boolean } {
+  const field = side === "taker" ? "taken" : "received";
+  const list = raiseCount(need, need[field], item, count);
+  const raised = countOf(list, item) > countOf(need[field], item);
+  return { need: { ...need, [field]: list }, isStep: raised && (side === "taker" || need.startedAt !== null) };
+}
+
+/**
+ * What a need with a count just reported comes to at `now`: delivered once all is given, lapsed once its errand is over
+ * with nothing left lying, else open, a step (`isStep`) read by its quiet clock.
+ */
+export function afterCount(reported: Need, isStep: boolean, now: number): { readonly need: Need; readonly end: "delivered" | "lapsed" | null } {
+  if (covered(reported)) return { need: reported, end: "delivered" };
+  if (reported.givenUp && lyingAtFeet(reported).length === 0) return { need: reported, end: "lapsed" };
+  return { need: isStep ? reachStep(reported, givenTotal(reported), reported.holding, now) : reported, end: null };
+}
+
+/** The total of the needed items given so far ({@link givenOf}). */
 export function givenTotal(need: Need): number {
-  return need.items.reduce((sum, wanted) => sum + Math.max(countOf(need.taken, wanted.item), countOf(need.received, wanted.item)), 0);
+  return need.items.reduce((sum, wanted) => sum + givenOf(need, wanted.item), 0);
 }
 
-/** Whether every needed item is covered by the higher of the two sides' counts. */
+/** Whether every needed item is given in full. */
 export function covered(need: Need): boolean {
-  return need.items.every((wanted) => Math.max(countOf(need.taken, wanted.item), countOf(need.received, wanted.item)) >= wanted.count);
+  return need.items.every((wanted) => givenOf(need, wanted.item) >= wanted.count);
 }
 
-/** Whether any item has been given (by either side): a lapse after a part is not counted as a failure of the offer. */
+/** Whether any item has been given: a lapse after a part is not counted as a failure of the offer. */
 export function partGiven(need: Need): boolean {
-  return need.taken.some((entry) => entry.count > 0) || need.received.some((entry) => entry.count > 0);
+  return cameSoFar(need).length > 0;
 }
 
 /** A need that failed before any whisper was sent asked nobody: its end says nothing of the members or of the offer. */

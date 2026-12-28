@@ -12,7 +12,7 @@ import { homesOfCard, type LandCard } from "./card.ts";
 import type { VillageClaimVotes } from "./claim-vote.ts";
 import type { VillageDeps } from "./controller.ts";
 import type { DoorClaim } from "./handover.ts";
-import { homeSigned, isVillagePlot, isWarehouseDoor, landRows, onVillageLand, villageMembers, warehousePlots, workedPlots, type KinHomes } from "./land.ts";
+import { homeSigned, isDoorRow, isVillagePlot, isWarehouseDoor, landRows, onVillageLand, villageMembers, warehousePlots, workedPlots, type KinHomes } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
 import type { NeedTold } from "./needs-told.ts";
 import { freeTold, warehouseTold } from "./places-note.ts";
@@ -261,14 +261,21 @@ export class VillageKnowledge {
     return this.deps.memory.areas.some((area) => area.plot?.kind === "home" && sameOwner(area.owner, name) && sameCentre(area.plot.centre, door) && plotHalfOf(area) < plotHalf("home"));
   }
 
+  /**
+   * The door of a bot's house, whatever order its signs come in: a member that moved has two, the old one still standing.
+   * A signed door a village home row is held on, else that row's (a member never moves; a card may be older than a
+   * move), else the door its own card tells, else any signed door.
+   */
   private houseDoorOf(name: string): Position | null {
-    const { areas, claims } = this.deps.memory;
-    const claim = claims.find((found) => sameOwner(found.owner, name) && found.door !== undefined && !isWarehouseDoor(found.door, warehousePlots(areas, found.dimension)));
-    if (claim?.door !== undefined) return claim.door;
+    const card = this.deps.board.cardOf(this.deps.self, name);
+    const { areas, claims, villageFree } = this.deps.memory;
     // A free house it built is nobody's home: its plot is no door of the builder's.
-    const free = this.deps.memory.villageFree.houses.filter((house) => sameOwner(house.builder, name));
-    const row = this.deps.memory.areas.find((area) => area.village === true && sameOwner(area.owner, name) && area.plot?.kind === "home" && !free.some((house) => sameCentre(house.door, area.plot!.centre)));
-    return row?.plot?.centre ?? null;
+    const free = villageFree.houses.filter((house) => sameOwner(house.builder, name));
+    const held = areas.filter((area) => area.village === true && sameOwner(area.owner, name) && !free.some((house) => isDoorRow(area, house.door)));
+    const doors = claims.flatMap((found) => (sameOwner(found.owner, name) && found.door !== undefined && !isWarehouseDoor(found.door, warehousePlots(areas, found.dimension)) ? [found.door] : []));
+    const plotDoor = held.find((area) => area.plot?.kind === "home")?.plot?.centre;
+    const told = card !== null && !card.temporary ? card.door : null;
+    return doors.find((door) => held.some((area) => isDoorRow(area, door))) ?? plotDoor ?? told ?? doors[0] ?? null;
   }
 
   private homeKind(): VillageFacts["home"] {

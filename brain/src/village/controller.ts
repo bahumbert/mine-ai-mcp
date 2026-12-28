@@ -13,6 +13,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { WeightedNeed } from "../caring.ts";
 import type { MemberNeed } from "../caring-finders.ts";
 import { memberNeedsFor } from "./care.ts";
+import { GoneForGood } from "./gone-for-good.ts";
 import type { EngineSettings } from "../engine-settings.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
@@ -44,7 +45,7 @@ import { needsVote, type Vote } from "./vote.ts";
 /** What the controller reads from the bot it belongs to; it reads no other bot's store or memory (ADR-035 point 6). */
 export interface VillageDeps {
   readonly self: string;
-  readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
+  readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "goneForGoodMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
   readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome"> & Partial<Pick<AgentMemory, "pendingMove" | "kinHomes">>;
@@ -100,6 +101,7 @@ export class VillageController implements VillagePeer {
   /** The players the last status listed (lower case), and where the bot stood then. */
   private online = new Set<string>();
   private lastPosition: Position | null = null;
+  private lastWorldAge: number | undefined;
   private dimension = FIRST_DIMENSION;
   /** The own farms and pens last told to the members. */
   private toldPlots = "";
@@ -121,6 +123,7 @@ export class VillageController implements VillagePeer {
   readonly warehouse: VillageWarehouse; // Its part in the village's warehouse (S3): the job, the note and what the members are told of it.
   readonly freeHouses: VillageFreeHouses;
   readonly gifts: VillageGifts; // What a member did for it, scored as a gift received (S3 D9).
+  private readonly gone: GoneForGood; // Ends what it waits on a bot for, once that bot is gone for good.
 
   constructor(private readonly deps: VillageDeps) {
     deps.memory.pendingMove = () => this.pendingMove();
@@ -146,6 +149,7 @@ export class VillageController implements VillagePeer {
     this.gifts = new VillageGifts({ self: deps.self, windowMs: deps.settings.offersForgetMinutes * MINUTE_MS, now: deps.now ?? monotonicNow, free: () => deps.memory.villageFree, keepFree: (free) => this.rows.keepFree(free), gifted: (partner, why) => deps.gifted?.(partner, why), paid: (partner, items) => deps.paid?.(partner, items) });
     this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) { this.told([builder]); this.gifts.claimed(builder, door); } });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
+    this.gone = new GoneForGood({ deps, note: () => this.state, save: (note) => this.save(note), endPending: (why) => this.endPending(why), dropWarehouse: (ended) => this.rows.dropWarehouse(ended) });
     deps.board.join(deps.self, this);
   }
 
@@ -247,8 +251,16 @@ export class VillageController implements VillagePeer {
     return this.online.has(name.toLowerCase());
   }
 
+  worldAge(): number | undefined {
+    return this.lastWorldAge;
+  }
+
   movesTo(host: string): boolean {
     return this.state.pending?.role === "mover" && sameOwner(this.state.pending.partner, host);
+  }
+
+  gaveUpOn(partner: string): boolean {
+    return this.state.gaveUp?.some((name) => sameOwner(name, partner)) ?? false;
   }
 
   voteOpened(vote: Vote): Promise<void> {
@@ -330,7 +342,10 @@ export class VillageController implements VillagePeer {
     this.madeMove = null;
     const own = this.deps.memory.home?.door ?? null;
     const door = role === "mover" ? this.knows.homeOf(partner) : own;
-    this.save({ ...this.state, pending: { partner, role, door, at: new Date(this.knows.wall()).toISOString(), ...(role === "mover" && { from: own }), ...(voted && { voted: true as const }) } });
+    // A move agreed again ends what was given up on that partner.
+    const { gaveUp = [], ...state } = this.state;
+    const still = gaveUp.filter((name) => !sameOwner(name, partner));
+    this.save({ ...state, ...(still.length > 0 && { gaveUp: still }), pending: { partner, role, door, at: new Date(this.knows.wall()).toISOString(), ...(role === "mover" && { from: own }), ...(voted && { voted: true as const }) } });
     this.joins.agreed(role, partner);
   }
 
@@ -389,6 +404,7 @@ export class VillageController implements VillagePeer {
       this.endPending(`I no longer count ${pending.partner} a friend`);
       this.deps.board.endMove(this.deps.self, pending.partner);
     }
+    this.gone.atStatus();
     this.invites.dropUnfriended();
     const written = this.rows.writeCards(snapshot.dimension, () => ({
       owners: this.knows.friendsOfTheLand(), moveTo: this.state.pending?.role === "mover" ? this.state.pending.partner : null, claimed: this.knows.claimsTold(),
@@ -443,6 +459,7 @@ export class VillageController implements VillagePeer {
   saw(snapshot: BotSnapshot): void {
     this.online = new Set(snapshot.players.map((player) => player.username.toLowerCase()));
     this.lastPosition = snapshot.position;
+    this.lastWorldAge = snapshot.clock?.worldAge;
     this.dimension = snapshot.dimension;
   }
 

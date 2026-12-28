@@ -57,4 +57,6 @@ export interface AgentRelationsDeps {
   readonly tellPlace?: (name: string, place: Position) => void;
   /** Says a line to all, ending with `place`: a yes to an ask to anyone. */
   readonly say?: (line: string, place: Position) => Promise<void>;
+  /** Told each status the poll reads, also while a step or a model call lasts. */
+  readonly seen?: (snapshot: BotSnapshot) => void;
 }
