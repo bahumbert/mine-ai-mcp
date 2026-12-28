@@ -39,16 +39,20 @@ export function chestRuntime(rows: readonly Row[], inventory: FakeRuntime["snaps
   granted(runtime, {}, undefined, "Ayla");
   const own = chestsOfRows(rows);
   const stands = (at: Chest["at"]) => (one: Chest) => one.at.x === at.x && one.at.y === at.y && one.at.z === at.z;
-  playChests(runtime, (at) => own.find(stands(at)) ?? LENT.get(runtime)?.find(stands(at)));
+  // A chest Ayla lent is hers in the world, also where a row of the stock read names its cell.
+  playChests(runtime, (at) => LENT.get(runtime)?.find(stands(at)) ?? own.find(stands(at)));
   return runtime;
 }
 
-/** Ayla's answer to Tester's ask for bread, a yes that lends the chests `places`, standing in the world of `runtime`; the board the context carries. */
-export function lentBy(runtime: FakeRuntime, places: readonly ChestPlace[], dimension = "minecraft:overworld"): ChestBoard {
-  LENT.set(runtime, places.map(({ x, y, z, items }) => ({ ...chest({ x, y, z }, Object.fromEntries(items.map(({ item, count }) => [item, count]))), owner: "Ayla" })));
+/**
+ * Ayla's answer to Tester's ask for bread, a yes that lends the chests `places`; the board the context carries. They stand
+ * in the world of `runtime` as hers, unless `hers` is false: the cells then hold what the bot's own rows say.
+ */
+export function lentBy(runtime: FakeRuntime, places: readonly ChestPlace[], hers = true): ChestBoard {
+  if (hers) LENT.set(runtime, places.map(({ x, y, z, items }) => ({ ...chest({ x, y, z }, Object.fromEntries(items.map(({ item, count }) => [item, count]))), owner: "Ayla" })));
   const board = new ChestBoard({ requestAnswerMinutes: 2 });
   board.join("Tester");
-  board.post({ owner: "Ayla", asker: "Tester", items: [{ item: "bread", count: 8 }], say: "Could I take bread from your chest?", postedAt: monotonicNow(), dimension });
+  board.post({ owner: "Ayla", asker: "Tester", items: [{ item: "bread", count: 8 }], say: "Could I take bread from your chest?", postedAt: monotonicNow(), dimension: "minecraft:overworld" });
   board.answer("Ayla", "Tester", { lend: "yes", places }, monotonicNow());
   return board;
 }

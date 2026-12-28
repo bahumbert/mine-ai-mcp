@@ -42,7 +42,8 @@ test("two lent chests, A holding 1 and B 9, 3 granted, 8 asked: A gives 1, B is 
 test("a lent chest and the bot's own chest at one place are one stop: the own chest's 8 are taken, uncapped, and no `lent by` is said", async () => {
   const runtime = chestRuntime([[100, 64, 0, "chest", "bread", 74]]);
   runtime.chestGrantRows = [GRANT("bread", 3)];
-  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy(runtime, [place(100, 74)]) }));
+  // The cell is the bot's own in the world: the loan only names it.
+  const result = await runStep(GET_ITEM("bread", 8), contextFor(runtime, { self: "Tester", chestBoard: lentBy(runtime, [place(100, 74)], false) }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime, "use_container"), [{ operation: "withdraw", x: 100, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
   assert.deepEqual(calls(runtime, "collect_block"), []);
@@ -313,6 +314,8 @@ test("a claim read that fails leaves a lent chest the lender's, never the bot's 
   const taken = await near.step();
   assert.deepEqual(calls(near.runtime, "use_container").map((input) => (input.items as { count: number }[])[0]?.count), [3]);
   assert.match(detailOf(taken), /lent by "Ayla"/u);
+  // The chest is Ayla's in the world too: what was taken is paid from the grant.
+  assert.deepEqual(near.runtime.chestGrantRows.map(([item, remaining]) => [item, remaining]), [["bread", 0]]);
   const far = unjudging([[1500, 64, 0, "chest", "bread", 9]], [place(1500, 9)], 3);
   assert.match(detailOf(await far.step()), /; note: "Ayla" lends you 3 bread in a chest 1500 blocks away/u);
   const spent = unjudging([[1500, 64, 0, "chest", "bread", 9]], [place(1500, 9)], 0);
