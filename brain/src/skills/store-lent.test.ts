@@ -11,7 +11,7 @@ import { ChestBoard, leftToTake } from "../relations/chest-board.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { warehouseMember } from "../village/village-fixtures.test.ts";
-import { claimWorld, granted, IN_HOUSE, onContainer, opened, playerLeave, type ClaimWorld } from "./claim-chest-fixtures.test.ts";
+import { claimRow, claimWorld, granted, IN_HOUSE, onContainer, opened, playerLeave, THEOS_CLAIM, type ClaimWorld } from "./claim-chest-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const COBBLE = (count: number) => ({ name: "cobblestone", count });
@@ -165,20 +165,68 @@ for (const { chest, holds, arrange, calls } of SHUT) {
   }
 }
 
-test("a put leave whose chest still has a free slot, or lies where the claim cannot be walked to, stays", async () => {
-  const roomy = letIn();
-  roomy.world.held.get("40,64,0")!.set("dirt", 26 * 64);
-  onContainer(roomy.world.runtime, "deposit", 1, () => { roomy.world.runtime.failNext.use_container = { error: useContainerOutcomes.openFailed("it is locked") }; });
-  const unreached = claimWorld([{ at: IN_HOUSE, holds: {} }], [COBBLE(8)]);
-  granted(unreached.runtime, { cobblestone: 8 });
-  unreached.runtime.failNext.navigate = { error: "[NAVIGATE_NO_PATH] no way there" };
-  const player = playerLeave("Ayla", [{ item: "cobblestone", count: 8 }], "put");
+const leftOf = (board: ChestBoard): number[] => board.loansTo("Ayla").flatMap((loan) => leftToTake(loan).map(({ count }) => count));
 
-  await store(roomy.world, roomy.board);
-  await store(unreached, player);
+// After the 8 are in: 26 of 27 slots taken, or 27 with the cobblestone's stack short.
+for (const [what, holds] of [["a free slot", { dirt: 25 * 64, cobblestone: 56 }], ["a short stack of the item", { dirt: 26 * 64, cobblestone: 32 }]] as const) {
+  test(`a put leave whose chest still has ${what} after the put stays`, async () => {
+    const { world, board } = letIn();
+    for (const [item, count] of Object.entries(holds)) world.held.get("40,64,0")!.set(item, count);
 
-  assert.deepEqual([roomy.board, player].map((board) => board.loansTo("Ayla").flatMap((loan) => leftToTake(loan).map(({ count }) => count))), [[16], [8]]);
+    await store(world, board);
+
+    assert.deepEqual(leftOf(board), [8]);
+  });
+}
+
+test("a put leave whose claim cannot be walked to stays", async () => {
+  const world = claimWorld([{ at: IN_HOUSE, holds: {} }], [COBBLE(8)]);
+  granted(world.runtime, { cobblestone: 8 });
+  world.runtime.failNext.navigate = { error: "[NAVIGATE_NO_PATH] no way there" };
+  const board = playerLeave("Ayla", [{ item: "cobblestone", count: 8 }], "put");
+
+  await store(world, board);
+
+  assert.deepEqual(leftOf(board), [8]);
 });
+
+/** Another house of Theo's, its door at `x`. Cells are loaded within 24 blocks of his first door (x 40) only. */
+const secondClaim = (x: number) => claimRow("Theo", { x: x - 2, y: 63, z: -2 }, { x: x + 2, y: 66, z: 2 }, { x, y: 64, z: -2 });
+
+for (const { other, at, left } of [
+  { other: "none", at: null, left: [] },
+  { other: "one farther off, not looked at yet", at: 52, left: [64] },
+  { other: "a nearer one that is not loaded", at: 10, left: [64] },
+]) {
+  test(`a player's put leave whose chest this put fills, their other claim ${other}: ${left.length === 0 ? "it ends" : "it stays"}`, async () => {
+    const world = claimWorld([{ at: IN_HOUSE, holds: { dirt: 26 * 64 } }, ...(at === null ? [] : [{ at: { x: at, y: 64, z: 0 }, holds: {} }])], [COBBLE(64)]);
+    world.claims = [THEOS_CLAIM, ...(at === null ? [] : [secondClaim(at)])];
+    granted(world.runtime, { cobblestone: 128 });
+    const board = playerLeave("Ayla", [{ item: "cobblestone", count: 128 }], "put");
+
+    await store(world, board);
+
+    assert.deepEqual([world.held.get("40,64,0")!.get("cobblestone"), leftOf(board)], [64, left]);
+  });
+}
+
+for (const { to, at, bot } of OWN_STORES) {
+  test(`a store to the ${to} that fails as the window closes says it once, with the chest it was`, async () => {
+    const { runtime, extra } = bot();
+    runtime.simulateInventory = true;
+    runtime.snapshot = { ...runtime.snapshot, inventory: [COBBLE(8)], chestItem: "chest" };
+    runtime.containers = [{ ...at, blockName: "chest", slotCount: 27, usedSlots: 0 }];
+    runtime.world.set(`${at.x},${at.y},${at.z}`, "chest");
+    const error = useContainerOutcomes.windowClosedOnDeposit("nothing", true);
+    runtime.failNext.use_container = { error };
+
+    const result = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }], to }), contextFor(runtime, { self: "Ayla", ...extra }));
+
+    assert.equal(result.status, "failed", detailOf(result));
+    assert.ok(detailOf(result).includes(`the chest at x=${at.x} y=${at.y} z=${at.z}: ${error}`), detailOf(result));
+    assert.equal(detailOf(result).split(error).length, 2, detailOf(result));
+  });
+}
 
 test("a put of which a part stayed in the bag as the window closed still says it could not put", async () => {
   const { world, board } = letIn();

@@ -97,7 +97,7 @@ async function putIntoChests(context: SkillContext, lent: LentPuts, loan: ChestL
 
 /**
  * Puts into the chests of a player's claim, one claim at a time (`claimChests`): no walk for a leave that holds no more.
- * A look through the claim that found no chest of theirs able to take more, each gone, full or none there, closes the leave.
+ * A look through every claim of theirs that found no chest able to take more, each gone, full or none there, closes the leave.
  */
 async function putInClaim(context: SkillContext, lent: LentPuts, leave: Leave, why: string): Promise<"stopped" | "went on"> {
   const { loan, wanted } = leave;
@@ -124,7 +124,11 @@ async function putInClaim(context: SkillContext, lent: LentPuts, leave: Leave, w
     if (end === "stopped") return "stopped";
     looked = true;
     mayTake ||= end !== "all shut";
-    if (end === "closed" || lent.ledger.interrupted || wanted().length === 0) break;
+    if (end === "closed" || lent.ledger.interrupted || wanted().length === 0) {
+      // A claim not walked to may still take: it keeps the leave.
+      mayTake ||= !look.last;
+      break;
+    }
   }
   if (looked && !mayTake) context.chestBoard?.closeLeave(loan);
   return "went on";

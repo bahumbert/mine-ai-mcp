@@ -56,7 +56,7 @@ export async function useLentChest<Use extends LentUse>(context: SkillContext, l
     try {
       done = await use();
     } finally {
-      // Before the count and the chest's lowering.
+      // Before the count and the chest's lowering, which may have the grant written again; a throw keeps the spend too.
       await keepSpentOff(runtime, used, before, done?.moved ?? []);
     }
     return { ...done, shut: await countUse(context, used, done) };

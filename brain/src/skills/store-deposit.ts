@@ -24,7 +24,7 @@ export interface Ledger {
   /** The error of the last deposit or placing that did not succeed. */
   lastError: string | null;
   /** Each chest whose window the server closed, with what the runtime said: it may be gone, so the result says it too. */
-  readonly closed: string[];
+  readonly closed: { readonly at: Position; readonly error: string }[];
   /** An action ended `cancelled` with no abort of ours (a reflex or an event took the body): nothing more is sent. */
   interrupted: boolean;
   /** The words a result names to try again, when another step stores through this one (`move_things`). */
@@ -92,7 +92,7 @@ async function depositAt(context: SkillContext, ledger: Ledger, at: Position, wh
   if ((await countGone(context, ledger)).length > 0) ledger.into.push(at);
   if (context.signal.aborted) return "stopped";
   if (outcome.status !== "succeeded") noteFailure(ledger, outcome, "use_container");
-  if (outcome.error?.includes("[CONTAINER_WINDOW_CLOSED]")) ledger.closed.push(`the chest at ${placeText(at)}: ${outcome.error}`);
+  if (outcome.error?.includes("[CONTAINER_WINDOW_CLOSED]")) ledger.closed.push({ at, error: outcome.error });
   return "went on";
 }
 
@@ -159,6 +159,9 @@ export async function depositAndPlace(context: SkillContext, ledger: Ledger, che
   return placed;
 }
 
+/** A chest whose window the server closed, as the result says it. */
+const closedLine = ({ at, error }: Ledger["closed"][number]): string => `the chest at ${placeText(at)}: ${error}`;
+
 /** The result, counted from the inventory: what went in and where (`whose` chests), the room it made, what is still carried; a failure leads with its cause. */
 export function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[], whose = "your home"): SkillResult {
   const stored = listItems(ledger.moved);
@@ -169,11 +172,13 @@ export function describeOutcome(ledger: Ledger, placement: Placement, notes: rea
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
   if (stored === "" || placement.error !== null || ledger.interrupted) {
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
-    // Not said twice where the closed window is itself the cause.
-    const closed = ledger.closed.filter((line) => !line.endsWith(cause));
-    return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...closed, ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
+    // A cause that quotes a closed window names its chest there, so it is said once.
+    const quoted = ledger.closed.findLast(({ error }) => cause.includes(error));
+    const why = quoted === undefined ? cause : cause.replace(quoted.error, closedLine(quoted));
+    const closed = ledger.closed.filter((window) => window !== quoted).map(closedLine);
+    return { status: "failed", detail: [why, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...closed, ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
   }
-  return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, roomWords(ledger.inventory), ...ledger.closed, ...empty, ...stillCarrying, ...notes].join("; ") };
+  return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, roomWords(ledger.inventory), ...ledger.closed.map(closedLine), ...empty, ...stillCarrying, ...notes].join("; ") };
 }
 
 /** The room the inventory has, as a done store says it. */

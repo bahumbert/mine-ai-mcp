@@ -303,14 +303,31 @@ for (const [mover, ending, left] of SPENT_CASES) {
   });
 }
 
-test("a use that throws keeps spent what it reserved: a later word of the lender's is written less that only", async () => {
-  const { runtime, chests, loan, context, open } = await borrowed();
+test("a use that throws keeps spent what it reserved, and lets the grant be written again", async () => {
+  const { runtime, board, chests, loan, context, open } = await borrowed();
   await assert.rejects(useLentChest(context, loan, async () => {
     runtime.chestGrantRows = rows(1);
     throw new Error("the runtime is gone");
   }), /the runtime is gone/u);
   await chests.settle();
   assert.deepEqual([open(), leftToTake(loan)], [1, [{ item: "bread", count: 1 }]]);
+
+  const from = runtime.chestAccesses.length;
+  board.allow("Ayla", "Tester", [{ item: "bread", count: 2 }]);
+  await chests.settle();
+
+  assert.deepEqual(written(runtime, from), [[2]]);
+});
+
+test("her stop during a use is revoked at once, not held for the use", async () => {
+  const { runtime, board, chests, loan, context } = await borrowed();
+
+  await useLentChest(context, loan, async () => {
+    board.stop("Ayla", "Tester");
+    await chests.settle();
+    assert.equal(runtime.chestAccesses.at(-1)?.operation, "revoke");
+    return { chest: place(100, 3), moved: [], error: CUT };
+  });
 });
 
 test("a lent chest found empty is told to its owner and taken off the loan: no fetch walks there again", async () => {
