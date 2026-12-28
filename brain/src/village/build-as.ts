@@ -7,7 +7,7 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { builtWith } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import type { HousePlan } from "../building/plan.ts";
-import { housesOf, resumeStep, TEMPLATES, type BuildAs, type Template } from "../building/templates.ts";
+import { resumeStep, type BuildAs } from "../building/templates.ts";
 import { bareDimension, sameCentre, type Plot } from "../land/plots.ts";
 import { releasePlot } from "../land/reserve.ts";
 import type { Position } from "../runtime-client.ts";
@@ -107,6 +107,3 @@ export function keptRefusal(noun: string, unfinished: UnfinishedHouse, kept: Pre
   const then = keptAway === null ? `${resumeStep(kept)} goes on with your ${noun}` : `go on with your ${noun} in ${keptAway}`;
   return `your ${noun} is unfinished, kept behind the ${unfinished.kind} you began after it${first}; then ${then}`;
 }
-
-/** The ids of the houses a refusal names: those of `context`'s templates that `fits` (a small home is none of them). */
-export const houseIds = (context: SkillContext, fits: (template: Template) => boolean): string => housesOf(context.templates ?? TEMPLATES).filter(fits).map((house) => house.id).sort().join(", ");

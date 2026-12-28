@@ -2,12 +2,12 @@
 // who may start one, what the village is told while it stands or goes, and what the prompts offer.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
-import type { Template } from "../building/templates.ts";
+import { housesOf, TEMPLATES, type Template } from "../building/templates.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { keptBehind } from "../skills/unfinished-note.ts";
-import { houseIds, keptRefusal, likesBuilding, memberRefusal, placeClause, unfinishedRefusal, type BuildStart, type WarehouseLines } from "./build-as.ts";
+import { keptRefusal, likesBuilding, memberRefusal, placeClause, unfinishedRefusal, type BuildStart, type WarehouseLines } from "./build-as.ts";
 import type { HouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { addFreeHouse, endFreeHouse, type FreeHouseNote } from "./places-note.ts";
@@ -101,5 +101,8 @@ function freeRefusal(context: SkillContext, template: Template, unfinished: Unfi
   const kept = keptBehind(unfinished, "free");
   if (kept !== null) return keptRefusal("free house", unfinished!, kept, dimension, isReplacedFromSkill(context, unfinished));
   if (template.structure !== "house") return `a ${template.kind} is no house: build a free house from a house template`;
-  return template.starter === true ? `a small home is your own shelter, no free house: build the free house with "template": ${houseIds(context, () => true)}` : null;
+  return template.starter === true ? `a small home is your own shelter, no free house: build the free house with "template": ${houseIds(context)}` : null;
 }
+
+/** The ids of the houses of `context`'s templates, as a refusal names them: no small home and no warehouse design among them. */
+const houseIds = (context: SkillContext): string => housesOf(context.templates ?? TEMPLATES).map((house) => house.id).sort().join(", ");
