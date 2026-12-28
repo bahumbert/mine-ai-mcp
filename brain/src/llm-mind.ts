@@ -16,7 +16,7 @@ import { AcceptHold } from "./village/answer-line.ts";
 import { parseVillage } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
-import { withVillageRooms } from "./village/move.ts";
+import { withVillageRooms } from "./village/move-lines.ts";
 import { stepFault } from "./village/move-owner.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";

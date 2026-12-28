@@ -25,7 +25,7 @@ import { walkKeeping } from "../walks.ts";
 import type { HouseTold, WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
-import { columnsOf, firstLoaded } from "./move.ts";
+import { columnsOf, firstLoaded } from "./site-spots.ts";
 import type { Need } from "./need.ts";
 import { addFreeHouse, endFreeHouse, warehouseNoteOf, type FreeHouseNote, type WarehouseNote } from "./places-note.ts";
 import type { VillageRows } from "./rows.ts";
