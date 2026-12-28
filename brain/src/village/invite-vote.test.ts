@@ -88,7 +88,7 @@ test("while the vote is open the inviter is told its village votes first and is 
   hana.controller.freeHouses.gone(FREE_DOOR, "Hana");
   assert.ok(hana.controller.talk.chatInput("Tom", hana.snapshot())?.facts.includes(VOTES_FIRST));
   assert.deepEqual(await invite(hana), { say: "", whisper: false });
-  assert.equal(hana.told.at(-1), "a vote about you is already open: wait for it.");
+  assert.equal(hana.told.at(-1), "a vote you asked for is already open: wait for it.");
   assert.equal(openVoteOf(world, "Hana").id, id);
 });
 
@@ -313,10 +313,11 @@ test("an inviter leaving the board ends its vote: nobody is asked any more", asy
 test("an overdue vote does not pass for an inviter that leaves: no offer of its is left on the board", async () => {
   const { world, hana } = village();
   await invite(hana);
+  const { id } = openVoteOf(world, "Hana");
   world.time += 3 * MINUTE + 1;
   world.board.leave("Hana");
   assert.deepEqual([offerToTom(world), toTom(hana)], [null, []]);
-  assert.deepEqual(hana.votes.at(-1), { kind: "village", event: "vote_closed", id: "vote-1", result: "cancelled", yes: 1, no: 0, silent: 2 });
+  assert.deepEqual(hana.votes.at(-1), { kind: "village", event: "vote_closed", id, result: "cancelled", yes: 1, no: 0, silent: 2 });
 });
 
 test("after its join was voted down, a member asking it to live together is told the village is against, not that it was invited", async () => {
