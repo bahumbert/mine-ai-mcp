@@ -173,6 +173,18 @@ function reader(doors: readonly { x: number; y: number; z: number }[], villagePl
 
 const HERE = { x: 20, y: 64, z: 0 };
 
+// Only the builder ends its warehouse, and it writes its last card at each end: a gone one's word of its own finished one
+// is true still (look at the warehouse, finding 3).
+for (const ready of [true, false]) {
+  test(`a gone builder's word of its own ${ready ? "finished" : "unfinished"} warehouse, not noted yet: ${ready ? "taken, with its row" : "not taken"}`, async () => {
+    const { board, memory, read, areas } = reader([HERE]);
+    board.tell("Tom", "Dirk", cardOf("Tom", { warehouse: toldOf("Tom", HERE, { ready }) }));
+    await read("Tom");
+    assert.equal(memory.villagePlaces?.ready, ready ? true : undefined);
+    assert.deepEqual(areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.owner), ready ? ["Tom"] : []);
+  });
+}
+
 for (const row of [
   { when: "on the board and not noted: taken", isHere: true, noted: false, counts: true },
   { when: "gone and noted already: taken", isHere: false, noted: true, counts: true },

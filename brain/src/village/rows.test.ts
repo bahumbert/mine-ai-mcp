@@ -232,14 +232,14 @@ for (const { when, refused } of [{ when: "once the standing one ends, none is no
   });
 }
 
-// A builder's word on its own warehouse, read by a member: it counts while the builder is on the board, or when noted already.
+// A builder's word on its own finished warehouse, read by a member: it counts, on the board or gone.
 for (const row of [
-  { when: "on the board and not noted: taken", isHere: true, noted: false, counts: true },
-  { when: "on the board and noted: taken", isHere: true, noted: true, counts: true },
-  { when: "gone and noted already: taken", isHere: false, noted: true, counts: true },
-  { when: "gone and not noted: neither noted nor written", isHere: false, noted: false, counts: false },
+  { when: "on the board and not noted", isHere: true, noted: false },
+  { when: "on the board and noted", isHere: true, noted: true },
+  { when: "gone and noted already", isHere: false, noted: true },
+  { when: "gone and not noted", isHere: false, noted: false },
 ] as const) {
-  test(`a builder's word on its own warehouse, the builder ${row.when}`, async () => {
+  test(`a builder's word on its own warehouse, the builder ${row.when}: taken`, async () => {
     const runtime = new FakeRuntime();
     const areas = landBeside();
     runtime.areas.push(...areas);
@@ -248,8 +248,8 @@ for (const row of [
     board.tell("Tom", "Dirk", cardOf("Tom", { warehouse: toldOf("Tom", HERE) }));
     const memory = memoryOver(areas, row.noted ? { ...toldOf("Tom", HERE), ready: false, source: "told" } : null);
     await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: ["Tom"], moveTo: null }));
-    assert.equal(memory.villagePlaces?.ready, row.counts ? true : undefined);
-    assert.equal(warehouseRows(areas).length, row.counts ? 1 : 0);
+    assert.equal(memory.villagePlaces?.ready, true);
+    assert.equal(warehouseRows(areas).length, 1);
   });
 }
 

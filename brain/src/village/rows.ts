@@ -274,13 +274,14 @@ interface KnownPlaces {
 /**
  * A card without the relayed word of a warehouse or a free house known to have ended; the builder's own word is kept (it
  * built there again). A word on a warehouse from a teller that is not `isHere`, on the board, counts only for the one
- * noted already: its card is its last one, told before any end this bot may not have heard.
+ * noted already: its card is its last one, told before any end this bot may not have heard. A builder's word of its own
+ * finished warehouse counts all the same: only the builder ends it, and it writes its card at each end.
  */
 function withoutEndedPlaces(card: LandCard, { teller, isHere }: { readonly teller: string; readonly isHere: boolean }, { warehouse: noted, warehouseEnds, freeEnded }: KnownPlaces): LandCard {
   const isRelayed = (place: { readonly builder: string }) => !sameOwner(teller, place.builder);
   const { warehouse, free, ...rest } = card;
   const isOver = warehouse !== undefined && ((isRelayed(warehouse) && hasEnded(warehouseEnds, warehouse))
-    || (!isHere && (noted === null || !isSameWarehouse(noted, warehouse))));
+    || (!isHere && (noted === null || !isSameWarehouse(noted, warehouse)) && (isRelayed(warehouse) || warehouse.ready !== true)));
   const kept = isOver ? undefined : warehouse;
   const houses = free?.filter((house) => !(isRelayed(house) && freeEnded.some((known) => isEndedPlace(house, known))));
   return { ...rest, ...(kept !== undefined && { warehouse: kept }), ...(houses !== undefined && { free: houses }) };
