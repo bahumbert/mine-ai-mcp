@@ -38,7 +38,8 @@ export interface Placement {
 }
 
 const carriedOf = (inventory: readonly CarriedStack[], item: string): number => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
-export const listItems = (counts: ReadonlyMap<string, number>): string => [...counts].filter(([, count]) => count > 0).map(([item, count]) => `${count} ${item}`).join(", ");
+/** The items with a count in words; empty when none has one. */
+export const listItems =(counts: ReadonlyMap<string, number>): string => [...counts].filter(([, count]) => count > 0).map(([item, count]) => `${count} ${item}`).join(", ");
 
 /** What the step stores, from what is carried: the last tool of a class, bed and boat stay (as for `drop_item`), an item not carried is named. */
 export function itemsToStore(items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[]): { target: Map<string, number>; notes: string[] } {
@@ -143,7 +144,8 @@ async function depositInto(context: SkillContext, ledger: Ledger, chests: readon
   return "went on";
 }
 
-export const ledgerOf = async (context: SkillContext, target: ReadonlyMap<string, number>, retry?: string): Promise<Ledger> =>
+/** An empty ledger for `target`, from the inventory as it is now. */
+export const ledgerOf =async (context: SkillContext, target: ReadonlyMap<string, number>, retry?: string): Promise<Ledger> =>
   ({ target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false, retry });
 
 /**

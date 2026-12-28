@@ -792,7 +792,16 @@ test("a trip that releases nothing journals no old_land_released line", async ()
   assert.deepEqual(unprotected(world.runtime), []);
 });
 
-test("a stop during the give-back ends the trip as stopped: the plot after the cut is not released", async () => {
+test("a plot refused after a box was released counts the box in what was released so far", async () => {
+  const world = trip({ areas: [...rows(), BOX(3)] });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => (regionId === 3 ? await release(regionId) : { status: "failed", error: "[NOT_OWNER] the region is not yours." });
+  const result = await run(world);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /could not give back your old land \(released so far: 1 box\): \[NOT_OWNER\]/u);
+});
+
+test("a stop during the give-back ends the trip as stopped and says what was released: the plot after the cut stays, and the next trip releases it", async () => {
   const controller = new AbortController();
   const world = trip({ areas: [...rows(), BOX(3)], signal: controller.signal });
   const release = world.runtime.unprotectRegion.bind(world.runtime);

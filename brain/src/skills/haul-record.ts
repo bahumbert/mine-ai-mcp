@@ -5,15 +5,20 @@ import type { SkillContext } from "../skills.ts";
 import type { HaulNote } from "../village/notes.ts";
 import type { ReleasedPlaces } from "../village/old-land.ts";
 
+/** How many of each item. */
 export type Counts = Map<string, number>;
 
+/** Adds `count` of `item`; nothing for a count of zero or less. */
 export const add = (counts: Counts, item: string, count: number): void => void (count > 0 && counts.set(item, (counts.get(item) ?? 0) + count));
+/** The counts of a list, the entries of one item added up. */
 export const countsOf = (entries: readonly { readonly item: string; readonly count: number }[]): Counts => {
   const counts: Counts = new Map();
   for (const { item, count } of entries) add(counts, item, count);
   return counts;
 };
+/** The counts as a list, as the note and the actions take them. */
 export const entriesOf = (counts: Counts): { item: string; count: number }[] => [...counts].map(([item, count]) => ({ item, count }));
+/** The counts in words: "3 torch, 64 cobblestone". */
 export const listed = (counts: Counts): string => entriesOf(counts).map(({ item, count }) => `${count} ${item}`).join(", ");
 
 /** The haul note of this trip: what it says is carried, what was given back, and the saves that change them. */
@@ -31,6 +36,7 @@ export interface Haul {
   tellAnimals(): void;
 }
 
+/** A plot given back: its centre, and the old door when it is the door's plot. */
 export interface GivenBack {
   readonly centre: Position;
   readonly door?: Position;

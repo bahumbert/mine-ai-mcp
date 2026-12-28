@@ -57,10 +57,13 @@ async function sendRefusedWall(players: FakeRuntime["snapshot"]["players"], send
   return { work, earlier: failedSteps.earlier(await runtime.status()) };
 }
 
-test("a stopped step's record keeps what the step had already done, after the set-aside words", () => {
-  const record = (result: StepRun["result"]) => recordOf("move_things", { result, stalled: null, died: null } as StepRun).detail;
+test("a stopped step's record keeps what the step had given up, after the words of whatever stopped it", () => {
+  const record = (result: StepRun["result"], end: Partial<StepRun> = {}) => recordOf("move_things", { result, stalled: null, died: null, ...end } as StepRun).detail;
+  const gaveUp = { status: "stopped", gaveUp: "released 1 plot" } as const;
   assert.equal(record({ status: "stopped" }), SET_ASIDE);
-  assert.equal(record({ status: "stopped", gaveUp: "released 1 plot" }), `${SET_ASIDE}; released 1 plot`);
+  assert.equal(record(gaveUp), `${SET_ASIDE}; released 1 plot`);
+  assert.equal(record(gaveUp, { died: "you died" }), "you died; released 1 plot");
+  assert.equal(record(gaveUp, { stalled: "nothing gained" }), "nothing gained; released 1 plot");
 });
 
 test("a build refused only for a player in its cell stays out of the failed-step memory; the objective keeps its records", async () => {

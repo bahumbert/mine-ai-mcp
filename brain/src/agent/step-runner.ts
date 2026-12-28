@@ -100,12 +100,14 @@ interface StepRunnerHost {
  */
 export function recordOf(label: string, run: StepRun): StepRecord {
   const { result, stalled, died } = run;
+  // What a stopped step had given up for good is told after whatever ended it: a death and the watch too.
+  const gaveUp = result.status === "stopped" && result.gaveUp !== undefined ? `; ${result.gaveUp}` : "";
   const record: StepRecord = died !== null
-    ? { step: label, outcome: "interrupted", detail: died }
+    ? { step: label, outcome: "interrupted", detail: `${died}${gaveUp}` }
     : stalled !== null && (result.status !== "done" || result.partly === true)
-      ? { step: label, outcome: "failed", detail: stalled }
+      ? { step: label, outcome: "failed", detail: `${stalled}${gaveUp}` }
       : result.status === "stopped"
-        ? { step: label, outcome: "interrupted", detail: result.gaveUp === undefined ? SET_ASIDE : `${SET_ASIDE}; ${result.gaveUp}` }
+        ? { step: label, outcome: "interrupted", detail: `${SET_ASIDE}${gaveUp}` }
         : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
           ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
   return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };

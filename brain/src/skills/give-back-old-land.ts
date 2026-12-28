@@ -73,19 +73,20 @@ async function releaseOldRows(context: SkillContext, haul: Haul, oldDoor: Positi
   let plots = 0;
   let boxes = 0;
   const ids = new Set<number>();
+  const soFar = (): string => `released so far: ${releasedParts(plots, boxes) || "nothing"}`;
   for (const area of releaseOrder(old, oldDoor)) {
-    if (context.signal.aborted) return { words: [`stopped giving back your old land (released so far: ${releasedParts(plots, boxes) || "nothing"}): send move_things again`], stopped: true, ids };
+    if (context.signal.aborted) return { words: [`stopped giving back your old land (${soFar()}): send move_things again`], stopped: true, ids };
     const part: GivenBack | undefined = area.plot === undefined ? undefined : { centre: area.plot.centre, ...(atDoor(area, oldDoor) && { door: oldDoor }) };
     if (part !== undefined) haul.gaveBack(part);
     let outcome: SkillResult;
     try {
       outcome = await releaseArea(context, area.regionId);
     } catch (error) {
-      return { words: [`could not confirm giving back your old land (${plural(plots, "plot")} so far): ${error instanceof Error ? error.message : String(error)}; send move_things again`], failed: true, ids };
+      return { words: [`could not confirm giving back your old land (${soFar()}): ${error instanceof Error ? error.message : String(error)}; send move_things again`], failed: true, ids };
     }
     if (outcome.status === "failed") {
       if (part !== undefined) haul.takeBack(part);
-      return { words: [`could not give back your old land (${plural(plots, "plot")} so far): ${outcome.detail}; send move_things again`], failed: true, ids };
+      return { words: [`could not give back your old land (${soFar()}): ${outcome.detail}; send move_things again`], failed: true, ids };
     }
     ids.add(area.regionId);
     if (part === undefined) boxes += 1;
