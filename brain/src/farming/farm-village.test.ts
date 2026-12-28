@@ -343,6 +343,14 @@ test("a member's farm with its water gone names no step that pours water back (m
   const result = await farmStep(runtime, [note(FARM)]);
   assert.match(detail(result), /its middle at 17 63 0 has no water \(it is gone\): it is another member's, not yours to water/u);
   assert.doesNotMatch(detail(result), /pour it back/u);
+  // Review S4: a bare step comes back to this farm for ever, so the answer says how an own farm is made.
+  assert.match(detail(result), /; only "Theo" waters it; a farm of your own takes "beside" and "side" of a place of the room line$/u);
+  // The next action: that step makes the bot's own farm, and the member's gets no water.
+  runtime.snapshot = { ...runtime.snapshot, inventory: CARRIED };
+  runtime.tendSkipped = null;
+  const own = await farmAs(runtime, { skill: "farm", crop: "wheat_seeds", beside: "home", side: "west" }, [note(FARM)]);
+  assert.match(detail(own), /^made a \dx\d wheat_seeds farm/u);
+  assert.deepEqual(writes(runtime, "use_bucket").filter((call) => call.input.x === FARM.x && call.input.z === FARM.z), []);
 });
 
 test("a position with a side on a member's dry-middle farm names no tend step (move-in Task 7 review)", async () => {

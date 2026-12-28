@@ -226,7 +226,8 @@ function stepResult({ outcome, tended, plot, crop, doneDetail, summary, known, m
   if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; ${left ?? outcome.error ?? ""}` };
   // The rest of the farm was tended and only its middle is dry: part done, the fix named (plan 2026-12-20-farm-by-home-a2 T4).
   if (onlyMiddleLeft(outcome.error, tended?.skipped, plot.water)) {
-    const fix = member !== undefined ? "it is another member's, not yours to water" : `${tendHow(plot.water)} carrying a water_bucket to pour it back`;
+    // A member's: a bare step comes back to it, so the way to an own farm is named (2026-12-28 review S4).
+    const fix = member !== undefined ? `it is another member's, not yours to water; only ${JSON.stringify(member)} waters it; a farm of your own takes "beside" and "side" of a place of the room line` : `${tendHow(plot.water)} carrying a water_bucket to pour it back`;
     return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; its middle at ${plot.water.x} ${plot.water.y} ${plot.water.z} has no water (it is gone): ${fix}` };
   }
   // Ground of air: the plot hangs in a cave or over a pit (live 2026-10-09: Ayla, in a cave at y 10, farmed "near my
