@@ -2,7 +2,7 @@
 // Registered by ./index.ts. Each body runs on the store's connection; its args are structured-clone data and its
 // rows are parsed by the caller (`protected-regions.ts`).
 import type { DatabaseSync } from "node:sqlite";
-import { decidePlot, insideColumns, landCount, MAX_LANDS, plotBox, plotGap, sameOwner, standsBeside } from "../../world/plots.js";
+import { decidePlot, insideColumns, landCount, MAX_LANDS, plotBox, plotGap, sameOwner, sharesBlock, standsBeside } from "../../world/plots.js";
 import type { LandRow, PlotAsk, PlotDecision, PlotKind, SideAsk } from "../../world/plots.js";
 import { defineBotDataOperation, rows } from "../bot-data-operations.js";
 import type { BlockCorner, ReleasedSeen } from "../../world/protected-regions.js";
@@ -224,10 +224,7 @@ function seenRowsReplaced(
 
 /** Whether a stored row's box and a box request share a block (the same dimension, all three axes). */
 function boxesOverlap(row: LandRow, request: RegionRequest): boolean {
-  return row.dimension === request.dimension
-    && row.min.x <= request.max.x && request.min.x <= row.max.x
-    && row.min.y <= request.max.y && request.min.y <= row.max.y
-    && row.min.z <= request.max.z && request.min.z <= row.max.z;
+  return row.dimension === request.dimension && sharesBlock(row, request);
 }
 
 /**

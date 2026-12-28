@@ -2,7 +2,7 @@
 // functions of the fake's rows; moved out of testing.ts to keep it within its line budget. The plot rule is the store's
 // own (`src/world/plots.ts`, `decidePlot`).
 import { protectRegionOutcomes } from "../../src/actions/protect-region/contract.ts";
-import { decidePlot, plotBox, plotGap, standsBeside, type PlotKind } from "../../src/world/plots.ts";
+import { decidePlot, plotBox, plotGap, sharesBlock, standsBeside, type PlotKind } from "../../src/world/plots.ts";
 import { describeProtectedRegion, ownerWords } from "../../src/world/protected-regions.ts";
 import { insideColumns, sameOwner } from "../../src/world/plots.ts";
 import { bareDimension, ruleRow, sameCentre, type Plot } from "./land/plots.ts";
@@ -84,11 +84,6 @@ function without(areas: readonly ProtectedArea[], replaced: readonly ProtectedAr
   return replaced.reduce((rows, removed) => afterRemoval(rows.filter((area) => area.regionId !== removed.regionId), removed), areas);
 }
 
-/** Whether two boxes share a block, on all three axes (`boxesOverlap`, setup.ts). */
-function shareABlock(left: Pick<ProtectedArea, "min" | "max">, right: Pick<ProtectedArea, "min" | "max">): boolean {
-  return (["x", "y", "z"] as const).every((axis) => left.min[axis] <= right.max[axis] && right.min[axis] <= left.max[axis]);
-}
-
 /**
  * The store's answer to a box request (`decideBox`, setup.ts) and the rows after it: the same box is the row already held (a
  * seen one is told now, and takes a village ask's flag); else a new row. A box for another owner first removes the seen rows
@@ -103,7 +98,7 @@ export function boxAnswer(
     return { answer: { status: "succeeded", area: row, created: false }, areas: areas.map((area) => (area === existing ? row : area)) };
   }
   const replaced = sameOwner(owner, self) ? [] : areas.filter((area) => area.seen === true && area.regionId !== request.land
-    && inDimension(area, dimension) && !standsBeside(ruleRow(area, dimension), { owner, self }) && shareABlock(area, request));
+    && inDimension(area, dimension) && !standsBeside(ruleRow(area, dimension), { owner, self }) && sharesBlock(area, request));
   let kept = without(areas, replaced);
   let landId: number | undefined;
   if (request.land !== undefined) {
