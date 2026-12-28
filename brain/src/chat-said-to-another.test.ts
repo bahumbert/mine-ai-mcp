@@ -1,5 +1,5 @@
-// What a player says to someone else gives no leave and no answer (plan 2026-12-23-collab-s2a-chests-a3 Task 35): which
-// lines' "lend", "lent", "help" and "vote" are read, by the names in the line. A "stop" only takes back.
+// What a player says to someone else gives no leave (plan 2026-12-23-collab-s2a-chests-a3 Task 35): which lines' "lent"
+// is applied, by the names in the line. A "stop" only takes back, and "lend", "help" and "vote" are the bot's own answers.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerFields, chatReplySchema, countedAnswers } from "./chat-reply.ts";
@@ -48,16 +48,20 @@ for (const { line, why, channel } of TAKEN) {
 }
 
 for (const line of ["Steve, I'll give you two", `yes Steve, that is for you, not for ${self}ina`]) {
-  test(`${JSON.stringify(line)} names another and not her: no yes, no, count or vote is taken, a stop is`, () => {
-    for (const fields of [answered, { lend: "no", lent: "no", help: "no", vote: "no" }, { lend: { bread: 2 }, lent: { bread: 2 } }]) {
-      assert.deepEqual(counted(heard(line), fields), { saidToAnother: true }, JSON.stringify(fields));
+  test(`${JSON.stringify(line)} names another and not her: no "lent" yes, no or count is taken, its stop and the bot's own answers are`, () => {
+    for (const [fields, taken] of [
+      [answered, { lend: "yes", help: "yes", vote: "yes" }],
+      [{ lend: "no", lent: "no", help: "no", vote: "no" }, { lend: "no", help: "no", vote: "no" }],
+      [{ lend: { bread: 2 }, lent: { bread: 2 } }, { lend: "yes", lendCounts: [{ item: "bread", count: 2 }] }],
+    ] as const) {
+      assert.deepEqual(counted(heard(line), fields), { ...taken, saidToAnother: true }, JSON.stringify(fields));
     }
     assert.deepEqual(counted(heard(line), { lend: "stop", lent: "stop" }), { lend: "stop", lent: "stop", saidToAnother: true });
   });
 }
 
-test("an unreadable count of a line said to another is not sent back: nothing of it is read", () => {
+test("of a line said to another an unreadable \"lent\" count is not sent back, an unreadable \"lend\" count is", () => {
   assert.doesNotThrow(() => new LeaveCountHold().check(heard("Steve, take a few"), reply({ lent: { bread: "a few" } })));
-  assert.doesNotThrow(() => new LeaveCountHold().check(heard("Steve, take a few"), reply({ lend: { bread: "a few" } })));
+  assert.throws(() => new LeaveCountHold().check(heard("Steve, take a few"), reply({ lend: { bread: "a few" } })), /"lend" gives no whole number of bread/u);
   assert.throws(() => new LeaveCountHold().check(heard("take a few"), reply({ lent: { bread: "a few" } })), /no whole number of bread/u);
 });

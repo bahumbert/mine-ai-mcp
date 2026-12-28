@@ -65,8 +65,8 @@ export class LeaveCountHold {
 
   /** Throws {@link SendBack} the first time the reply holds such a count. */
   check(input: ChatInput, reply: ChatReply): void {
-    // No count of a line said to another is read (`answerFields`), so none of it is asked about.
-    const unread = this.told || saidToAnother(input) ? null : unreadableLeave(input, reply);
+    // No "lent" count of a line said to another is applied (`countedAnswers`), so none is asked about.
+    const unread = this.told ? null : unreadableLeave(input, saidToAnother(input) ? { lend: reply.lend } : reply);
     if (unread === null) return;
     this.told = true;
     throw new SendBack(unread, "leave-count");

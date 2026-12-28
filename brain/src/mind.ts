@@ -187,7 +187,7 @@ export interface ChatDecision {
   readonly refusedByCode?: { readonly lend?: true; readonly help?: true };
   /** The answer to the speaker's village vote; only read when `ChatInput.vote` shows it. */
   readonly vote?: "yes" | "no";
-  /** The line answered was said to another: of the answers above, only a "stop" is applied (`countedAnswers`). */
+  /** The line its `lent` was read from was said to another: only a "stop" of it is applied (`countedAnswers`). */
   readonly saidToAnother?: true;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;

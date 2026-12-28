@@ -1431,19 +1431,18 @@ test("\"just two\", read as unclear, is taken as said to her", onClock(async (cl
   assert.deepEqual(runtime.chestAccesses, [{ ...breadGrant, items: [{ item: "bread", count: 2 }] }]);
 }));
 
-test("a bot's line to another bot lends nothing of my chests, and its ask can still be answered", onClock(async (clock, scope) => {
-  const { runtime, chestBoard, chat, events } = chestOwner(scope);
+// The bot's own answer to an ask the code already holds with its terms counts, though the asker's line names a third one.
+test("a bot's ask that names a third one is lent on my yes: the asker writes its grant", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope);
   withBob(runtime);
-  chat.reply({ spoken_to: ["Ayla"], say: "Hi Theo.", route: "talk", request: "" }, { ...ordering, request: "give Theo 3 bread", lend: "yes" }, lendReply({ bread: 2 }));
-  runtime.inbox.push({ username: "Theo", channel: "chat", message: "Ayla, hello", addressed: true, distance: 3 });
+  chat.reply(toHer, { ...toHer, lend: "yes" });
+  runtime.inbox.push(hello);
   await clockUntil(clock, () => runtime.said.length === 1);
-  runtime.inbox.push({ username: "Theo", channel: "chat", message: "Bob, yes, take it", addressed: false, distance: 3 });
-  await clockUntil(clock, () => chat.requests.length === 2);
-  await clock.advance(5_000);
-  assert.deepEqual([chat.requests.length, chestBoard.loansTo("Theo"), chestBoard.state("Ayla", "Theo", monotonicNow()), takenOrders(events)], [2, [], "waiting", []]);
-  runtime.inbox.push(askWhisper);
+  runtime.inbox.push(playerSays("may I have 3 bread? Bob ate mine"));
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
-  assert.deepEqual(chestBoard.loansTo("Theo")[0]?.items, [{ item: "bread", count: 2 }]);
+  const theos = new FakeRuntime();
+  await new ChestAsks({ self: "Theo", board: chestBoard, runtime: theos, grantMinutes: 10, now: monotonicNow, isOnline: () => true, score: async () => {}, log: () => {} }).settle();
+  assert.deepEqual(theos.chestAccesses, [{ ...breadGrant, owner: "Ayla" }]);
 }));
 
 test("an ask step whispers a player who claims a house, and their yes in chat writes the grant", onClock(async (clock, scope) => {
@@ -2043,6 +2042,39 @@ for (const [kind, candidate, door, members, line] of [
     assert.equal(vb.board.votes.openVoteOf("Theo")?.answers.get("Ayla"), true);
   }));
 }
+
+/**
+ * Ayla running, in a talk with the bot Theo, who then says `message` in public: it names Bob, far off, and not her. Her
+ * chat call answers the hello with a plain line and `message` with `answer`.
+ */
+async function theoNamesBob(clock: FakeClock, scope: Parameters<typeof agentFor>[0], villageBoard: VillageBoard, message: string, answer: object, asked: () => void = () => {}): Promise<void> {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 4, y: 64, z: 0 } }] };
+  withBob(runtime);
+  const { chat } = journaledAgent(scope, runtime, lovesWood("Ayla"), talkOptions({ otherAgents: others("Theo", "Vex"), villageBoard, random: () => 0.999, obeyRandom: () => 0 }));
+  chat.reply(toHer, answer);
+  // A vote asks the bots on the board when it opens: she is on it only once she is made.
+  asked();
+  runtime.inbox.push(hello);
+  await clockUntil(clock, () => runtime.said.length === 1);
+  runtime.inbox.push(playerSays(message));
+  // The talk's end asks the chat model again (its summary): at least two calls.
+  await clockUntil(clock, () => chat.requests.length >= 2);
+  await clock.advance(5_000);
+}
+
+test("a need asked in a line that names a third one is taken on the bot's yes: its errand is taken on", onClock(async (clock, scope) => {
+  const { board, journal } = needBoard();
+  post(board, "n1");
+  await theoNamesBob(clock, scope, board, "could you fetch me spruce logs? Bob broke my axe", helpReply("yes"));
+  assert.deepEqual(journal.filter((line) => line.event === "need_taken").map((line) => [line.id, line.by]), [["n1", "Ayla"]]);
+}));
+
+test("a vote asked in a line that names a third one is counted", onClock(async (clock, scope) => {
+  const vb = votingBoard();
+  await theoNamesBob(clock, scope, vb.board, "could I live beside you all? Bob said I might", voteReply("yes"), () => vb.ask());
+  assert.deepEqual(vb.counted, ["Ayla yes"]);
+}));
 
 test("no order roll's line about the asker while its vote is shown; once answered the vote is shown no more", onClock(async (clock) => {
   const vb = votingBoard();
