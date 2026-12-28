@@ -267,7 +267,7 @@ test("g23 a leveling the land refuses (another owner's house on the 5x5's ring):
   runtime.areas.push({ regionId: 90, label: "house", owner: "Tom", min: { x: 2, y: 60, z: -1 }, max: { x: 5, y: 70, z: 1 } });
   const { result, remembered } = await farmStep(runtime);
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /could not level the new ring: the new ring of your farm overlaps protected area #90 'house' \(owned by Tom\)/u);
+  assert.match(result.status === "done" ? result.detail : "", /could not level the new ring: the new ring of your farm overlaps protected area #90 "house" \(owned by Tom\)/u);
   assert.doesNotMatch(result.status === "done" ? result.detail : "", /choose another zone/u);
   assert.equal(remembered.some((farm) => farm.size === 5), false);
 });

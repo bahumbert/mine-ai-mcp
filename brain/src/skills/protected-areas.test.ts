@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { describeOverlaps, nearestClearSpot } from "./protected-areas.ts";
+import { areaNamed, describeOverlaps, nearestClearSpot } from "./protected-areas.ts";
 
 const ORIGIN: Position = { x: 0, y: 64, z: 0 };
 const boxAt = (spot: Position) => ({ min: spot, max: spot });
@@ -12,8 +12,23 @@ const boxAt = (spot: Position) => ({ min: spot, max: spot });
 test("describeOverlaps: a region owned by the bot's name in another case is yours; another owner's is not", () => {
   const area = (owner: string): ProtectedArea => ({ regionId: 4, owner, label: "small medieval house", min: ORIGIN, max: ORIGIN });
   const self = { self: "Sana" } as SkillContext;
-  assert.equal(describeOverlaps(self, [area("sana")]), "overlaps protected area #4 'small medieval house' (yours: leveling would dig it up)");
-  assert.equal(describeOverlaps(self, [area("Tom")]), "overlaps protected area #4 'small medieval house' (owned by Tom)");
+  assert.equal(describeOverlaps(self, [area("sana")]), 'overlaps protected area #4 "small medieval house" (yours: leveling would dig it up)');
+  assert.equal(describeOverlaps(self, [area("Tom")]), 'overlaps protected area #4 "small medieval house" (owned by Tom)');
+});
+
+test("areaNamed: the label is quoted, an owner who is a player is bare, and a label with a line break stays on one line (plan 2026-12-27-fix-steering-text Task 2b)", () => {
+  const area = (label: string, owner: string): ProtectedArea => ({ regionId: 4, owner, label, min: ORIGIN, max: ORIGIN });
+  assert.equal(areaNamed(area("small medieval house", "Sana"), "Sana"), '#4 "small medieval house" (yours)');
+  assert.equal(areaNamed(area("x\nb", "Tom"), "Sana"), '#4 "x b" (owned by Tom)');
+  assert.equal(areaNamed(area("Tom's \"big\" house", "Tom"), "Sana"), '#4 "Tom\'s \\"big\\" house" (owned by Tom)');
+  assert.equal(areaNamed(area("farm", "a b"), "Sana"), '#4 "farm" (owned by "a b")');
+});
+
+test("describeOverlaps: an owner that is not a player name is quoted, and a peer label with a line break prints on one line (plan 2026-12-27-fix-steering-text Task 2b)", () => {
+  const area = (label: string, owner: string): ProtectedArea => ({ regionId: 4, owner, label, min: ORIGIN, max: ORIGIN });
+  const self = { self: "Sana" } as SkillContext;
+  assert.equal(describeOverlaps(self, [area("small medieval house", "a b")]), 'overlaps protected area #4 "small medieval house" (owned by "a b")');
+  assert.equal(describeOverlaps(self, [area("x\nb", "Tom")]), 'overlaps protected area #4 "x b" (owned by Tom)');
 });
 
 test("nearestClearSpot: without fits the nearest spot whose box overlaps no area is returned (ring 1, the side spots before the corners)", () => {

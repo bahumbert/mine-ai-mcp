@@ -21,6 +21,7 @@ import { claimClause, finishHouse } from "./house-finished.ts";
 import { areaBoxes, claimsOver, claimsToKeepOff, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
 import { billShortfall } from "../relations/items.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
+import { saidText } from "../said-text.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { scaffoldReserveBetween, walkKeeping } from "../walks.ts";
 import { claimAsBuilt, signedBill, signToFetch } from "./claim-sign.ts";
@@ -298,7 +299,7 @@ function overHousesOfHers(context: SkillContext, asked: Template, blocked: reado
     known.numbers.push(`#${area.regionId}`);
     named.set(key, known);
   }
-  const areas = [...named.values()].map(({ label, numbers }) => `${numbers.join(", ")} '${label}' (yours: the house you built there)`).join(", ");
+  const areas = [...named.values()].map(({ label, numbers }) => `${numbers.join(", ")} ${saidText(label ?? "", 80)} (yours: the house you built there)`).join(", ");
   return `overlaps protected area${blocked.length === 1 ? "" : "s"} ${areas}${temporary ? "; improve_house swaps its temporary parts" : ""}`;
 }
 

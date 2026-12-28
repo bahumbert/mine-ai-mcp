@@ -5,6 +5,7 @@ import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import type { KnownPlace } from "./mind.ts";
+import { saidName, saidText } from "./said-text.ts";
 import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
 
@@ -100,23 +101,23 @@ export function ownLevelingOver(owner: Owner, areas: readonly ProtectedArea[], b
 
 /** Another bot's area in words (`"small rustic house" of another bot (held by "Ayla", owner "Ayla")`); null for a row of her own store. */
 export function peerAreaWords(area: ProtectedArea): string | null {
-  return area.holder === undefined ? null : `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)})`;
+  return area.holder === undefined ? null : `${saidText(area.label, 80)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)})`;
 }
 
 /**
- * "#4 'small medieval house' (yours: leveling would dig it up)": what an area is, whose, for the model to weigh.
+ * "#4 "small medieval house" (yours: leveling would dig it up)": what an area is, whose, for the model to weigh.
  * Another bot's reads `"small rustic house" of another bot (held by "Ayla", owner "Ayla")`: no id (it is not hers to
  * release), its words quoted (any MCP client may write a label).
  */
 function describeArea(owner: Owner, area: ProtectedArea): string {
   const peer = peerAreaWords(area);
   if (peer !== null) return peer;
-  const whose = ownedBy(area, owner) ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
-  return `#${area.regionId} '${area.label}' (${whose})`;
+  const whose = ownedBy(area, owner) ? "yours: leveling would dig it up" : `owned by ${saidName(area.owner)}`;
+  return `#${area.regionId} ${saidText(area.label, 80)} (${whose})`;
 }
 
 /**
- * "overlaps protected area #4 'small medieval house' (yours: leveling would dig it up)": what each area is, so the
+ * "overlaps protected area #4 "small medieval house" (yours: leveling would dig it up)": what each area is, so the
  * model weighs it (live 2026-10-02: told only "release it first", she released Tom's area and then her own house to
  * level around Tom, and began digging the house).
  */

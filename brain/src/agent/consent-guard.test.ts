@@ -297,7 +297,7 @@ test("release_area from the area's owner runs; from a stranger it fails", async 
   runtime.areas.push({ regionId: 4, owner: "Kev", label: "the patch", min: { x: 10, y: 60, z: 10 }, max: { x: 14, y: 70, z: 14 } });
   const f = ayla(t, runtime);
   await ordered(f, "Mia", "release the patch", { step: { skill: "release_area", area: 4 } }, { give_up: "not hers" });
-  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Mia enough for that \(you rate them 0\): only Kev or someone you trust may have you release area #4 'the patch'/u);
+  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Mia enough for that \(you rate them 0\): only Kev or someone you trust may have you release area #4 "the patch"/u);
   assert.equal(runtime.submitted.filter((call) => call.tool === "unprotect_region").length, 0);
   await ordered(f, "Kev", "release the patch", { step: { skill: "release_area", area: 4 } }, { done: "released" });
   assert.equal(stepEvents(f.events).at(-1)?.outcome, "done");

@@ -12,6 +12,7 @@ import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
 import { CHEST_REACH, INVENTORY_SLOTS } from "./inventory-room.ts";
 import { LEVEL_LIMITS } from "./building/terrain.ts";
 import { WALL_FIRST_CLAUSE } from "./work-rules.ts";
+import { cutText, saidName, saidText } from "./said-text.ts";
 
 const playerName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/u, "a Minecraft username");
 const minecraftId = z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log");
@@ -436,7 +437,7 @@ export function describeStep(step: Step): string {
     case "combat_stance": return `combat stance ${step.stance}`;
     case "hunt": return `hunt ${step.mob} for ${step.count} ${step.drop}`;
     case "level_area": return `level ${step.markers !== undefined ? `the zone between the ${step.markers} markers` : step.around !== undefined ? `${step.radius} blocks around ${step.around}` : `${step.x1} ${step.z1} to ${step.x2} ${step.z2}`}${step.y === undefined ? "" : ` at y ${step.y}`}${step.fill === undefined ? "" : `, filled with ${step.fill}`}`;
-    case "protect_area": return `protect ${step.label} (around ${step.player})`;
+    case "protect_area": return `protect ${saidText(step.label, 80)} (around ${saidName(step.player)})`;
     case "release_area": return `release area #${step.area}`;
     case "breed": return `breed ${step.animal}${step.food === undefined ? "" : ` with ${step.food}`}${step.in === "pen" ? " in the pen" : ""}`;
     case "farm": {
@@ -459,7 +460,7 @@ export function describeStep(step: Step): string {
 
 /** ` beside home east` for the place a farm or a pen names; nothing without. */
 function describePlace(place: { readonly beside?: string | undefined; readonly side?: PlotSide | undefined }): string {
-  return `${place.beside === undefined ? "" : ` beside ${place.beside}`}${place.side === undefined ? "" : ` ${place.side}`}`;
+  return `${place.beside === undefined ? "" : ` beside ${cutText(place.beside, 96)}`}${place.side === undefined ? "" : ` ${place.side}`}`;
 }
 
 /** The stops a fight step sets, as the field names with their numbers; the fight's own ends when it sets none. */

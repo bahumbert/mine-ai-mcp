@@ -650,7 +650,7 @@ test("land with no room around it for a farm is refused and protects nothing (li
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
   runtime.areas.push({ regionId: 4, owner: "Xena", label: "Xena's field", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 } });
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime));
-  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there; in the way beside your land: protected area #4 'Xena's field' (owned by Xena)" });
+  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there; in the way beside your land: protected area #4 \"Xena's field\" (owned by Xena)" });
   assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
   assert.deepEqual(calls(runtime), []);
 });
@@ -983,7 +983,7 @@ test("a farm site over a protected area and a claim never offers ignore_claims, 
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
   // Main's assertion in the joined wording: level 6 places a farm beside the land, so no place is left, and both blockers are still named.
-  assert.match(detail, /^no room for a farm touching your land: .*; in the way beside your land: protected area #4 'steve's field' \(owned by Steve\) and a place claimed by a sign \("Tom", sign at 0 65 0\)$/u);
+  assert.match(detail, /^no room for a farm touching your land: .*; in the way beside your land: protected area #4 "steve's field" \(owned by Steve\) and a place claimed by a sign \("Tom", sign at 0 65 0\)$/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
 });

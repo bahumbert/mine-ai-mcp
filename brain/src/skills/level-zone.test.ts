@@ -104,7 +104,7 @@ test("a level zone over a protected area and a claim names both and never offers
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { claims: [tomsClaim] }));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /overlaps protected area #5 'Steve's garden' \(owned by Steve\) and .*claimed by a sign \("Tom", sign at 4 65 4\): choose another zone clear of them/u);
+  assert.match(detail, /overlaps protected area #5 "Steve's garden" \(owned by Steve\) and .*claimed by a sign \("Tom", sign at 4 65 4\): choose another zone clear of them/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted.map((call) => call.tool), []);
 });
@@ -353,7 +353,7 @@ test("level_area never levels over a protected area, her own houses included", a
   // What each area is, so the model does not just release them (live 2026-10-02).
   assert.deepEqual(result, {
     status: "failed",
-    detail: "6x6 (x 0..5, z 0..5) at y 64 overlaps protected areas #4 'small medieval house' (yours: leveling would dig it up), #5 'Steve's garden' (owned by Steve): choose another zone clear of them",
+    detail: "6x6 (x 0..5, z 0..5) at y 64 overlaps protected areas #4 \"small medieval house\" (yours: leveling would dig it up), #5 \"Steve's garden\" (owned by Steve): choose another zone clear of them",
   });
   assert.deepEqual(builds(runtime), []);
 });
@@ -378,8 +378,8 @@ test("levelling the yard of her home plot is done: an own plot is no protection 
 const tomsFarmPlot: ProtectedArea = { regionId: 3, label: "Tom's farm", owner: "Tom", plot: { kind: "farm", centre: { x: 26, y: 64, z: 26 } }, min: { x: 20, y: 50, z: 20 }, max: { x: 30, y: 80, z: 30 } };
 
 for (const [name, zone, area] of [
-  ["her house's own box inside her plot: the house is named, the plot is not", { x1: 3, z1: 3, x2: 5, z2: 5 }, "#2 'house' (yours: leveling would dig it up)"],
-  ["another owner's plot", { x1: 22, z1: 22, x2: 24, z2: 24 }, "#3 'Tom's farm' (owned by Tom)"],
+  ["her house's own box inside her plot: the house is named, the plot is not", { x1: 3, z1: 3, x2: 5, z2: 5 }, "#2 \"house\" (yours: leveling would dig it up)"],
+  ["another owner's plot", { x1: 22, z1: 22, x2: 24, z2: 24 }, "#3 \"Tom's farm\" (owned by Tom)"],
 ] as const) test(`levelling is refused over ${name}`, async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };

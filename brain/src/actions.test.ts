@@ -58,6 +58,11 @@ test("every place the room line writes passes the step schema as beside: the lon
   }
 });
 
+test("protect_area's step line quotes the label and names the player bare; a farm's beside prints on one line (plan 2026-12-27-fix-steering-text Task 2b)", () => {
+  assert.equal(describeStep({ skill: "protect_area", player: "Tom", label: "Tom's house" }), 'protect "Tom\'s house" (around Tom)');
+  assert.equal(describeStep({ skill: "farm", beside: "a\nb" }), "farm the crop it has beside a b");
+});
+
 test("a beside name is 1 to 96 characters (plan 2026-12-24-r64-houses-and-pens Task 6)", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(97) }).success, false);

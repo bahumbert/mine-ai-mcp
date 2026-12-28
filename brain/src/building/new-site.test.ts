@@ -83,7 +83,7 @@ test("a wall's site in a protected area is refused naming its start, and the nea
   const runtime = botAtOrigin([]);
   runtime.areas = [{ ...box, regionId: 7, label: "Mira's garden", owner: "Mira" }];
   const detail = failure(await runStep({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" }, contextFor(runtime, { self: "Ayla" })));
-  assert.match(detail, /^the site of a stone wall \(start at x=10 y=64 z=3\) overlaps protected area #7 'Mira's garden'/u);
+  assert.match(detail, /^the site of a stone wall \(start at x=10 y=64 z=3\) overlaps protected area #7 "Mira's garden"/u);
   assert.match(detail, /the nearest site clear of them has its start /u);
   assert.doesNotMatch(detail, /door/u, "a wall has no door in its refusal");
 });
@@ -180,7 +180,7 @@ test("ignore_claims keeps the site clear of protected areas still, and an area's
   const runtime = botAtOrigin();
   runtime.areas = [{ ...box, regionId: 7, label: "Mira's garden", owner: "Mira" }];
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", ignore_claims: true }, contextFor(runtime, { style: "medieval", self: "Ayla", claims: [claimOver(box)] })));
-  assert.match(detail, /overlaps protected area #7 'Mira's garden' \(owned by Mira\); the nearest site clear of them/u);
+  assert.match(detail, /overlaps protected area #7 "Mira's garden" \(owned by Mira\); the nearest site clear of them/u);
   assert.doesNotMatch(detail, /claimed by a sign/u, "the claim is not weighed under ignore_claims");
   assert.doesNotMatch(detail, /ignore_claims/u, "ignore_claims cannot clear a protected area");
 });
@@ -202,7 +202,7 @@ test("a claim with no label or regionId beside a protected area does not throw: 
   runtime.areas = [area];
   const claim = claimOver({ min: { ...box.min, x: box.max.x - 1 }, max: box.max }, "O'Neil \"the\" Builder");
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla", claims: [claim] })));
-  assert.match(detail, /protected area #4 'Mira's garden' \(owned by Mira\)/u);
+  assert.match(detail, /protected area #4 "Mira's garden" \(owned by Mira\)/u);
   assert.ok(detail.includes(`a place claimed by a sign (${JSON.stringify(claim.owner)}, sign at`), detail);
   assert.doesNotMatch(detail, /ignore_claims/u, "the area would still refuse the site");
 });

@@ -5,6 +5,7 @@ import { SITE_SEARCH } from "../building/house-site.ts";
 import { describeOverlaps as describeAreas, LEVELING_LABEL, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
+import { saidName, saidText } from "../said-text.ts";
 
 export { LEVELING_LABEL, overlapsOf, SITE_SEARCH };
 export { overlapsBox as boxesOverlap } from "../protected-areas.ts";
@@ -14,9 +15,9 @@ export function isLevelingMargin(area: { readonly label: string }): boolean {
   return area.label.startsWith(LEVELING_LABEL);
 }
 
-/** "#2 'farm' (yours)", "#1 'home' (owned by Tom)": an area named by its id, its label and whose it is (`self` is the bot's name). */
+/** `#2 "farm" (yours)`, `#1 "home" (owned by Tom)`: an area named by its id, its label and whose it is (`self` is the bot's name). */
 export function areaNamed(area: ProtectedArea, self: string | undefined): string {
-  return `#${area.regionId} '${area.label}' (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${area.owner}`})`;
+  return `#${area.regionId} ${saidText(area.label, 80)} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${saidName(area.owner)}`})`;
 }
 
 /** {@link describeAreas}, with the bot's own rows told as yours whatever the case of the owner's name. */

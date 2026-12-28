@@ -438,12 +438,12 @@ const OVERLAP_NAMED_CASES = [
   {
     name: "another player's plot",
     land: { home: { x: 15, y: 64, z: 2 }, owner: "Tom" },
-    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #1 'home' (owned by Tom); the nearest site clear of them has its door 7 blocks west, at x=-6 y=64 z=2: build there with those coordinates, or ask whoever asked you",
+    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #1 \"home\" (owned by Tom); the nearest site clear of them has its door 7 blocks west, at x=-6 y=64 z=2: build there with those coordinates, or ask whoever asked you",
   },
   {
     name: "the bot's own farm",
     land: { home: { x: -30, y: 64, z: 0 }, farms: [{ x: 14, y: 63, z: 2 }], owner: "Ayla" },
-    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #2 'farm' (yours); the nearest site clear of them has its door 4 blocks south-west, at x=-3 y=64 z=2: build there with those coordinates, or ask whoever asked you",
+    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #2 \"farm\" (yours); the nearest site clear of them has its door 4 blocks south-west, at x=-3 y=64 z=2: build there with those coordinates, or ask whoever asked you",
   },
 ];
 
@@ -989,7 +989,7 @@ test("a new house over a protected area is refused before anything is protected,
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /^the site of a small medieval house \(door at x=-?\d+ y=64 z=-?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door \d+ blocks [a-z-]+ of this one's door, at x=(-?\d+) y=64 z=(-?\d+): build there with those coordinates/u);
+  assert.match(detail, /^the site of a small medieval house \(door at x=-?\d+ y=64 z=-?\d+\) overlaps protected area #12 "small medieval house" \(yours: leveling would dig it up\); the nearest site clear of them has its door \d+ blocks [a-z-]+ of this one's door, at x=(-?\d+) y=64 z=(-?\d+): build there with those coordinates/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
   assert.deepEqual(runtime.areas, [old]);
 
@@ -1539,7 +1539,7 @@ async function askOverArea(areas: ProtectedArea[], places: KnownPlace[], step: E
   return failedDetail(result);
 }
 
-const siteOf = (door: { x: number; y: number; z: number }) => `the site of a small medieval house (door at x=${door.x} y=${door.y} z=${door.z}) overlaps protected area #12 'small medieval house'`;
+const siteOf = (door: { x: number; y: number; z: number }) => `the site of a small medieval house (door at x=${door.x} y=${door.y} z=${door.z}) overlaps protected area #12 "small medieval house"`;
 
 test("a new house over the area of her own finished house says it is her house, with no site to build at", async () => {
   const style = await ownHouseAndArea();
@@ -1565,7 +1565,7 @@ test("two areas of hers over the site, each holding a house of hers, are both na
   // The second area starts one block past the first door and holds the temporary house's door, two blocks from it.
   const second = { ...style.area, regionId: 13, label: "second house", min: { ...style.area.min, x: door.x + 1 } };
   const other = { ...temporary.place, house: { ...temporary.place.house!, door: { ...door, x: door.x + 2 } } };
-  const named = `the site of a small medieval house (door at x=${door.x} y=${door.y} z=${door.z}) overlaps protected areas #12 'small medieval house' (yours: the house you built there), #13 'second house' (yours: the house you built there)`;
+  const named = `the site of a small medieval house (door at x=${door.x} y=${door.y} z=${door.z}) overlaps protected areas #12 "small medieval house" (yours: the house you built there), #13 "second house" (yours: the house you built there)`;
   assert.equal(await askOverArea([style.area, second], [style.place, other], undefined, { ownHouse: () => other }), `${named}; improve_house swaps its temporary parts`);
   assert.equal(await askOverArea([style.area, second], [style.place, other], undefined, { ownHouse: () => null }), named);
 });
@@ -1573,7 +1573,7 @@ test("two areas of hers over the site, each holding a house of hers, are both na
 test("her house's plot and box over the site are named once, with both numbers", async () => {
   const { place, area } = await ownHouseAndArea();
   const { x, y, z } = place.house!.door;
-  assert.equal(await askOverArea([area, { ...area, regionId: 13 }], [place]), `the site of a small medieval house (door at x=${x} y=${y} z=${z}) overlaps protected areas #12, #13 'small medieval house' (yours: the house you built there)`);
+  assert.equal(await askOverArea([area, { ...area, regionId: 13 }], [place]), `the site of a small medieval house (door at x=${x} y=${y} z=${z}) overlaps protected areas #12, #13 "small medieval house" (yours: the house you built there)`);
 });
 
 test("the door counts as held on the edge of her area's box and not one block outside", async () => {
@@ -1605,7 +1605,7 @@ test("the answer on her own house is today's text for every other overlap", asyn
   assert.ok(today(await askOverArea([{ ...area, owner: "Tom" }], [place]), "owned by Tom"));
   // Her house's area and another one over the same site.
   const both = await askOverArea([area, { ...area, regionId: 13, label: "Tom's garden", owner: "Tom" }], [place]);
-  assert.ok(both.includes("#12 'small medieval house' (yours: leveling would dig it up); protected area #13 'Tom's garden' (owned by Tom)") && both.includes("; the nearest site clear of them"), both);
+  assert.ok(both.includes("#12 \"small medieval house\" (yours: leveling would dig it up); protected area #13 \"Tom's garden\" (owned by Tom)") && both.includes("; the nearest site clear of them"), both);
   // A house asked by a player is not her house to keep.
   assert.ok(today(await askOverArea([area], [place], { skill: "build", structure: "house", size: "small" }, { requester: "steve" }), "yours: leveling would dig it up"));
 });
@@ -1631,7 +1631,7 @@ test("a site 30 blocks from her house, inside her wide area, gets the clear site
   const door = place.house!.door;
   const wide = { ...area, min: { ...area.min, x: door.x - 40, z: door.z - 40 }, max: { ...area.max, x: door.x + 40, z: door.z + 40 } };
   const far = await askOverArea([wide], [place], { skill: "build", structure: "house", size: "small", own: true, x: door.x + 30, y: door.y, z: door.z });
-  assert.match(far, /^the site of a small medieval house \(door at x=30 y=64 z=-?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door /u, far);
+  assert.match(far, /^the site of a small medieval house \(door at x=30 y=64 z=-?\d+\) overlaps protected area #12 "small medieval house" \(yours: leveling would dig it up\); the nearest site clear of them has its door /u, far);
   assert.doesNotMatch(far, /the house you built there/u);
 });
 
