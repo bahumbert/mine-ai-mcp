@@ -107,8 +107,6 @@ export interface ChestLoan {
   putEnds: number;
   /** The {@link grantRevision} of the grant last written to the asker's runtime; absent before the first write. */
   written?: number;
-  /** The {@link grantRevision} at which a use left every row of the grant at 0: the next settle ends the loan. */
-  spentAt?: number;
 }
 
 /** How often the grant of `loan` has had to be written again: a trade's deposit ended, or the lender moved what it allows. */
@@ -384,6 +382,18 @@ export class ChestBoard {
     if (!booked) return;
     const owner = loan.ask.owner.toLowerCase();
     this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
+  }
+
+  /**
+   * After a use of `loan` that moved `moved` (not yet counted, {@link took}), its grant rows allow `remaining` of each item:
+   * the loan lends no more than what was taken, moved and is still allowed. An item with no row stands. No new write
+   * follows, the grant holds that already.
+   */
+  lowerToGrant(loan: ChestLoan, remaining: ReadonlyMap<string, number>, moved: readonly ItemCount[]): void {
+    loan.items = loan.items.map(({ item, count }) => {
+      const allowed = remaining.get(item);
+      return { item, count: allowed === undefined ? count : Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(moved, item) + allowed) };
+    }).filter(({ count }) => count > 0);
   }
 
   /**

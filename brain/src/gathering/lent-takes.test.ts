@@ -124,6 +124,57 @@ test("a use that leaves its grant spent pays my open request at the next look, b
   }
 });
 
+/** The counts of each grant written since `from`. */
+const written = (runtime: FakeRuntime, from: number) => runtime.chestAccesses.slice(from).flatMap((access) => (access.operation === "grant" ? [access.items.map(({ count }) => count)] : []));
+/** A withdraw of 3 bread whose click was not answered: nothing is known to have moved. */
+const IN_DOUBT = useContainerOutcomes.batchIncomplete([{ status: "failed", item: "bread", requested: 3, transferred: 0, error: "the server did not answer the click" }]);
+
+test("a lent chest found emptier after a use that left the grant spent: no grant is written again", async () => {
+  const { runtime, chests, loan, context, shows, open } = await borrowed({ places: [place(100, 8)] });
+  const from = runtime.chestAccesses.length;
+  runtime.chestGrantRows = rows(0);
+  shows(1);
+
+  await recordLoanUse(context, loan, CHEST, [], IN_DOUBT);
+  await chests.settle();
+
+  assert.deepEqual([written(runtime, from), open()], [[], 0]);
+});
+
+test("a use whose runtime kept part of the grant spent writes again no more than the grant still allows", async () => {
+  const { runtime, board, chests, loan, context, open } = await borrowed();
+  // Her new word: two in all, written at the next settle.
+  board.allow("Ayla", "Tester", [{ item: "bread", count: 2 }]);
+  runtime.chestGrantRows = rows(2);
+  await chests.settle();
+  const from = runtime.chestAccesses.length;
+  runtime.chestGrantRows = rows(0);
+
+  await recordLoanUse(context, loan, CHEST, [{ item: "bread", count: 1 }], IN_DOUBT);
+  await chests.settle();
+
+  assert.deepEqual([written(runtime, from), open()], [[], 0]);
+});
+
+test("a use that kept one of the bread spent takes it off the loan, with nothing to write", async () => {
+  const { runtime, chests, loan, use } = await borrowed();
+  const from = runtime.chestAccesses.length;
+
+  await use(2);
+  await chests.settle();
+
+  assert.deepEqual([written(runtime, from), leftToTake(loan)], [[], [{ item: "bread", count: 2 }]]);
+});
+
+test("a use while a trade holds the put grant of its owner reads that trade's rows: the leave is not lowered by them", async () => {
+  const { board, loan, use } = await borrowed({ op: "put" });
+  board.holdPut("Ayla", "Tester");
+
+  await use(0);
+
+  assert.deepEqual(leftToTake(loan), THREE_BREAD);
+});
+
 test("a leave its lender moved while the spent rows were read is written again, not ended", async () => {
   const { runtime, board, chests, loan, use, open } = await borrowed();
   const query = runtime.queryBotData.bind(runtime);
