@@ -1,5 +1,5 @@
 // What a poster's bag shows of the needs it posted (collaboration S2b, spec D5): which needs and items it still waits
-// for, and which of its new gains belong to them. The needs themselves are the village board's (`board.ts`).
+// for, and which of its new gains belong to them. The needs themselves are the village board's (`need-board.ts`).
 import type { ItemCount } from "../runtime-client.ts";
 import { countOf, lyingAtFeet, mostReceived, storedOf, type Need } from "./need.ts";
 

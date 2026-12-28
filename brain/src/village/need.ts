@@ -1,6 +1,6 @@
 // A need on the village board (collaboration S2b, spec D4): a member asks the village for items of an activity it
 // dislikes, a member that likes it takes the need, and the need ends by its bounds. This module holds the record and its
-// pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
+// pure rules (the clocks, the progress, the coverage); `need-board.ts` keeps the needs and tells the members.
 import { sameOwner } from "../../../src/world/plots.ts";
 import type { Activity } from "../activities.ts";
 import { sameDimension } from "../bot-data-sql.ts";
@@ -49,7 +49,7 @@ export interface Need extends NeedDraft {
   readonly received: readonly ItemCount[];
   readonly holding: boolean;
   readonly heldSince: number | null;
-  /** When the errand last stepped; a holding need's bound counts from it ({@link clockEnd}). */
+  /** When the taker's errand last stepped (the poster's receipt is no step of it); a holding need's bound counts from it ({@link clockEnd}). */
   readonly steppedAt?: number;
   /** The item a hand-over of the taker's errand is giving right now (`errand.ts`); absent between gives. */
   readonly handing?: string;
@@ -74,8 +74,9 @@ export interface Need extends NeedDraft {
 /** A helper not listed this long has left: well past a reconnect, or a rejoin after a kick (tens of seconds). */
 const HELPER_AWAY_MS = 2 * 60_000;
 
-/** A helper that holds the goods is waited for this long after its last errand step: past a night in a shelter (20 min at
- *  10 tps) and an ordinary order of a player, so that a need cannot live for ever (spec D4). */
+/** A helper that holds the goods is waited for this long after its own last errand step, whatever the poster receives:
+ *  past a night in a shelter (20 min at 10 tps) and an ordinary order of a player, so that a need cannot live for ever
+ *  (spec D4). */
 export const HELD_IDLE_MS = 30 * 60_000;
 
 /**
@@ -109,7 +110,7 @@ const DESPAWN_MS = 5 * 60_000;
 const DESPAWN_BACKSTOP_MS = 4 * DESPAWN_MS;
 
 /** What the board reads of one of a need's two bots to tell the world's age: its age and where it stands. */
-interface AgeReader {
+export interface AgeReader {
   worldAge?(): number | undefined;
   position?(): { readonly dimension?: string } | null;
 }
@@ -170,7 +171,7 @@ export function reachStep(need: Need, carried: number, holding: boolean, now: nu
     const resumed = next.progressAt + now - Math.max(next.heldSince, next.progressAt);
     next = { ...next, progressAt: resumed, heldSince: null };
   }
-  return { ...next, holding, steppedAt: now };
+  return { ...next, holding };
 }
 
 /** The count of `item` in a list of counts, 0 when it is not there. */
@@ -198,9 +199,9 @@ export function cameSoFar(need: Need): ItemCount[] {
   return need.items.map(({ item }) => ({ item, count: givenOf(need, item) })).filter(({ count }) => count > 0);
 }
 
-/** What of the need neither side has reported given. */
+/** What of the need neither side has reported given, nor may lie in the poster's chest from a deposit nobody counted. */
 export function stillOwed(need: Need): ItemCount[] {
-  return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) - countOf(need.unsure?.items ?? [], item) })).filter(({ count }) => count > 0);
 }
 
 /**
@@ -230,12 +231,19 @@ export function withUnsure(need: Need, at: Position, item: string, count: number
   return { ...need, unsure: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
 }
 
-/** What came (and how much of it is in the poster's chest) and what is still missing, to follow the items asked for; empty while nothing came. */
+/**
+ * What came (and how much of it is in the poster's chest) with what is still missing, then what a deposit nobody counted
+ * may have put in that chest, to follow the items asked for; empty with nothing of either.
+ */
 export function progressText(need: Need): string {
   const came = cameSoFar(need);
-  const { chest } = need;
+  const { chest, unsure } = need;
   const stored = chest === undefined ? "" : ` (${describeItemList(chest.items)} of it put in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z})`;
-  return came.length === 0 ? "" : `${describeItemList(came)} came${stored}, ${describeItemList(stillOwed(need))} still missing`;
+  const owed = stillOwed(need);
+  const missing = owed.length === 0 ? "" : `, ${describeItemList(owed)} still missing`;
+  const counted = came.length === 0 ? [] : [`${describeItemList(came)} came${stored}${missing}`];
+  const uncounted = unsure === undefined ? [] : [`${JSON.stringify(need.taker)} may have put ${describeItemList(unsure.items)} in your chest at ${unsure.at.x} ${unsure.at.y} ${unsure.at.z}: the deposit was not counted`];
+  return [...counted, ...uncounted].join("; ");
 }
 
 /** Why the taker's help scores, as its score event records it. */

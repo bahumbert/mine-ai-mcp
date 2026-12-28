@@ -16,8 +16,8 @@ import type { ChestLoan } from "../relations/chest-board.ts";
 import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { answersCarried } from "../skills/get-items-carried.ts";
-import { helpers, quoted, type HelpHost } from "./help.ts";
-import { lyingAtFeet, progressText, stillToGive, type Need } from "./need.ts";
+import { askHelpForm, helpers, quoted, type HelpHost } from "./help.ts";
+import { lyingAtFeet, maybeStored, progressText, type Need } from "./need.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
 /** What the offer reads of the bot's step runner. `help` is absent without a village. */
@@ -170,20 +170,19 @@ export function offerText({ activity, feeling, helpers: to, wanted }: Offer): st
   const asked = wanted.slice(0, ASKED_ITEMS);
   const items = asked.map(({ item, count }) => ({ item, count: Math.min(count, ASKED_COUNT) }));
   const capped = asked.filter(({ count }) => count > ASKED_COUNT).map(({ item, count }) => `${ASKED_COUNT} of the ${count} ${asked.length > 1 ? `${item} ` : ""}you need`);
-  const form = JSON.stringify({ skill: "ask_help", items, say: "<your words>" });
-  return `not started: ${activity} is work you ${feeling === "hates" ? "hate" : "dislike"}, and ${quoted(to.map(({ name }) => name))} of your village ${verb} it. To ask them, send ${form}${capped.length === 0 ? "" : ` (${capped.join(", ")})`}. To do it yourself, send your step again.`;
+  return `not started: ${activity} is work you ${feeling === "hates" ? "hate" : "dislike"}, and ${quoted(to.map(({ name }) => name))} of your village ${verb} it. To ask them, send ${askHelpForm(items)}${capped.length === 0 ? "" : ` (${capped.join(", ")})`}. To do it yourself, send your step again.`;
 }
 
 /**
- * What the one who said yes is at: fetching, or done with what it left on the ground for the asker to walk over. The
- * spot's dimension is named only when it is not the asker's `here`.
+ * What the one who said yes is at: fetching, or done with what it left on the ground for the asker to walk over; empty
+ * when a deposit nobody counted leaves it nothing to fetch (`progressText` names that deposit). The spot's dimension is
+ * named only when it is not the asker's `here`.
  */
 function takerDoes(need: Need, taker: string, here: string): string {
   const lying = lyingAtFeet(need);
   const at = need.atFeetAt;
   const name = JSON.stringify(taker);
-  const { unsure } = need;
-  if (lying.length === 0 && unsure !== undefined && stillToGive(need).length === 0) return `${name} may have put ${describeItemList(unsure.items)} in your chest at ${unsure.at.x} ${unsure.at.y} ${unsure.at.z}: the deposit was not counted`;
+  if (lying.length === 0 && maybeStored(need)) return "";
   if (lying.length === 0 || at === undefined) return `${name} said yes and is fetching it`;
   const place = `${at.x} ${at.y} ${at.z}`;
   const left = `${name} left ${describeItemList(lying)} for you on the ground at ${place}`;
@@ -196,6 +195,6 @@ export function openNeedText(need: Need, now: number, here: string): string {
   const minutes = Math.floor((now - (need.postedAt ?? now)) / MINUTE_MS);
   const asked = need.taker === null ? need.to : [need.taker];
   const answer = need.taker === null ? "no answer yet" : takerDoes(need, need.taker, here);
-  const came = progressText(need);
-  return `not started: you asked ${quoted(asked)} for ${describeItemList(need.items)} ${minutes} min ago; ${came === "" ? "" : `${came}; `}${answer}. Do something else, or stop asking with {"skill":"ask_help","cancel":true}.`;
+  const state = [progressText(need), answer].filter((part) => part !== "").join("; ");
+  return `not started: you asked ${quoted(asked)} for ${describeItemList(need.items)} ${minutes} min ago; ${state}. Do something else, or stop asking with {"skill":"ask_help","cancel":true}.`;
 }
