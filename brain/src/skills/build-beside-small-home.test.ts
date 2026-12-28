@@ -141,6 +141,16 @@ async function halfBuiltNormal(): Promise<{ readonly runtime: FakeRuntime; reado
   return { runtime, context, old: structuredClone(context.building!.unfinished!) };
 }
 
+test("release_area of the old home kept behind the house of the move promises no step that goes on with it", async () => {
+  const { runtime, context, old } = await halfBuiltNormal();
+  context.building!.unfinished = { ...old, site: { ...old.site, door: { ...old.site.door, x: 40 } }, previous: old };
+  const plot = runtime.areas.find((area) => area.plot?.kind === "home")!;
+  const release = async (moving: boolean) => failed(await runStep({ skill: "release_area", area: plot.regionId }, { ...fresh(context), ...(moving && { villageMove: toBruno(true) }) }));
+  const holds = `area #${plot.regionId} holds your unfinished small medieval house (door at x=0 y=64 z=2), kept behind the small medieval house you began after it: its home plot stays with it; finish that one or {"skill":"abandon_house"} gives it up, then`;
+  assert.equal(await release(true), `${holds} {"skill":"abandon_house"} gives this one up`);
+  assert.equal(await release(false), `${holds} go on with this one`);
+});
+
 // The move's ready step names no template: the persona's small classic house, which is the half-built one's own.
 test("with a normal house half built on the old land, the move's build starts beside the partner and keeps its record; with the partner away, or x y z at its door, it is resumed", async () => {
   const ready = { skill: "build", structure: "house", own: true, beside: "Bruno's home", side: "east" } as const;

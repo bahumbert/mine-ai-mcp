@@ -147,6 +147,12 @@ export function plotName(plot: LandPlot, land: readonly LandPlot[]): string {
   return held.member === undefined ? kindName(held, land) : `${ownerWords(held.member)} ${kindName(held, land)}`;
 }
 
+/** A plot as a sentence names it: the bot's own with "your" ("your pen 2"), a member's by its owner ({@link plotName}). */
+export function plotWords(plot: LandPlot, land: readonly LandPlot[]): string {
+  const held = land.find((other) => other.regionId === plot.regionId) ?? plot;
+  return held.member === undefined ? `your ${plotName(plot, land)}` : plotName(plot, land);
+}
+
 /** The centres a plot of half-width `half` has on the four faces of `plot`, one block beyond both halves (corners included). The stored plot's half is its own box's (a small home's is 4). */
 function faceCentres(plot: Plot, half: number): { readonly x: number; readonly z: number }[] {
   const reach = plotHalfOf(plot) + half + 1;
@@ -260,19 +266,18 @@ export function lineOrder(work: readonly PlaceWork[]): PlaceWork[] {
  * places of `work` in {@link lineOrder}, a spot named once (by its first place), at most ROOM_PLACES; null when none.
  */
 export function roomLine(kind: PlotKind, land: readonly LandPlot[], work: readonly PlaceWork[]): string | null {
-  const whose = (plot: LandPlot) => (land.find((other) => other.regionId === plot.regionId)?.member === undefined ? `your ${plotName(plot, land)}` : plotName(plot, land));
-  return placesLine(`room for a ${kind}`, work, whose, (place) => {
+  return placesLine(`room for a ${kind}`, work, (plot) => plotWords(plot, land), (place) => {
     if ("unread" in place) return " (unread)";
     return place.work === 0 ? " (flat)" : ` (${place.work} blocks to level)`;
   });
 }
 
 /**
- * "<lead>: south of <plot>, ...": the places of `work` in {@link lineOrder}, each named by `plotWords` and followed by its
+ * "<lead>: south of <plot>, ...": the places of `work` in {@link lineOrder}, each named by `words` and followed by its
  * `note`, a spot named once (by its first place), at most ROOM_PLACES; null when none.
  */
-export function placesLine(lead: string, work: readonly PlaceWork[], plotWords: (plot: Plot) => string, note: (place: PlaceWork) => string): string | null {
-  const parts = linePlaces(work).map((place) => `${place.side} of ${plotWords(place.beside)}${note(place)}`);
+export function placesLine(lead: string, work: readonly PlaceWork[], words: (plot: Plot) => string, note: (place: PlaceWork) => string): string | null {
+  const parts = linePlaces(work).map((place) => `${place.side} of ${words(place.beside)}${note(place)}`);
   return parts.length === 0 ? null : `${lead}: ${parts.join(", ")}`;
 }
 
@@ -380,7 +385,7 @@ function spotsOf(
     const ids = sideAlonePlots(work, wish.side);
     const plots = land.filter((plot) => ids.has(plot.regionId)).sort(byRegionId);
     if (plots.length > 1) {
-      const names = plots.map((plot) => (plot.member === undefined ? `your ${plotName(plot, land)}` : plotName(plot, land)));
+      const names = plots.map((plot) => plotWords(plot, land));
       return withLine(`${names.join(" and ")} ${plots.length === 2 ? "both have" : "each have"} a place on the ${wish.side} side: name one as "beside" with "side": "${wish.side}"`);
     }
     if (plots.length === 1) return { spots: order(wanted.filter((place) => place.beside.regionId === plots[0]!.regionId), true) };

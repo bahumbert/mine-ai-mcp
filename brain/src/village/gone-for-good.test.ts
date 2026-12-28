@@ -31,7 +31,8 @@ test("a host whose agreed mover is removed stops waiting once the mover is gone 
   await after(world, ayla, 2);
   assert.equal(ayla.note().pending, null);
   assert.equal(journaled(ayla).at(-1), "cancelled");
-  assert.match(ayla.told.at(-1) ?? "", /Dirk has been out of the game/u);
+  assert.equal(ayla.events.at(-1)?.detail, "Dirk is gone for good", "the journal and the Moves list say why");
+  assert.match(ayla.told.at(-1) ?? "", /^Dirk has been out of the game for a long time: you no longer wait for it, and the move you agreed is off; choose other work\.$/u);
   assert.equal(ayla.controller.factsFor("Finn").pending, false, "it may host or propose again");
 });
 
@@ -79,6 +80,24 @@ test("a stop of all bots ends nothing, and a team started one bot at a time keep
   assert.equal(host.note().pending?.partner, "Dirk", "its absence is counted from now");
 });
 
+test("a status that comes back after all bots were removed notes no partner away, so the next run starts no absence", async () => {
+  const { world, ayla, dirk } = friends();
+  await agreed(world, ayla, dirk);
+  const inFlight = ayla.snapshot();
+  world.remove("Dirk");
+  world.remove("Ayla");
+  await ayla.controller.atStatus(inFlight);
+  assert.equal(ayla.note().away, undefined);
+  assert.equal(ayla.note().pending?.partner, "Dirk");
+  // The next action: added back, both in the game, the move goes on.
+  const back = villager(world, "Ayla", { door: AYLA_DOOR });
+  back.controller.load(recalled(ayla).village);
+  world.removed.clear();
+  await after(world, back, 0);
+  assert.equal(back.note().pending?.partner, "Dirk");
+  assert.equal(back.note().away, undefined);
+});
+
 test("an absence noted before a restart is kept, and ends the move only after this run has looked a while", async () => {
   const { world, ayla, dirk } = friends();
   await agreed(world, ayla, dirk);
@@ -111,6 +130,7 @@ for (const gone of ["mover", "host"] as const) {
       back.controller.load(recalled(left).village);
       await after(on, back, 0);
       assert.equal(back.note().pending, null);
+      assert.equal(back.told.at(-1), `${stayed.name} stopped waiting for you while you were away: the move you agreed is off; choose other work.`);
     };
     world.removed.delete(left.name);
     await comesBack(world);
@@ -163,13 +183,16 @@ test("a warehouse left unfinished by a builder gone for good is dropped with its
   await after(world, ayla, BOUND - 1);
   assert.equal(ayla.controller.warehouse.known()?.builder, "Theo");
   assert.equal(ayla.controller.warehouse.offered(), false);
-  await after(world, ayla, 2);
+  world.time += 2;
+  world.wall += 2;
+  await Promise.all([ayla.controller.atStatus(ayla.snapshot()), ayla.controller.atStatus(ayla.snapshot())]); // both find the builder gone
   await after(world, ayla, 0); // the builder's last card is still on the board
   assert.equal(ayla.controller.warehouse.known(), null);
   assert.deepEqual(ayla.villageRows().filter((row) => row.plot?.kind === "warehouse"), []);
   assert.deepEqual(ayla.runtime.areas.filter((row) => row.plot?.kind === "warehouse"), [], "released in the store too");
   assert.deepEqual(ayla.memory.villageWarehouseEnded, { ended: WAREHOUSE, builder: "Theo" });
   assert.equal(ayla.controller.warehouse.offered(), true);
+  assert.deepEqual(ayla.built, [{ kind: "village", event: "warehouse_dropped", detail: "Theo's, unfinished, at x=21 y=64 z=17" }]);
 });
 
 /** `relayed`: the builder told Ayla it was not ready; only another member passes the ready word on. */

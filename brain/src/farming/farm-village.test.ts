@@ -15,7 +15,7 @@ import type { HomeRecord, WorkInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
-import { freeHouseRoom, warehouseRoom } from "../village/build-as.ts";
+import { freeHouseRoom, warehouseRoom } from "../village/village-site.ts";
 import { homeAt } from "../village/village-fixtures.test.ts";
 import { whenFull } from "./farm-growth.ts";
 import { keptFarmsText } from "./farm-take-up.ts";

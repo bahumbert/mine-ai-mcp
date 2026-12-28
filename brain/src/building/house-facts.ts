@@ -3,6 +3,7 @@ import type { KnownPlace } from "../mind.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Position } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
+import { isReplacedWarehouse } from "../village/replaced-warehouse.ts";
 import { billOfMaterials, shortfall, type BlockRole, type MaterialCount, type Variants, type WorldCell } from "./blueprint.ts";
 import { houseBox } from "./house-site.ts";
 import { defaultSwapRoles, offeredSwapRoles } from "./house-swap.ts";
@@ -36,14 +37,26 @@ export function unfinishedName(house: Pick<UnfinishedHouse, "kind" | "owner">, s
   return `your unfinished ${house.kind}${forOther ? ` for ${house.owner}` : ""}`;
 }
 
+/** What is told of an unfinished warehouse that another member's replaced, in place of a step that builds it. */
+export const GIVES_UP_REPLACED = `{"skill":"abandon_house"} gives it up`;
+
+/** What the bot knows of itself and its village, as its own places are told from. */
+interface Teller {
+  readonly username: string;
+  readonly villagePlaces: Parameters<typeof isReplacedWarehouse>[2];
+  readonly areas: Parameters<typeof isReplacedWarehouse>[3];
+}
+
 /**
  * The unfinished build among the places the models read: where it stands and, unless `untold` (a pending move hides an
- * old home), the step that goes on with it.
+ * old home), the step that goes on with it, or that gives up a replaced warehouse.
  */
-export function unfinishedPlace(house: UnfinishedHouse, self: string, untold: boolean): KnownPlace {
+export function unfinishedPlace(house: UnfinishedHouse, bot: Teller, untold: boolean): KnownPlace {
   const { x, y, z } = house.site.door;
   const at = `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}`;
-  return { name: unfinishedName(house, self), detail: untold ? at : `${at}; ${resumeStep(house)} walks there and goes on with it` };
+  const replaced = isReplacedWarehouse(house, bot.username, bot.villagePlaces, bot.areas);
+  const step = replaced ? GIVES_UP_REPLACED : `${resumeStep(house)} walks there and goes on with it`;
+  return { name: unfinishedName(house, bot.username), detail: untold ? at : `${at}; ${step}` };
 }
 
 /**

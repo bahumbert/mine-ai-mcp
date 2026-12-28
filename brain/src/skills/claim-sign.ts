@@ -7,7 +7,7 @@ import type { BuildAs } from "../building/templates.ts";
 import type { SignLinesInput } from "../mind.ts";
 import { BodyDown, parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { warehouseWords } from "../village/build-as.ts";
+import { warehouseWords } from "../village/warehouse-build.ts";
 import { moveOfHouse } from "../village/move-house.ts";
 import { houseScaffoldReserveFrom, walkKeeping } from "../walks.ts";
 import { RESUME_RANGE } from "./build-house.ts";

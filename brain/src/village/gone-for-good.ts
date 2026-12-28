@@ -1,7 +1,7 @@
 // When a bot this one waits on (a move's partner, an unfinished warehouse's builder) is gone for good, and what ends
 // then: in no list of the bots playing for longer than the relation setting `goneForGoodMinutes` (wall time, kept in the
 // village note, so a restart does not start it over), and looked for by this run long enough that a team started one bot
-// at a time is in. A stop of all bots runs no look, so it ends nothing.
+// at a time is in. A bot that left the board looks for nobody, so a stop of all bots ends nothing.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { VillageDeps } from "./controller.ts";
@@ -32,6 +32,8 @@ export class GoneForGood {
 
   /** Ends the pending move whose partner is gone for good or gave this bot up, and drops the warehouse left unfinished. */
   atStatus(): void {
+    // Removed while this status was in flight: the others left the lists with it, and none of them is missing.
+    if (!this.bot.deps.board.isLocal(this.bot.deps.self)) return;
     const unfinished = this.unfinishedWarehouse();
     const partner = this.bot.note().pending?.partner;
     const gone = this.look([partner, unfinished?.builder].flatMap((name) => name ?? []));
@@ -69,11 +71,11 @@ export class GoneForGood {
     const { board, self, memory } = this.bot.deps;
     if (gone) {
       this.bot.save({ ...this.bot.note(), gaveUp: [...new Set([...(this.bot.note().gaveUp ?? []), partner])] });
-      memory.rememberOwnOutcome(`${partner} has been out of the game for a long time: you no longer wait for it, and the move you agreed is off.`);
+      memory.rememberOwnOutcome(`${partner} has been out of the game for a long time: you no longer wait for it, and the move you agreed is off; choose other work.`);
       this.bot.endPending(`${partner} is gone for good`);
       board.endMove(self, partner);
     } else if (board.gaveUp(partner, self)) {
-      memory.rememberOwnOutcome(`${partner} stopped waiting for you while you were away: the move you agreed is off.`);
+      memory.rememberOwnOutcome(`${partner} stopped waiting for you while you were away: the move you agreed is off; choose other work.`);
       this.bot.endPending(`${partner} stopped waiting for me`);
     }
   }

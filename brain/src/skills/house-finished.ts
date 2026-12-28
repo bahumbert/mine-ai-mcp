@@ -9,7 +9,7 @@ import { remadeClause } from "../building/tool-loss.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
-import { warehouseWords } from "../village/build-as.ts";
+import { warehouseWords } from "../village/warehouse-build.ts";
 import { moveHome } from "../village/move.ts";
 import { noChestWords, readNoChest } from "../village/warehouse.ts";
 import { BUILD_COMPLETE, noteUnfinished } from "./build-house.ts";

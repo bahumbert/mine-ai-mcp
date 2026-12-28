@@ -9,7 +9,7 @@ import { carriedOf } from "../relations/items.ts";
 import { swapMeant } from "../relations/order-refusal.ts";
 import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
-import { freeHouseRoom, warehouseRoom } from "../village/build-as.ts";
+import { freeHouseRoom, warehouseRoom } from "../village/village-site.ts";
 import { freeSignLine } from "../village/free-signs.ts";
 import { readClaimFacts } from "../village/claim-facts.ts";
 import { villageMoveLines } from "../village/move-lines.ts";
