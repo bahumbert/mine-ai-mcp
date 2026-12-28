@@ -2,8 +2,7 @@
 // that keep a member's house. A house is its owner's home plot flagged `village` (the store's "another member's, on the
 // shared land"); when the rule refuses that plot because another row is in its way, the claim's box is kept instead.
 // Nothing here releases a row of a house that still stands: only the row of the same door, when its claim changes.
-import { boxClearOf, contactBox, insideColumns, isBoxOf, meetsPlot, plotBox, plotGap, plotsTouch, sameOwner, standsBeside, type PlotBox } from "../../../src/world/plots.ts";
-import { isLevelingMargin } from "../../../src/world/leveling-margin.ts";
+import { boxClearOf, contactBox, insideColumns, isBoxOf, isLevelingMargin, meetsPlot, plotBox, plotGap, plotsTouch, sameOwner, standsBeside, type PlotBox } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { byRegionId, homeLand, ownPlots, plotOf, sameCentre, sameDimension, type Plot } from "../land/plots.ts";

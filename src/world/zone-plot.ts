@@ -1,7 +1,6 @@
 /** What the zone pass works on: a plot, a chain of them, the boxes already taken, and the tests of one plot or box. */
 import { cellKey } from "../utils/index.js";
-import { isLevelingMargin } from "./leveling-margin.js";
-import { isGroundPlot, plotBox, plotGap, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
+import { isGroundPlot, isLevelingMargin, plotBox, plotGap, standsBeside, type PlotBox, type PlotKind } from "./plots.js";
 import type { BlockCorner, ProtectedRegion } from "./protected-regions.js";
 
 /** How far from the feet a plot may be for the farms and pens beside it to be read, in blocks (spec D2). */

@@ -1,8 +1,7 @@
 // Protected areas as the skills read them: which ones a box overlaps, whose they are, and what they are called to the
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
 import { areaWords } from "../../src/world/protected-regions.ts";
-import { isLevelingMargin, LEVELING_LABEL } from "../../src/world/leveling-margin.ts";
-import { sameOwner } from "../../src/world/plots.ts";
+import { isLevelingMargin, LEVELING_LABEL, sameOwner } from "../../src/world/plots.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import { FREE_PLOT_LABEL, sameCentre } from "./land/plots.ts";

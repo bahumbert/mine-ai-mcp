@@ -1,9 +1,8 @@
 /**
  * The plot rule (ADR-035): the plot sizes, the box of a plot, the gaps and shared sides between plots, and the store's
- * decision for a new plot. Pure, imports only pure modules: the store and the brain's fake both run `decidePlot`, so a
+ * decision for a new plot. Pure, imports only types: the store and the brain's fake both run `decidePlot`, so a
  * refusal cannot differ between them.
  */
-import { isLevelingMargin } from "./leveling-margin.js";
 
 /** Every plot kind: the one list the protect_region input, the answers' schemas and the store's row enum are made from. The SQL CHECK in `bot-data.sql` repeats it by hand: keep the two in step (a migration widens the CHECK). */
 export const PLOT_KINDS = ["home", "farm", "pen", "warehouse"] as const;
@@ -205,6 +204,20 @@ export function insideColumns(
   outer: { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } },
 ): boolean {
   return box.min.x >= outer.min.x && box.min.z >= outer.min.z && box.max.x <= outer.max.x && box.max.z <= outer.max.z;
+}
+
+/**
+ * The label of the region a leveling job sets aside while it works, left behind if the job is killed. The label is the
+ * one fact of the row that tells it.
+ */
+export const LEVELING_LABEL = "leveling ";
+
+/**
+ * Whether a row is a leveling job's margin: its bot's own row and no ground, so no house, land or light counts it (whose
+ * it is, the caller knows). A row read with no label is none.
+ */
+export function isLevelingMargin(row: { readonly label?: string | undefined }): boolean {
+  return row.label?.startsWith(LEVELING_LABEL) === true;
 }
 
 /** Whether a row is a loose box of `name`: a row of that owner with no plot (a built box, a plain one). */

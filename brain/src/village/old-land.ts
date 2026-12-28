@@ -1,8 +1,7 @@
 // The old land of a bot that moved (collaboration S2b, spec D8): the own plots joined to the replaced home's door, outside
 // the land it works now, and the boxes it built on them. `move_things` carries what their chests hold to the new home.
 import { holds } from "../../../src/world/chest-owner.ts";
-import { isLevelingMargin } from "../../../src/world/leveling-margin.ts";
-import { insideColumns, plotBox, plotGap, plotsTouch, sameOwner, type PlotKind } from "../../../src/world/plots.ts";
+import { insideColumns, isLevelingMargin, plotBox, plotGap, plotsTouch, sameOwner, type PlotKind } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { type Plot, plotOf, sameCentre, sameDimension } from "../land/plots.ts";

@@ -5,8 +5,7 @@
  */
 import type { Bot } from "mineflayer";
 import { readSignClaims } from "./claim-provider.js";
-import { isLevelingMargin } from "./leveling-margin.js";
-import { plotBox, sameOwner, type PlotKind } from "./plots.js";
+import { isLevelingMargin, plotBox, sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 import type { Box, PlotBoxes } from "./chest-owner.js";
 import { SIGN_LINE_MAX } from "../actions/place-sign/contract.js";
