@@ -1,31 +1,29 @@
 // One bot's side of the needs (collaboration S2b, spec D4-D7): what it reads to ask for help, why its needs ended and
 // whether it still asks a member (its board peer's part; the notes it keeps are in `kept-notes.ts`), and the taker's
-// errand: what its steps report of the need, its hand-over to the poster (no trade payment), what it is told when it
-// cannot reach them or still owes some, and how it ends. Also how an own building objective ends once its village move is
-// made (`moveOver`), beside the errand's own end.
+// errand: what its steps report of the need, its hand-over to the poster (`errand-hand-over.ts`; no trade payment), and
+// how it ends. Also how an own building objective ends once its village move is made (`moveOver`), beside the errand's
+// own end.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { describeItemList, type Step } from "../actions.ts";
 import type { Activity } from "../activities.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
-import { sameDimension } from "../bot-data-sql.ts";
 import type { Work } from "../agent/work.ts";
-import { bareDimension } from "../land/plots.ts";
 import type { Objective, WorkInput } from "../mind.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { carriedOf } from "../relations/items.ts";
 import { band } from "../relations/score.ts";
 import type { Band } from "../relations/types.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
-import { BESIDE_RANGE } from "../skills/give-item.ts";
-import type { SkillResult } from "../skills.ts";
+import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
 import type { VillageController } from "./controller.ts";
+import { countHandOver, handOver, told } from "./errand-hand-over.ts";
 import { coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
-import { cameSoFar, givenOf, helpedText, partGiven, stillOwed, type Need, type NeedEnd } from "./need.ts";
+import { cameSoFar, givenOf, helpedText, lyingAtFeet, partGiven, stillToGive, type Need, type NeedEnd } from "./need.ts";
 
 const MINUTE_MS = 60_000;
 
@@ -112,7 +110,6 @@ export interface ErrandHost {
   readonly relations: Pick<AgentRelations, "gaveOutside"> | null;
 }
 
-type GiveStep = Extract<Step, { skill: "give_item" }>;
 type Finish = (outcome: "done" | "failed", detail: string) => void;
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -133,22 +130,22 @@ export function isHandOver(objective: Objective, step: Step): boolean {
  * runs, or with all that is owed in the bag, the need is held (its quiet clock waits). A step of no errand, or of a need
  * that is over, just runs.
  */
-export async function errandStep(host: ErrandHost, work: Work, step: Step, run: () => Promise<SkillResult>): Promise<SkillResult> {
+export async function errandStep(host: ErrandHost, work: Work, step: Step, context: SkillContext, run: () => Promise<SkillResult>): Promise<SkillResult> {
   const { needErrand: errand } = work.objective;
   const { help } = host;
   const need = errand === undefined ? null : help?.board.needOf(errand.needId) ?? null;
   if (help === undefined || need === null || need.taker === null) return run();
-  const hand = step.skill === "give_item" && isHandOver(work.objective, step) ? step : null;
-  await report(host, help, need.id, hand?.item);
+  const deal = step.skill === "give_item" && isHandOver(work.objective, step) ? { context, help, need, give: step } : null;
+  await report(host, help, need.id, deal?.give.item);
   let result: SkillResult;
   let after: BotSnapshot | null = null;
   try {
-    result = await run();
-    if (hand !== null) countHandOver(host, help, need, hand, result);
+    result = deal === null ? await run() : await handOver(deal, run);
+    if (deal !== null) countHandOver(host.relations, deal, result);
   } finally {
     after = await report(host, help, need.id);
   }
-  return hand === null ? result : told(help, need, result, after);
+  return deal === null ? result : told(deal, result, after);
 }
 
 /** Tells the board the taker's step: what of the need is carried or given, whether it is held, and the item a give hands over. An unreadable bag is not held. */
@@ -160,41 +157,6 @@ async function report(host: ErrandHost, help: HelpHost, id: string, handing?: st
   const held = handing !== undefined || (snapshot !== null && need.items.every(({ item, count: wanted }) => givenOf(need, item) + carriedOf(snapshot.inventory, item) >= wanted));
   help.board.progressNeed(id, count, held, handing);
   return snapshot;
-}
-
-/**
- * What the poster took of a hand-over counts for the need, up to what was owed when it began; more than that is a give like
- * any other. `before` is the need as the step found it: the poster may report the same items while the give runs.
- */
-function countHandOver(host: ErrandHost, help: HelpHost, before: Need, give: GiveStep, result: SkillResult): void {
-  if (result.status !== "done" || result.taken === undefined) return;
-  const had = givenOf(before, give.item);
-  const owed = Math.max(0, (before.items.find(({ item }) => item === give.item)?.count ?? 0) - had);
-  const counted = Math.min(result.taken, owed);
-  if (counted > 0) help.board.givenNeed(before.id, "taker", give.item, had + counted);
-  if (result.taken > counted) host.relations?.gaveOutside(give.player, give.item, result.taken - counted);
-}
-
-/** The hand-over's result, with where the poster is when it did not reach them, or what is still owed after a part. */
-function told(help: HelpHost, need: Need, result: SkillResult, after: BotSnapshot | null): SkillResult {
-  if (result.status === "failed" && result.reason !== "recipient_busy") {
-    const where = after === null ? null : whereIs(help, need.poster, after, result.reason === "recipient_unreachable");
-    return where === null ? result : { ...result, detail: `${result.detail}; ${where}` };
-  }
-  const open = help.board.needOf(need.id);
-  if (result.status !== "done" || (result.taken ?? 0) === 0 || open === null) return result;
-  return { ...result, detail: `${result.detail}; you still owe ${quoted([open.poster])} ${describeItemList(stillOwed(open))}: give_item them too.` };
-}
-
-/** Where the poster's own peer says it stands, when that is elsewhere than beside the taker; null when it does not say. */
-function whereIs(help: HelpHost, poster: string, me: BotSnapshot, unreachable: boolean): string | null {
-  const at = help.board.positionOf(poster);
-  if (at === null) return null;
-  const name = quoted([poster]);
-  if (at.dimension !== undefined && !sameDimension(at.dimension, me.dimension)) return `${name} is in ${bareDimension(at.dimension)}, not in your dimension: go there, then give_item again.`;
-  const far = Math.hypot(at.x - me.position.x, at.y - me.position.y, at.z - me.position.z) > BESIDE_RANGE;
-  if (!far && !unreachable) return null;
-  return `${name} is at ${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}: go_to it, then give_item again.`;
 }
 
 /** How an errand's objective ends once its need is over, by why it ended. */
@@ -242,12 +204,12 @@ function openErrand(help: HelpHost | undefined, objective: Objective): Need | nu
 }
 
 /**
- * An errand that ends, or is stopped, with its need still open has failed it: the need ends and the poster is told. Any
- * other end is returned as it is.
+ * An errand that ends, or is stopped, with its need still open has failed it: the need ends and the poster is told. With
+ * something of it left at the poster's feet the need stays, for the poster to pick up. Any other end is returned as it is.
  */
 export function errandClose(help: HelpHost | undefined, objective: Objective, outcome: "done" | "failed", detail: string): { outcome: "done" | "failed"; detail: string } {
   const need = openErrand(help, objective);
-  if (need === null) return { outcome, detail };
+  if (need === null || lyingAtFeet(need).length > 0) return { outcome, detail };
   help?.board.endNeed(need.id, "failed");
   return { outcome: "failed", detail };
 }
@@ -255,6 +217,7 @@ export function errandClose(help: HelpHost | undefined, objective: Objective, ou
 /** What a "done" of the errand's work is answered with, once, while some is still owed (`llm-mind.ts` `finishDone`). */
 export function errandInput(help: HelpHost | undefined, objective: Objective): Pick<WorkInput, "errandOwes"> {
   const need = openErrand(help, objective);
-  if (need === null) return {};
-  return { errandOwes: `you still owe ${quoted([need.poster])} ${describeItemList(stillOwed(need))}: give_item them, or say "done" again to give this up.` };
+  const owed = need === null ? [] : stillToGive(need);
+  if (need === null || owed.length === 0) return {};
+  return { errandOwes: `you still owe ${quoted([need.poster])} ${describeItemList(owed)}: give_item them, or say "done" again to give this up.` };
 }

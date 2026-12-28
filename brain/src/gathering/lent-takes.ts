@@ -28,8 +28,7 @@ export async function recordLoanUse(context: SkillContext, loan: ChestLoan, ches
   if (board === undefined || self === undefined || moved.length === 0) return;
   const position = { x: chest.x, y: chest.y, z: chest.z };
   const guessed = error !== null && UNSEEN_CODES.test(error);
-  const sql = loan.ask.player === true ? null : seenChestSql(self, position, loan.ask.dimension);
-  const [seen] = sql === null || guessed ? [] : await runtime.queryBotData(sql).then((rows) => rows.map((row) => seenChest(row)), () => []);
+  const seen = loan.ask.player === true || guessed ? null : await seenByMe(runtime, self, position, loan.ask.dimension);
   const at = seen?.observedAt ?? new Date().toISOString();
   board.took(loan, moved, { position, at });
   // A kind that did not move is in the runtime's transfers with a count of 0: it is nothing left or taken.
@@ -37,5 +36,13 @@ export async function recordLoanUse(context: SkillContext, loan: ChestLoan, ches
   const kept = put ? (guessed ? [] : (counted ?? []).filter(({ count }) => count > 0)) : loan.ask.back === true ? moved : [];
   if (put) board.left.put(loan.ask, chest, kept, at);
   if (kept.length > 0) context.journal?.({ kind: "chest_left", owner: loan.ask.owner, items: kept, back: !put });
-  if (seen !== undefined && seen !== null) board.report(loan.ask.owner, { by: self, position, ...seen });
+  if (seen !== null) board.report(loan.ask.owner, { by: self, position, ...seen });
+}
+
+/** The chest at `at` as `self`'s own data last saw it, for a report to its owner; null with no readable row. */
+export async function seenByMe(runtime: Pick<SkillContext["runtime"], "queryBotData">, self: string, at: Position, dimension: string): Promise<ReturnType<typeof seenChest>> {
+  const sql = seenChestSql(self, at, dimension);
+  if (sql === null) return null;
+  const [seen] = await runtime.queryBotData(sql).then((rows) => rows.map((row) => seenChest(row)), () => []);
+  return seen ?? null;
 }

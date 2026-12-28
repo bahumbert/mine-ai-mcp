@@ -6,10 +6,11 @@
 // The village's votes are its `votes` member (`vote-board.ts`): this board gives them its bots' peers and lapses them.
 import type { Activity } from "../activities.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { Place } from "../relations/partner-chest.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { askedNobody, clockLapsed, countOf, covered, endedUndone, givenTotal, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { askedNobody, clockLapsed, countOf, covered, endedUndone, givenOf, givenTotal, raiseCount, reachStep, stillToGive, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -62,6 +63,8 @@ export interface VillagePeer {
   greet?(newcomer: string): void;
   /** Whether this peer still asks `name` for work (spec collab-s2b-needs D3): a taken need of its ends once it does not. */
   stillPartner?(name: string): boolean;
+  /** One of this bot's own chests with room near a giver at `from`, wherever this bot itself is; null when it has none. */
+  chestFor?(from: Place): Promise<Position | null>;
   /** `storer` told this bot what it put in the warehouse (collaboration S3 D9). */
   storedBy?(storer: string, items: readonly ItemCount[]): void;
   /** A care of `carer`'s reached this bot's bag: told once a care (S3 D9). */
@@ -142,6 +145,11 @@ export class VillageBoard {
   /** Whether the bot is on this board (in this process, joined). */
   isLocal(name: string): boolean {
     return this.peers.has(key(name));
+  }
+
+  /** The board's monotonic clock, which its bounds run on. */
+  time(): number {
+    return this.now();
   }
 
   /** The facts a bot tells about a move with `partner`, or null when it is not on the board or tells none. */
@@ -408,6 +416,30 @@ export class VillageBoard {
     else this.needs.set(id, { ...need, to });
   }
 
+  /**
+   * The taker left `count` of `item` at the poster's feet (`at`): given once picked up, which the poster's receipt reports.
+   * The quiet clock starts again: until it ends, the items may still lie there.
+   */
+  leftNeed(id: string, item: string, count: number, at: Position): void {
+    const now = this.now();
+    this.lapse(now);
+    const need = this.needs.get(id);
+    if (need === undefined || need.taker === null) return;
+    const dueAtFeet = raiseCount(need, need.dueAtFeet ?? [], item, givenOf(need, item) + count);
+    this.needs.set(id, { ...need, dueAtFeet, atFeetAt: at, startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
+  }
+
+  /** The taker put items of the need in the poster's chest at `at`, which the poster is told of when the need ends. */
+  storedNeed(id: string, at: Position): void {
+    const need = this.needs.get(id);
+    if (need !== undefined) this.needs.set(id, { ...need, chestAt: at });
+  }
+
+  /** The chest of its own `owner` names for a giver at `from`, or null (not on the board, or no chest with room there). */
+  async chestOf(owner: string, from: Place): Promise<Position | null> {
+    return await this.peers.get(key(owner))?.chestFor?.(from) ?? null;
+  }
+
   /** The taker's step: `carried` is how many of the needed items it carries or has given, `holding` whether it holds them now, `handing` the item it hands over now. */
   progressNeed(id: string, carried: number, holding: boolean, handing?: string): void {
     const now = this.now();
@@ -465,12 +497,12 @@ export class VillageBoard {
   /** Whether a member posts an open need: its care is not offered meanwhile (`memberNeedsFor`, care.ts). */
   postedBy(name: string): boolean { this.lapse(); return [...this.needs.values()].some((need) => same(need.poster, name)); }
 
-  /** How many open needs a member holds as taker. */
+  /** How many open needs a member holds as taker; one it has nothing left to hand over for is not held. */
   heldBy(name: string): number {
     this.lapse();
     let held = 0;
     for (const need of this.needs.values()) {
-      if (need.taker !== null && same(need.taker, name)) held += 1;
+      if (need.taker !== null && same(need.taker, name) && stillToGive(need).length > 0) held += 1;
     }
     return held;
   }

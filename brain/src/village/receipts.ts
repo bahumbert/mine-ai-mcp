@@ -1,7 +1,7 @@
 // What a poster's bag shows of the needs it posted (collaboration S2b, spec D5): which needs and items it still waits
 // for, and which of its new gains belong to them. The needs themselves are the village board's (`board.ts`).
 import type { ItemCount } from "../runtime-client.ts";
-import { countOf, type Need } from "./need.ts";
+import { countOf, lyingAtFeet, mostReceived, type Need } from "./need.ts";
 
 /** What a poster's bag may still show for its needs: the needs, and their items. */
 export interface AwaitedReceipts {
@@ -53,8 +53,9 @@ export class ReceiptBook {
   /**
    * What of `gains`, new in the poster's bag, belongs to its needs, reported to each and returned (spec D5: no trade pays
    * with it). Only the needs of `watched` count, those awaited at the poster's previous look (what came before is no
-   * delivery), and only those whose taker is in `near` (lower case): with the taker away, the poster got it some other way.
-   * While a trade has the taker owe the item too (`owed`), a need takes only what its errand hands over right then or reported.
+   * delivery), and only those whose taker is in `near` (lower case): with the taker away, the poster got it some other way,
+   * except what the taker left at the poster's feet (`dueAtFeet`). While a trade has the taker owe the item too (`owed`), a
+   * need takes only what its errand hands over right then, reported or left.
    */
   receive(poster: string, gains: readonly ItemCount[], watched: ReadonlySet<string>, near: ReadonlySet<string>, owed?: (taker: string, item: string) => boolean): ItemCount[] {
     const left = new Map<string, number>();
@@ -67,14 +68,14 @@ export class ReceiptBook {
       taken.set(item, (taken.get(item) ?? 0) + got);
       return got;
     };
-    for (const { id, items } of [...this.needs.values()].filter((need) => need.taker !== null && near.has(need.taker.toLowerCase()) && same(need.poster, poster) && watched.has(need.id))) {
+    const takerNear = (need: Need): boolean => near.has(need.taker!.toLowerCase());
+    for (const { id, items } of [...this.needs.values()].filter((need) => need.taker !== null && same(need.poster, poster) && watched.has(need.id) && (takerNear(need) || lyingAtFeet(need).length > 0))) {
       for (const { item, count } of items) {
         // Read again: the report before this one may have ended the need.
         const need = this.needs.get(id);
         if (need === undefined) break;
         const had = countOf(need.received, item);
-        const most = need.handing !== item && owed?.(need.taker!, item) === true ? countOf(need.taken, item) : count;
-        const got = take(item, most - had);
+        const got = take(item, mostReceived(need, item, takerNear(need) ? count : 0, owed) - had);
         if (got > 0) this.given(id, item, had + got);
       }
     }

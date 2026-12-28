@@ -242,7 +242,7 @@ export class StepRunner {
     if (notice !== null) return { status: "done", detail: notice, told: true };
     // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
     const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-    const { result, care } = await careStep(this.host, work, step, snapshot, () => errandStep(this.host, work, step, () => this.runWithHint(work, step, context, held)));
+    const { result, care } = await careStep(this.host, work, step, snapshot, () => errandStep(this.host, work, step, context, () => this.runWithHint(work, step, context, held)));
     this.cares.set(result, care);
     return result;
   }

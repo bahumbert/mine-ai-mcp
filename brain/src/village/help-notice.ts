@@ -15,7 +15,7 @@ import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { answersCarried } from "../skills/get-items-carried.ts";
 import { helpers, quoted, type HelpHost } from "./help.ts";
-import { progressText, type Need } from "./need.ts";
+import { lyingAtFeet, progressText, type Need } from "./need.ts";
 import { workOf, type WorkLeaf } from "./work-of.ts";
 
 /** What the offer reads of the bot's step runner. `help` is absent without a village. */
@@ -172,11 +172,21 @@ export function offerText({ activity, feeling, helpers: to, wanted }: Offer): st
   return `not started: ${activity} is work you ${feeling === "hates" ? "hate" : "dislike"}, and ${quoted(to.map(({ name }) => name))} of your village ${verb} it. To ask them, send ${form}${capped.length === 0 ? "" : ` (${capped.join(", ")})`}. To do it yourself, send your step again.`;
 }
 
+/** What the one who said yes is at: fetching, or done with what it left on the ground for the asker to walk over. */
+function takerDoes(need: Need, taker: string): string {
+  const lying = lyingAtFeet(need);
+  const at = need.atFeetAt;
+  const name = JSON.stringify(taker);
+  if (lying.length === 0 || at === undefined) return `${name} said yes and is fetching it`;
+  const place = `${at.x} ${at.y} ${at.z}`;
+  return `${name} left ${describeItemList(lying)} for you on the ground at ${place}: go_to ${place} picks up what still lies there`;
+}
+
 /** The answer while a need is open: who was asked or said yes, what, how long ago, and how to stop asking. */
 export function openNeedText(need: Need, now: number): string {
   const minutes = Math.floor((now - (need.postedAt ?? now)) / MINUTE_MS);
   const asked = need.taker === null ? need.to : [need.taker];
-  const answer = need.taker === null ? "no answer yet" : `${JSON.stringify(need.taker)} said yes and is fetching it`;
+  const answer = need.taker === null ? "no answer yet" : takerDoes(need, need.taker);
   const came = progressText(need);
   return `not started: you asked ${quoted(asked)} for ${describeItemList(need.items)} ${minutes} min ago; ${came === "" ? "" : `${came}; `}${answer}. Do something else, or stop asking with {"skill":"ask_help","cancel":true}.`;
 }
