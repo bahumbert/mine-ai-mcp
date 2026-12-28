@@ -1,6 +1,7 @@
 // A need on the village board (collaboration S2b, spec D4): a member asks the village for items of an activity it
 // dislikes, a member that likes it takes the need, and the need ends by its bounds. This module holds the record and its
 // pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
+import { sameOwner } from "../../../src/world/plots.ts";
 import type { Activity } from "../activities.ts";
 import { describeItemList } from "../actions.ts";
 import type { Spot } from "../give-result.ts";
@@ -51,11 +52,12 @@ export interface Need extends NeedDraft {
   readonly handing?: string;
   /**
    * Set when a toss of the taker was left lying at the poster's feet: per item, how much is given once that is picked up.
-   * `atFeetAt` is where it lies, `atFeetSince` when the last toss was left there.
+   * `atFeetAt` is where it lies, `atFeetSince` when the last toss was left there, `atFeetAge` the world age then.
    */
   readonly dueAtFeet?: readonly ItemCount[];
   readonly atFeetAt?: Spot;
   readonly atFeetSince?: number;
+  readonly atFeetAge?: number | undefined;
   /** The poster's own chest the taker put items in, when the poster was not there to take them, and what it put there. */
   readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };
   /** What a deposit nobody counted may have put there: not given, and not asked of the taker again ({@link stillToGive}). */
@@ -82,14 +84,32 @@ export function helperLeft(need: Need, now: number): boolean {
   return need.helperAwaySince !== undefined && now - need.helperAwaySince > HELPER_AWAY_MS && lyingAtFeet(need).length === 0;
 }
 
-/** A dropped item lives 6000 ticks, 5 minutes at 20 tps. */
+/** A dropped item lives this many server ticks: 5 minutes at 20 tps, 10 at 10. */
+const DESPAWN_TICKS = 6_000;
+/** With no world age read (an older runtime): the 5 minutes of 20 tps. */
 const DESPAWN_MS = 5 * 60_000;
+/** The backstop of a world age that no status moves on: the 6000 ticks at 5 tps. */
+const DESPAWN_BACKSTOP_MS = 4 * DESPAWN_MS;
 
-/** The need without its claim on what lies at the poster's feet, once that is gone at `now`; else the need itself. */
-export function despawned(need: Need, now: number): Need {
-  if (need.atFeetSince === undefined || now - need.atFeetSince <= DESPAWN_MS) return need;
-  const { dueAtFeet: _due, atFeetAt: _at, atFeetSince: _since, ...rest } = need;
+/** The newest of the world ages the need's two bots read, undefined when neither read one. */
+export function latestAge(...ages: readonly (number | undefined)[]): number | undefined {
+  const read = ages.filter((age) => age !== undefined);
+  return read.length === 0 ? undefined : Math.max(...read);
+}
+
+/** The need without its claim on what lies at the poster's feet, once that is gone (`worldAge`: now's); else the need itself. */
+export function despawned(need: Need, now: number, worldAge: number | undefined): Need {
+  if (need.atFeetSince === undefined) return need;
+  const lain = now - need.atFeetSince;
+  const gone = need.atFeetAge === undefined || worldAge === undefined ? lain > DESPAWN_MS : worldAge - need.atFeetAge >= DESPAWN_TICKS || lain > DESPAWN_BACKSTOP_MS;
+  if (!gone) return need;
+  const { dueAtFeet: _due, atFeetAt: _at, atFeetSince: _since, atFeetAge: _age, ...rest } = need;
   return rest;
+}
+
+/** How many open needs `name` holds as taker; one it has nothing left to hand over for is not held. */
+export function heldCount(needs: Iterable<Need>, name: string): number {
+  return [...needs].filter((need) => need.taker !== null && sameOwner(need.taker, name) && !need.givenUp && stillToGive(need).length > 0).length;
 }
 
 /** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no

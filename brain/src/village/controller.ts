@@ -100,6 +100,7 @@ export class VillageController implements VillagePeer {
   /** The players the last status listed (lower case), and where the bot stood then. */
   private online = new Set<string>();
   private lastPosition: Position | null = null;
+  private lastWorldAge: number | undefined;
   private dimension = FIRST_DIMENSION;
   /** The own farms and pens last told to the members. */
   private toldPlots = "";
@@ -245,6 +246,10 @@ export class VillageController implements VillagePeer {
 
   sees(name: string): boolean {
     return this.online.has(name.toLowerCase());
+  }
+
+  worldAge(): number | undefined {
+    return this.lastWorldAge;
   }
 
   movesTo(host: string): boolean {
@@ -443,6 +448,7 @@ export class VillageController implements VillagePeer {
   saw(snapshot: BotSnapshot): void {
     this.online = new Set(snapshot.players.map((player) => player.username.toLowerCase()));
     this.lastPosition = snapshot.position;
+    this.lastWorldAge = snapshot.clock?.worldAge;
     this.dimension = snapshot.dimension;
   }
 

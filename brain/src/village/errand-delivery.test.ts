@@ -57,6 +57,30 @@ test("the asker's blocked step is told where the goods lie, and the need ends wh
   assert.equal(e.need(), null);
 });
 
+/** Theo's 4 logs left at Ayla's feet with the world at age 1000; `world.age` is what Ayla's status says now. */
+async function leftAtAge(world: { age: number }) {
+  const e = errandOf(4, 4, { peer: { worldAge: () => world.age } });
+  e.runtime.snapshot = { ...e.runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5, worldAge: 1_000 } };
+  e.toss(4, 0);
+  await e.send(give(4));
+  errandClose(e.help, e.work.objective, "done", "gave them");
+  return e;
+}
+
+for (const tps of [20, 10]) {
+  test(`what lies at the feet goes after its 6000 ticks of the world, at ${tps} ticks a second`, async () => {
+    const world = { age: 1_000 };
+    const e = await leftAtAge(world);
+    const seconds = 6_000 / tps;
+    await e.clock.advance((seconds - 10) * 1_000);
+    world.age += (seconds - 10) * tps;
+    assert.notEqual(e.need(), null);
+    await e.clock.advance(10_000);
+    world.age += 10 * tps;
+    assert.equal(e.need(), null);
+  });
+}
+
 test("goods despawned while the errand runs are owed again", async () => {
   const e = errandOf(4, 4);
   e.toss(4, 0);

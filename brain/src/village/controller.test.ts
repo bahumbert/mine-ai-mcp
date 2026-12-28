@@ -377,6 +377,13 @@ test("position gives the bot's last status position with its dimension, and null
   assert.deepEqual(ayla.controller.position(), { x: 5, y: 70, z: -2, dimension: "minecraft:the_nether" });
 });
 
+test("world age gives what the bot's last status read, for the board's clocks of the game", () => {
+  const ayla = villager(new World(["Ayla"]), "Ayla", { door: AYLA_DOOR });
+  assert.equal(ayla.controller.worldAge(), undefined);
+  ayla.controller.saw({ ...ayla.snapshot(), clock: { phase: "day", minutesUntilChange: 5, worldAge: 4_321 } });
+  assert.equal(ayla.controller.worldAge(), 4_321);
+});
+
 test("the help host of an agent reads the members, bands and told tastes as they are now, with its bounds; none without a board or relations", () => {
   const world = new World(["Ayla", "Dirk"]);
   const persona = testPersona();

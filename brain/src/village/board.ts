@@ -11,7 +11,7 @@ import type { Spot } from "../give-result.ts";
 import type { ItemCount, Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { CareBook } from "./care.ts";
-import { afterCount, askedNobody, clockLapsed, despawned, endedUndone, givenTotal, helperLeft, notedHelper, putInChest, raiseCount, reachStep, reportGiven, stillToGive, withUnsure, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
+import { afterCount, askedNobody, clockLapsed, despawned, endedUndone, givenTotal, heldCount, helperLeft, latestAge, notedHelper, putInChest, raiseCount, reachStep, reportGiven, withUnsure, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { ReceiptBook, type AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -52,6 +52,8 @@ export interface VillagePeer {
   voteOpened?(vote: Vote): Promise<void>;
   /** Whether its latest status lists `name` as in the game. */
   sees?(name: string): boolean;
+  /** The world age its latest status gave, when it gave one. */
+  worldAge?(): number | undefined;
   /** Whether it still holds its agreement to move beside `host`. */
   movesTo?(host: string): boolean;
   /** One answer to a vote this bot asked. */
@@ -320,7 +322,7 @@ export class VillageBoard {
       this.notify([offer.proposer, offer.partner], offer, "lapsed");
     }
     for (let need of [...this.needs.values()]) {
-      const left = despawned(need, now);
+      const left = despawned(need, now, latestAge(this.peers.get(key(need.poster))?.worldAge?.(), this.peers.get(key(need.taker ?? ""))?.worldAge?.()));
       if (left !== need) {
         this.needs.set(need.id, left);
         if (left.givenUp) { this.endNeed(need.id, "lapsed", now); continue; }
@@ -428,17 +430,18 @@ export class VillageBoard {
 
   /**
    * Items of the taker lie at the poster's feet: `due` of `item` are given once they are picked up, which the poster's
-   * receipt reports. `toss`: what was just left and where; absent when only the count of what is due changed. `asked`:
-   * the need as the toss began; its journal line is written even when it ended meanwhile, the items lie there all the same.
+   * receipt reports. `toss`: what was just left, where and at what world age; absent when only the count of what is due
+   * changed. `asked`: the need as the toss began; its journal line is written even when it ended meanwhile, the items lie
+   * there all the same.
    */
-  leftNeed(asked: Need, item: string, due: number, toss?: { readonly count: number; readonly at: Spot }): void {
+  leftNeed(asked: Need, item: string, due: number, toss?: { readonly count: number; readonly at: Spot; readonly age?: number | undefined }): void {
     const now = this.now();
     this.lapse(now);
     if (toss !== undefined) this.journalGoods("need_left", asked, item, toss.count, toss.at);
     const need = this.needs.get(asked.id);
     if (need === undefined || need.taker === null) return;
     const dueAtFeet = raiseCount(need, need.dueAtFeet ?? [], item, due);
-    this.needs.set(need.id, { ...need, dueAtFeet, ...(toss !== undefined && { atFeetAt: toss.at, atFeetSince: now }), startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
+    this.needs.set(need.id, { ...need, dueAtFeet, ...(toss !== undefined && { atFeetAt: toss.at, atFeetSince: now, atFeetAge: toss.age }), startedAt: need.startedAt ?? now, progressAt: now, heldSince: null, holding: false });
   }
 
   /**
@@ -526,14 +529,10 @@ export class VillageBoard {
   /** Whether a member posts an open need: its care is not offered meanwhile (`memberNeedsFor`, care.ts). */
   postedBy(name: string): boolean { this.lapse(); return [...this.needs.values()].some((need) => same(need.poster, name)); }
 
-  /** How many open needs a member holds as taker; one it has nothing left to hand over for is not held. */
+  /** How many open needs a member holds as taker (`heldCount`). */
   heldBy(name: string): number {
     this.lapse();
-    let held = 0;
-    for (const need of this.needs.values()) {
-      if (need.taker !== null && same(need.taker, name) && !need.givenUp && stillToGive(need).length > 0) held += 1;
-    }
-    return held;
+    return heldCount(this.needs.values(), name);
   }
 
   /** Whether a poster's latest need for the activity ended, not delivered, within `withinMs` (no part given for a lapse). */

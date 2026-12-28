@@ -1118,6 +1118,21 @@ test("what a helper that left had put at the asker's feet is still awaited", asy
   assert.notEqual(b.needOf("need-1"), null);
 });
 
+test("with a world age that no status moves on, what lies at the feet is given up after 20 real minutes", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", { ...member(), worldAge: () => 1_000 });
+  b.join("Theo", member());
+  // A quiet bound past the backstop, so that no other clock ends the need first.
+  b.postNeed(needDraft({ to: ["Theo"], bounds: { ...bounds, quietMs: 60 * minute } }));
+  b.whispered("need-1", ["Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.leftNeed(b.needOf("need-1")!, "spruce_log", 4, { count: 4, at: { x: 0, y: 64, z: 0, dimension: "minecraft:overworld" }, age: 1_000 });
+  await clock.advance(20 * minute);
+  assert.equal(b.needOf("need-1")!.atFeetSince !== undefined, true);
+  await clock.advance(1);
+  assert.equal(b.needOf("need-1")!.atFeetSince, undefined);
+});
+
 test("a need that ends with no whisper sent asked nobody: it is not lately ended, and an end after one whisper is", () => {
   const unsent = needBoard();
   unsent.b.join("Finn", member());
