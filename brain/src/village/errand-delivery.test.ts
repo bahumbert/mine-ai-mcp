@@ -282,6 +282,17 @@ for (const { asker, near, tosses } of [{ asker: "who keeps walking", near: true,
   });
 }
 
+test("a deposit nobody counted for a need that ended meanwhile names no more to give", async () => {
+  const e = withChest(4, 4);
+  e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
+  uncounted(e, 4);
+  const deposit = e.runtime.failNext.use_container!;
+  e.runtime.failNext.use_container = { ...deposit, effect: () => { deposit.effect?.(); e.board.endNeed("n1", "cancelled"); } };
+  const result = await e.send(give(4));
+  assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of those, and say "done"\.$/u);
+  assert.deepEqual(e.goodsRows(), [], "not goods known to be left or stored");
+});
+
 test("a deposit nobody counted of part of the need leaves the rest owed", async () => {
   const e = withChest(2, 2);
   e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };

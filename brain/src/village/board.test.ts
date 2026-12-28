@@ -1120,6 +1120,22 @@ test("a helper that holds the goods ends the need stalled 30 minutes after its l
   assert.deepEqual(finn.ended, [{ id: "need-1", why: "stalled" }]);
 });
 
+for (const { given, undone } of [{ given: 0, undone: true }, { given: 1, undone: false }]) {
+  test(`a need ended stalled with ${given} of 4 given ${undone ? "holds back" : "does not hold back"} the next offer`, async () => {
+    const { b, clock } = needBoard();
+    b.join("Finn", member());
+    b.join("Theo", member());
+    b.postNeed(needDraft({ to: ["Theo"], items: gained("spruce_log", 4) }));
+    b.whispered("need-1", ["Theo"]);
+    b.takeNeed("need-1", "Theo");
+    b.progressNeed("need-1", 4, true);
+    if (given > 0) b.givenNeed("need-1", "taker", "spruce_log", given);
+    await clock.advance(30 * minute + 1);
+    assert.equal(b.needOf("need-1"), null);
+    assert.equal(b.endedLately("Finn", "woodcutting", minute), undone);
+  });
+}
+
 test("a helper back within two minutes keeps the need, and a later absence is counted from its own start", async () => {
   const here = { listed: false };
   const { b, clock } = heldByTheo(here);

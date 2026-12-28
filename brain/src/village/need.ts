@@ -78,8 +78,18 @@ const HELPER_AWAY_MS = 2 * 60_000;
  *  10 tps) and an ordinary order of a player, so that a need cannot live for ever (spec D4). */
 export const HELD_IDLE_MS = 30 * 60_000;
 
+/**
+ * The need with its helper's absence noted (`listed`: whether the poster's status lists the taker, undefined with no
+ * taker), and how it ends at `now`, null while it stays open. `parted`: a side is off the board, or the poster no longer
+ * asks the taker.
+ */
+export function needEnd(need: Need, parted: boolean, listed: boolean | undefined, now: number): { readonly watched: Need; readonly end: "lapsed" | "stalled" | null } {
+  const watched = notedHelper(need, listed, now);
+  return { watched, end: parted || helperLeft(watched, now) ? "lapsed" : clockEnd(watched, now) };
+}
+
 /** The need with since when its helper has not been `listed` in the game; unchanged while the poster says nothing. */
-export function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
+function notedHelper(need: Need, listed: boolean | undefined, now: number): Need {
   if (listed === undefined || listed === (need.helperAwaySince === undefined)) return need;
   if (!listed) return { ...need, helperAwaySince: now };
   const { helperAwaySince: _back, ...rest } = need;
@@ -87,7 +97,7 @@ export function notedHelper(need: Need, listed: boolean | undefined, now: number
 }
 
 /** Whether the helper has left for good; what it left at the poster's feet is still awaited, until that despawns. */
-export function helperLeft(need: Need, now: number): boolean {
+function helperLeft(need: Need, now: number): boolean {
   return need.helperAwaySince !== undefined && now - need.helperAwaySince > HELPER_AWAY_MS && lyingAtFeet(need).length === 0;
 }
 
@@ -136,7 +146,7 @@ export function heldCount(needs: Iterable<Need>, name: string): number {
 /** How the need's clocks end it at `now`, null while it stays open: `lapsed` with no yes within its answer bound, no first
  *  step within its start bound, or no new high within its quiet bound; `stalled` for a need holding its items, whose only
  *  clock is {@link HELD_IDLE_MS}. An unwhispered need never ends by a clock. */
-export function clockEnd(need: Need, now: number): "lapsed" | "stalled" | null {
+function clockEnd(need: Need, now: number): "lapsed" | "stalled" | null {
   if (need.holding) return need.steppedAt !== undefined && now - need.steppedAt > HELD_IDLE_MS ? "stalled" : null;
   return clockLapsed(need, now) ? "lapsed" : null;
 }
@@ -292,7 +302,7 @@ export function askedNobody(need: Need, why: NeedEnd): boolean {
 }
 
 /** Whether nothing more is to be handed over only because a deposit nobody counted may hold the rest. */
-function maybeStored(need: Need): boolean {
+export function maybeStored(need: Need): boolean {
   return need.unsure !== undefined && stillToGive(need).length === 0;
 }
 

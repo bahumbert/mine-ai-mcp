@@ -15,7 +15,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { carriedOf } from "../relations/items.ts";
 import { band } from "../relations/score.ts";
 import type { Band } from "../relations/types.ts";
-import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
 import type { VillageController } from "./controller.ts";
@@ -24,6 +24,7 @@ import { coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
 import { cameSoFar, givenOf, HELD_IDLE_MS, helpedText, lyingAtFeet, partGiven, stillOwed, stillToGive, type Need, type NeedEnd } from "./need.ts";
+import type { NeedJournalEvent } from "./notes.ts";
 
 const MINUTE_MS = 60_000;
 /** The ended needs whose reason is kept: far more than end while an errand on the stack waits for its turn. */
@@ -91,10 +92,19 @@ export class NeedPart {
     if (!sameOwner(need.poster, this.deps.self)) return;
     this.notes.noteCovered(need, why);
     if (why === "stalled") this.deps.memory.rememberOwnOutcome(stalledText(need));
-    if (why !== "delivered" && need.unsure !== undefined) this.deps.memory.rememberOwnOutcome(uncountedText(need.taker!, need.unsure));
+    if (why !== "delivered" && need.unsure !== undefined) this.tellUncounted(need.taker!, need.unsure.at, need.unsure.items);
     if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
     this.deps.helped?.(need.taker, helpedText(need));
     this.deps.paid?.(need.taker, cameSoFar(need).map(({ item }) => item));
+  }
+
+  /** A journal line of a need of this bot: a deposit nobody counted, known only after the need ended, is told to it here. */
+  journalled({ event, by, spot, items }: NeedJournalEvent): void {
+    if (event === "need_uncounted") this.tellUncounted(by!, spot!, items!);
+  }
+
+  private tellUncounted(taker: string, at: Position, items: readonly ItemCount[]): void {
+    this.deps.memory.rememberOwnOutcome(`${quoted([taker])} may have put ${describeItemList(items)} in your chest at ${at.x} ${at.y} ${at.z}: that deposit was not counted, so nobody has seen whether they are there.`);
   }
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */
@@ -172,13 +182,8 @@ const ENDED: Readonly<Record<NeedEnd, (poster: string) => string>> = {
   declined: (poster) => `the ask of ${poster} is over`,
   failed: (poster) => `the ask of ${poster} was given up`,
   cancelled: (poster) => `${poster} stopped asking for it`,
-  stalled: (poster) => `the ask of ${poster} is over: you took no step of it for ${HELD_IDLE_MS / MINUTE_MS} min while you held the goods; what you carry stays yours`,
+  stalled: (poster) => `the ask of ${poster} is over: you took no step of it for ${HELD_IDLE_MS / MINUTE_MS} min after you had the goods for it; what you still carry stays yours`,
 };
-
-/** What the poster reads, once its need is over, of a deposit of the helper's that nobody counted. */
-function uncountedText(taker: string, { at, items }: NonNullable<Need["unsure"]>): string {
-  return `${quoted([taker])} may have put ${describeItemList(items)} in your chest at ${at.x} ${at.y} ${at.z}: that deposit was not counted. Look in that chest before you get more.`;
-}
 
 /** What the poster reads of a need whose helper held the goods and never handed them over. */
 function stalledText(need: Need): string {

@@ -241,22 +241,30 @@ test("a need whose helper holds the goods and takes no step is over for both: th
   const ends: [string, string][] = [];
   const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "need-1", poster: "Ayla", items } });
   assert.equal(errandOver(dirk.controller, undefined, work, (outcome, detail) => ends.push([outcome, detail])), true);
-  assert.deepEqual(ends, [["failed", `the ask of "Ayla" is over: you took no step of it for 30 min while you held the goods; what you carry stays yours`]]);
+  assert.deepEqual(ends, [["failed", `the ask of "Ayla" is over: you took no step of it for 30 min after you had the goods for it; what you still carry stays yours`]]);
   assert.equal(world.board.openNeed("Ayla", "woodcutting"), null, "the asker's next fetch of that work runs");
 });
 
 // The part never counted may lie in the asker's chest; only with nothing else owed is the need no failure of the offer.
-for (const { uncounted, undone } of [{ uncounted: 4, undone: false }, { uncounted: 2, undone: true }]) {
-  test(`an ended need with ${uncounted} of 4 in a deposit nobody counted tells the asker where they may lie, ${undone ? "and holds back the next offer for the rest" : "and holds back no offer"}`, () => {
+// The deposit's answer can come after the need ended (the asker stopped asking while the helper was at the chest).
+for (const { uncounted, late, undone } of [
+  { uncounted: 4, late: false, undone: false }, { uncounted: 2, late: false, undone: true },
+  { uncounted: 4, late: true, undone: false }, { uncounted: 2, late: true, undone: true },
+]) {
+  test(`${uncounted} of 4 in a deposit nobody counted, known ${late ? "after" : "before"} the need ends: the asker is told where they may lie, ${undone ? "and the next offer is held back for the rest" : "and no offer is held back"}`, () => {
     const world = new World(["Ayla", "Dirk"]);
     const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
     villager(world, "Dirk", { door: DIRK_DOOR });
+    ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // still a partner of Ayla
+    ayla.controller.saw(ayla.snapshot()); // and in the game
     world.board.postNeed(needOf("Ayla", ["Dirk"]));
     world.board.whispered("need-1", ["Dirk"]);
     world.board.takeNeed("need-1", "Dirk");
-    world.board.unsureNeed("need-1", { x: 2, y: 64, z: 2 }, "spruce_log", uncounted);
-    world.board.endNeed("need-1", "failed");
-    assert.deepEqual(ayla.told, [`"Dirk" may have put ${uncounted} spruce_log in your chest at 2 64 2: that deposit was not counted. Look in that chest before you get more.`]);
+    const asked = world.board.needOf("need-1")!;
+    if (late) world.board.endNeed("need-1", "cancelled");
+    world.board.unsureNeed(asked, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", uncounted);
+    if (!late) world.board.endNeed("need-1", "failed");
+    assert.deepEqual(ayla.told, [`"Dirk" may have put ${uncounted} spruce_log in your chest at 2 64 2: that deposit was not counted, so nobody has seen whether they are there.`]);
     assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), undone);
   });
 }
