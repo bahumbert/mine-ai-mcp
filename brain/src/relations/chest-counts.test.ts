@@ -147,26 +147,41 @@ test("5 asked, \"just two\": the grant is 2, get_items takes 2 and not 5, a thir
 });
 
 test("a count over the asked one is cut to it, a kind asked and not named is not lent, no count is all asked", () => {
-  for (const [counts, lent] of [[bread(9), bread(5)], [undefined, both(5, 4)], [[apple(2)], [apple(2)]], [both(5, 0), bread(5)]] as const) {
-    const h = asker(counts === undefined ? both(5, 4) : counts.some((c) => c.item === "apple") ? both(5, 4) : bread(5));
-    h.answer(counts === undefined ? undefined : [...counts]);
+  const rows: readonly { readonly asked: ItemCount[]; readonly counts?: ItemCount[]; readonly lent: ItemCount[] }[] = [
+    { asked: bread(5), counts: bread(9), lent: bread(5) },
+    { asked: both(5, 4), lent: both(5, 4) },
+    { asked: both(5, 4), counts: [apple(2)], lent: [apple(2)] },
+    { asked: bread(5), counts: both(5, 0), lent: bread(5) },
+  ];
+  for (const { asked, counts, lent } of rows) {
+    const h = asker(asked);
+    h.answer(counts);
     assert.deepEqual(h.loan()?.items, lent, JSON.stringify(counts));
   }
 });
 
-test("a second line lowers, raises up to the asked count and no further, and each is written to the grant", async () => {
-  const h = asker();
-  h.answer(bread(2));
-  assert.deepEqual(await settled(h), [bread(2)]);
-  for (const [said, lent] of [[3, 3], [1, 1], [9, 5]] as const) {
-    h.say(bread(said));
-    assert.deepEqual(await settled(h), [bread(lent)], `${said}`);
+test("a second line lowers, raises up to the asked count and no further, and each is written to the grant, a put's too", async () => {
+  for (const { op, asked, first, later } of [
+    { op: "take", asked: 5, first: 2, later: [[3, 3], [1, 1], [9, 5]] },
+    { op: "put", asked: 32, first: 10, later: [[16, 16]] },
+  ] as const) {
+    const h = asker(bread(asked), op);
+    h.answer(bread(first));
+    assert.deepEqual(await settled(h), [bread(first)], op);
+    for (const [said, lent] of later) {
+      h.say(bread(said));
+      assert.deepEqual(await settled(h), [bread(lent)], `${op} ${said}`);
+    }
+    h.say(bread(later.at(-1)![1]));
+    assert.deepEqual(await settled(h), [], `${op}: the same count is no change`);
+    if (op === "take") {
+      await get(h.world, h.board, 8);
+      assert.deepEqual(withdrawn(h.world), [5]);
+    } else {
+      h.say(bread(0));
+      assert.deepEqual(await settled(h), ["revoke"]);
+    }
   }
-  assert.deepEqual(await settled(h), [], "nothing changed, nothing sent");
-  h.say(bread(5));
-  assert.deepEqual(await settled(h), [], "the same count is no change");
-  await get(h.world, h.board, 8);
-  assert.deepEqual(withdrawn(h.world), [5]);
 });
 
 test("a later count is in all: after 2 taken of 5, \"three\" leaves 1 and \"one\" ends the leave as a stop does", async () => {
@@ -203,14 +218,6 @@ test("a later 0 takes the leave back, and a later stop takes back what was chang
   }
 });
 
-test("before the changed grant is written, the work line says no more than the leave holds", async () => {
-  const h = asker();
-  h.answer();
-  await settled(h);
-  h.say(bread(2));
-  assert.match((await h.chests.lines(undefined)).states[0] ?? "", /^"Theo" lends you 2 bread /u);
-});
-
 test("a raised leave whose write throws is sent again, though the grant rows still show the lower one", async () => {
   const h = asker();
   h.answer(bread(2));
@@ -222,13 +229,14 @@ test("a raised leave whose write throws is sent again, though the grant rows sti
   assert.deepEqual(await settled(h), [bread(3)]);
 });
 
-test("a lowered leave bounds the take though its grant is not written yet", async () => {
+test("a lowered leave bounds the work line and the take though its grant is not written yet", async () => {
   const h = asker();
   h.answer();
   await settled(h);
   h.say(bread(2));
   h.world.runtime.chestAccessFails.push("the runtime is down");
   await h.chests.settle();
+  assert.match((await h.chests.lines(undefined)).states[0] ?? "", /^"Theo" lends you 2 bread /u);
   await get(h.world, h.board, 5);
   assert.deepEqual(withdrawn(h.world), [2]);
 });
@@ -280,16 +288,6 @@ test("a turned-down speaker's unreadable lend asks for no count, their own goods
 test("the answer fields' bullet names numbers for lend only with a chest ask", () => {
   assert.match(answerInstructions(["lend"]), /"lend" "yes", "no", "stop" or numbers/u);
   assert.match(answerInstructions(["help"]), /"lend" "yes", "no" or "stop";/u);
-});
-
-test("an ask to put is cut and changed the same way", async () => {
-  const h = asker(bread(32), "put");
-  h.answer(bread(10));
-  assert.deepEqual(await settled(h), [bread(10)]);
-  h.say(bread(16));
-  assert.deepEqual(await settled(h), [bread(16)]);
-  h.say(bread(0));
-  assert.deepEqual(await settled(h), ["revoke"]);
 });
 
 test("two kinds: a later count changes the kind it names, and each leave of the pair by its own kinds", async () => {
