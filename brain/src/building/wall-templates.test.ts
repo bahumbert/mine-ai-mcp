@@ -6,9 +6,9 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { listHouses } from "../skills/list-houses.ts";
 import { planTemplate, siteAt } from "./plan.ts";
-import { stepSchema } from "../actions.ts";
+import { stepSchema, warehouseStepIssue } from "../actions.ts";
 import { buildAgain } from "./stage-progress.ts";
-import { familiesOf, housesOf, loadTemplates, resumeStep, TEMPLATES, templateFor } from "./templates.ts";
+import { familiesOf, housesOf, loadTemplates, nonStarters, resumeStep, TEMPLATES, templateFor, warehousesOf } from "./templates.ts";
 
 const SITE = siteAt({ x: 0, y: 64, z: 0 }, null);
 const HOUSE_IDS = ["adobe-pueblo", "hanok", "japanese-medium", "japanese-small", "log-cabin", "medieval-medium", "medieval-small", "minka", "ndebele-house", "pagoda-house", "rondavel", "rustic-medium", "rustic-small", "sahel-mud-house", "saltbox"];
@@ -100,6 +100,68 @@ test("a house with an anchor is refused: a house is placed by its door", () => {
   withFolder({ "test-house.json": house }, (directory) => {
     assert.throws(() => loadTemplates(directory), { message: '[TEMPLATE_INVALID] test-house.json: "anchor": a house is placed by its door; remove "anchor".' });
   });
+});
+
+/** An extra cell of the warehouse fixture: its offset from the door and the key character written there. */
+interface ExtraCell {
+  readonly dx: number;
+  readonly dz: number;
+  readonly char: "F" | "_";
+}
+
+/** A warehouse file: a 3 by 3 hall whose door is at column 6, row 6, so a cell 6 from the door still fits the layers. */
+function hallFile(extra: Record<string, unknown> = {}, cell?: ExtraCell): Record<string, unknown> {
+  const door = 6;
+  const layer = (y: number) => Array.from({ length: 13 }, (_, z) => Array.from({ length: 13 }, (_, x) => {
+    if (cell !== undefined && y === (cell.char === "F" ? 0 : 1) && x === door + cell.dx && z === door + cell.dz) return cell.char;
+    if (x < door - 1 || x > door + 1 || z < door || z > door + 2) return ".";
+    if (y === 0) return "F";
+    return x === door && z === door ? "D" : x === door && z === door + 1 ? "_" : "W";
+  }).join(""));
+  return {
+    id: "test-hall", family: "test-land", name: "test hall", description: "A hall with a door.", warehouse: true,
+    palette: { foundation: "cobblestone", wall: "oak_planks", door: "oak_door" }, key: WALL_KEY,
+    sign: { x: door - 1, y: 1, z: door - 1, facing: "north" }, layers: [layer(0), layer(1)], ...extra,
+  };
+}
+
+const loadHall = (extra: Record<string, unknown> = {}, cell?: ExtraCell) =>
+  withFolder({ "test-hall.json": hallFile(extra, cell) }, (directory) => loadTemplates(directory));
+
+test("a warehouse file is a house that no house list shows, and warehousesOf lists it", () => {
+  const registry = loadHall();
+  const hall = registry.get("test-hall")!;
+  assert.equal(hall.warehouse, true);
+  assert.equal(hall.structure, "house");
+  assert.deepEqual(warehousesOf(registry), [hall]);
+  assert.deepEqual(housesOf(registry), []);
+  assert.deepEqual(familiesOf(registry), []);
+  assert.deepEqual(nonStarters(registry), [hall]);
+  assert.deepEqual(warehousesOf(TEMPLATES).filter((template) => template.warehouse !== true), [], "no shipped house is taken for a warehouse");
+});
+
+test("a warehouse that is also a starter, a classic house or a wall is refused", () => {
+  assert.throws(() => loadHall({ starter: true }), { message: '[TEMPLATE_INVALID] test-hall.json: "warehouse": a starter is no warehouse.' });
+  assert.throws(() => loadHall({ classic: { style: "rustic", size: "small" } }), { message: '[TEMPLATE_INVALID] test-hall.json: "warehouse": a classic house is no warehouse.' });
+  assert.throws(() => loadWall({ warehouse: true }), { message: '[TEMPLATE_INVALID] test-wall.json: "warehouse": a warehouse is a house, not a wall.' });
+});
+
+test("a warehouse cell 5 blocks from the door loads, and one at 6 leaves the plot and is refused, air included", () => {
+  for (const [dx, dz] of [[5, 0], [-5, 0], [0, 5], [0, -5]] as const) assert.ok(loadHall({}, { dx, dz, char: "F" }).has("test-hall"), `${dx},${dz}`);
+  for (const [dx, dz, char, at] of [[6, 0, "F", "(12,0,6)"], [-6, 0, "F", "(0,0,6)"], [0, 6, "F", "(6,0,12)"], [0, -6, "F", "(6,0,0)"], [6, 0, "_", "(12,1,6)"]] as const) {
+    assert.throws(() => loadHall({}, { dx, dz, char }), { message: `[TEMPLATE_INVALID] test-hall.json: "warehouse": cell ${at} leaves the warehouse plot: at most 5 blocks from the door.` });
+  }
+  assert.ok(loadHall({ warehouse: false }, { dx: 6, dz: 0, char: "F" }).has("test-hall"), "the bound is a warehouse's alone");
+});
+
+test("a build step names a warehouse design only with \"as\":\"warehouse\"; a house is named with any \"as\"", () => {
+  const hall = loadHall().get("test-hall")!;
+  const refusal = 'the template test-hall is a village warehouse: a village member builds it with "as":"warehouse"; for a house of your own name another "template"';
+  assert.equal(warehouseStepIssue(hall, "warehouse"), null);
+  assert.equal(warehouseStepIssue(hall, undefined), refusal);
+  assert.equal(warehouseStepIssue(hall, "free"), refusal);
+  const house = templateFor("medieval-small")!;
+  for (const as of [undefined, "free", "warehouse"] as const) assert.equal(warehouseStepIssue(house, as), null, String(as));
 });
 
 test("a house file is read as a house: every shipped house is a house, and housesOf lists exactly the fifteen", () => {

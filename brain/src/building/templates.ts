@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { z } from "zod";
+import { plotHalf } from "../../../src/world/plots.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 import { anchorOf, anchorSchema, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, isHandDoor, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Facing, type Variants, type WorldCell } from "./blueprint.ts";
 import type { Materials } from "./plan.ts";
@@ -44,6 +45,8 @@ export interface Template {
   readonly classic?: { readonly style: string; readonly size: ClassicSize };
   /** A starter is the small home a persona builds first: never listed among the houses; the model is given its step. */
   readonly starter?: boolean;
+  /** A design of the village warehouse: a house in every way but the house lists, built only with `as: "warehouse"`. */
+  readonly warehouse?: boolean;
 }
 
 const cellKind = z.strictObject({
@@ -72,6 +75,7 @@ const templateFileSchema = z.strictObject({
   stages: z.array(z.strictObject({ name: z.string().trim().min(1).max(20), top: z.number().int().min(0) })).min(1).optional(),
   classic: z.strictObject({ style: kebabId, size: z.enum(CLASSIC_SIZES) }).optional(),
   starter: z.boolean().optional(),
+  warehouse: z.boolean().optional(),
 });
 type TemplateFile = z.infer<typeof templateFileSchema>;
 
@@ -114,6 +118,22 @@ const ENTRY_RULES: Readonly<Record<StructureId, (blueprint: Blueprint, data: Tem
   house: (blueprint, data) => (data.anchor !== undefined ? '"anchor": a house is placed by its door; remove "anchor".' : signProblem(blueprint)),
   wall: wallProblem,
 };
+
+/**
+ * A warehouse design's own rules: an ordinary house file, no cell further from the door than the warehouse plot leaves
+ * room for. One block is kept for the protected box round the cells (`houseBox`), so that box stays in the plot.
+ */
+function warehouseProblem(blueprint: Blueprint, data: TemplateFile): string | null {
+  if (data.warehouse !== true) return null;
+  if (data.structure === "wall") return '"warehouse": a warehouse is a house, not a wall.';
+  if (data.starter === true) return '"warehouse": a starter is no warehouse.';
+  if (data.classic !== undefined) return '"warehouse": a classic house is no warehouse.';
+  // A warehouse is a house here, and a house has exactly one door cell (`blueprintSchema`, with no anchor).
+  const door = blueprint.cells.find((cell) => cell.role === "door")!;
+  const reach = plotHalf("warehouse") - 1;
+  const outside = blueprint.cells.find((cell) => Math.abs(cell.x - door.x) > reach || Math.abs(cell.z - door.z) > reach);
+  return outside === undefined ? null : `"warehouse": cell (${outside.x},${outside.y},${outside.z}) leaves the warehouse plot: at most ${reach} blocks from the door.`;
+}
 
 /** The blueprint a file's layers write: `layers[y][z][x]`, `.` and a space are no cell, any other character is a `key` entry. */
 function blueprintOfLayers(file: string, data: TemplateFile): Blueprint {
@@ -172,7 +192,7 @@ function parseTemplateFile(file: string, text: string): Template {
   // Before the blueprint: a wall with no door and no anchor would fail the blueprint's one-door rule first.
   if (structure === "wall" && data.anchor === undefined) throw invalid(file, WALL_NEEDS_ANCHOR);
   const blueprint = blueprintOfLayers(file, data);
-  const entryIssue = ENTRY_RULES[structure](blueprint, data);
+  const entryIssue = ENTRY_RULES[structure](blueprint, data) ?? warehouseProblem(blueprint, data);
   if (entryIssue !== null) throw invalid(file, entryIssue);
   const problems = validateBlueprint(blueprint, data.palette, data.variants ?? {});
   if (problems.length > 0) throw invalid(file, problems.join(" "));
@@ -184,6 +204,7 @@ function parseTemplateFile(file: string, text: string): Template {
     ...(data.stages !== undefined && { stages: data.stages }),
     ...(data.classic !== undefined && { classic: data.classic }),
     ...(data.starter !== undefined && { starter: data.starter }),
+    ...(data.warehouse !== undefined && { warehouse: data.warehouse }),
   };
 }
 
@@ -286,15 +307,20 @@ export function nonStarters(templates: ReadonlyMap<string, Template>): Template[
   return [...templates.values()].filter((template) => template.starter !== true);
 }
 
+/** The warehouse designs of `templates`, in map order: what a village builds its shared warehouse from. */
+export function warehousesOf(templates: ReadonlyMap<string, Template>): Template[] {
+  return nonStarters(templates).filter((template) => template.warehouse === true);
+}
+
 /** The starter of `family`; with none for that family, the first starter by id. Undefined when no file is a starter. */
 export function starterFor(family: string, templates: ReadonlyMap<string, Template> = TEMPLATES): Template | undefined {
   const starters = [...templates.values()].filter((template) => template.starter === true).sort((left, right) => left.id.localeCompare(right.id));
   return starters.find((template) => template.family === family) ?? starters[0];
 }
 
-/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall and a starter are none of them. */
+/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall, a starter and a warehouse design are none of them. */
 export function housesOf(templates: ReadonlyMap<string, Template>): Template[] {
-  return nonStarters(templates).filter((template) => template.structure === "house");
+  return nonStarters(templates).filter((template) => template.structure === "house" && template.warehouse !== true);
 }
 
 /** The families of `templates`' houses, sorted. */
