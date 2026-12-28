@@ -7,6 +7,7 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { DEFAULT_MAXIMUM_DROP } from "../navigation/mineflayer/movement-policy.js";
 import { type MineflayerBlock, blockClass } from "../navigation/mineflayer/world.js";
 import type { BuildRequest, CellKeys } from "../navigation/processes/building/build-process.js";
 import { itemTagsOf } from "../world/item-tags.js";
@@ -177,7 +178,8 @@ export function structureWorld(options: StructureWorldOptions = {}) {
     canSeeDig: () => true,
     movements: (protectedCells) => {
       protectedSets.push(protectedCells);
-      return {} as never;
+      // The real policy's longest dry fall: a build reads it to judge a dig under its feet.
+      return { maximumDrop: DEFAULT_MAXIMUM_DROP } as never;
     },
     route: async ({ goal, movements, onArrival, onCalculationFailure, signal }) => {
       routeCalls.push({ movements, isWorkRoute: onArrival !== undefined });

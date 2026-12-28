@@ -53,6 +53,8 @@ import {
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
+import { liveBlockReader } from "../../mineflayer/world.js";
+import { breakWouldHurtByFall } from "../../world/body-support.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
 import { coveredOnEverySide } from "./covered-cell.js";
@@ -378,7 +380,16 @@ export class BuildTargeting {
     const kind = this.stateOf(cell).kind;
     // The server refuses a block placed into the body (live run 5: a door 0.02 into the bot's body, "still air").
     if (kind === "placeable") return !cellIntersectsPlayerBody(cell.position, standing);
-    return kind !== "diggable" || this.request.canSeeDig(cell.position, standing);
+    if (kind !== "diggable") return true;
+    // Never the block that holds the body up over a drop: it is dug from another stance, or stays.
+    const world = { blockAt: liveBlockReader(this.bot) };
+    return !breakWouldHurtByFall(world, standing, cell.position, this.movements.maximumDrop) && this.request.canSeeDig(cell.position, standing);
+  }
+
+  #movements: MovementPolicy | undefined;
+  /** The policy of this attempt's work in reach, made at its first use. */
+  get movements(): MovementPolicy {
+    return (this.#movements ??= this.request.movements(this.protectedCells));
   }
 
   wrong(): readonly BuildCell[] {
@@ -515,7 +526,7 @@ async function buildLoop(bot: Bot, caller: BuildRequest, mode: BuildMode, progre
 
 /** The passes of one attempt: step out, work what is in reach, walk to what is not, until nothing is left to try. */
 async function buildPasses(bot: Bot, request: BuildRequest, mode: BuildMode, targeting: BuildTargeting, progress: BuildProgress): Promise<BuildResult> {
-  const movements = request.movements(targeting.protectedCells);
+  const movements = targeting.movements;
   // Every block the routes of this request placed (live 2026-10-11, Theo: a ring of dirt at head height round his new
   // house shut him in): taken down once the structure is complete, those of earlier attempts included.
   const scaffold = progress.scaffold;
