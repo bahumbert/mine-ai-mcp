@@ -74,6 +74,33 @@ async function plugSource(
   return (await place(bot, source, { ...(signal && { signal }) })).kind !== "failed";
 }
 
+/** Scoop the source into a carried bucket, else put a block into it; whether it is gone. */
+async function removeSource(
+  bot: Bot,
+  source: Vec3,
+  targetFaces: readonly Vec3[],
+  place: PlaceIntoCell,
+  use: typeof useItemAt | null,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  const supports = sourceSupports(bot, source, targetFaces);
+  // Only a scoop needs to see the source: a hanging one is plugged over its supports from any stance in reach.
+  const inSight = sourceInSight(bot, bot.entity.position.offset(0, 1.62, 0), source);
+  if (!inSight && supports.length === 0) return false;
+  const bucket = bot.inventory.items().find((item) => item.name === "bucket");
+  if (bucket && use && inSight) {
+    const scooped = await use(bot, {
+      item: bucket,
+      lookAt: source.offset(0.5, 0.9, 0.5),
+      expectedHeldItem: "water_bucket",
+      ...(signal && { signal }),
+    });
+    if (scooped.kind !== "failed") return true;
+  }
+  return plugSource(bot, source, supports, place, signal);
+}
+
 /** Remove feeding sources first; otherwise isolate the target's local water faces. */
 export async function clearMiningWater(
   bot: Bot,
@@ -106,25 +133,7 @@ export async function clearMiningWater(
     }
     let removedSource = false;
     for (const source of sources.values()) {
-      signal?.throwIfAborted();
-      const supports = sourceSupports(bot, source, wetFaces());
-      // Only a scoop needs to see the source: a hanging one is plugged over its supports from any stance in reach.
-      const inSight = sourceInSight(bot, bot.entity.position.offset(0, 1.62, 0), source);
-      if (!inSight && supports.length === 0) continue;
-      const bucket = bot.inventory.items().find((item) => item.name === "bucket");
-      if (bucket && use && inSight) {
-        const scooped = await use(bot, {
-          item: bucket,
-          lookAt: source.offset(0.5, 0.9, 0.5),
-          expectedHeldItem: "water_bucket",
-          ...(signal && { signal }),
-        });
-        if (scooped.kind !== "failed") {
-          removedSource = true;
-          continue;
-        }
-      }
-      if (await plugSource(bot, source, supports, place, signal)) removedSource = true;
+      if (await removeSource(bot, source, wetFaces(), place, use, signal)) removedSource = true;
     }
     // Flow no source feeds (a scooped cast, a receding pool) decays by itself: a plug over it would hide the dig ray (D38).
     const faces = wetFaces();
