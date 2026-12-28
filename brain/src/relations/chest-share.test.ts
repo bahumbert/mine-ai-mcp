@@ -102,6 +102,19 @@ test("a friend outside the village is lent its share of what the chests hold: th
   assert.deepEqual((await asker.lines(undefined)).states, ['"Ayla" lends you 25 bread from their chests']);
 });
 
+test("a loan the asker's cut use lowered to nothing gives its share back: nothing was taken", async () => {
+  const h = lender();
+  (await h.asks(bread(100))).yes();
+  await h.settle();
+  const loan = h.board.loansTo("Theo")[0]!;
+  // As `recordLoanUse` leaves it: the grant spent by a reflex cut, nothing moved.
+  h.board.lowerToGrant(loan, new Map([["bread", 0]]), []);
+  h.board.endLoan(loan);
+  await h.settle();
+
+  assert.deepEqual((await h.asks(bread(100))).facts?.asked?.most, [bread(25)]);
+});
+
 test("a second yes before any take releases the first loan and lends the same share again, counted once", async () => {
   const h = lender();
   (await h.asks(bread(100))).yes();

@@ -4,6 +4,7 @@ import { isTrusted, shareLeft } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { ChestBoard, ChestLoan } from "./chest-board.ts";
 import type { KeptStock } from "./handoff-run.ts";
+import { heldOf } from "./left-goods.ts";
 import type { LendLimit } from "./lent-stock.ts";
 import { isFriend, orderShare } from "./score.ts";
 
@@ -67,7 +68,8 @@ export class LendShares {
     for (const loan of open) this.loans.add(loan);
     for (const loan of this.loans) {
       const isOpen = open.has(loan);
-      for (const { item, count } of loan.items) tally.countLent(loan.ask.asker, item, loan, { count: isOpen ? count : loan.taken.get(item) ?? 0, open: isOpen });
+      // Each kind asked, not only those the loan still holds: one it was lowered out of gives its count back.
+      for (const { item } of loan.ask.items) tally.countLent(loan.ask.asker, item, loan, { count: isOpen ? heldOf(loan.items, item) : loan.taken.get(item) ?? 0, open: isOpen });
       // A take in flight at the loan's end has a grant's length more to land.
       if (this.deps.now() >= loan.lentAt + 2 * this.grantMs()) this.loans.delete(loan);
     }

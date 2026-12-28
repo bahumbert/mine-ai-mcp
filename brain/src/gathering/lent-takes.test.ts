@@ -182,14 +182,18 @@ test("a use that ends while the board settles still pays my open request, its lo
   }
 });
 
-test("a use that kept one of the bread spent takes it off the loan, with nothing to write", async () => {
-  const { runtime, chests, loan, use } = await borrowed();
-  const from = runtime.chestAccesses.length;
+test("a use takes off the loan what its grant no longer allows, what it moved not taken off twice, with nothing to write", async () => {
+  // Two left of the grant: the third bread was taken by the use, or kept spent by a use that moved nothing.
+  for (const count of [0, 1]) {
+    const { runtime, chests, loan, context } = await borrowed();
+    const from = runtime.chestAccesses.length;
+    runtime.chestGrantRows = rows(2);
 
-  await use(2);
-  await chests.settle();
+    await recordLoanUse(context, loan, CHEST, count === 0 ? [] : [{ item: "bread", count }], count === 0 ? CUT : null);
+    await chests.settle();
 
-  assert.deepEqual([written(runtime, from), leftToTake(loan)], [[], [{ item: "bread", count: 2 }]]);
+    assert.deepEqual([written(runtime, from), leftToTake(loan)], [[], [{ item: "bread", count: 2 }]], `${count} moved`);
+  }
 });
 
 test("a use while a trade holds the put grant of its owner reads that trade's rows: the leave is not lowered by them", async () => {
