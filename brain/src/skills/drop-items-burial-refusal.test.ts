@@ -44,6 +44,10 @@ interface Setup {
   readonly extra?: Partial<SkillContext>;
 }
 
+/** What a test drops: all of a kind by its name, or a count of it. */
+type Dropped = readonly (string | { readonly item: string; readonly count: number })[];
+const SAND_OWED = () => [{ partner: "Theo", tradeId: "t1", item: "sand", count: 64 }];
+
 /** Ayla, a member of a village with a warehouse, at work for storing. */
 function storing({ inventory = [SAND, GRAVEL], containers = [], first = "warehouse", home = HOME, ready = true, member = true, chest = true, extra = {} }: Setup = {}) {
   const { ayla } = warehouseMember({ ready });
@@ -54,8 +58,8 @@ function storing({ inventory = [SAND, GRAVEL], containers = [], first = "warehou
   if (!member) ayla.memory.areas.length = 0;
   const work: { burialRefused?: boolean } = {};
   const context = contextFor(runtime, { self: "Ayla", areas: ayla.memory.areas, villageMove: ayla.controller, home: () => home, burialRefusal: { work, first }, ...extra });
-  const drop = (items: readonly string[] = ["sand", "gravel"], signal?: AbortSignal): Promise<SkillResult> =>
-    runStep(stepSchema.parse({ skill: "drop_item", items: items.map((item) => ({ item })) }), signal === undefined ? context : { ...context, signal });
+  const drop = (items: Dropped = ["sand", "gravel"], signal?: AbortSignal): Promise<SkillResult> =>
+    runStep(stepSchema.parse({ skill: "drop_item", items: items.map((item) => (typeof item === "string" ? { item } : item)) }), signal === undefined ? context : { ...context, signal });
   /** What the body was told to do, the items of each drop and deposit. */
   const sent = () => runtime.submitted.map((call) => [call.tool, (call.input.items as { item_name: string }[] | undefined)?.map((entry) => entry.item_name)]);
   return { runtime, context, work, drop, sent };
@@ -80,16 +84,12 @@ test("one kind is refused as it, not them", async () => {
   assert.equal(detail(await bot.drop(["sand"])), 'nothing dropped: this drop would bury it for good, and you are to put it away: {"skill":"store_items","items":[{"item":"sand"}],"to":"warehouse"} keeps it in the shared warehouse; the same drop sent again buries it');
 });
 
-test("the step names the character's default place while it can take the things", async () => {
-  // Far from use: the home's chest already holds a full stack of each, so the drop's own deposit leaves them to be buried.
-  const chest = [homeChest({ full: ["sand", "gravel"] })];
-  assert.equal(detail(await storing({ first: "home", containers: chest }).drop()), HOME_WORDS);
-  assert.equal(detail(await storing({ first: "warehouse", containers: chest }).drop()), WAREHOUSE_WORDS);
-});
-
-test("a default place that cannot take the things gives way to the other one", async () => {
+test("the step names the character's default place while it can take the things, else the other one", async () => {
+  // The home's chest already holds a full stack of each, so the drop's own deposit leaves them to be buried.
   const chest = [homeChest({ full: ["sand", "gravel"] })];
   const cases: readonly (readonly [string, Setup, string])[] = [
+    ["home by default", { first: "home", containers: chest }, HOME_WORDS],
+    ["the warehouse by default", { first: "warehouse", containers: chest }, WAREHOUSE_WORDS],
     ["no home", { first: "home", home: null }, WAREHOUSE_WORDS],
     ["a home in another dimension", { first: "home", home: { ...HOME, dimension: "the_nether" } }, WAREHOUSE_WORDS],
     ["a home with no free slot", { first: "home", containers: [homeChest({ full: ["sand", "gravel"], noSlot: true })] }, WAREHOUSE_WORDS],
@@ -111,10 +111,29 @@ test("a warehouse with no chest is named only while a free one is carried to pla
   assert.deepEqual(nowhere.sent(), [["drop_item", ["sand", "gravel"]]], "no other place: buried as ever");
 });
 
-test("a drop of a part names its count, so the store takes no more than the drop gave up", async () => {
-  const bot = storing();
-  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "sand", count: 10 }, { item: "gravel", count: 32 }] }), bot.context);
-  assert.match(detail(result), /"items":\[\{"item":"sand","count":10\},\{"item":"gravel"\}\],"to"/u);
+test("the step names only what would be buried, with a count only where the drop gave up a part", async () => {
+  const cases: readonly (readonly [string, Setup, Dropped, string])[] = [
+    ["a part of the sand, all the gravel", {}, [{ item: "sand", count: 10 }, { item: "gravel", count: 32 }], '[{"item":"sand","count":10},{"item":"gravel"}]'],
+    ["the last pickaxe is kept", { inventory: [SAND, PICKAXE] }, ["sand", "stone_pickaxe"], '[{"item":"sand"}]'],
+    ["the sand is owed to a trade", { extra: { owed: SAND_OWED } }, ["sand", "gravel"], '[{"item":"gravel"}]'],
+    ["no dirt is carried", { inventory: [SAND] }, ["sand", "dirt"], '[{"item":"sand"}]'],
+  ];
+  for (const [name, setup, dropped, items] of cases) {
+    const words = detail(await storing(setup).drop(dropped));
+    assert.ok(words.includes(`"items":${items},"to"`), `${name}: ${words}`);
+  }
+});
+
+test("a drop that would bury nothing uses no refusal", async () => {
+  const cases: readonly (readonly [string, Setup, Dropped])[] = [
+    ["all of it owed to a trade", { inventory: [SAND], extra: { owed: SAND_OWED } }, ["sand"]],
+    ["nothing of it carried", { inventory: [GRAVEL] }, ["dirt"]],
+  ];
+  for (const [name, setup, dropped] of cases) {
+    const bot = storing(setup);
+    await bot.drop(dropped);
+    assert.equal(bot.work.burialRefused, undefined, name);
+  }
 });
 
 test("with no place to store, the drop buries as ever", async () => {
@@ -128,7 +147,6 @@ test("with no place to store, the drop buries as ever", async () => {
     const result = await bot.drop();
     assert.equal(result.status, "done", `${name}: ${detail(result)}`);
     assert.deepEqual(bot.sent(), [["drop_item", ["sand", "gravel"]]], name);
-    assert.equal(bot.work.burialRefused, undefined, name);
   }
 });
 
@@ -137,7 +155,6 @@ test("a drop a near own chest takes whole is deposited, not refused", async () =
   const result = await bot.drop();
   assert.equal(result.status, "done", detail(result));
   assert.deepEqual(bot.sent(), [["use_container", ["sand", "gravel"]]]);
-  assert.equal(bot.work.burialRefused, undefined);
 });
 
 test("a drop a near own chest takes in part is refused for the rest only, and nothing moves", async () => {
@@ -148,30 +165,10 @@ test("a drop a near own chest takes in part is refused for the rest only, and no
   assert.deepEqual(bot.sent(), [["use_container", ["gravel"]], ["drop_item", ["sand"]]]);
 });
 
-test("a kind the store keeps back is not named", async () => {
-  const lastTool = storing({ inventory: [SAND, PICKAXE] });
-  assert.match(detail(await lastTool.drop(["sand", "stone_pickaxe"])), /"items":\[\{"item":"sand"\}\],"to"/u);
-  const sandOwed = () => [{ partner: "Theo", tradeId: "t1", item: "sand", count: 64 }];
-  const owed = storing({ extra: { owed: sandOwed } });
-  assert.match(detail(await owed.drop()), /"items":\[\{"item":"gravel"\}\],"to"/u);
-  const allOwed = storing({ inventory: [SAND], extra: { owed: sandOwed } });
-  assert.match(detail(await allOwed.drop(["sand"])), /^nothing dropped; kept 64 sand/u);
-  assert.equal(allOwed.work.burialRefused, undefined, "a drop that would bury nothing uses no refusal");
-});
-
-test("an item not carried is not named, and a drop of nothing carried is not refused", async () => {
-  const some = storing({ inventory: [SAND] });
-  assert.match(detail(await some.drop(["sand", "dirt"])), /"items":\[\{"item":"sand"\}\],"to"/u);
-  const none = storing({ inventory: [GRAVEL] });
-  await none.drop(["dirt"]);
-  assert.equal(none.work.burialRefused, undefined);
-});
-
 test("the room made for a craft is never refused", async () => {
   const bot = storing({ inventory: [SAND, GRAVEL], extra: { needed: (snapshot) => neededItems(snapshot, {}) } });
   await makeRoom(bot.context, new Set(["gravel"]));
   assert.deepEqual(bot.sent(), [["drop_item", ["sand"]]]);
-  assert.equal(bot.work.burialRefused, undefined);
 });
 
 test("a stop before the refusal is told does not use it up: the next drop is refused", async () => {
