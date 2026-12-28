@@ -153,25 +153,20 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   for (let index = 0; index < sent.length * 2; index += 1) {
     const partIndex = index % plan.batches.length;
     if (!inPasses(index)) continue;
-    const blocks = (sent[partIndex] ?? []).map(({ x, y, z, block, facing, half, axis }) => ({
-      x, y, z, block_name: block,
-      ...(facing !== undefined && { facing }),
-      ...(half !== undefined && { half }),
-      ...(axis !== undefined && { axis }),
-    }));
-    if (blocks.length === 0) continue;
+    const cells = sent[partIndex] ?? [];
+    if (cells.length === 0) continue;
     const auditing = index >= plan.batches.length;
     const part = auditing ? `final check ${index - plan.batches.length + 1}/${plan.batches.length}` : `part ${index + 1}/${plan.batches.length}`;
     context.progress?.(auditing ? `checking every block of ${options.told ?? what} is right` : `building ${options.told ?? what}, ${part}`);
     // A bill block is spare to climb with when the bot carries what this part and the later ones place of it and, on top,
     // this part's climb (one at least): climbing does not eat what the house still needs. The final check counts as the last part.
     const toPlace = new Map(billOfMaterials(cellsCountedOnce(sent).slice(Math.min(index, plan.batches.length - 1)).flat()).map(({ item, count }) => [item, count]));
-    const stock = Math.max(climbStock(sent[partIndex] ?? [], plan.site.door.y), 1);
+    const stock = Math.max(climbStock(cells, plan.site.door.y), 1);
     const withheld = await options.release?.(new Map([...toPlace].map(([block, count]) => [block, count + stock])));
     // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug). A house
     // with its region names it instead: the runtime keeps everything standing in the box, so no earlier part is listed.
     const keep = [...(options.keepAlways ?? []), ...(options.region !== undefined || auditing ? [] : builtBefore(plan.batches, index, lastPart))];
-    const input = { blocks, remove_wrong_blocks: true, refill_route_digs: true, ...(keep.length > 0 && { keep }), ...(options.region !== undefined && { keep_region: options.region }) };
+    const input = partInput(cells, keep, options.region);
     const outcome = await recordingThrows(index, () => sendPart(context, input, auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
     if (context.signal.aborted) {
       // A part that settled before the stop stands: the house is left after it, not before it (a plot is kept for it).
@@ -184,7 +179,7 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
         covered.set(partIndex, buried);
         continue;
       }
-      const lost =await recordingThrows(index, () => toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, plan, partIndex, options.reserved) }, means: true }) }));
+      const lost = await recordingThrows(index, () => toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, plan, partIndex, options.reserved) }, means: true }) }));
       if (lost.status === "remade" && lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
       if (lost.status === "remade") {
         index -= 1;
@@ -205,6 +200,17 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     if (covered.size === 0) options.settled?.(Math.min(index + 1, plan.batches.length));
   }
   return covered.size === 0 ? null : endCovered(what, options, covered);
+}
+
+/** One part's `build_structure` input: its cells, and what its routes keep. */
+function partInput(cells: readonly WorldCell[], keep: readonly Position[], region: number | undefined): Record<string, unknown> {
+  const blocks = cells.map(({ x, y, z, block, facing, half, axis }) => ({
+    x, y, z, block_name: block,
+    ...(facing !== undefined && { facing }),
+    ...(half !== undefined && { half }),
+    ...(axis !== undefined && { axis }),
+  }));
+  return { blocks, remove_wrong_blocks: true, refill_route_digs: true, ...(keep.length > 0 && { keep }), ...(region !== undefined && { keep_region: region }) };
 }
 
 /** The end of parts that left covered cells: the house is left at the first of them, and the cells are named once. */
