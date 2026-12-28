@@ -4,14 +4,15 @@ import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { ChestBoard, type ChestPlace } from "../relations/chest-board.ts";
 import { FakeRuntime } from "../testing.ts";
-import { type Chest, chest, chestsOfRows, granted, playChests } from "./chest-fixtures.test.ts";
+import { contentsOf } from "../testing-containers.ts";
+import { type Chest, chest, chestsOfRows, granted, playChests, seenCell } from "./chest-fixtures.test.ts";
 import { HOUSE_RECIPES } from "./skill-fixtures.test.ts";
 
 /** A row of the any-chest read: `x, y, z, block name, item, count`. */
 export type Row = readonly [number, number, number, string, string, number];
 
-/** The row of `observed_containers` the fake holds for a chest opened: `dimension, block name, slot count, contents, time`. */
-const SEEN_ROW = ["overworld", "chest", 27, JSON.stringify([{ slot: 0, item: "bread", count: 71 }]), "2026-12-25T10:00:00.000Z"] as const;
+/** The row of `observed_containers` of a chest opened, as it stands in the world: `dimension, block name, slot count, contents, time`; none for no chest. */
+const seenRows = (chest: Chest | undefined) => (chest === undefined ? [] : [["overworld", "chest", chest.slots, JSON.stringify(contentsOf(chest.holds)), "2026-12-25T10:00:00.000Z"] as const]);
 
 export const GET = (count: number) => ({ skill: "get_items" as const, items: [{ item: "oak_log", count }] });
 export const GET_ITEM = (item: string, count: number) => ({ skill: "get_items" as const, items: [{ item, count }] });
@@ -27,29 +28,31 @@ export function chestRuntime(rows: readonly Row[], inventory: FakeRuntime["snaps
   runtime.recipes = HOUSE_RECIPES;
   runtime.simulateInventory = true;
   runtime.snapshot = { ...runtime.snapshot, inventory };
+  const own = chestsOfRows(rows);
+  const stands = (at: Chest["at"]) => (one: Chest) => one.at.x === at.x && one.at.y === at.y && one.at.z === at.z;
+  // A chest Ayla lent is hers in the world, also where a row of the stock read names its cell.
+  const chestAt = (at: Chest["at"]) => LENT.get(runtime)?.find(stands(at)) ?? own.find(stands(at));
   runtime.queryBotData = async (sql) => {
     runtime.queries.push(sql);
     if (sql.includes("FROM chest_grants")) return runtime.chestGrantRows;
     if (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql)) return [];
     // What this bot saw in the chest it last opened.
-    if (sql.includes("FROM observed_containers WHERE")) return [SEEN_ROW];
+    if (sql.includes("FROM observed_containers WHERE")) return seenRows(chestAt(seenCell(sql)));
     return rows;
   };
   // Every grant here is Ayla's.
   granted(runtime, {}, undefined, "Ayla");
-  const own = chestsOfRows(rows);
-  const stands = (at: Chest["at"]) => (one: Chest) => one.at.x === at.x && one.at.y === at.y && one.at.z === at.z;
-  // A chest Ayla lent is hers in the world, also where a row of the stock read names its cell.
-  playChests(runtime, (at) => LENT.get(runtime)?.find(stands(at)) ?? own.find(stands(at)));
+  playChests(runtime, chestAt);
   return runtime;
 }
 
 /**
  * Ayla's answer to Tester's ask for bread, a yes that lends the chests `places`; the board the context carries. They stand
- * in the world of `runtime` as hers, unless `hers` is false: the cells then hold what the bot's own rows say.
+ * in the world of `runtime` as hers, holding what `holding` says where that is no longer what the yes named, unless `hers`
+ * is false: the cells then hold what the bot's own rows say.
  */
-export function lentBy(runtime: FakeRuntime, places: readonly ChestPlace[], hers = true): ChestBoard {
-  if (hers) LENT.set(runtime, places.map(({ x, y, z, items }) => ({ ...chest({ x, y, z }, Object.fromEntries(items.map(({ item, count }) => [item, count]))), owner: "Ayla" })));
+export function lentBy(runtime: FakeRuntime, places: readonly ChestPlace[], hers = true, holding: readonly ChestPlace[] = places): ChestBoard {
+  if (hers) LENT.set(runtime, holding.map(({ x, y, z, items }) =>({ ...chest({ x, y, z }, Object.fromEntries(items.map(({ item, count }) => [item, count]))), owner: "Ayla" })));
   const board = new ChestBoard({ requestAnswerMinutes: 2 });
   board.join("Tester");
   board.post({ owner: "Ayla", asker: "Tester", items: [{ item: "bread", count: 8 }], say: "Could I take bread from your chest?", postedAt: monotonicNow(), dimension: "minecraft:overworld" });

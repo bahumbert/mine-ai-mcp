@@ -107,8 +107,8 @@ test("a loan the asker's cut use lowered to nothing gives its share back: nothin
   (await h.asks(bread(100))).yes();
   await h.settle();
   const loan = h.board.loansTo("Theo")[0]!;
-  // As `recordLoanUse` leaves it: the grant spent by a reflex cut, nothing moved.
-  h.board.lowerToGrant(loan, new Map([["bread", 0]]), []);
+  // As `useLentChest` leaves it: the 25 of the grant spent by a reflex cut, nothing moved.
+  h.board.keepSpent(loan, new Map([["bread", 25]]), []);
   h.board.endLoan(loan);
   await h.settle();
 

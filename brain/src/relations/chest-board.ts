@@ -182,6 +182,8 @@ export class ChestBoard {
   private readonly lentTakes = new Map<string, ChestLoan[]>();
   /** Per pair: the asker's trade deposits that hold the owner's put grant now. */
   private readonly putHolds = new Map<string, number>();
+  /** The loans a use of their asker runs on now. */
+  private readonly used = new WeakSet<ChestLoan>();
   /** What askers put in others' chests and have not taken back. Kept when a bot leaves: the goods stay there. */
   readonly left = new LeftGoods();
   private nextLoanId = 1;
@@ -392,15 +394,26 @@ export class ChestBoard {
     this.lentTakes.set(owner, [...(this.lentTakes.get(owner) ?? []), loan]);
   }
 
+  /** A use of `loan` begins: its grant is not written until the returned release, so what the use reserves stays seen. */
+  holdUse(loan: ChestLoan): () => void {
+    this.used.add(loan);
+    return () => void this.used.delete(loan);
+  }
+
+  /** Whether a use of `loan` runs now ({@link holdUse}). */
+  inUse(loan: ChestLoan): boolean {
+    return this.used.has(loan);
+  }
+
   /**
-   * After a use of `loan` that moved `moved` (not yet counted, {@link took}), its grant rows allow `remaining` of each item:
-   * the loan lends no more than what was taken, moved and is still allowed. An item with no row stands. No new write
-   * follows, the grant holds that already.
+   * A use of `loan` that moved `moved` (not yet counted, {@link took}) left `spent` of each item gone from its grant with
+   * nothing seen to move: the loan lends that much less, whatever moved it meanwhile, never under what was taken and moved.
+   * No new write is asked for, the grant holds that already.
    */
-  lowerToGrant(loan: ChestLoan, remaining: ReadonlyMap<string, number>, moved: readonly ItemCount[]): void {
+  keepSpent(loan: ChestLoan, spent: ReadonlyMap<string, number>, moved: readonly ItemCount[]): void {
     loan.items = loan.items.map(({ item, count }) => {
-      const allowed = remaining.get(item);
-      return { item, count: allowed === undefined ? count : Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(moved, item) + allowed) };
+      const known = Math.min(count, (loan.taken.get(item) ?? 0) + heldOf(moved, item));
+      return { item, count: Math.max(known, count - Math.max(0, spent.get(item) ?? 0)) };
     }).filter(({ count }) => count > 0);
   }
 

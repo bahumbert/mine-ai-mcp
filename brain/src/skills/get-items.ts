@@ -4,7 +4,7 @@ import { describeMaterials } from "../building/blueprint.ts";
 import { plotBoxesIn } from "../chest-facts.ts";
 import { claimStock, stillLent } from "../gathering/claim-chests.ts";
 import { chestKey, chestNote, fartherChests, loanGrantsLeft, loansIn,nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
-import { recordLentTake } from "../gathering/lent-takes.ts";
+import { takeAtStop } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
@@ -173,13 +173,14 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   // What a stop took of a loan counts as it ends, and its lender hears of its chest: a stopped or thrown step too.
   const { shared } = chests;
   let fromShared = false;
-  const taking = await takeFromChests(context, items, chests.nextStop, async (stop) => {
+  const taking = await takeFromChests(context, items, chests.nextStop, (at, take) => takeAtStop(context, chests.loans, at, async () => {
+    const stop = await take();
     if (shared !== undefined && stop.gave.length > 0 && inWarehouse(shared, stop.stop)) {
       fromShared = true;
       context.villageMove?.gifts?.took(stop.gave);
     }
-    await recordLentTake(context, chests.loans, stop);
-  }, await stockStops(context, before, chests.stock.length > 0, shared));
+    return stop;
+  }), await stockStops(context, before, chests.stock.length > 0, shared));
   if (shared !== undefined && fromShared) await tellStock(context, shared, startDimension, []);
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);

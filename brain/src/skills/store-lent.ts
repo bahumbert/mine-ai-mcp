@@ -3,7 +3,7 @@ import type { Step } from "../actions.ts";
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { grantKey, loanGrantsLeft, loansIn, transfersOf } from "../gathering/chest-stock.ts";
 import { claimChests, closedLoan } from "../gathering/claim-chests.ts";
-import { recordLoanUse } from "../gathering/lent-takes.ts";
+import { useLentChest } from "../gathering/lent-takes.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
 import { leftToTake, type ChestLoan } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
@@ -142,9 +142,11 @@ async function putAtPlaces(context: SkillContext, lent: LentPuts, { loan, allows
       continue;
     }
     if (!player) lent.stops += 1;
-    const { outcome, gone, whole } = await reachAndPut(context, ledger, place, wanted, why);
+    const { outcome, gone, whole } = await useLentChest(context, loan, async () => {
+      const put = await reachAndPut(context, ledger, place, wanted, why);
+      return { ...put, chest: place, moved: put.gone, error: put.outcome.error, counted: transfersOf(put.outcome) };
+    });
     for (const { item, count } of gone) allows.set(item, (allows.get(item) ?? 0) - count);
-    await recordLoanUse(context, loan, place, gone, outcome.error, transfersOf(outcome));
     if (gone.length > 0) into.push(`put ${listItems(new Map(gone.map(({ item, count }) => [item, count])))} in ${chest}`);
     if (context.signal.aborted) return "stopped";
     if (outcome.status === "succeeded") continue;

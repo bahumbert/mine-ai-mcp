@@ -210,6 +210,12 @@ export interface StopTaking {
   readonly error: string | null;
 }
 
+/** Runs one stop of a fetch: `take` withdraws there and says what it gave. */
+export type AtStop = (stop: ChestStop, take: () => Promise<StopTaking>) => Promise<void>;
+
+/** A stop with nothing to do around it: of the bot's own goods, from no lender's chest. */
+export const justTake: AtStop = async (_stop, take) => void await take();
+
 /**
  * What the stops gave: one `took ...` clause per chest that gave something (and one per refusal the runtime gave), whether the
  * step was stopped meanwhile, how many stops were made and how many of them gave something (`gaveAt`: a refusal's clause is no
@@ -234,12 +240,12 @@ const KEPT_CODES = /\[CONTAINER_OVER_GRANT\]|\[CONTAINER_WINDOW_CLOSED\]/u;
  * leg is passed over the same way (the next known chest in range is walked to, own chests too). The no-gain watch is told where
  * the leg heads (a long walk gains no item). A refusal the runtime gave (another's chest, a chest that holds none now) is said
  * in its clause, so the detail shows it; a partial that moved items keeps its took clause and names the runtime's error after
- * it (the chest's own words, not a verdict on the stop). A `partial` that moved items counts. Each stop made is handed to
- * `took` as it ends, so what it gave is kept though a later stop throws. An abort stops before the next stop. `givesStock`:
+ * it (the chest's own words, not a verdict on the stop). A `partial` that moved items counts. Each stop made is run by
+ * `atStop`, which gets what it gave as it ends, so that is kept though a later stop throws. An abort stops before the next stop. `givesStock`:
  * which stops give the character's stock (`tookStock`): its own chests, the village warehouse's and the lent ones; what
  * another chest gives is a gain like a gathered one. Absent: every stop gives stock.
  */
-export async function takeFromChests(context: SkillContext, asked: readonly Need[], next: NextStop, took: (taking: StopTaking) => Promise<void>, givesStock: (stop: ChestStop) => boolean = () => true): Promise<ChestTaking> {
+export async function takeFromChests(context: SkillContext, asked: readonly Need[], next: NextStop, atStop: AtStop, givesStock: (stop: ChestStop) => boolean = () => true): Promise<ChestTaking> {
   const clauses: string[] = [];
   const visited = new Set<string>();
   const gained = new Map<string, number>();
@@ -258,10 +264,14 @@ export async function takeFromChests(context: SkillContext, asked: readonly Need
     // An unread status says nothing about what moved (`gave` is empty, `moved` the asked counts): the loan is charged the asked
     // counts, the clause says nothing, and unless the withdraw failed no other chest is asked for them again (the gather reads
     // the bag for what is still short).
-    const { gave, moved, outcome } = await withdrawAt(context, stop, givesStock(stop));
+    let withdrawal!: Withdrawal;
+    await atStop(stop, async () => {
+      withdrawal = await withdrawAt(context, stop, givesStock(stop));
+      return { stop, gave: withdrawal.moved.counts, error: withdrawal.outcome.error };
+    });
+    const { gave, moved, outcome } = withdrawal;
     const failed = outcome.status === "failed" || outcome.status === "refused";
     for (const { item, count } of moved.read || !failed ? moved.counts : []) gained.set(item, (gained.get(item) ?? 0) + count);
-    await took({ stop, gave: moved.counts, error: outcome.error });
     const lent = stop.owner === undefined ? "" : ` lent by "${stop.owner}"`;
     if (gave.length > 0) {
       gaveAt += 1;
