@@ -89,8 +89,8 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const events: VillageEvent[] = [];
   /** The need lines of the bot's journal (the poster's own, from the board's calls to its peer). */
   const needs: NeedJournalEvent[] = [];
-  /** The warehouses and free houses the bot built, the free house it claimed and the stores it made in a warehouse, from its journal. */
-  const built: Extract<BrainEvent, { kind: "village"; event: "warehouse_built" | "stored_warehouse" | "free_built" | "claimed" }>[] = [];
+  /** The warehouses and free houses the bot built, the free house it claimed, the stores it made in a warehouse and the warehouses it dropped, from its journal. */
+  const built: Extract<BrainEvent, { kind: "village"; event: "warehouse_built" | "stored_warehouse" | "free_built" | "claimed" | "warehouse_dropped" }>[] = [];
   /** The vote lines of its journal (the asker's own, spec S4 D9). */
   const hauls: Extract<BrainEvent, { kind: "village"; event: "hauled" | "old_land_released" }>[] = [];
   const votes: VoteJournalEvent[] = [];
@@ -114,7 +114,7 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const controller = new VillageController({
     self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name && !world.removed.has(other)),
-    journal: (event) => { if (event.event === "hauled" || event.event === "old_land_released") hauls.push(event); else if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse" || event.event === "free_built" || event.event === "claimed") built.push(event); else if ("activity" in event) needs.push(event); else if ("id" in event) votes.push(event); },
+    journal: (event) => { if (event.event === "hauled" || event.event === "old_land_released") hauls.push(event); else if ("partner" in event) events.push(event); else if (event.event === "warehouse_built" || event.event === "stored_warehouse" || event.event === "free_built" || event.event === "claimed" || event.event === "warehouse_dropped") built.push(event); else if ("activity" in event) needs.push(event); else if ("id" in event) votes.push(event); },
     log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
     gifted: (partner, why) => gifted.push([partner, why]), paid: (partner, items) => paid.push([partner, items]),
   });

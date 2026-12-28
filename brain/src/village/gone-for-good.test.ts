@@ -31,6 +31,7 @@ test("a host whose agreed mover is removed stops waiting once the mover is gone 
   await after(world, ayla, 2);
   assert.equal(ayla.note().pending, null);
   assert.equal(journaled(ayla).at(-1), "cancelled");
+  assert.equal(ayla.events.at(-1)?.detail, "Dirk is gone for good", "the journal and the Moves list say why");
   assert.match(ayla.told.at(-1) ?? "", /Dirk has been out of the game/u);
   assert.equal(ayla.controller.factsFor("Finn").pending, false, "it may host or propose again");
 });
@@ -188,6 +189,18 @@ test("a warehouse left unfinished by a builder gone for good is dropped with its
   assert.deepEqual(ayla.runtime.areas.filter((row) => row.plot?.kind === "warehouse"), [], "released in the store too");
   assert.deepEqual(ayla.memory.villageWarehouseEnded, { ended: WAREHOUSE, builder: "Theo" });
   assert.equal(ayla.controller.warehouse.offered(), true);
+  assert.deepEqual(ayla.built, [{ kind: "village", event: "warehouse_dropped", detail: "Theo's, unfinished, at x=21 y=64 z=17" }]);
+});
+
+test("two statuses that both find the builder gone drop its warehouse once, with one journal line", async () => {
+  const { world, ayla } = await toldOfWarehouse(false);
+  world.remove("Theo");
+  await after(world, ayla, 0);
+  world.time += BOUND + 1;
+  world.wall += BOUND + 1;
+  await Promise.all([ayla.controller.atStatus(ayla.snapshot()), ayla.controller.atStatus(ayla.snapshot())]);
+  assert.equal(ayla.controller.warehouse.known(), null);
+  assert.deepEqual(ayla.built.map((event) => event.event), ["warehouse_dropped"]);
 });
 
 /** `relayed`: the builder told Ayla it was not ready; only another member passes the ready word on. */

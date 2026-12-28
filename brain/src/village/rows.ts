@@ -21,7 +21,7 @@ export class VillageRows {
   private applying: Promise<unknown> = Promise.resolve();
 
   /** `changed`: the warehouse note changed, so the members are told again (they pass it on). */
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "log">, private readonly changed: () => void = () => {}) {}
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "journal" | "log">, private readonly changed: () => void = () => {}) {}
 
   /** Forgets what was written, so the next cards are applied again (a dropped move changes what a card gives). */
   forget(): void {
@@ -84,10 +84,14 @@ export class VillageRows {
    */
   dropWarehouse(ended: EndedWarehouse): void {
     this.queue(async () => {
+      // Another status dropped it already, or a card noted another warehouse since this was asked.
+      const note = this.deps.memory.villagePlaces;
+      if (note === null || !isEndedPlace(note, ended)) return;
       const rows = this.deps.memory.areas.filter((area) => area.village === true && area.seen !== true && area.plot !== undefined && isVillageWarehouse(area)
         && sameCentre(area.plot.centre, ended.ended) && sameOwner(area.owner, ended.builder));
       for (const row of rows) if (!(await this.release(row))) return;
       this.deps.log(`village: ${ended.builder} is gone for good: its unfinished warehouse at ${placeText(ended.ended)} is dropped`);
+      this.deps.journal({ kind: "village", event: "warehouse_dropped", detail: `${ended.builder}'s, unfinished, at ${placeText(ended.ended)}` });
       this.keep(null, ended);
     });
   }
