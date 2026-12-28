@@ -10,8 +10,8 @@ import type { VoteKind, VoteResult } from "./vote.ts";
 
 /**
  * A need's journal line (kind `village`): posted, taken, declined, or over (with `why`), each written once; and what
- * happened to the taker's goods: left at the poster's feet (`need_left`, one per toss left) or put in the poster's own
- * chest (`need_stored`).
+ * happened to the taker's goods: left at the poster's feet (`need_left`, one per toss left, with what of it the need
+ * still asked for: a surplus is not written) or put in the poster's own chest (`need_stored`).
  */
 export interface NeedJournalEvent {
   readonly kind: "village";

@@ -115,8 +115,8 @@ export function countHandOver(relations: Pick<AgentRelations, "gaveOutside"> | n
   if (counted > 0) help.board.givenNeed(need.id, "taker", give.item, had + counted);
   if (result.taken > counted) relations?.gaveOutside(give.player, give.item, result.taken - counted);
   const left = Math.min(result.atFeet?.count ?? 0, owed - counted);
-  // What is due once all that lies is picked up: a take after a toss left there raises it too.
   const toss = left > 0 && result.atFeet !== undefined ? { count: left, at: result.atFeet.at } : undefined;
+  // What is due once all that lies is picked up: a take after a toss left there raises it too.
   if (toss !== undefined || (lying > 0 && counted > 0)) help.board.leftNeed(need, give.item, had + lying + counted + left, toss);
 }
 
