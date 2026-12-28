@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { UnfinishedHouse } from "../skills.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { forgetReleased, forgetReleasedAt, oldLand, releaseOrder } from "./old-land.ts";
 
@@ -75,13 +76,14 @@ test("a warehouse of your own beside the old home is not old land: it stays prot
 // Recall after a release (spec D8 step 4): the notes that name released land are dropped, by the plot kind each sits on.
 const RELEASED = { doors: [OLD], centres: [OLD, { x: 17, y: 64, z: 0 }, { x: -30, y: 64, z: 0 }] };
 const pen = (x: number, z: number) => ({ box: { min: { x: x - 3, y: 64, z: z - 3 }, max: { x: x + 3, y: 68, z: z + 3 } } });
-function recalledWith(overrides: { home?: { door: Position } | null; places?: { house?: { door: Position } }[]; farms?: { centre: Position }[]; pens?: { box: { min: Position; max: Position } }[]; released?: typeof RELEASED | null }) {
+function recalledWith(overrides: { home?: { door: Position } | null; places?: { house?: { door: Position } }[]; farms?: { centre: Position }[]; pens?: { box: { min: Position; max: Position } }[]; released?: typeof RELEASED | null; unfinished?: UnfinishedHouse | null }) {
   return {
     haul: overrides.released === null ? null : { released: overrides.released ?? RELEASED },
     home: overrides.home === undefined ? { door: NEW } : overrides.home,
     places: overrides.places ?? [],
     farms: overrides.farms ?? [],
     pens: overrides.pens ?? [],
+    unfinished: overrides.unfinished ?? null,
   };
 }
 
@@ -110,6 +112,14 @@ test("with no haul note, or none released, recall keeps every farm", () => {
 test("recall drops the own house named at a released door, and keeps the one at a door not released", () => {
   const kept = forgetReleased(recalledWith({ places: [{ house: { door: OLD } }, { house: { door: NEW } }, {}] }));
   assert.deepEqual(kept.places.map((place) => place.house?.door ?? null), [NEW, null]);
+});
+
+test("recall drops an unfinished home of the bot's own on a released door, and keeps one for another or on standing land", () => {
+  const note = { kind: "small medieval house", site: { door: OLD, facing: "north" as const }, part: 1, owner: "Dirk" };
+  assert.equal(forgetReleased(recalledWith({ unfinished: note }), [], "dirk").unfinished, null);
+  for (const [unfinished, standing] of [[{ ...note, owner: "Ayla" }, []], [{ ...note, as: "warehouse" as const }, []], [note, [plot(40, "home", OLD, "Dirk")]]] as const) {
+    assert.equal(forgetReleased(recalledWith({ unfinished }), standing, "dirk").unfinished, unfinished);
+  }
 });
 
 test("a farm note on a released spot that the bot's own standing land covers is kept", () => {

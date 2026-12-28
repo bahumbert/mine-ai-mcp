@@ -7,7 +7,7 @@ import { stepSchema } from "../actions.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { KnownPen } from "../memory.ts";
 import type { CarriedStack, ForegroundState, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
-import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
+import { runStep, type SkillContext, type SkillResult, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { penForStep } from "./pen-choice.ts";
 import { haulNoteSchema, type HaulNote } from "../village/notes.ts";
@@ -481,6 +481,35 @@ test("a house claimed with its room takes the load: a carried chest is set on a 
   // Inside the walls, on the floor's level, farthest from the door and not beside it.
   assert.deepEqual([placed.x, placed.y, placed.z], [198, 64, -5]);
   assert.match(detailOf(result), /stored 64 cobblestone in your home chest at x=198 y=64 z=-5; placed it there/u);
+});
+
+/** A second house of Dirk's begun on a plot joined to the old home's, east of its door. */
+const HALF_BUILT: UnfinishedHouse = { kind: "small medieval house", site: { door: { x: 21, y: 64, z: 0 }, facing: "north" }, part: 1, prepared: true, materials: {}, owner: "Dirk", dimension: "overworld" };
+const withSecondPlot = (): ProtectedArea[] => [...rows(), plotRow(3, "home", HALF_BUILT.site.door, "Dirk")];
+
+// Review S3: the bot walked back to land it had given up and went on building there.
+test("giving the old land back gives up an unfinished house of the bot's own on it, noted now or kept as the previous one", async () => {
+  const elsewhere: UnfinishedHouse = { ...HALF_BUILT, site: { door: NEW, facing: "north" } };
+  const { previous: _none, ...other } = elsewhere;
+  for (const [note, left] of [[HALF_BUILT, null], [{ ...HALF_BUILT, previous: other }, other], [{ ...elsewhere, previous: HALF_BUILT }, elsewhere], [{ ...HALF_BUILT, owner: "Ayla" }, { ...HALF_BUILT, owner: "Ayla" }], [{ ...HALF_BUILT, dimension: "the_nether" }, { ...HALF_BUILT, dimension: "the_nether" }]] as const) {
+    const world = trip({ areas: withSecondPlot() });
+    const building: { unfinished: UnfinishedHouse | null } = { unfinished: note };
+    const result = await runStep(stepSchema.parse({ skill: "move_things" }), { ...world.context, building });
+    assert.equal(result.status, "done", detailOf(result));
+    assert.match(detailOf(result), /released your old land \(2 plots\)/u);
+    assert.deepEqual(building.unfinished, left, detailOf(result));
+    const told = /gave up your unfinished small medieval house at x=21 y=64 z=0, on the land given back: it is no longer tracked, what stands there stays/u;
+    assert.equal(told.test(detailOf(result)), JSON.stringify(note) !== JSON.stringify(left), detailOf(result));
+  }
+});
+
+test("a give-back that fails midway keeps the unfinished house whose plot still stands", async () => {
+  const world = trip({ areas: withSecondPlot() });
+  world.runtime.unprotectRegion = async () => ({ status: "failed", error: "[NOT_OWNER] the region is not yours." });
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: HALF_BUILT };
+  const result = await runStep(stepSchema.parse({ skill: "move_things" }), { ...world.context, building });
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.equal(building.unfinished, HALF_BUILT);
 });
 
 test("a read that throws (containers, claims or regions) fails with nothing changed", async () => {

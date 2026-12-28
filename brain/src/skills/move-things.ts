@@ -3,7 +3,8 @@
 // haul note names what is carried from before each withdraw, so a cut trip loses no record of it. With every old chest read
 // and empty, the old land is given back (step 4) and the journal gets a `hauled` line and an `old_land_released` line.
 import { placeText } from "#src/world/place-text.js";
-import { insideColumns } from "../../../src/world/plots.ts";
+import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
+import { unfinishedName } from "../building/house-facts.ts";
 import { sameDimension as inDimension } from "../land/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
@@ -15,7 +16,8 @@ import { stackSizeOf } from "../newest-registry.ts";
 import type { BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { HaulNote } from "../village/notes.ts";
-import { atDoor, oldLand, readOldChests, releaseOrder } from "../village/old-land.ts";
+import { atDoor, oldLand, readOldChests, releaseOrder, withoutReleasedHomes, type ReleasedPlaces } from "../village/old-land.ts";
+import { noteUnfinished } from "./build-house.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { releaseArea } from "./protect-area.ts";
 import { homeCanTake, NO_CHEST_CAN_BE_SET, storeHome } from "./store-items.ts";
@@ -46,6 +48,8 @@ interface Haul {
   keep(carried: Counts): void;
   /** Records a plot given back: its centre, and its door when the door's plot is the one (kept so recall drops what stood there). */
   gaveBack(part: GivenBack): void;
+  /** The doors and centres given back so far, by this trip and the ones before. */
+  released(): ReleasedPlaces;
   /** Removes a plot the store refused to give back (its centre, and its door): the note says only what was released. */
   takeBack(part: GivenBack): void;
   /** Whether the bot was already told of the animals in its old pens: the note keeps it, so a restart does not ask again. */
@@ -79,6 +83,7 @@ function haulOf(context: SkillContext): { readonly haul: Haul; readonly oldDoor:
       note = { ...note, released };
       village.saveHaul!(note);
     },
+    released: () => note.released,
     takeBack: ({ centre, door }) => {
       const doors = door === undefined ? note.released.doors : note.released.doors.filter((at) => !samePosition(at, door));
       note = { ...note, released: { doors, centres: note.released.centres.filter((at) => !samePosition(at, centre)) } };
@@ -292,12 +297,39 @@ interface GiveBack {
 }
 
 /**
- * Gives the old land back, once every old chest was read and is empty (spec D8 step 4): its built boxes, then its plots,
+ * Gives up an unfinished home of the bot's own whose land this move has given back, as `abandon_house` does (its areas went
+ * with the land), and says so; null when none stood there. A build told to go on there would walk it back to that land.
+ */
+async function leaveReleasedHouse(context: SkillContext, released: ReleasedPlaces): Promise<string | null> {
+  const note = context.building?.unfinished;
+  const { self } = context;
+  if (note === null || note === undefined || self === undefined) return null;
+  const { dimension } = await context.runtime.status();
+  const standing = (await context.runtime.protectedRegions()).filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self));
+  const kept = withoutReleasedHomes(note, self, released, standing, dimension);
+  if (kept === note) return null;
+  noteUnfinished(context, kept);
+  const gone = kept?.site === note.site ? note.previous! : note;
+  return `gave up ${unfinishedName(gone, self)} at ${placeText(gone.site.door)}, on the land given back: it is no longer tracked, what stands there stays`;
+}
+
+/**
+ * Gives the old land back ({@link releaseOldRows}); an unfinished home of its own on what was given goes with it, told
+ * after the release's words.
+ */
+async function giveBackOld(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
+  const given = await releaseOldRows(context, haul, oldDoor, old);
+  const left = await leaveReleasedHouse(context, haul.released());
+  return left === null ? given : { ...given, words: [...given.words, left] };
+}
+
+/**
+ * Releases the old rows, once every old chest was read and is empty (spec D8 step 4): its built boxes, then its plots,
  * the door's plot last. A plot is noted before its release is asked; a refused one is taken back out of the note, one whose
  * answer was cut is kept (the store may have released it: the next trip finds it released or releases it again). A failure
  * or a stop leaves the rest for the next trip. The journal gets `old_land_released` once all of it is given back.
  */
-async function giveBackOld(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
+async function releaseOldRows(context: SkillContext, haul: Haul, oldDoor: Position, old: readonly ProtectedArea[]): Promise<GiveBack> {
   let plots = 0;
   let boxes = 0;
   for (const area of releaseOrder(old, oldDoor)) {
