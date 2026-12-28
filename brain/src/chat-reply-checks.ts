@@ -1,6 +1,6 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
 import { offeredActivity, parseActivity } from "./activities.ts";
-import { namesWord } from "./chat-addressing.ts";
+import { callsHer, mayBeHers, namesWord } from "./chat-addressing.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { carriesTrade, type ChatReply } from "./chat-reply.ts";
 import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
@@ -70,6 +70,16 @@ export class LeaveCountHold {
     this.told = true;
     throw new SendBack(unread, "leave-count");
   }
+}
+
+/** What the checks of one line's replies hold from one reply to the next, a reply sent back being read again. */
+export function chatHolds(input: ChatInput) {
+  return {
+    listenerHold: new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) }),
+    typeHold: new MessageTypeHold(),
+    requestHold: new RequestHold(input),
+    countHold: new LeaveCountHold(),
+  };
 }
 
 /** What a yes to the speaker's order goes back with when the mood roll turned their orders down (plan 2026-12-25-vg1-talk T7). */

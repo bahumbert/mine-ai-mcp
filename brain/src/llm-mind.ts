@@ -23,9 +23,9 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { refuseAsks } from "./relations/order-refusal.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { checkReplyAgainstFacts, checkTakenOn, LeaveCountHold, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
+import { chatHolds, checkReplyAgainstFacts, checkTakenOn, remarkSaidAsTalk } from "./chat-reply-checks.ts";
 import { addressees, answerFields, answersNoOrder, answersShownQuestion, answersAsked,carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
-import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, mayBeHers, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
+import { answeredElsewhere, calledOthers, conversationGoingOn, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 export { describePreferences } from "./persona-feelings.ts";
@@ -138,11 +138,8 @@ export class LlmMind implements Mind {
     if (!open && (namesSomeoneElse(input) || conversationGoingOn(input) !== null || othersChatting(input).length > 0)) return { ...leftAlone(), asked: false };
     const canWait = input.canWait ?? true;
     const parts = chatParts(input, canWait, this.localizedChat);
-    const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
-    const typeHold = new MessageTypeHold();
-    const requestHold = new RequestHold(input);
+    const { listenerHold, typeHold, requestHold, countHold } = chatHolds(input);
     const acceptHold = new AcceptHold();
-    const countHold = new LeaveCountHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
     // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
