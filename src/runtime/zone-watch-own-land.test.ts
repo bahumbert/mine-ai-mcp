@@ -1,12 +1,12 @@
-/** The bot's own land against a stranger's claim (review 2026-12-28 B1): the zone pass's rows, and what stays open. */
+/** The bot's own land against another's rows (review 2026-12-28 B1): the zone pass's rows, and what stays open. */
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
 import { buildStructure, productionPhysics } from "../actions/build-structure/build-structure.js";
 import { parseBuildStructureRequest } from "../actions/build-structure/contract.js";
-import type { NavigationRuntime } from "../navigation/index.js";
+import { createNavigationRuntime, type NavigationRuntime } from "../navigation/index.js";
 import { createFakeClock } from "../test-support/fake-bot/index.js";
-import { BOT, DIMENSION, doors, p, zoneScene, type Point, type Zone } from "../test-support/zone-watch-scene.js";
+import { BOT, DIMENSION, doors, p, tellPlot, zoneScene, type Point, type Zone } from "../test-support/zone-watch-scene.js";
 import { blockingRegionAt, regionChangeRefusal } from "../world/protected-regions.js";
 
 const SERVER_ANSWER_MS = 5_000;
@@ -98,6 +98,23 @@ test("a claim's box stored over the bot's own ground before is dropped by the ne
   await z.store.protect({ dimension: DIMENSION, min, max, door, owner: "Ayla", label: "home", reason: "seen", createdBy: BOT, seen: true });
   await z.zones.passNow();
   assert.deepEqual(z.rows(), [HOME_ROW, "Ayla box 11 -9 seen village"]);
+});
+
+test("a member's told home plot written over the bot's own built box leaves the box open and keeps the rest", async (t) => {
+  const own = p(10, 63, 0);
+  const theirs = p(15, 63, 0);
+  const z = await zoneScene(t, { cells: {}, feet: new Vec3(own.x + 0.5, 64, own.z - 1.5), clock: createFakeClock({ mode: "mocked" }) });
+  await z.store.protect({ dimension: DIMENSION, min: p(8, 60, -2), max: p(12, 66, 2), owner: BOT, label: "stone wall", reason: "own build", createdBy: BOT });
+  const told = await tellPlot(z.store, "Ayla", "home", p(14, 64, 0)); // the village stores it over the box (village run H5)
+  assert.equal(told.kind, "created", JSON.stringify(told));
+  assert.match(z.refusal(theirs) ?? "", /owner "Ayla"/, "the plot keeps the ground outside the bot's box");
+  await using navigation = createNavigationRuntime(z.harness.bot);
+  using _timers = z.harness.clock.install();
+  const request = parseBuildStructureRequest({ blocks: [{ ...own, block_name: "air" }] });
+  const physics = productionPhysics(z.harness.bot, navigation, request);
+  const dug = await z.harness.clock.settle(buildStructure(z.harness.bot, request, {}, physics), 60_000); // a real dig by hand, not one placement
+  assert.equal(dug.status, "succeeded", JSON.stringify(dug));
+  assert.equal(z.harness.bot.blockAt(new Vec3(own.x, own.y, own.z))?.name, "air");
 });
 
 test("a house handed over takes the newcomer's claim once the bot's own row at its door is gone", async (t) => {
