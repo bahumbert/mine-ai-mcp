@@ -22,6 +22,14 @@ test("parseStatus keeps the kept sighting places of the situation", () => {
   assert.deepEqual(parseStatus(statusReply({ sightings })).sightings, sightings);
 });
 
+test("parseStatus keeps a kept place's caveDepth, and a place without one stays valid", () => {
+  const sightings = [{ species: "pig", places: [
+    { x: 10, y: 44, z: 4, distance: 19, minutesAgo: 2, count: 3, caveDepth: 20 },
+    { x: 30, y: 64, z: 4, distance: 39, minutesAgo: 5, count: 1 },
+  ] }];
+  assert.deepEqual(parseStatus(statusReply({ sightings })).sightings, sightings);
+});
+
 test("parseStatus leaves sightings unset when the runtime sends none", () => {
   assert.equal(parseStatus(statusReply()).sightings, undefined);
 });

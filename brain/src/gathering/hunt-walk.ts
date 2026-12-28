@@ -157,7 +157,8 @@ async function nextPlace(context: HuntWalkContext, input: HuntWalkInput, skipped
 
 function nearestPlace(input: HuntWalkInput, sightings: readonly Sighting[], skipped: ReadonlySet<string>): Place | undefined {
   return sightings
-    .filter((sighting) => !input.scope.tried.has(placeKey(input.mob, sighting)) && !skipped.has(placeKey(input.mob, sighting)))
+    // A place under a cave roof is not walked to: the herd left from under stone, and a walk there is not a hunt (spec D2).
+    .filter((sighting) => sighting.caveDepth === undefined && !input.scope.tried.has(placeKey(input.mob, sighting)) && !skipped.has(placeKey(input.mob, sighting)))
     .sort((a, b) => a.distance - b.distance)[0];
 }
 

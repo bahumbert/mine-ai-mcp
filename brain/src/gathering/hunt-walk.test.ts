@@ -28,10 +28,10 @@ function porkWorld(): FakeRuntime {
 }
 
 /** The mob's sightings at these places, read as the runtime reads them: distance from where the bot stands now, 16 to 192 blocks, nearest first. */
-function sightingsAt(runtime: FakeRuntime, places: readonly { readonly x: number; readonly z: number }[], entry: MobWhereabouts = PIG): void {
+function sightingsAt(runtime: FakeRuntime, places: readonly { readonly x: number; readonly z: number; readonly caveDepth?: number }[], entry: MobWhereabouts = PIG): void {
   runtime.mobWhereabouts = async (mobs) => {
     const from = runtime.snapshot.position;
-    const sightings = places.map(({ x, z }) => ({ x, y: 64, z, distance: Math.round(Math.hypot(x - from.x, z - from.z)), minutesAgo: 1, count: 1 }))
+    const sightings = places.map(({ x, z, caveDepth }) => ({ x, y: 64, z, distance: Math.round(Math.hypot(x - from.x, z - from.z)), minutesAgo: 1, count: 1, ...(caveDepth === undefined ? {} : { caveDepth }) }))
       .filter(({ distance }) => distance > 16 && distance <= 192).sort((a, b) => a.distance - b.distance);
     return Object.fromEntries(mobs.filter((mob) => mob === entry.mob).map((mob) => [mob, { ...entry, sightings }]));
   };
@@ -561,3 +561,34 @@ for (const [name, fail] of [
     assert.equal(next.status, "done", JSON.stringify(next));
   });
 }
+
+// A kept place in a cave (`caveDepth`) is never walked to by the code (plan 2026-12-28-fix-repeated-holds Task 4, spec D2): the
+// surface place is walked to instead, however far; with only a cave place the refusal in hand is the answer.
+test("a refused hunt walks to the surface place 90 away, not the cave place 40 away", async () => {
+  const runtime = porkWorld();
+  sightingsAt(runtime, [{ x: 40, z: 0, caveDepth: 20 }, { x: 90, z: 0 }]);
+  failTimes(runtime, "collect_mob_drop", 1, { error: REFUSED });
+  const result = await hunt(runtime, "pig", "cooked_porkchop", 2);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(walks(runtime), [[90, 0]]);
+});
+
+test("a refused hunt with only a cave place kept walks nowhere and answers the refusal in hand", async () => {
+  const runtime = porkWorld();
+  sightingsAt(runtime, [{ x: 40, z: 0, caveDepth: 20 }]);
+  failTimes(runtime, "collect_mob_drop", 1, { error: REFUSED });
+  const result = await hunt(runtime, "pig", "cooked_porkchop", 2);
+  assert.deepEqual(walks(runtime), [], JSON.stringify(result));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(detailOf(result), /HUNT_TARGET_NOT_LOADED/u);
+  assert.deepEqual(hunts(runtime), [["pig", "porkchop"]]);
+});
+
+test("places without a cave reading keep today's order: the nearest one is walked to", async () => {
+  const runtime = porkWorld();
+  sightingsAt(runtime, [{ x: 90, z: 0 }, { x: 40, z: 0 }]);
+  failTimes(runtime, "collect_mob_drop", 1, { error: REFUSED });
+  const result = await hunt(runtime, "pig", "cooked_porkchop", 2);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(walks(runtime), [[40, 0]]);
+});

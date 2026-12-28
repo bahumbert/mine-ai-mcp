@@ -1,5 +1,5 @@
 // What an explore tells instead of walking on: a kept sighting of the creatures it looks for, told before the walk (spec 2026-12-16-l6-explore-enough D5), and animals in sight that give what the bot lacks, told at a leg's end (D6).
-import { describePlaces } from "#src/world/sighting-words.js";
+import { describePlaces, surfaceFirst } from "#src/world/sighting-words.js";
 import { animalMobs, freeAnimals } from "../animals-nearby.ts";
 import { lostToolDetail, type lostTools } from "../gathering/gather-action.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
@@ -8,12 +8,12 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { creatureWhere } from "./explore-report.ts";
 import { boatNoteTo } from "./explore-ways.ts";
 
-/** The nearest kept place of these creatures not in `told`, with the key that marks it told (`<mob>:<x>:<z>`); null when there is none. A species loaded in the world has no place to go to. */
-function nearestUntold(read: Readonly<Record<string, MobWhereabouts>>, told: ReadonlySet<string>) {
+/** The first kept place of these creatures not in `told` (surface places first, then nearest, `surfaceFirst`), with the key that marks it told (`<mob>:<x>:<z>`); null when there is none. A species loaded in the world has no place to go to. */
+function firstUntold(read: Readonly<Record<string, MobWhereabouts>>, told: ReadonlySet<string>) {
   const places = Object.values(read)
     .filter((source) => (source.loaded ?? 0) === 0)
     .flatMap((source) => (source.sightings ?? []).map((place) => ({ mob: source.mob, place, key: `${source.mob}:${place.x}:${place.z}` })));
-  return places.filter(({ key }) => !told.has(key)).sort((a, b) => a.place.distance - b.place.distance)[0] ?? null;
+  return places.filter(({ key }) => !told.has(key)).sort((a, b) => surfaceFirst(a.place, b.place))[0] ?? null;
 }
 
 /**
@@ -24,7 +24,7 @@ function nearestUntold(read: Readonly<Record<string, MobWhereabouts>>, told: Rea
  */
 export async function toldPlaceAnswer(runtime: BotRuntime, from: Position, read: Readonly<Record<string, MobWhereabouts>>, told: Set<string> | undefined): Promise<SkillResult | null> {
   if (told === undefined) return null;
-  const next = nearestUntold(read, told);
+  const next = firstUntold(read, told);
   if (next === null) return null;
   told.add(next.key);
   const { mob, place } = next;

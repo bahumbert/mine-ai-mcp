@@ -1,4 +1,5 @@
 // The food sources the bot knows, nearest first: what it carries to cook, the chests it knows, the animals loaded and the places it saw some (spec 2026-12-16-l6-food-first D2).
+import { surfaceFirst } from "#src/world/sighting-words.js";
 import { animalMobs, freeAnimals } from "../animals-nearby.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import type { Food } from "../world-reads.ts";
@@ -91,7 +92,7 @@ async function livingSources(runtime: BotRuntime, snapshot: BotSnapshot, foods: 
     const whereabouts = read[species];
     if (whereabouts === undefined || whereabouts.hostile || (whereabouts.loaded ?? 0) > 0 || !canFight(whereabouts)) continue;
     const asked = await item(whereabouts);
-    const place = [...places].sort((a, b) => a.distance - b.distance)[0]!;
+    const place = [...places].sort(surfaceFirst)[0]!;
     if (asked !== null) sources.push({ kind: "sighting", item: asked, held: null, mob: species, at: { x: place.x, y: place.y, z: place.z }, distance: place.distance });
   }
   return sources;

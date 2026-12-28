@@ -354,3 +354,106 @@ test("a place stays while a cow that is no protected animal still stands within 
   assert.deepEqual(placeXs(sightings.places("cow", h.bot.time.age)), [130], "the loaded cow stands one block outside the region");
   sightings.dispose();
 });
+
+// A cave (plan 2026-12-28-fix-repeated-holds Task 4, spec D2): stone 20 blocks above the feet at x 120 (`cells`) with air under it;
+// the fake's ground is 63, so the animal's floored feet at y 64 are under a roof of 20 blocks (`cave.test.ts`: a roof 5 above is a cave).
+const caveAt = (...columns: number[]) => ({ cells: Object.fromEntries(columns.map((x) => [`${x},84,0`, "stone"])) });
+const CAVE_X = 120;
+
+/** The column of x `x` unreadable, as after its chunk unloads: the unload packet (Mineflayer `blocks.js:242` drops the column), then the animal's own cell void, which the cave rule reads as not loaded (`cave.test.ts`). */
+function unloadColumn(h: FakeHarness, x: number): void {
+  h.bot._client.emit("unload_chunk", { chunkX: x >> 4, chunkZ: 0 });
+  h.world.setCell(new Vec3(x, 64, 0), "void");
+}
+
+/** The kept places as `[x, caveDepth]`: a "none" assert checks the place is there as well as its missing reading. */
+const depths = (places: readonly { x: number; caveDepth?: number }[]) => places.map(({ x, caveDepth }) => [x, caveDepth]);
+
+test("an animal that leaves from under a stone roof 20 blocks up keeps caveDepth 20", () => {
+  const h = createFakeBot(caveAt(CAVE_X)); const sightings = createMobSightings(h.bot);
+  departAt(h, "cow", 120.5);
+  assert.equal(sightings.places("cow", h.bot.time.age)[0]?.caveDepth, 20);
+  sightings.dispose();
+});
+
+test("open sky, bedrock roof and a hostile animal under stone leave no caveDepth", () => {
+  const open = createFakeBot(); const openSightings = createMobSightings(open.bot);
+  departAt(open, "cow", 120.5);
+  assert.deepEqual(depths(openSightings.places("cow", open.bot.time.age)), [[120, undefined]], "open sky");
+  openSightings.dispose();
+  const bedrock = createFakeBot({ cells: { "120,84,0": "bedrock" } }); const bedrockSightings = createMobSightings(bedrock.bot);
+  departAt(bedrock, "cow", 120.5);
+  assert.deepEqual(depths(bedrockSightings.places("cow", bedrock.bot.time.age)), [[120, undefined]], "bedrock roof is not diggable");
+  bedrockSightings.dispose();
+  const hostile = createFakeBot(caveAt(CAVE_X)); const hostileSightings = createMobSightings(hostile.bot);
+  departAt(hostile, "zombie", 120.5);
+  assert.deepEqual(depths(hostileSightings.places("zombie", hostile.bot.time.age)), [[120, undefined]], "registry type animal only");
+  hostileSightings.dispose();
+});
+
+test("a column unloaded before the departure keeps the reading the animal's spawn took", () => {
+  const h = createFakeBot(caveAt(CAVE_X)); const sightings = createMobSightings(h.bot);
+  const cow = loadAt(h, "cow", 120.5);
+  unloadColumn(h, CAVE_X);
+  h.entities.remove(cow.id);
+  assert.equal(sightings.places("cow", h.bot.time.age)[0]?.caveDepth, 20);
+  sightings.dispose();
+});
+
+test("an animal that walks out from under the roof and leaves from open ground has no caveDepth", () => {
+  const h = createFakeBot(caveAt(CAVE_X)); const sightings = createMobSightings(h.bot);
+  const cow = loadAt(h, "cow", 120.5);
+  cow.position = new Vec3(150.5, 64, 0.5);
+  h.entities.remove(cow.id);
+  assert.deepEqual(depths(sightings.places("cow", h.bot.time.age)), [[150, undefined]], "the open-ground reading wins over the spawn's");
+  sightings.dispose();
+});
+
+test("an animal whose column was never loaded has no caveDepth", () => {
+  const h = createFakeBot({ ...caveAt(CAVE_X), loadedColumns: [] }); const sightings = createMobSightings(h.bot);
+  departAt(h, "cow", 120.5);
+  assert.deepEqual(depths(sightings.places("cow", h.bot.time.age)), [[120, undefined]]);
+  sightings.dispose();
+});
+
+test("a herd keeps caveDepth only when its surface and cave readings both have one", () => {
+  const surfaceThenCave = createFakeBot(caveAt(CAVE_X)); const first = createMobSightings(surfaceThenCave.bot);
+  departAt(surfaceThenCave, "cow", 110.5); departAt(surfaceThenCave, "cow", 120.5);
+  assert.deepEqual(placeXs(first.places("cow", surfaceThenCave.bot.time.age)), [120], "one herd, 10 blocks apart");
+  assert.equal(first.places("cow", surfaceThenCave.bot.time.age)[0]?.caveDepth, undefined, "surface then cave: none");
+  first.dispose();
+
+  const caveThenSurface = createFakeBot(caveAt(CAVE_X)); const second = createMobSightings(caveThenSurface.bot);
+  departAt(caveThenSurface, "cow", 120.5); departAt(caveThenSurface, "cow", 110.5);
+  assert.deepEqual(placeXs(second.places("cow", caveThenSurface.bot.time.age)), [110]);
+  assert.equal(second.places("cow", caveThenSurface.bot.time.age)[0]?.caveDepth, undefined, "cave then surface: none");
+  second.dispose();
+
+  const bothCave = createFakeBot(caveAt(CAVE_X, 122)); const third = createMobSightings(bothCave.bot);
+  departAt(bothCave, "cow", 120.5); departAt(bothCave, "cow", 122.5);
+  assert.equal(third.places("cow", bothCave.bot.time.age)[0]?.caveDepth, 20, "cave then cave: kept");
+  third.dispose();
+});
+
+test("a respawn or a login forgets the spawn readings: the animal that then leaves its column has none", () => {
+  for (const event of ["respawn", "login"] as const) {
+    const h = createFakeBot(caveAt(CAVE_X)); const sightings = createMobSightings(h.bot);
+    const cow = loadAt(h, "cow", 120.5);
+    h.bot.emit(event);
+    unloadColumn(h, CAVE_X);
+    h.entities.remove(cow.id);
+    assert.equal(sightings.places("cow", h.bot.time.age)[0]?.caveDepth, undefined, event);
+    sightings.dispose();
+  }
+});
+
+test("dispose removes the spawn, respawn and login listeners the depth readings add", () => {
+  const h = createFakeBot();
+  // The cave reader's per-bot watcher (`column-changes.ts`, one `respawn` listener) is installed by the first reader of a bot: a warm-up keeps it out of the count.
+  createMobSightings(h.bot).dispose();
+  const added = listenersAddedSince(h.bot);
+  const sightings = createMobSightings(h.bot);
+  for (const event of ["entitySpawn", "respawn", "login"] as const) assert.equal(added(event), 1, event);
+  sightings.dispose();
+  for (const event of ["entitySpawn", "respawn", "login"] as const) assert.equal(added(event), 0, event);
+});
