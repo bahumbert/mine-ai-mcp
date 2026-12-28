@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { VillageBoard } from "./board.ts";
 import { joinAyla, joinBoard, voteBoard, voteOf, votePeer } from "./vote-fixtures.test.ts";
 import type { VoteSpec } from "./vote.ts";
 
@@ -12,6 +13,18 @@ test("a vote opens by asking the land's bots, leaving out the candidate and the 
   assert.equal(vote.size, 4, "the players count in the size: Hana, Finn, Mo and Sam");
   assert.equal(vote.answers.size, 0);
   assert.equal(vote.result, null);
+});
+
+test("a vote id is not used again by a brain started later: the journal and the monitor keep both", () => {
+  const ids = [Date.parse("2026-12-27T20:00:00Z"), Date.parse("2026-12-28T09:00:00Z")].map((startedAt) => {
+    const b = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => 0, wallNow: () => startedAt, log: () => {} });
+    b.join("Hana", votePeer(["Hana", "Ayla"]).fake);
+    b.join("Ayla", votePeer().fake);
+    const first = voteOf(b.votes.openVote(joinAyla, 0));
+    b.votes.cancelVote(first.id);
+    return [first.id, voteOf(b.votes.openVote(joinAyla, 0)).id];
+  }).flat();
+  assert.equal(new Set(ids).size, 4, ids.join(" "));
 });
 
 test("a land that no bot of this brain holds opens no vote", () => {

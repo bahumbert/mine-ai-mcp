@@ -123,8 +123,8 @@ export interface StoreHint {
   readonly room: boolean;
   readonly chestItem: string | null;
   readonly held: ReadonlySet<string>;
-  /** A `store_items` found no free cell at the home to put the carried chest on (`AgentMemory.noFreeCellKept`): the carried chest is no room; `chests` is how many chests the home has inside its box (none: there is no chest to empty). */
-  readonly noFreeCell?: { readonly chests: number };
+  /** A `store_items` found no free cell at the home to put the carried chest on (`AgentMemory.noFreeCellKept`): the carried chest is no room; `chests` is how many chests the home has inside its box (none: there is no chest to empty). `roomless`: a house claimed with no room read. */
+  readonly noFreeCell?: { readonly chests: number; readonly roomless?: true };
 }
 
 /**
@@ -132,7 +132,7 @@ export interface StoreHint {
  * (`STORAGE_FAMILY`) counts as room unless the home has `noFreeCell` (a chest of the home with room still counts), and `chestItem`
  * is the status's, the item the game crafts a chest from. Null when there is no such home.
  */
-export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestItem">, home: { readonly distance: number; readonly room: boolean; readonly held: ReadonlySet<string>; readonly noFreeCell?: { readonly chests: number } } | null): StoreHint | null {
+export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestItem">, home: { readonly distance: number; readonly room: boolean; readonly held: ReadonlySet<string>; readonly noFreeCell?: StoreHint["noFreeCell"] } | null): StoreHint | null {
   if (home === null) return null;
   const { noFreeCell } = home;
   return { distance: home.distance, room: home.room || (noFreeCell === undefined && carriesFamily(snapshot.inventory, STORAGE_FAMILY)), chestItem: snapshot.chestItem ?? null, held: home.held, ...(noFreeCell !== undefined && { noFreeCell }) };
@@ -140,6 +140,7 @@ export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestIte
 
 /** Why nothing can be stored yet and what changes that: the end of the hint for a home with no chest to store into. */
 function noChestClause(store: StoreHint): string {
+  if (store.noFreeCell?.roomless === true) return `the chest you carry cannot be set in your home: ${store.noFreeCell.chests > 0 ? "empty a chest there, or " : ""}a player can set one on your home plot`;
   if (store.noFreeCell !== undefined) return `your home has no free cell for the chest you carry: ${store.noFreeCell.chests > 0 ? "empty a chest there or " : ""}clear a floor cell before you store`;
   return `store_items keeps them at home once a chest is there or carried${store.chestItem === null ? "" : ` (get_items ${store.chestItem})`}`;
 }

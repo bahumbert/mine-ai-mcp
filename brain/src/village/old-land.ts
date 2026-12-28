@@ -7,6 +7,7 @@ import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { type Plot, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BotRuntime, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
+import type { UnfinishedHouse } from "../skills.ts";
 import { joinedPlots, workedPlots } from "./land.ts";
 import type { HaulNote } from "./notes.ts";
 
@@ -131,6 +132,28 @@ export function housesLeftBehind(areas: readonly ProtectedArea[], self: string, 
   return (door) => (haul.oldDoor !== null && sameCentre(haul.oldDoor, door)) || old.some((area) => insideColumns({ min: door, max: door }, area)) || isHouseReleased(door, haul.released, own);
 }
 
+/** An unfinished note, or the one it keeps as `previous`. */
+type Begun = Omit<UnfinishedHouse, "previous">;
+
+/** Whether `house` is a home of `self`'s own on released land: not a wall, a warehouse, a free house or one for another. */
+function isHomeReleased(house: Begun, self: string, released: ReleasedPlaces, standing: readonly ProtectedArea[]): boolean {
+  if (house.as !== undefined || (house.structure ?? "house") !== "house") return false;
+  return (house.owner === undefined || sameOwner(house.owner, self)) && isHouseReleased(house.site.door, released, standing);
+}
+
+/**
+ * The unfinished note with the bot's own half-built homes on released land left out, the one kept as `previous` too: it
+ * takes the slot when the noted one goes. The same note when none goes. With `dimension`, one of another dimension stays.
+ */
+export function withoutReleasedHomes(note: UnfinishedHouse | null, self: string, released: ReleasedPlaces, standing: readonly ProtectedArea[], dimension?: string): UnfinishedHouse | null {
+  if (note === null) return null;
+  const gone = (house: Begun): boolean => (dimension === undefined || house.dimension === undefined || sameDimensionName(house.dimension, dimension)) && isHomeReleased(house, self, released, standing);
+  const { previous, ...rest } = note;
+  const kept = previous !== undefined && gone(previous) ? undefined : previous;
+  if (gone(note)) return kept ?? null;
+  return kept === previous ? note : rest;
+}
+
 /** The parts of a recall {@link forgetReleased} reads and filters. */
 export interface Recallable {
   readonly haul: { readonly released: ReleasedPlaces } | null;
@@ -138,16 +161,18 @@ export interface Recallable {
   readonly places: readonly { readonly house?: { readonly door: Position } }[];
   readonly farms: readonly { readonly centre: Position }[];
   readonly pens: readonly { readonly box: { readonly min: Position; readonly max: Position } }[];
+  readonly unfinished?: UnfinishedHouse | null;
 }
 
 /**
  * The recalled notes that name released land are dropped at restart (spec D8 step 4): a farm by its middle on a farm plot,
- * a pen by its box on a pen plot, the home and the own houses by their door on a home plot or at a released door. A note
- * counts on its own plot kind only, since the note keeps no kind of released plot. A note lying in the columns of a land of
- * the bot's own still standing (`standing`: its own plots and boxes, not village rows) is kept: the bot built there again.
- * Nothing is dropped when no haul note released a place.
+ * a pen by its box on a pen plot, the home and the own houses by their door on a home plot or at a released door, an
+ * unfinished home of `self`'s own as those ({@link withoutReleasedHomes}). A note counts on its own plot kind only, since
+ * the note keeps no kind of released plot. A note lying in the columns of a land of the bot's own still standing
+ * (`standing`: its own plots and boxes, not village rows) is kept: the bot built there again. Nothing is dropped when no
+ * haul note released a place.
  */
-export function forgetReleased<R extends Recallable>(recalled: R, standing: readonly ProtectedArea[] = []): R {
+export function forgetReleased<R extends Recallable>(recalled: R, standing: readonly ProtectedArea[] = [], self = ""): R {
   const released = recalled.haul?.released;
   if (released === undefined || (released.doors.length === 0 && released.centres.length === 0)) return recalled;
   const lost = (box: { readonly min: Position; readonly max: Position }, kind: PlotKind): boolean => onReleased(box, released, kind) && !standing.some((area) => insideColumns(box, area));
@@ -158,6 +183,7 @@ export function forgetReleased<R extends Recallable>(recalled: R, standing: read
     places: recalled.places.filter((place) => place.house === undefined || !isHouseReleased(place.house.door, released, standing)),
     farms: recalled.farms.filter((farm) => !lost({ min: farm.centre, max: farm.centre }, "farm")),
     pens: recalled.pens.filter((pen) => !lost(pen.box, "pen")),
+    ...(recalled.unfinished !== undefined && { unfinished: withoutReleasedHomes(recalled.unfinished, self, released, standing) }),
   };
 }
 
@@ -169,5 +195,5 @@ export async function forgetReleasedAt<R extends Recallable>(recalled: R, runtim
   const released = recalled.haul?.released;
   if (released === undefined || (released.doors.length === 0 && released.centres.length === 0)) return recalled;
   const read = await runtime.readProtectedRegions().then((regions) => regions.values, () => []);
-  return forgetReleased(recalled, read.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self)));
+  return forgetReleased(recalled, read.filter((area) => area.village !== true && area.seen !== true && sameOwner(area.owner, self)), self);
 }

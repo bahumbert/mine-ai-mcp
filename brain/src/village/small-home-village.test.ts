@@ -121,7 +121,8 @@ test("a small home built nearer than a full plot is held small by the host, so b
 // Releasing a box whose small plot would not fit either would leave no row, and every later status would write it again.
 test("a claim's box stays when its small home would overlap another plot, and is not released", async () => {
   const { ayla, dirk } = await movedBeside(false, false);
-  const tom = { x: -8, y: 64, z: 0 };
+  // Off the host's plot (x from -10), so its box is written (cut to x -11); its home plot still overlaps that plot.
+  const tom = { x: -12, y: 64, z: 0 };
   const claim = claimAt("Tom", tom);
   ayla.memory.claims.push(claim);
   await writeMemberHouses(writer(ayla), [claim], ayla.memory.home, []);

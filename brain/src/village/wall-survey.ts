@@ -8,6 +8,7 @@ import { LAVA } from "../farming/site.ts";
 import { areaKey, type BlockArea, type Position } from "../runtime-client.ts";
 import type { BlockKind } from "../runtime-blocks.ts";
 import { type Column, columnKey, FOUR, type Shape, shapeOf, step, type Stretch } from "./wall-line.ts";
+import { holdsNoted } from "./wall-noted.ts";
 
 export type GapWhy = "taken" | "steep" | "roofed" | "house" | "water" | "lava" | "occupied";
 
@@ -223,6 +224,19 @@ function fillOf(view: View, column: Column, { gIn, gOut, g0 }: Heights, fluids: 
   return cellsToFill(view, column, g0 + 1, to, lightForms);
 }
 
+/**
+ * The height a mob may reach a column from: the outside ground, or the top of a line column around it that lies 2 or more
+ * under the inside, so is itself no barrier from within and may be climbed on the way (review 2026-12-28 walls SF3). It
+ * asks nothing of how that stair is reached, so it errs toward a few more blocks.
+ */
+function reachedFrom(view: View, column: Column, site: Site, { gIn, gOut }: Heights): number {
+  const stairs = AROUND.map((delta) => step(column, delta))
+    .filter((next) => site.lineKeys.has(columnKey(next)) && isRead(view, next))
+    .map((next) => runTop(view, next, Math.min(gIn, gOut)))
+    .filter((top) => top !== null && top <= gIn - BARRIER_STEP) as number[];
+  return Math.max(gOut, ...stairs);
+}
+
 /** One column of the line. A foreign row's column is never touched; a house's only stands or is left (owner 2026-12-23). */
 function surveyColumn(view: View, column: Column, site: Site, lightForms: ReadonlySet<string>): Verdict {
   if (holds(site.foreign, column)) return { kind: "gap", why: "taken" };
@@ -231,7 +245,7 @@ function surveyColumn(view: View, column: Column, site: Site, lightForms: Readon
   const house = holds(site.houses, column);
   if (heights === "steep") return { kind: "gap", why: house ? "house" : "steep" };
   const fluids = fluidsOn(view, column, heights.g0);
-  if (isStanding(heights, fluids)) {
+  if (isStanding({ ...heights, gOut: reachedFrom(view, column, site, heights) }, fluids)) {
     return { kind: "standing", bottom: Math.min(Math.min(heights.gIn, heights.gOut) + 1, heights.g0), top: heights.g0 };
   }
   return house ? { kind: "gap", why: "house" } : fillOf(view, column, heights, fluids, lightForms);
@@ -279,7 +293,7 @@ function withNotedDug(read: BlockArea, cells: readonly NotedCell[]): BlockArea {
   if (empty === undefined) return read;
   for (const cell of cells) {
     const key = areaKey(cell.x, cell.y, cell.z);
-    if (blocks.get(key) === cell.block) blocks.set(key, empty);
+    if (holdsNoted(cell.block, blocks.get(key))) blocks.set(key, empty);
   }
   return { ...read, blocks };
 }
@@ -293,7 +307,7 @@ function withNotedDug(read: BlockArea, cells: readonly NotedCell[]): BlockArea {
 export function opensThrough(read: BlockArea, column: Column, cells: readonly NotedCell[]): Set<string> {
   const opens = new Set<string>();
   const held = cells
-    .filter((cell) => cell.x === column.x && cell.z === column.z && read.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block)
+    .filter((cell) => cell.x === column.x && cell.z === column.z && holdsNoted(cell.block, read.blocks.get(areaKey(cell.x, cell.y, cell.z))))
     .map((cell) => cell.y);
   if (held.length === 0) return opens;
   const dug = withNotedDug(read, cells);

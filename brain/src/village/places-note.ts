@@ -151,14 +151,16 @@ export function warehouseNoteOfRow(area: ProtectedArea): WarehouseNote | null {
 /**
  * The warehouse kept after `incoming` is told: a relayed word never replaces the builder's own (`built` or `told`), whatever
  * its door (the note keeps one warehouse); any other word replaces the one kept. The stock of one warehouse is apart: the
- * one seen later is kept, whoever says it, so an older word never undoes it.
+ * one seen later is kept, whoever says it, so an older word never undoes it. So is `ready: true`.
  */
 export function mergeWarehouse(current: WarehouseNote | null, incoming: WarehouseNote): WarehouseNote {
   const kept = current !== null && current.source !== "relayed" && incoming.source === "relayed" ? current : incoming;
   if (current === null || !sameCentre(current.door, incoming.door) || !sameOwner(current.builder, incoming.builder)) return kept;
   const { stock, stockAt } = (incoming.stockAt ?? 0) > (current.stockAt ?? 0) ? incoming : current;
-  if (stock === kept.stock && stockAt === kept.stockAt) return kept;
-  return { ...kept, ...(stock !== undefined && { stock }), ...(stockAt !== undefined && { stockAt }) };
+  // A warehouse once ready stays so, whoever said it: the builder gone for good has only an unfinished one dropped.
+  const ready = current.ready === true || incoming.ready === true ? true : kept.ready;
+  if (stock === kept.stock && stockAt === kept.stockAt && ready === kept.ready) return kept;
+  return { ...kept, ...(ready !== undefined && { ready }), ...(stock !== undefined && { stock }), ...(stockAt !== undefined && { stockAt }) };
 }
 
 /** Whether `ended` is of this place: the same door and the same builder (another may have built at that door since). */

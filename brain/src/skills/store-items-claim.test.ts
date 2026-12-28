@@ -60,6 +60,14 @@ test("a put leave lowered during the step bounds what the next chest takes, thou
   assert.equal(carriedOf(world.runtime, "cobblestone"), 5);
 });
 
+test("a put grant that allows less than the leave on the board bounds the deposit: the chest is not asked for more", async () => {
+  const world = claimWorld([{ at: IN_HOUSE, holds: {} }], [COBBLE(8)]);
+  granted(world.runtime, { cobblestone: 3 }, "put");
+  const result = await store(world, playerLeave("Ayla", [{ item: "cobblestone", count: 8 }], "put"));
+  assert.deepEqual(deposits(world).map(([, , counts]) => counts), [[3]]);
+  assert.equal(carriedOf(world.runtime, "cobblestone"), 5, detailOf(result));
+});
+
 test("a refused put in one of their chests is said, and the next one takes it", async () => {
   const { world, board } = letIn(8);
   onContainer(world.runtime, "deposit", 1, refuseDeposit(world));

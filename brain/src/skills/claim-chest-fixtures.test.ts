@@ -1,12 +1,15 @@
 // A player's claim as `get_items` and `store_items` meet it (plan 2026-12-23-collab-s2a-chests Task 20): their claim rows, their
 // chests in the world with what each holds, and the leave a yes in chat opened, which names no chest.
 import assert from "node:assert/strict";
+import { chestOwnerOf } from "#src/world/chest-owner.js";
+import { readChestFacts } from "../chest-facts.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { BlockArea, CarriedStack, Position } from "../runtime-client.ts";
 import { UNKNOWN_BOX_KIND } from "../testing-block-facts.ts";
 import { FakeRuntime } from "../testing.ts";
+import { type Chest as PlayedChest, granted, grantRows, playChests } from "./chest-fixtures.test.ts";
 import { HOUSE_RECIPES } from "./skill-fixtures.test.ts";
 
 /** Theo's claim: a house with its door at 40 64 -2; the home plot of that door reaches 10 blocks out on x and z. */
@@ -29,7 +32,7 @@ const MALLORY_CLAIM = claimRow("Mallory", { x: 46, y: 63, z: -6 }, { x: 48, y: 6
 
 const key = ({ x, y, z }: Position): string => `${x},${y},${z}`;
 
-/** A chest of the fake world and what it holds, by item. */
+/** A chest a claim world starts with, and what it holds, by item. */
 export interface Chest {
   readonly at: Position;
   readonly holds: Readonly<Record<string, number>>;
@@ -50,8 +53,8 @@ const LOADED_WITHIN = 24;
 
 /**
  * A bot at 0 64 0 with Theo in the game. Theo's claim is 40 blocks off and unloaded until the bot walks there; `chests` stand
- * in it. A look into a chest answers what it holds, a withdraw moves it to the inventory and lowers the grant rows, a deposit
- * the other way. No chest of the bot's own is known.
+ * in it, played by the one chest rig (`chest-fixtures`): another's chest is paid from the grant rows. No chest of the bot's
+ * own is known.
  */
 export function claimWorld(chests: readonly Chest[], inventory: readonly CarriedStack[] = []): ClaimWorld {
   const runtime = new FakeRuntime();
@@ -64,7 +67,7 @@ export function claimWorld(chests: readonly Chest[], inventory: readonly Carried
   for (const { at } of chests) runtime.world.set(key(at), "chest");
   answerData(world);
   unloadFarCells(runtime);
-  answerChests(world);
+  playChests(runtime, (at) => chestAt(world, at));
   return world;
 }
 
@@ -72,7 +75,7 @@ function answerData(world: ClaimWorld): void {
   const { runtime } = world;
   runtime.queryBotData = async (sql) => {
     runtime.queries.push(sql);
-    if (sql.includes("FROM chest_grants")) return runtime.chestGrantRows;
+    if (sql.includes("FROM chest_grants")) return grantRows(runtime, sql.includes("operation = 'put'") ? "put" : "take", /owner = '([^']*)'/u.exec(sql)?.[1] ?? "");
     if (sql.includes("FROM observed_claims")) return world.claims;
     // What this bot saw in the chest it last opened: a bot lender is told it, a player is not.
     if (sql.includes("FROM observed_containers WHERE")) return [["overworld", "chest", 27, JSON.stringify(contentsOf(world, seenCell(sql))), "2026-12-27T10:00:00.000Z"]];
@@ -96,34 +99,16 @@ function unloadFarCells(runtime: FakeRuntime): void {
   };
 }
 
-/** Each `use_container` answers from the chest it names. */
-function answerChests(world: ClaimWorld): void {
-  const { runtime, held } = world;
-  const submit = runtime.submit.bind(runtime);
-  runtime.submit = (tool, input) => {
-    if (tool === "use_container" && input.operation === "inspect") {
-      const contents = contentsOf(world, key(input as unknown as Position));
-      const slotCount = world.doubles.has(key(input as unknown as Position)) ? 54 : 27;
-      runtime.succeedNext.use_container = { result: { container: { slotCount, contents } } };
-    }
-    return submit(tool, input);
-  };
-  runtime.succeedEffects.use_container = (input) => {
-    const chest = held.get(key(input as unknown as Position));
-    const sign = input.operation === "withdraw" ? 1 : -1;
-    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) {
-      const moved = sign === 1 ? Math.min(count, chest?.get(item) ?? 0) : count;
-      chest?.set(item, (chest.get(item) ?? 0) - sign * moved);
-      runtime.addItem(item, sign * moved);
-      runtime.chestGrantRows = runtime.chestGrantRows.map(([name, remaining, end]) => [name, name === item ? Math.max(0, remaining - moved) : remaining, end] as const);
-    }
-  };
+/** A chest of this world as it stands at the call: whose it is comes from the claims, as the runtime judges its own cell. */
+async function chestAt(world: ClaimWorld, at: Position): Promise<PlayedChest | undefined> {
+  const holds = world.held.get(key(at));
+  if (holds === undefined) return undefined;
+  const facts = await readChestFacts(async (sql) => (sql.includes("FROM observed_claims") ? world.claims : []), "self", "overworld");
+  const owner = chestOwnerOf(facts?.boxes ?? [], [at], [], false);
+  return { at, holds, slots: world.doubles.has(key(at)) ? 54 : 27, ...(owner !== null && { owner }) };
 }
 
-/** The grant rows the runtime holds: what each item still allows. */
-export function granted(runtime: FakeRuntime, left: Readonly<Record<string, number>>): void {
-  runtime.chestGrantRows = Object.entries(left).map(([item, count]) => [item, count, "2999-01-01T00:00:00.000Z"] as const);
-}
+export { granted };
 
 /** A board on which the player Theo said yes in chat to `self`'s ask: a leave that names no chest. */
 export function playerLeave(self: string, items: readonly ItemCount[], op: "take" | "put" = "take", dimension = "minecraft:overworld"): ChestBoard {

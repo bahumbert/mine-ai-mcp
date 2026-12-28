@@ -261,11 +261,11 @@ test("a player's house whose sign names the bot: its box is the claimed room, it
   const home = assertHome(s);
   assert.deepEqual([home.min, home.max, home.facing, home.house.template], [ROOM.min, ROOM.max, "south", undefined]);
   assert.deepEqual(changes(s), ["unprotect_region", "protect_region", "protect_region"]);
-  // It has no template: store_items places no chest there, and says so.
+  // It has no template, and this world holds no walls behind the door: store_items sets no chest in the open, and says so.
   s.runtime.snapshot = { ...s.runtime.snapshot, inventory: [{ name: "cobblestone", count: 8 }, { name: "chest", count: 1, families: ["storage"] }], chestItem: "chest" };
   const stored = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone", count: 8 }] }), contextFor(s.runtime, { self: SELF, home: () => s.memory.home }));
   assert.equal(stored.status, "failed", detailOf(stored));
-  assert.match(detailOf(stored), /no free cell/u);
+  assert.match(detailOf(stored), /no free floor cell in a closed room behind its door/u);
 });
 
 test("a player's house whose claim is only an area gets its home plot alone, and the result says so", async (t) => {

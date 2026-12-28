@@ -16,6 +16,7 @@ import { sayingWhatFell } from "./fallen-said.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, storeHintFor } from "../inventory-room.ts";
+import { noFreeCellOf } from "./home-view.ts";
 import { stepDetailWithHint, type StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { isMemberBot, isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
@@ -547,7 +548,7 @@ export class StepRunner {
     const { memory } = this.host;
     // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
     const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: start.dimension });
-    const noFreeCell = home !== null && memory.noFreeCellKept() ? { chests: home.chests } : undefined;
+    const noFreeCell = memory.home !== null && home !== null && memory.noFreeCellKept() ? noFreeCellOf(memory.home, home.chests) : undefined;
     const store = storeHintFor({ inventory: room.inventory, chestItem: start.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) });
     // A drop that makes room keeps the score's share for a member too: its full share is for what it asks for.
     const facts = this.consentFacts(work);

@@ -289,9 +289,10 @@ function noSite(land: PartnerLand, wish: MoveWish, open: readonly PlotPlace[], w
 
 /** The dimension the partner's land is known to be in: of a village row of theirs, of a claim, or of the agreement's door. */
 function landDimension(move: PendingVillageMove, known: MoveFacts): string | undefined {
+  // The agreement's door comes before a sign: a partner that moved has a sign on its old house too.
   return known.areas.find((area) => area.village === true && sameOwner(area.owner, move.partner))?.dimension
-    ?? known.claims.find((claim) => claim.door !== undefined && sameOwner(claim.owner, move.partner))?.dimension
-    ?? move.dimension;
+    ?? move.dimension
+    ?? known.claims.find((claim) => claim.door !== undefined && sameOwner(claim.owner, move.partner))?.dimension;
 }
 
 /** Why the land of a pending move cannot be told from here. */

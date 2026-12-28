@@ -13,7 +13,7 @@ import { BESIDE_RANGE } from "../skills/give-item.ts";
 import { findPlayer } from "../skills/positions.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { quoted, type HelpHost } from "./help.ts";
-import { countOf, givenOf, lyingAtFeet, stillToGive, type Need } from "./need.ts";
+import { bagGivenOf, countOf, lyingAtFeet, stillToGive, type Need } from "./need.ts";
 
 export type GiveStep = Extract<Step, { skill: "give_item" }>;
 
@@ -76,15 +76,19 @@ async function intoTheirChest({ context, help, need, give }: HandOver, result: S
   const why = `Leave ${need.poster} what they asked for in their chest.`;
   const went = await leaveInChest(context, need.poster, [{ item: give.item, count }], chest, { known: null, partnerInView: true, ownCountOnly: true, why });
   if (went === null || went === "in_view") return null;
-  // The server never counted the deposit: another toss could give the same items twice.
+  // The server never counted the deposit: another toss could give the same items twice, so the board asks no more of them.
   const unknown = put.unanswered?.at;
-  if (unknown !== undefined && went.status === "failed") return { status: "failed", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of them` };
+  if (unknown !== undefined && went.status === "failed") {
+    // Nothing of this deposit was counted: an uncounted one books no part (`countUnanswered`).
+    help.board.unsureNeed(need.id, unknown, give.item, count);
+    return { status: "failed", reason: "deposit_uncounted", detail: `${went.detail}; they may be in ${quoted([need.poster])}'s chest at ${unknown.x} ${unknown.y} ${unknown.z}: give no more of those` };
+  }
   // Cut by a stop, a reflex or a death: no toss follows at once.
   if (put.at === null || put.count === 0) return went.status === "stopped" || (went.status === "failed" && "reason" in went && went.reason === "body_taken") ? went : null;
   help.board.storedNeed(need, { ...put.at, dimension: snapshot.dimension }, give.item, put.count);
   await tellChest(context, need.poster, put.at, snapshot.dimension);
   const whyNot = gone ? "is out of sight" : "kept moving";
-  return { status: "done", taken: put.count, detail: `${quoted([need.poster])} ${whyNot}, so I left ${put.count} ${give.item} in their chest at ${put.at.x} ${put.at.y} ${put.at.z}` };
+  return { status: "done", taken: put.count, inChest: true, detail: `${quoted([need.poster])} ${whyNot}, so I left ${put.count} ${give.item} in their chest at ${put.at.x} ${put.at.y} ${put.at.z}` };
 }
 
 /** How many of the give go into the asker's chest: what is carried and not owed to another, up to what the need still asks. */
@@ -107,21 +111,25 @@ async function tellChest({ chestBoard, runtime, self }: SkillContext, owner: str
  * `need` is as the step found it: the poster may report the same items while the give runs.
  */
 export function countHandOver(relations: Pick<AgentRelations, "gaveOutside"> | null, { help, need, give }: Omit<HandOver, "context">, result: SkillResult): void {
-  if (result.status !== "done" || result.taken === undefined) return;
-  const had = givenOf(need, give.item);
+  // What went into the poster's chest is counted by `storedNeed`, and was never more than the need still asked.
+  if (result.status !== "done" || result.taken === undefined || result.inChest) return;
+  const had = bagGivenOf(need, give.item);
   const lying = countOf(lyingAtFeet(need), give.item);
   const owed = countOf(stillToGive(need), give.item);
   const counted = Math.min(result.taken, owed);
   if (counted > 0) help.board.givenNeed(need.id, "taker", give.item, had + counted);
   if (result.taken > counted) relations?.gaveOutside(give.player, give.item, result.taken - counted);
   const left = Math.min(result.atFeet?.count ?? 0, owed - counted);
-  const toss = left > 0 && result.atFeet !== undefined ? { count: left, at: result.atFeet.at } : undefined;
+  const toss = left > 0 && result.atFeet !== undefined ? { ...result.atFeet, count: left } : undefined;
   // What is due once all that lies is picked up: a take after a toss left there raises it too.
   if (toss !== undefined || (lying > 0 && counted > 0)) help.board.leftNeed(need, give.item, had + lying + counted + left, toss);
 }
 
 /** The hand-over's result, with where the poster is when it did not reach them, or what is still owed after a part. */
 export function told({ help, need, give }: Omit<HandOver, "context">, result: SkillResult, after: BotSnapshot | null): SkillResult {
+  if (result.status === "failed" && result.reason === "deposit_uncounted") {
+    return { ...result, detail: `${result.detail}${owedNext(help.board.needOf(need.id) ?? need) || `, and say "done".`}` };
+  }
   if (result.status === "failed" && result.reason !== "recipient_busy") {
     const where = after === null ? null : whereIs(help, need.poster, after, result.reason === "recipient_unreachable");
     return where === null ? result : { ...result, detail: `${result.detail}; ${where}` };
@@ -130,11 +138,15 @@ export function told({ help, need, give }: Omit<HandOver, "context">, result: Sk
   if (result.status !== "done" || open === null) return result;
   const lying = result.atFeet !== undefined && lyingAtFeet(open).length > 0;
   if (!lying && (result.taken ?? 0) === 0) return result;
-  const name = quoted([open.poster]);
-  const owed = stillToGive(open);
-  const waits = lying ? `; it counts when ${name} picks it up: give no more of those ${countOf(lyingAtFeet(open), give.item)}` : "";
-  const more = owed.length > 0 ? `; you still owe ${name} ${describeItemList(owed)}: give_item them too.` : lying ? `, and say "done".` : "";
+  const waits = lying ? `; it counts when ${quoted([open.poster])} picks it up: give no more of those ${countOf(lyingAtFeet(open), give.item)}` : "";
+  const more = owedNext(open) || (lying ? `, and say "done".` : "");
   return { ...result, detail: `${result.detail}${waits}${more}` };
+}
+
+/** What the taker still has to give of the need, as a result's next step; empty when nothing is owed. */
+function owedNext(need: Need): string {
+  const owed = stillToGive(need);
+  return owed.length === 0 ? "" : `; you still owe ${quoted([need.poster])} ${describeItemList(owed)}: give_item them too.`;
 }
 
 /** Where the poster's own peer says it stands, when that is elsewhere than beside the taker; null when it does not say. */

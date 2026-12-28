@@ -11,7 +11,7 @@ import { AgentRelations } from "../relations/agent-relations.ts";
 import { describeLacks, describeShort } from "../relations/chat-trade.ts";
 import type { Handoff } from "../relations/handoff.ts";
 import { ToldPlaces, type PlaceHold } from "../relations/places.ts";
-import type { Position } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { isListedAgent } from "../words-carry.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import { rememberOwnLine } from "./chat-history.ts";
@@ -60,7 +60,9 @@ function placeHold(host: TalkSetupHost, relations: AgentRelations | null, talks:
  */
 export function createTalkParts(host: TalkSetupHost, makeVillage: (relations: AgentRelations | null) => VillageController | null = () => null): { readonly relations: AgentRelations | null; readonly village: VillageController | null; readonly talks: ConversationController | null; readonly tradePlaces: TradePlaces } {
   const places = new ToldPlaces();
-  const relations = createRelations(host, places);
+  // The village reads each status of the relations poll: what it tells the board (who is in the game, the world age) stays
+  // fresh while a step or a model call lasts.
+  const relations = createRelations(host, places, (snapshot) => village?.saw(snapshot));
   const village = makeVillage(relations);
   const talks = createTalks(host, relations, places, village);
   const sayToAll = (line: string, place: Position): Promise<void> => host.speak(line, undefined, undefined, null, false, place);
@@ -68,12 +70,12 @@ export function createTalkParts(host: TalkSetupHost, makeVillage: (relations: Ag
 }
 
 /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
-function createRelations(host: TalkSetupHost, places: ToldPlaces): AgentRelations | null {
+function createRelations(host: TalkSetupHost, places: ToldPlaces, seen: (snapshot: BotSnapshot) => void): AgentRelations | null {
   const { options, state } = host;
   const { persona, localizedChat } = options;
   if (!persona.settings.relations.enabled) return null;
   return new AgentRelations({
-    persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
+    seen, persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
     isAgent: (name) => isListedAgent(options.otherAgents, name),
     memberOf: (name) => isMemberBot(name, { persona, otherAgents: options.otherAgents.names(), areas: host.ownAreas() }),
     localized: localizedChat !== undefined,
