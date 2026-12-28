@@ -203,33 +203,30 @@ test("what a trade owes another stays out of the asker's chest", async () => {
   assert.deepEqual((deposit?.input as { items?: unknown } | undefined)?.items, [{ item_name: LOG, count: 2 }]);
 });
 
-/** Each drop takes `seconds` on the board's clock; the first `busy` of them find Ayla moving, the next takes all four. */
-function walking(busy: number, seconds: number) {
+/** Each drop takes `seconds` on the board's clock; the first `busy` of them find Ayla moving, the next tosses all four and she takes `took`. */
+function walking(busy: number, seconds: number, took = 4) {
   const e = errandOf(4, 4);
   for (let i = 0; i < busy; i += 1) e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
-  e.toss(4, 4);
+  e.toss(4, took);
   e.onGive(() => e.clock.advance(seconds * 1_000));
   const drops = () => e.runtime.submitted.filter((call) => call.tool === "drop_item").length;
   return { ...e, drops };
 }
 
-test("an asker with no chest who keeps walking is tried again by the same give, and gets the goods at their next stop", async () => {
-  const e = walking(2, 10);
-  const result = await e.send(give(4));
-  assert.equal(result.status, "done", JSON.stringify(result));
-  assert.equal(e.drops(), 3);
-  assert.equal(e.need(), null, "delivered");
-  assert.deepEqual(e.goodsRows(), [], "a hand-over they took is no row, and a try that tossed nothing is none");
-});
-
-test("tries that end with a toss left at the feet write one row, not one for each try", async () => {
-  const e = errandOf(4, 4);
-  for (let i = 0; i < 2; i += 1) e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
-  e.toss(4, 0);
-  e.onGive(() => e.clock.advance(10_000));
-  await e.send(give(4));
-  assert.deepEqual(e.goodsRows().map((row) => row.event), ["need_left"]);
-});
+// A try that tossed nothing writes no row, and neither does a hand-over they took.
+for (const { then, took, delivered, rows } of [
+  { then: "gets the goods at their next stop", took: 4, delivered: true, rows: [] },
+  { then: "has them left at their feet, in one row and not one for each try", took: 0, delivered: false, rows: ["need_left"] },
+]) {
+  test(`an asker with no chest who keeps walking is tried again by the same give, and ${then}`, async () => {
+    const e = walking(2, 10, took);
+    const result = await e.send(give(4));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal(e.drops(), 3);
+    assert.equal(e.need() === null, delivered);
+    assert.deepEqual(e.goodsRows().map((row) => row.event), rows);
+  });
+}
 
 test("the tries for a walking asker end after a minute, with the items kept and what to send next", async () => {
   const e = walking(10, 20);
