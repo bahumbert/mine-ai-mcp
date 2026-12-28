@@ -46,6 +46,7 @@ test("a mover whose host is removed ends the move and gives back the host's rows
   assert.equal(dirk.note().pending, null);
   assert.equal(dirk.controller.pendingMove(), null);
   assert.deepEqual(dirk.villageRows(), []);
+  assert.equal(dirk.controller.factsFor("Finn").pending, false, "it may propose again");
 });
 
 test("a partner seen again starts its absence anew", async () => {

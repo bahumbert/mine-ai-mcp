@@ -383,6 +383,24 @@ test("a free house kept behind a later house refuses another free house", async 
   assert.equal(ayla.runtime.areas.filter((area) => area.label === "free house").length, 0);
 });
 
+test("after the unfinished warehouse of a builder gone for good is dropped, a member builds the village's warehouse", async () => {
+  const { world, ayla, theo } = pair();
+  theo.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, builder(theo).context);
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Theo");
+  world.remove("Theo");
+  // A day and more, the status that notes the absence first.
+  for (const ms of [0, 2 * 1_440 * 60_000, 0]) {
+    world.time += ms;
+    world.wall += ms;
+    await ayla.controller.atStatus(ayla.snapshot());
+  }
+  const result = await runStep(AS_WAREHOUSE, builder(ayla).context);
+  assert.equal(result.status, "done", detail(result));
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Ayla");
+});
+
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */
 async function releasedThenBuildable(world: World, ayla: Villager, door: Position): Promise<void> {
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");
