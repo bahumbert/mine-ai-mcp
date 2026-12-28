@@ -99,7 +99,7 @@ test("a warehouse is reserved beside the builder's home, told not ready before i
   assert.deepEqual(places.map((place) => [place.name, place.own, place.house?.door]), [[`the shared warehouse of Ayla, "Theo"`, undefined, door]]);
   assert.equal(building.unfinished, null);
   assert.deepEqual(ayla.built.map((event) => event.event), ["warehouse_built"]);
-  assert.equal(world.board.warehouseJobOf(), null, "the job ends with the build");
+  assert.equal(world.board.warehouseJobOf("Ayla"), null, "the job ends with the build");
   const [box] = ayla.runtime.areas.filter((area) => area.plot === undefined && area.owner === "Ayla");
   assert.ok(box !== undefined && insideColumns(box, plot), "the house box lies in the warehouse plot");
 });
@@ -259,7 +259,7 @@ test("a template too large for the 13 plot is refused before any dig, naming the
   assert.deepEqual(named.split(", "), ["hanok", "japanese-medium", "japanese-small", "log-cabin", "medieval-medium", "medieval-small", "minka", "rustic-medium", "rustic-small", "sahel-mud-house"], detail(result));
   assert.equal(ayla.runtime.areas.length, rows);
   assert.equal(ayla.runtime.submitted.filter((call) => call.tool !== "note_save").length, 0, "nothing sent");
-  assert.equal(world.board.warehouseJobOf(), null);
+  assert.equal(world.board.warehouseJobOf("Ayla"), null);
 });
 
 test("two members who start a warehouse in one minute: one builds it, the other is told who", async () => {
@@ -332,12 +332,81 @@ test("a warehouse left unfinished in another dimension is refused without naming
   assert.match(detail(result), /^your village warehouse is unfinished in the_nether: finish it there, or abandon_house gives it up$/u);
 });
 
+/** A home begun far off after a house built "as" stopped: it holds the one note slot, the other note kept in it. */
+const laterHome = (previous: UnfinishedHouse): UnfinishedHouse => {
+  const { previous: _, ...kept } = previous;
+  return { kind: "small medieval house", template: "medieval-small", site: { door: { x: 300, y: 64, z: 0 }, facing: "south" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld", previous: kept };
+};
+
+/** Ayla's warehouse stopped mid-build, then a home begun after it: the context whose next steps a test takes. */
+async function warehouseBehindAHome() {
+  const { world, ayla } = pair();
+  const made = builder(ayla);
+  ayla.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, made.context);
+  made.building.unfinished = laterHome(made.building.unfinished!);
+  world.board.endWarehouseJob("Ayla");
+  return { world, ayla, ...made };
+}
+
+test("a warehouse kept behind a later house is refused with the step that finishes that one, never with release_area", async () => {
+  const { ayla, context } = await warehouseBehindAHome();
+  const result = await runStep(AS_WAREHOUSE, context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /^your village warehouse is unfinished, kept behind the small medieval house you began after it: \{"skill":"build","template":"medieval-small","x":300,"y":64,"z":0\} finishes that one, or abandon_house gives it up; then /u);
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+});
+
+test("the warehouse plot of a warehouse kept behind a later house is not released, and abandon_house brings the warehouse back", async () => {
+  const { ayla, context, building } = await warehouseBehindAHome();
+  const [plot] = warehousePlotsOf(ayla);
+  const released = await runStep(stepSchema.parse({ skill: "release_area", area: plot!.regionId }), context);
+  assert.equal(released.status, "failed", detail(released));
+  assert.match(detail(released), /holds your unfinished small medieval house .*kept behind the small medieval house you began after it/u);
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+  const given = await runStep(stepSchema.parse({ skill: "abandon_house" }), context);
+  assert.equal(given.status, "done", detail(given));
+  assert.equal(building.unfinished?.as, "warehouse");
+  const done = await runStep(AS_WAREHOUSE, context);
+  assert.equal(done.status, "done", detail(done));
+  assert.match(detail(done), /resumed your unfinished/u);
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+});
+
+test("a free house kept behind a later house refuses another free house", async () => {
+  const { ayla } = pair();
+  const made = builder(ayla);
+  made.building.unfinished = laterHome({ kind: "small medieval house", template: "medieval-small", as: "free", site: { door: { x: 0, y: 64, z: 40 }, facing: "south" }, part: 1, owner: "Ayla", dimension: "minecraft:overworld" });
+  const result = await runStep(stepSchema.parse({ skill: "build", template: "rustic-small", as: "free" }), made.context);
+  assert.equal(result.status, "failed");
+  assert.match(detail(result), /^your free house is unfinished, kept behind the small medieval house you began after it/u);
+  assert.equal(ayla.runtime.areas.filter((area) => area.label === "free house").length, 0);
+});
+
+test("after the unfinished warehouse of a builder gone for good is dropped, a member builds the village's warehouse", async () => {
+  const { world, ayla, theo } = pair();
+  theo.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep(AS_WAREHOUSE, builder(theo).context);
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Theo");
+  world.remove("Theo");
+  // A day and more, the status that notes the absence first.
+  for (const ms of [0, 2 * 1_440 * 60_000, 0]) {
+    world.time += ms;
+    world.wall += ms;
+    await ayla.controller.atStatus(ayla.snapshot());
+  }
+  const result = await runStep(AS_WAREHOUSE, builder(ayla).context);
+  assert.equal(result.status, "done", detail(result));
+  assert.equal(ayla.controller.warehouse.known()?.builder, "Ayla");
+});
+
 /** After a release: the plot gone, the end told, the job free; then a build from a fresh stock works. */
 async function releasedThenBuildable(world: World, ayla: Villager, door: Position): Promise<void> {
   assert.equal(warehousePlotsOf(ayla).length, 0, "the plot is released");
   assert.equal(ayla.memory.villagePlaces, null, "the note is cleared");
   assert.deepEqual(toldTo(world, "Theo"), { ended: door, builder: "Ayla" });
-  assert.equal(world.board.warehouseJobOf(), null);
+  assert.equal(world.board.warehouseJobOf("Ayla"), null);
   const next = builder(ayla);
   const result = await runStep(AS_WAREHOUSE, next.context);
   assert.equal(result.status, "done", detail(result));

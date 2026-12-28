@@ -236,7 +236,7 @@ test("the facts of a proposer and an inviter are word for word, a refusal with a
 });
 
 test("each second attempt at a vote is answered word for word", () => {
-  assert.equal(voteClashText("asker", "Theo"), "a vote about you is already open: wait for it.");
+  assert.equal(voteClashText("asker", "Theo"), "a vote you asked for is already open: wait for it.");
   assert.equal(voteClashText("host", "Theo"), `"Theo"'s village is voting on another newcomer: try again later.`);
   assert.equal(voteClashText("candidate", "Theo"), `"Theo" cannot answer that now: try again in a few minutes.`);
   assert.equal(voteClashText("door", "Theo"), "another claim of that house is being decided.");
