@@ -3,6 +3,7 @@
 import { plotBox } from "../../../src/world/plots.ts";
 import { stepSchema } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
+import { TEMPLATES } from "../building/templates.ts";
 import type { Plot } from "../land/plots.ts";
 import { memoryNote, recall, type Memory, type RecallLimits } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
@@ -19,6 +20,9 @@ export const THEO_DOOR: Position = { x: 21, y: 64, z: 0 };
 export const STOCK = [...SMALL_MEDIEVAL_HOUSE, { name: "oak_sign", count: 1 }];
 export const AS_WAREHOUSE = stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse" });
 const LIMITS: RecallLimits = { places: 10, lately: 10, farms: 10, times: 10 };
+// A new warehouse takes a design. The tests of who may build one and of what follows keep the small house's blocks by
+// marking it as a design; the game's own designs are built in `building/templates-built.test.ts`.
+export const WAREHOUSE_TEMPLATES = new Map([...TEMPLATES, ["medieval-small", { ...TEMPLATES.get("medieval-small")!, warehouse: true }]]);
 
 /** Ayla and Theo, members of one village: each holds the other's home as a village row beside its own. */
 export function village(names: readonly string[] = ["Ayla", "Theo"], doors: Readonly<Record<string, Position>> = { Ayla: AYLA_DOOR, Theo: THEO_DOOR }) {
@@ -52,7 +56,7 @@ export function builder(bot: Villager, extra: Partial<SkillContext> = {}) {
   const places: KnownPlace[] = [];
   const homes: HomeRecord[] = [];
   const context = contextFor(runtime, {
-    style: "medieval", self: bot.name, areas: bot.memory.areas, villageMove: bot.controller, home: () => bot.memory.home, building,
+    style: "medieval", templates: WAREHOUSE_TEMPLATES, self: bot.name, areas: bot.memory.areas, villageMove: bot.controller, home: () => bot.memory.home, building,
     body: new Body(runtime, () => undefined, INSTANT_TYPING), signLines: async () => ["Stores"],
     remember: (place) => places.push(place), setHome: (home) => homes.push(home), ...extra,
   });

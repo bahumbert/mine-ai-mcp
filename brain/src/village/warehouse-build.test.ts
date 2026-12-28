@@ -7,7 +7,7 @@ import { stepSchema, type Step } from "../actions.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { ClaimVisits, visitHouses } from "../agent/claim-visit.ts";
 import { planTemplate } from "../building/plan.ts";
-import { housesOf, templateFor, TEMPLATES } from "../building/templates.ts";
+import { housesOf, templateFor, TEMPLATES, warehousesOf } from "../building/templates.ts";
 import type { SignLinesInput } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { Position } from "../runtime-client.ts";
@@ -159,11 +159,13 @@ const BUILT_AS = [
   { as: "free", door: "x=0 y=64 z=21", z: 21, plot: { kind: "home", small: true }, noun: "free house", event: "free_built" },
 ] as const;
 
+const DESIGN_IDS = ["big-barn", "granary", "kura", "tithe-barn"];
+
 // A small home is a night shelter of one's own, on a plot no claim or card treats as a shared house's (join review).
 for (const row of BUILT_AS) {
-  test(`a small home template built as "${row.as}" is refused before anything is reserved or dug, naming the templates that fit`, async () => {
+  test(`a small home template built as "${row.as}" is refused before anything is reserved or dug, naming the templates it takes`, async () => {
     const { ayla } = pair();
-    const { context, places } = builder(ayla);
+    const { context, places } = builder(ayla, { templates: TEMPLATES });
     ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
     const rows = ayla.runtime.areas.length;
     const result = await runStep(stepSchema.parse({ skill: "build", template: "small-home-europe", as: row.as }), context);
@@ -171,7 +173,7 @@ for (const row of BUILT_AS) {
     const [, said = "", named = ""] = /^(.*): build the (?:warehouse|free house) with "template": (.*)$/u.exec(detail(result)) ?? [];
     assert.equal(said, `a small home is your own shelter, no ${row.noun}`, detail(result));
     const houses = housesOf(TEMPLATES).map((house) => house.id).sort();
-    assert.deepEqual(named.split(", "), row.as === "free" ? houses : ["hanok", "japanese-medium", "japanese-small", "log-cabin", "medieval-medium", "medieval-small", "minka", "rustic-medium", "rustic-small", "sahel-mud-house"]);
+    assert.deepEqual(named.split(", "), row.as === "free" ? houses : DESIGN_IDS);
     assert.deepEqual([ayla.runtime.areas.length, ayla.runtime.plotRequests.length, places.length], [rows, 0, 0]);
     assert.equal(ayla.runtime.submitted.filter((call) => call.tool !== "note_save").length, 0, "nothing sent");
   });
@@ -191,17 +193,58 @@ for (const row of BUILT_AS) {
   });
 }
 
-test("a template too large for the 13 plot is refused before any dig, naming the templates that fit, and leaves the job free", async () => {
+// The step with no template takes the character's small house, so it is refused the same way.
+for (const named of [{ template: "medieval-small" }, { size: "small" }]) {
+  test(`a new warehouse from a house (${JSON.stringify(named)}) is refused before any dig, naming the designs, and leaves the job free`, async () => {
+    const { world, ayla } = pair();
+    const { context } = builder(ayla, { templates: TEMPLATES });
+    const rows = ayla.runtime.areas.length;
+    const result = await runStep(stepSchema.parse({ skill: "build", ...named, as: "warehouse" }), context);
+    assert.equal(result.status, "failed");
+    assert.equal(detail(result), `a warehouse is built from a warehouse design: build the warehouse with "template": ${DESIGN_IDS.join(", ")}`);
+    assert.deepEqual([ayla.runtime.areas.length, ayla.runtime.plotRequests.length], [rows, 0]);
+    assert.equal(ayla.runtime.submitted.filter((call) => call.tool !== "note_save").length, 0, "nothing sent");
+    assert.equal(world.board.warehouseJobOf("Ayla"), null);
+  });
+}
+
+/** The inventory that holds a design's whole bill and the sign. */
+const stockFor = (id: string) => [...planTemplate(templateFor(id)!, { door: { x: 0, y: 64, z: 0 }, facing: "south" }).bill.map(({ item, count }) => ({ name: item, count })), { name: "oak_sign", count: 1 }];
+
+test("a new warehouse from a design takes the job and reserves its plot", async () => {
   const { world, ayla } = pair();
-  const { context } = builder(ayla);
-  const rows = ayla.runtime.areas.length;
-  const result = await runStep(stepSchema.parse({ skill: "build", structure: "house", template: "saltbox", as: "warehouse" }), context);
-  assert.equal(result.status, "failed");
-  const [, named = ""] = /"template": (.*)$/u.exec(detail(result)) ?? [];
-  assert.deepEqual(named.split(", "), ["hanok", "japanese-medium", "japanese-small", "log-cabin", "medieval-medium", "medieval-small", "minka", "rustic-medium", "rustic-small", "sahel-mud-house"], detail(result));
-  assert.equal(ayla.runtime.areas.length, rows);
-  assert.equal(ayla.runtime.submitted.filter((call) => call.tool !== "note_save").length, 0, "nothing sent");
-  assert.equal(world.board.warehouseJobOf("Ayla"), null);
+  const { context, building } = builder(ayla, { templates: TEMPLATES });
+  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: stockFor("tithe-barn") };
+  ayla.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  const result = await runStep(stepSchema.parse({ skill: "build", template: "tithe-barn", as: "warehouse" }), context);
+  assert.deepEqual([building.unfinished?.template, building.unfinished?.as], ["tithe-barn", "warehouse"], detail(result));
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+  assert.equal(world.board.warehouseJobOf("Ayla"), "Ayla");
+});
+
+// A warehouse half built before the designs: its resume step names a house, and no design is asked of it.
+test("an unfinished warehouse of a house template is finished by its resume step", async () => {
+  const { ayla } = pair();
+  const { context, building } = builder(ayla, { templates: TEMPLATES });
+  const door = { x: 0, y: 64, z: -17 };
+  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, inventory: stockFor("medieval-medium") };
+  building.unfinished = { kind: "medium medieval house", template: "medieval-medium", as: "warehouse", site: { door, facing: "south" }, part: 0, owner: "Ayla", dimension: "minecraft:overworld" };
+  const result = await runStep(stepSchema.parse({ skill: "build", template: "medieval-medium", ...door, as: "warehouse" }), context);
+  assert.match(detail(result), /resumed your unfinished medium medieval house/u);
+  assert.equal(warehousePlotsOf(ayla).length, 1);
+});
+
+test("a warehouse design is a step only with \"as\":\"warehouse\": never a home, an ordered house or a free house", () => {
+  const designs = warehousesOf(TEMPLATES);
+  assert.deepEqual(designs.map((design) => design.id).sort(), DESIGN_IDS);
+  for (const { id } of designs) {
+    const refusal = `the template ${id} is a village warehouse: a village member builds it with "as":"warehouse"; for a house of your own name another "template"`;
+    for (const whose of [{}, { own: true }, { as: "free" }]) {
+      const parsed = stepSchema.safeParse({ skill: "build", template: id, ...whose });
+      assert.deepEqual(parsed.error?.issues.map((issue) => issue.message), [refusal], `${id} ${JSON.stringify(whose)}`);
+    }
+    assert.equal(stepSchema.safeParse({ skill: "build", template: id, as: "warehouse" }).success, true, id);
+  }
 });
 
 test("two members who start a warehouse in one minute: one builds it, the other is told who", async () => {
@@ -463,18 +506,19 @@ for (const row of OFFERED) {
 // First bench (25 Dec): a sentence after the list of walls read as one of the walls; the step is now shown whole. Its probe
 // then had 7 answers of 10 send the line's name ("room for a warehouse", "room") as "beside", so the clause says what each
 // field takes.
-test("the warehouse usage is a whole step with a house that fits the warehouse plot: the family's own first, else another family's, else none is named", () => {
+test("the warehouse usage is a whole step with a warehouse design: the family's own, else the first design, else none is named", () => {
   const usage = warehouseUsage({ room: null }, "europe", TEMPLATES);
-  assert.equal(usage, ` {"skill":"build","template":"medieval-medium","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`);
+  assert.equal(usage, ` {"skill":"build","template":"tithe-barn","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`);
   assert.equal(warehouseUsage({ room: "room for a warehouse: south of your home" }, "europe", TEMPLATES), `${usage} Place it at a place of the room for a warehouse ("beside" its plot, "side" its direction), no x y z.`);
   assert.equal(warehouseUsage(undefined, "europe", TEMPLATES), "");
   assert.equal(stepSchema.safeParse(JSON.parse(usage.slice(1, usage.indexOf("  builds")))).success, true);
   const only = (...ids: string[]) => new Map(ids.map((id) => [id, TEMPLATES.get(id)!]));
   const named = (family: string, ...ids: string[]) => /"template":"([^"]+)"/u.exec(warehouseUsage({ room: null }, family, only(...ids)))?.[1];
-  // saltbox is too long for the plot. The own family's house is taken though another family's fits and stands before it.
-  assert.equal(named("europe", "log-cabin", "medieval-small"), "medieval-small");
-  assert.equal(named("north-america", "saltbox", "medieval-small"), "medieval-small");
-  assert.equal(named("north-america", "saltbox"), "<id>");
+  assert.deepEqual(["europe", "east-asia", "africa", "north-america"].map((family) => named(family, ...TEMPLATES.keys())), ["tithe-barn", "kura", "granary", "big-barn"]);
+  // The family's own design is taken though another stands before it; a family with none is offered the first.
+  assert.equal(named("europe", "kura", "tithe-barn"), "tithe-barn");
+  assert.equal(named("africa", "medieval-small", "kura", "tithe-barn"), "kura");
+  assert.equal(named("europe", "medieval-small"), "<id>");
 });
 
 test("a mover that holds its host's rows but has not moved is offered no warehouse and may not build one", async () => {

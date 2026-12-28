@@ -95,7 +95,7 @@ test("the build line and the room line name a pending move, and neither does wit
   assert.doesNotMatch(noPlace?.user ?? "", /- Room: /u);
 });
 
-const WAREHOUSE_CLAUSE = ` {"skill":"build","template":"medieval-medium","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`;
+const WAREHOUSE_CLAUSE = ` {"skill":"build","template":"tithe-barn","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`;
 const WAREHOUSE_PLACE_CLAUSE = ' Place it at a place of the room for a warehouse ("beside" its plot, "side" its direction), no x y z.';
 /** Where the warehouse's step goes: at the end of the build line's house part, before the size form. */
 const inHousePart = (line: string, clause: string): string => line.replace(' {"skill":"build","size":', `${clause} {"skill":"build","size":`);

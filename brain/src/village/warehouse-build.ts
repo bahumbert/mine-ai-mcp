@@ -1,19 +1,18 @@
 // Building the village's warehouse (`build` with `as: "warehouse"`, collaboration S3 D1-D2, plan
-// 2026-12-23-collab-s3-warehouse Task 5): who may start it, its one job a village on the board, its fit, what the village
-// is told while it stands or goes, and what the prompts offer.
-import { insideColumns, plotBox, sameOwner } from "../../../src/world/plots.ts";
+// 2026-12-23-collab-s3-warehouse Task 5): who may start it, its one job a village on the board, the design it takes, what
+// the village is told while it stands or goes, and what the prompts offer.
+import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { ACTIVITIES } from "../activities.ts";
 import { describeMaterials } from "../building/blueprint.ts";
-import { houseBox } from "../building/house-site.ts";
-import { planTemplate, type HousePlan } from "../building/plan.ts";
-import { housesOf, type Template } from "../building/templates.ts";
+import type { HousePlan } from "../building/plan.ts";
+import { TEMPLATES, warehousesOf, type Template } from "../building/templates.ts";
 import { ownerWords } from "../land/farm-land.ts";
 import type { Plot } from "../land/plots.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { keptBehind } from "../skills/unfinished-note.ts";
-import { houseIds, keptRefusal, likesBuilding, memberRefusal, placeClause, unfinishedRefusal, type BuildStart, type WarehouseLines } from "./build-as.ts";
+import { keptRefusal, likesBuilding, memberRefusal, placeClause, unfinishedRefusal, type BuildStart, type WarehouseLines } from "./build-as.ts";
 import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
@@ -51,15 +50,15 @@ export interface VillageWarehouse {
 }
 
 /**
- * The warehouse's step in the house part of the `build` usage line, only while it is offered: a whole step with a house that
- * fits a warehouse plot, one of the character's own `family` where it has one. After the list of walls it read as one of them
+ * The warehouse's step in the house part of the `build` usage line, only while it is offered: a whole step with a warehouse
+ * design, the one of the character's own `family` where it has one. After the list of walls it read as one of them
  * (warehouse bench, 25 Dec).
  */
 export function warehouseUsage(warehouse: WarehouseLines | undefined, family: string, templates: ReadonlyMap<string, Template>): string {
   if (warehouse === undefined) return "";
-  const fitting = housesOf(templates).filter(fitsWarehouse);
-  const house = fitting.find((template) => template.family === family) ?? fitting[0];
-  const usage = ` {"skill":"build","template":"${house?.id ?? "<id>"}","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`;
+  const designs = warehousesOf(templates);
+  const design = designs.find((template) => template.family === family) ?? designs[0];
+  const usage = ` {"skill":"build","template":"${design?.id ?? "<id>"}","as":"warehouse"}  builds your village's shared warehouse, its chests open to every member.`;
   return warehouse.room === null ? usage : `${usage} ${placeClause("warehouse")}`;
 }
 
@@ -151,20 +150,6 @@ export function warehouseWords(areas: readonly ProtectedArea[], self: string): s
   return `the shared warehouse of ${[self, ...villageMembers(areas, self).map((member) => JSON.stringify(member))].join(", ")}`;
 }
 
-/** {@link fitsWarehouse} of each template asked once: planning a house is slow, and the work prompt asks at every call. */
-const fitted = new WeakMap<Template, boolean>();
-
-/** Whether a house of `template` has its protected box in the columns of a warehouse plot around its door (the same for any facing and door). */
-function fitsWarehouse(template: Template): boolean {
-  let fits = fitted.get(template);
-  if (fits === undefined) {
-    const door = { x: 0, y: 64, z: 0 };
-    fits = insideColumns(houseBox(planTemplate(template, { door, facing: "north" }).batches.flat()), plotBox("warehouse", door));
-    fitted.set(template, fits);
-  }
-  return fits;
-}
-
 /**
  * Why this bot may not start the village's warehouse from `template`, else null with the job taken. A warehouse resumed
  * takes the job again (a restart lost it); only another member's warehouse, begun after this one was dropped, refuses it.
@@ -218,9 +203,10 @@ function startRefusal(context: SkillContext, template: Template, unfinished: Unf
   if (own !== undefined) return `you hold a warehouse plot #${own.regionId} already: release_area #${own.regionId} if no warehouse stands there`;
   const known = warehouse.known();
   if (known !== null) return oneIsEnough(known);
-  if (template.starter !== true && fitsWarehouse(template)) return null;
-  const why = template.starter === true ? "a small home is your own shelter, no village warehouse" : `the ${template.kind} does not fit the warehouse plot`;
-  return `${why}: build the warehouse with "template": ${houseIds(context, fitsWarehouse)}`;
+  if (template.warehouse === true) return null;
+  const why = template.starter === true ? "a small home is your own shelter, no village warehouse" : "a warehouse is built from a warehouse design";
+  const designs = warehousesOf(context.templates ?? TEMPLATES).map((design) => design.id).sort().join(", ");
+  return `${why}: build the warehouse with "template": ${designs}`;
 }
 
 /** The job lasts while the warehouse is unfinished: a build that leaves no note of one, built or given up or refused, ends it. */

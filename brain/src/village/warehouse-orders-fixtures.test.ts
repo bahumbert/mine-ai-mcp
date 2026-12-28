@@ -140,7 +140,7 @@ function rejoin(run: Run, name: string): void {
 function refusal(run: Run, name: string, unfinished: UnfinishedHouse | null): string | null {
   const { bot } = seatOf(run, name);
   const context = { villageMove: bot.controller, areas: bot.memory.areas, self: name, building: bot.memory.building } as unknown as SkillContext;
-  const refused = startWarehouse(context, TEMPLATES.get("medieval-small")!, { unfinished, resumed: unfinished, dimension: DIM });
+  const refused = startWarehouse(context, TEMPLATES.get("tithe-barn")!, { unfinished, resumed: unfinished, dimension: DIM });
   return refused === null ? null : detail(refused);
 }
 

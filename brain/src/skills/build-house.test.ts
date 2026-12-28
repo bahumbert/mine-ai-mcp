@@ -24,6 +24,7 @@ import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from
 import { contextFor, GLASS_RECIPES, MEDIEVAL_SMALL_RECORD, SIGNED_TEMPLATES, STEVE_IN_OVERWORLD, builds, refusedBuild, repeatedStep } from "./skill-fixtures.test.ts";
 import { detailOf, refill } from "./unfinished-note-fixtures.test.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
+import { WAREHOUSE_TEMPLATES } from "../village/build-as-fixtures.test.ts";
 
 /** A small medieval house at door 0 64 2 facing north, temporary in wall and roof, as `build` remembers it. */
 const TEMPORARY_HOUSE: KnownPlace = {
@@ -1806,7 +1807,7 @@ function inVillage(runtime: FakeRuntime) {
   runtime.walkOnNavigate = true;
   runtime.seedLand({ home: { x: 17, y: 64, z: 2 }, owner: "Ayla" });
   runtime.areas.push(plotRow(50, "home", { x: 38, y: 64, z: 2 }, "Theo", { village: true }));
-  return { areas: [...runtime.areas], villageMove: { pendingMove: () => null, moveDone: () => {}, warehouse: NO_WAREHOUSE } };
+  return { areas: [...runtime.areas], templates: WAREHOUSE_TEMPLATES, villageMove: { pendingMove: () => null, moveDone: () => {}, warehouse: NO_WAREHOUSE } };
 }
 
 /** Ayla's build of a medieval house asked by Tom, with a body that can write the claim sign. */
